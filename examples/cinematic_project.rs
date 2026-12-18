@@ -81,6 +81,27 @@ fn compose(project: &Project, composition: Composition) -> Result<Value> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 4 && args[0] == "--propose" {
+        let before = read::<Value>(&PathBuf::from(&args[1]))?;
+        let after = read::<Value>(&PathBuf::from(&args[2]))?;
+        let intent = args[3].to_str().ok_or("intent must be UTF-8")?.to_owned();
+        let proposal = saiakera::creative_proposal::propose(before, after, intent)?;
+        println!("{}", serde_json::to_string_pretty(&proposal)?);
+        return Ok(());
+    }
+    if args.len() == 3 && args[0] == "--preview-proposal" {
+        let current = read::<Value>(&PathBuf::from(&args[1]))?;
+        let proposal = read::<saiakera::creative_proposal::Proposal>(&PathBuf::from(&args[2]))?;
+        // Read-only preview; never writes or approves a document.
+        let candidate = saiakera::creative_proposal::candidate(&current, &proposal, false)?;
+        println!("{}", serde_json::to_string_pretty(&candidate)?);
+        return Ok(());
+    }
+    if args.len() == 2 && args[0] == "--reverse-proposal" {
+        let proposal = read::<saiakera::creative_proposal::Proposal>(&PathBuf::from(&args[1]))?;
+        println!("{}", serde_json::to_string_pretty(&saiakera::creative_proposal::reverse(&proposal)?)?);
+        return Ok(());
+    }
     if args.len() == 2 && args[0] == "--continuity" {
         let timeline = read::<saiakera::narrative_continuity::Timeline>(&PathBuf::from(&args[1]))?;
         let diagnostics = saiakera::narrative_continuity::evaluate(&timeline)?;
