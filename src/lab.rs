@@ -1068,7 +1068,7 @@ mod tests {
     }
 
     #[test]
-    fn ac3_umbral_trayectoria_y_desde_cero_en_el_plano() {
+    fn ac3_threshold_trajectory_and_from_zero_in_the_shot() {
         let dir = temp_dir("ac3-cache");
         let cache = MeasureCache::open(&dir);
         let brief = puerto_brief();
@@ -1162,7 +1162,7 @@ mod tests {
     }
 
     /// Same verdict and same samples as the full cold sweep.
-    fn assert_mismo_veredicto(a: &Evaluation, b: &Evaluation) {
+    fn assert_same_verdict_film(a: &Evaluation, b: &Evaluation) {
         assert_eq!(a.end_cm, b.end_cm);
         assert_eq!(a.passed, b.passed, "passed en {}", a.end_cm);
         assert_eq!(
@@ -1227,12 +1227,12 @@ mod tests {
                 (0, 120)
             );
             let fresh = brief.evaluate(evaluation.end_cm);
-            assert_mismo_veredicto(evaluation, &fresh);
+            assert_same_verdict_film(evaluation, &fresh);
         }
     }
 
     #[test]
-    fn sai042_puerto_conserva_recuentos_y_propuesta() {
+    fn sai042_puerto_keeps_counts_and_proposal() {
         let brief: Brief = serde_json::from_str(include_str!("../examples/puerto.json")).unwrap();
         let (plan, evaluations) = brief.plan_with_evaluations();
         assert_eq!(evaluations.len(), 12);
@@ -1260,7 +1260,7 @@ mod tests {
         assert!(by_end(550).passed);
         // Spot contrast with the full sweep keeping nothing.
         for end in [200, 500, 550] {
-            assert_mismo_veredicto(by_end(end), &brief.evaluate(end));
+            assert_same_verdict_film(by_end(end), &brief.evaluate(end));
         }
     }
 
@@ -1342,7 +1342,7 @@ mod tests {
     }
 
     #[test]
-    fn sai042_compare_muestras_coinciden_con_consulta_directa() {
+    fn sai042_compare_samples_match_direct_query() {
         // The comparison memo does not mix revisions: each sample coincides with the direct query (full sweep) to its own
         // revision, although B changes camera between both.
         let before = abc_film(400);

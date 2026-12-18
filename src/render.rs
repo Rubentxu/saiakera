@@ -491,7 +491,7 @@ mod tests {
 
     /// SAI-016 AC3: no-effects mode reproduces `rgb` and the same seed and instant reproduce the image; another seed changes it.
     #[test]
-    fn sin_efectos_es_identidad_y_la_noche_es_determinista() {
+    fn no_effects_is_identity_and_the_night_is_deterministic() {
         let v = view();
         assert_eq!(rgb(&v), rgb_with(&v, &Appearance::no_effects()));
         let night = Appearance::night(42, 12.5, 0.35);
@@ -505,7 +505,7 @@ mod tests {
 
     /// SAI-016 AC1/AC2: appearance does not touch impacts and fog reduces lens contrast against its environment.
     #[test]
-    fn la_apariencia_conserva_impactos_y_la_niebla_reduce_el_contraste() {
+    fn appearance_keeps_impacts_and_fog_reduces_contrast() {
         // The frame is chosen where the lens is seen in neutral: there fog must lower its contrast without changing which pixels are lens.
         let mut elegida = None;
         for frame in [0u16, 240, 480, 720, 900, 959] {
@@ -549,7 +549,7 @@ mod tests {
 
     /// SAI-016 AC3: out of domain is rejected with cause.
     #[test]
-    fn los_valores_fuera_de_dominio_se_rechazan() {
+    fn out_of_domain_values_are_rejected() {
         assert!(Appearance::no_effects().validate().is_ok());
         assert!(Appearance::night(1, 0.0, 1.0).validate().is_ok());
         for mala in [
@@ -583,7 +583,7 @@ mod tests {
     /// `Layout`. Changing the arrangement via the public API moves the motif with the pillar; with literals, the `custom`/`puerto` pairs
     /// below would diverge.
     #[test]
-    fn el_sombreado_del_pilar_sigue_las_cotas_de_la_disposicion() {
+    fn the_pillar_shading_follows_the_layout_bounds() {
         let puerto = Layout::puerto();
         let custom = Layout {
             pier_lo: vec3(-0.45, -0.1, 1.9),
@@ -628,7 +628,7 @@ mod tests {
     /// SAI-041 AC2: a single depth resolution for measuring and for coloring. `Sample::nearest` is the function shared by
     /// `visible`/`occluder` (measurement) and the `rgb_with` match (color); its edge cases are pinned here.
     #[test]
-    fn el_empate_y_el_pilar_detras_se_resuelven_una_sola_vez() {
+    fn the_tie_and_the_pillar_behind_are_resolved_once() {
         let muestra = |drone_t, pier_t| Sample {
             dir: Vec3::NEG_Z,
             drone_t,
@@ -660,7 +660,7 @@ mod tests {
     /// SAI-041 AC2 (integration): with the pillar behind, color shows the whole probe; with the pillar in front, the pixel only
     /// coincides with the behind one where measurement deems it visible.
     #[test]
-    fn el_color_sigue_a_la_medida_con_el_pilar_en_ambos_lados() {
+    fn the_color_follows_the_measure_with_the_pillar_on_both_sides() {
         let detras = Layout {
             pier_lo: vec3(-0.45, -0.1, -5.0),
             pier_hi: vec3(0.45, 6.4, -3.9),
@@ -718,7 +718,7 @@ mod tests {
     /// SAI-041 AC3: Puerto reference counts at F72 (with `near.json`'s 500 cm end) do not change. The planner's measurement
     /// counts `drone_t.is_some()` as isolated and `visible()` as visible; this count uses the same sample.
     #[test]
-    fn recuentos_de_puerto_f72_sin_cambios() {
+    fn puerto_f72_counts_unchanged() {
         let v = View::new(72, 120, 24, 500);
         assert_eq!(v.layout().pier_lo, Layout::puerto().pier_lo);
         assert_eq!(v.layout().pier_hi, Layout::puerto().pier_hi);

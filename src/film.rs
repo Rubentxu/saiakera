@@ -2284,7 +2284,7 @@ mod tests {
     }
 
     #[test]
-    fn el_orden_de_consulta_no_altera_las_posiciones() {
+    fn the_query_order_does_not_alter_the_positions() {
         let f = film();
         let primero = f.query(60).unwrap();
         let medio = f.query(59).unwrap();
@@ -2340,7 +2340,7 @@ mod tests {
     }
 
     #[test]
-    fn el_mundo_no_se_reinicia_al_cortar() {
+    fn the_world_does_not_restart_at_the_cut() {
         let f = film();
         let b0 = f.query(60).unwrap();
         // The same world instant, with a single 120-frame camera.
@@ -2400,7 +2400,7 @@ mod tests {
     }
 
     #[test]
-    fn la_entrada_de_pelicula_se_distingue_de_v1() {
+    fn film_input_is_distinguished_from_v1() {
         // The film schema accepts neither a v1 scene nor vice versa.
         assert!(serde_json::from_str::<Film>(include_str!("../examples/puerto.json")).is_err());
         assert!(serde_json::from_str::<Brief>(include_str!("../examples/two-views.json")).is_err());
@@ -2537,7 +2537,7 @@ mod tests {
     /// SAI-005 AC3: nonexistent reference, empty interval and out-of-take event are
     /// rejected with path and cause.
     #[test]
-    fn referencia_intervalo_y_fuera_de_toma_dan_ruta_y_causa() {
+    fn interval_reference_and_out_of_take_give_path_and_cause() {
         let base: Film =
             serde_json::from_str(include_str!("../examples/film-relojes.json")).unwrap();
         base.validate().unwrap();
@@ -2653,7 +2653,7 @@ mod tests {
         debug_assertions,
         ignore = "mide fotogramas completos; se ejecuta en release"
     )]
-    fn la_continuidad_de_puerto_es_indeterminada_por_ocultacion() {
+    fn puerto_continuity_is_indeterminate_due_to_occlusion() {
         let mut exigir = film();
         exigir.continuity = Some(ContinuityRule {
             preserve_direction: true,

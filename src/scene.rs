@@ -780,7 +780,7 @@ mod subject_tests {
     /// V1 units (SAI-043): declared cm ↔ world meters, at Puerto's camera lane
     /// limits (0..=900 cm).
     #[test]
-    fn centimetros_y_metros_en_los_limites() {
+    fn centimeters_and_meters_at_the_limits() {
         assert_eq!(Centimeter(0).to_meters(), 0.0);
         assert!((Centimeter(1).to_meters() - 0.01).abs() < 1e-6);
         assert_eq!(Centimeter(200).to_meters(), 2.0);
@@ -828,7 +828,7 @@ mod subject_tests {
     }
 
     #[test]
-    fn ac1_sustituir_la_caja_conserva_id_anclaje_escala_y_recurso() {
+    fn ac1_substituting_the_box_keeps_id_anchor_scale_and_resource() {
         let sujeto = carro_declarado();
         let bytes = carro_glb();
         let m = sujeto
@@ -864,7 +864,7 @@ mod subject_tests {
     }
 
     #[test]
-    fn ac2_vista_simplificada_recupera_la_caja_con_la_misma_pose() {
+    fn ac2_simplified_view_recovers_the_box_with_the_same_pose() {
         let sujeto = carro_declarado();
         let bytes = carro_glb();
         let detallada = sujeto
@@ -905,7 +905,7 @@ mod subject_tests {
     }
 
     #[test]
-    fn ac2_bytes_distinos_con_el_mismo_nombre_huella_distinta() {
+    fn ac2_distinct_bytes_with_the_same_name_have_distinct_hashes() {
         let sujeto = carro_declarado();
         let budget = GlbBudget::default();
         let a = sujeto.measure_with_glb(&carro_glb(), &budget).unwrap();
@@ -940,7 +940,7 @@ mod subject_tests {
     }
 
     #[test]
-    fn ac3_errores_localizados_sin_salida_aprobada() {
+    fn ac3_localized_errors_without_approved_output() {
         let sujeto = carro_declarado();
         let budget = GlbBudget::default();
         let corrupto = sujeto
@@ -968,7 +968,7 @@ mod subject_tests {
     }
 
     #[test]
-    fn ac3_desde_ruta_corrupta_no_crea_ninguna_salida() {
+    fn ac3_from_corrupt_path_creates_no_output() {
         let dir = std::env::temp_dir().join(format!("sai026-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let ruta = dir.join("carro.glb");
@@ -1002,7 +1002,7 @@ mod subject_tests {
     }
 
     #[test]
-    fn sujeto_caja_sigue_midiendo_como_antes() {
+    fn box_subject_keeps_measuring_as_before() {
         let caja: Subject = serde_json::from_str(
             r#"{ "id": "carro", "shape": { "box": { "size": [2.4, 1.4, 1.6] } },
                  "position": [-11, 0, 0], "anchor": "center" }"#,
@@ -1023,7 +1023,7 @@ mod layout_tests {
     use super::*;
 
     #[test]
-    fn la_vista_expone_la_disposicion_con_la_que_se_mide() {
+    fn the_view_exposes_the_layout_that_is_measured() {
         // Puerto's arrangement is the one declared in this module.
         let puerto = View::new(72, 120, 24, 500);
         assert_eq!(puerto.layout().pier_lo, LO);

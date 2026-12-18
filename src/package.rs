@@ -1261,7 +1261,7 @@ mod tests {
     }
 
     #[test]
-    fn el_original_es_ensayo_y_valida_tras_moverlo() {
+    fn the_original_is_a_rehearsal_and_validates_after_being_moved() {
         let dir = tmpdir("original");
         let store = dir.join("store");
         let dest = dir.join("paquete");
@@ -1304,7 +1304,7 @@ mod tests {
     }
 
     #[test]
-    fn la_toma_aceptada_se_empaqueta_como_aprobada() {
+    fn the_accepted_take_is_packaged_as_approved() {
         let dir = tmpdir("aprobada");
         let store = dir.join("store");
         let film = film::load(&film_path()).unwrap();
@@ -1333,7 +1333,7 @@ mod tests {
     }
 
     #[test]
-    fn el_parche_sin_aceptar_solo_es_ensayo() {
+    fn the_unaccepted_patch_is_only_a_rehearsal() {
         let dir = tmpdir("parche");
         let patch_path = dir.join("parche.json");
         fs::write(&patch_path, serde_json::to_string(&parche_500()).unwrap()).unwrap();
@@ -1358,7 +1358,7 @@ mod tests {
     }
 
     #[test]
-    fn una_huella_alterada_invalida_el_paquete() {
+    fn an_altered_fingerprint_invalidates_the_package() {
         let dir = tmpdir("huella");
         let dest = dir.join("paquete");
         run_create(&opciones(
@@ -1383,7 +1383,7 @@ mod tests {
     }
 
     #[test]
-    fn una_ruta_fuera_del_paquete_invalida_el_paquete() {
+    fn a_path_outside_the_package_invalidates_the_package() {
         let dir = tmpdir("ruta");
         let dest = dir.join("paquete");
         run_create(&opciones(
@@ -1412,7 +1412,7 @@ mod tests {
     }
 
     #[test]
-    fn la_revision_esperada_distinta_rechaza_y_la_ausente_no_verifica() {
+    fn a_different_expected_revision_rejects_and_an_absent_one_does_not_verify() {
         let dir = tmpdir("revision");
         let dest = dir.join("paquete");
         let report = run_create(&opciones(
@@ -1441,7 +1441,7 @@ mod tests {
     }
 
     #[test]
-    fn un_destino_ocupado_se_rechaza_sin_tocarlo() {
+    fn an_occupied_destination_is_rejected_without_touching_it() {
         let dir = tmpdir("ocupado");
         let dest = dir.join("paquete");
         fs::create_dir_all(&dest).unwrap();

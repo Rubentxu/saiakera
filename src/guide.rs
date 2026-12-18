@@ -960,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn el_manifiesto_atribuye_f59_a_y_f60_a_b() {
+    fn the_manifest_attributes_f59_to_a_and_f60_to_b() {
         let source = two_views();
         assert_eq!(source.frames(), 120);
         let f59 = planned_at(&source, 59).unwrap().attribution;
@@ -999,7 +999,7 @@ mod tests {
     }
 
     #[test]
-    fn codificador_ausente_no_publica_nada() {
+    fn missing_encoder_publishes_nothing() {
         let dir = tmpdir("ausente");
         let dest = dir.join("guia.mp4");
         let err = run_with_program(
@@ -1017,7 +1017,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn cierre_prematuro_del_codificador_no_publica_parcial() {
+    fn premature_encoder_close_publishes_no_partial() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tmpdir("cierre");
         let stub = dir.join("ffmpeg-stub");
@@ -1100,7 +1100,7 @@ mod tests {
     }
 
     #[test]
-    fn guia_decodificada_respeta_la_tolerancia_declarada() {
+    fn decoded_guide_respects_the_declared_tolerance() {
         if !ffmpeg_present() {
             eprintln!("ffmpeg ausente: comparativa omitida");
             return;
@@ -1147,7 +1147,7 @@ mod tests {
     /// so as not to depend on FFmpeg here.
     #[cfg(unix)]
     #[test]
-    fn sonido_opcional_solo_con_peticion() {
+    fn sound_optional_only_on_request() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tmpdir("sonido");
         let stub = dir.join("ffmpeg-stub");
@@ -1211,7 +1211,7 @@ mod tests {
 
     /// Optional dump (SAI009_DUMP_DIR) of pre-codec RGBs of F59/F60/F72 for external verification with FFmpeg/python.
     #[test]
-    fn volcar_rgb_previos_al_codec() {
+    fn dump_rgb_before_the_codec() {
         let Ok(dir) = std::env::var("SAI009_DUMP_DIR") else {
             return;
         };
