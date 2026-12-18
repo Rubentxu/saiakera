@@ -4,12 +4,9 @@
 //! `modulos` el *entorno* es lo que rodea al sujeto/lente, así que
 //! reemplazar el entorno es quedarse con el interior de la fuente y
 //! poner otro fondo fuera de una selección declarada. Este módulo se
-//! declara desde `modulos.rs`, como `montaje` y `ciego`, porque
-//! `main.rs` está reservado a la ola paralela de SAI-023: no se crea
-//! un `lib.rs` provisional (sería una segunda raíz de crate que luego
-//! habría que retirar al integrar) y el cableado CLI queda como paso
-//! siguiente tras integrar esa ola (criterio SAI-019). Superficie
-//! API + pruebas ahora.
+//! declara desde `modulos.rs`, como `montaje` y `ciego`; el comando
+//! `entorno` de `main.rs` lo cablea (componer/exportar) sobre esta
+//! API.
 //!
 //! Modelo: el material fuente se registra con procedencia declarada
 //! y licencia/permiso de uso como dato explícito del material (el
