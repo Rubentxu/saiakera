@@ -17,6 +17,12 @@
 # ejecutar = compilación fría de ese perfil; el perfil contrario no cuenta),
 # duration_s medido con reloj (%s%N) y result=PASS|FAIL|NOT_RUN.
 # Códigos de salida del script: 0 PASS, 1 FAIL, 3 NOT_RUN (sin ffmpeg en g3).
+# SAI-050: cada paso `cargo test` emite además una línea TEST-RESULT por
+# target (lib/bin/sai023_sdk/mcp_stdio/doc) con passed/failed/ignored/
+# measured/filtered_out y exec_s (el "finished in" de cargo), para atribuir
+# coste y cobertura por target sin releer el log completo. La salida de
+# cargo se captura en $TMP (tee): conserva el flujo en vivo y el código de
+# salida; sin color porque ya no es un tty.
 #
 # CARGO_TARGET_DIR se fija siempre a $PWD/target: un target global mezclado
 # contamina la medición frío/caliente y puede servir binarios ajenos.
@@ -75,6 +81,63 @@ run_step() {
 }
 gate_result() { # gate resultado duracion
     echo "GATE-RESULT gate=$1 cold=$2 duration_s=$3 result=$4"
+}
+# run_test_step <gate> <perfil> <args...>: como run_step, pero captura la
+# salida con tee y, tras el STEP-RESULT, emite un TEST-RESULT por target
+# parseando las líneas "Running ..."/"Doc-tests" y "test result:" de cargo
+# (python3 ya es dependencia de este script en assert_json). Si cargo falla
+# al compilar no hay líneas de tests y no se emite ningún TEST-RESULT: el
+# STEP-RESULT FAIL es la evidencia. exec_s es el "finished in" de cargo
+# (ejecución pura; la compilación queda en duration_s - exec_s).
+run_test_step() {
+    local gate=$1 perfil=$2
+    shift 2
+    local frio=false log="$TMP/test-$gate-$$.log"
+    case "$perfil" in
+        debug | release) frio=$(es_frio "$perfil") ;;
+    esac
+    local t0 t1 rc
+    t0=$(ahora_ns)
+    echo "== [$gate] $*"
+    "$@" 2>&1 | tee "$log"
+    rc=${PIPESTATUS[0]}
+    t1=$(ahora_ns)
+    local resultado=PASS
+    if [ "$rc" -ne 0 ]; then
+        resultado=FAIL
+        fallos=$((fallos + 1))
+        gate_fallo=1
+    fi
+    echo "STEP-RESULT gate=$gate cold=$frio duration_s=$(segundos "$t0" "$t1") result=$resultado cmd=$1"
+    python3 - "$gate" "$perfil" "$log" <<'PYEOF'
+import re, sys
+
+gate, perfil, ruta = sys.argv[1], sys.argv[2], sys.argv[3]
+etiquetas = {"src/lib.rs": "lib", "src/main.rs": "bin"}
+actual = None
+for linea in open(ruta, errors="replace"):
+    m = re.search(r"Running (?:unittests |tests/)(\S+) \(", linea)
+    if m:
+        ruta_src = m.group(1)
+        actual = etiquetas.get(ruta_src)
+        if actual is None:
+            nombre = ruta_src.rsplit("/", 1)[-1]
+            actual = nombre[:-3] if nombre.endswith(".rs") else nombre
+        continue
+    if linea.startswith("   Doc-tests"):
+        actual = "doc"
+        continue
+    m = re.search(
+        r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored; "
+        r"(\d+) measured; (\d+) filtered out; finished in ([\d.]+)s", linea)
+    if m and actual:
+        p, f, i, me, fo, ex = m.groups()
+        print(f"TEST-RESULT gate={gate} profile={perfil} target={actual} "
+              f"passed={p} failed={f} ignored={i} measured={me} "
+              f"filtered_out={fo} exec_s={ex}")
+        actual = None
+PYEOF
+    return "$rc"
 }
 
 # run_case <gate> <nombre> <codigo-esperado> <salida-stdout> <args...>
@@ -137,15 +200,22 @@ g0() {
     fi
     if [ "$gate_fallo" -eq 0 ]; then
         # Tests puros/rápidos por selección, sin mover ninguno: subconjunto
-        # --lib medido el 2026-12-18 (scene/film/estilo/sonido/render/
-        # tramite/tomas: ~13 s de ejecución en caliente). Quedan fuera, a
-        # propósito: guide/package/modulos/recibida (generan media; en
-        # debug suman >190 s: van a g2/g3), los tests del binario y el
-        # barrido de planner en src/tests.rs (van a g1/g2 en release), y
-        # los 24 release-only ignorados en debug (cfg_attr en film/planner).
-        # La suite debug completa NO es rápida: medida en frío, 339.65 s.
-        run_step g0 debug cargo test --locked --lib -- \
-            scene:: film:: estilo:: sonido:: render:: tramite:: tomas:: || true
+        # --lib con los nombres de módulo reales (scene/film/style/sound/
+        # render/processing/takes). Hasta SAI-050 los filtros iban en
+        # español (estilo/sonido/tramite/tomas) y casaban 0 tests: g0
+        # ejecutaba solo scene+film+render (60 passed). Medido el
+        # 2026-12-18 (SAI-050, en caliente, por módulo): scene 26 en
+        # 0.01 s, film 27+10 ignorados en 5.50 s, style 4 en 0.80 s,
+        # sound 7 en 1.33 s, render 7 en 1.67 s, processing 10 en 5.13 s
+        # y takes 1+4 ignorados en 0.06 s: 82 passed / 14 ignored.
+        # Quedan fuera, a propósito: guide/package/modulos/recibida
+        # (generan media; en debug suman >190 s: van a g2/g3), los tests
+        # del binario y el barrido de planner en src/tests.rs (van a
+        # g1/g2 en release), y los release-only ignorados en debug
+        # (cfg_attr en film/planner/takes). La suite debug completa NO
+        # es rápida: medida en frío (SAI-038), 339.65 s.
+        run_test_step g0 debug cargo test --locked --lib -- \
+            scene:: film:: style:: sound:: render:: processing:: takes:: || true
     fi
     t1=$(ahora_ns)
     local resultado=PASS
@@ -159,7 +229,7 @@ g1() {
     frio=$(es_frio release)
     t0=$(ahora_ns)
     gate_fallo=0
-    run_step g1 release cargo test --release --locked -- "$@" || true
+    run_test_step g1 release cargo test --release --locked -- "$@" || true
     t1=$(ahora_ns)
     local resultado=PASS
     [ "$gate_fallo" -ne 0 ] && resultado=FAIL
@@ -211,7 +281,7 @@ g2() {
     frio=$(es_frio release)
     t0=$(ahora_ns)
     gate_fallo=0
-    run_step g2 release cargo test --release --locked || true
+    run_test_step g2 release cargo test --release --locked || true
     if [ "$gate_fallo" -eq 0 ]; then
         run_step g2 release cargo build --release --locked || true
     fi
