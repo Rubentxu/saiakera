@@ -28,3 +28,7 @@ The authoring skill now separates director workflow from capability routing and 
 ## Phase 6 academy consolidation
 
 The course manifest indexes nine lessons and a final production with a shared catalog, narrative timeline, visual intent and evidence template. The station and road compositions are reused, not duplicated. The course manifest and visual bible are educational documents, not native engine inputs. Runtime validation, integrated montage and pilot remain NOT_RUN.
+
+## Phase 8 verification
+
+At revision 94529096, independent JSON reconstruction of eight academy compositions matched their originals after sorting instance IDs and object keys (8/8). This is structural evidence only; ordering may affect rendering and engine validation was not run. Added a Rust parity regression, output bound, malformed inverse rejection and local gate `bash scripts/verify-cinematic-academy.sh`. Cargo/rustc unavailable in review environment; remote git checkout network unavailable. Build, tests, video and agent pilot NOT_RUN. No release or backlog mutation. Remaining gaps: typed composition SDK, MCP, automatic impact, approved-take integration, full montage and release verification.
