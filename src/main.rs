@@ -30,13 +30,183 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 fn emit(value: impl serde::Serialize) -> Result<(), Box<dyn Error>> {
     serde_json::to_writer_pretty(io::stdout().lock(), &value)?;
     println!();
     Ok(())
+}
+
+/// Bytes máximos de un fichero de entrada JSON o de texto que la CLI
+/// lee antes de deserializar (SAI-039 AC1). 16 MiB queda muy por
+/// encima de cualquier declaración legítima actual (el ejemplo
+/// mayor, `el-paso-ensayo.json`, ocupa ~16 KiB) y acota la memoria
+/// que una entrada hostil puede forzar antes de tocar el contrato.
+const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Código estable (tipo «entrada»): la entrada supera
+/// [`MAX_INPUT_BYTES`] y se rechaza antes de deserializar.
+const INPUT_TOO_LARGE: &str = "input_too_large";
+/// Código estable (tipo «entrada»): el fichero no se puede leer o
+/// no cumple el contrato JSON declarado.
+const INVALID_INPUT: &str = "invalid_input";
+/// Código estable (tipo «presupuesto»): la operación exigiría más
+/// muestras que el presupuesto explícito [`MAX_SAMPLES`].
+const SAMPLE_BUDGET_EXCEEDED: &str = "sample_budget_exceeded";
+/// Código estable (tipo «restricciones»): la entrada se lee y cabe
+/// en el presupuesto, pero incumple una restricción declarada.
+const CONSTRAINT_VIOLATION: &str = "constraint_violation";
+
+/// Presupuesto explícito de muestras del plano v1 (SAI-039 AC2):
+/// fotogramas × candidatas. Es el producto de los máximos que
+/// `Brief::validate` ya imponía por separado (240 fotogramas y 24
+/// candidatas), hecho explícito como presupuesto único: ninguna
+/// entrada válida hasta hoy lo supera (5760 muestras), así que
+/// ningún veredicto legítimo cambia; lo que cambia es que el
+/// exceso se nombra y se rechaza antes de evaluar.
+const MAX_SAMPLES: u64 = 240 * 24;
+
+/// Error de entrada de la CLI con código estable (SAI-039 AC3),
+/// con la misma forma serializada que los errores de módulo:
+/// `{"error": {"code", "message", "path"}}` por stderr, salida 1.
+#[derive(Debug, Clone)]
+struct EntradaError {
+    /// Código estable, legible sin interpretar texto humano.
+    code: &'static str,
+    /// Explicación para la persona que lee el error.
+    message: String,
+    /// Ruta del dato que falla (fichero o campo JSON).
+    path: Option<String>,
+}
+impl EntradaError {
+    fn en(code: &'static str, message: String, path: impl Into<String>) -> Self {
+        Self {
+            code,
+            message,
+            path: Some(path.into()),
+        }
+    }
+}
+impl std::fmt::Display for EntradaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.path {
+            Some(p) => write!(f, "{}: {} ({})", self.code, self.message, p),
+            None => write!(f, "{}: {}", self.code, self.message),
+        }
+    }
+}
+impl Error for EntradaError {}
+impl Serialize for EntradaError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            error: Detail<'a>,
+        }
+        #[derive(Serialize)]
+        struct Detail<'a> {
+            code: &'a str,
+            message: &'a str,
+            path: Option<&'a str>,
+        }
+        Body {
+            error: Detail {
+                code: self.code,
+                message: &self.message,
+                path: self.path.as_deref(),
+            },
+        }
+        .serialize(serializer)
+    }
+}
+
+/// Lee un fichero acotado a `max_bytes`: lee como mucho un byte más
+/// del límite y, si hay más, rechaza con [`INPUT_TOO_LARGE`] sin
+/// haber deserializado nada (SAI-039 AC1). Un fallo de lectura se
+/// nombra [`INVALID_INPUT`], nunca como presupuesto.
+fn leer_bytes_acotado(ruta: &Path, max_bytes: u64) -> Result<Vec<u8>, EntradaError> {
+    let en_fichero =
+        |mensaje: String| EntradaError::en(INVALID_INPUT, mensaje, ruta.display().to_string());
+    let mut fichero = fs::File::open(ruta)
+        .map_err(|e| en_fichero(format!("No se puede leer {}: {e}", ruta.display())))?;
+    let mut bytes = Vec::new();
+    Read::take(&mut fichero, max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| en_fichero(format!("No se puede leer {}: {e}", ruta.display())))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(EntradaError::en(
+            INPUT_TOO_LARGE,
+            format!(
+                "{} supera el máximo de {max_bytes} bytes de entrada",
+                ruta.display()
+            ),
+            ruta.display().to_string(),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Lee un fichero de entrada con el tope general [`MAX_INPUT_BYTES`].
+fn leer_bytes(ruta: &Path) -> Result<Vec<u8>, EntradaError> {
+    leer_bytes_acotado(ruta, MAX_INPUT_BYTES)
+}
+
+/// Lee y deserializa un JSON ya acotado por [`leer_bytes_acotado`]:
+/// el tamaño se comprueba antes de parsear, así que un fichero
+/// sobredimensionado se rechaza como [`INPUT_TOO_LARGE`] aunque su
+/// contenido tampoco fuera JSON válido.
+fn leer_json_acotado<T: serde::de::DeserializeOwned>(
+    ruta: &Path,
+    max_bytes: u64,
+) -> Result<T, EntradaError> {
+    let bytes = leer_bytes_acotado(ruta, max_bytes)?;
+    serde_json::from_slice(&bytes).map_err(|e| {
+        EntradaError::en(
+            INVALID_INPUT,
+            format!("{} no cumple el contrato: {e}", ruta.display()),
+            ruta.display().to_string(),
+        )
+    })
+}
+
+/// Lee y deserializa un JSON con el tope general [`MAX_INPUT_BYTES`].
+fn leer_json<T: serde::de::DeserializeOwned>(ruta: &Path) -> Result<T, EntradaError> {
+    leer_json_acotado(ruta, MAX_INPUT_BYTES)
+}
+
+/// Presupuesto explícito de muestras de un plano v1 (SAI-039 AC2):
+/// `frames × candidatas` no puede superar [`MAX_SAMPLES`]. Se
+/// comprueba antes que las restricciones concretas, así que el
+/// exceso de cómputo se nombra como presupuesto y no como
+/// restricción; dentro del presupuesto, `validate` sigue siendo
+/// quien nombra las restricciones incumplidas.
+fn presupuesto_muestras(b: &Brief) -> Result<(), EntradaError> {
+    let muestras = u64::from(b.frames) * b.candidate_ends_cm.len() as u64;
+    if muestras > MAX_SAMPLES {
+        return Err(EntradaError::en(
+            SAMPLE_BUDGET_EXCEEDED,
+            format!(
+                "la operación exige {muestras} muestras ({} fotogramas × {} candidatas) \
+                 y el presupuesto explícito es {MAX_SAMPLES}",
+                b.frames,
+                b.candidate_ends_cm.len()
+            ),
+            "$.candidate_ends_cm",
+        ));
+    }
+    Ok(())
+}
+
+/// Carga un plano v1 acotado (SAI-039): bytes antes de deserializar,
+/// presupuesto de muestras antes de evaluar y restricciones con su
+/// código estable [`CONSTRAINT_VIOLATION`] en vez del mensaje suelto.
+fn cargar_brief(ruta: &Path) -> Result<Brief, Box<dyn Error>> {
+    let b: Brief = leer_json(ruta)?;
+    presupuesto_muestras(&b)?;
+    b.validate()
+        .map_err(|e| EntradaError::en(CONSTRAINT_VIOLATION, e, ruta.display().to_string()))?;
+    Ok(b)
 }
 
 /// Directorio de la caché de medidas cuando `--cache` va sin valor.
@@ -611,14 +781,14 @@ fn resolver_clip_glb(time: f32, clip: Option<usize>) -> Option<usize> {
 /// rechazo de lectura o de contrato no nombra a ningún recurso: la
 /// declaración todavía no es un sujeto del que hablar.
 fn leer_declaracion(declaracion: &Path) -> Result<scene::Subject, Box<dyn Error>> {
-    let bytes = fs::read(declaracion).map_err(|e| {
-        format!(
-            "No se puede leer la declaración del sujeto {}: {e}",
-            declaracion.display()
+    let bytes = leer_bytes(declaracion)?;
+    let subject: scene::Subject = serde_json::from_slice(&bytes).map_err(|e| {
+        EntradaError::en(
+            INVALID_INPUT,
+            format!("La declaración del sujeto no cumple el contrato: {e}"),
+            declaracion.display().to_string(),
         )
     })?;
-    let subject: scene::Subject = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("La declaración del sujeto no cumple el contrato: {e}"))?;
     subject.validate()?;
     Ok(subject)
 }
@@ -647,18 +817,33 @@ fn leer_recurso_glb(
             None => declared.to_path_buf(),
         }
     };
-    fs::read(&resolved).map_err(|e| {
-        scene::glb::GlbError::new(
+    // SAI-039 AC1: el recurso se lee acotado al presupuesto de bytes
+    // del propio importador GLB, antes de parsear nada; el exceso se
+    // nombra con el código de presupuesto ya existente.
+    let max_bytes = scene::glb::GlbBudget::default().max_bytes as u64;
+    match leer_bytes_acotado(&resolved, max_bytes) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) if e.code == INPUT_TOO_LARGE => Err(scene::glb::GlbError::new(
+            subject.id.clone(),
+            scene::glb::GLB_OVER_BUDGET,
+            format!(
+                "el recurso local {} supera el presupuesto de {max_bytes} bytes",
+                resolved.display()
+            ),
+        )
+        .into()),
+        Err(e) => Err(scene::glb::GlbError::new(
             subject.id.clone(),
             scene::glb::GLB_IO,
             format!(
-                "no se puede leer el recurso local {} (declarado {path:?} junto a {}): {e}",
+                "no se puede leer el recurso local {} (declarado {path:?} junto a {}): {}",
                 resolved.display(),
-                declaracion.display()
+                declaracion.display(),
+                e.message
             ),
         )
-        .into()
-    })
+        .into()),
+    }
 }
 
 /// Lee la declaración de un sujeto, la valida y la mide en la vista
@@ -920,14 +1105,28 @@ fn ciego_apariencia(flags: &CiegoFlags) -> Result<render::Apariencia, Box<dyn Er
 /// Lee el documento de ensayo de `construir`/`resto`; su contrato
 /// lo valida la API al construir (`invalid_scene` y afines).
 fn cargar_ensayo(ruta: &str) -> Result<modulos::ensayo::Ensayo, Box<dyn Error>> {
-    let bytes = fs::read(ruta).map_err(|e| format!("No se puede leer el ensayo {ruta}: {e}"))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|e| format!("El ensayo {ruta} no cumple el contrato: {e}").into())
+    let bytes = leer_bytes(Path::new(ruta))?;
+    let ensayo: modulos::ensayo::Ensayo = serde_json::from_slice(&bytes).map_err(|e| {
+        EntradaError::en(
+            INVALID_INPUT,
+            format!("El ensayo {ruta} no cumple el contrato: {e}"),
+            ruta.to_string(),
+        )
+    })?;
+    Ok(ensayo)
 }
 
 /// Lee el texto libre de `respuesta`/`comparar` desde un fichero.
 fn leer_texto_ciego(ruta: &str, que: &str) -> Result<String, Box<dyn Error>> {
-    fs::read_to_string(ruta).map_err(|e| format!("No se puede leer {que} {ruta}: {e}").into())
+    let bytes = leer_bytes(Path::new(ruta))?;
+    let texto = String::from_utf8(bytes).map_err(|e| {
+        EntradaError::en(
+            INVALID_INPUT,
+            format!("{que} {ruta} no es texto UTF-8: {e}"),
+            ruta.to_string(),
+        )
+    })?;
+    Ok(texto)
 }
 
 fn clock_name(clock: film::Clock) -> &'static str {
@@ -1033,8 +1232,14 @@ fn run_note(
     budget_override: Option<usize>,
 ) -> Result<NoteReport, Box<dyn Error>> {
     let f = film::load(pelicula)?;
-    let note: DirectorNote = serde_json::from_slice(&fs::read(nota_path)?)
-        .map_err(|e| format!("La nota no cumple el contrato: {e}"))?;
+    let note: DirectorNote =
+        serde_json::from_slice(&leer_bytes(Path::new(nota_path))?).map_err(|e| {
+            EntradaError::en(
+                INVALID_INPUT,
+                format!("La nota no cumple el contrato: {e}"),
+                nota_path.to_string(),
+            )
+        })?;
     if note.version != 1 {
         return Err("La nota debe declarar version 1".into());
     }
@@ -1187,8 +1392,14 @@ fn run_note(
         });
     }
     if let Some(path) = recorded_path {
-        let recorded: RecordedProposals = serde_json::from_slice(&fs::read(path)?)
-            .map_err(|e| format!("Las respuestas registradas no cumplen el contrato: {e}"))?;
+        let recorded: RecordedProposals =
+            serde_json::from_slice(&leer_bytes(path)?).map_err(|e| {
+                EntradaError::en(
+                    INVALID_INPUT,
+                    format!("Las respuestas registradas no cumplen el contrato: {e}"),
+                    path.display().to_string(),
+                )
+            })?;
         if recorded.version != 1 {
             return Err("Las respuestas registradas deben declarar version 1".into());
         }
@@ -1645,18 +1856,30 @@ fn abrir_autorizacion(
                 }
                 .into());
             }
+            let libro_bytes = leer_bytes_acotado(&ruta, MAX_INPUT_BYTES).map_err(|e| {
+                autorizacion::AutorizacionError {
+                    code: if e.code == INPUT_TOO_LARGE {
+                        INPUT_TOO_LARGE
+                    } else {
+                        autorizacion::ALMACEN_INVALIDO
+                    },
+                    message: e.message,
+                    path: Some(ruta.display().to_string()),
+                }
+            })?;
+            let libro_texto =
+                String::from_utf8(libro_bytes).map_err(|e| autorizacion::AutorizacionError {
+                    code: autorizacion::ALMACEN_INVALIDO,
+                    message: format!("El libro local no es texto UTF-8: {e}"),
+                    path: Some(ruta.display().to_string()),
+                })?;
             let libro: autorizacion::LibroSimulado =
-                serde_json::from_str(&fs::read_to_string(&ruta).map_err(|e| {
+                serde_json::from_str(&libro_texto).map_err(|e| {
                     autorizacion::AutorizacionError {
                         code: autorizacion::ALMACEN_INVALIDO,
-                        message: format!("No se pudo leer el libro local: {e}"),
+                        message: format!("El libro local no cumple el contrato: {e}"),
                         path: Some(ruta.display().to_string()),
                     }
-                })?)
-                .map_err(|e| autorizacion::AutorizacionError {
-                    code: autorizacion::ALMACEN_INVALIDO,
-                    message: format!("El libro local no cumple el contrato: {e}"),
-                    path: Some(ruta.display().to_string()),
                 })?;
             libro.tope
         }
@@ -1767,10 +1990,19 @@ fn tramite_ruta_resuelta(base: &Path, ruta: &Path) -> PathBuf {
 /// esquema, con el `TramiteError` estructurado (1) si el fichero
 /// no se puede leer o no cumple el contrato.
 fn tramite_leer_declaracion(ruta: &Path) -> Result<TramiteDeclaracion, tramite::TramiteError> {
-    let texto = fs::read_to_string(ruta).map_err(|e| tramite::TramiteError {
+    let bytes = leer_bytes_acotado(ruta, MAX_INPUT_BYTES).map_err(|e| tramite::TramiteError {
+        code: if e.code == INPUT_TOO_LARGE {
+            INPUT_TOO_LARGE
+        } else {
+            tramite::INVALID_ARGUMENT
+        },
+        message: e.message,
+        path: Some(ruta.display().to_string()),
+    })?;
+    let texto = String::from_utf8(bytes).map_err(|e| tramite::TramiteError {
         code: tramite::INVALID_ARGUMENT,
         message: format!(
-            "No se puede leer la declaración de trámite {}: {e}",
+            "La declaración de trámite {} no es texto UTF-8: {e}",
             ruta.display()
         ),
         path: Some(ruta.display().to_string()),
@@ -2485,12 +2717,15 @@ fn montaje_banderas_normalizacion(valor: &str) -> Result<(bool, bool, bool), Box
 /// Lee la declaración del operador de `montaje construir` y
 /// comprueba su esquema antes de medir nada.
 fn montaje_leer_declaracion(ruta: &Path) -> Result<MontajeDeclaracion, Box<dyn Error>> {
-    let bytes = fs::read(ruta)
-        .map_err(|e| format!("No se puede leer la declaración {}: {e}", ruta.display()))?;
+    let bytes = leer_bytes(ruta)?;
     let declaracion: MontajeDeclaracion = serde_json::from_slice(&bytes).map_err(|e| {
-        format!(
-            "La declaración {} no cumple el contrato: {e}",
-            ruta.display()
+        EntradaError::en(
+            INVALID_INPUT,
+            format!(
+                "La declaración {} no cumple el contrato: {e}",
+                ruta.display()
+            ),
+            ruta.display().to_string(),
         )
     })?;
     if declaracion.schema != MONTAJE_DECLARACION_SCHEMA {
@@ -2740,12 +2975,15 @@ fn validar_banderas_entorno(sub: &str, flags: &EntornoFlags) -> Result<(), Box<d
 /// Lee la declaración del operador de `entorno componer` y
 /// comprueba su esquema antes de medir nada.
 fn entorno_leer_declaracion(ruta: &Path) -> Result<EntornoDeclaracion, Box<dyn Error>> {
-    let bytes = fs::read(ruta)
-        .map_err(|e| format!("No se puede leer la declaración {}: {e}", ruta.display()))?;
+    let bytes = leer_bytes(ruta)?;
     let declaracion: EntornoDeclaracion = serde_json::from_slice(&bytes).map_err(|e| {
-        format!(
-            "La declaración {} no cumple el contrato: {e}",
-            ruta.display()
+        EntradaError::en(
+            INVALID_INPUT,
+            format!(
+                "La declaración {} no cumple el contrato: {e}",
+                ruta.display()
+            ),
+            ruta.display().to_string(),
         )
     })?;
     if declaracion.schema != ENTORNO_DECLARACION_SCHEMA {
@@ -2949,10 +3187,14 @@ fn entorno_cargar_informe(
     ruta: &Path,
 ) -> Result<modulos::entorno::CompositionReport, Box<dyn Error>> {
     use modulos::entorno as ent;
-    let bytes = fs::read(ruta)
-        .map_err(|e| format!("No se puede leer el informe {}: {e}", ruta.display()))?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("El informe {} no es JSON válido: {e}", ruta.display()))?;
+    let bytes = leer_bytes(ruta)?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+        EntradaError::en(
+            INVALID_INPUT,
+            format!("El informe {} no es JSON válido: {e}", ruta.display()),
+            ruta.display().to_string(),
+        )
+    })?;
     let objeto = value.as_object().ok_or_else(|| -> Box<dyn Error> {
         format!(
             "El informe {} no es un objeto JSON de composición",
@@ -3531,14 +3773,8 @@ fn run() -> Result<bool, Box<dyn Error>> {
         if pos.len() != 2 {
             return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
         }
-        let catalogo_bytes = fs::read(&pos[0])
-            .map_err(|e| format!("No se puede leer el catálogo {}: {e}", pos[0]))?;
-        let catalogo: peticion::CatalogoProveedor = serde_json::from_slice(&catalogo_bytes)
-            .map_err(|e| format!("El catálogo {} no cumple el contrato: {e}", pos[0]))?;
-        let solicitud_bytes = fs::read(&pos[1])
-            .map_err(|e| format!("No se puede leer la solicitud {}: {e}", pos[1]))?;
-        let solicitud: peticion::Solicitud = serde_json::from_slice(&solicitud_bytes)
-            .map_err(|e| format!("La solicitud {} no cumple el contrato: {e}", pos[1]))?;
+        let catalogo: peticion::CatalogoProveedor = leer_json(Path::new(&pos[0]))?;
+        let solicitud: peticion::Solicitud = leer_json(Path::new(&pos[1]))?;
         let fecha_referencia = fecha.unwrap_or_else(hoy_utc_aaaa_mm_dd);
         let plan = peticion::preparar(&catalogo, &solicitud, &fecha_referencia)?;
         emit(&plan)?;
@@ -3571,10 +3807,14 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 );
             }
         };
-        let solicitud_bytes =
-            fs::read(&solicitud_ruta).map_err(|e| presupuesto::PresupuestoError {
-                code: presupuesto::INVALID_ARGUMENT,
-                message: format!("No se puede leer la solicitud {solicitud_ruta}: {e}"),
+        let solicitud_bytes = leer_bytes_acotado(Path::new(&solicitud_ruta), MAX_INPUT_BYTES)
+            .map_err(|e| presupuesto::PresupuestoError {
+                code: if e.code == INPUT_TOO_LARGE {
+                    INPUT_TOO_LARGE
+                } else {
+                    presupuesto::INVALID_ARGUMENT
+                },
+                message: e.message,
                 path: Some(solicitud_ruta.clone()),
             })?;
         let solicitud: presupuesto::SolicitudComparacion = serde_json::from_slice(&solicitud_bytes)
@@ -3647,10 +3887,14 @@ fn run() -> Result<bool, Box<dyn Error>> {
                     return Err(uso.into());
                 }
                 let almacen = abrir_autorizacion(Path::new(&pos[1]), flags.tope.as_ref())?;
-                let intencion_bytes =
-                    fs::read(&pos[2]).map_err(|e| autorizacion::AutorizacionError {
-                        code: autorizacion::INVALID_ARGUMENT,
-                        message: format!("No se puede leer la intención {}: {e}", pos[2]),
+                let intencion_bytes = leer_bytes_acotado(Path::new(&pos[2]), MAX_INPUT_BYTES)
+                    .map_err(|e| autorizacion::AutorizacionError {
+                        code: if e.code == INPUT_TOO_LARGE {
+                            INPUT_TOO_LARGE
+                        } else {
+                            autorizacion::INVALID_ARGUMENT
+                        },
+                        message: e.message,
                         path: Some(pos[2].clone()),
                     })?;
                 let intencion: autorizacion::IdentidadIntencion =
@@ -4250,8 +4494,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "inspect" | "plan" | "check") {
         let (cache_dir, pos) = split_cache(&args[1..])?;
-        let b: Brief = serde_json::from_slice(&fs::read(pos.first().ok_or("Falta la escena")?)?)?;
-        b.validate()?;
+        let b = cargar_brief(Path::new(pos.first().ok_or("Falta la escena")?))?;
         let cache = cache_dir.map(MeasureCache::open);
         match (command, pos.len()) {
             ("inspect", 1) => {
@@ -4271,7 +4514,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 return Ok(plan.status != "unsatisfied");
             }
             ("check", 2) => {
-                let p: Patch = serde_json::from_slice(&fs::read(&pos[1])?)?;
+                let p: Patch = leer_json(Path::new(&pos[1]))?;
                 let result = match &cache {
                     Some(c) => b.check_cached(&p, c)?,
                     None => b.check(&p)?,
@@ -4295,8 +4538,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         emit(&report)?;
         return Ok(true);
     }
-    let b: Brief = serde_json::from_slice(&fs::read(args.get(1).ok_or("Falta la escena")?)?)?;
-    b.validate()?;
+    let b = cargar_brief(Path::new(args.get(1).ok_or("Falta la escena")?))?;
     match (command, args.len()) {
         ("still", 3 | 4) => {
             let frame = args[2].parse::<u16>()?;
@@ -4305,7 +4547,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
             }
             // Permite ver el fallo incluso si la alternativa no cumple los umbrales.
             let end = if let Some(path) = args.get(3) {
-                let p: Patch = serde_json::from_slice(&fs::read(path)?)?;
+                let p: Patch = leer_json(Path::new(path))?;
                 b.check(&p)?.end_cm
             } else {
                 b.camera_end_cm
@@ -4316,7 +4558,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
         ("rgb", 2 | 3) => {
             let end = if let Some(path) = args.get(2) {
-                let p: Patch = serde_json::from_slice(&fs::read(path)?)?;
+                let p: Patch = leer_json(Path::new(path))?;
                 let e = b.check(&p)?;
                 if !e.passed {
                     return Err("El parche incumple las reglas".into());
@@ -4390,7 +4632,10 @@ None => match e.downcast_ref::<tramite::TramiteError>() {
 Some(t) => json!(t),
 None => match e.downcast_ref::<modulos::entorno::EntornoError>() {
 Some(en) => json!(en),
+None => match e.downcast_ref::<EntradaError>() {
+Some(en) => json!(en),
 None => json!({"error": e.to_string()}),
+},
 },
 },
 }
@@ -8078,5 +8323,116 @@ mod entorno_wiring_tests {
             .unwrap()
             .is_none()
         );
+    }
+}
+
+/// SAI-039: límites de entrada de la CLI cableados en `main`.
+#[cfg(test)]
+mod limites_tests {
+    use super::*;
+
+    fn temporal(nombre: &str, contenido: &str) -> PathBuf {
+        // Bajo el directorio de compilación, no en el temporal del
+        // sistema: esta suite se ejecuta con `/tmp` al 100 %.
+        let base = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
+        let dir = base.join("sai039-fixtures");
+        fs::create_dir_all(&dir).expect("crear el directorio de fixtures");
+        let ruta = dir.join(format!("{nombre}-{}", std::process::id()));
+        fs::write(&ruta, contenido).expect("escribir fixture temporal");
+        ruta
+    }
+
+    fn puerto() -> Brief {
+        serde_json::from_str(include_str!("../examples/puerto.json"))
+            .expect("leer el ejemplo de Puerto")
+    }
+
+    // El `Box` es la forma de los errores que devuelve `cargar_brief`.
+    #[allow(clippy::borrowed_box)]
+    fn codigo_de(err: &Box<dyn Error>) -> &'static str {
+        err.downcast_ref::<EntradaError>()
+            .expect("error de entrada estructurado")
+            .code
+    }
+
+    #[test]
+    fn sobredimensionado_se_rechaza_antes_de_parsear() {
+        // El contenido no es JSON válido: si se parseara antes de
+        // acotar, el código sería `invalid_input`. El tope de prueba
+        // es minúsculo para no fabricar 16 MiB en la suite; la ruta
+        // de producción pasa por el mismo `leer_bytes_acotado`.
+        let ruta = temporal(
+            "grande",
+            "esto no es JSON y ocupa más que el límite de prueba",
+        );
+        let err = leer_json_acotado::<serde_json::Value>(&ruta, 8).unwrap_err();
+        assert_eq!(err.code, INPUT_TOO_LARGE);
+        assert_ne!(err.code, INVALID_INPUT);
+        assert!(err.message.contains("bytes"), "{err}");
+        let _ = fs::remove_file(&ruta);
+    }
+
+    #[test]
+    fn presupuesto_de_muestras_explicito_en_el_limite_y_encima() {
+        let mut b = puerto();
+        b.frames = 240;
+        b.candidate_ends_cm = vec![550; 24];
+        // 240 × 24 = 5760 = MAX_SAMPLES: dentro del presupuesto.
+        assert!(presupuesto_muestras(&b).is_ok());
+        b.candidate_ends_cm = vec![550; 25];
+        // 240 × 25 = 6000 > 5760: fuera, con su código estable.
+        let err = presupuesto_muestras(&b).unwrap_err();
+        assert_eq!(err.code, SAMPLE_BUDGET_EXCEEDED);
+        assert!(err.message.contains("6000"), "{err}");
+        assert!(err.message.contains("5760"), "{err}");
+    }
+
+    #[test]
+    fn entrada_presupuesto_y_restricciones_se_distinguen() {
+        // Entrada: JSON roto (ni siquiera deserializa).
+        let rota = temporal("rota", "{\"version\":");
+        let err_entrada = cargar_brief(&rota).unwrap_err();
+        assert_eq!(codigo_de(&err_entrada), INVALID_INPUT);
+
+        // Presupuesto: deserializa, pero exige 6000 muestras > 5760.
+        let mut b = puerto();
+        b.frames = 240;
+        b.candidate_ends_cm = vec![550; 25];
+        let sobre = temporal("sobre", &serde_json::to_string(&b).unwrap());
+        let err_presupuesto = cargar_brief(&sobre).unwrap_err();
+        assert_eq!(codigo_de(&err_presupuesto), SAMPLE_BUDGET_EXCEEDED);
+
+        // Restricciones: cabe en el presupuesto (120 × 11) pero la
+        // frecuencia declarada no vale.
+        let mut b = puerto();
+        b.fps = 0;
+        let restringida = temporal("restringida", &serde_json::to_string(&b).unwrap());
+        let err_restricciones = cargar_brief(&restringida).unwrap_err();
+        assert_eq!(codigo_de(&err_restricciones), CONSTRAINT_VIOLATION);
+
+        // Los tres códigos son distintos y viajan en la forma
+        // estructurada habitual: {"error": {"code", ...}}.
+        let codigos = [INVALID_INPUT, SAMPLE_BUDGET_EXCEEDED, CONSTRAINT_VIOLATION];
+        assert_ne!(codigos[0], codigos[1]);
+        assert_ne!(codigos[1], codigos[2]);
+        assert_ne!(codigos[0], codigos[2]);
+        for (err, esperado) in [
+            (&err_entrada, INVALID_INPUT),
+            (&err_presupuesto, SAMPLE_BUDGET_EXCEEDED),
+            (&err_restricciones, CONSTRAINT_VIOLATION),
+        ] {
+            let estructura = err
+                .downcast_ref::<EntradaError>()
+                .expect("error de entrada estructurado");
+            let valor = serde_json::to_value(estructura).unwrap();
+            assert_eq!(valor["error"]["code"], esperado);
+            assert!(valor["error"]["message"].is_string());
+            assert!(valor["error"]["path"].is_string());
+        }
+        for ruta in [rota, sobre, restringida] {
+            let _ = fs::remove_file(ruta);
+        }
     }
 }
