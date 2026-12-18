@@ -1,3 +1,4 @@
+mod autorizacion;
 mod diagnose;
 mod estilo;
 mod film;
@@ -1452,6 +1453,237 @@ fn split_presupuesto(args: &[String]) -> Result<PresupuestoSplit, Box<dyn Error>
     Ok((fecha, simulada, positional))
 }
 
+/// Banderas del comando `autorizacion` (SAI-033), ya separadas de
+/// los posicionales. La primera posicional es la suboperación
+/// (`abrir`, `autorizar`, `enviar`, `conciliar`, `cancelar` o
+/// `estado`); el despacho admite en cada una solo sus banderas.
+struct AutorizacionFlags {
+    tope: Option<presupuesto::Importe>,
+    fecha: Option<String>,
+    cliente: String,
+    proveedor: Option<String>,
+    motivo: Option<String>,
+    resultado: Option<String>,
+    respuesta: Option<String>,
+    positional: Vec<String>,
+}
+
+/// Lee `CANTIDAD:UNIDAD` (p. ej. `20:creditos`) como el tope del
+/// libro. Sin dos puntos, con cantidad no numérica o unidad vacía
+/// es uso inválido (1), nunca un número pelado silencioso.
+fn parse_tope_autorizacion(texto: &str) -> Result<presupuesto::Importe, Box<dyn Error>> {
+    let (cantidad, unidad) = texto.split_once(':').ok_or_else(|| {
+        format!("El tope «{texto}» no tiene la forma CANTIDAD:UNIDAD (p. ej. 20:creditos)")
+    })?;
+    let cantidad: u64 = cantidad
+        .trim()
+        .parse()
+        .map_err(|_| format!("La cantidad del tope «{texto}» no es un entero no negativo"))?;
+    if unidad.is_empty() || unidad.chars().any(|c| c.is_whitespace()) {
+        return Err(format!("La unidad del tope «{texto}» está vacía o contiene espacios").into());
+    }
+    Ok(presupuesto::Importe {
+        cantidad,
+        unidad: unidad.to_string(),
+    })
+}
+
+fn split_autorizacion(args: &[String]) -> Result<AutorizacionFlags, Box<dyn Error>> {
+    let mut flags = AutorizacionFlags {
+        tope: None,
+        fecha: None,
+        cliente: "cli".to_string(),
+        proveedor: None,
+        motivo: None,
+        resultado: None,
+        respuesta: None,
+        positional: Vec::new(),
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        let nombre = [
+            "--tope",
+            "--fecha",
+            "--cliente",
+            "--proveedor",
+            "--motivo",
+            "--resultado",
+            "--respuesta",
+        ]
+        .iter()
+        .find(|op| arg == **op || arg.starts_with(&format!("{op}=")));
+        let Some(nombre) = nombre else {
+            if arg.starts_with("--") {
+                return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+            }
+            flags.positional.push(arg.clone());
+            i += 1;
+            continue;
+        };
+        let valor: String = if arg == *nombre {
+            i += 1;
+            let valor = args
+                .get(i)
+                .ok_or_else(|| format!("Falta el valor en {nombre}=..."))?;
+            valor.clone()
+        } else {
+            let valor = arg.strip_prefix(&format!("{nombre}=")).unwrap_or("");
+            if valor.is_empty() {
+                return Err(format!("Falta el valor en {nombre}=...").into());
+            }
+            valor.to_string()
+        };
+        let destino = match *nombre {
+            "--tope" => {
+                if flags.tope.is_some() {
+                    return Err("La opción --tope solo puede aparecer una vez".into());
+                }
+                flags.tope = Some(parse_tope_autorizacion(&valor)?);
+                i += 1;
+                continue;
+            }
+            "--fecha" => &mut flags.fecha,
+            "--cliente" => {
+                flags.cliente = valor;
+                i += 1;
+                continue;
+            }
+            "--proveedor" => &mut flags.proveedor,
+            "--motivo" => &mut flags.motivo,
+            "--resultado" => &mut flags.resultado,
+            _ => &mut flags.respuesta,
+        };
+        if destino.is_some() {
+            return Err(format!("La opción {nombre} solo puede aparecer una vez").into());
+        }
+        *destino = Some(valor);
+        i += 1;
+    }
+    Ok(flags)
+}
+
+/// Respuesta programada del doble falso que declara la CLI en
+/// `enviar --proveedor=`. Es un simulador local: la respuesta se
+/// programa por bandera porque el proveedor vive en proceso y
+/// ningún proceso CLI conserva estado del doble entre llamadas.
+fn proveedor_programado(nombre: &str) -> Result<autorizacion::RespuestaProgramada, Box<dyn Error>> {
+    match nombre {
+        "ok" => Ok(autorizacion::RespuestaProgramada::Exito),
+        "timeout" => Ok(autorizacion::RespuestaProgramada::TimeoutTrasEnvio),
+        "rechazo" => Ok(autorizacion::RespuestaProgramada::RechazoAntesDeAceptar),
+        otro => Err(format!("--proveedor={otro} no vale: usa ok, timeout o rechazo").into()),
+    }
+}
+
+/// Respuesta tardía que `conciliar` aplica. El doble falso no
+/// persiste entre procesos CLI, así que sin `--respuesta` se
+/// re-deriva la que un doble recién creado genera para su primer
+/// envío aceptado de esta operación (`fake-<operacion>-1`, el
+/// esquema de `ProveedorFalso::registrar_envio`): es la misma
+/// respuesta siempre, y conciliar dos veces es un no-op.
+fn respuesta_autorizacion_cli(
+    operacion_id: &str,
+    respuesta: Option<&str>,
+    resultado: Option<&str>,
+) -> Result<autorizacion::RespuestaProveedor, Box<dyn Error>> {
+    let resultado = match resultado.unwrap_or("confirmada") {
+        "confirmada" => autorizacion::ResultadoProveedor::Confirmada,
+        "rechazada" => autorizacion::ResultadoProveedor::Rechazada,
+        otro => {
+            return Err(format!("--resultado={otro} no vale: usa confirmada o rechazada").into());
+        }
+    };
+    Ok(autorizacion::RespuestaProveedor {
+        respuesta_id: respuesta
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("fake-{operacion_id}-1")),
+        operacion_id: operacion_id.to_string(),
+        resultado,
+    })
+}
+
+/// Códigos de autorización que son resultados del simulador (0 con
+/// informe: el intento quedó registrado o el estado es el
+/// declarado), no errores de ejecución. El resto —uso o entrada
+/// inválida, operación inexistente, libro ilegible— sale como 1
+/// con el error estructurado por stderr.
+fn autorizacion_es_resultado(codigo: &str) -> bool {
+    matches!(
+        codigo,
+        autorizacion::FONDOS_INSUFICIENTES
+            | autorizacion::PERMISO_DENEGADO
+            | autorizacion::VIGENCIA_EXPIRADA
+            | autorizacion::ESTADO_INCIERTO
+            | autorizacion::OPERACION_YA_CONFIRMADA
+            | autorizacion::ESTADO_NO_ENVIABLE
+    )
+}
+
+/// Abre el almacén de autorización de `directorio`. Con `--tope`
+/// lo declara (y debe coincidir con el libro si ya existe, como
+/// exige la API); sin él se lee el tope del libro existente, y si
+/// no hay libro todavía se exige declararlo en `abrir`.
+fn abrir_autorizacion(
+    directorio: &Path,
+    tope: Option<&presupuesto::Importe>,
+) -> Result<autorizacion::AlmacenAutorizacion, Box<dyn Error>> {
+    let tope = match tope {
+        Some(tope) => tope.clone(),
+        None => {
+            let ruta = directorio.join(autorizacion::FICHERO_ESTADO);
+            if !ruta.exists() {
+                return Err(autorizacion::AutorizacionError {
+                    code: autorizacion::INVALID_ARGUMENT,
+                    message: format!(
+                        "No hay libro de autorización en «{}»: créalo con \
+                         `autorizacion abrir DIR --tope=CANT:UNIDAD`",
+                        directorio.display()
+                    ),
+                    path: Some(ruta.display().to_string()),
+                }
+                .into());
+            }
+            let libro: autorizacion::LibroSimulado =
+                serde_json::from_str(&fs::read_to_string(&ruta).map_err(|e| {
+                    autorizacion::AutorizacionError {
+                        code: autorizacion::ALMACEN_INVALIDO,
+                        message: format!("No se pudo leer el libro local: {e}"),
+                        path: Some(ruta.display().to_string()),
+                    }
+                })?)
+                .map_err(|e| autorizacion::AutorizacionError {
+                    code: autorizacion::ALMACEN_INVALIDO,
+                    message: format!("El libro local no cumple el contrato: {e}"),
+                    path: Some(ruta.display().to_string()),
+                })?;
+            libro.tope
+        }
+    };
+    Ok(autorizacion::AlmacenAutorizacion::abrir(
+        directorio.to_path_buf(),
+        tope,
+    )?)
+}
+
+/// Publica por stdout el informe público (sin secretos: la cuenta
+/// de destino solo viaja como huella opaca) con los campos extra
+/// de la suboperación ya ejecutada o denegada.
+fn emitir_autorizacion(
+    almacen: &autorizacion::AlmacenAutorizacion,
+    extras: serde_json::Value,
+) -> Result<(), Box<dyn Error>> {
+    let mut valor = serde_json::to_value(almacen.informe_publico()?)?;
+    if let (serde_json::Value::Object(mapa), serde_json::Value::Object(extras)) =
+        (&mut valor, extras)
+    {
+        for (clave, extra) in extras {
+            mapa.insert(clave, extra);
+        }
+    }
+    emit(&valor)
+}
+
 /// Banderas del comando `recibida` (SAI-034), ya separadas de los
 /// posicionales. Cada suboperación admite solo las suyas
 /// ([`validar_banderas_recibida`]), como `--validate` en `ciego`.
@@ -2102,6 +2334,9 @@ fn run() -> Result<bool, Box<dyn Error>> {
             "presupuesto_oferta": schemars::schema_for!(presupuesto::OfertaPresupuesto),
             "presupuesto_solicitud": schemars::schema_for!(presupuesto::SolicitudComparacion),
             "presupuesto_informe": schemars::schema_for!(presupuesto::InformeComparacion),
+            "autorizacion_intencion": schemars::schema_for!(autorizacion::IdentidadIntencion),
+            "autorizacion_libro": schemars::schema_for!(autorizacion::LibroSimulado),
+            "autorizacion_informe": schemars::schema_for!(autorizacion::InformePublico),
             "director_note": schemars::schema_for!(DirectorNote),
             "recorded_proposals": schemars::schema_for!(RecordedProposals),
             "note_report": schemars::schema_for!(NoteReport),
@@ -2127,7 +2362,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] | ciego construir ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego comparar PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE | estilo preview ENSAYO DECLARACION INFORME.html [--corte=N] | estilo adjuntar ENSAYO DECLARACION MANIFIESTO.json [--corte=N] | estilo comparar ANTES.json DESPUES.json | peticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] | recibida importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR [--procedencia-origen=TEXTO] [--procedencia-declara=TEXTO] [--guia-manifiesto=RUTA] | recibida comparar GUIA.mp4 REGISTRO_DIR|RECIBIDA.mp4 [--anotacion=FICHERO] [--guia-manifiesto=RUTA] | recibida clasificar REGISTRO_DIR GUIA.mp4 --clase=CLASE [--texto=TEXTO] [--guia-manifiesto=RUTA] | recibida rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] [--guia-manifiesto=RUTA] | recibida visor REGISTRO_DIR GUIA.mp4 INFORME.html [--guia-manifiesto=RUTA] | recibida previo REGISTRO_DIR | montaje construir DECLARACION.json MANIFIESTO.json | montaje sustituir MANIFIESTO.json PLANO FUENTE NUEVO.json [--kind=local|guia|recibida [--identity=ID]] [--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=QUIEN --motivo=TEXTO] | montaje revertir MANIFIESTO.json NUEVO.json | montaje uniones MANIFIESTO.json EXPORTADO.mp4 PLANO | montaje exportar MANIFIESTO.json DESTINO.mp4 | presupuesto OFERTA.json SOLICITUD.json [--fecha=AAAA-MM-DD] | presupuesto --simulada SOLICITUD.json [--fecha=AAAA-MM-DD]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. Con --at=SEGUNDOS (o --at SEGUNDOS) el comando muestrea la pose articulada de un sujeto GLB y publica por stdout la medida posada como JSON con campos measure, clip, time, marker y joint_positions (0 si se emite; 1 con el GlbError estructurado y stdout vacío si el muestreo se rechaza, sin medida parcial): subconjunto LINEAR y STEP sobre translation/rotation/scale, tolerancia declarada 1e-4 m; CUBICSPLINE, la ruta weights, un canal duplicado o un nodo Matrix animado fallan al muestrear ese clip nombrando recurso y canal. Sin --clip, --at=0 certifica la pose de reposo (clip nulo) y --at mayor que 0 muestrea el primer clip declarado (índice 0), con error si el recurso no declara clips; --clip=N pide ese índice y falla si no existe. --vista=simplificada no admite --at y --clip sin --at también se rechaza; sin --at el comportamiento es el habitual de SAI-026. La silueta rasterizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modulos::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). construir ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; comparar PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador.\nestilo asigna aspecto visual declarado sin adelantar la revelación (SAI-029) y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, declaración inválida o guardia anti-spoiler —con su código estable en el JSON de error—). La declaración (saiakera.estilo.v1) lleva un catálogo de imágenes locales con ruta relativa, procedencia declarada, rol (estilo|escena|sujeto), instante declarado en el reloj del montaje si se declara, clasificación (reveladora|no_reveladora; sin declarar queda sin clasificar y marcada para revisión, nunca inferida del nombre de fichero), elementos que debe conservar, y asignaciones a plano, rango de planos o intervalo de fotogramas. El corte por defecto es 576, la frontera F576 de El paso (la misma regla que ciego: frontera exacta de plano; otro ensayo pide --corte alineado). preview ENSAYO DECLARACION INFORME.html escribe en destino nuevo una hoja autónoma lado a lado —guía, muestra real del fotograma central del plano dibujada con su cámara, a la izquierda e imagen de estilo elegida a la derecha, con ID, huella de contenido, procedencia, rol, alcance temporal resuelto y elementos a conservar— marcando POSTERIOR A LA REVELACIÓN toda referencia cuyo instante declarado cae en o tras el corte o declarada reveladora, y REQUIERE REVISIÓN toda sin clasificar; preview no adjunta nada. adjuntar ENSAYO DECLARACION MANIFIESTO.json materializa el manifiesto de estilo (saiakera.estilo-manifest.v1, destino nuevo, sin rutas absolutas) con una toma por plano: huella de cámara intacta al sustituir y huella de toma que incluye las referencias (contenido, rol, clasificación, estado y conservar); si una referencia posterior a la revelación se asigna a un destino que empieza antes del corte, la adjunta se rechaza con spoiler_attachment nombrando referencia y destino y no se publica manifiesto. comparar ANTES.json DESPUES.json marca para re-revisión solo las tomas cuya huella cambió y sus uniones pertinentes (como lab --compare), declarando qué cámaras permanecen intactas; sustituir es publicar otra declaración y otro manifiesto sin tocar ensayo, imágenes ni mediciones originales.\npeticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] prepara localmente (SAI-031) el plan de una petición contra el catálogo declarado y publica el PlanPeticion JSON por stdout: 0 si el plan se emite, incluidos los veredictos incompatible y sin_verificar como resultado —son datos del plan, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, catálogo o solicitud que no cumplen su contrato, fecha mal formada); nunca 2. La solicitud lleva modo (texto_a_video, imagen_a_video, referencia o edicion), fuente declarada por fotogramas y ritmo racional, resolución objetivo, referencias de movimiento y de aspecto con rol (estilo, escena o sujeto) en campos separados, fotogramas inicial y final pedidos, controles exigidos y política fraccionaria; el catálogo es un documento fechable y sustituible con límites por modo. El plan declara veredicto con motivos, pérdidas de control nombradas, ajuste fraccionario con números antes y después, división ofrecida si la combinación única no cabe y presupuesto en unidades de la operación. --fecha fija la fecha de evaluación de la vigencia del catálogo en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. La preparación es local y sin red: el plan declara siempre efectos con cero cargas y cero generaciones. NOT_RUN: la compatibilidad real con HappyWan no se verifica —el único catálogo ejercitado es el sintético fechado happywan-ref-2026-12— y un catálogo desconocido o fuera de vigencia nunca se anuncia compatible.\nrecibida importa, compara, clasifica y rechaza una toma recibida (SAI-034) y publica el informe JSON por stdout: 0 si la operación se ejecuta —en comparar, un primer desvío localizado o el estado pendiente_inspeccion sin anotación son resultados del informe, no errores de ejecución, y jamás un aprobado heredado—; 1 si el uso o la entrada no son válidos, con el código estable del módulo en el JSON de error; nunca 2. importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR copia el clip a un registro nuevo (nunca sobrescribe un destino existente) con identidad y huella propias, la guía enlazada y la procedencia declarada (--procedencia-origen/--procedencia-declara; por defecto la CLI declara «sin-origen-declarado (defecto de la CLI recibida)» y «operador via CLI recibida»: nadie declara un origen concreto en silencio), y medidas contadas decodificando, nunca del nb_frames declarado. comparar GUIA.mp4 REGISTRO_DIR [--anotacion=FICHERO] verifica ambas huellas y localiza el primer desvío en ambas escalas (huella gris 48x27, umbral 1.0 y margen de resincronización 0.20 declarados en cada informe); con un fichero .mp4 suelto en lugar del registro compara sin procedencia declarada. clasificar REGISTRO_DIR GUIA.mp4 --clase=desfase_temporal|sujeto_ausente|sujeto_duplicado|camara_distinta|otro [--texto=TEXTO] y rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] (por defecto «rechazo registrado via CLI recibida») recomputan la comparación del registro y escriben solo el registro local (clasificacion.json o rechazo.json con efecto sin_generacion): ningún camino genera una toma nueva. visor REGISTRO_DIR GUIA.mp4 INFORME.html escribe en destino nuevo el visor autónomo lado a lado en el primer desvío, con los instantes adyacentes y la vuelta a la toma anterior; previo REGISTRO_DIR devuelve la guía enlazada por identidad sin mutar nada. La guía se identifica por su MP4 y, si existe junto a él, su manifiesto público <guia>.manifest.json, o el pedido con --guia-manifiesto. NOT_RUN: la pulsación real del visor no la ejerce este comando y no hay detector universal más allá del material sintético demostrado.\npresupuesto OFERTA.json SOLICITUD.json [--fecha=AAAA-MM-DD] | presupuesto --simulada SOLICITUD.json [--fecha=AAAA-MM-DD] compara localmente (SAI-032) el coste de «borrador + sustitución parcial» frente a «pasada completa» sobre una oferta declarada y publica el InformeComparacion JSON por stdout: 0 siempre que el informe se emite —oferta inválida por identidad o caducidad, línea sin cotizar y exceso de límite son datos del informe, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, contrato incumplido, unidades mezcladas, fecha mal formada), con el PresupuestoError estructurado (code y path) en el JSON de error; nunca 2. La solicitud declara trabajo, secuencia y plano a sustituir, identidad actual a cotejar, gasto previo y reservado con unidad exacta, límite total opcional y escenario elegido; el informe desglosa gasto previo, reservado y máximo adicional por escenario, advierte cuando las calidades finales difieren y, si el límite no alcanza, muestra el exceso exacto con una alternativa local. --simulada usa la oferta simulada de referencia empaquetada sin fichero de oferta; sin --simulada la oferta se lee del fichero local indicado, tal cual fue importada. --fecha fija la fecha de evaluación de la vigencia en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. Todos los importes son cotizaciones simuladas o importadas, jamás cargos: el informe declara siempre naturaleza «cotizacion» y ninguna línea sin cotizar vale cero. La comparación es local y sin red: ningún importe se contrasta con cuentas ni tarifas reales. NOT_RUN: ninguna consulta a proveedores; los valores simulados son datos de prueba, no tarifas.\nmontaje construye el manifiesto de un montaje local, sustituye un único plano y recupera el anterior (SAI-035) sobre la API de modulos::montaje, y publica el informe JSON por stdout: 0 si la operación se ejecuta; 1 si el uso o la entrada no son válidos o el módulo rechaza —una fuente incompatible sin decisión de normalización completa se rechaza con el código normalization_required nombrando cada choque (tasa, geometría o duración, con ambos valores) y no publica manifiesto nuevo—; nunca 2. construir DECLARACION MANIFIESTO mide cada fuente declarada contando fotogramas decodificados (nunca el nb_frames declarado) y publica el manifiesto nuevo (saiakera.montaje.v1): la declaración lleva schema saiakera.montaje-declaracion.v1, id, fps_num/fps_den, width/height, los segmentos en orden con su fuente —kind guia con path e identity, kind local con path, o kind recibida con record, el directorio del registro de recibida— y un sound opcional {{path, marks}}; las rutas relativas se resuelven contra el directorio de la declaración y los intervalos salen del conteo, contiguos desde 0. sustituir MANIFIESTO PLANO FUENTE NUEVO publica la versión siguiente con el plano cambiado y las demás fuentes intactas: FUENTE es un clip local por defecto, un clip de guía con --kind=guia --identity=ID, o el registro recibida con --kind=recibida; si la fuente choca en tasa, geometría o duración, exige la decisión completa --normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion (solo las banderas que cubran cada choque) con --declared-by y --motivo, y la decisión queda registrada con sus números. revertir MANIFIESTO NUEVO publica una versión nueva con el contenido del manifiesto anterior enlazado, verificando su huella. uniones MANIFIESTO EXPORTADO PLANO revisa las uniones del plano en la exportación con el comparador de recibida (huellas 48x27 y umbral declarados en cada informe). exportar MANIFIESTO DESTINO.mp4 publica el MP4 nuevo, verificado contando antes de publicar, y su informe lateral DESTINO.montaje-export.json con reutilizado/recodificado y motivo por segmento; el sonido lateral, si el manifiesto lo tiene, se copia como hermano y nunca se muxa. Ningún destino se sobrescribe y ninguna fuente se escribe. Alcance: cortes directos, sin transiciones (NOT_RUN: el render real de El paso no se ejercita por este comando; la maqueta sintética de las pruebas basta para el cableado)."
+            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] | ciego construir ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego comparar PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE | estilo preview ENSAYO DECLARACION INFORME.html [--corte=N] | estilo adjuntar ENSAYO DECLARACION MANIFIESTO.json [--corte=N] | estilo comparar ANTES.json DESPUES.json | peticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] | recibida importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR [--procedencia-origen=TEXTO] [--procedencia-declara=TEXTO] [--guia-manifiesto=RUTA] | recibida comparar GUIA.mp4 REGISTRO_DIR|RECIBIDA.mp4 [--anotacion=FICHERO] [--guia-manifiesto=RUTA] | recibida clasificar REGISTRO_DIR GUIA.mp4 --clase=CLASE [--texto=TEXTO] [--guia-manifiesto=RUTA] | recibida rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] [--guia-manifiesto=RUTA] | recibida visor REGISTRO_DIR GUIA.mp4 INFORME.html [--guia-manifiesto=RUTA] | recibida previo REGISTRO_DIR | montaje construir DECLARACION.json MANIFIESTO.json | montaje sustituir MANIFIESTO.json PLANO FUENTE NUEVO.json [--kind=local|guia|recibida [--identity=ID]] [--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=QUIEN --motivo=TEXTO] | montaje revertir MANIFIESTO.json NUEVO.json | montaje uniones MANIFIESTO.json EXPORTADO.mp4 PLANO | montaje exportar MANIFIESTO.json DESTINO.mp4 | presupuesto OFERTA.json SOLICITUD.json [--fecha=AAAA-MM-DD] | presupuesto --simulada SOLICITUD.json [--fecha=AAAA-MM-DD] | autorizacion abrir DIR --tope=CANT:UNIDAD | autorizacion autorizar DIR INTENCION.json | autorizacion enviar DIR OPERACION [--proveedor=ok|timeout|rechazo] | autorizacion conciliar DIR OPERACION [--resultado=confirmada|rechazada] [--respuesta=ID] | autorizacion cancelar DIR OPERACION --motivo=CODIGO | autorizacion estado DIR [--tope=CANT:UNIDAD] [--fecha=AAAA-MM-DD] [--cliente=ID]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. Con --at=SEGUNDOS (o --at SEGUNDOS) el comando muestrea la pose articulada de un sujeto GLB y publica por stdout la medida posada como JSON con campos measure, clip, time, marker y joint_positions (0 si se emite; 1 con el GlbError estructurado y stdout vacío si el muestreo se rechaza, sin medida parcial): subconjunto LINEAR y STEP sobre translation/rotation/scale, tolerancia declarada 1e-4 m; CUBICSPLINE, la ruta weights, un canal duplicado o un nodo Matrix animado fallan al muestrear ese clip nombrando recurso y canal. Sin --clip, --at=0 certifica la pose de reposo (clip nulo) y --at mayor que 0 muestrea el primer clip declarado (índice 0), con error si el recurso no declara clips; --clip=N pide ese índice y falla si no existe. --vista=simplificada no admite --at y --clip sin --at también se rechaza; sin --at el comportamiento es el habitual de SAI-026. La silueta rasterizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modulos::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). construir ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; comparar PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador.\nestilo asigna aspecto visual declarado sin adelantar la revelación (SAI-029) y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, declaración inválida o guardia anti-spoiler —con su código estable en el JSON de error—). La declaración (saiakera.estilo.v1) lleva un catálogo de imágenes locales con ruta relativa, procedencia declarada, rol (estilo|escena|sujeto), instante declarado en el reloj del montaje si se declara, clasificación (reveladora|no_reveladora; sin declarar queda sin clasificar y marcada para revisión, nunca inferida del nombre de fichero), elementos que debe conservar, y asignaciones a plano, rango de planos o intervalo de fotogramas. El corte por defecto es 576, la frontera F576 de El paso (la misma regla que ciego: frontera exacta de plano; otro ensayo pide --corte alineado). preview ENSAYO DECLARACION INFORME.html escribe en destino nuevo una hoja autónoma lado a lado —guía, muestra real del fotograma central del plano dibujada con su cámara, a la izquierda e imagen de estilo elegida a la derecha, con ID, huella de contenido, procedencia, rol, alcance temporal resuelto y elementos a conservar— marcando POSTERIOR A LA REVELACIÓN toda referencia cuyo instante declarado cae en o tras el corte o declarada reveladora, y REQUIERE REVISIÓN toda sin clasificar; preview no adjunta nada. adjuntar ENSAYO DECLARACION MANIFIESTO.json materializa el manifiesto de estilo (saiakera.estilo-manifest.v1, destino nuevo, sin rutas absolutas) con una toma por plano: huella de cámara intacta al sustituir y huella de toma que incluye las referencias (contenido, rol, clasificación, estado y conservar); si una referencia posterior a la revelación se asigna a un destino que empieza antes del corte, la adjunta se rechaza con spoiler_attachment nombrando referencia y destino y no se publica manifiesto. comparar ANTES.json DESPUES.json marca para re-revisión solo las tomas cuya huella cambió y sus uniones pertinentes (como lab --compare), declarando qué cámaras permanecen intactas; sustituir es publicar otra declaración y otro manifiesto sin tocar ensayo, imágenes ni mediciones originales.\npeticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] prepara localmente (SAI-031) el plan de una petición contra el catálogo declarado y publica el PlanPeticion JSON por stdout: 0 si el plan se emite, incluidos los veredictos incompatible y sin_verificar como resultado —son datos del plan, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, catálogo o solicitud que no cumplen su contrato, fecha mal formada); nunca 2. La solicitud lleva modo (texto_a_video, imagen_a_video, referencia o edicion), fuente declarada por fotogramas y ritmo racional, resolución objetivo, referencias de movimiento y de aspecto con rol (estilo, escena o sujeto) en campos separados, fotogramas inicial y final pedidos, controles exigidos y política fraccionaria; el catálogo es un documento fechable y sustituible con límites por modo. El plan declara veredicto con motivos, pérdidas de control nombradas, ajuste fraccionario con números antes y después, división ofrecida si la combinación única no cabe y presupuesto en unidades de la operación. --fecha fija la fecha de evaluación de la vigencia del catálogo en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. La preparación es local y sin red: el plan declara siempre efectos con cero cargas y cero generaciones. NOT_RUN: la compatibilidad real con HappyWan no se verifica —el único catálogo ejercitado es el sintético fechado happywan-ref-2026-12— y un catálogo desconocido o fuera de vigencia nunca se anuncia compatible.\nrecibida importa, compara, clasifica y rechaza una toma recibida (SAI-034) y publica el informe JSON por stdout: 0 si la operación se ejecuta —en comparar, un primer desvío localizado o el estado pendiente_inspeccion sin anotación son resultados del informe, no errores de ejecución, y jamás un aprobado heredado—; 1 si el uso o la entrada no son válidos, con el código estable del módulo en el JSON de error; nunca 2. importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR copia el clip a un registro nuevo (nunca sobrescribe un destino existente) con identidad y huella propias, la guía enlazada y la procedencia declarada (--procedencia-origen/--procedencia-declara; por defecto la CLI declara «sin-origen-declarado (defecto de la CLI recibida)» y «operador via CLI recibida»: nadie declara un origen concreto en silencio), y medidas contadas decodificando, nunca del nb_frames declarado. comparar GUIA.mp4 REGISTRO_DIR [--anotacion=FICHERO] verifica ambas huellas y localiza el primer desvío en ambas escalas (huella gris 48x27, umbral 1.0 y margen de resincronización 0.20 declarados en cada informe); con un fichero .mp4 suelto en lugar del registro compara sin procedencia declarada. clasificar REGISTRO_DIR GUIA.mp4 --clase=desfase_temporal|sujeto_ausente|sujeto_duplicado|camara_distinta|otro [--texto=TEXTO] y rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] (por defecto «rechazo registrado via CLI recibida») recomputan la comparación del registro y escriben solo el registro local (clasificacion.json o rechazo.json con efecto sin_generacion): ningún camino genera una toma nueva. visor REGISTRO_DIR GUIA.mp4 INFORME.html escribe en destino nuevo el visor autónomo lado a lado en el primer desvío, con los instantes adyacentes y la vuelta a la toma anterior; previo REGISTRO_DIR devuelve la guía enlazada por identidad sin mutar nada. La guía se identifica por su MP4 y, si existe junto a él, su manifiesto público <guia>.manifest.json, o el pedido con --guia-manifiesto. NOT_RUN: la pulsación real del visor no la ejerce este comando y no hay detector universal más allá del material sintético demostrado.\npresupuesto OFERTA.json SOLICITUD.json [--fecha=AAAA-MM-DD] | presupuesto --simulada SOLICITUD.json [--fecha=AAAA-MM-DD] compara localmente (SAI-032) el coste de «borrador + sustitución parcial» frente a «pasada completa» sobre una oferta declarada y publica el InformeComparacion JSON por stdout: 0 siempre que el informe se emite —oferta inválida por identidad o caducidad, línea sin cotizar y exceso de límite son datos del informe, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, contrato incumplido, unidades mezcladas, fecha mal formada), con el PresupuestoError estructurado (code y path) en el JSON de error; nunca 2. La solicitud declara trabajo, secuencia y plano a sustituir, identidad actual a cotejar, gasto previo y reservado con unidad exacta, límite total opcional y escenario elegido; el informe desglosa gasto previo, reservado y máximo adicional por escenario, advierte cuando las calidades finales difieren y, si el límite no alcanza, muestra el exceso exacto con una alternativa local. --simulada usa la oferta simulada de referencia empaquetada sin fichero de oferta; sin --simulada la oferta se lee del fichero local indicado, tal cual fue importada. --fecha fija la fecha de evaluación de la vigencia en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. Todos los importes son cotizaciones simuladas o importadas, jamás cargos: el informe declara siempre naturaleza «cotizacion» y ninguna línea sin cotizar vale cero. La comparación es local y sin red: ningún importe se contrasta con cuentas ni tarifas reales. NOT_RUN: ninguna consulta a proveedores; los valores simulados son datos de prueba, no tarifas.\nmontaje construye el manifiesto de un montaje local, sustituye un único plano y recupera el anterior (SAI-035) sobre la API de modulos::montaje, y publica el informe JSON por stdout: 0 si la operación se ejecuta; 1 si el uso o la entrada no son válidos o el módulo rechaza —una fuente incompatible sin decisión de normalización completa se rechaza con el código normalization_required nombrando cada choque (tasa, geometría o duración, con ambos valores) y no publica manifiesto nuevo—; nunca 2. construir DECLARACION MANIFIESTO mide cada fuente declarada contando fotogramas decodificados (nunca el nb_frames declarado) y publica el manifiesto nuevo (saiakera.montaje.v1): la declaración lleva schema saiakera.montaje-declaracion.v1, id, fps_num/fps_den, width/height, los segmentos en orden con su fuente —kind guia con path e identity, kind local con path, o kind recibida con record, el directorio del registro de recibida— y un sound opcional {{path, marks}}; las rutas relativas se resuelven contra el directorio de la declaración y los intervalos salen del conteo, contiguos desde 0. sustituir MANIFIESTO PLANO FUENTE NUEVO publica la versión siguiente con el plano cambiado y las demás fuentes intactas: FUENTE es un clip local por defecto, un clip de guía con --kind=guia --identity=ID, o el registro recibida con --kind=recibida; si la fuente choca en tasa, geometría o duración, exige la decisión completa --normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion (solo las banderas que cubran cada choque) con --declared-by y --motivo, y la decisión queda registrada con sus números. revertir MANIFIESTO NUEVO publica una versión nueva con el contenido del manifiesto anterior enlazado, verificando su huella. uniones MANIFIESTO EXPORTADO PLANO revisa las uniones del plano en la exportación con el comparador de recibida (huellas 48x27 y umbral declarados en cada informe). exportar MANIFIESTO DESTINO.mp4 publica el MP4 nuevo, verificado contando antes de publicar, y su informe lateral DESTINO.montaje-export.json con reutilizado/recodificado y motivo por segmento; el sonido lateral, si el manifiesto lo tiene, se copia como hermano y nunca se muxa. Ningún destino se sobrescribe y ninguna fuente se escribe. Alcance: cortes directos, sin transiciones (NOT_RUN: el render real de El paso no se ejercita por este comando; la maqueta sintética de las pruebas basta para el cableado).\nautorizacion es el simulador local persistente de autorización, reserva, envío, conciliación y cancelación (SAI-033) sobre la API de autorizacion, y publica el informe público JSON por stdout: 0 si la operación se ejecuta —fondos_insuficientes, permiso_denegado, vigencia_expirada, estado_incierto, operacion_ya_confirmada y estado_no_enviable son resultados con su código en el informe (codigo y mensaje junto a las denegaciones registradas), no errores de ejecución—; 1 si el uso o la entrada no son válidos (suboperación o banderas que no aplican, --tope sin la forma CANTIDAD:UNIDAD, fichero de intención ilegible o fuera de contrato, operación inexistente, libro ilegible o tope distinto del declarado), con el AutorizacionError estructurado (code, message, path) en el JSON de error por stderr; nunca 2. SIN envío real ni red en ningún caso: el proveedor es el doble falso en proceso (ProveedorFalso) y la respuesta se programa por proceso CLI con --proveedor=ok|timeout|rechazo (sin la bandera, ok); conciliar aplica la respuesta tardía de ese doble —sin --respuesta se re-deriva fake-<operacion>-1, la de su primer envío aceptado, y repetirla es un no-op—. abrir DIR --tope=CANT:UNIDAD crea el libro (autorizacion.json en el directorio declarado) o lo abre si el tope coincide; el resto de suboperaciones lee el tope del libro existente si no se pasa --tope, y sin libro exigen abrir primero. autorizar DIR INTENCION.json reserva el importe de la intención exacta declarada (trabajo, base_revision espejada como dato, identidad cotizada de presupuesto, hashes de material, importe, cuenta opaca y vigencia; el permiso de envío va en la intención y no entra en la identidad): repetir la intención activa devuelve la misma operación (creada:false) y un cambio de intención del mismo trabajo invalida la reserva anterior. cancelar exige --motivo=CODIGO explícito y solo libera desde reservada; la incierta se deniega (estado_incierto): se concilia, no se libera por silencio. --fecha=AAAA-MM-DD fija la fecha de evaluación de la vigencia; sin ella manda la fecha UTC real de la CLI (la API nunca lee el reloj). --cliente=ID declara quién ejecuta (defecto: cli). El informe nunca contiene secretos: la cuenta de destino sale solo como huella opaca:<8hex> y los motivos libres de cancelación no salen; ningún secreto va a stdout ni a los errores. NOT_RUN: ninguna garantía sobre proveedores reales ni respuestas inciertas reales —el doble es un simulador en proceso—; concurrencia serial en proceso sin lock multiproceso (cada operación relee el libro, pero dos procesos CLI simultáneos no se excluyen)."
         );
         return Ok(true);
     }
@@ -2577,6 +2812,233 @@ fn run() -> Result<bool, Box<dyn Error>> {
         emit(&informe)?;
         return Ok(true);
     }
+    if command == "autorizacion" {
+        // SAI-033: simulador local persistente de autorización,
+        // reserva, envío al doble falso, conciliación y
+        // cancelación sobre la API de `autorizacion`. SIN envío
+        // real ni red: el proveedor es `ProveedorFalso` en proceso
+        // y su respuesta se programa por --proveedor. El informe
+        // público va a stdout sin secretos (la cuenta de destino
+        // solo viaja como huella opaca, los motivos libres no
+        // salen): 0 si la operación se ejecuta —incluidas las
+        // denegaciones fondos_insuficientes, permiso_denegado,
+        // vigencia_expirada, estado_incierto,
+        // operacion_ya_confirmada y estado_no_enviable, que son
+        // resultados con su código en el informe—; 1 si el uso o
+        // la entrada no son válidos, con el AutorizacionError
+        // estructurado (code, message, path) en el JSON de error;
+        // nunca 2. La fecha de evaluación la inyecta la CLI
+        // (--fecha o la UTC real); la API nunca lee el reloj.
+        let flags = split_autorizacion(&args[1..])?;
+        let pos = &flags.positional;
+        let uso = "Uso de autorizacion: abrir DIR --tope=CANT:UNIDAD | \
+             autorizar DIR INTENCION.json | \
+             enviar DIR OPERACION [--proveedor=ok|timeout|rechazo] | \
+             conciliar DIR OPERACION [--resultado=confirmada|rechazada] [--respuesta=ID] | \
+             cancelar DIR OPERACION --motivo=CODIGO | estado DIR \
+             [--tope=CANT:UNIDAD] [--fecha=AAAA-MM-DD] [--cliente=ID]. \
+             Prueba saiakera help";
+        let Some(subop) = pos.first().map(String::as_str) else {
+            return Err(uso.into());
+        };
+        let prohibidas = |nombres: &[&str]| -> Result<(), Box<dyn Error>> {
+            for (opcion, presente) in [
+                ("--proveedor", flags.proveedor.is_some()),
+                ("--motivo", flags.motivo.is_some()),
+                ("--resultado", flags.resultado.is_some()),
+                ("--respuesta", flags.respuesta.is_some()),
+            ] {
+                if presente && nombres.contains(&opcion) {
+                    return Err(format!("{opcion} no aplica a `autorizacion {subop}`").into());
+                }
+            }
+            Ok(())
+        };
+        let fecha = flags.fecha.clone().unwrap_or_else(hoy_utc_aaaa_mm_dd);
+        let cliente = flags.cliente.as_str();
+        match subop {
+            "abrir" => {
+                prohibidas(&["--proveedor", "--motivo", "--resultado", "--respuesta"])?;
+                if pos.len() != 2 || flags.tope.is_none() {
+                    return Err(uso.into());
+                }
+                let almacen = abrir_autorizacion(Path::new(&pos[1]), flags.tope.as_ref())?;
+                emitir_autorizacion(&almacen, json!({"suboperacion": "abrir", "codigo": "ok"}))?;
+            }
+            "autorizar" => {
+                prohibidas(&["--proveedor", "--motivo", "--resultado", "--respuesta"])?;
+                if pos.len() != 3 {
+                    return Err(uso.into());
+                }
+                let almacen = abrir_autorizacion(Path::new(&pos[1]), flags.tope.as_ref())?;
+                let intencion_bytes =
+                    fs::read(&pos[2]).map_err(|e| autorizacion::AutorizacionError {
+                        code: autorizacion::INVALID_ARGUMENT,
+                        message: format!("No se puede leer la intención {}: {e}", pos[2]),
+                        path: Some(pos[2].clone()),
+                    })?;
+                let intencion: autorizacion::IdentidadIntencion =
+                    serde_json::from_slice(&intencion_bytes).map_err(|e| {
+                        autorizacion::AutorizacionError {
+                            code: autorizacion::INVALID_ARGUMENT,
+                            message: format!("La intención {} no cumple el contrato: {e}", pos[2]),
+                            path: Some(pos[2].clone()),
+                        }
+                    })?;
+                match almacen.autorizar(cliente, &intencion, &fecha) {
+                    Ok(resultado) => {
+                        emitir_autorizacion(
+                            &almacen,
+                            json!({
+                                "suboperacion": "autorizar",
+                                "codigo": "ok",
+                                "operacion_id": resultado.operacion.operacion_id,
+                                "estado": resultado.operacion.estado.nombre(),
+                                "creada": resultado.creada,
+                            }),
+                        )?;
+                    }
+                    Err(e) if autorizacion_es_resultado(e.code) => {
+                        emitir_autorizacion(
+                            &almacen,
+                            json!({"suboperacion": "autorizar", "codigo": e.code, "mensaje": e.message}),
+                        )?;
+                    }
+                    Err(e) => return Err(Box::new(e)),
+                }
+            }
+            "enviar" => {
+                prohibidas(&["--motivo", "--resultado", "--respuesta"])?;
+                if pos.len() != 3 {
+                    return Err(uso.into());
+                }
+                let almacen = abrir_autorizacion(Path::new(&pos[1]), flags.tope.as_ref())?;
+                let mut proveedor = autorizacion::ProveedorFalso::nuevo();
+                proveedor.programar(proveedor_programado(
+                    flags.proveedor.as_deref().unwrap_or("ok"),
+                )?);
+                match almacen.enviar(cliente, &pos[2], &fecha, &mut proveedor) {
+                    Ok(resultado) => {
+                        let (estado, envio) = match &resultado {
+                            autorizacion::ResultadoEnvio::Confirmada(_) => {
+                                ("confirmada", "confirmada")
+                            }
+                            autorizacion::ResultadoEnvio::Incierta(op) => {
+                                (op.estado.nombre(), "incierta")
+                            }
+                            autorizacion::ResultadoEnvio::RechazadaAntesDeAceptar(op) => {
+                                (op.estado.nombre(), "rechazada_antes_de_aceptar")
+                            }
+                            autorizacion::ResultadoEnvio::YaConfirmada(_) => {
+                                ("confirmada", "ya_confirmada")
+                            }
+                        };
+                        emitir_autorizacion(
+                            &almacen,
+                            json!({
+                                "suboperacion": "enviar",
+                                "codigo": "ok",
+                                "operacion_id": pos[2],
+                                "estado": estado,
+                                "envio": envio,
+                                "proveedor_llamadas": proveedor.llamadas(),
+                                "proveedor_envios": proveedor.envios().len(),
+                            }),
+                        )?;
+                    }
+                    Err(e) if autorizacion_es_resultado(e.code) => {
+                        emitir_autorizacion(
+                            &almacen,
+                            json!({
+                                "suboperacion": "enviar",
+                                "codigo": e.code,
+                                "mensaje": e.message,
+                                "operacion_id": pos[2],
+                                "proveedor_llamadas": proveedor.llamadas(),
+                                "proveedor_envios": proveedor.envios().len(),
+                            }),
+                        )?;
+                    }
+                    Err(e) => return Err(Box::new(e)),
+                }
+            }
+            "conciliar" => {
+                prohibidas(&["--proveedor", "--motivo"])?;
+                if pos.len() != 3 {
+                    return Err(uso.into());
+                }
+                let almacen = abrir_autorizacion(Path::new(&pos[1]), flags.tope.as_ref())?;
+                let respuesta = respuesta_autorizacion_cli(
+                    &pos[2],
+                    flags.respuesta.as_deref(),
+                    flags.resultado.as_deref(),
+                )?;
+                match almacen.conciliar(cliente, &pos[2], &respuesta, &fecha) {
+                    Ok(resultado) => {
+                        emitir_autorizacion(
+                            &almacen,
+                            json!({
+                                "suboperacion": "conciliar",
+                                "codigo": "ok",
+                                "operacion_id": pos[2],
+                                "estado": resultado.operacion.estado.nombre(),
+                                "aplicada": resultado.aplicada,
+                                "motivo": resultado.motivo,
+                            }),
+                        )?;
+                    }
+                    Err(e) if autorizacion_es_resultado(e.code) => {
+                        emitir_autorizacion(
+                            &almacen,
+                            json!({"suboperacion": "conciliar", "codigo": e.code, "mensaje": e.message, "operacion_id": pos[2]}),
+                        )?;
+                    }
+                    Err(e) => return Err(Box::new(e)),
+                }
+            }
+            "cancelar" => {
+                prohibidas(&["--proveedor", "--resultado", "--respuesta"])?;
+                if pos.len() != 3 {
+                    return Err(uso.into());
+                }
+                let Some(motivo) = flags.motivo.as_deref() else {
+                    return Err(format!("cancelar exige --motivo=CODIGO explícito: {uso}").into());
+                };
+                let almacen = abrir_autorizacion(Path::new(&pos[1]), flags.tope.as_ref())?;
+                match almacen.cancelar(cliente, &pos[2], &fecha, motivo) {
+                    Ok(resultado) => {
+                        emitir_autorizacion(
+                            &almacen,
+                            json!({
+                                "suboperacion": "cancelar",
+                                "codigo": "ok",
+                                "operacion_id": pos[2],
+                                "estado": resultado.operacion.estado.nombre(),
+                                "aplicada": resultado.aplicada,
+                            }),
+                        )?;
+                    }
+                    Err(e) if autorizacion_es_resultado(e.code) => {
+                        emitir_autorizacion(
+                            &almacen,
+                            json!({"suboperacion": "cancelar", "codigo": e.code, "mensaje": e.message, "operacion_id": pos[2]}),
+                        )?;
+                    }
+                    Err(e) => return Err(Box::new(e)),
+                }
+            }
+            "estado" => {
+                prohibidas(&["--proveedor", "--motivo", "--resultado", "--respuesta"])?;
+                if pos.len() != 2 {
+                    return Err(uso.into());
+                }
+                let almacen = abrir_autorizacion(Path::new(&pos[1]), flags.tope.as_ref())?;
+                emitir_autorizacion(&almacen, json!({"suboperacion": "estado", "codigo": "ok"}))?;
+            }
+            _ => return Err(uso.into()),
+        }
+        return Ok(true);
+    }
     if command == "recibida" {
         // SAI-034: toma recibida comparada con la guía. El informe
         // JSON va a stdout y emitirlo es éxito (0), incluidos un
@@ -2974,7 +3436,10 @@ fn main() -> std::process::ExitCode {
                                                                         {
                                                                             Some(m) => json!(m),
                                                                             None => {
-                                                                                json!({"error": e.to_string()})
+                                                                                match e.downcast_ref::<autorizacion::AutorizacionError>() {
+Some(a) => json!({"code": a.code, "message": a.message, "path": a.path}),
+None => json!({"error": e.to_string()}),
+}
                                                                             }
                                                                         },
                                                                     },
@@ -5128,5 +5593,823 @@ mod montaje_wiring_tests {
 
         let flags = split_montaje(&args(&["--kind=inventada"])).unwrap();
         assert!(montaje_fuente_sustituir("c.mp4", &flags).is_err());
+    }
+}
+
+#[cfg(test)]
+mod autorizacion_tests {
+    // SAI-033: simulador local persistente de autorización,
+    // reserva, conciliación y cancelación, ejercitado con dos
+    // clientes (dos instancias del almacén sobre el mismo
+    // directorio) y un proveedor falso en proceso. Estos tests
+    // vivían en `tests/autorizacion.rs` contra la biblioteca
+    // provisional `src/lib.rs` mientras `main.rs` estaba
+    // reservado: al cablear el comando el módulo se declara en
+    // el binario, la biblioteca desaparece y los tests pasan
+    // aquí con las mismas aserciones (solo cambian los caminos
+    // `saiakera::` por `super::`). Sin red ni cargos reales. Las
+    // fechas se inyectan siempre (2026-12-18 dentro de la
+    // vigencia declarada); ningún test lee el reloj. Los estados
+    // viven en subdirectorios del worktree
+    // (`target/test-state-sai033/…`). Al final van los tests del
+    // cableado CLI (split, tope, clasificación y flujo con los
+    // helpers del despacho).
+    use super::autorizacion::{
+        AlmacenAutorizacion, Denegacion, EstadoOperacion, FONDOS_INSUFICIENTES, IdentidadIntencion,
+        MaterialAutorizado, OPERACION_YA_CONFIRMADA, PERMISO_DENEGADO, RESPUESTA_INVALIDA,
+        RespuestaProgramada, RespuestaProveedor, ResultadoEnvio, ResultadoProveedor, TipoAsiento,
+        VIGENCIA_EXPIRADA, Vigencia, operacion_id_para,
+    };
+    use super::presupuesto::{IdentidadCotizada, Importe, ResolucionCotizada};
+    use std::path::PathBuf;
+
+    const FECHA: &str = "2026-12-18";
+
+    fn importe(cantidad: u64) -> Importe {
+        Importe {
+            cantidad,
+            unidad: "creditos".to_string(),
+        }
+    }
+
+    fn hash_de(semilla: &str) -> String {
+        blake3::hash(semilla.as_bytes()).to_hex().to_string()
+    }
+
+    fn intencion(trabajo_id: &str, cantidad: u64) -> IdentidadIntencion {
+        IdentidadIntencion {
+            trabajo_id: trabajo_id.to_string(),
+            base_revision: "rev-0001".to_string(),
+            identidad_cotizada: IdentidadCotizada {
+                resolucion: ResolucionCotizada {
+                    ancho: 1920,
+                    alto: 1080,
+                },
+                prompt_id: format!("prompt-{trabajo_id}"),
+                referencias: vec!["ref-a".to_string(), "ref-b".to_string()],
+                calidad_final: "1080p".to_string(),
+            },
+            materiales: vec![MaterialAutorizado {
+                identificador: "material-1".to_string(),
+                blake3_hex: hash_de(&format!("material-{trabajo_id}")),
+                tamano_bytes: 128,
+            }],
+            importe: importe(cantidad),
+            cuenta_destino_id: "cuenta-destino-a".to_string(),
+            vigencia: Vigencia {
+                desde: "2026-12-01".to_string(),
+                hasta: "2026-12-31".to_string(),
+            },
+            permiso_envio: true,
+        }
+    }
+
+    /// Directorio de estado propio de cada test, bajo el worktree.
+    fn directorio(nombre: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target/test-state-sai033")
+            .join(format!("{nombre}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn abrir(dir: &std::path::Path, tope: u64) -> AlmacenAutorizacion {
+        AlmacenAutorizacion::abrir(dir.to_path_buf(), importe(tope)).expect("abrir el almacén")
+    }
+
+    fn assert_invariante(almacen: &AlmacenAutorizacion, tope: u64) {
+        let libro = almacen.estado_actual().expect("leer el libro");
+        assert!(
+            libro.comprometido_cantidad() <= tope,
+            "comprometido {} supera el tope {tope}",
+            libro.comprometido_cantidad()
+        );
+        assert_eq!(
+            almacen.comprometido().expect("comprometido").cantidad,
+            libro.comprometido_cantidad()
+        );
+    }
+
+    #[test]
+    fn ac1_saldo_20_dos_trabajos_de_12_solo_uno_reserva() {
+        let dir = directorio("ac1");
+        let cliente_a = abrir(&dir, 20);
+        let cliente_b = abrir(&dir, 20);
+        let trabajo_x = intencion("trabajo-x", 12);
+        let trabajo_y = intencion("trabajo-y", 12);
+
+        let reserva = cliente_a
+            .autorizar("cliente-a", &trabajo_x, FECHA)
+            .expect("A reserva X de 12 con saldo 20");
+        assert!(reserva.creada);
+        assert_eq!(reserva.comprometido, importe(12));
+        assert_eq!(reserva.operacion.estado, EstadoOperacion::Reservada);
+        assert_invariante(&cliente_b, 20);
+
+        // B compite por otro trabajo distinto de 12: rechazado por tope,
+        // sin tocar lo reservado por A.
+        let rechazo = cliente_b
+            .autorizar("cliente-b", &trabajo_y, FECHA)
+            .expect_err("Y no cabe");
+        assert_eq!(rechazo.code, FONDOS_INSUFICIENTES);
+        assert_invariante(&cliente_a, 20);
+        let libro = cliente_a.estado_actual().expect("libro");
+        assert_eq!(libro.operaciones.len(), 1);
+        assert_eq!(libro.comprometido_cantidad(), 12);
+        assert!(
+            libro
+                .denegaciones
+                .iter()
+                .any(|d: &Denegacion| d.motivo == "fondos_insuficientes")
+        );
+
+        // Repetir la misma intención (mismo cliente u otro) devuelve la
+        // operación existente: ni id nuevo ni segunda reserva.
+        for (cliente, quien) in [(&cliente_a, "cliente-a"), (&cliente_b, "cliente-b")] {
+            let repetida = cliente
+                .autorizar(quien, &trabajo_x, FECHA)
+                .expect("replay de X");
+            assert!(!repetida.creada);
+            assert_eq!(
+                repetida.operacion.operacion_id,
+                reserva.operacion.operacion_id
+            );
+            assert_eq!(repetida.comprometido, importe(12));
+            assert_invariante(cliente, 20);
+        }
+        assert_eq!(
+            cliente_b.estado_actual().expect("libro").operaciones.len(),
+            1
+        );
+    }
+
+    #[test]
+    fn ac2_timeout_persiste_tras_reinicio_y_concilia_una_sola_vez() {
+        let dir = directorio("ac2");
+        let mut proveedor = super::autorizacion::ProveedorFalso::nuevo();
+        proveedor.programar(RespuestaProgramada::TimeoutTrasEnvio);
+        let operacion_id;
+        {
+            let almacen = abrir(&dir, 20);
+            let reserva = almacen
+                .autorizar("cliente-a", &intencion("trabajo-x", 12), FECHA)
+                .expect("reservar X");
+            operacion_id = reserva.operacion.operacion_id.clone();
+            let envio = almacen
+                .enviar("cliente-a", &operacion_id, FECHA, &mut proveedor)
+                .expect("enviar con timeout");
+            assert!(
+                matches!(envio, ResultadoEnvio::Incierta(ref op) if op.estado == EstadoOperacion::EnviadaIncierta)
+            );
+            assert_eq!(proveedor.llamadas(), 1);
+            assert_eq!(proveedor.envios().len(), 1);
+            assert_invariante(&almacen, 20);
+        }
+        let bytes_antes = std::fs::read(abrir(&dir, 20).ruta_libro()).expect("leer estado");
+
+        // Reinicio: nueva instancia sobre el mismo directorio. El
+        // fichero no cambia al abrir y la operación incierta y su
+        // reserva siguen idénticas.
+        let almacen = abrir(&dir, 20);
+        let bytes_despues = std::fs::read(almacen.ruta_libro()).expect("leer estado");
+        assert_eq!(bytes_antes, bytes_despues);
+        let libro = almacen.estado_actual().expect("libro tras reinicio");
+        assert_eq!(libro.operaciones.len(), 1);
+        let incierta = &libro.operaciones[0];
+        assert_eq!(incierta.estado, EstadoOperacion::EnviadaIncierta);
+        assert_eq!(incierta.importe_reservado, importe(12));
+        assert_eq!(libro.comprometido_cantidad(), 12);
+
+        // Incierta: ni reenvío (el doble no recibe otra llamada) ni
+        // liberación por cancelar en silencio.
+        proveedor.programar(RespuestaProgramada::Exito);
+        let reenvio = almacen
+            .enviar("cliente-b", &operacion_id, FECHA, &mut proveedor)
+            .expect("reintento");
+        assert!(matches!(reenvio, ResultadoEnvio::Incierta(_)));
+        assert_eq!(proveedor.llamadas(), 1);
+        assert_eq!(proveedor.envios().len(), 1);
+        let cancel_incierta = almacen
+            .cancelar("cliente-b", &operacion_id, FECHA, "me_arrepiento")
+            .expect_err("cancelar lo incierto se deniega");
+        assert_eq!(cancel_incierta.code, super::autorizacion::ESTADO_INCIERTO);
+        assert_eq!(
+            almacen
+                .estado_actual()
+                .expect("libro")
+                .comprometido_cantidad(),
+            12
+        );
+        assert_invariante(&almacen, 20);
+
+        // Respuesta tardía: concilia una sola vez. Repetirla es no-op:
+        // el libro no cambia y el doble sigue en 1 llamada.
+        let tardia = proveedor
+            .respuesta_tardia(&operacion_id)
+            .expect("respuesta tardía");
+        let primera = almacen
+            .conciliar("cliente-b", &operacion_id, &tardia, FECHA)
+            .expect("conciliar");
+        assert!(primera.aplicada);
+        assert_eq!(primera.operacion.estado, EstadoOperacion::Confirmada);
+        let tras_primera = almacen.estado_actual().expect("libro");
+        let confirmaciones = tras_primera
+            .asientos
+            .iter()
+            .filter(|a| a.tipo == TipoAsiento::Confirmacion && a.operacion_id == operacion_id)
+            .count();
+        assert_eq!(confirmaciones, 1);
+
+        let duplicada = almacen
+            .conciliar("cliente-a", &operacion_id, &tardia, FECHA)
+            .expect("conciliar duplicada");
+        assert!(!duplicada.aplicada);
+        assert_eq!(duplicada.motivo, "respuesta_duplicada");
+        assert_eq!(almacen.estado_actual().expect("libro"), tras_primera);
+        assert_eq!(proveedor.llamadas(), 1);
+        assert_eq!(proveedor.envios().len(), 1);
+        assert_invariante(&almacen, 20);
+
+        // Reenviar lo confirmado tampoco llama al doble, y cancelarlo se deniega.
+        let ya = almacen
+            .enviar("cliente-a", &operacion_id, FECHA, &mut proveedor)
+            .expect("envío replay");
+        assert!(matches!(ya, ResultadoEnvio::YaConfirmada(_)));
+        assert_eq!(proveedor.llamadas(), 1);
+        let cancel_confirmada = almacen
+            .cancelar("cliente-a", &operacion_id, FECHA, "tarde")
+            .expect_err("no cancelable");
+        assert_eq!(
+            cancel_confirmada.code,
+            super::autorizacion::ESTADO_NO_ENVIABLE
+        );
+        assert_eq!(almacen.comprometido().expect("comprometido"), importe(12));
+    }
+
+    #[test]
+    fn ac3_cinco_invalidaciones_exigen_nueva_autorizacion() {
+        // Una causa por escenario: revisión, bytes, coste, cuenta, vigencia.
+        type Mutacion = Box<dyn Fn(&mut IdentidadIntencion)>;
+        let causas: Vec<(&str, Mutacion)> = vec![
+            (
+                "revision",
+                Box::new(|i| i.base_revision = "rev-0002".to_string()),
+            ),
+            (
+                "bytes",
+                Box::new(|i| i.materiales[0].blake3_hex = hash_de("material-distinto")),
+            ),
+            ("coste", Box::new(|i| i.importe = importe(13))),
+            (
+                "cuenta",
+                Box::new(|i| i.cuenta_destino_id = "cuenta-destino-b".to_string()),
+            ),
+            (
+                "vigencia",
+                Box::new(|i| i.vigencia.hasta = "2026-12-30".to_string()),
+            ),
+        ];
+        for (nombre, mutar) in causas {
+            let dir = directorio(&format!("ac3-{nombre}"));
+            let almacen = abrir(&dir, 20);
+            let base = intencion("trabajo-x", 12);
+            let primera = almacen
+                .autorizar("cliente-a", &base, FECHA)
+                .expect("autorizar base");
+            assert!(primera.creada, "{nombre}");
+            let mut variante = base.clone();
+            mutar(&mut variante);
+            assert_ne!(
+                operacion_id_para(&variante),
+                operacion_id_para(&base),
+                "{nombre}"
+            );
+
+            let segunda = almacen
+                .autorizar("cliente-b", &variante, FECHA)
+                .expect("nueva autorización");
+            assert!(segunda.creada, "{nombre}");
+            assert_ne!(
+                segunda.operacion.operacion_id, primera.operacion.operacion_id,
+                "{nombre}"
+            );
+            // La vieja no se reutiliza ni se actualiza: queda invalidada
+            // y solo cuenta la nueva reserva.
+            let libro = almacen.estado_actual().expect("libro");
+            let vieja = libro
+                .operaciones
+                .iter()
+                .find(|op| op.operacion_id == primera.operacion.operacion_id)
+                .expect("la vieja sigue registrada");
+            assert_eq!(vieja.estado, EstadoOperacion::Invalidada, "{nombre}");
+            assert_eq!(
+                libro.comprometido_cantidad(),
+                variante.importe.cantidad,
+                "{nombre}"
+            );
+            // Repetir la variante devuelve la nueva operación existente.
+            let repetida = almacen
+                .autorizar("cliente-a", &variante, FECHA)
+                .expect("replay variante");
+            assert!(!repetida.creada, "{nombre}");
+            assert_eq!(
+                repetida.operacion.operacion_id, segunda.operacion.operacion_id,
+                "{nombre}"
+            );
+            assert_invariante(&almacen, 20);
+        }
+    }
+
+    #[test]
+    fn ac3_vigencia_expirada_por_fecha_inyectada_no_reserva() {
+        let dir = directorio("ac3-vigencia-fecha");
+        let almacen = abrir(&dir, 20);
+        let error = almacen
+            .autorizar("cliente-a", &intencion("trabajo-x", 12), "2027-01-15")
+            .expect_err("fecha tras el fin de vigencia");
+        assert_eq!(error.code, VIGENCIA_EXPIRADA);
+        let libro = almacen.estado_actual().expect("libro");
+        assert!(libro.operaciones.is_empty());
+        assert_eq!(libro.comprometido_cantidad(), 0);
+        assert!(
+            libro
+                .denegaciones
+                .iter()
+                .any(|d| d.motivo == "vigencia_expirada")
+        );
+    }
+
+    #[test]
+    fn ac3_sin_permiso_de_envio_no_transmite_nada() {
+        let dir = directorio("ac3-sin-permiso");
+        let almacen = abrir(&dir, 20);
+        let mut sin_permiso = intencion("trabajo-x", 12);
+        sin_permiso.permiso_envio = false;
+        let reserva = almacen
+            .autorizar("cliente-a", &sin_permiso, FECHA)
+            .expect("reservar sin permiso");
+        assert_eq!(reserva.operacion.estado, EstadoOperacion::Reservada);
+
+        let mut proveedor = super::autorizacion::ProveedorFalso::nuevo();
+        proveedor.programar(RespuestaProgramada::Exito);
+        let error = almacen
+            .enviar(
+                "cliente-a",
+                &reserva.operacion.operacion_id,
+                FECHA,
+                &mut proveedor,
+            )
+            .expect_err("sin permiso no se envía");
+        assert_eq!(error.code, PERMISO_DENEGADO);
+        assert_eq!(proveedor.llamadas(), 0);
+        assert!(proveedor.envios().is_empty());
+        let libro = almacen.estado_actual().expect("libro");
+        assert_eq!(libro.operaciones[0].estado, EstadoOperacion::Reservada);
+        assert_eq!(libro.comprometido_cantidad(), 12);
+        assert!(
+            libro
+                .denegaciones
+                .iter()
+                .any(|d| d.motivo == "sin_permiso_envio")
+        );
+        let informe = almacen.informe_publico().expect("informe");
+        assert!(
+            informe
+                .denegaciones
+                .iter()
+                .any(|d| d.motivo == "sin_permiso_envio")
+        );
+        assert!(!informe.operaciones[0].permiso_envio);
+    }
+
+    #[test]
+    fn ac3_informe_omite_secretos_y_enmascara_la_cuenta() {
+        let dir = directorio("ac3-secretos");
+        let almacen = abrir(&dir, 20);
+        let mut con_secreto = intencion("trabajo-x", 12);
+        con_secreto.cuenta_destino_id = "cuenta-secreta-XYZ987".to_string();
+        let reserva = almacen
+            .autorizar("cliente-a", &con_secreto, FECHA)
+            .expect("reservar");
+        // Un motivo libre con aspecto de secreto tampoco puede salir.
+        let otra = almacen
+            .autorizar("cliente-a", &intencion("trabajo-y", 5), FECHA)
+            .expect("reservar Y");
+        almacen
+            .cancelar(
+                "cliente-a",
+                &otra.operacion.operacion_id,
+                FECHA,
+                "motivo-secreto-ABC123",
+            )
+            .expect("cancelar Y");
+
+        let informe = almacen.informe_publico().expect("informe");
+        let texto = serde_json::to_string(&informe).expect("serializar informe");
+        assert!(
+            !texto.contains("cuenta-secreta-XYZ987"),
+            "la cuenta no viaja en claro"
+        );
+        assert!(
+            !texto.contains("motivo-secreto-ABC123"),
+            "el motivo libre no viaja"
+        );
+        let publica = informe
+            .operaciones
+            .iter()
+            .find(|op| op.operacion_id == reserva.operacion.operacion_id)
+            .expect("operación en el informe");
+        assert!(publica.cuenta_destino_ref.starts_with("opaca:"));
+        assert_eq!(publica.cuenta_destino_ref.len(), "opaca:".len() + 8);
+        // El libro local sí conserva la identidad (es el registro de la
+        // autorización); el informe es la superficie que enmascara.
+        let libro = almacen.estado_actual().expect("libro");
+        assert_eq!(
+            libro.operaciones[0].identidad.cuenta_destino_id,
+            "cuenta-secreta-XYZ987"
+        );
+        assert!(
+            serde_json::to_string(&libro)
+                .expect("libro")
+                .contains("motivo-secreto-ABC123")
+        );
+    }
+
+    #[test]
+    fn cancelacion_explicita_libera_y_repetir_es_noop() {
+        let dir = directorio("cancelar");
+        let almacen = abrir(&dir, 20);
+        let intento = intencion("trabajo-x", 12);
+        let reserva = almacen
+            .autorizar("cliente-a", &intento, FECHA)
+            .expect("reservar");
+        let cancelada = almacen
+            .cancelar(
+                "cliente-b",
+                &reserva.operacion.operacion_id,
+                FECHA,
+                "ya_no_hace_falta",
+            )
+            .expect("cancelar");
+        assert!(cancelada.aplicada);
+        assert_eq!(cancelada.operacion.estado, EstadoOperacion::Cancelada);
+        assert_eq!(almacen.comprometido().expect("comprometido"), importe(0));
+        let tras_cancelar = almacen.estado_actual().expect("libro");
+
+        // Cancelar dos veces: no-op declarado, libro intacto.
+        let repetida = almacen
+            .cancelar(
+                "cliente-b",
+                &reserva.operacion.operacion_id,
+                FECHA,
+                "ya_no_hace_falta",
+            )
+            .expect("re-cancelar");
+        assert!(!repetida.aplicada);
+        assert_eq!(almacen.estado_actual().expect("libro"), tras_cancelar);
+
+        // Reautorizar la misma intención tras cancelar crea la generación 2.
+        let nueva = almacen
+            .autorizar("cliente-a", &intento, FECHA)
+            .expect("reautorizar");
+        assert!(nueva.creada);
+        assert_eq!(
+            nueva.operacion.operacion_id,
+            format!("{}-g2", reserva.operacion.base_id)
+        );
+        assert_eq!(nueva.operacion.base_id, reserva.operacion.base_id);
+        assert_eq!(almacen.comprometido().expect("comprometido"), importe(12));
+        assert_invariante(&almacen, 20);
+    }
+
+    #[test]
+    fn entrelazado_dos_clientes_nunca_supera_el_tope() {
+        let dir = directorio("entrelazado");
+        let cliente_a = abrir(&dir, 20);
+        let cliente_b = abrir(&dir, 20);
+        let x = intencion("trabajo-x", 8);
+        let y = intencion("trabajo-y", 8);
+        let z = intencion("trabajo-z", 8);
+        let w = intencion("trabajo-w", 5);
+
+        cliente_a
+            .autorizar("cliente-a", &x, FECHA)
+            .expect("A reserva X");
+        assert_invariante(&cliente_b, 20);
+        let reserva_y = cliente_b
+            .autorizar("cliente-b", &y, FECHA)
+            .expect("B reserva Y");
+        assert_invariante(&cliente_a, 20);
+        assert!(cliente_a.autorizar("cliente-a", &z, FECHA).is_err());
+        assert_invariante(&cliente_b, 20);
+        cliente_b
+            .cancelar(
+                "cliente-b",
+                &reserva_y.operacion.operacion_id,
+                FECHA,
+                "libero",
+            )
+            .expect("B cancela Y");
+        assert_invariante(&cliente_a, 20);
+        cliente_a
+            .autorizar("cliente-a", &z, FECHA)
+            .expect("A reserva Z tras liberar");
+        assert_invariante(&cliente_b, 20);
+        // 8 + 8 + 5 = 21 > 20: W se rechaza siempre.
+        let error_w = cliente_b
+            .autorizar("cliente-b", &w, FECHA)
+            .expect_err("W no cabe");
+        assert_eq!(error_w.code, FONDOS_INSUFICIENTES);
+        assert_invariante(&cliente_a, 20);
+        let libro = cliente_a.estado_actual().expect("libro");
+        assert_eq!(libro.comprometido_cantidad(), 16);
+        assert_eq!(libro.operaciones.len(), 3);
+    }
+
+    #[test]
+    fn rechazo_previo_del_doble_deja_la_reserva_reintentable() {
+        let dir = directorio("rechazo-previo");
+        let almacen = abrir(&dir, 20);
+        let reserva = almacen
+            .autorizar("cliente-a", &intencion("trabajo-x", 12), FECHA)
+            .expect("reservar");
+        let mut proveedor = super::autorizacion::ProveedorFalso::nuevo();
+        proveedor.programar(RespuestaProgramada::RechazoAntesDeAceptar);
+        proveedor.programar(RespuestaProgramada::Exito);
+        let primero = almacen
+            .enviar(
+                "cliente-a",
+                &reserva.operacion.operacion_id,
+                FECHA,
+                &mut proveedor,
+            )
+            .expect("primer envío");
+        assert!(matches!(
+            primero,
+            ResultadoEnvio::RechazadaAntesDeAceptar(_)
+        ));
+        assert_eq!(
+            almacen.estado_actual().expect("libro").operaciones[0].estado,
+            EstadoOperacion::Reservada
+        );
+        assert_eq!(proveedor.llamadas(), 1);
+        assert!(proveedor.envios().is_empty());
+
+        let segundo = almacen
+            .enviar(
+                "cliente-a",
+                &reserva.operacion.operacion_id,
+                FECHA,
+                &mut proveedor,
+            )
+            .expect("reintento");
+        assert!(matches!(segundo, ResultadoEnvio::Confirmada(_)));
+        assert_eq!(proveedor.llamadas(), 2);
+        assert_eq!(proveedor.envios().len(), 1);
+        assert_invariante(&almacen, 20);
+    }
+
+    #[test]
+    fn conciliar_sin_envio_o_respuesta_ajena_se_rechaza() {
+        let dir = directorio("conciliar-rechazos");
+        let almacen = abrir(&dir, 20);
+        let reserva = almacen
+            .autorizar("cliente-a", &intencion("trabajo-x", 12), FECHA)
+            .expect("reservar");
+        let op = reserva.operacion.operacion_id.clone();
+        let ajena = RespuestaProveedor {
+            respuesta_id: "fake-otra-1".to_string(),
+            operacion_id: "op-otra".to_string(),
+            resultado: ResultadoProveedor::Confirmada,
+        };
+        let error_ajena = almacen
+            .conciliar("cliente-a", &op, &ajena, FECHA)
+            .expect_err("respuesta ajena");
+        assert_eq!(error_ajena.code, RESPUESTA_INVALIDA);
+        let propia = RespuestaProveedor {
+            respuesta_id: "fake-x-1".to_string(),
+            operacion_id: op.clone(),
+            resultado: ResultadoProveedor::Confirmada,
+        };
+        let error_sin_envio = almacen
+            .conciliar("cliente-a", &op, &propia, FECHA)
+            .expect_err("sin envío");
+        assert_eq!(
+            error_sin_envio.code,
+            super::autorizacion::ESTADO_NO_ENVIABLE
+        );
+        assert_eq!(
+            almacen.estado_actual().expect("libro").operaciones[0].estado,
+            EstadoOperacion::Reservada
+        );
+    }
+
+    #[test]
+    fn operacion_id_es_determinista_y_el_cambio_de_trabajo_confirmado_no_duplica() {
+        let base = intencion("trabajo-x", 12);
+        assert_eq!(operacion_id_para(&base), operacion_id_para(&base.clone()));
+        let mut sin_permiso = base.clone();
+        sin_permiso.permiso_envio = false;
+        assert_eq!(operacion_id_para(&sin_permiso), operacion_id_para(&base));
+
+        let dir = directorio("confirmado-no-duplica");
+        let almacen = abrir(&dir, 20);
+        let mut proveedor = super::autorizacion::ProveedorFalso::nuevo();
+        proveedor.programar(RespuestaProgramada::Exito);
+        let reserva = almacen
+            .autorizar("cliente-a", &base, FECHA)
+            .expect("reservar");
+        almacen
+            .enviar(
+                "cliente-a",
+                &reserva.operacion.operacion_id,
+                FECHA,
+                &mut proveedor,
+            )
+            .expect("confirmar");
+        let variante = intencion("trabajo-x", 5);
+        let error = almacen
+            .autorizar("cliente-b", &variante, FECHA)
+            .expect_err("no duplica lo confirmado");
+        assert_eq!(error.code, OPERACION_YA_CONFIRMADA);
+        assert_eq!(almacen.comprometido().expect("comprometido"), importe(12));
+    }
+
+    // Cableado CLI (SAI-033): el split de banderas, el tope textual,
+    // la clasificación resultado/error y el flujo completo por los
+    // helpers del despacho, sin spawnear el binario (patrón
+    // presupuesto_tests). La demo por proceso real va en la entrega.
+
+    fn args_cableado(valores: &[&str]) -> Vec<String> {
+        valores.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn cableado_split_separa_suboperacion_banderas_y_rechaza_desconocidas() {
+        let flags = super::split_autorizacion(&args_cableado(&[
+            "autorizar",
+            "dir-estado",
+            "intencion.json",
+            "--tope=20:creditos",
+            "--fecha",
+            "2026-12-18",
+            "--cliente=ana",
+        ]))
+        .expect("split válido");
+        assert_eq!(
+            flags.positional,
+            vec!["autorizar", "dir-estado", "intencion.json"]
+        );
+        assert_eq!(flags.tope, Some(importe(20)));
+        assert_eq!(flags.fecha.as_deref(), Some("2026-12-18"));
+        assert_eq!(flags.cliente, "ana");
+        assert!(flags.proveedor.is_none() && flags.motivo.is_none());
+
+        let por_defecto = super::split_autorizacion(&args_cableado(&["estado", "dir-estado"]))
+            .expect("split mínimo");
+        assert_eq!(por_defecto.cliente, "cli");
+        assert!(por_defecto.tope.is_none() && por_defecto.fecha.is_none());
+
+        assert!(
+            super::split_autorizacion(&args_cableado(&["estado", "dir", "--inventada"])).is_err()
+        );
+        assert!(super::split_autorizacion(&args_cableado(&["estado", "dir", "--fecha"])).is_err());
+        assert!(
+            super::split_autorizacion(&args_cableado(&[
+                "estado",
+                "dir",
+                "--fecha=2026-12-18",
+                "--fecha=2026-12-19",
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn cableado_tope_texto_exige_cantidad_dos_puntos_unidad() {
+        assert_eq!(
+            super::parse_tope_autorizacion("20:creditos").expect("tope válido"),
+            importe(20)
+        );
+        assert!(super::parse_tope_autorizacion("20creditos").is_err());
+        assert!(super::parse_tope_autorizacion("veinte:creditos").is_err());
+        assert!(super::parse_tope_autorizacion("20:").is_err());
+        assert!(super::parse_tope_autorizacion(":creditos").is_err());
+        assert!(super::parse_tope_autorizacion("20:cred itos").is_err());
+    }
+
+    #[test]
+    fn cableado_clasifica_resultados_del_simulador_frente_a_errores() {
+        for codigo in [
+            super::autorizacion::FONDOS_INSUFICIENTES,
+            super::autorizacion::PERMISO_DENEGADO,
+            super::autorizacion::VIGENCIA_EXPIRADA,
+            super::autorizacion::ESTADO_INCIERTO,
+            super::autorizacion::OPERACION_YA_CONFIRMADA,
+            super::autorizacion::ESTADO_NO_ENVIABLE,
+        ] {
+            assert!(super::autorizacion_es_resultado(codigo), "{codigo}");
+        }
+        for codigo in [
+            super::autorizacion::INVALID_ARGUMENT,
+            super::autorizacion::INVALID_INTENCION,
+            super::autorizacion::OPERACION_NO_ENCONTRADA,
+            super::autorizacion::RESPUESTA_INVALIDA,
+            super::autorizacion::UNIDADES_MEZCLADAS,
+            super::autorizacion::ALMACEN_INVALIDO,
+        ] {
+            assert!(!super::autorizacion_es_resultado(codigo), "{codigo}");
+        }
+    }
+
+    #[test]
+    fn cableado_abrir_sin_tope_lee_el_libro_y_sin_libro_lo_exige() {
+        let dir = directorio("cableado-abrir");
+        let tope = importe(20);
+        let almacen = super::abrir_autorizacion(&dir, Some(&tope)).expect("abrir con tope");
+        assert_eq!(almacen.comprometido().expect("comprometido"), importe(0));
+
+        // Sin --tope, el proceso siguiente lee el tope del libro.
+        let reabierto = super::abrir_autorizacion(&dir, None).expect("reabrir sin tope");
+        assert_eq!(
+            reabierto.informe_publico().expect("informe").tope,
+            importe(20)
+        );
+
+        // Sin libro ni tope declarado: uso inválido estructurado.
+        let error = super::abrir_autorizacion(&directorio("cableado-sin-libro"), None)
+            .expect_err("sin libro ni tope");
+        let error = error
+            .downcast_ref::<super::autorizacion::AutorizacionError>()
+            .expect("error estructurado");
+        assert_eq!(error.code, super::autorizacion::INVALID_ARGUMENT);
+    }
+
+    #[test]
+    fn cableado_flujo_timeout_y_conciliacion_derivada_sin_secretos() {
+        let dir = directorio("cableado-flujo");
+        let tope = importe(20);
+        let almacen = super::abrir_autorizacion(&dir, Some(&tope)).expect("abrir");
+        let reserva = almacen
+            .autorizar("cli", &intencion("trabajo-x", 12), FECHA)
+            .expect("reservar X");
+        let operacion_id = reserva.operacion.operacion_id.clone();
+
+        // El despacho programa el doble desde la bandera y envía: el
+        // timeout deja la operación incierta persistida.
+        assert_eq!(
+            super::proveedor_programado("timeout").expect("timeout válido"),
+            RespuestaProgramada::TimeoutTrasEnvio
+        );
+        assert!(super::proveedor_programado("inventado").is_err());
+        let mut proveedor = super::autorizacion::ProveedorFalso::nuevo();
+        proveedor.programar(super::proveedor_programado("timeout").expect("timeout"));
+        let envio = almacen
+            .enviar("cli", &operacion_id, FECHA, &mut proveedor)
+            .expect("enviar con timeout");
+        assert!(matches!(envio, ResultadoEnvio::Incierta(_)));
+        assert_eq!(proveedor.llamadas(), 1);
+
+        // Otro proceso (sin --tope): el estado incierto se conserva.
+        let almacen = super::abrir_autorizacion(&dir, None).expect("reabrir");
+        let libro = almacen.estado_actual().expect("libro");
+        assert_eq!(
+            libro.operaciones[0].estado,
+            EstadoOperacion::EnviadaIncierta
+        );
+
+        // Conciliar re-deriva la respuesta tardía del doble y aplica
+        // una sola vez; repetirla es no-op declarado.
+        let tardia = super::respuesta_autorizacion_cli(&operacion_id, None, None)
+            .expect("respuesta derivada");
+        assert_eq!(tardia.respuesta_id, format!("fake-{operacion_id}-1"));
+        assert_eq!(tardia.resultado, ResultadoProveedor::Confirmada);
+        let explicita =
+            super::respuesta_autorizacion_cli(&operacion_id, Some("otra"), Some("rechazada"))
+                .expect("respuesta explícita");
+        assert_eq!(explicita.respuesta_id, "otra");
+        assert_eq!(explicita.resultado, ResultadoProveedor::Rechazada);
+        assert!(super::respuesta_autorizacion_cli(&operacion_id, None, Some("inventado")).is_err());
+
+        let primera = almacen
+            .conciliar("cli", &operacion_id, &tardia, FECHA)
+            .expect("conciliar");
+        assert!(primera.aplicada);
+        assert_eq!(primera.operacion.estado, EstadoOperacion::Confirmada);
+        let duplicada = almacen
+            .conciliar("cli", &operacion_id, &tardia, FECHA)
+            .expect("conciliar duplicada");
+        assert!(!duplicada.aplicada);
+        assert_eq!(duplicada.motivo, "respuesta_duplicada");
+
+        // El JSON que sale por stdout (informe público) no contiene la
+        // cuenta en claro; solo su huella opaca.
+        let texto = serde_json::to_string(&almacen.informe_publico().expect("informe"))
+            .expect("serializar");
+        assert!(
+            !texto.contains("cuenta-destino-a"),
+            "la cuenta no viaja en claro"
+        );
+        assert!(texto.contains("opaca:"));
     }
 }

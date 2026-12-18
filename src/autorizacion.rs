@@ -18,11 +18,11 @@
 //! no cablea módulos del binario entre sí (mismo criterio que
 //! presupuesto con `peticion`), así que quien tenga un plan vuelca
 //! su revisión como cadena declarada. `planner.rs` no se modifica
-//! y su revisión no rota. La biblioteca provisional `src/lib.rs`
-//! declara este módulo junto a `presupuesto` porque `src/main.rs`
-//! está prohibido en este incremento (cableado CLI tras integrar
-//! SAI-035, criterio SAI-019); al cablear, la declaración pasa a
-//! `main.rs` y `lib.rs` se retira, como hizo SAI-032.
+//! y su revisión no rota. El cableado CLI (SAI-033, al integrar
+//! SAI-035) declara este módulo en el binario (`src/main.rs`)
+//! junto a `presupuesto`, retira la biblioteca provisional
+//! `src/lib.rs` del incremento del simulador y mueve sus tests
+//! a un módulo in-crate del binario, como hizo SAI-032.
 //!
 //! **Persistencia.** El estado vive en un único fichero JSON
 //! (`autorizacion.json`) dentro del directorio que declara el
@@ -469,6 +469,7 @@ impl EstadoOperacion {
         )
     }
     /// Si es terminal para esta generación de la operación.
+    #[allow(dead_code)]
     pub fn es_terminal(self) -> bool {
         matches!(
             self,
@@ -794,6 +795,7 @@ impl ProveedorFalso {
     /// La respuesta tardía de un envío ya aceptado: la misma
     /// `respuesta_id` siempre, para que conciliar dos veces la
     /// misma respuesta sea un no-op comprobable.
+    #[allow(dead_code)]
     pub fn respuesta_tardia(&self, operacion_id: &str) -> Option<RespuestaProveedor> {
         self.envios
             .iter()
@@ -870,11 +872,13 @@ impl AlmacenAutorizacion {
     }
 
     /// El libro tal como está ahora mismo en disco (releído).
+    #[allow(dead_code)]
     pub fn estado_actual(&self) -> Result<LibroSimulado, AutorizacionError> {
         self.cargar_libro()
     }
 
     /// Total comprometido ahora, con la unidad del tope.
+    #[allow(dead_code)]
     pub fn comprometido(&self) -> Result<Importe, AutorizacionError> {
         Ok(Importe {
             cantidad: self.cargar_libro()?.comprometido_cantidad(),
