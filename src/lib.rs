@@ -47,12 +47,20 @@
 //!   token and cumulative frame budget threaded through the long
 //!   operations; the plain entry points delegate with an unlimited
 //!   context.
+//! - [`cinematic_composition`] (SAI-060): the typed cinematic
+//!   catalog and placements (Character, Actor, Prop, Vehicle,
+//!   Environment, CameraRig, Action, visual intent), their pure
+//!   composition into a rehearsal document and bounded loaders;
+//!   [`cinematic_catalog`] is the optional folder layout and
+//!   deterministic reference resolver over the same catalog.
 //! - [`project`] (SAI-053): portable `init`/`demo` scaffolding
 //!   from examples embedded in the binary (SAI-052's sibling
 //!   discovery surface, extended with `init` and `demo`).
 pub mod academy;
 pub mod authorization;
 pub mod budget;
+pub mod cinematic_catalog;
+pub mod cinematic_composition;
 pub mod cinematic_project;
 pub mod creative_proposal;
 pub mod diagnose;

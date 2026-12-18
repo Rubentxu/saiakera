@@ -1,82 +1,20 @@
-//! Local cinematic composition and command adapter shared by CLI and example.
-use serde::{Deserialize, Serialize};
+//! Command adapter shared by the CLI and the example binary.
+//!
+//! All cinematic decision logic lives in the library modules
+//! [`crate::cinematic_composition`] (typed domain, pure compose)
+//! and [`crate::cinematic_catalog`] (folder layout and resolver);
+//! this file only wires arguments to them, plus the pre-existing
+//! proposal and continuity delegations, unchanged.
 use serde_json::Value;
-use std::{collections::{BTreeMap, BTreeSet}, error::Error, fs::File, io::Read, path::{Path, PathBuf}};
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const MAX_BYTES: u64 = 1024 * 1024;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Project {
-    version: u32,
-    characters: BTreeMap<String, Character>,
-    #[serde(default)]
-    props: BTreeMap<String, Character>,
-    #[serde(default)]
-    cameras: BTreeMap<String, crate::modules::Camera>,
-}
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Character { size: [f64; 3], description: String }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Composition {
-    rehearsal: Value,
-    actors: Vec<Actor>,
-    #[serde(default)]
-    props: Vec<Actor>,
-    #[serde(default)]
-    camera_refs: BTreeMap<String, String>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Actor { id: String, #[serde(alias = "prop")] character: String, position: [f64; 3], trajectory: Option<Value> }
 
 fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
-    let mut bytes = Vec::new();
-    File::open(path)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_BYTES { return Err("document exceeds byte limit".into()); }
-    Ok(serde_json::from_slice(&bytes)?)
-}
-
-fn compose(project: &Project, composition: Composition) -> Result<Value> {
-    if project.version != 1 { return Err("unsupported project version".into()); }
-    let mut rehearsal = composition.rehearsal;
-    let instances = rehearsal.pointer_mut("/scene/instances")
-        .and_then(Value::as_array_mut).ok_or("missing scene instances")?;
-    let mut ids = BTreeSet::new();
-    for instance in instances.iter() {
-        let id = instance.get("id").and_then(Value::as_str).ok_or("missing instance id")?;
-        if !ids.insert(id.to_owned()) { return Err(format!("duplicate instance: {id}").into()); }
-    }
-    for (actor, catalog) in composition.actors.into_iter().map(|a| (a, &project.characters))
-        .chain(composition.props.into_iter().map(|a| (a, &project.props))) {
-        if actor.id.is_empty() || !ids.insert(actor.id.clone()) { return Err(format!("invalid or duplicate actor: {}", actor.id).into()); }
-        let character = catalog.get(&actor.character)
-            .ok_or_else(|| format!("unknown character: {}", actor.character))?;
-        if character.size.iter().any(|v| !v.is_finite() || *v <= 0.0) ||
-            actor.position.iter().any(|v| !v.is_finite()) { return Err("invalid actor geometry".into()); }
-        let mut instance = serde_json::json!({"id": actor.id, "form":"box", "size":character.size, "position":actor.position});
-        if let Some(trajectory) = actor.trajectory { instance["trajectory"] = trajectory; }
-        instances.push(instance);
-    }
-    if !composition.camera_refs.is_empty() {
-        let cameras = rehearsal.get_mut("cameras").and_then(Value::as_array_mut)
-            .ok_or("missing rehearsal cameras")?;
-        for (shot, reference) in composition.camera_refs {
-            let camera = project.cameras.get(&reference)
-                .ok_or_else(|| format!("unknown camera: {reference}"))?;
-            let entry = cameras.iter_mut().find(|entry| entry.get("id").and_then(Value::as_str) == Some(shot.as_str()))
-                .ok_or_else(|| format!("unknown camera shot: {shot}"))?;
-            if entry.get("camera").is_some() { return Err(format!("camera override is ambiguous: {shot}").into()); }
-            entry["camera"] = serde_json::to_value(camera)?;
-        }
-    }
-    // Existing engine remains the authority for rehearsal semantics.
-    let typed: crate::modules::rehearsal::Rehearsal = serde_json::from_value(rehearsal.clone())?;
-    typed.validate()?;
-    Ok(rehearsal)
+    let bytes = crate::cinematic_composition::read_document_bytes(path)?;
+    Ok(crate::cinematic_composition::parse_document(&bytes)?)
 }
 
 pub fn run(args: &[std::ffi::OsString]) -> Result<bool> {
@@ -117,28 +55,113 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<bool> {
         return Ok(!conflict);
     }
     if args.len() == 3 && args[0] == "--context" {
-        let project = read::<Project>(&PathBuf::from(&args[1]))?;
-        let composition = read::<Composition>(&PathBuf::from(&args[2]))?;
-        let characters: BTreeMap<_, _> = composition.actors.iter().map(|a| {
-            (a.character.clone(), project.characters.get(&a.character))
-        }).collect();
-        let props: BTreeMap<_, _> = composition.props.iter().map(|a| {
-            (a.character.clone(), project.props.get(&a.character))
-        }).collect();
-        let cameras: BTreeMap<_, _> = composition.camera_refs.iter().map(|(shot, id)| {
-            (shot.clone(), serde_json::json!({"reference":id,"definition":project.cameras.get(id)}))
-        }).collect();
-        let report = serde_json::json!({"status":"declared","characters":characters,"props":props,"cameras":cameras,
-            "narrative_state":"unknown","validation":"not_run"});
+        let ctx = crate::operation::OperationContext::with_default_budget();
+        let project = crate::cinematic_composition::load_catalog(&PathBuf::from(&args[1]), &ctx)?;
+        let composition =
+            crate::cinematic_composition::load_composition(&PathBuf::from(&args[2]), &ctx)?;
+        let characters: BTreeMap<_, _> = composition
+            .actors
+            .iter()
+            .map(|a| {
+                (
+                    a.character.as_str().to_owned(),
+                    project.characters.get(a.character.as_str()),
+                )
+            })
+            .collect();
+        let props: BTreeMap<_, _> = composition
+            .props
+            .iter()
+            .map(|a| {
+                (
+                    a.prop.as_str().to_owned(),
+                    project.props.get(a.prop.as_str()),
+                )
+            })
+            .collect();
+        let vehicles: BTreeMap<_, _> = composition
+            .vehicles
+            .iter()
+            .map(|a| {
+                (
+                    a.vehicle.as_str().to_owned(),
+                    project.vehicles.get(a.vehicle.as_str()),
+                )
+            })
+            .collect();
+        let mut actions: BTreeMap<String, Option<&crate::cinematic_composition::ActionDef>> =
+            BTreeMap::new();
+        for reference in composition
+            .actors
+            .iter()
+            .filter_map(|a| a.action.as_ref())
+            .chain(composition.props.iter().filter_map(|a| a.action.as_ref()))
+            .chain(
+                composition
+                    .vehicles
+                    .iter()
+                    .filter_map(|a| a.action.as_ref()),
+            )
+        {
+            actions
+                .entry(reference.as_str().to_owned())
+                .or_insert_with(|| project.actions.get(reference.as_str()));
+        }
+        let cameras: BTreeMap<_, _> = composition
+            .camera_refs
+            .iter()
+            .map(|(shot, id)| {
+                (
+                    shot.clone(),
+                    serde_json::json!({
+                        "reference": id.as_str(),
+                        "definition": project.cameras.get(id.as_str())
+                    }),
+                )
+            })
+            .collect();
+        let environment = composition.environment.as_ref().map(|reference| {
+            serde_json::json!({
+                "reference": reference.as_str(),
+                "definition": project.environments.get(reference.as_str())
+            })
+        });
+        let report = serde_json::json!({
+            "status": "declared",
+            "characters": characters,
+            "props": props,
+            "vehicles": vehicles,
+            "actions": actions,
+            "cameras": cameras,
+            "environment": environment,
+            "visual_intent": composition.visual_intent,
+            "narrative_state": "unknown",
+            "validation": "not_run"
+        });
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(true);
     }
-    if args.len() != 3 || args[0].to_string_lossy().starts_with("--") { return Err("usage: cinematic PROJECT.json COMPOSITION.json OUTPUT.json or a documented option".into()); }
-    let project = read::<Project>(&PathBuf::from(&args[0]))?;
-    let composition = read::<Composition>(&PathBuf::from(&args[1]))?;
-    let result = compose(&project, composition)?;
-    let bytes = serde_json::to_vec_pretty(&result)?;
-    if bytes.len() as u64 > MAX_BYTES { return Err("compiled document exceeds byte limit".into()); }
+    if args.len() == 4 && args[0] == "--catalog-folder" {
+        let ctx = crate::operation::OperationContext::with_default_budget();
+        let catalog = crate::cinematic_catalog::FolderCatalogResolver::new(PathBuf::from(&args[1]))
+            .load(&ctx)?;
+        let composition =
+            crate::cinematic_composition::load_composition(&PathBuf::from(&args[2]), &ctx)?;
+        let result =
+            crate::cinematic_composition::compose_with_context(&catalog, &composition, &ctx)?;
+        let bytes = crate::cinematic_composition::compiled_bytes(&result)?;
+        crate::publish::publish_bytes(&PathBuf::from(&args[3]), &bytes)?;
+        return Ok(true);
+    }
+    if args.len() != 3 || args[0].to_string_lossy().starts_with("--") {
+        return Err("usage: cinematic PROJECT.json COMPOSITION.json OUTPUT.json, cinematic --catalog-folder DIR COMPOSITION.json OUTPUT.json or a documented option".into());
+    }
+    let ctx = crate::operation::OperationContext::with_default_budget();
+    let project = crate::cinematic_composition::load_catalog(&PathBuf::from(&args[0]), &ctx)?;
+    let composition =
+        crate::cinematic_composition::load_composition(&PathBuf::from(&args[1]), &ctx)?;
+    let result = crate::cinematic_composition::compose_with_context(&project, &composition, &ctx)?;
+    let bytes = crate::cinematic_composition::compiled_bytes(&result)?;
     crate::publish::publish_bytes(&PathBuf::from(&args[2]), &bytes)?;
     Ok(true)
 }
@@ -146,42 +169,93 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn academy_compositions_match_originals() {
-        let project: Project = serde_json::from_str(include_str!("../docs/examples/action-cinema/project.json")).unwrap();
-        let cases = [
-            (include_str!("../docs/examples/action-cinema/02-time-study/starter.composition.json"), include_str!("../docs/examples/action-cinema/02-time-study/starter.json")),
-            (include_str!("../docs/examples/action-cinema/02-time-study/solution.composition.json"), include_str!("../docs/examples/action-cinema/02-time-study/solution.json")),
-            (include_str!("../docs/examples/action-cinema/03-dojo-continuity/starter.composition.json"), include_str!("../docs/examples/action-cinema/03-dojo-continuity/starter.json")),
-            (include_str!("../docs/examples/action-cinema/03-dojo-continuity/solution.composition.json"), include_str!("../docs/examples/action-cinema/03-dojo-continuity/solution.json")),
-            (include_str!("../docs/examples/action-cinema/04-station-duel/starter.composition.json"), include_str!("../docs/examples/action-cinema/04-station-duel/starter.json")),
-            (include_str!("../docs/examples/action-cinema/04-station-duel/solution.composition.json"), include_str!("../docs/examples/action-cinema/04-station-duel/solution.json")),
-            (include_str!("../docs/examples/action-cinema/05-road-chase/starter.composition.json"), include_str!("../docs/examples/action-cinema/05-road-chase/starter.json")),
-            (include_str!("../docs/examples/action-cinema/05-road-chase/solution.composition.json"), include_str!("../docs/examples/action-cinema/05-road-chase/solution.json")),
-        ];
-        for (input, original) in cases {
-            let compiled = compose(&project, serde_json::from_str(input).unwrap()).unwrap();
-            let canonical = |value: Value| {
-                let mut typed: crate::modules::rehearsal::Rehearsal = serde_json::from_value(value).unwrap();
-                typed.validate().unwrap();
-                typed.scene.instances.sort_by(|a, b| a.id.cmp(&b.id));
-                serde_json::to_value(typed).unwrap()
-            };
-            assert_eq!(canonical(compiled), canonical(serde_json::from_str(original).unwrap()));
+    use std::ffi::OsString;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let base = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("target"));
+        let dir = base.join(format!(
+            "test-sai060-{name}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    struct Cleanup(PathBuf);
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    #[test]
-    fn rejects_unknown_character() {
-        let project = Project { version: 1, characters: BTreeMap::new(), props: BTreeMap::new(), cameras: BTreeMap::new() };
-        let composition = Composition { rehearsal: serde_json::json!({"scene":{"instances":[]}}),
-            actors: vec![Actor { id:"actor".into(), character:"missing".into(), position:[0.0;3], trajectory:None }], props:vec![], camera_refs:BTreeMap::new() };
-        assert!(compose(&project, composition).unwrap_err().to_string().contains("unknown character"));
+
+    fn example(relative: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative)
     }
+
+    fn instance_id_order(path: &Path) -> String {
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let typed: crate::modules::rehearsal::Rehearsal = serde_json::from_value(value).unwrap();
+        typed.validate().unwrap();
+        typed
+            .scene
+            .instances
+            .iter()
+            .map(|instance| instance.id.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
     #[test]
-    fn rejects_duplicate_actor() {
-        let project = Project { version: 1, characters: BTreeMap::new(), props: BTreeMap::new(), cameras: BTreeMap::new() };
-        let composition = Composition { rehearsal: serde_json::json!({"scene":{"instances":[{"id":"actor"}]}}),
-            actors: vec![Actor { id:"actor".into(), character:"missing".into(), position:[0.0;3], trajectory:None }], props:vec![], camera_refs:BTreeMap::new() };
-        assert!(compose(&project, composition).unwrap_err().to_string().contains("duplicate actor"));
+    fn cli_compiles_legacy_station_in_declaration_order() {
+        let dir = temp_dir("cli-compile");
+        let _cleanup = Cleanup(dir.clone());
+        let output = dir.join("station.json");
+        let args: Vec<OsString> = vec![
+            example("docs/examples/action-cinema/project.json").into_os_string(),
+            example("docs/examples/action-cinema/04-station-duel/solution.composition.json")
+                .into_os_string(),
+            output.clone().into_os_string(),
+        ];
+        assert!(run(&args).unwrap());
+        assert_eq!(instance_id_order(&output), "traveller,rival,column");
+    }
+
+    #[test]
+    fn cli_compiles_from_folder_catalog() {
+        let dir = temp_dir("cli-folder");
+        let _cleanup = Cleanup(dir.clone());
+        let root = dir.join("catalog");
+        let project: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(example("docs/examples/action-cinema/project.json")).unwrap(),
+        )
+        .unwrap();
+        for (subdir, key) in [
+            ("characters", "characters"),
+            ("props", "props"),
+            ("cameras", "cameras"),
+        ] {
+            for (id, definition) in project[key].as_object().unwrap() {
+                let file = root.join(subdir).join(format!("{id}.json"));
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(&file, serde_json::to_string_pretty(definition).unwrap()).unwrap();
+            }
+        }
+        let output = dir.join("station.json");
+        let args: Vec<OsString> = vec![
+            OsString::from("--catalog-folder"),
+            root.into_os_string(),
+            example("docs/examples/action-cinema/04-station-duel/solution.composition.json")
+                .into_os_string(),
+            output.clone().into_os_string(),
+        ];
+        assert!(run(&args).unwrap());
+        assert_eq!(instance_id_order(&output), "traveller,rival,column");
     }
 }
