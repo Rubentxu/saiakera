@@ -468,52 +468,192 @@ fn split_note_flags(args: &[String]) -> Result<NoteFlags, Box<dyn Error>> {
     Ok((recorded, budget, positional))
 }
 
-/// Separa `--vista` / `--vista=detallada|simplificada` de los
-/// posicionales de `glb` (SAI-026). Sin la opción la vista es la
-/// detallada: es la vista natural de un sujeto GLB (mide el recurso
-/// declarado, no su caja de reserva); la simplificada recupera la
-/// caja sin leer el `.glb`. Un sujeto caja mide igual en ambas.
-fn split_glb_flags(args: &[String]) -> Result<(scene::SubjectView, Vec<String>), Box<dyn Error>> {
-    let mut view = scene::SubjectView::Detailed;
-    let mut seen = false;
-    let mut positional: Vec<String> = Vec::new();
+/// Banderas del comando `glb` (SAI-026/027), ya separadas de los
+/// posicionales. `--at`/`--clip` piden la medida posada (SAI-027):
+/// no cambian el comportamiento sin `--at`, que sigue siendo la
+/// medida en reposo de SAI-026.
+struct GlbFlags {
+    view: scene::SubjectView,
+    /// Instante de pose en segundos; sin `--at` no hay muestreo.
+    at: Option<f32>,
+    /// Clip pedido explícitamente; sin `--clip` lo resuelve
+    /// [`resolver_clip_glb`].
+    clip: Option<usize>,
+    positional: Vec<String>,
+}
+
+/// Separa `--vista` / `--vista=detallada|simplificada`, `--at` /
+/// `--at=SEGUNDOS` y `--clip` / `--clip=N` de los posicionales de
+/// `glb` (SAI-026). Sin la opción la vista es la detallada: es la
+/// vista natural de un sujeto GLB (mide el recurso declarado, no su
+/// caja de reserva); la simplificada recupera la caja sin leer el
+/// `.glb`. Un sujeto caja mide igual en ambas.
+///
+/// SAI-027: `--at` muestrea la pose articulada y exige la vista
+/// detallada (`--vista=simplificada` con `--at` se rechaza, nunca se
+/// mezcla en silencio); `--clip` solo tiene efecto con `--at`. El
+/// instante debe ser finito y no negativo.
+fn split_glb_flags(args: &[String]) -> Result<GlbFlags, Box<dyn Error>> {
+    let mut flags = GlbFlags {
+        view: scene::SubjectView::Detailed,
+        at: None,
+        clip: None,
+        positional: Vec::new(),
+    };
+    let mut view_seen = false;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
-        if arg == "--vista" || arg.starts_with("--vista=") {
-            if seen {
-                return Err("La opción --vista solo puede aparecer una vez".into());
-            }
-            seen = true;
-            let value: String = if arg == "--vista" {
-                i += 1;
-                args.get(i)
-                    .ok_or("Falta el valor en --vista (detallada|simplificada)")?
-                    .clone()
-            } else {
-                let value = arg.strip_prefix("--vista=").unwrap_or("");
+        // Valor de una bandera con valor: `--nombre=VALOR` o el
+        // argumento siguiente. Vacío o ausente es error de uso.
+        let mut take_value = |name: &str| -> Result<String, Box<dyn Error>> {
+            if let Some(value) = arg.strip_prefix(&format!("{name}=")) {
                 if value.is_empty() {
-                    return Err("Falta el valor en --vista=detallada|simplificada".into());
+                    return Err(format!("Falta el valor en {name}=VALOR").into());
                 }
-                value.to_string()
-            };
-            view = match value.as_str() {
-                "detallada" => scene::SubjectView::Detailed,
-                "simplificada" => scene::SubjectView::Simplified,
-                _ => {
-                    return Err(
-                        format!("--vista debe ser detallada o simplificada, no `{value}`").into(),
-                    );
+                return Ok(value.to_string());
+            }
+            i += 1;
+            args.get(i)
+                .cloned()
+                .ok_or_else(|| format!("Falta el valor de {name}").into())
+        };
+        match arg.as_str() {
+            _ if arg == "--vista" || arg.starts_with("--vista=") => {
+                if view_seen {
+                    return Err("La opción --vista solo puede aparecer una vez".into());
                 }
-            };
-        } else if arg.starts_with("--") {
-            return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
-        } else {
-            positional.push(arg.clone());
+                view_seen = true;
+                let value = take_value("--vista")?;
+                flags.view = match value.as_str() {
+                    "detallada" => scene::SubjectView::Detailed,
+                    "simplificada" => scene::SubjectView::Simplified,
+                    _ => {
+                        return Err(format!(
+                            "--vista debe ser detallada o simplificada, no `{value}`"
+                        )
+                        .into());
+                    }
+                };
+            }
+            _ if arg == "--at" || arg.starts_with("--at=") => {
+                if flags.at.is_some() {
+                    return Err("La opción --at solo puede aparecer una vez".into());
+                }
+                let value = take_value("--at")?;
+                let seconds: f32 = value
+                    .parse()
+                    .map_err(|_| format!("--at debe ser un número de segundos, no `{value}`"))?;
+                if !seconds.is_finite() || seconds < 0.0 {
+                    return Err(format!(
+                        "--at debe ser un instante finito no negativo, no `{value}`"
+                    )
+                    .into());
+                }
+                flags.at = Some(seconds);
+            }
+            _ if arg == "--clip" || arg.starts_with("--clip=") => {
+                if flags.clip.is_some() {
+                    return Err("La opción --clip solo puede aparecer una vez".into());
+                }
+                let value = take_value("--clip")?;
+                flags.clip = Some(value.parse::<usize>().map_err(|_| {
+                    format!("--clip debe ser un índice entero no negativo, no `{value}`")
+                })?);
+            }
+            _ if arg.starts_with("--") => {
+                return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+            }
+            _ => flags.positional.push(arg.clone()),
         }
         i += 1;
     }
-    Ok((view, positional))
+    if flags.clip.is_some() && flags.at.is_none() {
+        return Err(
+            "--clip solo tiene efecto con --at; sin --at el comando mide en reposo como hasta ahora"
+                .into(),
+        );
+    }
+    if flags.at.is_some() && flags.view == scene::SubjectView::Simplified {
+        return Err(
+            "--vista=simplificada no muestrea pose; pide --vista=detallada (o sin --vista) con --at"
+                .into(),
+        );
+    }
+    Ok(flags)
+}
+
+/// Clip que se muestrea sin `--clip` explícito (SAI-027): en
+/// `t == 0` el reposo (`None`, el único instante que un recurso sin
+/// clip certifica); en `t > 0` el primer clip declarado (índice 0).
+/// Si el recurso no declara clips, [`scene::glb::GlbGeometry::pose_at`]
+/// lo nombra como error; si declara varios, el defecto es siempre
+/// el primero y `--clip=N` elige otro.
+fn resolver_clip_glb(time: f32, clip: Option<usize>) -> Option<usize> {
+    match clip {
+        Some(explicito) => Some(explicito),
+        None => {
+            if time == 0.0 {
+                None
+            } else {
+                Some(0)
+            }
+        }
+    }
+}
+
+/// Lee la declaración de un sujeto y la valida (SAI-026). El
+/// rechazo de lectura o de contrato no nombra a ningún recurso: la
+/// declaración todavía no es un sujeto del que hablar.
+fn leer_declaracion(declaracion: &Path) -> Result<scene::Subject, Box<dyn Error>> {
+    let bytes = fs::read(declaracion).map_err(|e| {
+        format!(
+            "No se puede leer la declaración del sujeto {}: {e}",
+            declaracion.display()
+        )
+    })?;
+    let subject: scene::Subject = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("La declaración del sujeto no cumple el contrato: {e}"))?;
+    subject.validate()?;
+    Ok(subject)
+}
+
+/// Lee los bytes del `.glb` declarado por un sujeto GLB. La ruta
+/// declarada se resuelve RELATIVA al directorio del fichero de
+/// declaración (una ruta absoluta se usa tal cual). Solo se llama
+/// con un sujeto GLB: un fallo de lectura es un `GlbError` que
+/// nombra al sujeto.
+fn leer_recurso_glb(
+    subject: &scene::Subject,
+    declaracion: &Path,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let path = match &subject.shape {
+        scene::SubjectShape::Glb { path, .. } => path,
+        scene::SubjectShape::Box { .. } => {
+            unreachable!("leer_recurso_glb solo se llama con un sujeto GLB")
+        }
+    };
+    let declared = Path::new(path);
+    let resolved = if declared.is_absolute() {
+        declared.to_path_buf()
+    } else {
+        match declaracion.parent() {
+            Some(dir) => dir.join(declared),
+            None => declared.to_path_buf(),
+        }
+    };
+    fs::read(&resolved).map_err(|e| {
+        scene::glb::GlbError::new(
+            subject.id.clone(),
+            scene::glb::GLB_IO,
+            format!(
+                "no se puede leer el recurso local {} (declarado {path:?} junto a {}): {e}",
+                resolved.display(),
+                declaracion.display()
+            ),
+        )
+        .into()
+    })
 }
 
 /// Lee la declaración de un sujeto, la valida y la mide en la vista
@@ -526,47 +666,75 @@ fn run_glb(
     declaracion: &Path,
     view: scene::SubjectView,
 ) -> Result<scene::SubjectMeasure, Box<dyn Error>> {
-    let bytes = fs::read(declaracion).map_err(|e| {
-        format!(
-            "No se puede leer la declaración del sujeto {}: {e}",
-            declaracion.display()
-        )
-    })?;
-    let subject: scene::Subject = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("La declaración del sujeto no cumple el contrato: {e}"))?;
-    subject.validate()?;
+    let subject = leer_declaracion(declaracion)?;
     if view == scene::SubjectView::Simplified {
         return Ok(subject.measure(scene::SubjectView::Simplified)?);
     }
     match &subject.shape {
         scene::SubjectShape::Box { .. } => Ok(subject.measure(scene::SubjectView::Detailed)?),
-        scene::SubjectShape::Glb { path, .. } => {
-            let declared = Path::new(path);
-            let resolved = if declared.is_absolute() {
-                declared.to_path_buf()
-            } else {
-                match declaracion.parent() {
-                    Some(dir) => dir.join(declared),
-                    None => declared.to_path_buf(),
-                }
-            };
-            let glb_bytes = fs::read(&resolved).map_err(|e| {
-                scene::glb::GlbError::new(
-                    subject.id.clone(),
-                    scene::glb::GLB_IO,
-                    format!(
-                        "no se puede leer el recurso local {} (declarado {path:?} junto a {}): {e}",
-                        resolved.display(),
-                        declaracion.display()
-                    ),
-                )
-            })?;
+        scene::SubjectShape::Glb { .. } => {
+            let glb_bytes = leer_recurso_glb(&subject, declaracion)?;
             // `measure_with_glb` conserva la ruta declarada en el
             // recurso y en la huella: la medida depende del contenido
             // y del nombre declarado, no de la ruta de la máquina.
             Ok(subject.measure_with_glb(&glb_bytes, &scene::glb::GlbBudget::default())?)
         }
     }
+}
+
+/// Lee la declaración de un sujeto GLB, la valida y mide su pose
+/// articulada en el instante pedido (SAI-027). El clip lo resuelve
+/// [`resolver_clip_glb`] salvo petición explícita. Cualquier
+/// rechazo del muestreo (canal no admitido, instante sin clip,
+/// índice inexistente, recurso corrupto o ausente) es el `GlbError`
+/// localizado de la API y no produce medida alguna: quien llama no
+/// emite nada por stdout en ese caso.
+fn run_glb_at(
+    declaracion: &Path,
+    time: f32,
+    clip: Option<usize>,
+) -> Result<scene::glb::PosedSubjectMeasure, Box<dyn Error>> {
+    let subject = leer_declaracion(declaracion)?;
+    let resolved = resolver_clip_glb(time, clip);
+    let budget = scene::glb::GlbBudget::default();
+    match &subject.shape {
+        // La API responde `subject_invalid` sin tocar bytes: un
+        // sujeto caja no tiene recurso que muestrear.
+        scene::SubjectShape::Box { .. } => {
+            match subject.measure_with_glb_at_time(&[], &budget, resolved, time) {
+                Ok(_) => Err(scene::glb::GlbError::new(
+                    subject.id.clone(),
+                    scene::glb::SUBJECT_INVALID,
+                    "measure_with_glb_at_time sobre un sujeto caja: sobran los bytes del recurso",
+                )
+                .into()),
+                Err(e) => Err(e.into()),
+            }
+        }
+        scene::SubjectShape::Glb { .. } => {
+            let glb_bytes = leer_recurso_glb(&subject, declaracion)?;
+            Ok(subject.measure_with_glb_at_time(&glb_bytes, &budget, resolved, time)?)
+        }
+    }
+}
+
+/// Forma JSON de la medida posada que publica `glb --at` por stdout
+/// (SAI-027): la medida del sujeto más el clip e instante muestreados,
+/// el marcador (última articulación de la primera piel, o nulo si el
+/// recurso no tiene piel) y las posiciones de todas las
+/// articulaciones, todo en el mundo del sujeto.
+fn glb_pose_json(posed: &scene::glb::PosedSubjectMeasure) -> serde_json::Value {
+    json!({
+        "measure": posed.measure,
+        "clip": posed.clip,
+        "time": posed.time,
+        "marker": posed.marker.map(|p| p.to_array()),
+        "joint_positions": posed
+            .joint_positions
+            .iter()
+            .map(|p| p.to_array())
+            .collect::<Vec<[f32; 3]>>(),
+    })
 }
 
 /// Corte por defecto del comando `ciego` (SAI-017): la frontera
@@ -1246,7 +1414,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] | ciego construir ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego comparar PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE | estilo preview ENSAYO DECLARACION INFORME.html [--corte=N] | estilo adjuntar ENSAYO DECLARACION MANIFIESTO.json [--corte=N] | estilo comparar ANTES.json DESPUES.json\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. La silueta renderizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modulos::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). construir ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; comparar PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador.\nestilo asigna aspecto visual declarado sin adelantar la revelación (SAI-029) y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, declaración inválida o guardia anti-spoiler —con su código estable en el JSON de error—). La declaración (saiakera.estilo.v1) lleva un catálogo de imágenes locales con ruta relativa, procedencia declarada, rol (estilo|escena|sujeto), instante declarado en el reloj del montaje si se declara, clasificación (reveladora|no_reveladora; sin declarar queda sin clasificar y marcada para revisión, nunca inferida del nombre de fichero), elementos que debe conservar, y asignaciones a plano, rango de planos o intervalo de fotogramas. El corte por defecto es 576, la frontera F576 de El paso (la misma regla que ciego: frontera exacta de plano; otro ensayo pide --corte alineado). preview ENSAYO DECLARACION INFORME.html escribe en destino nuevo una hoja autónoma lado a lado —guía, muestra real del fotograma central del plano dibujada con su cámara, a la izquierda e imagen de estilo elegida a la derecha, con ID, huella de contenido, procedencia, rol, alcance temporal resuelto y elementos a conservar— marcando POSTERIOR A LA REVELACIÓN toda referencia cuyo instante declarado cae en o tras el corte o declarada reveladora, y REQUIERE REVISIÓN toda sin clasificar; preview no adjunta nada. adjuntar ENSAYO DECLARACION MANIFIESTO.json materializa el manifiesto de estilo (saiakera.estilo-manifest.v1, destino nuevo, sin rutas absolutas) con una toma por plano: huella de cámara intacta al sustituir y huella de toma que incluye las referencias (contenido, rol, clasificación, estado y conservar); si una referencia posterior a la revelación se asigna a un destino que empieza antes del corte, la adjunta se rechaza con spoiler_attachment nombrando referencia y destino y no se publica manifiesto. comparar ANTES.json DESPUES.json marca para re-revisión solo las tomas cuya huella cambió y sus uniones pertinentes (como lab --compare), declarando qué cámaras permanecen intactas; sustituir es publicar otra declaración y otro manifiesto sin tocar ensayo, imágenes ni mediciones originales."
+            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] | ciego construir ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego comparar PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE | estilo preview ENSAYO DECLARACION INFORME.html [--corte=N] | estilo adjuntar ENSAYO DECLARACION MANIFIESTO.json [--corte=N] | estilo comparar ANTES.json DESPUES.json\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. Con --at=SEGUNDOS (o --at SEGUNDOS) el comando muestrea la pose articulada de un sujeto GLB y publica por stdout la medida posada como JSON con campos measure, clip, time, marker y joint_positions (0 si se emite; 1 con el GlbError estructurado y stdout vacío si el muestreo se rechaza, sin medida parcial): subconjunto LINEAR y STEP sobre translation/rotation/scale, tolerancia declarada 1e-4 m; CUBICSPLINE, la ruta weights, un canal duplicado o un nodo Matrix animado fallan al muestrear ese clip nombrando recurso y canal. Sin --clip, --at=0 certifica la pose de reposo (clip nulo) y --at mayor que 0 muestrea el primer clip declarado (índice 0), con error si el recurso no declara clips; --clip=N pide ese índice y falla si no existe. --vista=simplificada no admite --at y --clip sin --at también se rechaza; sin --at el comportamiento es el habitual de SAI-026. La silueta rasterizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modulos::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). construir ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; comparar PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador.\nestilo asigna aspecto visual declarado sin adelantar la revelación (SAI-029) y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, declaración inválida o guardia anti-spoiler —con su código estable en el JSON de error—). La declaración (saiakera.estilo.v1) lleva un catálogo de imágenes locales con ruta relativa, procedencia declarada, rol (estilo|escena|sujeto), instante declarado en el reloj del montaje si se declara, clasificación (reveladora|no_reveladora; sin declarar queda sin clasificar y marcada para revisión, nunca inferida del nombre de fichero), elementos que debe conservar, y asignaciones a plano, rango de planos o intervalo de fotogramas. El corte por defecto es 576, la frontera F576 de El paso (la misma regla que ciego: frontera exacta de plano; otro ensayo pide --corte alineado). preview ENSAYO DECLARACION INFORME.html escribe en destino nuevo una hoja autónoma lado a lado —guía, muestra real del fotograma central del plano dibujada con su cámara, a la izquierda e imagen de estilo elegida a la derecha, con ID, huella de contenido, procedencia, rol, alcance temporal resuelto y elementos a conservar— marcando POSTERIOR A LA REVELACIÓN toda referencia cuyo instante declarado cae en o tras el corte o declarada reveladora, y REQUIERE REVISIÓN toda sin clasificar; preview no adjunta nada. adjuntar ENSAYO DECLARACION MANIFIESTO.json materializa el manifiesto de estilo (saiakera.estilo-manifest.v1, destino nuevo, sin rutas absolutas) con una toma por plano: huella de cámara intacta al sustituir y huella de toma que incluye las referencias (contenido, rol, clasificación, estado y conservar); si una referencia posterior a la revelación se asigna a un destino que empieza antes del corte, la adjunta se rechaza con spoiler_attachment nombrando referencia y destino y no se publica manifiesto. comparar ANTES.json DESPUES.json marca para re-revisión solo las tomas cuya huella cambió y sus uniones pertinentes (como lab --compare), declarando qué cámaras permanecen intactas; sustituir es publicar otra declaración y otro manifiesto sin tocar ensayo, imágenes ni mediciones originales."
         );
         return Ok(true);
     }
@@ -1480,13 +1648,20 @@ fn run() -> Result<bool, Box<dyn Error>> {
     if command == "glb" {
         // SAI-026: medir un sujeto declarado (caja o GLB local). La
         // medida va a stdout; cualquier rechazo nombra al sujeto y
-        // sale con 1 sin medida parcial.
-        let (view, pos) = split_glb_flags(&args[1..])?;
-        if pos.len() != 1 {
+        // sale con 1 sin medida parcial. SAI-027: con `--at` se
+        // muestrea la pose articulada y se publica la medida posada;
+        // sin `--at` el comportamiento es el de SAI-026 intacto.
+        let flags = split_glb_flags(&args[1..])?;
+        if flags.positional.len() != 1 {
             return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
         }
-        let measure = run_glb(Path::new(&pos[0]), view)?;
-        emit(&measure)?;
+        if let Some(time) = flags.at {
+            let posed = run_glb_at(Path::new(&flags.positional[0]), time, flags.clip)?;
+            emit(glb_pose_json(&posed))?;
+        } else {
+            let measure = run_glb(Path::new(&flags.positional[0]), flags.view)?;
+            emit(&measure)?;
+        }
         return Ok(true);
     }
     if command == "ciego" {
@@ -1960,7 +2135,7 @@ mod sound_wiring_tests {
 
 #[cfg(test)]
 mod glb_wiring_tests {
-    use super::{run_glb, split_glb_flags};
+    use super::{glb_pose_json, resolver_clip_glb, run_glb, run_glb_at, split_glb_flags};
     use std::path::PathBuf;
 
     fn args(items: &[&str]) -> Vec<String> {
@@ -1972,19 +2147,66 @@ mod glb_wiring_tests {
     /// desconocidas.
     #[test]
     fn split_glb_separa_vista_y_posicionales() {
-        let (view, pos) = split_glb_flags(&args(&["sujeto.json"])).unwrap();
-        assert_eq!(view, super::scene::SubjectView::Detailed);
-        assert_eq!(pos, args(&["sujeto.json"]));
-        let (view, pos) = split_glb_flags(&args(&["sujeto.json", "--vista=simplificada"])).unwrap();
-        assert_eq!(view, super::scene::SubjectView::Simplified);
-        assert_eq!(pos, args(&["sujeto.json"]));
-        let (view, _) = split_glb_flags(&args(&["--vista", "detallada", "sujeto.json"])).unwrap();
-        assert_eq!(view, super::scene::SubjectView::Detailed);
+        let flags = split_glb_flags(&args(&["sujeto.json"])).unwrap();
+        assert_eq!(flags.view, super::scene::SubjectView::Detailed);
+        assert_eq!(flags.at, None);
+        assert_eq!(flags.clip, None);
+        assert_eq!(flags.positional, args(&["sujeto.json"]));
+        let flags = split_glb_flags(&args(&["sujeto.json", "--vista=simplificada"])).unwrap();
+        assert_eq!(flags.view, super::scene::SubjectView::Simplified);
+        assert_eq!(flags.positional, args(&["sujeto.json"]));
+        let flags = split_glb_flags(&args(&["--vista", "detallada", "sujeto.json"])).unwrap();
+        assert_eq!(flags.view, super::scene::SubjectView::Detailed);
         assert!(split_glb_flags(&args(&["--vista="])).is_err());
         assert!(split_glb_flags(&args(&["--vista"])).is_err());
         assert!(split_glb_flags(&args(&["--vista=otra"])).is_err());
         assert!(split_glb_flags(&args(&["--vista=detallada", "--vista=simplificada"])).is_err());
         assert!(split_glb_flags(&args(&["--otra"])).is_err());
+    }
+
+    /// SAI-027: `--at`/`--clip` se separan en ambas formas, el
+    /// instante debe ser finito y no negativo, el índice entero, y
+    /// las combinaciones sin sentido se rechazan como uso.
+    #[test]
+    fn split_glb_separa_at_y_clip_y_rechaza_defectos() {
+        let flags = split_glb_flags(&args(&["sujeto.json", "--at=1.5"])).unwrap();
+        assert_eq!(flags.at, Some(1.5));
+        assert_eq!(flags.clip, None);
+        let flags = split_glb_flags(&args(&["--at", "2", "--clip", "0", "sujeto.json"])).unwrap();
+        assert_eq!(flags.at, Some(2.0));
+        assert_eq!(flags.clip, Some(0));
+        assert_eq!(flags.positional, args(&["sujeto.json"]));
+        let flags = split_glb_flags(&args(&["sujeto.json", "--at=0", "--clip=3"])).unwrap();
+        assert_eq!(flags.clip, Some(3));
+        // `--vista=detallada` explícita sí admite `--at`.
+        assert!(split_glb_flags(&args(&["sujeto.json", "--vista=detallada", "--at=1"])).is_ok());
+        // Defectos de valor y duplicados.
+        assert!(split_glb_flags(&args(&["--at="])).is_err());
+        assert!(split_glb_flags(&args(&["--at"])).is_err());
+        assert!(split_glb_flags(&args(&["--at=abc"])).is_err());
+        assert!(split_glb_flags(&args(&["--at=-1"])).is_err());
+        assert!(split_glb_flags(&args(&["--at", "-1"])).is_err());
+        assert!(split_glb_flags(&args(&["--at=inf"])).is_err());
+        assert!(split_glb_flags(&args(&["--at=NaN"])).is_err());
+        assert!(split_glb_flags(&args(&["--at=1", "--at=2"])).is_err());
+        assert!(split_glb_flags(&args(&["--at=1", "--clip="])).is_err());
+        assert!(split_glb_flags(&args(&["--at=1", "--clip"])).is_err());
+        assert!(split_glb_flags(&args(&["--at=1", "--clip=-1"])).is_err());
+        assert!(split_glb_flags(&args(&["--at=1", "--clip=1.5"])).is_err());
+        assert!(split_glb_flags(&args(&["--at=1", "--clip=0", "--clip=1"])).is_err());
+        // Combinaciones: `--clip` sin `--at` y simplificada con pose.
+        assert!(split_glb_flags(&args(&["sujeto.json", "--clip=0"])).is_err());
+        assert!(
+            split_glb_flags(&args(&["sujeto.json", "--at=1", "--vista=simplificada"])).is_err()
+        );
+        assert!(
+            split_glb_flags(&args(&["sujeto.json", "--vista=simplificada", "--at=1"])).is_err()
+        );
+        // El defecto de clip: reposo en t=0, primer clip después.
+        assert_eq!(resolver_clip_glb(0.0, None), None);
+        assert_eq!(resolver_clip_glb(1.0, None), Some(0));
+        assert_eq!(resolver_clip_glb(0.0, Some(3)), Some(3));
+        assert_eq!(resolver_clip_glb(2.0, Some(3)), Some(3));
     }
 
     fn carro_glb(cabina_alta: f32) -> Vec<u8> {
@@ -2078,6 +2300,190 @@ mod glb_wiring_tests {
             assert_eq!(m.primitives.len(), 1);
             assert!(m.resource.is_none());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- SAI-027: cableado de la pose (`glb --at`) ---
+
+    /// Claves del brazo de prueba de `glb.rs`: (instante, grados
+    /// sobre Z) del hombro y del codo; el clip dura 2 s.
+    const BRAZO_HOMBRO: [(f32, f32); 3] = [(0.0, 0.0), (1.0, 0.0), (2.0, 90.0)];
+    const BRAZO_CODO: [(f32, f32); 3] = [(0.0, 0.0), (1.0, 90.0), (2.0, 90.0)];
+
+    fn brazo_glb(interpolation: &str) -> Vec<u8> {
+        super::scene::glb::write_test_glb_arm(
+            &BRAZO_HOMBRO,
+            &BRAZO_CODO,
+            interpolation,
+            false,
+            1.0,
+            None,
+        )
+    }
+
+    /// Declaración del brazo idéntica a la de los tests de `glb.rs`:
+    /// ajuste identidad `fit(p) = (p.x - 1, p.y + 0.05, p.z)`, así que
+    /// el marcador (el codo) en el mundo vale (0, 0.05, 0) en t=0 y
+    /// t=1, y (-1, 1.05, 0) en t=2.
+    const BRAZO_JSON: &str = r#"{
+      "id": "brazo",
+      "shape": { "glb": { "path": "brazo.glb", "fallback_size": [2.0, 0.1, 0.1] } },
+      "position": [0, 0, 0],
+      "anchor": "bottom"
+    }"#;
+
+    fn cerca(atributo: [f32; 3], esperado: [f32; 3], que: &str) {
+        for eje in 0..3 {
+            assert!(
+                (atributo[eje] - esperado[eje]).abs() < 1e-4,
+                "{que}: eje {eje} {} lejos de {}",
+                atributo[eje],
+                esperado[eje]
+            );
+        }
+    }
+
+    /// SAI-027: `run_glb_at` muestrea el brazo junto a la declaración,
+    /// el defecto de clip es el reposo en t=0 y el primer clip
+    /// después, saltar y rebobinar reproduce la huella, y cada
+    /// rechazo del muestreo llega como `GlbError` sin medida.
+    #[test]
+    fn run_glb_at_muestrea_el_brazo_y_localiza_errores() {
+        let dir = std::env::temp_dir().join(format!("saiakera-sai027-glb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let glb = dir.join("brazo.glb");
+        let decl = dir.join("sujeto.json");
+        std::fs::write(&glb, brazo_glb("LINEAR")).unwrap();
+        std::fs::write(&decl, BRAZO_JSON).unwrap();
+
+        // t=0 sin --clip: reposo certificado (clip nulo).
+        let m0 = run_glb_at(&decl, 0.0, None).unwrap();
+        assert_eq!(m0.clip, None);
+        assert_eq!(m0.time, 0.0);
+        cerca(
+            m0.marker.expect("marcador con piel").to_array(),
+            [0.0, 0.05, 0.0],
+            "marcador t=0",
+        );
+        assert_eq!(m0.joint_positions.len(), 2);
+        cerca(
+            m0.joint_positions[0].to_array(),
+            [-1.0, 0.05, 0.0],
+            "hombro mundo t=0",
+        );
+        // Con --clip=0 explícito el instante 0 se muestrea del clip:
+        // mismo marcador, otra huella (el clip forma parte de ella).
+        let m0_clip = run_glb_at(&decl, 0.0, Some(0)).unwrap();
+        assert_eq!(m0_clip.clip, Some(0));
+        assert_eq!(m0_clip.marker, m0.marker);
+        assert_ne!(m0_clip.measure.fingerprint, m0.measure.fingerprint);
+
+        // t=1 y t=2 sin --clip: el primer clip (índice 0).
+        let m1 = run_glb_at(&decl, 1.0, None).unwrap();
+        assert_eq!(m1.clip, Some(0));
+        cerca(
+            m1.marker.expect("marcador t=1").to_array(),
+            [0.0, 0.05, 0.0],
+            "marcador t=1",
+        );
+        assert!(
+            m1.measure.world_max[1] > m0.measure.world_max[1] + 0.5,
+            "la envolvente no subió a mitad de clip"
+        );
+        let m2 = run_glb_at(&decl, 2.0, None).unwrap();
+        cerca(
+            m2.marker.expect("marcador t=2").to_array(),
+            [-1.0, 1.05, 0.0],
+            "marcador t=2",
+        );
+
+        // Saltar y rebobinar: la misma huella posada que la primera vez.
+        let _ = run_glb_at(&decl, 2.0, None).unwrap();
+        let _ = run_glb_at(&decl, 0.0, None).unwrap();
+        let otra_vez = run_glb_at(&decl, 1.0, None).unwrap();
+        assert_eq!(otra_vez.measure.fingerprint, m1.measure.fingerprint);
+        assert_eq!(otra_vez.marker, m1.marker);
+        assert_eq!(otra_vez.joint_positions, m1.joint_positions);
+        assert_ne!(m0.measure.fingerprint, m1.measure.fingerprint);
+        assert_ne!(m1.measure.fingerprint, m2.measure.fingerprint);
+
+        // La forma JSON conserva medida, clip, instante, marcador y
+        // articulaciones en el mundo del sujeto.
+        let valor = glb_pose_json(&m2);
+        assert_eq!(valor["clip"], 0);
+        assert_eq!(valor["time"], 2.0);
+        assert_eq!(valor["measure"]["id"], "brazo");
+        assert_eq!(valor["measure"]["fingerprint"], m2.measure.fingerprint);
+        let marcador = valor["marker"].as_array().expect("marcador JSON");
+        assert_eq!(marcador.len(), 3);
+
+        // Índice inexistente: error nombrado, sin medida.
+        let err = run_glb_at(&decl, 1.0, Some(9)).unwrap_err();
+        let texto = err.to_string();
+        assert!(texto.contains("brazo"), "{texto}");
+        assert!(texto.contains("glb_unsupported"), "{texto}");
+        assert!(texto.contains("clip 9"), "{texto}");
+        assert!(texto.contains("brazo.glb"), "{texto}");
+
+        // CUBICSPLINE: carga en reposo, pero muestrear falla nombrando
+        // recurso y canal exacto.
+        std::fs::write(&glb, brazo_glb("CUBICSPLINE")).unwrap();
+        let err = run_glb_at(&decl, 1.0, Some(0)).unwrap_err();
+        let texto = err.to_string();
+        assert!(texto.contains("brazo"), "{texto}");
+        assert!(texto.contains("CUBICSPLINE"), "{texto}");
+        assert!(texto.contains("animations[0].channels[0]"), "{texto}");
+        assert!(texto.contains("brazo.glb"), "{texto}");
+        assert!(texto.contains("hash"), "{texto}");
+        assert!(run_glb(&decl, super::scene::SubjectView::Detailed).is_ok());
+
+        // Corrupto y ausente: también sin medida aprobada.
+        std::fs::write(&glb, b"basura no glb").unwrap();
+        let err = run_glb_at(&decl, 0.0, None).unwrap_err();
+        assert!(err.to_string().contains("glb_corrupt"), "{err}");
+        std::fs::remove_file(&glb).unwrap();
+        let err = run_glb_at(&decl, 1.0, None).unwrap_err();
+        assert!(err.to_string().contains("glb_io"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-027: sin clip solo t=0 certifica (el reposo de un recurso
+    /// sin animación mide, con marcador nulo), y un sujeto caja no
+    /// tiene pose de recurso que muestrear.
+    #[test]
+    fn run_glb_at_sin_clip_solo_certifica_t0_y_la_caja_falla() {
+        let dir = std::env::temp_dir().join(format!("saiakera-sai027-box-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // El carro de SAI-026 no declara clips.
+        std::fs::write(dir.join("carro.glb"), carro_glb(1.0)).unwrap();
+        let decl_carro = dir.join("carro.json");
+        std::fs::write(&decl_carro, CARRO_JSON).unwrap();
+        let m0 = run_glb_at(&decl_carro, 0.0, None).unwrap();
+        assert_eq!(m0.clip, None);
+        assert!(m0.marker.is_none());
+        assert!(m0.joint_positions.is_empty());
+        let err = run_glb_at(&decl_carro, 1.0, None).unwrap_err();
+        let texto = err.to_string();
+        assert!(texto.contains("no declara el clip 0"), "{texto}");
+        assert!(texto.contains("0 clips"), "{texto}");
+
+        // Un sujeto caja con `--at` es `subject_invalid`.
+        let decl_caja = dir.join("caja.json");
+        std::fs::write(
+            &decl_caja,
+            r#"{ "id": "caja", "shape": { "box": { "size": [1.0, 1.0, 1.0] } },
+                 "position": [0, 0, 0] }"#,
+        )
+        .unwrap();
+        let err = run_glb_at(&decl_caja, 0.0, None).unwrap_err();
+        let texto = err.to_string();
+        assert!(texto.contains("caja"), "{texto}");
+        assert!(texto.contains("subject_invalid"), "{texto}");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
