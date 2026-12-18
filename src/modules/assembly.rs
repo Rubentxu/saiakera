@@ -2388,7 +2388,7 @@ mod tests {
         let seg = export.segments.iter().find(|s| s.shot == "S09").unwrap();
         assert_eq!(seg.disposition, "recodificado");
         assert!(
-            seg.motive.contains("remuestreo de tasa 30/1→24/1"),
+            seg.motive.contains("rate resampling 30/1\u{2192}24/1"),
             "{}",
             seg.motive
         );
@@ -2411,10 +2411,10 @@ mod tests {
         let dur_candidate = gen_segment(&dir, "s09-60f.mp4", 60, 24, 256, 144, -120);
         let dur_hash = hash_of(&dur_candidate);
         let src = ApprovedSource::local_clip(&dur_candidate);
-        let v_dur_path = dir.join("montaje-v2-dur.json");
+        let v_dur_path = dir.join("assembly-v2-dur.json");
         let err = substitute(&fixture.manifest_path, "S09", &src, None, &v_dur_path).unwrap_err();
         assert_eq!(err.code, NORMALIZATION_REQUIRED);
-        assert!(err.message.contains("60 fotogramas"), "{err}");
+        assert!(err.message.contains("60 frames"), "{err}");
         let report = substitute(
             &fixture.manifest_path,
             "S09",
