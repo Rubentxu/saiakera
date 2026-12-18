@@ -6,6 +6,8 @@ mod film;
 #[allow(clippy::useless_conversion)]
 mod guide;
 mod lab;
+#[cfg(feature = "mcp")]
+mod mcp;
 mod modulos;
 mod planner;
 mod render;
@@ -794,9 +796,26 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }))?;
         return Ok(true);
     }
+    if command == "mcp" {
+        // SAI-021: superficie MCP local por stdio, solo con --features mcp;
+        // sin la feature el comando se rechaza y la CLI v1 no cambia.
+        #[cfg(feature = "mcp")]
+        {
+            let config = mcp::Config::parse(&args[1..])?;
+            mcp::run_stdio(&config)?;
+            return Ok(true);
+        }
+        #[cfg(not(feature = "mcp"))]
+        {
+            return Err(
+                "El comando mcp requiere compilar con --features mcp (SAI-021); sin la feature la CLI habitual no cambia"
+                    .into(),
+            );
+        }
+    }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza."
+            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza."
         );
         return Ok(true);
     }
