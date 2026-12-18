@@ -24,3 +24,7 @@ creative_proposal provides revision-bound JSON snapshots, read-only candidate pr
 ## Phase 5 skill consolidation
 
 The authoring skill now separates director workflow from capability routing and uses the existing runtime discovery registry when available. The academy capstone exercises partial prompts, shared resources, narrative conflict and stale proposals. Native CLI/MCP exposure of experimental composition, automatic impact analysis and real agent evaluation remain pending. No new memory store or capability registry introduced.
+
+## Phase 6 academy consolidation
+
+The course manifest indexes nine lessons and a final production with a shared catalog, narrative timeline, visual intent and evidence template. The station and road compositions are reused, not duplicated. The course manifest and visual bible are educational documents, not native engine inputs. Runtime validation, integrated montage and pilot remain NOT_RUN.
