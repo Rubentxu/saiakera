@@ -16,3 +16,7 @@ Planning authority remains saiakera-home. This document describes architecture, 
 ## Phase 3 initial slice
 
 The shared core narrative_continuity compares declared actor state in explicitly ordered scenes. Missing fields are unknown; changes to wardrobe or inventory require a nonempty declared reason; character identity changes conflict. Reports retain previous scene and values. This does not verify reasons, spatial continuity, world time, rendered appearance or approved takes. The experimental cargo example exposes --continuity TIMELINE.json; exit 2 signals conflict. Tests and runtime NOT_RUN.
+
+## Phase 4 initial slice
+
+creative_proposal provides revision-bound JSON snapshots, read-only candidate preview and inverse proposals. The experimental adapter exposes --propose, --preview-proposal and --reverse-proposal. No publication or take acceptance occurs. Protection is a caller-supplied policy in the core, not integrated with the take store. Cross-scene impact analysis, durable approval and atomic publication remain pending. Runtime NOT_RUN.
