@@ -3,7 +3,11 @@ name = "saiakera"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Ensayo local de cámara con restricciones de visibilidad"
+description = "Shot-direction rehearsal: camera planning under visibility constraints"
+repository = "https://github.com/Rubentxu/saiakera"
+license = "MIT OR Apache-2.0"
+categories = ["command-line-interface"]
+keywords = ["camera", "shot-direction", "visibility", "planning"]
 
 [features]
 # SAI-021: superficie MCP local por stdio implementada como JSON-RPC mínimo
