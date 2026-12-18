@@ -709,7 +709,7 @@ fn resolve(
             frame_instant: ref_decl.frame_instant,
             classification: ref_decl.classification,
             preserve: ref_decl.preserve.clone(),
-            post_revelation: post_revelation,
+            post_revelation,
             post_revelation_reason,
             requires_review,
             review_reason: requires_review.then(|| {
@@ -1286,7 +1286,7 @@ fn guide_sample(doc: &Ensayo, shot: &Shot) -> Result<(u32, Vec<u8>), StyleError>
     let camera = &doc
         .camaras
         .iter()
-        .find(|shot| shot.id == shot.id)
+        .find(|candidate| candidate.id == shot.id)
         .expect("validate guarantees the camera")
         .camera;
     let resolved_camera =
@@ -1727,10 +1727,7 @@ mod tests {
         assert_eq!(s02_v1.state, "vigente");
         // Nothing serialized carries an absolute machine path.
         let text = fs::read_to_string(&m1_path).unwrap();
-        assert!(
-            !text.contains(&dir.to_string_lossy().to_string()),
-            "{text}"
-        );
+        assert!(!text.contains(&dir.to_string_lossy().to_string()), "{text}");
         // The manifest is re-read exactly as written.
         let reread = load_manifest(&m1_path).unwrap();
         assert_eq!(reread.takes.len(), 3);
