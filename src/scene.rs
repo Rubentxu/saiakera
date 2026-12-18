@@ -252,6 +252,13 @@ impl View {
         let sy = v.dot(self.up.normalize()) / depth / k;
         Some(((sx + 1.0) * 0.5 * W as f32, (1.0 - sy) * 0.5 * H as f32))
     }
+    /// Disposición opaca con la que se construyó la vista: la misma
+    /// que [`View::sample`] usa para medir. Quien colorea un impacto
+    /// de esta vista deriva de aquí las cotas del pilar, sin repetir
+    /// las de [`Layout::puerto`] ni las de una disposición a medida.
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
     #[inline]
     pub fn sample(&self, x: usize, y: usize) -> Sample {
         let sx = (2 * x + 1) as f32 / W as f32 - 1.0;
@@ -1011,5 +1018,33 @@ mod subject_tests {
         cerca(m.world_max, [-9.8, 0.7, 0.8]);
         assert_eq!(m.primitives.len(), 1);
         assert!(m.resource.is_none());
+    }
+}
+
+/// SAI-041: la disposición viaja con la vista construida, para que el
+/// color derive sus cotas de la misma fuente que la medición.
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn la_vista_expone_la_disposicion_con_la_que_se_mide() {
+        // La disposición de Puerto es la declarada en este módulo.
+        let puerto = View::new(72, 120, 24, 500);
+        assert_eq!(puerto.layout().pier_lo, LO);
+        assert_eq!(puerto.layout().pier_hi, HI);
+        assert_eq!(puerto.layout().radius, R);
+        // Una disposición a medida llega intacta a la vista: mutar el
+        // pilar por la API pública cambia lo que `layout()` devuelve.
+        let custom = Layout {
+            pier_lo: vec3(-0.45, -0.1, 1.9),
+            pier_hi: vec3(0.45, 6.4, 2.8),
+            ..Layout::puerto()
+        };
+        let vista = View::with_layout(72u16, 120u16, 24, 500, custom);
+        assert_eq!(vista.layout().pier_lo, custom.pier_lo);
+        assert_eq!(vista.layout().pier_hi, custom.pier_hi);
+        assert_eq!(vista.layout().radius, custom.radius);
+        assert_eq!(vista.layout().drone, custom.drone);
     }
 }

@@ -1,6 +1,6 @@
 //! Color de previsualización. El cielo, la costa y el agua son fondo escénico.
 //! Las reglas miden la geometría opaca antes de la iluminación y la compresión.
-use crate::scene::{H, Surface, View, W, hit_box};
+use crate::scene::{H, Layout, Surface, View, W, hit_box};
 use glam::{Vec3, vec3};
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
 type C = Vec3;
@@ -187,11 +187,17 @@ fn luminancia(r: u8, g: u8, b: u8) -> f32 {
     0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32
 }
 
+/// Dirección que mira la lente del dron en el instante `t`: una sola
+/// definición para el sombreado del dron y para medir su contraste.
+fn facing_lente(t: f32) -> C {
+    vec3(0.24 + 0.08 * (t * 1.2).sin(), 0.02, 1.).normalize()
+}
+
 /// Los mismos impactos de la medición sirven para medir el contraste: la
 /// lente es la zona central del dron y el entorno es el pilar visible.
 #[allow(dead_code)]
 pub fn medir_contraste_lente(v: &View, imagen: &[u8]) -> ContrasteLente {
-    let facing = vec3(0.24 + 0.08 * (v.seconds * 1.2).sin(), 0.02, 1.).normalize();
+    let facing = facing_lente(v.seconds);
     let (mut lente_px, mut lente_suma) = (0u32, 0f32);
     let (mut entorno_px, mut entorno_suma) = (0u32, 0f32);
     for y in 0..H {
@@ -264,7 +270,7 @@ fn sky(d: C) -> C {
     }
     c
 }
-fn ocean(o: C, d: C, t: f32) -> C {
+fn ocean(o: C, d: C, t: f32, layout: Layout) -> C {
     let p = o - d * (o.y / d.y);
     let a = d.x.atan2(-d.z);
     let ripple = (p.z * 6.2 + t * 1.6 + (p.x * 1.1 + p.z - t).sin() * 1.4).sin() * 0.52
@@ -280,8 +286,14 @@ fn ocean(o: C, d: C, t: f32) -> C {
     if reflected.abs() < 1.0 && (p.z - 0.58).abs() < 2.4 + ripple * 1.9 + 0.1 * current {
         c = c.lerp(vec3(216., 92., 42.), 0.36 * sat(0.8 + ripple));
     }
-    // El reflejo bajo el pilar se ve oscuro.
-    if p.x.abs() < 1.05 + 0.18 * ripple && p.z > 2.45 && p.z < 6.7 {
+    // El reflejo bajo el pilar se ve oscuro: la huella es la del pilar
+    // medido, ensanchada por el margen del sombreado; 6.7 es el alcance
+    // de la sombra hacia la cámara, no una cota del pilar.
+    if p.x > layout.pier_lo.x - 0.06 - 0.18 * ripple
+        && p.x < layout.pier_hi.x + 0.06 + 0.18 * ripple
+        && p.z > layout.pier_lo.z - 0.05
+        && p.z < 6.7
+    {
         c *= 0.58;
     }
     c
@@ -329,7 +341,7 @@ fn background(v: &View, d: C, ap: &Apariencia) -> (C, f32) {
                 let c = if ap.agua_simple {
                     agua_simplificada(v.eye + d * t, ap)
                 } else {
-                    ocean(v.eye, d, v.seconds)
+                    ocean(v.eye, d, v.seconds, v.layout())
                 };
                 (c, t)
             } else {
@@ -338,9 +350,13 @@ fn background(v: &View, d: C, ap: &Apariencia) -> (C, f32) {
         }
     }
 }
-fn pier(p: C) -> C {
-    let front = p.z > 3.349;
-    let u = if front { p.x } else { p.z - 3.35 };
+/// Sombreado del pilar en el punto de impacto `p`. Las cotas del
+/// frente, los bordes y la franja lateral salen de la misma `Layout`
+/// que midió el impacto (SAI-041); el resto son motivos del material
+/// anclados a esas caras, no dimensiones del pilar.
+fn pier(p: C, layout: Layout) -> C {
+    let front = p.z > layout.pier_hi.z - 0.001;
+    let u = if front { p.x } else { p.z - layout.pier_hi.z };
     let mut c = if front {
         vec3(33., 53., 66.)
     } else {
@@ -348,7 +364,9 @@ fn pier(p: C) -> C {
     };
     let rib = (u * 12.).cos();
     c += Vec3::splat(1.2 * rib + 1.7 * (p.y * 0.9).sin());
-    let edge = (p.x.abs() - 0.99).abs();
+    let edge = (p.x - layout.pier_lo.x)
+        .abs()
+        .min((p.x - layout.pier_hi.x).abs());
     if front && edge < 0.025 {
         c = vec3(119., 148., 149.);
     }
@@ -358,7 +376,7 @@ fn pier(p: C) -> C {
     if front && (u.abs() - 0.80).abs() < 0.024 && (p.y * 0.68).fract() < 0.77 {
         c = vec3(132., 231., 213.);
     }
-    if !front && (p.z - 2.59).abs() < 0.02 {
+    if !front && (p.z - (layout.pier_lo.z + 0.09)).abs() < 0.02 {
         c = vec3(182., 232., 220.);
     }
     let panel = (p.y + 0.63).rem_euclid(1.29);
@@ -381,7 +399,7 @@ fn pier(p: C) -> C {
 }
 fn drone(n: C, d: C, t: f32) -> C {
     let lamp = vec3(-0.71, 0.68, 0.28).normalize();
-    let facing = vec3(0.24 + 0.08 * (t * 1.2).sin(), 0.02, 1.).normalize();
+    let facing = facing_lente(t);
     let radius = (n - facing).length();
     let mut c = vec3(252., 97., 35.);
     let dark = vec3(24., 37., 49.);
@@ -441,7 +459,7 @@ pub fn rgb_con(v: &View, ap: &Apariencia) -> Vec<u8> {
             let d = ray.dir;
             // El color sale del mismo objeto más cercano que usa la medición.
             let (c0, t) = match ray.nearest() {
-                Some((Surface::Pier, t)) => (pier(v.eye + d * t), t),
+                Some((Surface::Pier, t)) => (pier(v.eye + d * t, v.layout()), t),
                 Some((Surface::Drone, t)) => (
                     drone((v.eye + d * t - v.drone).normalize(), d, v.seconds),
                     t,
@@ -473,7 +491,7 @@ pub fn jpeg(view: &View) -> Result<Vec<u8>, EncodingError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::View;
+    use crate::scene::{Layout, Sample, View};
 
     fn vista() -> View {
         View::new(120, 960, 24, 500)
@@ -571,5 +589,169 @@ mod tests {
             let err = mala.validar().unwrap_err();
             assert!(!err.is_empty());
         }
+    }
+
+    /// SAI-041 AC1: las cotas que el sombreado del pilar usaba como
+    /// literales (plano del frente, bordes en x y franja lateral) salen
+    /// ahora de la `Layout` recibida. Cambiar la disposición por la
+    /// API pública mueve el motivo con el pilar; con literales, los
+    /// pares `custom`/`puerto` de abajo divergirían.
+    #[test]
+    fn el_sombreado_del_pilar_sigue_las_cotas_de_la_disposicion() {
+        let puerto = Layout::puerto();
+        let custom = Layout {
+            pier_lo: vec3(-0.45, -0.1, 1.9),
+            pier_hi: vec3(0.45, 6.4, 2.8),
+            ..Layout::puerto()
+        };
+        // Borde del frente: cada disposición destaca su propio borde.
+        let borde_puerto = pier(vec3(puerto.pier_hi.x, 3.0, puerto.pier_hi.z), puerto);
+        let borde_custom = pier(vec3(custom.pier_hi.x, 3.0, custom.pier_hi.z), custom);
+        assert_eq!(borde_puerto, borde_custom);
+        assert_eq!(borde_puerto, vec3(119., 148., 149.));
+        // El mismo punto deja de ser borde con la otra disposición.
+        assert_ne!(
+            pier(vec3(puerto.pier_hi.x, 3.0, puerto.pier_hi.z), custom),
+            borde_puerto
+        );
+        assert_ne!(
+            pier(vec3(custom.pier_hi.x, 3.0, custom.pier_hi.z), puerto),
+            borde_custom
+        );
+        // Plano del frente: el punto de cada frente se sombrea como
+        // frente en su disposición y como lateral en la otra.
+        let frente_custom = pier(vec3(0., 3.0, custom.pier_hi.z), custom);
+        assert_eq!(frente_custom, pier(vec3(0., 3.0, puerto.pier_hi.z), puerto));
+        assert_ne!(pier(vec3(0., 3.0, custom.pier_hi.z), puerto), frente_custom);
+        // Lateral: el origen en `pier_hi.z` da el mismo motivo a igual
+        // desplazamiento del frente, aunque la cota absoluta cambie.
+        assert_eq!(
+            pier(vec3(0., 3.0, custom.pier_hi.z - 0.5), custom),
+            pier(vec3(0., 3.0, puerto.pier_hi.z - 0.5), puerto)
+        );
+        // Franja lateral: a 0,09 de `pier_lo.z` en cada disposición.
+        let franja_puerto = pier(vec3(0., 3.0, puerto.pier_lo.z + 0.09), puerto);
+        assert_eq!(
+            pier(vec3(0., 3.0, custom.pier_lo.z + 0.09), custom),
+            franja_puerto
+        );
+        assert_ne!(
+            pier(vec3(0., 3.0, puerto.pier_hi.z - 0.5), puerto),
+            franja_puerto
+        );
+    }
+
+    /// SAI-041 AC2: una sola resolución de profundidad para medir y
+    /// para colorear. `Sample::nearest` es la función que comparten
+    /// `visible`/`occluder` (medición) y el `match` de `rgb_con`
+    /// (color); aquí se fijan sus casos borde.
+    #[test]
+    fn el_empate_y_el_pilar_detras_se_resuelven_una_sola_vez() {
+        let muestra = |drone_t, pier_t| Sample {
+            dir: Vec3::NEG_Z,
+            drone_t,
+            pier_t,
+        };
+        // Empate en igual profundidad: gana el pilar y tapa la sonda.
+        let empate = muestra(Some(4.), Some(4.));
+        assert_eq!(empate.nearest(), Some((Surface::Pier, 4.)));
+        assert!(!empate.visible());
+        assert_eq!(empate.occluder(), Some((Surface::Pier, 4.)));
+        // Objeto detrás de la sonda: manda la sonda, sin oclusor.
+        let detras = muestra(Some(4.), Some(6.));
+        assert_eq!(detras.nearest(), Some((Surface::Drone, 4.)));
+        assert!(detras.visible());
+        assert_eq!(detras.occluder(), None);
+        // Pilar delante y casos de una sola primitiva o ninguna.
+        assert_eq!(
+            muestra(Some(6.), Some(4.)).nearest(),
+            Some((Surface::Pier, 4.))
+        );
+        assert_eq!(muestra(None, Some(4.)).nearest(), Some((Surface::Pier, 4.)));
+        assert_eq!(
+            muestra(Some(4.), None).nearest(),
+            Some((Surface::Drone, 4.))
+        );
+        assert_eq!(muestra(None, None).nearest(), None);
+    }
+
+    /// SAI-041 AC2 (integración): con el pilar detrás el color muestra
+    /// la sonda entera; con el pilar delante, el píxel solo coincide
+    /// con el de detrás donde la medición la da por visible.
+    #[test]
+    fn el_color_sigue_a_la_medida_con_el_pilar_en_ambos_lados() {
+        let detras = Layout {
+            pier_lo: vec3(-0.45, -0.1, -5.0),
+            pier_hi: vec3(0.45, 6.4, -3.9),
+            ..Layout::puerto()
+        };
+        let delante = Layout {
+            pier_lo: vec3(-0.45, -0.1, 2.5),
+            pier_hi: vec3(0.45, 6.4, 3.6),
+            ..detras
+        };
+        let v_d = View::with_layout(0u16, 120u16, 24, 0, detras);
+        let v_p = View::with_layout(0u16, 120u16, 24, 0, delante);
+        let img_d = rgb(&v_d);
+        let img_p = rgb(&v_p);
+        let (mut iguales, mut distintos, mut visibles_p) = (0u32, 0u32, 0u32);
+        for y in 0..H {
+            for x in 0..W {
+                let s_p = v_p.sample(x, y);
+                if s_p.drone_t.is_none() {
+                    continue;
+                }
+                if s_p.visible() {
+                    visibles_p += 1;
+                }
+                let i = (y * W + x) * 3;
+                if img_d[i..i + 3] == img_p[i..i + 3] {
+                    iguales += 1;
+                } else {
+                    distintos += 1;
+                }
+            }
+        }
+        assert_eq!(iguales, visibles_p);
+        assert!(distintos > 0, "delante debe tapar parte de la sonda");
+        assert!(visibles_p > 0, "delante aún deja ver parte de la sonda");
+        // Y detrás no se tapa nada: visibles = aislados en todo el frame.
+        let (mut aislados_d, mut visibles_d) = (0u32, 0u32);
+        for y in 0..H {
+            for x in 0..W {
+                let s_d = v_d.sample(x, y);
+                if s_d.drone_t.is_some() {
+                    aislados_d += 1;
+                    if s_d.visible() {
+                        visibles_d += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(visibles_d, aislados_d);
+    }
+
+    /// SAI-041 AC3: los recuentos de referencia de Puerto en F72 (con
+    /// el final de 500 cm de `near.json`) no cambian. La medición del
+    /// planificador cuenta `drone_t.is_some()` como aislados y
+    /// `visible()` como visibles; este recuento usa la misma muestra.
+    #[test]
+    fn recuentos_de_puerto_f72_sin_cambios() {
+        let v = View::new(72, 120, 24, 500);
+        assert_eq!(v.layout().pier_lo, Layout::puerto().pier_lo);
+        assert_eq!(v.layout().pier_hi, Layout::puerto().pier_hi);
+        let (mut aislados, mut visibles) = (0u32, 0u32);
+        for y in 0..H {
+            for x in 0..W {
+                let s = v.sample(x, y);
+                if s.drone_t.is_some() {
+                    aislados += 1;
+                    if s.visible() {
+                        visibles += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!((aislados, visibles), (9312, 8268));
     }
 }
