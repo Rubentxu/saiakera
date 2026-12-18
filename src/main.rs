@@ -10,6 +10,7 @@ use saiakera::lab;
 #[cfg(feature = "mcp")]
 use saiakera::mcp;
 use saiakera::modules;
+use saiakera::operation::{OperationContext, OperationError};
 use saiakera::package;
 use saiakera::planner;
 use saiakera::processing;
@@ -177,6 +178,15 @@ fn budget_samples_check(b: &Brief) -> Result<(), InputError> {
 
 /// Loads a v1 shot bounded (SAI-039): bytes before deserializing, sample budget before evaluating and constraints with their stable code [`CONSTRAINT_VIOLATION`] instead of the loose message.
 /// stable code [`CONSTRAINT_VIOLATION`] instead of the loose message.
+/// Fresh shared operation context for one CLI command (SAI-048):
+/// the default cumulative budget and a token nobody cancels in this
+/// increment (no shell signal handler is wired; see the help text).
+/// Every covered long operation of the command charges this one
+/// context, so multi-part commands accumulate against a single budget.
+fn operation_ctx() -> OperationContext {
+    OperationContext::with_default_budget()
+}
+
 fn load_brief(ruta: &Path) -> Result<Brief, Box<dyn Error>> {
     let b: Brief = read_json(ruta)?;
     budget_samples_check(&b)?;
@@ -1097,6 +1107,7 @@ fn verify_candidate(
     repair: &film::RepairReport,
     candidate: &film::RepairCandidate,
     authorized_ends_cm: &[u16],
+    ctx: &OperationContext,
 ) -> Result<film::CheckReport, Box<dyn Error>> {
     let patch = film::FilmPatch::SetCameraEnd {
         shot: repair.target_shot.clone(),
@@ -1117,7 +1128,7 @@ fn verify_candidate(
             continuity_certified: candidate.continuity_certified,
         },
     };
-    Ok(f.check_film_patch(&patch, &repair.target_shot, authorized_ends_cm)?)
+    Ok(f.check_film_patch_with_ctx(&patch, &repair.target_shot, authorized_ends_cm, ctx)?)
 }
 
 /// Transforms a note into data, checks its permissions and orchestrates existing capabilities (`repair` and `check-film`) without ever writing the film. With recorded responses it consumes a local file's proposals one by one, within budget; it invokes no agent nor network.
@@ -1129,6 +1140,9 @@ fn run_note(
     recorded_path: Option<&std::path::Path>,
     budget_override: Option<usize>,
 ) -> Result<NoteReport, Box<dyn Error>> {
+    // SAI-048: one shared context for the whole note operation —
+    // its repair and every verification charge against it.
+    let ctx = operation_ctx();
     let f = film::load(pelicula)?;
     let note: DirectorNote =
         serde_json::from_slice(&read_bytes(Path::new(nota_path))?).map_err(|e| {
@@ -1238,7 +1252,7 @@ fn run_note(
         report.outcome = "editorial_decision_required";
         return Ok(report);
     }
-    let repair = f.repair(&note.target_shot, &note.candidate_ends_cm)?;
+    let repair = f.repair_with_ctx(&note.target_shot, &note.candidate_ends_cm, &ctx)?;
     report.repair_status = Some(repair.status);
     let mut consulted = cut_instants.clone();
     if let Some(m) = repair.diagnosis.montage_frame {
@@ -1276,7 +1290,7 @@ fn run_note(
         _ => {}
     }
     for (role, candidate) in chosen {
-        let check = verify_candidate(&f, &repair, candidate, &note.candidate_ends_cm)?;
+        let check = verify_candidate(&f, &repair, candidate, &note.candidate_ends_cm, &ctx)?;
         report.options.push(NoteOption {
             role: role.to_string(),
             end_cm: candidate.end_cm,
@@ -1353,7 +1367,7 @@ fn run_note(
                 break;
             }
             if let Some(c) = candidate.filter(|c| c.eligible) {
-                let check = verify_candidate(&f, &repair, c, &note.candidate_ends_cm)?;
+                let check = verify_candidate(&f, &repair, c, &note.candidate_ends_cm, &ctx)?;
                 attempt.check_passed = Some(check.passed);
                 let passed = check.passed;
                 report.attempts.push(attempt);
@@ -3088,6 +3102,7 @@ assembly substitutes a shot of an assembly and exports honestly (SAI-035) and pu
 authorization manages a local spending authorization (SAI-033) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid input or rejected operation —with its stable code in the error JSON—). open DIR --limit=AMOUNT:UNIT creates the store and declares the initial limit (for example 20:credits); the directory is only created new. authorize DIR INTENTION.json registers a spending intention with its typed amount and destination account, leaving it pending. send DIR OPERATION [--provider=ok|timeout|rejected] simulates the provider response (ok|timeout|rejected; legacy: rechazo) and records it; with no --provider the simulated response is timeout (no sending, no real provider), and an operation already answered is not sent again. reconcile DIR OPERATION [--response=ID] contrasts the stored provider response with the one reported (default: the same): confirmed|rejected (legacy: confirmada|rechazada) updates the state, and a mismatch stays pending with a discrepancy record. cancel DIR OPERATION --reason=CODE records a cancellation with reason (legacy: --motivo=CODIGO). state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID] publishes the store's current state: ledger with committed and pending amounts, operations with dates, and declared limit and validity. Amounts are exact integers with declared unit, never floats converted in silence. Legacy spellings: autorizacion, abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state, --tope|--limit, --proveedor|--provider, --resultado|--result, --respuesta|--response, --cliente|--client, --fecha|--date.
 processing executes a declared processing (SAI-036) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid declaration or broken contract —with their stable codes in the error JSON—). execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4 [--provider=ok|timeout|rejected|pending[:N]] [--reconcile] [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] is the only operation that closes a sending: it requests authorization over the declared catalog and request, sends with the programmed provider response (ok|timeout|rejected|pending[:N]; legacy: rechazo|pendiente[:N]; default pending:1: no sending, no real provider), reconciles when --reconcile|--conciliar is declared (default: no reconcile, and the pending operation stays declared in the ledger) and, only with a confirmed payment and a registered license/permission, copies the material to the result destination with its hash verified. Without authorization, license or result --result|--resultado, nothing is sent and the result file is not created. state PROCESSING_DIR publishes the processing's current state: ledger, operations and payments (credits_in_cents, no floats), materials with provenance and license and the declared permission. --limit|--tope and --date|--fecha are the authorized limit and the only date injected (default: today's UTC today). Legacy spellings: tramite, ejecutar|execute, estado|state, --proveedor|--provider, --conciliar|--reconcile, --resultado|--result.
 environment replaces the environment keeping the interior (SAI-030) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid declaration or broken contract —with their stable codes in the error JSON—). compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] composes locally keeping the source's opaque interior (gray >=128) over a new background: the declaration fixes source (with provenance and optional license), mask, background, output rate and, when rates differ, the explicit temporal correspondence table (who declares it and why); without that table a different rate is rejected naming each rate, and a mask of another duration, geometry or shifted in time is rejected naming the measured values. It publishes the composite losslessly (libx264rgb, qp 0) and its sidecar report <dest>.entorno.json citing provenance, license, applied correspondence and region verification (exact interior before compression and after decoding, exterior faithful to the background), classified composicion_local_interna: the interior is exact by construction and the source, mask and background are never opened for writing nor changed. export REPORT.json DEST.mp4 reads a composition's sidecar report and, only if the registered license authorizes external use, copies the verified composite to a new destination citing provenance and license in its <dest>.entorno-export.json report; without authorization it creates neither the clip nor its report. Video-only scope: the mask is provided by the operator (gray ≥128 is kept interior), with no automatic segmentation nor biometrics, and no audio track is read nor kept (NOT_RUN audio). No source is opened for writing and no destination is overwritten. Legacy spellings: entorno, componer|compose, exportar|export.
+resources and cancellation (SAI-048): JSON/text inputs are bounded to 16 MiB and GLB resources to the importer's 64 MiB budget before parsing (the SAI-039 codes input_too_large, invalid_input, sample_budget_exceeded and constraint_violation are unchanged; a v1 brief beyond 5760 samples is sample_budget_exceeded). The covered long operations — inspect, plan, check, diagnose, still or rgb with a patch, film, repair, check-film, note (one context for its repair and every verification), guide encoding and the MCP measuring tools — charge every measured frame to one shared per-operation budget (default 120000 frame-measures) and consult a cooperative cancellation token at each frame boundary; an abort exits 1 with the structured operation_cancelled or operation_budget_exceeded code, publishes nothing and certifies nothing. MCP stdio messages are bounded to 1048576 bytes excluding the newline (message_too_large, rejected before dispatch; saiakera_discover publishes the limits). No shell signal handler is wired and no new crate was added: killing the process still publishes nothing, because publication follows computation through temp-and-link. Not yet under the shared budget: lab's internal sweep, takes accept and open-take rechecks, and the modules, package, received, style, blind, assembly, environment, sound and processing paths, which keep their per-input caps; MCP cancellation arriving mid-computation is not interrupted (single-threaded ordered loop; pre-dispatch cancellation is honored).
 "#;
 
 fn run() -> Result<bool, Box<dyn Error>> {
@@ -3218,7 +3233,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
             return Err("Incorrect command or argument count. Try saiakera help".into());
         }
         let f = film::load(&args[1])?;
-        emit(&f.report()?)?;
+        emit(&f.report_with_ctx(&operation_ctx())?)?;
         return Ok(true);
     }
     if command == "guide" {
@@ -3234,13 +3249,19 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
         let request = sound.then_some(guide::SoundRequest { marks });
         let report = match &request {
-            Some(request) => guide::run_with_sound(
+            Some(request) => guide::run_with_sound_ctx(
                 &pos[0],
                 &pos[1],
                 pos.get(2).map(String::as_str),
                 Some(request),
+                &operation_ctx(),
             )?,
-            None => guide::run(&pos[0], &pos[1], pos.get(2).map(String::as_str))?,
+            None => guide::run_with_ctx(
+                &pos[0],
+                &pos[1],
+                pos.get(2).map(String::as_str),
+                &operation_ctx(),
+            )?,
         };
         emit(&report)?;
         return Ok(true);
@@ -3275,7 +3296,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
         let f = film::load(&args[1])?;
         let ends = film::parse_candidate_ends(&args[3])?;
-        let report = f.repair(&args[2], &ends)?;
+        let report = f.repair_with_ctx(&args[2], &ends, &operation_ctx())?;
         emit(&report)?;
         return Ok(report.status != "conflict");
     }
@@ -3286,7 +3307,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         let f = film::load(&args[1])?;
         let patch = film::load_patch(&args[2])?;
         let ends = film::parse_candidate_ends(&args[4])?;
-        let report = f.check_film_patch(&patch, &args[3], &ends)?;
+        let report = f.check_film_patch_with_ctx(&patch, &args[3], &ends, &operation_ctx())?;
         emit(&report)?;
         return Ok(report.passed);
     }
@@ -3344,7 +3365,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
             );
         }
         let opts = diagnose::parse(&args[1..])?;
-        let report = diagnose::run(&opts)?;
+        let report = diagnose::run_with_ctx(&opts, &operation_ctx())?;
         println!("{}", serde_json::to_string(&report)?);
         return Ok(report.passed);
     }
@@ -4228,26 +4249,25 @@ fn run() -> Result<bool, Box<dyn Error>> {
         let cache = cache_dir.map(MeasureCache::open);
         match (command, pos.len()) {
             ("inspect", 1) => {
+                let ctx = operation_ctx();
                 let result = match &cache {
-                    Some(c) => b.evaluate_cached(b.camera_end_cm, c),
-                    None => b.evaluate(b.camera_end_cm),
+                    Some(c) => b.evaluate_cached_with_ctx(b.camera_end_cm, c, &ctx)?,
+                    None => b.evaluate_with_ctx(b.camera_end_cm, &ctx)?,
                 };
                 emit(json!({"base_revision":b.revision(),"evaluation":result}))?;
                 return Ok(result.passed);
             }
             ("plan", 1) => {
-                let plan = match &cache {
-                    Some(c) => b.plan_cached(c),
-                    None => b.plan(),
-                };
+                let plan = b.plan_with_ctx(cache.as_ref(), &operation_ctx())?;
                 emit(&plan)?;
                 return Ok(plan.status != "unsatisfied");
             }
             ("check", 2) => {
                 let p: Patch = read_json(Path::new(&pos[1]))?;
-                let result = match &cache {
-                    Some(c) => b.check_cached(&p, c)?,
-                    None => b.check(&p)?,
+                let result = match b.check_with_ctx(&p, cache.as_ref(), &operation_ctx()) {
+                    Ok(Ok(result)) => result,
+                    Ok(Err(message)) => return Err(message.into()),
+                    Err(op) => return Err(Box::new(op)),
                 };
                 emit(&result)?;
                 return Ok(result.passed);
@@ -4272,7 +4292,11 @@ fn run() -> Result<bool, Box<dyn Error>> {
             }
             let end = if let Some(path) = args.get(3) {
                 let p: Patch = read_json(Path::new(path))?;
-                b.check(&p)?.end_cm
+                match b.check_with_ctx(&p, None, &operation_ctx()) {
+                    Ok(Ok(evaluation)) => evaluation.end_cm,
+                    Ok(Err(message)) => return Err(message.into()),
+                    Err(op) => return Err(Box::new(op)),
+                }
             } else {
                 b.camera_end_cm
             };
@@ -4283,7 +4307,11 @@ fn run() -> Result<bool, Box<dyn Error>> {
         ("rgb", 2 | 3) => {
             let end = if let Some(path) = args.get(2) {
                 let p: Patch = read_json(Path::new(path))?;
-                let e = b.check(&p)?;
+                let e = match b.check_with_ctx(&p, None, &operation_ctx()) {
+                    Ok(Ok(evaluation)) => evaluation,
+                    Ok(Err(message)) => return Err(message.into()),
+                    Err(op) => return Err(Box::new(op)),
+                };
                 if !e.passed {
                     return Err("El parche incumple las reglas".into());
                 }
@@ -4358,7 +4386,10 @@ None => match e.downcast_ref::<modules::environment::EnvironmentError>() {
 Some(en) => json!(en),
 None => match e.downcast_ref::<InputError>() {
 Some(en) => json!(en),
+None => match e.downcast_ref::<OperationError>() {
+Some(op) => json!(op),
 None => json!({"error": e.to_string()}),
+},
 },
 },
 },

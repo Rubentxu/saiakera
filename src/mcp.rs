@@ -17,9 +17,26 @@
 //! The film frame comes from the effectively selected assembly (the original or the store's selected take),
 //! never from a path. Its view replicates `Film::view_of` with the public API, as `guide::film_view` does;
 //! the scene one is `Brief::view`, the same as `still`'s.
+//!
+//! Resource limits (SAI-048): one stdio line (one JSON-RPC message)
+//! may not exceed [`MAX_MESSAGE_BYTES`] bytes excluding the newline;
+//! an excess is consumed whole and rejected before dispatch with the
+//! structured `message_too_large` error (id `null`, framing recovers
+//! at the next line). Host-fixed documents are read bounded to
+//! [`MAX_DOCUMENT_BYTES`]. Each `tools/call` runs under a fresh
+//! shared operation budget ([`crate::operation`]) consulted by the
+//! measuring tools at every frame boundary; cancellation arriving
+//! before dispatch is honored as before, while a cancellation that
+//! arrives mid-computation cannot interrupt this single-threaded
+//! ordered loop (declared limit, unchanged). `saiakera_discover`
+//! publishes these limits under `limits`.
 
 use crate::diagnose::{self, DiagnoseError};
 use crate::film::{self, Film, FilmError, FilmPatch, Placement};
+use crate::operation::{
+    DEFAULT_OPERATION_BUDGET, OPERATION_BUDGET_EXCEEDED, OPERATION_CANCELLED, OperationContext,
+    OperationError,
+};
 use crate::planner::{Brief, Patch};
 use crate::render;
 use crate::scene::{H, Layout, View, W};
@@ -48,6 +65,21 @@ const INVALID_ARGUMENTS: &str = "invalid_arguments";
 const UNKNOWN_TOOL: &str = "unknown_tool";
 /// Stable error code: the surface did not fix that document at startup.
 const NOT_CONFIGURED: &str = "not_configured";
+/// Maximum bytes of one stdio line (one JSON-RPC message), excluding
+/// the newline (SAI-048). Legitimate requests are a few KiB at most
+/// (arguments are identifiers, candidate lists of at most 24 ends
+/// and one patch object); 1 MiB bounds the memory a client can force
+/// the loop to hold while staying far above every real request.
+pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+/// Stable error code: the message exceeded [`MAX_MESSAGE_BYTES`]
+/// and was rejected before dispatch.
+const MESSAGE_TOO_LARGE: &str = "message_too_large";
+/// Byte cap of a host-fixed document read at startup or per request
+/// (SAI-048): mirrors the CLI boundary's 16 MiB (SAI-039).
+pub const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
+/// Stable error code: a fixed document exceeds [`MAX_DOCUMENT_BYTES`]
+/// (same vocabulary as the CLI's `input_too_large`).
+const INPUT_TOO_LARGE: &str = "input_too_large";
 
 /// Domain error with stable code, the same vocabulary as the CLI (`stale_revision`, `unknown_reference`, `take_not_found`, ...).
 #[derive(Debug, Clone)]
@@ -81,7 +113,7 @@ impl DomainError {
     /// JSON-RPC code per domain error class.
     fn rpc_code(&self) -> i64 {
         match self.code.as_str() {
-            INVALID_ARGUMENTS => -32602,
+            INVALID_ARGUMENTS | MESSAGE_TOO_LARGE => -32602,
             UNKNOWN_TOOL | "method_not_found" => -32601,
             "parse_error" => -32700,
             _ => -32000,
@@ -117,6 +149,40 @@ impl From<TakesError> for DomainError {
     fn from(e: TakesError) -> Self {
         Self::new(e.code, e.message)
     }
+}
+impl From<OperationError> for DomainError {
+    fn from(e: OperationError) -> Self {
+        Self::new(e.code, e.message)
+    }
+}
+
+/// Reads a host-fixed document bounded to `max_bytes` (SAI-048): at
+/// most one byte past the limit is read and an excess is rejected
+/// with `input_too_large` before parsing; a read failure keeps
+/// `invalid_scene`, never the budget code.
+fn read_document_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, DomainError> {
+    let mut file = fs::File::open(path).map_err(|e| {
+        DomainError::new(
+            diagnose::INVALID_SCENE,
+            format!("Cannot read the fixed scene: {e}"),
+        )
+    })?;
+    let mut raw = Vec::new();
+    Read::take(&mut file, max_bytes.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| {
+            DomainError::new(
+                diagnose::INVALID_SCENE,
+                format!("Cannot read the fixed scene: {e}"),
+            )
+        })?;
+    if raw.len() as u64 > max_bytes {
+        return Err(DomainError::new(
+            INPUT_TOO_LARGE,
+            format!("The fixed scene exceeds the document maximum of {max_bytes} bytes"),
+        ));
+    }
+    Ok(raw)
 }
 
 /// Configuration fixed by the host at startup; the client does not see it as paths and cannot change it during the session.
@@ -242,12 +308,7 @@ impl Config {
             .scene
             .as_ref()
             .ok_or_else(|| DomainError::not_configured("a scene (--scene)"))?;
-        let raw = fs::read(path).map_err(|e| {
-            DomainError::new(
-                diagnose::INVALID_SCENE,
-                format!("Cannot read the fixed scene: {e}"),
-            )
-        })?;
+        let raw = read_document_bounded(path, MAX_DOCUMENT_BYTES)?;
         let brief: Brief = serde_json::from_slice(&raw).map_err(|e| {
             DomainError::new(
                 diagnose::INVALID_SCENE,
@@ -476,6 +537,15 @@ impl Config {
             },
             "tools": tool_names(),
             "schemas": schemas(),
+            "limits": {
+                "max_message_bytes": MAX_MESSAGE_BYTES,
+                "max_document_bytes": MAX_DOCUMENT_BYTES,
+                "operation_budget_frames": DEFAULT_OPERATION_BUDGET,
+                "message_too_large_code": MESSAGE_TOO_LARGE,
+                "input_too_large_code": INPUT_TOO_LARGE,
+                "operation_cancelled_code": OPERATION_CANCELLED,
+                "operation_budget_exceeded_code": OPERATION_BUDGET_EXCEEDED,
+            },
         });
         if self.scene.is_some() {
             let brief = self.load_scene()?;
@@ -518,7 +588,7 @@ impl Config {
 
     /// CLI `diagnose` over the fixed scene: verdict, first failure and, if requested, the queried frame. The proposal travels as
     /// data (`end_cm` + `base_revision`), never as a path.
-    fn diagnose(&self, arguments: &Value) -> Result<Value, DomainError> {
+    fn diagnose(&self, arguments: &Value, ctx: &OperationContext) -> Result<Value, DomainError> {
         let brief = self.load_scene()?;
         let args: DiagnoseArgs = args_of(arguments)?;
         let patch = match args.end_cm {
@@ -554,20 +624,20 @@ impl Config {
             frame: args.frame,
             subject: None,
         };
-        let report = diagnose::report_with(&brief, &opts, patch.as_ref())?;
+        let report = diagnose::report_with_ctx(&brief, &opts, patch.as_ref(), ctx)?;
         value_of(&report, "el informe")
     }
 
     /// CLI `film` over the effectively selected assembly.
-    fn film_report(&self) -> Result<Value, DomainError> {
+    fn film_report(&self, ctx: &OperationContext) -> Result<Value, DomainError> {
         let film = self.load_film()?;
         let (effective, _) = self.effective_film(&film)?;
-        let report = effective.report()?;
+        let report = effective.report_with_ctx(ctx)?;
         value_of(&report, "el informe")
     }
 
     /// CLI `repair`: computed proposal, never written.
-    fn repair(&self, arguments: &Value) -> Result<Value, DomainError> {
+    fn repair(&self, arguments: &Value, ctx: &OperationContext) -> Result<Value, DomainError> {
         let args: RepairArgs = args_of(arguments)?;
         let film = self.load_film()?;
         let (effective, _) = self.effective_film(&film)?;
@@ -578,12 +648,12 @@ impl Config {
                 "The indicated revision is not the selected assembly's; ask saiakera_discover",
             ));
         }
-        let report = effective.repair(&args.shot, &args.candidate_ends_cm)?;
+        let report = effective.repair_with_ctx(&args.shot, &args.candidate_ends_cm, ctx)?;
         value_of(&report, "el informe")
     }
 
     /// CLI `check-film`: independent verification, writing nothing.
-    fn check_film(&self, arguments: &Value) -> Result<Value, DomainError> {
+    fn check_film(&self, arguments: &Value, ctx: &OperationContext) -> Result<Value, DomainError> {
         let args: CheckFilmArgs = args_of(arguments)?;
         let patch: FilmPatch = serde_json::from_value(args.patch.clone()).map_err(|e| {
             DomainError::new(
@@ -593,7 +663,12 @@ impl Config {
         })?;
         let film = self.load_film()?;
         let (effective, _) = self.effective_film(&film)?;
-        let report = effective.check_film_patch(&patch, &args.shot, &args.candidate_ends_cm)?;
+        let report = effective.check_film_patch_with_ctx(
+            &patch,
+            &args.shot,
+            &args.candidate_ends_cm,
+            ctx,
+        )?;
         value_of(&report, "el informe")
     }
 
@@ -898,13 +973,18 @@ fn tools_list() -> Value {
 }
 
 /// Dispatches `tools/call`: our tools, explicit rejection of forbidden ones and structured error for any other name.
-fn call_tool(config: &Config, name: &str, arguments: &Value) -> Result<ToolOutcome, DomainError> {
+fn call_tool(
+    config: &Config,
+    name: &str,
+    arguments: &Value,
+    ctx: &OperationContext,
+) -> Result<ToolOutcome, DomainError> {
     let outcome = match name {
         "saiakera_discover" => ToolOutcome::text(config.discover()?),
-        "saiakera_diagnose" => ToolOutcome::text(config.diagnose(arguments)?),
-        "saiakera_film_report" => ToolOutcome::text(config.film_report()?),
-        "saiakera_repair" => ToolOutcome::text(config.repair(arguments)?),
-        "saiakera_check_film" => ToolOutcome::text(config.check_film(arguments)?),
+        "saiakera_diagnose" => ToolOutcome::text(config.diagnose(arguments, ctx)?),
+        "saiakera_film_report" => ToolOutcome::text(config.film_report(ctx)?),
+        "saiakera_repair" => ToolOutcome::text(config.repair(arguments, ctx)?),
+        "saiakera_check_film" => ToolOutcome::text(config.check_film(arguments, ctx)?),
         "saiakera_list_takes" => ToolOutcome::text(config.list_takes()?),
         "saiakera_open_take" => ToolOutcome::text(config.open_take(arguments)?),
         "saiakera_read_frame" => config.read_frame(arguments)?,
@@ -973,29 +1053,108 @@ fn cancel_key(line: &str) -> Option<String> {
     Some(id_key(request_id))
 }
 
+/// One stdio line as read by [`serve`]: a complete message within
+/// the cap, or a message already discarded whole for exceeding it
+/// (SAI-048). Discarding happens at read time, so an oversized
+/// message is never queued for dispatch.
+enum PendingLine {
+    Line(String),
+    TooLarge,
+}
+
+/// Reads one `\n`-terminated line bounded to `cap` bytes (excluding
+/// the newline): `None` at clean EOF, [`PendingLine::TooLarge`]
+/// when the line exceeded the cap — the rest of the line is
+/// consumed and discarded, so framing recovers at the next line —
+/// else the line (a final line without newline at EOF included).
+/// Held memory stays within `cap` plus one reader buffer.
+fn read_line_bounded<R: Read>(
+    reader: &mut BufReader<R>,
+    cap: usize,
+) -> io::Result<Option<PendingLine>> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut too_large = false;
+    loop {
+        let (consumed, at_eof, line_done) = {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                (0, true, false)
+            } else if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+                if !too_large {
+                    if buf.len() + pos > cap {
+                        too_large = true;
+                        buf.clear();
+                    } else {
+                        buf.extend_from_slice(&available[..pos]);
+                    }
+                }
+                (pos + 1, false, true)
+            } else {
+                if !too_large {
+                    if buf.len() + available.len() > cap {
+                        too_large = true;
+                        buf.clear();
+                    } else {
+                        buf.extend_from_slice(available);
+                    }
+                }
+                (available.len(), false, false)
+            }
+        };
+        if consumed > 0 {
+            reader.consume(consumed);
+        }
+        let utf8 = |bytes: Vec<u8>| {
+            String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        };
+        if at_eof {
+            if too_large {
+                return Ok(Some(PendingLine::TooLarge));
+            }
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(PendingLine::Line(utf8(buf)?)));
+        }
+        if line_done {
+            if too_large {
+                return Ok(Some(PendingLine::TooLarge));
+            }
+            return Ok(Some(PendingLine::Line(utf8(buf)?)));
+        }
+    }
+}
+
 /// Drains without blocking the complete lines already in the stdin buffer: cancellations register immediately (also valid for requests still
 /// queued) and the rest passes to the queue in order. This makes cancellation cooperative between messages: a request cancelled before
 /// dispatch is neither computed nor answered. Cancellation mid-computation does not interrupt the compute in this increment (declared);
-/// the service stays usable afterwards.
+/// the service stays usable afterwards. Since SAI-048 the drained
+/// lines obey the same message cap: an oversized buffered line is
+/// queued as [`PendingLine::TooLarge`], never for dispatch.
 fn drain_buffered<R: Read>(
     reader: &mut BufReader<R>,
-    pending: &mut VecDeque<String>,
+    pending: &mut VecDeque<PendingLine>,
     cancelled: &mut HashSet<String>,
 ) {
     loop {
-        if !reader.buffer().contains(&b'\n') {
+        let Some(pos) = reader.buffer().iter().position(|&b| b == b'\n') else {
             return;
+        };
+        let line_bytes: Vec<u8> = reader.buffer()[..pos].to_vec();
+        reader.consume(pos + 1);
+        if line_bytes.len() > MAX_MESSAGE_BYTES {
+            pending.push_back(PendingLine::TooLarge);
+            continue;
         }
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {
+        match String::from_utf8(line_bytes) {
+            Ok(line) => {
                 if let Some(key) = cancel_key(&line) {
                     cancelled.insert(key);
                 } else {
-                    pending.push_back(line);
+                    pending.push_back(PendingLine::Line(line));
                 }
             }
+            Err(_) => return,
         }
     }
 }
@@ -1062,7 +1221,11 @@ fn process_line(config: &Config, line: &str, cancelled: &mut HashSet<String>) ->
                     "tools/call exige name y arguments como objeto",
                 ))
             } else {
-                call_tool(config, name, &arguments).and_then(tool_result)
+                // SAI-048: one fresh shared budget per call; the
+                // token starts uncancelled (a request cancelled
+                // before dispatch was already dropped above).
+                let ctx = OperationContext::with_default_budget();
+                call_tool(config, name, &arguments, &ctx).and_then(tool_result)
             }
         }
         "prompts/list" => Ok(json!({"prompts": []})),
@@ -1079,33 +1242,51 @@ fn process_line(config: &Config, line: &str, cancelled: &mut HashSet<String>) ->
     })
 }
 
-/// Main loop over given in/out: reads messages by lines, drains buffered cancellations before dispatching and writes only JSON-RPC to stdout.
+/// Main loop over given in/out: reads messages by lines bounded to
+/// [`MAX_MESSAGE_BYTES`] (SAI-048; an excess is answered with
+/// `message_too_large` and never dispatched), drains buffered
+/// cancellations before dispatching and writes only JSON-RPC to stdout.
 pub fn serve<R: Read, W: Write>(
     config: &Config,
     input: R,
     mut out: W,
 ) -> Result<(), Box<dyn Error>> {
     let mut reader = BufReader::new(input);
-    let mut pending: VecDeque<String> = VecDeque::new();
+    let mut pending: VecDeque<PendingLine> = VecDeque::new();
     let mut cancelled: HashSet<String> = HashSet::new();
     loop {
-        let line = match pending.pop_front() {
-            Some(line) => line,
-            None => {
-                let mut line = String::new();
-                if reader.read_line(&mut line)? == 0 {
-                    break;
-                }
-                line
-            }
+        let next = match pending.pop_front() {
+            Some(next) => next,
+            None => match read_line_bounded(&mut reader, MAX_MESSAGE_BYTES)? {
+                None => break,
+                Some(next) => next,
+            },
         };
         drain_buffered(&mut reader, &mut pending, &mut cancelled);
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Some(response) = process_line(config, &line, &mut cancelled) {
-            writeln!(out, "{}", serde_json::to_string(&response)?)?;
-            out.flush()?;
+        match next {
+            PendingLine::TooLarge => {
+                let response = error_response(
+                    Value::Null,
+                    DomainError::new(
+                        MESSAGE_TOO_LARGE,
+                        format!(
+                            "Message exceeds the {MAX_MESSAGE_BYTES}-byte limit; \
+                             rejected before dispatch"
+                        ),
+                    ),
+                );
+                writeln!(out, "{}", serde_json::to_string(&response)?)?;
+                out.flush()?;
+            }
+            PendingLine::Line(line) => {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Some(response) = process_line(config, &line, &mut cancelled) {
+                    writeln!(out, "{}", serde_json::to_string(&response)?)?;
+                    out.flush()?;
+                }
+            }
         }
     }
     Ok(())
@@ -1467,5 +1648,105 @@ mod tests {
             Config::parse(&args(&["--root", &root, "--shell", "x"])).is_err(),
             "foreign option"
         );
+    }
+
+    /// SAI-048: a message over the cap is consumed whole and
+    /// rejected before dispatch with the structured
+    /// `message_too_large` error — the forbidden tool it names is
+    /// never reached, no response carries its id, and the framing
+    /// recovers at the next line. Discover publishes the limits.
+    #[test]
+    fn mensaje_sobre_el_tope_se_rechaza_antes_de_despachar() {
+        let store = temp_store("sobretope");
+        let config = test_config(store);
+        let ping = |id: i64| {
+            json!({"jsonrpc": "2.0", "id": id, "method": "ping", "params": {}}).to_string()
+        };
+        let huge = json!({"jsonrpc": "2.0", "id": 99, "method": "tools/call",
+            "params": {"name": "saiakera_accept",
+                       "arguments": {"pad": "a".repeat(MAX_MESSAGE_BYTES)}}})
+        .to_string();
+        assert!(huge.len() > MAX_MESSAGE_BYTES);
+        let discover = call(3, "saiakera_discover", json!({})).to_string();
+        let input = format!("{}\n{huge}\n{discover}\n{}\n", ping(1), ping(2));
+        let responses = run_session(&config, &input);
+        assert_eq!(by_id(&responses, 1)["result"], json!({}));
+        let too_large = responses
+            .iter()
+            .find(|r| r["error"]["data"]["code"] == MESSAGE_TOO_LARGE)
+            .expect("structured too-large error");
+        assert_eq!(too_large["id"], Value::Null);
+        assert_eq!(too_large["error"]["code"], -32602);
+        assert!(
+            responses.iter().all(|r| r["id"] != 99),
+            "rejected before dispatch, never answered as accepted tool: {responses:?}"
+        );
+        assert_eq!(
+            by_id(&responses, 2)["result"],
+            json!({}),
+            "framing recovers after the discarded line"
+        );
+        let limits = &by_id(&responses, 3)["result"]["structuredContent"]["limits"];
+        assert_eq!(limits["max_message_bytes"], MAX_MESSAGE_BYTES);
+        assert_eq!(limits["max_document_bytes"], MAX_DOCUMENT_BYTES);
+        assert_eq!(limits["operation_budget_frames"], DEFAULT_OPERATION_BUDGET);
+        assert_eq!(limits["message_too_large_code"], MESSAGE_TOO_LARGE);
+        assert_eq!(limits["operation_cancelled_code"], "operation_cancelled");
+        assert_eq!(
+            limits["operation_budget_exceeded_code"],
+            "operation_budget_exceeded"
+        );
+        let _ = fs::remove_dir_all(&config.store);
+    }
+
+    /// SAI-048 boundary: a message of exactly the cap dispatches; one
+    /// byte over is rejected before dispatch and the session goes on.
+    #[test]
+    fn mensaje_en_el_tope_despacha_y_el_siguiente_no() {
+        fn ping_sized(id: i64, total: usize) -> String {
+            let base = json!({"jsonrpc": "2.0", "id": id, "method": "ping", "params": {"pad": ""}})
+                .to_string();
+            let pad = total - base.len();
+            json!({"jsonrpc": "2.0", "id": id, "method": "ping",
+                   "params": {"pad": "a".repeat(pad)}})
+            .to_string()
+        }
+        let store = temp_store("entope");
+        let config = test_config(store);
+        let at = ping_sized(7, MAX_MESSAGE_BYTES);
+        assert_eq!(at.len(), MAX_MESSAGE_BYTES);
+        let over = ping_sized(8, MAX_MESSAGE_BYTES + 1);
+        assert_eq!(over.len(), MAX_MESSAGE_BYTES + 1);
+        let input = format!(
+            "{at}\n{over}\n{}\n",
+            json!({"jsonrpc": "2.0", "id": 9, "method": "ping", "params": {}})
+        );
+        let responses = run_session(&config, &input);
+        assert_eq!(by_id(&responses, 7)["result"], json!({}));
+        assert!(
+            responses.iter().all(|r| r["id"] != 8),
+            "one byte over never dispatches: {responses:?}"
+        );
+        let err = responses
+            .iter()
+            .find(|r| r["error"]["data"]["code"] == MESSAGE_TOO_LARGE)
+            .expect("structured too-large error");
+        assert_eq!(err["id"], Value::Null);
+        assert_eq!(by_id(&responses, 9)["result"], json!({}));
+        let _ = fs::remove_dir_all(&config.store);
+    }
+
+    /// SAI-048: a host-fixed document over the cap is rejected with
+    /// `input_too_large` before parsing.
+    #[test]
+    fn documento_fijo_sobre_el_tope_se_rechaza() {
+        let dir = temp_store("doc-tope");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("grande.json");
+        fs::write(&path, "this is not JSON and is larger than the test cap").unwrap();
+        let err = read_document_bounded(&path, 8).unwrap_err();
+        assert_eq!(err.code, INPUT_TOO_LARGE, "{err}");
+        assert_eq!(MAX_DOCUMENT_BYTES, 16 * 1024 * 1024);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

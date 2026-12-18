@@ -24,6 +24,7 @@
 //!   property (`camera_end_cm`); eligibility ([`repair_evidence`]) and
 //!   selection ([`select_repair_candidate`]) are pure decisions, and a
 //!   proposal is never an approval (see `planner::Provenance`).
+use crate::operation::{OperationContext, OperationError};
 use crate::planner::{
     CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, CutVerdict, Diagnostic, Displacement,
     Measurement, Occlusion, Provenance, assess_cut, failure_at, measure_view,
@@ -37,6 +38,7 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 use std::fs;
+use std::io::Read;
 use std::ops::Deref;
 
 /// Identifier of the film schema.
@@ -86,6 +88,14 @@ pub const MAX_FRAMES: u32 = 1_000_000;
 pub const MAX_SHOTS: usize = 64;
 /// Budget of each rational-rate component.
 pub const MAX_RATE_COMPONENT: u32 = 1_000_000;
+/// Byte cap of a film or patch document read from disk (SAI-048):
+/// mirrors the CLI boundary's 16 MiB (SAI-039), so the library
+/// loaders bound the same inputs the CLI already bounds. The excess
+/// is rejected before parsing, with [`INPUT_TOO_LARGE`].
+pub const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+/// Stable code: the input exceeds [`MAX_INPUT_BYTES`] and is rejected
+/// before deserializing (same vocabulary as the CLI's `input_too_large`).
+pub const INPUT_TOO_LARGE: &str = "input_too_large";
 
 fn default_subject() -> ActorId {
     ActorId::from(PROBE_SUBJECT)
@@ -430,6 +440,15 @@ impl fmt::Display for FilmError {
     }
 }
 impl Error for FilmError {}
+
+/// A shared-operation abort (SAI-048) surfaces with its own stable
+/// code (`operation_cancelled` / `operation_budget_exceeded`), never
+/// as a verdict: whoever receives it has no report from the sweep.
+impl From<OperationError> for FilmError {
+    fn from(e: OperationError) -> Self {
+        Self::new(e.code, e.message)
+    }
+}
 impl Serialize for FilmError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
@@ -1602,7 +1621,18 @@ impl Film {
     /// (SAI-046 core API): locates, builds the view, measures and
     /// judges that single frame under the declared rules, if any.
     pub fn query_montage(&self, frame: MontageFrame) -> Result<FrameQuery, FilmError> {
+        self.query_montage_with_ctx(frame, &OperationContext::unlimited())
+    }
+
+    /// Like [`Film::query_montage`], charging the measured frame to
+    /// the shared operation context first (SAI-048).
+    pub fn query_montage_with_ctx(
+        &self,
+        frame: MontageFrame,
+        ctx: &OperationContext,
+    ) -> Result<FrameQuery, FilmError> {
         let p = self.locate_montage(frame)?;
+        ctx.charge(1)?;
         let view = self.view_of(&p);
         // `measure_view` labels the measurement on the v1 `u16` surface;
         // the world position crosses as the label only, judging uses
@@ -1640,17 +1670,40 @@ impl Film {
         self.query_montage(MontageFrame(frame))
     }
 
+    /// Like [`Film::query`], charging the measured frame to the
+    /// shared operation context first (SAI-048).
+    pub fn query_with_ctx(
+        &self,
+        frame: u32,
+        ctx: &OperationContext,
+    ) -> Result<FrameQuery, FilmError> {
+        self.query_montage_with_ctx(MontageFrame(frame), ctx)
+    }
+
     /// Geometric verdict of the assembly under declared rules.
     ///
     /// Each output frame is classified with the value of the clock declared in the
     /// rules: moving a cut does not shift a world window, but does an assembly one.
     /// Aesthetic notes are not consulted.
+    #[allow(dead_code)]
     fn evaluate_rules(&self, rules: &FilmRules) -> Result<FilmVerdict, FilmError> {
+        self.evaluate_rules_with_ctx(rules, &OperationContext::unlimited())
+    }
+
+    /// Like the rules sweep behind [`Film::report`], charging every
+    /// measured frame to the shared context before measuring it
+    /// (SAI-048): an abort returns no verdict.
+    fn evaluate_rules_with_ctx(
+        &self,
+        rules: &FilmRules,
+        ctx: &OperationContext,
+    ) -> Result<FilmVerdict, FilmError> {
         // Observation and assessment are distinct steps (SAI-046): this
         // sweep only measures located frames; `assess_assembly` judges.
         let mut observations = Vec::new();
         for montage_frame in 0..self.frames() {
             let p = self.locate_montage(MontageFrame(montage_frame))?;
+            ctx.charge(1)?;
             let view = self.view_of(&p);
             let m = measure_view(&view, p.world().get() as u16);
             observations.push(AssemblyFrameObservation {
@@ -1665,8 +1718,20 @@ impl Film {
     }
 
     /// Sample of the subject in an assembly frame, for continuity.
+    #[allow(dead_code)]
     fn cut_sample(&self, montage_frame: MontageFrame) -> Result<CutSample, FilmError> {
+        self.cut_sample_with_ctx(montage_frame, &OperationContext::unlimited())
+    }
+
+    /// Like the cut sample behind continuity, charging the measured
+    /// frame to the shared context first (SAI-048).
+    fn cut_sample_with_ctx(
+        &self,
+        montage_frame: MontageFrame,
+        ctx: &OperationContext,
+    ) -> Result<CutSample, FilmError> {
         let p = self.locate_montage(montage_frame)?;
+        ctx.charge(1)?;
         let view = self.view_of(&p);
         let m = measure_view(&view, p.world().get() as u16);
         // `CutSample::from_view` is the observation adapter: typed
@@ -1683,19 +1748,32 @@ impl Film {
     }
 
     /// Continuity of the cut between two neighboring shots under the declared rule.
+    #[allow(dead_code)]
     fn continuity_of(
         &self,
         rule: &ContinuityRule,
         from: &Shot,
         to: &Shot,
     ) -> Result<CutContinuity, FilmError> {
+        self.continuity_of_with_ctx(rule, from, to, &OperationContext::unlimited())
+    }
+
+    /// Like the cut continuity assessment, charging every sampled
+    /// frame to the shared context (SAI-048).
+    fn continuity_of_with_ctx(
+        &self,
+        rule: &ContinuityRule,
+        from: &Shot,
+        to: &Shot,
+        ctx: &OperationContext,
+    ) -> Result<CutContinuity, FilmError> {
         let before_prev = (from.end - from.start >= 2)
-            .then(|| self.cut_sample(MontageFrame(from.end - 2)))
+            .then(|| self.cut_sample_with_ctx(MontageFrame(from.end - 2), ctx))
             .transpose()?;
-        let before_last = self.cut_sample(MontageFrame(from.end - 1))?;
-        let after_first = self.cut_sample(MontageFrame(to.start))?;
+        let before_last = self.cut_sample_with_ctx(MontageFrame(from.end - 1), ctx)?;
+        let after_first = self.cut_sample_with_ctx(MontageFrame(to.start), ctx)?;
         let after_next = (to.end - to.start >= 2)
-            .then(|| self.cut_sample(MontageFrame(to.start + 1)))
+            .then(|| self.cut_sample_with_ctx(MontageFrame(to.start + 1), ctx))
             .transpose()?;
         Ok(assess_cut(
             before_prev,
@@ -1713,6 +1791,14 @@ impl Film {
     /// rejected without reserving render nor measure resources, also if the film was
     /// built in code and did not arrive via `load`.
     pub fn report(&self) -> Result<FilmReport, FilmError> {
+        self.report_with_ctx(&OperationContext::unlimited())
+    }
+
+    /// Like [`Film::report`], charging every measured frame (cut
+    /// queries, continuity samples and the rules sweep) to the
+    /// shared context (SAI-048): an abort returns no report, so no
+    /// verdict is certified from a partial sweep.
+    pub fn report_with_ctx(&self, ctx: &OperationContext) -> Result<FilmReport, FilmError> {
         self.validate()?;
         let mut cuts = Vec::new();
         let mut continuity = Vec::new();
@@ -1720,15 +1806,15 @@ impl Film {
             cuts.push(Cut {
                 from: pair[0].id.clone(),
                 to: pair[1].id.clone(),
-                before: self.query(pair[0].end - 1)?,
-                after: self.query(pair[1].start)?,
+                before: self.query_with_ctx(pair[0].end - 1, ctx)?,
+                after: self.query_with_ctx(pair[1].start, ctx)?,
             });
             if let Some(rule) = &self.continuity {
-                continuity.push(self.continuity_of(rule, &pair[0], &pair[1])?);
+                continuity.push(self.continuity_of_with_ctx(rule, &pair[0], &pair[1], ctx)?);
             }
         }
         let verdict = match &self.rules {
-            Some(rules) => Some(self.evaluate_rules(rules)?),
+            Some(rules) => Some(self.evaluate_rules_with_ctx(rules, ctx)?),
             None => None,
         };
         let events = self
@@ -2122,25 +2208,53 @@ impl Film {
     }
 
     /// Continuity of the cut incoming to shot `target_idx`.
+    #[allow(dead_code)]
     fn continuity_assessment(&self, target_idx: usize) -> Result<CutContinuity, FilmError> {
+        self.continuity_assessment_with_ctx(target_idx, &OperationContext::unlimited())
+    }
+
+    /// Like the incoming-cut assessment, charging its samples to
+    /// the shared context (SAI-048).
+    fn continuity_assessment_with_ctx(
+        &self,
+        target_idx: usize,
+        ctx: &OperationContext,
+    ) -> Result<CutContinuity, FilmError> {
         let rule = self.effective_continuity_rule();
-        self.continuity_of(&rule, &self.shots[target_idx - 1], &self.shots[target_idx])
+        self.continuity_of_with_ctx(
+            &rule,
+            &self.shots[target_idx - 1],
+            &self.shots[target_idx],
+            ctx,
+        )
     }
 
     /// Evaluates a camera candidate of the target shot over a copy: the full film is
     /// never written during the search.
+    #[allow(dead_code)]
     fn repair_candidate(
         &self,
         target_idx: usize,
         end_cm: u16,
     ) -> Result<(RepairCandidate, RepairEvidence), FilmError> {
+        self.repair_candidate_with_ctx(target_idx, end_cm, &OperationContext::unlimited())
+    }
+
+    /// Like one candidate evaluation, charging its rules sweep and
+    /// continuity samples to the shared context (SAI-048).
+    fn repair_candidate_with_ctx(
+        &self,
+        target_idx: usize,
+        end_cm: u16,
+        ctx: &OperationContext,
+    ) -> Result<(RepairCandidate, RepairEvidence), FilmError> {
         let mut candidate_film = self.clone();
         candidate_film.shots[target_idx].camera_end_cm = end_cm;
         let verdict = match &candidate_film.rules {
-            Some(rules) => Some(candidate_film.evaluate_rules(rules)?),
+            Some(rules) => Some(candidate_film.evaluate_rules_with_ctx(rules, ctx)?),
             None => None,
         };
-        let continuity = candidate_film.continuity_assessment(target_idx)?;
+        let continuity = candidate_film.continuity_assessment_with_ctx(target_idx, ctx)?;
         let raw_dot_px2 = match (
             &continuity.displacement_before,
             &continuity.displacement_after,
@@ -2228,6 +2342,22 @@ impl Film {
         target_shot: &str,
         candidate_ends_cm: &[u16],
     ) -> Result<RepairReport, FilmError> {
+        self.repair_with_ctx(
+            target_shot,
+            candidate_ends_cm,
+            &OperationContext::unlimited(),
+        )
+    }
+
+    /// Like [`Film::repair`], charging every candidate's sweep to
+    /// the one shared context (SAI-048): an abort mid-search returns
+    /// no report and proposes no patch.
+    pub fn repair_with_ctx(
+        &self,
+        target_shot: &str,
+        candidate_ends_cm: &[u16],
+        ctx: &OperationContext,
+    ) -> Result<RepairReport, FilmError> {
         self.validate()?;
         if candidate_ends_cm.is_empty() || candidate_ends_cm.len() > 24 {
             return Err(FilmError::new(
@@ -2261,7 +2391,7 @@ impl Film {
         let ends: BTreeSet<u16> = candidate_ends_cm.iter().copied().chain([current]).collect();
         let evaluated = ends
             .into_iter()
-            .map(|end| self.repair_candidate(target_idx, end))
+            .map(|end| self.repair_candidate_with_ctx(target_idx, end, ctx))
             .collect::<Result<Vec<_>, _>>()?;
         let (mut candidates, evidences): (Vec<_>, Vec<_>) = evaluated.into_iter().unzip();
         // Selection is the pure decision over observations (SAI-046):
@@ -2425,6 +2555,25 @@ impl Film {
         authorized_shot: &str,
         authorized_ends_cm: &[u16],
     ) -> Result<CheckReport, FilmError> {
+        self.check_film_patch_with_ctx(
+            patch,
+            authorized_shot,
+            authorized_ends_cm,
+            &OperationContext::unlimited(),
+        )
+    }
+
+    /// Like [`Film::check_film_patch`], charging the full-report
+    /// recheck and its continuity samples to the shared context
+    /// (SAI-048): an abort returns no check, so nothing is
+    /// certified selectable from a partial recheck.
+    pub fn check_film_patch_with_ctx(
+        &self,
+        patch: &FilmPatch,
+        authorized_shot: &str,
+        authorized_ends_cm: &[u16],
+        ctx: &OperationContext,
+    ) -> Result<CheckReport, FilmError> {
         let FilmPatch::SetCameraEnd {
             shot,
             end_cm,
@@ -2443,8 +2592,8 @@ impl Film {
                 format!("Shot {shot} has no previous cut to check"),
             ));
         }
-        let report = patched.report()?;
-        let continuity = patched.continuity_assessment(target_idx)?;
+        let report = patched.report_with_ctx(ctx)?;
+        let continuity = patched.continuity_assessment_with_ctx(target_idx, ctx)?;
         let actual = ActualMeasures {
             visibility_passed: report.verdict.as_ref().map(|v| v.passed),
             failed_frames: report.verdict.as_ref().map(|v| v.failed_frames),
@@ -2512,11 +2661,34 @@ pub fn parse_candidate_ends(text: &str) -> Result<Vec<u16>, FilmError> {
     Ok(ends)
 }
 
+/// Reads a document bounded to `max_bytes` (SAI-048): at most one
+/// byte past the limit is read and an excess is rejected with
+/// [`INPUT_TOO_LARGE`] before parsing; a read failure keeps the
+/// caller's input code, never the budget code.
+fn read_bytes_bounded(
+    path: &str,
+    max_bytes: u64,
+    io_code: &'static str,
+) -> Result<Vec<u8>, FilmError> {
+    let mut file = fs::File::open(path)
+        .map_err(|e| FilmError::new(io_code, format!("No se puede leer {path}: {e}")))?;
+    let mut raw = Vec::new();
+    std::io::Read::take(&mut file, max_bytes.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| FilmError::new(io_code, format!("No se puede leer {path}: {e}")))?;
+    if raw.len() as u64 > max_bytes {
+        return Err(FilmError::new(
+            INPUT_TOO_LARGE,
+            format!("{path} exceeds the input maximum of {max_bytes} bytes"),
+        ));
+    }
+    Ok(raw)
+}
+
 /// Reads a repair patch from a file. A valid JSON touching a locked shot, the clock
 /// or a rule is not a patch and is rejected.
 pub fn load_patch(path: &str) -> Result<FilmPatch, FilmError> {
-    let raw = fs::read(path)
-        .map_err(|e| FilmError::new(INVALID_PATCH, format!("No se puede leer {path}: {e}")))?;
+    let raw = read_bytes_bounded(path, MAX_INPUT_BYTES, INVALID_PATCH)?;
     serde_json::from_slice(&raw).map_err(|e| {
         FilmError::new(
             INVALID_PATCH,
@@ -2533,8 +2705,7 @@ pub fn parse_frame(text: &str) -> Result<u32, FilmError> {
 
 /// Reads the film from a file and validates it.
 pub fn load(path: &str) -> Result<Film, FilmError> {
-    let raw = fs::read(path)
-        .map_err(|e| FilmError::new(INVALID_SCENE, format!("No se puede leer {path}: {e}")))?;
+    let raw = read_bytes_bounded(path, MAX_INPUT_BYTES, INVALID_SCENE)?;
     let film: Film = serde_json::from_slice(&raw).map_err(|e| {
         FilmError::new(
             INVALID_SCENE,
@@ -2548,6 +2719,7 @@ pub fn load(path: &str) -> Result<Film, FilmError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::operation::{OPERATION_BUDGET_EXCEEDED, OPERATION_CANCELLED};
     use crate::planner::Brief;
 
     /// Editable example of the two-view assembly.
@@ -4048,5 +4220,58 @@ mod tests {
             Some(WorldFrame(b.world_origin))
         );
         assert_eq!(f.provenance(), Provenance::Declared);
+    }
+
+    /// SAI-048: the film loaders read bounded before parsing; an
+    /// oversized input is named with the budget code even when its
+    /// content is not JSON at all (size is decided first).
+    #[test]
+    fn oversized_film_input_is_rejected_before_parsing() {
+        let dir = std::env::temp_dir().join(format!("sai048-film-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("grande.json");
+        fs::write(&path, "this is not JSON and is larger than the test cap").unwrap();
+        let err = read_bytes_bounded(path.to_str().unwrap(), 8, INVALID_SCENE).unwrap_err();
+        assert_eq!(err.code, INPUT_TOO_LARGE, "{err}");
+        assert_eq!(MAX_INPUT_BYTES, 16 * 1024 * 1024);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-048: a pre-cancelled token aborts the repair search at
+    /// the first charged frame: no report, no patch, nothing charged.
+    #[test]
+    fn cancelled_repair_certifies_nothing() {
+        let f = repara();
+        let ctx = OperationContext::new(1_000_000);
+        ctx.token().cancel();
+        let err = f
+            .repair_with_ctx("B", &[400, 550, 900], &ctx)
+            .expect_err("a cancelled search proposes nothing");
+        assert_eq!(err.code, OPERATION_CANCELLED, "{err}");
+        assert_eq!(ctx.used(), 0);
+    }
+
+    /// SAI-048: repair and its independent check are two parts of
+    /// one operation under one budget. A budget that fits the
+    /// repair alone (plus ten frames) rejects the check with the
+    /// budget code instead of certifying it from a partial recheck.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "evaluates full candidates in release")]
+    fn shared_budget_spans_repair_and_check() {
+        let mut f = repara();
+        f.continuity.as_mut().unwrap().preserve_direction = false;
+        let ctx = OperationContext::new(1_000_000);
+        let repair = f.repair_with_ctx("B", &[400, 550, 900], &ctx).unwrap();
+        let patch = repair.patch.clone().expect("proposed patch");
+        let used = ctx.used();
+        assert!(used > 0, "the repair charged its sweeps");
+        let ctx2 = OperationContext::new(used + 10);
+        f.repair_with_ctx("B", &[400, 550, 900], &ctx2)
+            .expect("the repair alone fits the derived budget");
+        assert_eq!(ctx2.used(), used, "the same search charges the same");
+        let err = f
+            .check_film_patch_with_ctx(&patch, "B", &[400, 550, 900], &ctx2)
+            .expect_err("the check is a second part of the same operation");
+        assert_eq!(err.code, OPERATION_BUDGET_EXCEEDED, "{err}");
     }
 }

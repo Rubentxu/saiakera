@@ -11,12 +11,18 @@
 //!   [`best_failure_candidate`] are pure over observations (SAI-037).
 //! - Repair: [`Brief::plan`] turns a decision into the proposed [`Patch`];
 //!   a proposal is not an approval (see [`Provenance`]).
+//! - Resources (SAI-048): the `*_with_ctx` variants charge one unit
+//!   per frame to the shared [`OperationContext`] before measuring
+//!   it and abort with [`OperationError`] at any boundary, so a
+//!   cancelled or over-budget sweep certifies nothing; the plain
+//!   entry points delegate with an unlimited context.
 //! - Identity (SAI-047): document revision, geometry, evaluation and
 //!   render fingerprints are separate semantic hashes; see the
 //!   fingerprint constants below. None of them mixes source bytes, so
 //!   a comment-only or rename-only refactor rotates none of them.
 //!
 //! The contract does not accept threshold changes through a patch.
+use crate::operation::{OperationContext, OperationError};
 use crate::scene::{H, Layout, Surface, View, W};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1036,18 +1042,39 @@ impl Brief {
         p: &Patch,
         cache: Option<&MeasureCache>,
     ) -> Result<Evaluation, String> {
+        match self.check_with_ctx(p, cache, &OperationContext::unlimited()) {
+            Ok(result) => result,
+            Err(OperationError { code, message }) => {
+                unreachable!("unlimited context never aborts: {code}: {message}")
+            }
+        }
+    }
+
+    /// Like [`Brief::check`], consulting the shared operation context
+    /// at every frame boundary (SAI-048). The outer `Err` is an
+    /// operation abort ([`OperationError`]: cancelled or over the
+    /// shared budget) and certifies nothing; the inner `Err` is the
+    /// usual domain rejection (`stale_revision` / `end_not_allowed`
+    /// as text), decided before measuring anything.
+    pub fn check_with_ctx(
+        &self,
+        p: &Patch,
+        cache: Option<&MeasureCache>,
+        ctx: &OperationContext,
+    ) -> Result<Result<Evaluation, String>, OperationError> {
         let Patch::SetCameraEnd {
             shot,
             base_revision,
             end_cm,
         } = p;
         if shot != &self.shot || *base_revision != self.revision() {
-            return Err("stale_revision".into());
+            return Ok(Err("stale_revision".into()));
         }
         if !self.candidate_ends_cm.contains(end_cm) {
-            return Err("end_not_allowed".into());
+            return Ok(Err("end_not_allowed".into()));
         }
-        Ok(self.evaluate_with_cache(*end_cm, Layout::puerto(), cache))
+        self.evaluate_inner(*end_cm, Layout::puerto(), cache, ctx)
+            .map(Ok)
     }
     pub fn view(&self, f: u16, end: u16) -> View {
         View::new(f, self.frames, self.fps, end)
@@ -1059,14 +1086,48 @@ impl Brief {
     pub fn evaluate(&self, end: u16) -> Evaluation {
         self.evaluate_with_layout(end, Layout::puerto())
     }
+    /// Like [`Brief::evaluate`], consulting the shared operation
+    /// context at every frame boundary (SAI-048): an abort returns
+    /// no evaluation, so nothing is certified from a partial sweep.
+    pub fn evaluate_with_ctx(
+        &self,
+        end: u16,
+        ctx: &OperationContext,
+    ) -> Result<Evaluation, OperationError> {
+        self.evaluate_inner(end, Layout::puerto(), None, ctx)
+    }
     /// Like [`Brief::evaluate`], reusing geometric measures already published in
     /// the cache. Judgment derives from measures under the current rule, as cold.
     pub fn evaluate_cached(&self, end: u16, cache: &MeasureCache) -> Evaluation {
-        self.evaluate_with_cache(end, Layout::puerto(), Some(cache))
+        self.evaluate_cached_with_ctx(end, cache, &OperationContext::unlimited())
+            .expect("unlimited context never aborts")
+    }
+    /// Like [`Brief::evaluate_cached`], consulting the shared
+    /// operation context (SAI-048). Cache hits charge like computed
+    /// frames, so the charge of an operation does not depend on the
+    /// cache state.
+    pub fn evaluate_cached_with_ctx(
+        &self,
+        end: u16,
+        cache: &MeasureCache,
+        ctx: &OperationContext,
+    ) -> Result<Evaluation, OperationError> {
+        self.evaluate_inner(end, Layout::puerto(), Some(cache), ctx)
     }
     /// Evaluates the shot with an alternative arrangement of the opaque primitives.
     pub fn evaluate_with_layout(&self, end: u16, layout: Layout) -> Evaluation {
-        self.evaluate_with_cache(end, layout, None)
+        self.evaluate_with_layout_ctx(end, layout, &OperationContext::unlimited())
+            .expect("unlimited context never aborts")
+    }
+    /// Like [`Brief::evaluate_with_layout`], consulting the shared
+    /// operation context (SAI-048).
+    pub fn evaluate_with_layout_ctx(
+        &self,
+        end: u16,
+        layout: Layout,
+        ctx: &OperationContext,
+    ) -> Result<Evaluation, OperationError> {
+        self.evaluate_inner(end, layout, None, ctx)
     }
     /// Like [`Brief::evaluate_with_layout`], with measure reuse.
     #[allow(dead_code)]
@@ -1076,14 +1137,16 @@ impl Brief {
         layout: Layout,
         cache: &MeasureCache,
     ) -> Evaluation {
-        self.evaluate_with_cache(end, layout, Some(cache))
+        self.evaluate_inner(end, layout, Some(cache), &OperationContext::unlimited())
+            .expect("unlimited context never aborts")
     }
-    fn evaluate_with_cache(
+    fn evaluate_inner(
         &self,
         end: u16,
         layout: Layout,
         cache: Option<&MeasureCache>,
-    ) -> Evaluation {
+        ctx: &OperationContext,
+    ) -> Result<Evaluation, OperationError> {
         let mut e = Evaluation {
             end_cm: end,
             passed: true,
@@ -1106,6 +1169,10 @@ impl Brief {
         let mut total_px = [0u32; 2];
         let mut total_depth = [f32::INFINITY; 2];
         for f in 0..self.frames {
+            // SAI-048: charge before measuring this frame (cache hit
+            // or computed alike); an abort here returns no evaluation
+            // and stores no measure for this frame.
+            ctx.charge(1)?;
             let view = self.view_with_layout(f, end, layout);
             // A frame's measure is reused only if the geometric key
             // matches; the rule is applied afterwards, over the
@@ -1196,7 +1263,7 @@ impl Brief {
             let viable = viable_of(self, &e);
             e.viable_from = viable;
         }
-        e
+        Ok(e)
     }
     pub fn plan(&self) -> Plan {
         self.plan_with_cache(None)
@@ -1214,7 +1281,17 @@ impl Brief {
     /// format as `plan_cached`.
     /// format as `plan_cached`.
     pub fn plan_with_evaluations(&self) -> (Plan, Vec<Evaluation>) {
-        let (mut plan, evaluations) = self.plan_inner(None);
+        self.plan_with_evaluations_with_ctx(&OperationContext::unlimited())
+            .expect("unlimited context never aborts")
+    }
+    /// Like [`Brief::plan_with_evaluations`], consulting the shared
+    /// operation context at every frame of every candidate
+    /// (SAI-048): an abort returns neither plan nor evaluations.
+    pub fn plan_with_evaluations_with_ctx(
+        &self,
+        ctx: &OperationContext,
+    ) -> Result<(Plan, Vec<Evaluation>), OperationError> {
+        let (mut plan, evaluations) = self.plan_inner(None, ctx)?;
         let mut total = MeasureStats::default();
         for e in &evaluations {
             total.reused_frames += e.cache.reused_frames;
@@ -1222,12 +1299,26 @@ impl Brief {
             total.rejected_entries += e.cache.rejected_entries;
         }
         plan.cache = Some(total);
-        (plan, evaluations)
+        Ok((plan, evaluations))
+    }
+    /// Like [`Brief::plan_cached`], consulting the shared operation
+    /// context (SAI-048): an abort returns no plan.
+    pub fn plan_with_ctx(
+        &self,
+        cache: Option<&MeasureCache>,
+        ctx: &OperationContext,
+    ) -> Result<Plan, OperationError> {
+        Ok(self.plan_inner(cache, ctx)?.0)
     }
     fn plan_with_cache(&self, cache: Option<&MeasureCache>) -> Plan {
-        self.plan_inner(cache).0
+        self.plan_with_ctx(cache, &OperationContext::unlimited())
+            .expect("unlimited context never aborts")
     }
-    fn plan_inner(&self, cache: Option<&MeasureCache>) -> (Plan, Vec<Evaluation>) {
+    fn plan_inner(
+        &self,
+        cache: Option<&MeasureCache>,
+        ctx: &OperationContext,
+    ) -> Result<(Plan, Vec<Evaluation>), OperationError> {
         let base_revision = self.revision();
         let ends: BTreeSet<_> = self
             .candidate_ends_cm
@@ -1237,8 +1328,8 @@ impl Brief {
             .collect();
         let evaluations: Vec<_> = ends
             .into_iter()
-            .map(|end| self.evaluate_with_cache(end, Layout::puerto(), cache))
-            .collect();
+            .map(|end| self.evaluate_inner(end, Layout::puerto(), cache, ctx))
+            .collect::<Result<Vec<_>, _>>()?;
         // With cache, the plan declares the reused and recomputed total summing the
         // candidates; without it there is no new field in the output.
         let cache_totals = cache.map(|_| {
@@ -1273,7 +1364,7 @@ impl Brief {
             PlanDecision::Unsatisfied => best_failure_candidate(self.camera_end_cm, &observations),
             _ => None,
         };
-        (
+        Ok((
             Plan {
                 base_revision,
                 status,
@@ -1284,7 +1375,7 @@ impl Brief {
                 cache: cache_totals,
             },
             evaluations,
-        )
+        ))
     }
 }
 

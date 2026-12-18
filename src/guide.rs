@@ -7,6 +7,7 @@
 //! destination nor manifest). Manifest measures (cuts) come from pre-codec geometry
 //! (`film::query`); never from decoded video, which only serves to compare pixels with tolerance.
 use crate::film::{Film, FrameRate, Placement};
+use crate::operation::{OperationContext, OperationError};
 use crate::planner::{Brief, Patch};
 use crate::render;
 use crate::scene::{H, Layout, View, W};
@@ -15,7 +16,7 @@ use serde::Serialize;
 use std::error::Error;
 use std::fmt;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -39,6 +40,13 @@ pub const FRAME_OUT_OF_RANGE: &str = "frame_out_of_range";
 pub const PATCH_REJECTED: &str = "patch_rejected";
 /// Input/output failure publishing the guide or manifest.
 pub const IO_ERROR: &str = "io_error";
+/// Byte cap of a scene, film or patch document read from disk
+/// (SAI-048): mirrors the CLI boundary's 16 MiB (SAI-039). The
+/// excess is rejected before parsing, with [`INPUT_TOO_LARGE`].
+pub const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+/// Stable code: the input exceeds [`MAX_INPUT_BYTES`] and is
+/// rejected before deserializing (same vocabulary as the CLI).
+pub const INPUT_TOO_LARGE: &str = "input_too_large";
 
 /// Guide error with stable client code.
 #[derive(Debug, Clone)]
@@ -62,6 +70,39 @@ impl fmt::Display for GuideError {
     }
 }
 impl Error for GuideError {}
+
+/// A shared-operation abort (SAI-048) surfaces with its own stable
+/// code (`operation_cancelled` / `operation_budget_exceeded`); the
+/// guide's temporaries are removed and nothing is published.
+impl From<OperationError> for GuideError {
+    fn from(e: OperationError) -> Self {
+        Self::new(e.code, e.message)
+    }
+}
+
+/// Reads a document bounded to `max_bytes` (SAI-048): at most one
+/// byte past the limit is read and an excess is rejected with
+/// [`INPUT_TOO_LARGE`] before parsing; a read failure keeps the
+/// caller's input code, never the budget code.
+fn read_bytes_bounded(
+    path: &str,
+    max_bytes: u64,
+    io_code: &'static str,
+) -> Result<Vec<u8>, GuideError> {
+    let mut file = fs::File::open(path)
+        .map_err(|e| GuideError::new(io_code, format!("No se puede leer {path}: {e}")))?;
+    let mut raw = Vec::new();
+    Read::take(&mut file, max_bytes.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| GuideError::new(io_code, format!("No se puede leer {path}: {e}")))?;
+    if raw.len() as u64 > max_bytes {
+        return Err(GuideError::new(
+            INPUT_TOO_LARGE,
+            format!("{path} exceeds the input maximum of {max_bytes} bytes"),
+        ));
+    }
+    Ok(raw)
+}
 impl Serialize for GuideError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
@@ -456,9 +497,20 @@ fn planned_at(source: &Source, frame: u32) -> Result<Planned, GuideError> {
 /// Reads the origin document. A film is recognized by its `shots` key; any other
 /// document is read as a single-shot v1 scene, with the same patch semantics as `rgb`
 /// (must pass the rules).
+#[allow(dead_code)]
 fn load_source(path: &str, patch: Option<&str>) -> Result<Source, GuideError> {
-    let raw = fs::read(path)
-        .map_err(|e| GuideError::new(INVALID_SCENE, format!("No se puede leer {path}: {e}")))?;
+    load_source_with_ctx(path, patch, &OperationContext::unlimited())
+}
+
+/// Like [`load_source`], reading both documents bounded (SAI-048)
+/// and consulting the shared context for the v1 patch sweep: an
+/// abort loads no source and encodes nothing.
+fn load_source_with_ctx(
+    path: &str,
+    patch: Option<&str>,
+    ctx: &OperationContext,
+) -> Result<Source, GuideError> {
+    let raw = read_bytes_bounded(path, MAX_INPUT_BYTES, INVALID_SCENE)?;
     let value: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| {
         GuideError::new(
             INVALID_SCENE,
@@ -493,21 +545,18 @@ fn load_source(path: &str, patch: Option<&str>) -> Result<Source, GuideError> {
     let end_cm = match patch {
         None => brief.camera_end_cm,
         Some(patch_path) => {
-            let raw = fs::read(patch_path).map_err(|e| {
-                GuideError::new(
-                    INVALID_SCENE,
-                    format!("No se puede leer el parche {patch_path}: {e}"),
-                )
-            })?;
+            let raw = read_bytes_bounded(patch_path, MAX_INPUT_BYTES, INVALID_SCENE)?;
             let patch: Patch = serde_json::from_slice(&raw).map_err(|e| {
                 GuideError::new(
                     INVALID_SCENE,
                     format!("The patch does not meet the contract: {e}"),
                 )
             })?;
-            let evaluation = brief
-                .check(&patch)
-                .map_err(|e| GuideError::new(INVALID_SCENE, e))?;
+            let evaluation = match brief.check_with_ctx(&patch, None, ctx) {
+                Ok(Ok(evaluation)) => evaluation,
+                Ok(Err(message)) => return Err(GuideError::new(INVALID_SCENE, message)),
+                Err(op) => return Err(op.into()),
+            };
             if !evaluation.passed {
                 return Err(GuideError::new(
                     PATCH_REJECTED,
@@ -565,6 +614,7 @@ fn encode(
     source: &Source,
     temp: &Path,
     program: &Path,
+    ctx: &OperationContext,
 ) -> Result<Vec<FrameAttribution>, GuideError> {
     let fps = source.fps();
     let mut child = Command::new(program)
@@ -613,6 +663,15 @@ fn encode(
     let mut stdin = child.stdin.take().expect("stdin piped");
     let mut attribution = Vec::with_capacity(source.frames() as usize);
     for frame in 0..source.frames() {
+        // SAI-048: charge before rendering this frame; an abort
+        // stops the encoder and the caller removes the temporary,
+        // so no partial guide is published.
+        if let Err(op) = ctx.charge(1) {
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(op.into());
+        }
         let planned = planned_at(source, frame)?;
         if let Err(e) = stdin.write_all(&render::rgb(&planned.view)) {
             drop(stdin);
@@ -702,7 +761,19 @@ pub struct SoundRequest {
 /// Generates the MP4 guide of `source` at `dest` and its manifest (`<dest without .mp4>.manifest.json`).
 /// Never overwrites existing destinations nor manifests; on any failure it publishes nothing.
 pub fn run(source_path: &str, dest: &str, patch: Option<&str>) -> Result<GuideReport, GuideError> {
-    run_with_program(source_path, dest, patch, Path::new("ffmpeg"))
+    run_with_ctx(source_path, dest, patch, &OperationContext::unlimited())
+}
+
+/// Like [`run`], charging every encoded frame to the shared
+/// context (SAI-048): an abort publishes neither guide nor
+/// manifest and removes every temporary.
+pub fn run_with_ctx(
+    source_path: &str,
+    dest: &str,
+    patch: Option<&str>,
+    ctx: &OperationContext,
+) -> Result<GuideReport, GuideError> {
+    run_with_program_ctx(source_path, dest, patch, Path::new("ffmpeg"), ctx)
 }
 
 /// Like [`run`], with the optional sound request. With no request the guide is the usual one:
@@ -714,16 +785,51 @@ pub fn run_with_sound(
     patch: Option<&str>,
     sound: Option<&SoundRequest>,
 ) -> Result<GuideReport, GuideError> {
-    run_impl(source_path, dest, patch, sound, Path::new("ffmpeg"))
+    run_with_sound_ctx(
+        source_path,
+        dest,
+        patch,
+        sound,
+        &OperationContext::unlimited(),
+    )
 }
 
+/// Like [`run_with_sound`], charging every encoded frame to the
+/// shared context (SAI-048).
+pub fn run_with_sound_ctx(
+    source_path: &str,
+    dest: &str,
+    patch: Option<&str>,
+    sound: Option<&SoundRequest>,
+    ctx: &OperationContext,
+) -> Result<GuideReport, GuideError> {
+    run_impl(source_path, dest, patch, sound, Path::new("ffmpeg"), ctx)
+}
+
+#[allow(dead_code)]
 fn run_with_program(
     source_path: &str,
     dest: &str,
     patch: Option<&str>,
     program: &Path,
 ) -> Result<GuideReport, GuideError> {
-    run_impl(source_path, dest, patch, None, program)
+    run_with_program_ctx(
+        source_path,
+        dest,
+        patch,
+        program,
+        &OperationContext::unlimited(),
+    )
+}
+
+fn run_with_program_ctx(
+    source_path: &str,
+    dest: &str,
+    patch: Option<&str>,
+    program: &Path,
+    ctx: &OperationContext,
+) -> Result<GuideReport, GuideError> {
+    run_impl(source_path, dest, patch, None, program, ctx)
 }
 
 fn run_impl(
@@ -732,6 +838,7 @@ fn run_impl(
     patch: Option<&str>,
     sound: Option<&SoundRequest>,
     program: &Path,
+    ctx: &OperationContext,
 ) -> Result<GuideReport, GuideError> {
     let dest_path = Path::new(dest);
     let manifest_path = manifest_path_for(dest_path);
@@ -765,7 +872,10 @@ fn run_impl(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let _ = crate::publish::recover_stale_temps(dest_dir, ".guide.tmp-");
-    let source = load_source(source_path, patch)?;
+    let source = load_source_with_ctx(source_path, patch, ctx)?;
+    // SAI-048: a cancelled operation stops before reserving any
+    // temporary or writing the sister track.
+    ctx.check()?;
     // The sister track is written and validated before encoding: an out-of-range mark
     // aborts without spending the encoding nor publishing anything.
     let mut temp_sound: Option<PathBuf> = None;
@@ -833,7 +943,7 @@ fn run_impl(
             return Err(e);
         }
     };
-    let attribution = match encode(&source, &temp_video, program) {
+    let attribution = match encode(&source, &temp_video, program, ctx) {
         Ok(a) => a,
         Err(e) => {
             remove_quiet(&temp_video);
@@ -1175,6 +1285,7 @@ mod tests {
             None,
             None,
             &stub,
+            &OperationContext::unlimited(),
         )
         .unwrap();
         assert_eq!(report.sound, None);
@@ -1194,6 +1305,7 @@ mod tests {
                 marks: Some(marks.clone()),
             }),
             &stub,
+            &OperationContext::unlimited(),
         )
         .unwrap_err();
         assert_eq!(err.code, sound::MARK_OUT_OF_RANGE, "{err}");
@@ -1208,6 +1320,7 @@ mod tests {
             None,
             Some(&SoundRequest { marks: None }),
             &stub,
+            &OperationContext::unlimited(),
         )
         .unwrap();
         let sound = report.sound.clone().unwrap();
@@ -1220,6 +1333,68 @@ mod tests {
         assert_eq!(manifest["sound"]["samples_per_channel"], 240_000);
         assert_eq!(manifest["sound"]["events"][0]["frame"], 60);
         assert_eq!(manifest["sound"]["events"][0]["sample"], 120_000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-048: a budget exhausted mid-encode aborts with the
+    /// budget code and publishes nothing: no guide, no manifest and
+    /// no temporary left behind.
+    #[test]
+    fn over_budget_guide_publishes_nothing() {
+        if !ffmpeg_present() {
+            eprintln!("ffmpeg ausente: codificacion omitida");
+            return;
+        }
+        let dir = tmpdir("sai048-presupuesto");
+        let dest = dir.join("guia.mp4");
+        let ctx = OperationContext::new(10);
+        let err = run_with_program_ctx(
+            "examples/two-views.json",
+            dest.to_str().unwrap(),
+            None,
+            Path::new("ffmpeg"),
+            &ctx,
+        )
+        .expect_err("120 frames do not fit a budget of 10");
+        assert_eq!(
+            err.code,
+            crate::operation::OPERATION_BUDGET_EXCEEDED,
+            "{err}"
+        );
+        assert_eq!(ctx.used(), 10);
+        assert!(!dest.exists(), "no partial guide is published");
+        assert!(!manifest_path_for(&dest).exists(), "no manifest either");
+        assert!(
+            leftovers(&dir).iter().all(|n| !n.contains(".part")),
+            "no temporaries remain: {:?}",
+            leftovers(&dir)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-048: a pre-cancelled token stops the guide before any
+    /// temporary is reserved; nothing is published.
+    #[test]
+    fn cancelled_guide_publishes_nothing() {
+        let dir = tmpdir("sai048-cancelada");
+        let dest = dir.join("guia.mp4");
+        let ctx = OperationContext::new(1_000_000);
+        ctx.token().cancel();
+        let err = run_with_program_ctx(
+            "examples/two-views.json",
+            dest.to_str().unwrap(),
+            None,
+            Path::new("ffmpeg"),
+            &ctx,
+        )
+        .expect_err("a cancelled operation encodes nothing");
+        assert_eq!(err.code, crate::operation::OPERATION_CANCELLED, "{err}");
+        assert!(!dest.exists());
+        assert!(
+            leftovers(&dir).is_empty(),
+            "nothing reserved: {:?}",
+            leftovers(&dir)
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

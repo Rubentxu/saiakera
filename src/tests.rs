@@ -1,3 +1,4 @@
+use crate::operation::{OPERATION_BUDGET_EXCEEDED, OPERATION_CANCELLED, OperationContext};
 use crate::planner::measure_cache::{
     MEASURE_EVALUATOR_VERSION, decode_entry, encode_entry, key_for_view, measure_key,
 };
@@ -1218,4 +1219,64 @@ fn puerto_cold_warm_and_uncached_plan_results_are_identical() {
     assert_eq!(warm500.samples[72].isolated_px, 9312);
     assert_eq!(warm500.samples[72].visible_px, 8268);
     drop_scratch(&dir);
+}
+
+/// SAI-048: a token cancelled mid-sweep aborts the evaluation at a
+/// frame boundary with the stable code and returns no evaluation,
+/// so nothing is certified from the partial sweep. The canceller
+/// thread waits until the shared budget shows the sweep underway
+/// (at least 5 of 240 frames charged; every frame is a full
+/// 576×324 measure, so the remaining frames cannot finish before
+/// the cancel lands).
+#[test]
+fn cancellation_mid_sweep_aborts_without_certifying() {
+    let mut b: Brief = serde_json::from_str(include_str!("../examples/puerto.json")).unwrap();
+    b.frames = 240;
+    let ctx = OperationContext::new(10_000);
+    let token = ctx.token().clone();
+    let cancelling = ctx.clone();
+    let handle = std::thread::spawn(move || {
+        while cancelling.used() < 5 {
+            std::hint::spin_loop();
+        }
+        token.cancel();
+    });
+    let result = b.evaluate_with_ctx(b.camera_end_cm, &ctx);
+    handle.join().unwrap();
+    let err = result.expect_err("a cancelled sweep certifies nothing");
+    assert_eq!(err.code, OPERATION_CANCELLED, "{err}");
+    assert!(
+        ctx.used() < 240,
+        "aborted before completing the sweep: used={}",
+        ctx.used()
+    );
+    assert!(ctx.used() >= 5, "never got underway: used={}", ctx.used());
+}
+
+/// SAI-048: one shared budget across a multi-part operation. The
+/// first full sweep fits exactly; the second part of the same
+/// operation is rejected with the budget code and charges nothing,
+/// even though it would fit a fresh budget on its own (SAI-039's
+/// per-brief 5760 is a different, unchanged mechanism).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "measures a full 240-frame sweep; runs in release"
+)]
+fn shared_budget_rejects_second_part_of_one_operation() {
+    let mut b: Brief = serde_json::from_str(include_str!("../examples/puerto.json")).unwrap();
+    b.frames = 240;
+    let ctx = OperationContext::new(240);
+    let first = b
+        .evaluate_with_ctx(b.camera_end_cm, &ctx)
+        .expect("the first part fits exactly");
+    assert_eq!(first.samples.len(), 240);
+    assert_eq!(ctx.used(), 240);
+    let err = b
+        .evaluate_with_ctx(b.camera_end_cm, &ctx)
+        .expect_err("the second part exceeds the shared budget");
+    assert_eq!(err.code, OPERATION_BUDGET_EXCEEDED, "{err}");
+    assert_eq!(ctx.used(), 240, "a rejected part charges nothing");
+    // The plain entry point is unaffected: unlimited delegation.
+    assert_eq!(b.evaluate(b.camera_end_cm).samples.len(), 240);
 }

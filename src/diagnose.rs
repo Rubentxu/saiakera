@@ -4,6 +4,7 @@
 //! the verdict, the observed measure and a reference to recover the image with `still`.
 //! The module does not modify the planner's rule: the local copy of `classify` is contrasted
 //! in tests against the official evaluation.
+use crate::operation::{OperationContext, OperationError};
 use crate::planner::{Brief, Evaluation, Measurement, Patch};
 use crate::scene::{H, W};
 use schemars::JsonSchema;
@@ -11,6 +12,7 @@ use serde::Serialize;
 use std::error::Error;
 use std::fmt;
 use std::fs;
+use std::io::Read;
 
 /// Identifier of the diagnosis response schema.
 pub const SCHEMA_ID: &str = "saiakera.diagnose.v1";
@@ -29,6 +31,13 @@ pub const FRAME_OUT_OF_RANGE: &str = "frame_out_of_range";
 pub const INVALID_ARGUMENT: &str = "invalid_argument";
 /// The planner rejected the request for an uncatalogued reason.
 pub const INVALID_REQUEST: &str = "invalid_request";
+/// Byte cap of a scene or patch document read from disk (SAI-048):
+/// mirrors the CLI boundary's 16 MiB (SAI-039). The excess is
+/// rejected before parsing, with [`INPUT_TOO_LARGE`].
+pub const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+/// Stable code: the input exceeds [`MAX_INPUT_BYTES`] and is rejected
+/// before deserializing (same vocabulary as the CLI's `input_too_large`).
+pub const INPUT_TOO_LARGE: &str = "input_too_large";
 
 /// Diagnosis error with stable client code.
 #[derive(Debug, Clone)]
@@ -66,6 +75,39 @@ impl fmt::Display for DiagnoseError {
     }
 }
 impl Error for DiagnoseError {}
+
+/// A shared-operation abort (SAI-048) surfaces with its own stable
+/// code (`operation_cancelled` / `operation_budget_exceeded`), never
+/// as a verdict: whoever receives it has no report.
+impl From<OperationError> for DiagnoseError {
+    fn from(e: OperationError) -> Self {
+        Self::new(e.code, e.message)
+    }
+}
+
+/// Reads a document bounded to `max_bytes` (SAI-048): at most one
+/// byte past the limit is read and an excess is rejected with
+/// [`INPUT_TOO_LARGE`] before parsing; a read failure keeps the
+/// caller's input code, never the budget code.
+fn read_bytes_bounded(
+    path: &str,
+    max_bytes: u64,
+    io_code: &'static str,
+) -> Result<Vec<u8>, DiagnoseError> {
+    let mut file = fs::File::open(path)
+        .map_err(|e| DiagnoseError::new(io_code, format!("No se puede leer {path}: {e}")))?;
+    let mut raw = Vec::new();
+    Read::take(&mut file, max_bytes.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| DiagnoseError::new(io_code, format!("No se puede leer {path}: {e}")))?;
+    if raw.len() as u64 > max_bytes {
+        return Err(DiagnoseError::new(
+            INPUT_TOO_LARGE,
+            format!("{path} exceeds the input maximum of {max_bytes} bytes"),
+        ));
+    }
+    Ok(raw)
+}
 
 /// Body of the diagnosis error.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -211,12 +253,14 @@ pub fn parse(args: &[String]) -> Result<Options, DiagnoseError> {
 
 /// Reads the scene, validates it and returns the diagnosis.
 pub fn run(opts: &Options) -> Result<Report, DiagnoseError> {
-    let raw = fs::read(&opts.scene).map_err(|e| {
-        DiagnoseError::new(
-            INVALID_SCENE,
-            format!("No se puede leer la escena {}: {e}", opts.scene),
-        )
-    })?;
+    run_with_ctx(opts, &OperationContext::unlimited())
+}
+
+/// Like [`run`], reading both documents bounded (SAI-048) and
+/// consulting the shared operation context at every frame of the
+/// sweep: an abort returns no report.
+pub fn run_with_ctx(opts: &Options, ctx: &OperationContext) -> Result<Report, DiagnoseError> {
+    let raw = read_bytes_bounded(&opts.scene, MAX_INPUT_BYTES, INVALID_SCENE)?;
     let brief: Brief = serde_json::from_slice(&raw).map_err(|e| {
         DiagnoseError::new(
             INVALID_SCENE,
@@ -226,29 +270,32 @@ pub fn run(opts: &Options) -> Result<Report, DiagnoseError> {
     brief
         .validate()
         .map_err(|e| DiagnoseError::new(INVALID_SCENE, e))?;
-    report(&brief, opts)
+    let patch = load_patch(opts)?;
+    report_with_ctx(&brief, opts, patch.as_ref(), ctx)
 }
 
-/// Diagnoses the shot described by the scene and optional patch.
-pub fn report(brief: &Brief, opts: &Options) -> Result<Report, DiagnoseError> {
+/// Reads and parses the optional patch document of `opts`, bounded
+/// (SAI-048); `None` when the diagnosis carries no patch.
+fn load_patch(opts: &Options) -> Result<Option<Patch>, DiagnoseError> {
     match &opts.patch {
         Some(path) => {
-            let raw = fs::read(path).map_err(|e| {
-                DiagnoseError::new(
-                    INVALID_PATCH,
-                    format!("No se puede leer el parche {path}: {e}"),
-                )
-            })?;
+            let raw = read_bytes_bounded(path, MAX_INPUT_BYTES, INVALID_PATCH)?;
             let patch: Patch = serde_json::from_slice(&raw).map_err(|e| {
                 DiagnoseError::new(
                     INVALID_PATCH,
                     format!("The patch is not a readable patch: {e}"),
                 )
             })?;
-            report_with(brief, opts, Some(&patch))
+            Ok(Some(patch))
         }
-        None => report_with(brief, opts, None),
+        None => Ok(None),
     }
+}
+
+/// Diagnoses the shot described by the scene and optional patch.
+pub fn report(brief: &Brief, opts: &Options) -> Result<Report, DiagnoseError> {
+    let patch = load_patch(opts)?;
+    report_with_ctx(brief, opts, patch.as_ref(), &OperationContext::unlimited())
 }
 
 /// Diagnoses the shot with an already read patch.
@@ -256,6 +303,18 @@ pub fn report_with(
     brief: &Brief,
     opts: &Options,
     patch: Option<&Patch>,
+) -> Result<Report, DiagnoseError> {
+    report_with_ctx(brief, opts, patch, &OperationContext::unlimited())
+}
+
+/// Like [`report_with`], consulting the shared operation context
+/// at every frame of the sweep (SAI-048): an abort returns no
+/// report, so no verdict is certified from a partial sweep.
+pub fn report_with_ctx(
+    brief: &Brief,
+    opts: &Options,
+    patch: Option<&Patch>,
+    ctx: &OperationContext,
 ) -> Result<Report, DiagnoseError> {
     let base_revision = brief.revision();
     let (evaluation, source) = match patch {
@@ -273,13 +332,17 @@ pub fn report_with(
                     "The patch belongs to another shot revision",
                 ));
             }
-            let evaluation = brief.check(patch).map_err(|m| {
-                let (code, message) = translate(&m);
-                DiagnoseError::new(code, message)
-            })?;
+            let evaluation = match brief.check_with_ctx(patch, None, ctx) {
+                Ok(Ok(evaluation)) => evaluation,
+                Ok(Err(m)) => {
+                    let (code, message) = translate(&m);
+                    return Err(DiagnoseError::new(code, message));
+                }
+                Err(op) => return Err(op.into()),
+            };
             (evaluation, "patch")
         }
-        None => (brief.evaluate(brief.camera_end_cm), "scene"),
+        None => (brief.evaluate_with_ctx(brief.camera_end_cm, ctx)?, "scene"),
     };
     let first_failure = evaluation.first_failure.map(|(frame, reason)| {
         frame_report(
@@ -688,5 +751,33 @@ mod tests {
         let f = r.first_failure.as_ref().expect("primer fallo");
         assert_eq!(f.frame, 72);
         assert_eq!(f.reason, Some("occluded"));
+    }
+
+    /// SAI-048: scene and patch documents are read bounded before
+    /// parsing; an oversized input is named with the budget code
+    /// even when its content is not JSON at all.
+    #[test]
+    fn oversized_diagnose_input_is_rejected_before_parsing() {
+        let dir = std::env::temp_dir().join(format!("sai048-diagnose-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("grande.json");
+        fs::write(&path, "this is not JSON and is larger than the test cap").unwrap();
+        let err = read_bytes_bounded(path.to_str().unwrap(), 8, INVALID_SCENE).unwrap_err();
+        assert_eq!(err.code, INPUT_TOO_LARGE, "{err}");
+        assert_eq!(MAX_INPUT_BYTES, 16 * 1024 * 1024);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-048: a cancelled context aborts the diagnosis sweep at
+    /// the first frame: no report, so no verdict is certified.
+    #[test]
+    fn cancelled_diagnosis_certifies_nothing() {
+        let b = puerto();
+        let ctx = OperationContext::new(1_000_000);
+        ctx.token().cancel();
+        let err = report_with_ctx(&b, &options("examples/puerto.json", None, None), None, &ctx)
+            .expect_err("a cancelled sweep returns no report");
+        assert_eq!(err.code, crate::operation::OPERATION_CANCELLED, "{err}");
+        assert_eq!(ctx.used(), 0);
     }
 }

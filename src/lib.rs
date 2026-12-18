@@ -43,6 +43,10 @@
 //!   ([`modules::resolve`]).
 //! - [`planner`]: the shot brief (`Brief`) and its revision.
 //! - [`scene`]: Puerto's geometry and the measurable subject.
+//! - [`operation`] (SAI-048): the shared per-operation cancellation
+//!   token and cumulative frame budget threaded through the long
+//!   operations; the plain entry points delegate with an unlimited
+//!   context.
 pub mod authorization;
 pub mod budget;
 pub mod diagnose;
@@ -53,6 +57,7 @@ pub mod lab;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod modules;
+pub mod operation;
 pub mod package;
 pub mod planner;
 pub mod processing;

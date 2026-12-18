@@ -674,13 +674,31 @@ impl Subject {
             SubjectShape::Glb { path, .. } => path.clone(),
             SubjectShape::Box { .. } => return self.measure(view),
         };
-        let bytes = std::fs::read(&path).map_err(|e| {
-            glb::GlbError::new(
-                self.id.clone(),
-                glb::GLB_IO,
-                format!("cannot read the local resource {path}: {e}"),
-            )
-        })?;
+        // SAI-048: read bounded to the importer's byte budget (one
+        // byte past it at most) before importing; an excess reaches
+        // the importer only as its length, which its preflight
+        // rejects as `glb_over_budget` before parsing anything.
+        let bytes = (|| -> Result<Vec<u8>, glb::GlbError> {
+            use std::io::Read as _;
+            let file = std::fs::File::open(&path).map_err(|e| {
+                glb::GlbError::new(
+                    self.id.clone(),
+                    glb::GLB_IO,
+                    format!("cannot read the local resource {path}: {e}"),
+                )
+            })?;
+            let mut bytes = Vec::new();
+            file.take((budget.max_bytes as u64).saturating_add(1))
+                .read_to_end(&mut bytes)
+                .map_err(|e| {
+                    glb::GlbError::new(
+                        self.id.clone(),
+                        glb::GLB_IO,
+                        format!("cannot read the local resource {path}: {e}"),
+                    )
+                })?;
+            Ok(bytes)
+        })()?;
         self.measure_with_glb(&bytes, budget)
     }
 
@@ -998,6 +1016,37 @@ mod subject_tests {
                 .measure_from_path(SubjectView::Simplified, &GlbBudget::default())
                 .is_ok()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-048: the path-based measure reads bounded to the byte
+    /// budget; a resource over it is rejected as over budget before
+    /// any parsing (its content need not even be a GLB).
+    #[test]
+    fn ac3_from_path_over_byte_budget_rejected_before_parse() {
+        let dir = std::env::temp_dir().join(format!("sai048-scene-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ruta = dir.join("carro.glb");
+        std::fs::write(&ruta, vec![b'x'; 100]).unwrap();
+        let mut sujeto = carro_declarado();
+        sujeto.shape = SubjectShape::Glb {
+            path: ruta.to_str().unwrap().into(),
+            fallback_size: [2.4, 1.4, 1.6],
+        };
+        let mini = GlbBudget {
+            max_bytes: 8,
+            ..GlbBudget::default()
+        };
+        let e = sujeto
+            .measure_from_path(SubjectView::Detailed, &mini)
+            .unwrap_err();
+        assert_eq!(e.code, glb::GLB_OVER_BUDGET, "{e}");
+        assert_eq!(e.subject, "carro");
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "no partial output: {names:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
