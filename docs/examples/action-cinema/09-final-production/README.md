@@ -19,9 +19,9 @@ Pide al agente: "Dirige El último enlace. Conserva la identidad de Alex y su ab
 Desde la raíz, ejemplos de comandos (destinos nuevos):
 
 ```sh
-cargo run --release --locked --example cinematic_project -- docs/examples/action-cinema/project.json docs/examples/action-cinema/04-station-duel/solution.composition.json station-final.json
-cargo run --release --locked --example cinematic_project -- docs/examples/action-cinema/project.json docs/examples/action-cinema/05-road-chase/solution.composition.json road-final.json
-cargo run --release --locked --example cinematic_project -- --continuity docs/examples/action-cinema/production/timeline.json
+saiakera cinematic docs/examples/action-cinema/project.json docs/examples/action-cinema/04-station-duel/solution.composition.json station-final.json
+saiakera cinematic docs/examples/action-cinema/project.json docs/examples/action-cinema/05-road-chase/solution.composition.json road-final.json
+saiakera cinematic --continuity docs/examples/action-cinema/production/timeline.json
 saiakera modules station-final.json --rehearsal station-final.mp4
 saiakera modules road-final.json --rehearsal road-final.mp4
 ```
