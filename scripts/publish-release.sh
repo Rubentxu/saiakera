@@ -99,7 +99,7 @@ TAG="v$VERSION"
 REPO=$(python3 - <<'PYEOF'
 import sys, tomllib
 try:
-    url = tomllib.load(open("Cargo.toml", "rb"))["repository"]
+    url = tomllib.load(open("Cargo.toml", "rb"))["package"]["repository"]
 except Exception as exc:
     print(f"cannot read repository from Cargo.toml: {exc}", file=sys.stderr)
     sys.exit(1)
