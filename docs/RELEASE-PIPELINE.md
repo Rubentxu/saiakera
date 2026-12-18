@@ -1,0 +1,302 @@
+# Release pipeline: PipelineK local authority (SAI-055)
+
+PipelineK is the only release automation for this repository. There is
+no GitHub Actions workflow and none must be created; the pipeline below
+builds, gates, packages and verifies a release candidate locally, and
+publishes only behind an explicit, interactive authorization gate.
+
+Status: pipeline, publish gate and recovery behaviour are implemented
+and exercised locally. **Nothing has been published.** Publishing the
+verified candidate to GitHub Releases is still NOT_RUN and requires
+explicit user authorization (exact operator steps at the end).
+
+## Tool identity (discovered, not assumed)
+
+| Fact | Value |
+|---|---|
+| Command | `/home/rubentxu/.asdf/shims/pipelinek` |
+| Real binary | `/home/rubentxu/.asdf/installs/pipelinek/0.103.0/bin/pipelinek` (via `asdf which pipelinek`) |
+| Version | `pipeline 0.103.0`, `version --json` buildCommit `2df4497a2737bb660f3543182cc832877ddaec46` |
+| Doctor | JDK 25.0.4.1 (Eclipse Adoptium), Linux x86_64, script-cache outside the repo |
+
+The wrapper script prints this identity on every invocation; a run
+credited to any other binary/version is `IDENTITY_MISMATCH`, not evidence.
+
+## Discovered DSL (PipelineK 0.103.0, verified by experiment)
+
+Signatures were read with `pipelinek dsl describe <name>` /
+`pipelinek dsl index` and then proven with throwaway pipelines under
+`/tmp` before the real pipeline was written. Compile-only validation
+(`validate --compile-only`) proves compilation, not behaviour; every
+mechanism below was additionally run.
+
+- `pipeline { environment {}; stages { stage(...) { steps {} } } }`,
+  `sh(String)`, `echo(String)`, `timeout(time, unit) {}` wrappers.
+- `whenEnvPresent(name)` / `whenEnvIs(name, value)` gate a stage, but
+  they evaluate against the pipeline `environment {}` map — **not**
+  the process environment (proven: an `sh` step saw the variable while
+  the gate reported it unset). The supported bridge is plan-time
+  Kotlin: `val v = env("NAME") ?: ""` inside `pipeline {}`, forwarded
+  with `environment { env("NAME", v) }`. Consequence: changing the
+  variable needs a new run (`--rerun` or a fresh state root); a resume
+  adopts the original plan and never flips the gate silently.
+- `input(message, ok, timeoutSeconds) {}` blocks the run at an
+  `InputRequested` event until a human answers interactively; piping
+  answers to stdin does not answer it. The gated body does not execute
+  before the answer (proven with a marker file that was never written).
+- `withCredentials(StepSpec.CredentialsBinding.string(id, VAR)) {}`
+  injects the credential as an environment variable inside the block
+  only; events record bound/used/unbound by credential id, and the
+  value never appears in events or console output (proven with a
+  synthetic 36-byte token in a throwaway store: zero hits).
+- `archiveArtifacts(artifacts = "<one glob>", fingerprint = true)`
+  copies matching workspace files into
+  `<control-root>/artefacts/<runId>/<stage>/`. The argument is a
+  single glob — comma-separated lists do not split — so the pipeline
+  uses one call per pattern. Archiving is retention, never publication.
+- Kotlin string templates swallow `$name`/`$(...)`; shell code inside
+  `sh("...")` must avoid `$` expansions or escape them as `${'$'}name`.
+  Complex shell therefore lives in `scripts/`, not inline.
+- Resume semantics (`run --resume`, also plain re-`run` with the same
+  inputs): the same `runId` is adopted, completed steps are replayed
+  from the journal and **not** re-executed (proven with a counter file
+  that stayed at one line). A step that was in flight when its process
+  died cannot be reconciled ("no result was published and no heartbeat
+  is fresh") and the run fails visibly; `--rerun` starts a deliberate
+  new `runId`. `runs recover` reconciles a finished-but-unrecorded
+  terminal without re-running effects; `runs cancel` closes a dead run.
+  PASS is the conjunction of exit code, `RunFinished` outcome and the
+  first causal failure event — never one alone.
+
+## Layout in this repo
+
+```text
+pipelines/release.pipeline.kts   the release pipeline (only automation)
+scripts/release-pipeline.sh      operator wrapper: identity + state root
+scripts/release-bytes-manifest.py  bytes manifest generator (stdlib only)
+scripts/publish-release.sh       gated GitHub Releases publisher
+scripts/gates.sh                 existing proportional gates (reused as-is)
+scripts/package-release.sh       existing candidate packager (reused as-is)
+scripts/verify-clean-consumer.sh existing clean-consumer verifier (reused)
+```
+
+Pipeline stages: `preflight` (identity + tracked tree must be clean,
+so the candidate's embedded build revision is the packaged revision)
+→ `gates` (`./scripts/gates.sh g2`: full locked release suite +
+Puerto/F72 regression; the release lane of the proportional levels)
+→ `package` (`package-release.sh --out dist/release`, once per run)
+→ `manifest` (`release-bytes-manifest.py` + `archiveArtifacts`) →
+`verify-candidate` (`verify-clean-consumer.sh` on the packaged archive)
+→ `certified` → `publish` (gated, below). No stage reimplements
+another script's logic in DSL, and no step masks failures
+(no `|| true`, no pipefail-less pipes): a filtered subset would be
+reported as SUBSET, never PASS.
+
+The bytes manifest (`dist/release/bytes-manifest.json`, schema
+`saiakera.bytes-manifest.v1`) records, from the actual bytes: archive
+name/size/sha256, external `SHA256SUMS` size/sha256, the candidate's
+`VERSION.json` identity (version, build_revision, target, features),
+and every archive member's size and sha256. The generator exits
+nonzero on any disagreement (not exactly one archive, sums mismatch,
+missing `VERSION.json`), so a manifest is never emitted for bytes
+that were not read.
+
+## Guarantees: CERTIFIED is not PUBLISHED
+
+- **CERTIFIED** (local): `gates`, `package`, `manifest` and
+  `verify-candidate` passed for the exact candidate bytes of this
+  revision. The per-guarantee evidence (help, version/schema equality,
+  doctor, Puerto regression, lab, demo, guide, MCP handshake, internal
+  sums, allowlist, update/uninstall/rollback where an older archive is
+  supplied) is the `verify-clean-consumer.sh` output in the run console.
+- **PUBLISHED** (remote): additionally, the `publish` stage ran and
+  `publish-release.sh` read the GitHub Release back and matched both
+  asset digests (archive + `SHA256SUMS`) against the manifest. The
+  receipt is `dist/release/publish-receipt.txt`. Until then a release
+  is, at most, CERTIFIED — `archiveArtifacts` does not change that.
+
+## Publish gate and credentials
+
+The `publish` stage executes only when both hold:
+
+1. `SAIAKERA_PUBLISH` is set in the operator's environment, and
+2. a human answers the stage's interactive `input` prompt.
+
+`publish-release.sh` then branches on the same variable:
+
+- unset / any other value: refuse, exit 2 (even if invoked directly);
+- `dry-run`: re-verify the candidate, regenerate the manifest, print
+  the exact `gh release create ...` command, exit 0. It invokes no
+  `gh` command at all — nothing remote is created, updated or queried;
+- `1`: real publish. Requires the `github-token` credential binding
+  (below) and `gh`. If the tag's release already exists, assets are
+  reconciled by digest: matches are adopted untouched, missing assets
+  uploaded, mismatches refuse (never `--clobber` an immutable tag).
+  PUBLISHED is printed only after the read-back matches.
+
+Credentials never travel through argv or logs. Register the token
+once, interactively, in the local PipelineK store (outside the repo):
+
+```bash
+printf '<token>' | pipelinek credentials add --kind secret-text --from-stdin github-token
+pipelinek credentials list   # redacted; shows id/kind only
+export PIPELINE_STORE_PASSPHRASE='<store passphrase>'   # env only, never committed
+```
+
+Runs force `PIPELINE_CREDENTIALS_MASKING=required`; with that posture
+the runtime requires `PIPELINE_STORE_PASSPHRASE` at startup, so export
+it (your own store) or point `PIPELINE_CREDENTIALS_STORE` at a
+throwaway store for credential-free evidence runs, as was done for the
+recorded runs below. The publish script reads `GH_TOKEN` from its
+environment (supplied solely by the pipeline binding) and never prints it.
+
+## State, journal and recovery
+
+Journal and control root live outside the repo by construction.
+`scripts/release-pipeline.sh` derives
+`${XDG_STATE_HOME:-~/.local/state}/pipelinek/<sha256(canonical worktree)[:16]>`
+(override: `SAIAKERA_PIPELINE_STATE`) and refuses any state root inside
+the worktree. Recorded evidence runs used `/tmp` state roots because
+the execution sandbox here cannot write the home state dir; the paths
+below say so explicitly. Recovery commands:
+
+```bash
+./scripts/release-pipeline.sh resume    # adopt same runId; completed steps not re-run
+./scripts/release-pipeline.sh rerun     # deliberate new runId (e.g. after changing SAIAKERA_PUBLISH)
+pipelinek inspect <runId> --db <state>/run.sqlite --control-root <state>/control --state
+pipelinek events  --db <state>/run.sqlite <runId>
+pipelinek runs cancel  <runId> --db <state>/run.sqlite --control-root <state>/control --reason <why>
+pipelinek runs recover <runId> --db <state>/run.sqlite --control-root <state>/control --dry-run
+```
+
+## Recorded evidence (SAI-055 runs)
+
+All runs used PipelineK 0.103.0 (identity above) with journal/control
+roots in throwaway `/tmp` state dirs (the execution sandbox here cannot
+write the home XDG state dir) and a synthetic, empty credential store
+(`PIPELINE_CREDENTIALS_STORE` under `/tmp` plus a synthetic
+`PIPELINE_STORE_PASSPHRASE`): no real credential exists in any evidence
+run. First launch without the passphrase env exited 3 before any stage
+(`Passphrase required`) — that is the discovered prerequisite of the
+forced `PIPELINE_CREDENTIALS_MASKING=required` posture; the retry with
+the synthetic store adopted the same launch.
+
+End-to-end run (negative publish test), revision `2e7c157`:
+run `fbff93a6-7d40-4700-9485-c3562b2fe318`, state `/tmp/sai055-state-e2e`,
+exit 0, `inspect --state` = `terminal outcome=succeeded`. Stages:
+preflight success (tracked tree clean at `2e7c157…`); gates `g2` PASS
+(243.18 s cold; lib 267 passed, bin 91, sdk/mcp/doc targets green,
+Puerto/F72 regression PASS); package success; manifest success;
+verify-candidate PASS (15 guarantees PASS, `rollback_restores_bytes`
+NOT_RUN — single archive, declared); certified success. Candidate:
+`saiakera-0.1.0-x86_64-unknown-linux-gnu.tar.gz`, 2,573,391 bytes,
+sha256 `702ab9c90cdd9491c7e56214dd35df34fd40503566d2f99a613181ca1c6bb8ef`;
+bytes manifest lists its 12 members (binary 6,938,392 bytes, sha256
+`97c6229a…`). Publish gate: journal ends
+`49 GateEvaluated → 50 StageSkipped → 51 RunFinished` with console
+`[stage: publish] skipped: variable 'SAIAKERA_PUBLISH' is empty`, and
+`dist/release/` contains no `publish-attempts.log` and no receipt:
+without authorization the publish stage does not merely skip the
+upload, `publish-release.sh` is never invoked.
+
+Resume/adoption on that run: `./scripts/release-pipeline.sh resume`
+relaunched the **same** runId `fbff93a6…`, replayed every stage to
+success without re-executing steps, and the candidate archive kept the
+identical sha256 and mtime — completed effects are adopted, not
+duplicated. Throwaway-pipeline proofs behind this: a counter file
+stayed at one line across resume, while a run killed mid-step adopted
+its completed stage, failed the in-flight step visibly
+(`could not be reconciled: no result was published and no heartbeat is
+fresh`, `RunFinished` failure), and `--rerun` produced a new runId.
+
+Positive gate test, attempt 1, revision `470c1de`:
+run `6f06d097-be1b-4412-b59d-fb9a0b2df586`, state `/tmp/sai055-state-pos`.
+It failed visibly before the gate: second verification in the same
+worktree hit stale consumer-simulation output (`guide_ffmpeg` FAIL).
+Fix `b9e9ffa` makes the pipeline remove `dist/consumer-sim` before
+verifying, so retries verify candidate bytes, not leftovers.
+
+Positive gate test, attempt 2, revision `b9e9ffa`:
+run `2b967046-d046-41cb-aef7-a58e12096ca1`, state `/tmp/sai055-state-pos2`,
+`SAIAKERA_PUBLISH=dry-run`. Gates `g2` PASS (230.09 s), package +
+manifest + verify-candidate PASS (guide_ffmpeg PASS after the fix),
+certified success; candidate 2,573,417 bytes, sha256
+`9bb8801fba0724e0dbfe409fa02ae982c0f605f9327ea3688c3f6cd0e639b904`.
+The publish stage was entered (`GateEvaluated` seq 46, stage started,
+gate echo printed) and the journal's last event is
+`52 InputRequested`; harness timeout (exit 124) stopped the run there,
+awaiting a human. `publish-attempts.log` is absent: the stop boundary
+is exactly the interactive `input` — before the credential binding,
+before `publish-release.sh`, before any `gh` invocation. Answering
+`input` from piped stdin or a PTY line discipline did not release the
+gate in throwaway experiments (input echoed, no progress), so an
+in-pipeline dry-run past the gate is NOT_RUN here; the dry-run logic
+itself is proven directly:
+
+Direct `publish-release.sh` checks (against the `702ab9…` candidate):
+`SAIAKERA_PUBLISH=dry-run` exit 0, printing
+`gh release create v0.1.0 dist/release/saiakera-0.1.0-x86_64-unknown-linux-gnu.tar.gz dist/release/SHA256SUMS --repo Rubentxu/saiakera --title "Saiakera 0.1.0" --notes-file dist/release/release-notes.md`
+with no attempts log written; `SAIAKERA_PUBLISH=1` without a bound
+token exits 1 before any `gh` call; unset or bogus mode exits 2;
+dry-run with no candidate exits 1. (The dry-run initially caught a
+real bug — `repository` lives under `[package]` in `Cargo.toml` —
+fixed in `470c1de`.)
+
+Credential plumbing proof (throwaway store, synthetic 36-byte token):
+binding injected `GH_TOKEN` (present, correct length), events showed
+only bound/used/unbound by id, and the token value had zero hits in
+the run events and output plane.
+
+`g0` disposition: `./scripts/gates.sh g0` at this base reports FAIL on
+`cargo fmt --check` only — drift in `examples/cinematic_project.rs`,
+`src/creative_proposal.rs` and `src/narrative_continuity.rs`, all
+untouched by SAI-055 (`git diff HEAD` empty for them; last touched by
+`fe89f04`/`7e413d4`/`e0c9c3c`). Per `gates.sh` design the clippy and
+lib steps are then skipped, so they are NOT_RUN inside `g0`; the fmt
+step is declared NOT_RUN for this increment (pre-existing, separate
+owner work) rather than fixed here. The pipeline's `g2` evidence above
+covers the full locked release suite independently.
+
+After recording, `dist/` and `target/` build outputs were removed
+from the worktree; journals remain only in the `/tmp` scratch states
+named above (ephemeral, outside the repo by design).
+
+## Publishing for real (NOT_RUN — needs explicit authorization)
+
+1. Ensure a clean tracked tree at the release revision/tag.
+2. Register/rotate the `github-token` credential (above) and export
+   `PIPELINE_STORE_PASSPHRASE` in your shell only.
+3. `SAIAKERA_PUBLISH=dry-run ./scripts/release-pipeline.sh run` —
+   read the printed `gh` command at the gate; this run still builds
+   and re-verifies a fresh candidate before reaching the gate.
+4. Only with explicit user authorization for this exact candidate:
+   `SAIAKERA_PUBLISH=1 ./scripts/release-pipeline.sh run` and answer
+   the interactive prompt. Changing the variable requires this new
+   run; a resume of the dry-run run keeps its original (skipped or
+   dry) plan.
+5. Confirm the PUBLISHED line and `publish-receipt.txt`, then download
+   the remote assets and repeat `sha256sum -c` plus the minimal
+   consumer checks from the downloaded bytes before calling the
+   release done.
+
+## Limits and NOT_RUN
+
+- The real publish (step 4) has NOT_RUN: no GitHub Release was created
+  or updated by this increment, and no real credential was used.
+  Evidence stops at the interactive gate and at the script's dry-run.
+- Pipeline `gates` stage is `g2` by design (release lane). `g0`'s
+  `cargo fmt --check` step fails at the base revision on pre-existing
+  formatting drift (details in Recorded evidence) and is declared
+  NOT_RUN here rather than fixed as unrelated work; `g0`'s clippy/lib
+  steps are skipped by `gates.sh` itself after a fmt failure. `g3`
+  multimedia is not a pipeline stage; guide/demo/lab coverage comes
+  from `verify-candidate` against the packaged bytes.
+- Only the host target (`x86_64-unknown-linux-gnu`) is built and run
+  here, matching `docs/DISTRIBUTION.md` platform states: arm64/macOS
+  NOT TESTED, Windows NOT SUPPORTED.
+- `input` answers require a genuinely interactive console; piped
+  stdin does not answer the gate (proven). Unattended publish is
+  therefore impossible by construction, which is the point.
+- The journal proves what the local pipeline executed; it is not a
+  signature or SLSA provenance. Integrity rests on the shipped
+  `SHA256SUMS`/bytes manifest, exactly as stated in `DISTRIBUTION.md`.

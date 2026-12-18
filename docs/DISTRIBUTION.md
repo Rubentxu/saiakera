@@ -5,7 +5,13 @@ Use distribution-first-release and PipelineK local CI. Do not introduce a parall
 Status: packaging machinery is implemented and a release
 candidate was built and verified locally. **Nothing is published.**
 Publishing a GitHub Release requires explicit user authorization
-and has NOT_RUN in this increment (exact steps at the end).
+and has NOT_RUN in this increment (exact steps at the end). Since
+SAI-055 the local PipelineK pipeline in
+`pipelines/release.pipeline.kts` (contract in
+[RELEASE-PIPELINE.md](RELEASE-PIPELINE.md)) is the only release
+automation — gates, packaging, bytes manifest, candidate
+verification and the gated publish — with no GitHub Actions
+workflow anywhere in this repository.
 
 ## License
 
@@ -193,16 +199,18 @@ the product artifact and must never be presented as one.
 
 ## Publish steps left (NOT_RUN — need explicit authorization)
 
-1. Check out the release revision/tag; run
-   `./scripts/package-release.sh --out dist/release` (rebuild at
-   that HEAD; the archive above will differ only by revision).
-2. Re-run `./scripts/verify-clean-consumer.sh dist/release/<archive>
-   --rollback <previous-archive>` from the fresh candidate bytes.
-3. Only with explicit user authorization:
-   `gh release create v0.1.0 dist/release/saiakera-0.1.0-x86_64-unknown-linux-gnu.tar.gz dist/release/SHA256SUMS --title "Saiakera 0.1.0" --notes "<notes>"`
-   (binary archive + external SHA256SUMS are the release assets;
-   GitHub's automatic source archives stay separate).
-4. Download the remote assets, `sha256sum -c SHA256SUMS`, and
-   repeat the minimal consumer checks from the downloaded bytes
-   before calling the release done. Keep FFmpeg external and
-   document supported versions/licenses (doctor reports them).
+Publishing is the gated `publish` stage of
+[RELEASE-PIPELINE.md](RELEASE-PIPELINE.md): check out the release
+revision/tag, run `./scripts/release-pipeline.sh run` (gates,
+packaging, bytes manifest and clean-consumer verification of the
+fresh candidate), then — only with explicit user authorization —
+`SAIAKERA_PUBLISH=1 ./scripts/release-pipeline.sh run` and answer
+the interactive prompt. `SAIAKERA_PUBLISH=dry-run` reaches the same
+gate and only prints the exact `gh release create` command for the
+verified candidate (binary archive + external SHA256SUMS, with
+`--repo` derived from `Cargo.toml` and generated notes; GitHub's
+automatic source archives stay separate). After any real publish,
+download the remote assets, `sha256sum -c SHA256SUMS`, and repeat
+the minimal consumer checks from the downloaded bytes before
+calling the release done. Keep FFmpeg external and document
+supported versions/licenses (doctor reports them).

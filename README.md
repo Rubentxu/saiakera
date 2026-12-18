@@ -54,6 +54,7 @@ release that does not exist.
 - [Manual de usuario (ES)](docs/MANUAL.es.md)
 - [Quickstart (prebuilt archive)](docs/QUICKSTART.md)
 - [Distribution and release candidate](docs/DISTRIBUTION.md)
+- [Release pipeline (PipelineK, local only)](docs/RELEASE-PIPELINE.md)
 
 ## What to try first
 
