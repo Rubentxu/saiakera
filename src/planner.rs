@@ -4,6 +4,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// Preferencia que la dirección declara al elegir entre candidatas válidas.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Preference {
+    /// Recorrido mínimo: la candidata válida más cercana al final original.
+    MinimalTravel,
+    /// Margen de un fotograma: la candidata válida que conserva la revelación
+    /// aunque la revelación se adelante un fotograma.
+    OneFrameMargin,
+}
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Brief {
@@ -20,6 +30,10 @@ pub struct Brief {
     pub show_from: u16,
     pub min_visible_pct: u8,
     pub min_screen_pct: u8,
+    /// Preferencia de selección entre las candidatas válidas. Si no se declara,
+    /// se aplica el desempate v1: la válida más cercana al final original.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preference: Option<Preference>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -98,7 +112,16 @@ pub struct Evaluation {
     pub failed_frames: u16,
     pub hidden_max_pct: f64,
     pub reveal_min_pct: f64,
+    /// Fotograma donde se alcanza el mínimo de visibilidad de la revelación.
+    pub reveal_min_pct_frame: u16,
     pub reveal_min_screen_pct: f64,
+    /// Fotograma donde se alcanza la ocupación mínima de la revelación.
+    pub reveal_min_screen_pct_frame: u16,
+    /// Fotogramas que la revelación puede adelantarse sin romper el contrato.
+    pub margin_frames: u16,
+    /// Fotograma desde el que la revelación sería viable si se desplazara el
+    /// plazo. Alternativa temporal: no entra en el parche de cámara.
+    pub viable_from: Option<u16>,
     /// Qué tapa al sujeto en el primer fotograma fallido.
     pub first_failure_occlusion: Option<Occlusion>,
     /// Primitiva que tapa más píxeles en todo el plano.
@@ -111,8 +134,25 @@ pub struct Evaluation {
 pub struct Plan {
     pub base_revision: String,
     pub status: &'static str,
+    /// Preferencia aplicada, si la escena la declara.
+    pub preference: Option<Preference>,
     pub candidates: Vec<Summary>,
     pub patch: Option<Patch>,
+    /// Mejor explicación de fallo cuando ninguna candidata cumple.
+    pub failure: Option<Failure>,
+}
+/// Mejor explicación de fallo de un conjunto de candidatas sin solución.
+#[derive(Serialize)]
+pub struct Failure {
+    /// Candidata que más se acerca a cumplir.
+    pub end_cm: u16,
+    /// Primer fotograma que incumple.
+    pub frame: u16,
+    /// Motivo del incumplimiento.
+    pub reason: &'static str,
+    /// Fotograma desde el que la revelación sería viable si se desplazara el
+    /// plazo. Alternativa temporal: no entra en el parche de cámara.
+    pub viable_from: Option<u16>,
 }
 #[derive(Serialize)]
 pub struct Summary {
@@ -122,7 +162,16 @@ pub struct Summary {
     first_failure: Option<(u16, &'static str)>,
     hidden_max_pct: f64,
     reveal_min_pct: f64,
+    /// Fotograma donde se alcanza el mínimo de visibilidad de la revelación.
+    reveal_min_pct_frame: u16,
     reveal_min_screen_pct: f64,
+    /// Fotograma donde se alcanza la ocupación mínima de la revelación.
+    reveal_min_screen_pct_frame: u16,
+    /// Fotogramas que la revelación puede adelantarse sin romper el contrato.
+    margin_frames: u16,
+    /// Fotograma desde el que la revelación sería viable si se desplazara el
+    /// plazo. Alternativa temporal: no entra en el parche de cámara.
+    viable_from: Option<u16>,
     /// Qué tapa al sujeto en el primer fotograma fallido de la candidata.
     first_failure_occlusion: Option<Occlusion>,
 }
@@ -135,7 +184,11 @@ impl From<&Evaluation> for Summary {
             first_failure: e.first_failure,
             hidden_max_pct: e.hidden_max_pct,
             reveal_min_pct: e.reveal_min_pct,
+            reveal_min_pct_frame: e.reveal_min_pct_frame,
             reveal_min_screen_pct: e.reveal_min_screen_pct,
+            reveal_min_screen_pct_frame: e.reveal_min_screen_pct_frame,
+            margin_frames: e.margin_frames,
+            viable_from: e.viable_from,
             first_failure_occlusion: e.first_failure_occlusion,
         }
     }
@@ -168,6 +221,54 @@ fn occlusion_of(px: &[u32; 2], depth: &[f32; 2]) -> Option<Occlusion> {
         by: surface.id(),
         depth_cm: (100.0 * depth).round() as u32,
         px,
+    })
+}
+/// El sujeto se revela bastante en este fotograma: cabe en el plano y llega
+/// a los dos mínimos de la revelación.
+fn revealable(b: &Brief, m: &Measurement) -> bool {
+    let v = 100 * m.visible_px;
+    m.isolated_px > 0
+        && !m.clipped
+        && v >= u32::from(b.min_visible_pct) * m.isolated_px
+        && v >= u32::from(b.min_screen_pct) * (W * H) as u32
+}
+/// Fotogramas consecutivos antes del plazo que también revelarían: el margen
+/// que permite adelantar la revelación sin romper el contrato.
+fn margin_of(b: &Brief, e: &Evaluation) -> u16 {
+    let mut margin = 0;
+    let mut f = b.show_from;
+    // El margen no puede entrar en la ventana oculta: allí el sujeto debe
+    // seguir escondido.
+    while f > b.keep_hidden_until {
+        if !revealable(b, &e.samples[f as usize - 1]) {
+            break;
+        }
+        margin += 1;
+        f -= 1;
+    }
+    margin
+}
+/// Desde qué fotograma se sostendría la revelación hasta el final del plano.
+///
+/// Solo hay alternativa temporal cuando el primer fallo es de visibilidad
+/// dentro de la ventana de revelación: desplazar el plazo saca ese fotograma
+/// de la ventana, pero no arregla un recorte ni un fallo temprano.
+fn viable_of(b: &Brief, e: &Evaluation) -> Option<u16> {
+    let (frame, reason) = e.first_failure?;
+    if frame < b.show_from || !matches!(reason, "occluded" | "too_small") {
+        return None;
+    }
+    (b.show_from + 1..b.frames).find(|&f| {
+        // La cola tiene que sostenerse hasta el final del plano.
+        let cola = e.samples.iter().filter(|m| m.frame >= f);
+        if !cola.clone().all(|m| revealable(b, m)) {
+            return false;
+        }
+        // Lo que queda fuera de la ventana solo puede fallar por visibilidad.
+        e.samples
+            .iter()
+            .filter(|m| m.frame < f)
+            .all(|m| matches!(m.failure(b), None | Some("occluded") | Some("too_small")))
     })
 }
 impl Brief {
@@ -243,7 +344,11 @@ impl Brief {
             failed_frames: 0,
             hidden_max_pct: 0.,
             reveal_min_pct: 100.,
+            reveal_min_pct_frame: self.show_from,
             reveal_min_screen_pct: 100.,
+            reveal_min_screen_pct_frame: self.show_from,
+            margin_frames: 0,
+            viable_from: None,
             first_failure_occlusion: None,
             occluder: None,
             occluder_px: 0,
@@ -307,10 +412,17 @@ impl Brief {
                 e.hidden_max_pct = e.hidden_max_pct.max(m.pct().unwrap_or(0.));
             }
             if f >= self.show_from {
-                e.reveal_min_pct = e.reveal_min_pct.min(m.pct().unwrap_or(0.));
-                e.reveal_min_screen_pct = e
-                    .reveal_min_screen_pct
-                    .min(100.0 * m.visible_px as f64 / (W * H) as f64);
+                // El peor valor y su instante: en empate gana el primer fotograma.
+                let pct = m.pct().unwrap_or(0.);
+                if pct < e.reveal_min_pct {
+                    e.reveal_min_pct = pct;
+                    e.reveal_min_pct_frame = f;
+                }
+                let screen = 100.0 * m.visible_px as f64 / (W * H) as f64;
+                if screen < e.reveal_min_screen_pct {
+                    e.reveal_min_screen_pct = screen;
+                    e.reveal_min_screen_pct_frame = f;
+                }
             }
             e.samples.push(m);
         }
@@ -318,7 +430,72 @@ impl Brief {
             e.occluder = Some(surface.id());
             e.occluder_px = px;
         }
+        // El margen solo existe si la candidata cumple: el plazo puede
+        // adelantarse sin romper el contrato. Si no cumple, la alternativa es
+        // temporal y se informa aparte.
+        if e.passed {
+            let margin = margin_of(self, &e);
+            e.margin_frames = margin;
+        } else {
+            let viable = viable_of(self, &e);
+            e.viable_from = viable;
+        }
         e
+    }
+    /// Candidata válida que prefiere el planificador.
+    ///
+    /// Sin preferencia declarada se aplica el desempate v1: la válida más
+    /// cercana al final original y, en caso de empate, la menor. Al preferir
+    /// margen de un fotograma solo entran las válidas que conservan la
+    /// revelación aunque la revelación se adelante un fotograma; si ninguna
+    /// conserva ese margen, se vuelve al desempate v1.
+    fn select<'a>(&self, candidates: &'a [Summary]) -> Option<&'a Summary> {
+        let valid: Vec<&Summary> = candidates.iter().filter(|c| c.passed).collect();
+        if valid.is_empty() {
+            return None;
+        }
+        let pool = match self.preference {
+            Some(Preference::OneFrameMargin) => {
+                let con_margen: Vec<&Summary> = valid
+                    .iter()
+                    .copied()
+                    .filter(|c| c.margin_frames >= 1)
+                    .collect();
+                if con_margen.is_empty() {
+                    valid
+                } else {
+                    con_margen
+                }
+            }
+            _ => valid,
+        };
+        pool.into_iter()
+            .min_by_key(|c| (c.end_cm.abs_diff(self.camera_end_cm), c.end_cm))
+    }
+    /// Mejor explicación de fallo: entre las candidatas que incumplen, la que
+    /// más se acerca a cumplir, es decir, la que menos incumple y, en empate,
+    /// la que aguanta más fotogramas antes del primer fallo.
+    fn best_failure(&self, candidates: &[Summary]) -> Option<Failure> {
+        candidates
+            .iter()
+            .filter(|c| !c.passed)
+            .min_by_key(|c| {
+                (
+                    c.failed_frames,
+                    c.first_failure.map_or(u16::MAX, |(f, _)| u16::MAX - f),
+                    c.end_cm.abs_diff(self.camera_end_cm),
+                    c.end_cm,
+                )
+            })
+            .and_then(|c| {
+                let (frame, reason) = c.first_failure?;
+                Some(Failure {
+                    end_cm: c.end_cm,
+                    frame,
+                    reason,
+                    viable_from: c.viable_from,
+                })
+            })
     }
     pub fn plan(&self) -> Plan {
         let base_revision = self.revision();
@@ -332,10 +509,7 @@ impl Brief {
             .into_iter()
             .map(|end| Summary::from(&self.evaluate(end)))
             .collect();
-        let solution = candidates
-            .iter()
-            .filter(|v| v.passed)
-            .min_by_key(|v| (v.end_cm.abs_diff(self.camera_end_cm), v.end_cm));
+        let solution = self.select(&candidates);
         let (status, patch) = match solution {
             None => ("unsatisfied", None),
             Some(v) if v.end_cm == self.camera_end_cm => ("already_valid", None),
@@ -348,11 +522,17 @@ impl Brief {
                 }),
             ),
         };
+        let failure = match solution {
+            Some(_) => None,
+            None => self.best_failure(&candidates),
+        };
         Plan {
             base_revision,
             status,
+            preference: self.preference,
             candidates,
             patch,
+            failure,
         }
     }
 }

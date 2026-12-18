@@ -1,4 +1,4 @@
-use crate::planner::{Brief, Diagnostic, Measurement, Patch};
+use crate::planner::{Brief, Diagnostic, Measurement, Patch, Preference};
 use crate::render;
 use crate::scene::{H, Layout, Sample, Surface, W};
 use glam::{Vec3, vec3};
@@ -16,7 +16,31 @@ fn brief() -> Brief {
         show_from: 3,
         min_visible_pct: 90,
         min_screen_pct: 3,
+        preference: None,
     }
+}
+
+/// La escena del intercambio: 500, 506 y 550 cm con base 200 y plazo F72.
+fn puerto_margen() -> Brief {
+    serde_json::from_str(include_str!("../examples/margen.json")).unwrap()
+}
+
+/// Final de cámara del parche propuesto por un plan.
+fn end_proposto(plan: &crate::planner::Plan) -> Option<u16> {
+    plan.patch
+        .as_ref()
+        .map(|Patch::SetCameraEnd { end_cm, .. }| *end_cm)
+}
+
+/// Fila del informe de candidatas del plan.
+fn fila(plan: &crate::planner::Plan, end_cm: u16) -> serde_json::Value {
+    let rows = serde_json::to_value(&plan.candidates).unwrap();
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["end_cm"] == end_cm)
+        .unwrap_or_else(|| panic!("no hay candidata para {end_cm}"))
+        .clone()
 }
 
 fn patch(b: &Brief, end_cm: u16) -> Patch {
@@ -320,4 +344,120 @@ fn one_bad_frame_is_enough() {
     assert!(chosen.passed);
     assert!(chosen.reveal_min_pct > 96.0 && chosen.reveal_min_pct < 97.0);
     assert!(chosen.reveal_min_screen_pct > 4.0);
+}
+
+/// SAI-003 AC1: el cambio mínimo elige 506 y el margen de un fotograma elige
+/// 550. El informe dice el peor valor de la revelación y su instante.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "recorre todas las muestras del ejemplo en modo release"
+)]
+fn el_cambio_minimo_elija_506_y_el_margen_de_un_fotograma_elija_550() {
+    let b = puerto_margen();
+    // Sin preferencia declarada se conserva el desempate v1.
+    let v1 = Brief {
+        preference: None,
+        ..b.clone()
+    };
+    let plan_v1 = v1.plan();
+    assert_eq!(plan_v1.status, "proposed");
+    assert_eq!(end_proposto(&plan_v1), Some(506));
+    // Con margen de un fotograma solo entra 550: 506 no aguanta F71.
+    let plan = b.plan();
+    assert_eq!(plan.status, "proposed");
+    assert_eq!(end_proposto(&plan), Some(550));
+    // El informe dice cuánto margen conserva cada candidata.
+    let c506 = fila(&plan, 506);
+    let c550 = fila(&plan, 550);
+    assert_eq!(c506["passed"], true);
+    assert_eq!(c506["margin_frames"], 0);
+    assert_eq!(c550["passed"], true);
+    assert!(c550["margin_frames"].as_u64().unwrap() >= 1);
+    // El peor valor de la revelación con su instante, medido en la evaluación.
+    let e = b.evaluate(550);
+    let mut peor = (f64::INFINITY, 0u16);
+    for m in e.samples.iter().filter(|m| m.frame >= b.show_from) {
+        let pct = m.pct().unwrap_or(0.);
+        if pct < peor.0 {
+            peor = (pct, m.frame);
+        }
+    }
+    assert_eq!(c550["reveal_min_pct"].as_f64().unwrap(), peor.0);
+    assert_eq!(
+        c550["reveal_min_pct_frame"].as_u64().unwrap(),
+        u64::from(peor.1)
+    );
+}
+
+/// SAI-003 AC2: 500 cm explica que F72 falla y que F73 sería viable. La
+/// alternativa temporal no entra en el parche de cámara ni cambia la escena.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "recorre todas las muestras del ejemplo en modo release"
+)]
+fn la_alternativa_temporal_se_explica_pero_no_entra_en_el_parche() {
+    let b = puerto_margen();
+    let plan = b.plan();
+    let c500 = fila(&plan, 500);
+    assert_eq!(c500["passed"], false);
+    assert_eq!(c500["first_failure"][0], 72);
+    assert_eq!(c500["first_failure"][1], "occluded");
+    // F73 sería viable: el plazo podría empezar un fotograma más tarde.
+    assert_eq!(c500["viable_from"], 73);
+    // El parche solo mueve la cámara y se apoya en la revisión intacta.
+    let patch = plan.patch.as_ref().expect("el plan propone cámara");
+    let Patch::SetCameraEnd { base_revision, .. } = patch;
+    assert_eq!(base_revision, &b.revision());
+    assert_eq!(plan.base_revision, b.revision());
+    // La escena original conserva su plazo: la alternativa no la modifica.
+    assert_eq!(b.show_from, 72);
+}
+
+/// SAI-003 AC3: barajar o duplicar candidatas conserva la elección, un
+/// conjunto sin soluciones explica el mejor fallo con parche nulo, y sin
+/// preferencia se conserva el desempate v1.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "recorre todas las muestras del ejemplo en modo release"
+)]
+fn barajar_candidatas_conserva_la_eleccion_y_sin_solucion_explica_el_fallo() {
+    let b = puerto_margen();
+    let barajada = Brief {
+        candidate_ends_cm: vec![550, 506, 500, 506, 550],
+        ..b.clone()
+    };
+    assert_eq!(end_proposto(&barajada.plan()), Some(550));
+    let duplicada = Brief {
+        candidate_ends_cm: vec![500, 500, 506, 506, 550, 550],
+        ..b.clone()
+    };
+    assert_eq!(end_proposto(&duplicada.plan()), Some(550));
+    // Sin preferencia declarada se conserva el desempate v1.
+    let v1 = Brief {
+        preference: None,
+        ..b.clone()
+    };
+    assert_eq!(end_proposto(&v1.plan()), Some(506));
+    let minimo = Brief {
+        preference: Some(Preference::MinimalTravel),
+        ..b.clone()
+    };
+    assert_eq!(end_proposto(&minimo.plan()), Some(506));
+    // Sin soluciones: la mejor explicación de fallo y parche nulo.
+    let agotada = Brief {
+        preference: None,
+        candidate_ends_cm: vec![200, 500],
+        ..b.clone()
+    };
+    let plan = agotada.plan();
+    assert_eq!(plan.status, "unsatisfied");
+    assert!(plan.patch.is_none());
+    let falla = serde_json::to_value(&plan.failure).unwrap();
+    assert_eq!(falla["end_cm"], 500);
+    assert_eq!(falla["frame"], 72);
+    assert_eq!(falla["reason"], "occluded");
+    assert_eq!(falla["viable_from"], 73);
 }
