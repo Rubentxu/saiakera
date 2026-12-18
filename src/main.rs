@@ -4625,7 +4625,7 @@ fn main() -> std::process::ExitCode {
 Some(a) => json!({"code": a.code, "message": a.message, "path": a.path}),
 None => match e.downcast_ref::<processing::ProcessingError>() {
 Some(t) => json!(t),
-None => match e.downcast_ref::<modules::environment::EntornoError>() {
+None => match e.downcast_ref::<modules::environment::EnvironmentError>() {
 Some(en) => json!(en),
 None => match e.downcast_ref::<EntradaError>() {
 Some(en) => json!(en),
@@ -8179,7 +8179,7 @@ mod entorno_wiring_tests {
         assert_eq!(decl.source.origin, "sintetico-propio");
         assert_eq!(decl.source.declared_by, "operadora");
         let licencia = decl.source.license.as_ref().expect("licencia declarada");
-        assert!(licencia.permite_uso_externo);
+        assert!(licencia.allows_external_use);
         assert_eq!(licencia.declared_by, "operadora");
         assert_eq!(
             (decl.output_fps_num, decl.output_fps_den),

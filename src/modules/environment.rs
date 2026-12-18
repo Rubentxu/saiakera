@@ -1,60 +1,55 @@
-//! Reemplazo del entorno conservando el interior (SAI-030).
+//! Environment replacement keeping the interior (SAI-030).
 //!
-//! El nombre sigue el vocabulario del proyecto: en `render` y en
-//! `modulos` el *entorno* es lo que rodea al sujeto/lente, así que
-//! reemplazar el entorno es quedarse con el interior de la fuente y
-//! poner otro fondo fuera de una selección declarada. Este módulo se
-//! declara desde `modulos.rs`, como `montaje` y `ciego`; el comando
-//! `entorno` de `main.rs` lo cablea (componer/exportar) sobre esta
-//! API.
+//! The name follows the project vocabulary: in `render` and in
+//! `modules` the *environment* is what surrounds the subject/lens, so
+//! replacing the environment means keeping the source's interior and
+//! putting another background outside a declared selection. This module is
+//! declared from `modules.rs`, like `assembly` and `blind`; the
+//! `environment` command in `main.rs` wires it (compose/export)
+//! over this API.
 //!
-//! Modelo: el material fuente se registra con procedencia declarada
-//! y licencia/permiso de uso como dato explícito del material (el
-//! permiso pertenece al material, no a la operación). La máscara es
-//! proporcionada por quien opera —un vídeo en gris del mismo tamaño
-//! que la fuente: píxel >= [`MASK_INTERIOR_THRESHOLD`] es interior
-//! opaco que se conserva, por debajo es exterior que se sustituye
-//! por el fondo nuevo—; no hay segmentación automática ni
-//! identificación alguna. La composición decodifica fuente, máscara
-//! y fondo con FFmpeg a fotogramas crudos, compone en memoria
-//! píxel a píxel (interior de la fuente, exterior del fondo) y solo
-//! codifica al terminar: la región interior es exacta antes de
-//! compresión por construcción, y la salida se codifica sin pérdida
-//! (`libx264rgb`, qp 0) y se reverifica decodificándola antes de
-//! publicarla, así que la deriva tras decodificar también se mide
-//! (y se exige cero en este incremento). Ninguna fuente se abre en
-//! escritura: se lee, se sella con Blake3 antes y después, y todo
-//! destino (clip, informe, exportación) se crea nuevo.
+//! Model: the source material is registered with declared provenance
+//! and license/use permission as explicit material data (the
+//! permission belongs to the material, not to the operation). The mask is
+//! provided by whoever operates —a grayscale video of the same size as
+//! the source: pixel >= [`MASK_INTERIOR_THRESHOLD`] is opaque interior
+//! that is kept, below is exterior replaced by the new background—;
+//! there is no automatic segmentation nor any identification. Composition
+//! decodes source, mask and background with FFmpeg to raw frames,
+//! composes pixel by pixel in memory (source interior, background exterior)
+//! and only encodes at the end: the interior region is exact before
+//! compression by construction, and the output is encoded losslessly
+//! (`libx264rgb`, qp 0) and reverified by decoding it before publishing,
+//! so post-decode drift is also measured (and required zero in this
+//! increment). No source is opened for writing: it is read, sealed with
+//! Blake3 before and after, and every destination (clip, report, export)
+//! is created new.
 //!
-//! Sincronía (AC1/AC2): la correspondencia fotograma a fotograma de
-//! salida es una tabla explícita. Si fuente, máscara y fondo ya
-//! vienen a la tasa de salida, la tabla es la identidad y su
-//! conteo/geometría se valida (máscara de otra duración o de otra
-//! geometría se rechaza nombrando ambos valores). Si cualquier
-//! entrada viene a otra tasa, componer sin una
-//! [`TemporalCorrespondence`] registrada —declarante, motivo y
-//! tabla completa de índices, validada en rango, monotonía y error
-//! temporal máximo de medio intervalo— se rechaza: nada se
-//! remuestrea en silencio. La alineación de contenido se comprueba
-//! además (centros de la caja del interior de la máscara frente a
-//! los del sujeto detectable en la fuente, con búsqueda de desfase
-//! temporal acotada): una máscara desplazada N fotogramas se
-//! rechaza nombrando el desfase medido; cuando el contenido no es
-//! medible así, el informe lo declara `no_medible` en vez de
-//! callarlo y mandan geometría+conteo.
+//! Synchrony (AC1/AC2): the output frame-to-frame correspondence is an
+//! explicit table. If source, mask and background already come at the
+//! output rate, the table is the identity and its count/geometry are
+//! validated (a mask of another duration or geometry is rejected naming
+//! both values). If any input comes at another rate, composing without a
+//! registered [`TemporalCorrespondence`] —declarant, reason and full index
+//! table, validated in range, monotonicity and maximum temporal error of
+//! half an interval— is rejected: nothing is resampled silently. Content
+//! alignment is additionally checked (centers of the mask's interior box
+//! versus the detectable subject's in the source, with bounded temporal
+//! shift search): a mask shifted N frames is rejected naming the measured
+//! shift; when content is not measurable this way, the report declares it
+//! `no_medible` instead of hiding it and geometry+count rule.
 //!
-//! Exportación externa (AC3): componer en local siempre produce un
-//! artefacto interno marcado (`composicion_local_interna`); que
-//! pueda salir del entorno local lo decide la licencia del
-//! material. [`export_for_external_use`] se niega por construcción
-//! sin licencia o con licencia que no permite uso externo (sin
-//! fichero de salida, con motivo), y con autorización copia el
-//! compuesto a un destino nuevo verificando su huella y publica su
-//! informe citando procedencia y licencia. Alcance solo-vídeo en
-//! este incremento: ninguna pista de audio se lee ni se conserva
-//! (NOT_RUN audio; la sincronía ejercitada es la temporal
-//! fotograma a fotograma de la tabla). Todo es local con
-//! FFmpeg/ffprobe externos: sin red, sin subida y sin biometría.
+//! External export (AC3): local composition always produces a marked
+//! internal artifact (`composicion_local_interna`); whether it may leave
+//! the local environment is decided by the material's license.
+//! [`export_for_external_use`] refuses by construction without a license
+//! or with a license not allowing external use (no output file, with
+//! reason), and with authorization copies the composite to a new
+//! destination verifying its hash and publishes its report citing
+//! provenance and license. Video-only scope in this increment: no audio
+//! track is read nor kept (NOT_RUN audio; the exercised synchrony is the
+//! table's frame-to-frame temporal one). Everything is local with external
+//! FFmpeg/ffprobe: no network, no upload, no biometrics.
 use crate::received;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -64,73 +59,73 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Identificador del esquema de registro de material/entorno.
+/// Identifier of the material/environment registration schema.
 pub const SCHEMA: &str = "saiakera.entorno.v1";
-/// Identificador del informe de composición local.
+/// Identifier of the local composition report.
 pub const COMPOSITION_SCHEMA: &str = "saiakera.entorno-composition.v1";
-/// Identificador del informe de exportación para uso externo.
+/// Identifier of the external-use export report.
 pub const EXPORT_SCHEMA: &str = "saiakera.entorno-export.v1";
-/// Clasificación del artefacto compuesto en local: no sale del
-/// entorno local hasta que la exportación externa lo crea.
+/// Classification of the locally composed artifact: it does not leave
+/// the local environment until external export creates it.
 pub const LOCAL_CLASSIFICATION: &str = "composicion_local_interna";
-/// Clasificación de la copia creada por la exportación externa.
+/// Classification of the copy created by external export.
 pub const EXTERNAL_CLASSIFICATION: &str = "exportacion_externa";
-/// El destino (clip o informe) ya existe y no se toca.
+/// The destination (clip or report) already exists and is not touched.
 pub const DESTINATION_EXISTS: &str = "destination_exists";
-/// Los argumentos o la declaración del material no son utilizables.
+/// The arguments or the material declaration are not usable.
 pub const INVALID_ARGUMENT: &str = "invalid_argument";
-/// Falta la correspondencia temporal explícita para una tasa distinta.
+/// The explicit temporal correspondence for a different rate is missing.
 pub const TEMPORAL_CORRESPONDENCE_REQUIRED: &str = "temporal_correspondence_required";
-/// La correspondencia temporal declarada no cumple su contrato.
+/// The declared temporal correspondence does not meet its contract.
 pub const INVALID_CORRESPONDENCE: &str = "invalid_correspondence";
-/// La máscara no tiene la misma duración (fotogramas) que la fuente.
+/// The mask does not have the source's duration (frames).
 pub const MASK_DURATION_MISMATCH: &str = "mask_duration_mismatch";
-/// La máscara no tiene la geometría de la fuente.
+/// The mask does not have the source's geometry.
 pub const MASK_GEOMETRY_MISMATCH: &str = "mask_geometry_mismatch";
-/// La máscara está desalineada en el tiempo respecto a la fuente.
+/// The mask is misaligned in time with respect to the source.
 pub const MASK_MISALIGNED: &str = "mask_misaligned";
-/// El fondo no tiene la misma duración que la fuente (sin correspondencia).
+/// The background does not have the source's duration (with no correspondence).
 pub const BACKGROUND_DURATION_MISMATCH: &str = "background_duration_mismatch";
-/// El fondo no tiene la geometría de la fuente.
+/// The background does not have the source's geometry.
 pub const BACKGROUND_GEOMETRY_MISMATCH: &str = "background_geometry_mismatch";
-/// El interior conservado no coincide con la fuente al reverificar.
+/// The preserved interior does not match the source when reverified.
 pub const INTERIOR_NOT_PRESERVED: &str = "interior_not_preserved";
-/// La exportación para uso externo no está autorizada por el material.
+/// External-use export is not authorized by the material.
 pub const EXTERNAL_EXPORT_NOT_AUTHORIZED: &str = "external_export_not_authorized";
-/// Una huella no coincide con la registrada: la pieza cambió.
+/// A hash does not match the registered one: the piece changed.
 pub const HASH_MISMATCH: &str = "hash_mismatch";
-/// No se puede lanzar el decodificador/codificador externo.
+/// The external decoder/encoder cannot be launched.
 pub const DECODER_UNAVAILABLE: &str = "decoder_unavailable";
-/// No se puede medir el clip con la sonda externa.
+/// The clip cannot be measured with the external probe.
 pub const PROBE_UNAVAILABLE: &str = "probe_unavailable";
-/// El codificador falló o el resultado no cuadra con lo compuesto.
+/// The encoder failed or the result does not match the composite.
 pub const ENCODER_FAILED: &str = "encoder_failed";
-/// Fallo de entrada/salida al publicar clip o informe.
+/// Input/output failure publishing clip or report.
 pub const IO_ERROR: &str = "io_error";
 
-/// Umbral de gris de la máscara: >= es interior opaco (se conserva
-/// el píxel de la fuente), < es exterior (manda el fondo nuevo).
+/// Mask grayscale threshold: >= is opaque interior (the source pixel is
+/// kept), < is exterior (the new background rules).
 pub const MASK_INTERIOR_THRESHOLD: u8 = 128;
-/// Tolerancia declarada, en píxeles, del error medio de centro
-/// entre la caja interior de la máscara y la del sujeto detectable.
+/// Declared tolerance, in pixels, of the mean center error between the
+/// mask's interior box and the detectable subject's.
 pub const ALIGNMENT_CENTER_TOLERANCE_PX: f64 = 2.0;
-/// Desplazamientos temporales que se prueban al buscar un desfase
-/// de la máscara (mismo acotado que el resync de `recibida`).
+/// Temporal shifts tried when searching a mask offset (same bound as
+/// `received`'s resync).
 pub const ALIGNMENT_SHIFT_MAX: i64 = 12;
-/// Distancia mínima (suma de diferencias absolutas por canal RGB,
-/// 0..765) de un píxel de la fuente a la referencia de esquinas
-/// para contar como sujeto detectable en la alineación de contenido.
+/// Minimum distance (sum of absolute differences per RGB channel,
+/// 0..765) of a source pixel to the corner reference to count as a
+/// detectable subject in content alignment.
 pub const SUBJECT_COLOR_DISTANCE_MIN: u32 = 90;
 
-/// Error del entorno con código estable para el cliente.
+/// Environment error with stable client code.
 #[derive(Debug, Clone)]
-pub struct EntornoError {
-    /// Código estable, legible sin interpretar texto humano.
+pub struct EnvironmentError {
+    /// Stable code, readable without interpreting human text.
     pub code: &'static str,
-    /// Explicación para la persona que lee el error.
+    /// Explanation for the person reading the error.
     pub message: String,
 }
-impl EntornoError {
+impl EnvironmentError {
     fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -138,13 +133,13 @@ impl EntornoError {
         }
     }
 }
-impl fmt::Display for EntornoError {
+impl fmt::Display for EnvironmentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.code, self.message)
     }
 }
-impl Error for EntornoError {}
-impl Serialize for EntornoError {
+impl Error for EnvironmentError {}
+impl Serialize for EnvironmentError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct Body<'a> {
@@ -165,98 +160,95 @@ impl Serialize for EntornoError {
     }
 }
 
-fn io_err(message: impl Into<String>) -> EntornoError {
-    EntornoError::new(IO_ERROR, message)
+fn io_err(message: impl Into<String>) -> EnvironmentError {
+    EnvironmentError::new(IO_ERROR, message)
 }
-fn invalid(message: impl Into<String>) -> EntornoError {
-    EntornoError::new(INVALID_ARGUMENT, message)
+fn invalid(message: impl Into<String>) -> EnvironmentError {
+    EnvironmentError::new(INVALID_ARGUMENT, message)
 }
-fn from_received(e: received::ReceivedError) -> EntornoError {
-    EntornoError::new(e.code, e.message)
+fn from_received(e: received::ReceivedError) -> EnvironmentError {
+    EnvironmentError::new(e.code, e.message)
 }
 
-/// Huella Blake3 del contenido completo de un fichero, con su tamaño.
-/// La fuente solo se lee; nunca se abre en escritura.
-fn hash_file(path: &Path) -> Result<(String, u64), EntornoError> {
-    let bytes = fs::read(path).map_err(|e| {
-        io_err(format!(
-            "No se puede leer {} para sellarlo: {e}",
-            path.display()
-        ))
-    })?;
+/// Blake3 hash of a file's full content, with its size.
+/// The source is only read; never opened for writing.
+fn hash_file(path: &Path) -> Result<(String, u64), EnvironmentError> {
+    let bytes = fs::read(path)
+        .map_err(|e| io_err(format!("Cannot read {} to seal it: {e}", path.display())))?;
     Ok((
         blake3::hash(&bytes).to_hex().to_string(),
         bytes.len() as u64,
     ))
 }
 
-/// Solo el nombre del fichero, nunca una ruta de máquina, donde el
-/// informe no necesita la ruta completa.
+/// Only the file name, never a machine path, where the report does
+/// not need the full path.
 fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// `num/den` legible de una tasa racional.
+/// Readable `num/den` of a rational rate.
 fn rate_text(num: u32, den: u32) -> String {
     format!("{num}/{} fps", den.max(1))
 }
 
-/// Igualdad de tasas racionales por multiplicación cruzada
-/// (`24/1` y `48/2` son la misma tasa).
+/// Rational rate equality by cross-multiplication
+/// (`24/1` and `48/2` are the same rate).
 fn same_rate(a_num: u32, a_den: u32, b_num: u32, b_den: u32) -> bool {
     u64::from(a_num) * u64::from(b_den.max(1)) == u64::from(b_num) * u64::from(a_den.max(1))
 }
 
-/// Procedencia declarada del material, sin rutas de máquina
-/// (mismo contrato que el registro de `recibida`).
+/// Declared provenance of the material, no machine paths
+/// (same contract as the `received` record).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provenance {
-    /// Origen declarado por quien registra el material
-    /// (por ejemplo `sintetico-propio`); nadie lo inventa en silencio.
+    /// Origin declared by whoever registers the material
+    /// (for example `sintetico-propio`); nobody invents it silently.
     pub origin: String,
-    /// Quién lo declara.
+    /// Who declares it.
     pub declared_by: String,
 }
 
-/// Licencia y permiso de uso del material: dato del material, no de
-/// la operación. Sin este registro (o con `permite_uso_externo` en
-/// falso) la exportación para uso externo queda deshabilitada.
+/// License and use permission of the material: material data, not
+/// operation data. Without this record (or with `allows_external_use`
+/// false) external-use export stays disabled.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct License {
-    /// Texto de la licencia/permiso declarado (por ejemplo
+    /// Declared license/permission text (for example
     /// `sintetico-propio; uso externo permitido`).
     pub license: String,
-    /// Si el permiso registrado autoriza el uso externo del material
-    /// (salir del entorno local). En falso: solo uso local.
-    pub permite_uso_externo: bool,
-    /// Quién declara la licencia.
+    /// Whether the registered permission authorizes external use of the
+    /// material (leaving the local environment). When false: local use only.
+    #[serde(rename = "permite_uso_externo", alias = "allows_external_use")]
+    pub allows_external_use: bool,
+    /// Who declares the license.
     pub declared_by: String,
 }
 
-/// Material fuente registrado para componer: ruta local,
-/// procedencia declarada y licencia opcional explícita. Sin
-/// licencia la composición local puede existir (marcada interna),
-/// pero la exportación externa se niega por construcción.
+/// Registered source material to compose from: local path, declared
+/// provenance and optional explicit license. Without a license the
+/// local composition may exist (marked internal), but external export
+/// is refused by construction.
 #[derive(Clone, Debug)]
 pub struct Material {
-    /// Ruta local del clip fuente (solo se lee).
+    /// Local path of the source clip (read only).
     pub path: PathBuf,
-    /// Procedencia declarada del material.
+    /// Declared provenance of the material.
     pub provenance: Provenance,
-    /// Licencia/permiso registrado, si lo hay.
+    /// Registered license/permission, if any.
     pub license: Option<License>,
 }
 impl Material {
-    /// Registra un material con su procedencia y su licencia.
+    /// Registers a material with its provenance and license.
     pub fn new(
         path: impl Into<PathBuf>,
         provenance: Provenance,
         license: Option<License>,
-    ) -> Result<Self, EntornoError> {
+    ) -> Result<Self, EnvironmentError> {
         let material = Self {
             path: path.into(),
             provenance,
@@ -266,90 +258,88 @@ impl Material {
         Ok(material)
     }
 
-    /// Valida que ningún dato declarado quede vacío en silencio.
-    pub fn validate(&self) -> Result<(), EntornoError> {
+    /// Validates that no declared datum stays empty silently.
+    pub fn validate(&self) -> Result<(), EnvironmentError> {
         if self.provenance.origin.trim().is_empty() {
             return Err(invalid(
-                "El material exige una procedencia declarada (origin no vacío)",
+                "The material requires a declared provenance (non-empty origin)",
             ));
         }
         if self.provenance.declared_by.trim().is_empty() {
             return Err(invalid(
-                "La procedencia del material exige quién la declara (declared_by no vacío)",
+                "The material provenance requires who declares it (non-empty declared_by)",
             ));
         }
         if let Some(license) = &self.license {
             if license.license.trim().is_empty() {
-                return Err(invalid(
-                    "La licencia registrada del material no puede estar vacía",
-                ));
+                return Err(invalid("The material's registered license cannot be empty"));
             }
             if license.declared_by.trim().is_empty() {
                 return Err(invalid(
-                    "La licencia del material exige quién la declara (declared_by no vacío)",
+                    "The material license requires who declares it (non-empty declared_by)",
                 ));
             }
         }
         Ok(())
     }
 
-    /// Si la licencia registrada autoriza el uso externo.
+    /// Whether the registered license authorizes external use.
     pub fn external_use_authorized(&self) -> bool {
-        self.license.as_ref().is_some_and(|l| l.permite_uso_externo)
+        self.license.as_ref().is_some_and(|l| l.allows_external_use)
     }
 }
 
-/// Material ya medido: huella, sonda y conteo decodificando con el
-/// método de `recibida`, más la declaración tal cual se registró.
+/// Already measured material: hash, probe and count by decoding with
+/// `received`'s method, plus the declaration as registered.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MeasuredMaterial {
-    /// Solo el nombre del fichero fuente.
+    /// Only the source file name.
     pub file_name: String,
-    /// Huella Blake3 del contenido del fichero fuente.
+    /// Blake3 hash of the source file content.
     pub blake3: String,
-    /// Tamaño en bytes del fichero fuente.
+    /// Size in bytes of the source file.
     pub bytes: u64,
-    /// Ancho en píxeles medido.
+    /// Measured width in pixels.
     pub width: u32,
-    /// Alto en píxeles medido.
+    /// Measured height in pixels.
     pub height: u32,
-    /// Numerador de los fps medidos.
+    /// Numerator of the measured fps.
     pub fps_num: u32,
-    /// Denominador de los fps medidos.
+    /// Denominator of the measured fps.
     pub fps_den: u32,
-    /// Fotogramas contados decodificando la fuente.
+    /// Frames counted by decoding the source.
     pub frames_counted: u32,
-    /// Procedencia declarada registrada.
+    /// Registered declared provenance.
     pub provenance: Provenance,
-    /// Licencia registrada, si la hay.
+    /// Registered license, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<License>,
 }
 
-/// Pieza auxiliar medida (máscara o fondo) para el informe.
+/// Measured auxiliary piece (mask or background) for the report.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MeasuredClip {
-    /// Solo el nombre del fichero.
+    /// Only the file name.
     pub file_name: String,
-    /// Huella Blake3 del contenido.
+    /// Blake3 hash of the content.
     pub blake3: String,
-    /// Tamaño en bytes.
+    /// Size in bytes.
     pub bytes: u64,
-    /// Ancho en píxeles medido.
+    /// Measured width in pixels.
     pub width: u32,
-    /// Alto en píxeles medido.
+    /// Measured height in pixels.
     pub height: u32,
-    /// Numerador de los fps medidos.
+    /// Numerator of the measured fps.
     pub fps_num: u32,
-    /// Denominador de los fps medidos.
+    /// Denominator of the measured fps.
     pub fps_den: u32,
-    /// Fotogramas contados decodificando la pieza.
+    /// Frames counted by decoding the piece.
     pub frames_counted: u32,
 }
 
-/// Racional de fps de la sonda: `24/1`, `30000/1001` y similares.
+/// Probe fps rational: `24/1`, `30000/1001` and similar.
 fn parse_rate(raw: &str) -> Option<(u32, u32)> {
     let (num, den) = raw.split_once('/')?;
     let num: u32 = num.trim().parse().ok()?;
@@ -365,7 +355,7 @@ struct Probed {
     codec_name: String,
 }
 
-fn probe_clip(path: &Path) -> Result<Probed, EntornoError> {
+fn probe_clip(path: &Path) -> Result<Probed, EnvironmentError> {
     let out = Command::new("ffprobe")
         .args([
             "-v",
@@ -382,21 +372,21 @@ fn probe_clip(path: &Path) -> Result<Probed, EntornoError> {
         .stderr(Stdio::null())
         .output()
         .map_err(|e| {
-            EntornoError::new(
+            EnvironmentError::new(
                 PROBE_UNAVAILABLE,
-                format!("No se puede lanzar la sonda externa: {e}"),
+                format!("Cannot launch the external probe: {e}"),
             )
         })?;
     if !out.status.success() {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             PROBE_UNAVAILABLE,
-            format!("La sonda no pudo medir {}", path.display()),
+            format!("The probe could not measure {}", path.display()),
         ));
     }
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| {
-        EntornoError::new(
+        EnvironmentError::new(
             PROBE_UNAVAILABLE,
-            format!("La sonda devolvió una medida ilegible: {e}"),
+            format!("The probe returned an unreadable measure: {e}"),
         )
     })?;
     let stream = value
@@ -415,12 +405,9 @@ fn probe_clip(path: &Path) -> Result<Probed, EntornoError> {
     let rate = parse_rate(&text("avg_frame_rate"))
         .or_else(|| parse_rate(&text("r_frame_rate")))
         .ok_or_else(|| {
-            EntornoError::new(
+            EnvironmentError::new(
                 PROBE_UNAVAILABLE,
-                format!(
-                    "{} no declara una tasa de fotogramas utilizable",
-                    path.display()
-                ),
+                format!("{} declares no usable frame rate", path.display()),
             )
         })?;
     Ok(Probed {
@@ -438,23 +425,20 @@ fn probe_clip(path: &Path) -> Result<Probed, EntornoError> {
     })
 }
 
-/// Decodifica un clip a fotogramas crudos (`rgb24` o `gray`) con
-/// FFmpeg: cada fotograma leído es un fotograma contado, nunca el
-/// `nb_frames` declarado por el contenedor.
+/// Decodes a clip to raw frames (`rgb24` or `gray`) with FFmpeg:
+/// each read frame is a counted frame, never the container's declared
+/// `nb_frames`.
 fn decode_frames(
     path: &Path,
     width: u32,
     height: u32,
     pixel_format: &str,
     label: &str,
-) -> Result<Vec<Vec<u8>>, EntornoError> {
+) -> Result<Vec<Vec<u8>>, EnvironmentError> {
     if width == 0 || height == 0 {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             PROBE_UNAVAILABLE,
-            format!(
-                "{label} {} no declara una geometría utilizable",
-                path.display()
-            ),
+            format!("{label} {} declares no usable geometry", path.display()),
         ));
     }
     let channels = if pixel_format == "gray" { 1 } else { 3 };
@@ -476,12 +460,12 @@ fn decode_frames(
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| {
-            EntornoError::new(
+            EnvironmentError::new(
                 DECODER_UNAVAILABLE,
-                format!("No se puede lanzar el decodificador externo: {e}"),
+                format!("Cannot launch the external decoder: {e}"),
             )
         })?;
-    let mut stdout = child.stdout.take().expect("stdout del decodificador");
+    let mut stdout = child.stdout.take().expect("decoder stdout");
     let mut frames = Vec::new();
     let mut buf = vec![0u8; frame_bytes];
     loop {
@@ -491,7 +475,7 @@ fn decode_frames(
             Err(e) => {
                 let _ = child.kill();
                 return Err(io_err(format!(
-                    "Leyendo fotogramas de {label} {}: {e}",
+                    "Reading frames of {label} {}: {e}",
                     path.display()
                 )));
             }
@@ -499,12 +483,12 @@ fn decode_frames(
     }
     let status = child
         .wait()
-        .map_err(|e| io_err(format!("Esperando al decodificador: {e}")))?;
+        .map_err(|e| io_err(format!("Waiting for the decoder: {e}")))?;
     if !status.success() || frames.is_empty() {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             DECODER_UNAVAILABLE,
             format!(
-                "El decodificador no pudo leer fotogramas de {label} {}",
+                "The decoder could not read frames of {label} {}",
                 path.display()
             ),
         ));
@@ -512,14 +496,14 @@ fn decode_frames(
     Ok(frames)
 }
 
-/// Mide el material registrado sin tocarlo: huella del contenido,
-/// sonda de geometría/tasa y conteo de fotogramas decodificando
-/// con el comparador de `recibida` (cada huella es un fotograma).
-pub fn measure_material(material: &Material) -> Result<MeasuredMaterial, EntornoError> {
+/// Measures the registered material without touching it: content hash,
+/// geometry/rate probe and frame count by decoding with `received`'s
+/// comparator (each hash is one frame).
+pub fn measure_material(material: &Material) -> Result<MeasuredMaterial, EnvironmentError> {
     material.validate()?;
     if !material.path.is_file() {
         return Err(invalid(format!(
-            "El material fuente {} no es un fichero",
+            "The source material {} is not a file",
             material.path.display()
         )));
     }
@@ -540,13 +524,13 @@ pub fn measure_material(material: &Material) -> Result<MeasuredMaterial, Entorno
     })
 }
 
-/// Medida de una pieza auxiliar durante la composición: sonda,
-/// huella y el conteo de los fotogramas ya decodificados.
+/// Measure of an auxiliary piece during composition: probe, hash and
+/// the count of already decoded frames.
 fn measured_clip(
     path: &Path,
     probed: &Probed,
     frames_counted: u32,
-) -> Result<MeasuredClip, EntornoError> {
+) -> Result<MeasuredClip, EnvironmentError> {
     let (hash, bytes) = hash_file(path)?;
     Ok(MeasuredClip {
         file_name: file_name(path),
@@ -560,74 +544,74 @@ fn measured_clip(
     })
 }
 
-/// Una fila de la correspondencia temporal declarada por el
-/// operador: qué fotograma de cada entrada va con cada fotograma
-/// de salida. Sin esta tabla, una tasa distinta no se remuestrea.
+/// A row of the temporal correspondence declared by the operator:
+/// which frame of each input goes with each output frame. Without
+/// this table, a different rate is not resampled.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CorrespondenceEntryInput {
-    /// Fotograma de salida (empezando en 0).
+    /// Output frame (starting at 0).
     pub output_frame: u32,
-    /// Fotograma de la fuente que lo compone.
+    /// Source frame composing it.
     pub source_frame: u32,
-    /// Fotograma de la máscara que lo compone.
+    /// Mask frame composing it.
     pub mask_frame: u32,
-    /// Fotograma del fondo que lo compone.
+    /// Background frame composing it.
     pub background_frame: u32,
 }
 
-/// Decisión de correspondencia temporal explícita y revisable:
-/// quién la declara, por qué, a qué tasa de salida y con qué tabla
-/// fotograma a fotograma. Componer sin ella ante tasas distintas
-/// se rechaza; con ella, la tabla queda en el informe.
+/// Explicit reviewable temporal correspondence decision: who declares
+/// it, why, at what output rate and with what frame-by-frame table.
+/// Composing without it at different rates is rejected; with it, the
+/// table stays in the report.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TemporalCorrespondence {
-    /// Quién declara la correspondencia; nadie la inventa en silencio.
+    /// Who declares the correspondence; nobody invents it silently.
     pub declared_by: String,
-    /// Por qué se acepta esta correspondencia entre tasas.
+    /// Why this correspondence between rates is accepted.
     pub reason: String,
-    /// Numerador de la tasa de salida declarada.
+    /// Numerator of the declared output rate.
     pub output_fps_num: u32,
-    /// Denominador de la tasa de salida declarada.
+    /// Denominator of the declared output rate.
     pub output_fps_den: u32,
-    /// Tabla completa, un índice por fotograma de salida.
+    /// Full table, one index per output frame.
     pub entries: Vec<CorrespondenceEntryInput>,
 }
 impl TemporalCorrespondence {
-    fn validate_header(&self) -> Result<(), EntornoError> {
+    fn validate_header(&self) -> Result<(), EnvironmentError> {
         if self.declared_by.trim().is_empty() {
-            return Err(EntornoError::new(
+            return Err(EnvironmentError::new(
                 INVALID_CORRESPONDENCE,
-                "La correspondencia temporal exige declared_by",
+                "The temporal correspondence requires declared_by",
             ));
         }
         if self.reason.trim().is_empty() {
-            return Err(EntornoError::new(
+            return Err(EnvironmentError::new(
                 INVALID_CORRESPONDENCE,
-                "La correspondencia temporal exige un motivo (reason)",
+                "The temporal correspondence requires a reason",
             ));
         }
         if self.output_fps_num == 0 || self.output_fps_den == 0 {
-            return Err(EntornoError::new(
+            return Err(EnvironmentError::new(
                 INVALID_CORRESPONDENCE,
-                "La correspondencia temporal declara una tasa de salida nula",
+                "The temporal correspondence declares a zero output rate",
             ));
         }
         if self.entries.is_empty() {
-            return Err(EntornoError::new(
+            return Err(EnvironmentError::new(
                 INVALID_CORRESPONDENCE,
-                "La correspondencia temporal no cubre ningún fotograma de salida",
+                "The temporal correspondence covers no output frame",
             ));
         }
         Ok(())
     }
 
-    /// Construye la tabla de correspondencia por tiempo más
-    /// cercano: el fotograma de salida `i` (en `i`/`output_fps`)
-    /// toma de cada entrada el fotograma cuyo instante está más
-    /// cerca. La tabla resultante es explícita y revisable: quien
-    /// la registra la declara con su nombre y motivo, y componer
+    /// Builds the correspondence table by nearest time: output frame `i`
+    /// (at `i`/`output_fps`) takes from each input the frame whose instant
+    /// is closest. The resulting table is explicit and reviewable: whoever
+    /// registers it declares it with their name and reason, and composing
+    /// still requires passing it —nothing is resampled without it—.
     /// sigue exigiendo pasarla —nada se remuestrea sin ella—.
     #[allow(clippy::too_many_arguments)]
     pub fn nearest(
@@ -645,24 +629,29 @@ impl TemporalCorrespondence {
         background_num: u32,
         background_den: u32,
         background_frames: u32,
-    ) -> Result<Self, EntornoError> {
+    ) -> Result<Self, EnvironmentError> {
         let rates = [
-            ("fuente", source_num, source_den, source_frames),
-            ("máscara", mask_num, mask_den, mask_frames),
-            ("fondo", background_num, background_den, background_frames),
+            ("source", source_num, source_den, source_frames),
+            ("mask", mask_num, mask_den, mask_frames),
+            (
+                "background",
+                background_num,
+                background_den,
+                background_frames,
+            ),
         ];
         if output_fps_num == 0 || output_fps_den == 0 || output_frames == 0 {
-            return Err(EntornoError::new(
+            return Err(EnvironmentError::new(
                 INVALID_CORRESPONDENCE,
-                "La correspondencia por tiempo más cercano exige tasa y fotogramas de salida positivos",
+                "The nearest-time correspondence requires positive rate and output frames",
             ));
         }
         for (label, num, den, count) in rates {
             if num == 0 || den == 0 || count == 0 {
-                return Err(EntornoError::new(
+                return Err(EnvironmentError::new(
                     INVALID_CORRESPONDENCE,
                     format!(
-                        "La correspondencia por tiempo más cercano no puede apuntar a la {label} sin tasa ni fotogramas ({num}/{den} fps, {count} fotogramas)"
+                        "The nearest-time correspondence cannot point at {label} with no rate nor frames ({num}/{den} fps, {count} frames)"
                     ),
                 ));
             }
@@ -672,10 +661,10 @@ impl TemporalCorrespondence {
             let exact = time * f64::from(in_num) / f64::from(in_den.max(1));
             let index = exact.round();
             if index < 0.0 || index >= f64::from(count) {
-                return Err(EntornoError::new(
+                return Err(EnvironmentError::new(
                     INVALID_CORRESPONDENCE,
                     format!(
-                        "La correspondencia por tiempo más cercano desborda la {label}: el fotograma de salida {output} necesitaría su fotograma {} y solo hay {count}",
+                        "The nearest-time correspondence overflows {label}: output frame {output} would need its frame {} and there are only {count}",
                         index as i64
                     ),
                 ));
@@ -691,15 +680,15 @@ impl TemporalCorrespondence {
                     source_num,
                     source_den,
                     source_frames,
-                    "fuente",
+                    "source",
                 )?,
-                mask_frame: nearest_index(output, mask_num, mask_den, mask_frames, "máscara")?,
+                mask_frame: nearest_index(output, mask_num, mask_den, mask_frames, "mask")?,
                 background_frame: nearest_index(
                     output,
                     background_num,
                     background_den,
                     background_frames,
-                    "fondo",
+                    "background",
                 )?,
             });
         }
@@ -715,44 +704,44 @@ impl TemporalCorrespondence {
     }
 }
 
-/// Una fila de la correspondencia aplicada, con los instantes de
-/// cada entrada: la sincronía queda con números, no de palabra.
+/// A row of the applied correspondence, with each input's instants:
+/// synchrony stays in numbers, not in words.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CorrespondenceEntry {
-    /// Fotograma de salida.
+    /// Output frame.
     pub output_frame: u32,
-    /// Fotograma de la fuente compuesto en esa salida.
+    /// Source frame composed at that output.
     pub source_frame: u32,
-    /// Fotograma de la máscara aplicado en esa salida.
+    /// Mask frame applied at that output.
     pub mask_frame: u32,
-    /// Fotograma del fondo compuesto en esa salida.
+    /// Background frame composed at that output.
     pub background_frame: u32,
-    /// Instante de salida, en segundos.
+    /// Output instant, in seconds.
     pub output_time_seconds: f64,
-    /// Instante del fotograma de la fuente, en segundos.
+    /// Source frame instant, in seconds.
     pub source_time_seconds: f64,
-    /// Instante del fotograma de la máscara, en segundos.
+    /// Mask frame instant, in seconds.
     pub mask_time_seconds: f64,
-    /// Instante del fotograma del fondo, en segundos.
+    /// Background frame instant, in seconds.
     pub background_time_seconds: f64,
 }
 
-/// Correspondencia aplicada en el informe: identidad (sin decisión
-/// necesaria) o la tabla declarada por el operador tal cual.
+/// Correspondence applied in the report: identity (no decision needed)
+/// or the operator's declared table as is.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CorrespondenceRecord {
-    /// `identity` si todas las entradas ya venían a la tasa de
-    /// salida; `declared` si manda la tabla del operador.
+    /// `identity` if every input already came at the output rate;
+    /// `declared` if the operator's table rules.
     pub kind: String,
-    /// Quién declaró la tabla (`declared`); ausente en identidad.
+    /// Who declared the table (`declared`); absent in identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_by: Option<String>,
-    /// Motivo declarado; ausente en identidad.
+    /// Declared reason; absent in identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Tabla fotograma a fotograma aplicada.
+    /// Applied frame-by-frame table.
     pub entries: Vec<CorrespondenceEntry>,
 }
 
@@ -760,17 +749,16 @@ fn seconds(frame: u32, fps_num: u32, fps_den: u32) -> f64 {
     f64::from(frame) * f64::from(fps_den.max(1)) / f64::from(fps_num.max(1))
 }
 
-fn invalid_correspondence(message: impl Into<String>) -> EntornoError {
-    EntornoError::new(INVALID_CORRESPONDENCE, message)
+fn invalid_correspondence(message: impl Into<String>) -> EnvironmentError {
+    EnvironmentError::new(INVALID_CORRESPONDENCE, message)
 }
 
-/// Resuelve la correspondencia a aplicar o rechaza nombrando el
-/// choque. Sin tabla declarada, cualquier tasa distinta de la de
-/// salida se rechaza y los conteos deben cuadrar entre piezas; con
-/// tabla, cada índice debe existir, la secuencia no retroceder y
-/// ningún instante puede alejarse de su salida más de medio
-/// intervalo de su propia tasa (la tabla es «el más cercano» o no
-/// es válida).
+/// Resolves the correspondence to apply or rejects naming the clash.
+/// With no declared table, any rate different from the output is
+/// rejected and counts must agree between pieces; with a table, each
+/// index must exist, the sequence must not go backwards and no instant
+/// may stray from its output by more than half an interval of its own
+/// rate (the table is "the nearest" or it is not valid).
 #[allow(clippy::too_many_arguments)]
 fn resolve_correspondence(
     source: &MeasuredMaterial,
@@ -779,45 +767,45 @@ fn resolve_correspondence(
     output_fps_num: u32,
     output_fps_den: u32,
     correspondence: Option<&TemporalCorrespondence>,
-) -> Result<CorrespondenceRecord, EntornoError> {
+) -> Result<CorrespondenceRecord, EnvironmentError> {
     let Some(declared) = correspondence else {
         let mut mismatches: Vec<String> = Vec::new();
         for (label, num, den) in [
-            ("la fuente", source.fps_num, source.fps_den),
-            ("la máscara", mask.fps_num, mask.fps_den),
-            ("el fondo", background.fps_num, background.fps_den),
+            ("the source", source.fps_num, source.fps_den),
+            ("the mask", mask.fps_num, mask.fps_den),
+            ("the background", background.fps_num, background.fps_den),
         ] {
             if !same_rate(num, den, output_fps_num, output_fps_den) {
                 mismatches.push(format!(
-                    "{label} viene a {} y la salida pedida es {}",
+                    "{label} comes at {} and the requested output is {}",
                     rate_text(num, den),
                     rate_text(output_fps_num, output_fps_den)
                 ));
             }
         }
         if !mismatches.is_empty() {
-            return Err(EntornoError::new(
+            return Err(EnvironmentError::new(
                 TEMPORAL_CORRESPONDENCE_REQUIRED,
                 format!(
-                    "Sin correspondencia temporal explícita no se remuestrea: {}",
+                    "With no explicit temporal correspondence there is no resampling: {}",
                     mismatches.join("; ")
                 ),
             ));
         }
         if mask.frames_counted != source.frames_counted {
-            return Err(EntornoError::new(
+            return Err(EnvironmentError::new(
                 MASK_DURATION_MISMATCH,
                 format!(
-                    "La máscara tiene {} fotogramas y la fuente {}: duraciones distintas",
+                    "The mask has {} frames and the source {}: different durations",
                     mask.frames_counted, source.frames_counted
                 ),
             ));
         }
         if background.frames_counted != source.frames_counted {
-            return Err(EntornoError::new(
+            return Err(EnvironmentError::new(
                 BACKGROUND_DURATION_MISMATCH,
                 format!(
-                    "El fondo tiene {} fotogramas y la fuente {}: duraciones distintas",
+                    "The background has {} frames and the source {}: different durations",
                     background.frames_counted, source.frames_counted
                 ),
             ));
@@ -849,7 +837,7 @@ fn resolve_correspondence(
         output_fps_den,
     ) {
         return Err(invalid_correspondence(format!(
-            "La correspondencia declara salida a {} y la pedida es {}",
+            "The correspondence declares output at {} and the requested one is {}",
             rate_text(declared.output_fps_num, declared.output_fps_den),
             rate_text(output_fps_num, output_fps_den)
         )));
@@ -863,21 +851,21 @@ fn resolve_correspondence(
     }
     let inputs = [
         CorrespondenceInput {
-            label: "fuente",
+            label: "source",
             fps_num: source.fps_num,
             fps_den: source.fps_den,
             frames: source.frames_counted,
             pick: |e| e.source_frame,
         },
         CorrespondenceInput {
-            label: "máscara",
+            label: "mask",
             fps_num: mask.fps_num,
             fps_den: mask.fps_den,
             frames: mask.frames_counted,
             pick: |e| e.mask_frame,
         },
         CorrespondenceInput {
-            label: "fondo",
+            label: "background",
             fps_num: background.fps_num,
             fps_den: background.fps_den,
             frames: background.frames_counted,
@@ -888,7 +876,7 @@ fn resolve_correspondence(
     for (position, entry) in declared.entries.iter().enumerate() {
         if entry.output_frame != position as u32 {
             return Err(invalid_correspondence(format!(
-                "La correspondencia no es contigua: la fila {position} declara output_frame {}",
+                "The correspondence is not contiguous: row {position} declares output_frame {}",
                 entry.output_frame
             )));
         }
@@ -897,15 +885,15 @@ fn resolve_correspondence(
             let index = (input.pick)(entry);
             if index >= input.frames {
                 return Err(invalid_correspondence(format!(
-                    "La correspondencia apunta fuera de la {label}: \
-                     output_frame {} pide su fotograma {index} y solo hay {}",
+                    "The correspondence points outside {label}: \
+                     output_frame {} asks for its frame {index} and there are only {}",
                     entry.output_frame, input.frames
                 )));
             }
             if previous[slot].is_some_and(|prev| index < prev) {
                 return Err(invalid_correspondence(format!(
-                    "La correspondencia retrocede en la {label}: \
-                     output_frame {} pide su fotograma {index} tras {}",
+                    "The correspondence goes backwards in {label}: \
+                     output_frame {} asks for its frame {index} after {}",
                     entry.output_frame,
                     previous[slot].unwrap()
                 )));
@@ -918,9 +906,9 @@ fn resolve_correspondence(
                 0.5 * f64::from(input.fps_den.max(1)) / f64::from(input.fps_num.max(1)) + 1e-9;
             if error > tolerance {
                 return Err(invalid_correspondence(format!(
-                    "La correspondencia aleja la {label} de la salida: \
-                     output_frame {} ({} s) toma su fotograma {index} ({} s), \
-                     error {error:.6} s sobre la tolerancia de medio intervalo {tolerance:.6} s",
+                    "The correspondence strays {label} from the output: \
+                     output_frame {} ({} s) takes its frame {index} ({} s), \
+                     error {error:.6} s over the half-interval tolerance {tolerance:.6} s",
                     entry.output_frame,
                     seconds(entry.output_frame, output_fps_num, output_fps_den),
                     seconds(index, input.fps_num, input.fps_den)
@@ -954,22 +942,22 @@ fn resolve_correspondence(
     })
 }
 
-/// Comprobación de alineación de contenido aplicada a la máscara.
+/// Mask content-alignment check applied.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AlignmentCheck {
-    /// `alineada` si se midió y cuadró; `no_medible` si el contenido
-    /// no se deja medir así (manda geometría+conteo, declarado).
+    /// `alineada` if measured and matching; `no_medible` if the content
+    /// is not measurable this way (geometry+count rule, declared).
     pub status: String,
-    /// Fotogramas con centro medible en fuente y máscara.
+    /// Frames with measurable center in source and mask.
     pub frames_measured: u32,
-    /// Error medio de centro (px) en el desfase declarado (las
-    /// parejas de la correspondencia tal cual).
+    /// Mean center error (px) at the declared shift (the correspondence's
+    /// pairs as is).
     pub mean_center_error_px_at_declared_pairing: Option<f64>,
-    /// Tolerancia declarada del error medio, en píxeles.
+    /// Declared tolerance of the mean error, in pixels.
     pub tolerance_px: f64,
-    /// Desfase buscado `s` en `mascara[i+s]` que mejor encaja con
-    /// `fuente[i]`; 0 cuando la pareja declarada ya es la mejor.
+    /// Searched shift `s` in `mask[i+s]` best matching `source[i]`;
+    /// 0 when the declared pair is already the best.
     pub best_shift: i64,
 }
 
@@ -998,8 +986,8 @@ fn bbox_of(width: u32, height: u32, inside: impl Fn(usize, usize) -> bool) -> Op
     })
 }
 
-/// Centro del sujeto detectable: píxeles alejados de la referencia
-/// de las cuatro esquinas de la fuente (su fondo en este material).
+/// Center of the detectable subject: pixels far from the reference of
+/// the source's four corners (its background in this material).
 fn subject_center(frame: &[u8], width: u32, height: u32) -> Option<(f64, f64)> {
     let w = width as usize;
     let h = height as usize;
@@ -1028,8 +1016,7 @@ fn subject_center(frame: &[u8], width: u32, height: u32) -> Option<(f64, f64)> {
     })
 }
 
-/// Centro de la caja interior (gris >= umbral) de un fotograma de
-/// la máscara.
+/// Center of the interior box (gray >= threshold) of a mask frame.
 fn mask_center(frame: &[u8], width: u32, height: u32) -> Option<(f64, f64)> {
     let w = width as usize;
     bbox_of(width, height, |x, y| {
@@ -1037,9 +1024,9 @@ fn mask_center(frame: &[u8], width: u32, height: u32) -> Option<(f64, f64)> {
     })
 }
 
-/// Error medio de centro para las parejas de la correspondencia
-/// desplazando el índice de máscara en `shift`, sobre los
-/// fotogramas medibles en ambos lados. `None` si no hay pareja.
+/// Mean center error for the correspondence pairs shifting the mask
+/// index by `shift`, over frames measurable on both sides. `None` if
+/// there is no pair.
 fn mean_center_error(
     pairs: &[(u32, u32)],
     source_frames: &[Vec<u8>],
@@ -1068,10 +1055,10 @@ fn mean_center_error(
     (measured > 0).then(|| (total / f64::from(measured), measured))
 }
 
-/// Comprueba la alineación temporal de la máscara por contenido.
-/// Si el desfase declarado no cuadra pero otro desplazamiento
-/// buscado sí (o ninguno cuadra), rechaza nombrando el desfase
-/// medido. Si el contenido no es medible en ningún fotograma, lo
+/// Checks the mask's temporal alignment by content. If the declared
+/// shift does not match but another searched shift does (or none
+/// matches), it rejects naming the measured shift. If the content is
+/// not measurable in any frame, it declares it and invents no verdict.
 /// declara y no inventa un veredicto.
 fn check_mask_alignment(
     record: &CorrespondenceRecord,
@@ -1079,7 +1066,7 @@ fn check_mask_alignment(
     mask_frames: &[Vec<u8>],
     width: u32,
     height: u32,
-) -> Result<AlignmentCheck, EntornoError> {
+) -> Result<AlignmentCheck, EnvironmentError> {
     let pairs: Vec<(u32, u32)> = record
         .entries
         .iter()
@@ -1120,30 +1107,30 @@ fn check_mask_alignment(
     let (best_error, best_shift) = best.unwrap_or((f64::INFINITY, 0));
     let pairing = if best_shift < 0 {
         format!(
-            "mascara[i{best_shift}] encaja con fuente[i]; es decir, el contenido de mascara[i] corresponde a fuente[i+{}]",
+            "mask[i{best_shift}] matches source[i]; that is, the content of mask[i] corresponds to source[i+{}]",
             -best_shift
         )
     } else if best_shift > 0 {
         format!(
-            "mascara[i+{best_shift}] encaja con fuente[i]; es decir, el contenido de mascara[i] corresponde a fuente[i-{best_shift}]"
+            "mask[i+{best_shift}] matches source[i]; that is, the content of mask[i] corresponds to source[i-{best_shift}]"
         )
     } else {
-        "ningún desplazamiento buscado encaja mejor que el declarado".to_string()
+        "no searched shift matches better than the declared one".to_string()
     };
-    Err(EntornoError::new(
+    Err(EnvironmentError::new(
         MASK_MISALIGNED,
         format!(
-            "La máscara está desalineada respecto a la fuente: error medio de centro \
-             en la pareja declarada {error_zero:.2} px (tolerancia declarada \
-             {ALIGNMENT_CENTER_TOLERANCE_PX:.2} px, {measured} fotogramas medibles); \
-             mejor desfase buscado s={best_shift} con error {best_error:.2} px ({pairing})"
+            "The mask is misaligned with respect to the source: mean center error \
+             in the declared pair {error_zero:.2} px (declared tolerance \
+             {ALIGNMENT_CENTER_TOLERANCE_PX:.2} px, {measured} measurable frames); \
+             best searched shift s={best_shift} with error {best_error:.2} px ({pairing})"
         ),
     ))
 }
 
-/// Comparación por regiones de unos fotogramas candidatos contra
-/// la fuente y el fondo que manda la correspondencia: interior
-/// (máscara opaca) frente a la fuente y exterior frente a ambas.
+/// Region comparison of candidate frames against the source and the
+/// background ruled by the correspondence: interior (opaque mask)
+/// against the source and exterior against both.
 #[derive(Clone, Debug, Default)]
 struct RegionStats {
     interior_pixels: u64,
@@ -1223,103 +1210,103 @@ fn mae(abs_sum: u64, pixels: u64) -> f64 {
     }
 }
 
-/// Verificación de la composición con números: interior exacto
-/// antes de compresión y tras decodificar la salida; exterior
-/// cambiado respecto a la fuente y fiel al fondo nuevo tras
-/// decodificar; conteo de salida y alineación de la máscara.
+/// Composition verification in numbers: exact interior before compression
+/// and after decoding the output; exterior changed with respect to the
+/// source and faithful to the new background after decoding; output
+/// count and mask alignment.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Verification {
-    /// Fotogramas de salida contados decodificando el resultado.
+    /// Output frames counted by decoding the result.
     pub frames_output_counted: u32,
-    /// Píxeles interiores comparados (suma de las tres canales
-    /// aparte en los MAE: media por canal sobre esos píxeles).
+    /// Interior pixels compared (the three channels summed separately in
+    /// the MAEs: per-channel mean over those pixels).
     pub interior_pixels_compared: u64,
-    /// Interior exacto antes de compresión (compuesto en memoria
-    /// frente a la fuente decodificada).
+    /// Exact interior before compression (composed in memory against the
+    /// decoded source).
     pub interior_exact_before_compression: bool,
-    /// Píxeles interiores distintos de la fuente antes de comprimir.
+    /// Interior pixels differing from the source before compression.
     pub interior_pixels_differing_before_compression: u64,
-    /// Interior exacto tras decodificar la salida codificada.
+    /// Exact interior after decoding the encoded output.
     pub interior_exact_after_decode: bool,
-    /// Píxeles interiores distintos de la fuente tras decodificar.
+    /// Interior pixels differing from the source after decoding.
     pub interior_pixels_differing_after_decode: u64,
-    /// MAE por canal del interior tras decodificar (0..255).
+    /// Per-channel MAE of the interior after decoding (0..255).
     pub interior_mae_after_decode: f64,
-    /// Diferencia máxima por canal del interior tras decodificar.
+    /// Maximum per-channel difference of the interior after decoding.
     pub interior_max_abs_channel_diff_after_decode: u32,
-    /// Píxeles exteriores comparados.
+    /// Exterior pixels compared.
     pub exterior_pixels_compared: u64,
-    /// Exterior distinto de la fuente tras decodificar: el fondo
-    /// cambió de verdad (cuenta completa en el material sintético).
+    /// Exterior differing from the source after decoding: the background
+    /// really changed (full count in the synthetic material).
     pub exterior_pixels_differing_from_source_after_decode: u64,
-    /// MAE por canal del exterior frente a la fuente tras decodificar.
+    /// Per-channel MAE of the exterior against the source after decoding.
     pub exterior_mae_vs_source_after_decode: f64,
-    /// Exterior fiel al fondo nuevo tras decodificar.
+    /// Exterior faithful to the new background after decoding.
     pub exterior_exact_vs_background_after_decode: bool,
-    /// Píxeles exteriores distintos del fondo nuevo tras decodificar.
+    /// Exterior pixels differing from the new background after decoding.
     pub exterior_pixels_differing_from_background_after_decode: u64,
-    /// MAE por canal del exterior frente al fondo tras decodificar.
+    /// Per-channel MAE of the exterior against the background after decoding.
     pub exterior_mae_vs_background_after_decode: f64,
-    /// Hubo cambio de fondo medible (algún píxel exterior difiere).
+    /// Measurable background change happened (some exterior pixel differs).
     pub background_changed: bool,
-    /// Comprobación de alineación de contenido de la máscara.
+    /// Mask content-alignment check.
     pub alignment: AlignmentCheck,
 }
 
-/// Informe de la composición local: cita siempre procedencia y
-/// licencia del material fuente, la correspondencia aplicada con
-/// sus números y la verificación por regiones. El artefacto es
-/// interno (`composicion_local_interna`): salir al exterior exige
-/// la operación de exportación y su permiso.
+/// Local composition report: always cites source material provenance
+/// and license, the applied correspondence with its numbers and the
+/// region verification. The artifact is internal
+/// (`composicion_local_interna`): leaving to the exterior requires the
+/// export operation and its permission.
 #[derive(Clone, Debug, Serialize)]
 pub struct CompositionReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Clasificación del artefacto: siempre interna en local.
+    /// Artifact classification: always internal locally.
     pub classification: &'static str,
-    /// Si la licencia del material autoriza el uso externo (la
-    /// composición local existe igual, marcada interna).
+    /// Whether the material's license authorizes external use (the local
+    /// composition exists anyway, marked internal).
     pub external_export_authorized: bool,
-    /// Material fuente medido, con procedencia y licencia.
+    /// Measured source material, with provenance and license.
     pub source: MeasuredMaterial,
-    /// Huella Blake3 de la fuente antes de componer.
+    /// Blake3 hash of the source before composing.
     pub source_blake3_before: String,
-    /// Huella Blake3 de la fuente después de componer.
+    /// Blake3 hash of the source after composing.
     pub source_blake3_after: String,
-    /// El original quedó intacto (huellas idénticas).
+    /// The original stayed intact (identical hashes).
     pub original_intact: bool,
-    /// Máscara proporcionada medida.
+    /// Measured provided mask.
     pub mask: MeasuredClip,
-    /// Fondo nuevo medido.
+    /// Measured new background.
     pub background: MeasuredClip,
-    /// Ancho de la composición en píxeles.
+    /// Width of the composition in pixels.
     pub width: u32,
-    /// Alto de la composición en píxeles.
+    /// Height of the composition in pixels.
     pub height: u32,
-    /// Numerador de la tasa de salida.
+    /// Numerator of the output rate.
     pub output_fps_num: u32,
-    /// Denominador de la tasa de salida.
+    /// Denominator of the output rate.
     pub output_fps_den: u32,
-    /// Códec de la salida codificada sin pérdida (`h264` RGB).
+    /// Codec of the losslessly encoded output (`h264` RGB).
     pub output_codec_name: String,
-    /// Solo el nombre del clip compuesto publicado.
+    /// Only the name of the published composite clip.
     pub output_file_name: String,
-    /// Huella Blake3 del clip compuesto publicado.
+    /// Blake3 hash of the published composite clip.
     pub output_blake3: String,
-    /// Solo el nombre del informe lateral publicado junto al clip.
+    /// Only the name of the sidecar report published next to the clip.
     pub sidecar_file_name: String,
-    /// Correspondencia fotograma a fotograma aplicada.
+    /// Applied frame-by-frame correspondence.
     pub correspondence: CorrespondenceRecord,
-    /// Verificación por regiones con conteos y MAE.
+    /// Region verification with counts and MAE.
     pub verification: Verification,
-    /// Ruta del clip compuesto para la operación de exportación;
-    /// no sale en el JSON (sin rutas de máquina en informes).
+    /// Path of the composite clip for the export operation;
+    /// not in the JSON (no machine paths in reports).
     #[serde(skip)]
     pub output_path: PathBuf,
 }
 
-/// Informe lateral de la composición: `<destino>.entorno.json`.
+/// Composition sidecar report: `<destination>.entorno.json`.
 fn composition_path_for(dest: &Path) -> PathBuf {
     match dest.file_stem().and_then(|s| s.to_str()) {
         Some(stem) => dest.with_file_name(format!("{stem}.entorno.json")),
@@ -1327,7 +1314,7 @@ fn composition_path_for(dest: &Path) -> PathBuf {
     }
 }
 
-/// Informe lateral de la exportación: `<destino>.entorno-export.json`.
+/// Export sidecar report: `<destination>.entorno-export.json`.
 fn export_path_for(dest: &Path) -> PathBuf {
     match dest.file_stem().and_then(|s| s.to_str()) {
         Some(stem) => dest.with_file_name(format!("{stem}.entorno-export.json")),
@@ -1335,56 +1322,58 @@ fn export_path_for(dest: &Path) -> PathBuf {
     }
 }
 
-/// Copia a un destino nuevo sin parciales (SAI-040): copia sobre
-/// un temporal del mismo directorio y publicación por enlace
-/// (`crate::publish`), así un fallo a mitad no deja una copia
-/// incompleta ocupando el nombre final.
-fn copy_create_new(src: &Path, dest: &Path) -> Result<(), EntornoError> {
-    let mut input = fs::File::open(src).map_err(|e| {
-        io_err(format!(
-            "No se puede leer {} para copiarlo: {e}",
-            src.display()
-        ))
-    })?;
+/// Copy to a new destination with no partials (SAI-040): copy onto a
+/// temporary in the same directory and publication by link
+/// (`crate::publish`), so a mid-copy failure leaves no incomplete copy
+/// occupying the final name.
+fn copy_create_new(src: &Path, dest: &Path) -> Result<(), EnvironmentError> {
+    let mut input = fs::File::open(src)
+        .map_err(|e| io_err(format!("Cannot read {} to copy it: {e}", src.display())))?;
     crate::publish::publish_new(dest, |out| {
         std::io::copy(&mut input, out)?;
         Ok(())
     })
     .map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
-            EntornoError::new(
+            EnvironmentError::new(
                 DESTINATION_EXISTS,
-                format!("El destino {} ya existe y no se toca", dest.display()),
+                format!(
+                    "The destination {} already exists and is not touched",
+                    dest.display()
+                ),
             )
         } else {
-            io_err(format!("Escribiendo {}: {e}", dest.display()))
+            io_err(format!("Writing {}: {e}", dest.display()))
         }
     })
 }
 
-/// Publica un informe JSON en destino nuevo sin parciales
-/// (SAI-040, vía `crate::publish`): un fallo a mitad retira el
-/// temporal y nunca deja un informe roto ocupando el nombre.
-fn write_json_create_new(path: &Path, value: &impl Serialize) -> Result<(), EntornoError> {
+/// Publishes a JSON report to a new destination with no partials
+/// (SAI-040, via `crate::publish`): a mid-write failure removes the
+/// temporary and never leaves a broken report occupying the name.
+fn write_json_create_new(path: &Path, value: &impl Serialize) -> Result<(), EnvironmentError> {
     crate::publish::publish_new(path, |out| {
         serde_json::to_writer_pretty(&mut *out, value).map_err(std::io::Error::from)?;
         out.write_all(b"\n")
     })
     .map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
-            EntornoError::new(
+            EnvironmentError::new(
                 DESTINATION_EXISTS,
-                format!("El informe {} ya existe y no se toca", path.display()),
+                format!(
+                    "The report {} already exists and is not touched",
+                    path.display()
+                ),
             )
         } else {
-            io_err(format!("Escribiendo {}: {e}", path.display()))
+            io_err(format!("Writing {}: {e}", path.display()))
         }
     })
 }
 
-/// Codifica fotogramas crudos RGB a un MP4 sin pérdida
-/// (`libx264rgb`, qp 0): decodificarlo reproduce los píxeles
-/// compuestos tal cual, sin deriva que declarar.
+/// Encodes raw RGB frames to a lossless MP4 (`libx264rgb`, qp 0):
+/// decoding it reproduces the composed pixels as is, with no drift
+/// to declare.
 #[allow(clippy::too_many_arguments)]
 fn encode_rgb_frames(
     frames: &[Vec<u8>],
@@ -1393,7 +1382,7 @@ fn encode_rgb_frames(
     fps_num: u32,
     fps_den: u32,
     dest: &Path,
-) -> Result<(), EntornoError> {
+) -> Result<(), EnvironmentError> {
     let rate = format!("{fps_num}/{}", fps_den.max(1));
     let size = format!("{width}x{height}");
     let mut child = Command::new("ffmpeg")
@@ -1426,33 +1415,33 @@ fn encode_rgb_frames(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| {
-            EntornoError::new(
+            EnvironmentError::new(
                 DECODER_UNAVAILABLE,
-                format!("No se puede lanzar el codificador externo: {e}"),
+                format!("Cannot launch the external encoder: {e}"),
             )
         })?;
     {
-        let mut stdin = child.stdin.take().expect("stdin del codificador");
+        let mut stdin = child.stdin.take().expect("encoder stdin");
         for frame in frames {
             if let Err(e) = stdin.write_all(frame) {
                 let _ = child.kill();
-                return Err(EntornoError::new(
+                return Err(EnvironmentError::new(
                     ENCODER_FAILED,
-                    format!("El codificador cerró su entrada antes de tiempo: {e}"),
+                    format!("The encoder closed its input early: {e}"),
                 ));
             }
         }
     }
     let out = child
         .wait_with_output()
-        .map_err(|e| io_err(format!("Esperando al codificador externo: {e}")))?;
+        .map_err(|e| io_err(format!("Waiting for the external encoder: {e}")))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let tail: Vec<&str> = err.lines().rev().take(3).collect();
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             ENCODER_FAILED,
             format!(
-                "El codificador sin pérdida falló: {}",
+                "The lossless encoder failed: {}",
                 tail.iter().rev().cloned().collect::<Vec<_>>().join(" | ")
             ),
         ));
@@ -1460,9 +1449,9 @@ fn encode_rgb_frames(
     Ok(())
 }
 
-/// Codifica lo compuesto, lo reverifica decodificándolo y solo
-/// entonces publica clip e informe en destinos nuevos. El temporal
-/// vive junto al destino y lo retira quien llama siempre.
+/// Encodes the composite, reverifies it by decoding and only then
+/// publishes clip and report to new destinations. The temporary lives
+/// next to the destination and the caller always removes it.
 #[allow(clippy::too_many_arguments)]
 fn encode_verify_publish(
     composed: &[Vec<u8>],
@@ -1482,12 +1471,12 @@ fn encode_verify_publish(
     output_fps_num: u32,
     output_fps_den: u32,
     tmp_clip: &Path,
-) -> Result<CompositionReport, EntornoError> {
+) -> Result<CompositionReport, EnvironmentError> {
     if before.interior_not_source != 0 {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             INTERIOR_NOT_PRESERVED,
             format!(
-                "La composición en memoria ya difiere de la fuente en {} píxeles interiores",
+                "The in-memory composition already differs from the source in {} interior pixels",
                 before.interior_not_source
             ),
         ));
@@ -1510,10 +1499,10 @@ fn encode_verify_publish(
             output_fps_den,
         )
     {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             ENCODER_FAILED,
             format!(
-                "La salida codificada no cuadra con lo compuesto: {}x{} a {} frente a {}x{} a {}",
+                "The encoded output does not match the composite: {}x{} at {} against {}x{} at {}",
                 probed.width,
                 probed.height,
                 rate_text(probed.fps_num, probed.fps_den),
@@ -1523,12 +1512,12 @@ fn encode_verify_publish(
             ),
         ));
     }
-    let decoded = decode_frames(tmp_clip, probed.width, probed.height, "rgb24", "la salida")?;
+    let decoded = decode_frames(tmp_clip, probed.width, probed.height, "rgb24", "the output")?;
     if decoded.len() != record.entries.len() {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             ENCODER_FAILED,
             format!(
-                "La salida codificada tiene {} fotogramas y la correspondencia {}",
+                "The encoded output has {} frames and the correspondence {}",
                 decoded.len(),
                 record.entries.len()
             ),
@@ -1542,11 +1531,11 @@ fn encode_verify_publish(
         &record,
     );
     if after.interior_not_source != 0 {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             INTERIOR_NOT_PRESERVED,
             format!(
-                "Tras decodificar la salida, {} píxeles interiores difieren de la fuente \
-                 (MAE por canal {:.6}, máximo {}): la codificación sin pérdida declarada no se cumplió",
+                "After decoding the output, {} interior pixels differ from the source \
+                 (per-channel MAE {:.6}, maximum {}): the declared lossless encoding was not met",
                 after.interior_not_source,
                 mae(after.interior_abs_sum_vs_source, after.interior_pixels),
                 after.interior_max_abs_vs_source
@@ -1554,11 +1543,11 @@ fn encode_verify_publish(
         ));
     }
     if after.exterior_not_background != 0 {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             ENCODER_FAILED,
             format!(
-                "Tras decodificar la salida, {} píxeles exteriores difieren del fondo nuevo \
-                 (MAE por canal {:.6}): la codificación sin pérdida declarada no se cumplió",
+                "After decoding the output, {} exterior pixels differ from the new background \
+                 (per-channel MAE {:.6}): the declared lossless encoding was not met",
                 after.exterior_not_background,
                 mae(after.exterior_abs_sum_vs_background, after.exterior_pixels)
             ),
@@ -1566,9 +1555,9 @@ fn encode_verify_publish(
     }
     let (source_after, _) = hash_file(source_path)?;
     if source_after != source_before {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             HASH_MISMATCH,
-            "La fuente cambió durante la composición: su huella final no coincide con la inicial",
+            "The source changed during composition: its final hash does not match the initial one",
         ));
     }
     let (output_blake3, _) = hash_file(tmp_clip)?;
@@ -1627,17 +1616,17 @@ fn encode_verify_publish(
 
 impl MeasuredMaterial {
     fn external_authorized(&self) -> bool {
-        self.license.as_ref().is_some_and(|l| l.permite_uso_externo)
+        self.license.as_ref().is_some_and(|l| l.allows_external_use)
     }
 }
 
-/// Compone en local conservando el interior opaco de la fuente
-/// (definido por la máscara proporcionada) sobre un fondo nuevo.
-/// Lee fuente, máscara y fondo; nunca los escribe. Publica el clip
-/// compuesto y su informe en destinos nuevos, verificados antes de
-/// publicar (interior exacto antes de compresión y tras
-/// decodificar, exterior fiel al fondo, conteo y sincronía según
-/// la correspondencia). Todo rechazo nombra qué choca contra qué y
+/// Composes locally keeping the source's opaque interior (defined by the
+/// provided mask) over a new background. Reads source, mask and
+/// background; never writes them. Publishes the composite clip and its
+/// report to new destinations, verified before publishing (exact
+/// interior before compression and after decoding, exterior faithful to
+/// the background, count and synchrony per the correspondence). Every
+/// rejection names what clashes with what and leaves no output file.
 /// no deja fichero de salida.
 pub fn compose(
     source: &Material,
@@ -1647,43 +1636,43 @@ pub fn compose(
     output_fps_num: u32,
     output_fps_den: u32,
     correspondence: Option<&TemporalCorrespondence>,
-) -> Result<CompositionReport, EntornoError> {
+) -> Result<CompositionReport, EnvironmentError> {
     source.validate()?;
     if output_fps_num == 0 || output_fps_den == 0 {
-        return Err(invalid("La tasa de salida debe ser positiva"));
+        return Err(invalid("The output rate must be positive"));
     }
     if dest.exists() {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             DESTINATION_EXISTS,
-            format!("El destino {} ya existe y no se toca", dest.display()),
+            format!(
+                "The destination {} already exists and is not touched",
+                dest.display()
+            ),
         ));
     }
     let sidecar_path = composition_path_for(dest);
     if sidecar_path.exists() {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             DESTINATION_EXISTS,
             format!(
-                "El informe {} ya existe y no se toca",
+                "The report {} already exists and is not touched",
                 sidecar_path.display()
             ),
         ));
     }
     for (label, path) in [
-        ("La fuente", source.path.as_path()),
-        ("La máscara", mask_path),
-        ("El fondo", background_path),
+        ("The source", source.path.as_path()),
+        ("The mask", mask_path),
+        ("The background", background_path),
     ] {
         if !path.is_file() {
-            return Err(invalid(format!(
-                "{label} {} no es un fichero",
-                path.display()
-            )));
+            return Err(invalid(format!("{label} {} is not a file", path.display())));
         }
     }
     let (source_before, source_bytes) = hash_file(&source.path)?;
     let source_probed = probe_clip(&source.path)?;
     let (width, height) = (source_probed.width, source_probed.height);
-    let source_frames = decode_frames(&source.path, width, height, "rgb24", "la fuente")?;
+    let source_frames = decode_frames(&source.path, width, height, "rgb24", "the source")?;
     let source_measured = MeasuredMaterial {
         file_name: file_name(&source.path),
         blake3: source_before.clone(),
@@ -1698,27 +1687,28 @@ pub fn compose(
     };
     let mask_probed = probe_clip(mask_path)?;
     if mask_probed.width != width || mask_probed.height != height {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             MASK_GEOMETRY_MISMATCH,
             format!(
-                "La máscara mide {}x{} y la fuente {}x{}: geometrías distintas",
+                "The mask measures {}x{} and the source {}x{}: different geometries",
                 mask_probed.width, mask_probed.height, width, height
             ),
         ));
     }
-    let mask_frames = decode_frames(mask_path, width, height, "gray", "la máscara")?;
+    let mask_frames = decode_frames(mask_path, width, height, "gray", "the mask")?;
     let mask_measured = measured_clip(mask_path, &mask_probed, mask_frames.len() as u32)?;
     let background_probed = probe_clip(background_path)?;
     if background_probed.width != width || background_probed.height != height {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             BACKGROUND_GEOMETRY_MISMATCH,
             format!(
-                "El fondo mide {}x{} y la fuente {}x{}: geometrías distintas",
+                "The background measures {}x{} and the source {}x{}: different geometries",
                 background_probed.width, background_probed.height, width, height
             ),
         ));
     }
-    let background_frames = decode_frames(background_path, width, height, "rgb24", "el fondo")?;
+    let background_frames =
+        decode_frames(background_path, width, height, "rgb24", "the background")?;
     let background_measured = measured_clip(
         background_path,
         &background_probed,
@@ -1733,9 +1723,9 @@ pub fn compose(
         correspondence,
     )?;
     let alignment = check_mask_alignment(&record, &source_frames, &mask_frames, width, height)?;
-    // Composición en memoria, píxel a píxel: interior opaco de la
-    // fuente, exterior del fondo. Exacta antes de compresión por
-    // construcción; la verificación de abajo la mide igual.
+    // In-memory composition, pixel by pixel: opaque interior of the
+    // source, exterior of the background. Exact before compression by
+    // construction; the verification below measures it equally.
     let mut composed: Vec<Vec<u8>> = Vec::with_capacity(record.entries.len());
     for entry in &record.entries {
         let source_frame = &source_frames[entry.source_frame as usize];
@@ -1765,7 +1755,7 @@ pub fn compose(
         .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
     let mut tmp_dir: Option<PathBuf> = None;
     for i in 0..1000u32 {
-        let candidate = dest_dir.join(format!(".entorno-tmp-{}-{i}", std::process::id()));
+        let candidate = dest_dir.join(format!(".environment-tmp-{}-{i}", std::process::id()));
         match fs::create_dir(&candidate) {
             Ok(()) => {
                 tmp_dir = Some(candidate);
@@ -1774,16 +1764,18 @@ pub fn compose(
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => {
                 return Err(io_err(format!(
-                    "Creando el temporal junto a {}: {e}",
+                    "Creating the temporary next to {}: {e}",
                     dest.display()
                 )));
             }
         }
     }
     let Some(tmp_dir) = tmp_dir else {
-        return Err(io_err("No queda un nombre temporal libre junto al destino"));
+        return Err(io_err(
+            "No free temporary name remains next to the destination",
+        ));
     };
-    let tmp_clip = tmp_dir.join("compuesto.mp4");
+    let tmp_clip = tmp_dir.join("composite.mp4");
     let outcome = encode_verify_publish(
         &composed,
         &before,
@@ -1807,128 +1799,131 @@ pub fn compose(
     outcome
 }
 
-/// Informe de la exportación para uso externo: cita procedencia y
-/// licencia del material fuente tal cual quedaron registradas en
-/// la composición, con las huellas del compuesto y de la copia.
+/// External-use export report: cites source material provenance and
+/// license as registered in the composition, with the composite's
+/// and the copy's hashes.
 #[derive(Clone, Debug, Serialize)]
 pub struct ExternalExportReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Clasificación del artefacto: exportación externa.
+    /// Artifact classification: external export.
     pub classification: &'static str,
-    /// Solo el nombre del fichero fuente del material.
+    /// Only the source material file name.
     pub source_file_name: String,
-    /// Procedencia declarada del material.
+    /// Declared provenance of the material.
     pub provenance: Provenance,
-    /// Licencia registrada que autoriza esta exportación.
+    /// Registered license authorizing this export.
     pub license: License,
-    /// Solo el nombre del clip compuesto en local.
+    /// Only the name of the locally composed clip.
     pub composition_file_name: String,
-    /// Huella Blake3 del clip compuesto exportado.
+    /// Blake3 hash of the exported composite clip.
     pub composition_blake3: String,
-    /// Solo el nombre del fichero exportado.
+    /// Only the exported file name.
     pub exported_file_name: String,
-    /// Huella Blake3 del fichero exportado (la misma copia).
+    /// Blake3 hash of the exported file (the same copy).
     pub exported_blake3: String,
-    /// Fotogramas contados decodificando la copia exportada.
+    /// Frames counted by decoding the exported copy.
     pub frames_counted: u32,
-    /// Ancho del material exportado en píxeles.
+    /// Width of the exported material in pixels.
     pub width: u32,
-    /// Alto del material exportado en píxeles.
+    /// Height of the exported material in pixels.
     pub height: u32,
-    /// Numerador de la tasa del material exportado.
+    /// Numerator of the exported material's rate.
     pub fps_num: u32,
-    /// Denominador de la tasa del material exportado.
+    /// Denominator of the exported material's rate.
     pub fps_den: u32,
-    /// Solo el nombre del informe lateral publicado.
+    /// Only the name of the published sidecar report.
     pub sidecar_file_name: String,
 }
 
-/// Exporta el compuesto para uso externo si la licencia registrada
-/// del material lo autoriza. Sin licencia, o con permiso solo
-/// local, se niega con motivo y sin crear ningún fichero. Con
-/// autorización, verifica la huella del compuesto, copia a un
-/// destino nuevo (`create_new`), cuenta los fotogramas de la copia
-/// con el método de `recibida` y publica el informe citando
+/// Exports the composite for external use if the material's registered
+/// license authorizes it. With no license, or local-only permission, it
+/// refuses with reason and creates no file. With authorization, it
+/// verifies the composite's hash, copies to a new destination
+/// (`create_new`), counts the copy's frames with `received`'s method
+/// and publishes the report citing provenance and license.
 /// procedencia y licencia.
 pub fn export_for_external_use(
     report: &CompositionReport,
     dest: &Path,
-) -> Result<ExternalExportReport, EntornoError> {
+) -> Result<ExternalExportReport, EnvironmentError> {
     let Some(license) = &report.source.license else {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             EXTERNAL_EXPORT_NOT_AUTHORIZED,
             format!(
-                "La fuente {} no tiene licencia/autorización registrada: \
-                 la exportación para uso externo está deshabilitada; \
-                 la composición queda solo para uso local interno",
+                "The source {} has no registered license/authorization: \
+                 external-use export is disabled; \
+                 the composition stays for internal local use only",
                 report.source.file_name
             ),
         ));
     };
-    if !license.permite_uso_externo {
-        return Err(EntornoError::new(
+    if !license.allows_external_use {
+        return Err(EnvironmentError::new(
             EXTERNAL_EXPORT_NOT_AUTHORIZED,
             format!(
-                "La licencia registrada de la fuente {} («{}», declarada por {}) \
-                 no autoriza el uso externo: la exportación está deshabilitada; \
-                 la composición queda solo para uso local interno",
+                "The registered license of the source {} (\"{}\", declared by {}) \
+                 does not authorize external use: export is disabled; \
+                 the composition stays for internal local use only",
                 report.source.file_name, license.license, license.declared_by
             ),
         ));
     }
     if dest.exists() {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             DESTINATION_EXISTS,
-            format!("El destino {} ya existe y no se toca", dest.display()),
+            format!(
+                "The destination {} already exists and is not touched",
+                dest.display()
+            ),
         ));
     }
     let sidecar_path = export_path_for(dest);
     if sidecar_path.exists() {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             DESTINATION_EXISTS,
             format!(
-                "El informe {} ya existe y no se toca",
+                "The report {} already exists and is not touched",
                 sidecar_path.display()
             ),
         ));
     }
     if !report.output_path.is_file() {
         return Err(invalid(format!(
-            "El compuesto {} no es un fichero: no hay nada que exportar",
+            "The composite {} is not a file: there is nothing to export",
             report.output_path.display()
         )));
     }
     let (composition_hash, _) = hash_file(&report.output_path)?;
     if composition_hash != report.output_blake3 {
-        return Err(EntornoError::new(
+        return Err(EnvironmentError::new(
             HASH_MISMATCH,
             format!(
-                "El compuesto {} ya no coincide con la huella de su informe ({})",
+                "The composite {} no longer matches its report's hash ({})",
                 report.output_file_name, report.output_blake3
             ),
         ));
     }
     copy_create_new(&report.output_path, dest)?;
-    let rollback = |e: EntornoError| {
+    let rollback = |e: EnvironmentError| {
         let _ = fs::remove_file(dest);
         e
     };
     let (exported_blake3, _) = hash_file(dest).map_err(rollback)?;
     if exported_blake3 != report.output_blake3 {
-        return Err(rollback(EntornoError::new(
+        return Err(rollback(EnvironmentError::new(
             HASH_MISMATCH,
-            "La copia exportada no coincide con la huella del compuesto",
+            "The exported copy does not match the composite's hash",
         )));
     }
     let counted = received::frame_fingerprints(dest)
         .map_err(|e| rollback(from_received(e)))?
         .len() as u32;
     if counted != report.verification.frames_output_counted {
-        return Err(rollback(EntornoError::new(
+        return Err(rollback(EnvironmentError::new(
             ENCODER_FAILED,
             format!(
-                "La copia exportada tiene {counted} fotogramas y el compuesto {}",
+                "The exported copy has {counted} frames and the composite {}",
                 report.verification.frames_output_counted
             ),
         )));
@@ -1964,9 +1959,9 @@ mod tests {
 
     static SEQ: AtomicU32 = AtomicU32::new(0);
 
-    /// Temporal de pruebas dentro del worktree (bajo `target/`,
-    /// ignorado por git): `/tmp` no se toca y al cerrar el ámbito
-    /// la carpeta se borra siempre, también si una aserción falla.
+    /// Test temporary inside the worktree (under `target/`, ignored by
+    /// git): `/tmp` is not touched and on scope close the folder is
+    /// always removed, also if an assertion fails.
     struct TestDir {
         path: PathBuf,
     }
@@ -2003,15 +1998,14 @@ mod tests {
     const SUBJ_H: u32 = 36;
     const SUBJ_Y: u32 = 30;
 
-    /// X del rectángulo sujeto en su propio fotograma `index`:
-    /// se desplaza 1 px por fotograma, así un desfase de máscara se
-    /// lee como píxeles de centro.
+    /// X of the subject rectangle in its own frame `index`: it shifts
+    /// 1 px per frame, so a mask offset reads as center pixels.
     fn subj_x(index: usize) -> u32 {
         8 + index as u32
     }
 
-    /// Fuente sintética: fondo gris uniforme y un rectángulo sujeto
-    /// con patrón propio en movimiento sobre él.
+    /// Synthetic source: uniform gray background and a moving subject
+    /// rectangle with its own pattern over it.
     fn source_frame(index: usize) -> Vec<u8> {
         let mut frame = vec![0u8; (W * H * 3) as usize];
         for y in 0..H {
@@ -2037,8 +2031,8 @@ mod tests {
         (0..count).map(source_frame).collect()
     }
 
-    /// Máscara proporcionada: blanco exacto sobre el sujeto (con
-    /// el desplazamiento `shift` si se pide), negro fuera.
+    /// Provided mask: exact white over the subject (with the `shift`
+    /// displacement if requested), black outside.
     fn mask_frame(index: usize, shift: i64, count: usize) -> Vec<u8> {
         let effective = (index as i64 + shift).clamp(0, count.saturating_sub(1) as i64) as usize;
         let mut frame = vec![0u8; (W * H * 3) as usize];
@@ -2057,8 +2051,8 @@ mod tests {
         (0..count).map(|i| mask_frame(i, shift, count)).collect()
     }
 
-    /// Fondo nuevo: azul verdoso con variación por píxel y tiempo,
-    /// distinto de la fuente en todos los píxeles exteriores.
+    /// New background: teal with per-pixel and per-time variation,
+    /// different from the source in every exterior pixel.
     fn background_frame(index: usize) -> Vec<u8> {
         let mut frame = vec![0u8; (W * H * 3) as usize];
         for y in 0..H {
@@ -2076,7 +2070,7 @@ mod tests {
         (0..count).map(background_frame).collect()
     }
 
-    /// Escribe fotogramas RGB como MP4 sin pérdida con FFmpeg real.
+    /// Writes RGB frames as lossless MP4 with real FFmpeg.
     fn write_video(path: &Path, frames: &[Vec<u8>], width: u32, height: u32, fps: u32) {
         let rate = fps.to_string();
         let size = format!("{width}x{height}");
@@ -2119,7 +2113,7 @@ mod tests {
         let out = child.wait_with_output().unwrap();
         assert!(
             out.status.success(),
-            "ffmpeg escribiendo {}: {}",
+            "ffmpeg writing {}: {}",
             path.display(),
             String::from_utf8_lossy(&out.stderr)
         );
@@ -2135,16 +2129,16 @@ mod tests {
 
     fn license_local() -> License {
         License {
-            license: "sintetico-propio; solo uso local".to_string(),
-            permite_uso_externo: false,
+            license: "own-synthetic; local use only".to_string(),
+            allows_external_use: false,
             declared_by: "prueba-sai030".to_string(),
         }
     }
 
     fn license_external() -> License {
         License {
-            license: "sintetico-propio; uso externo permitido".to_string(),
-            permite_uso_externo: true,
+            license: "own-synthetic; external use allowed".to_string(),
+            allows_external_use: true,
             declared_by: "prueba-sai030".to_string(),
         }
     }
@@ -2153,7 +2147,7 @@ mod tests {
         Material::new(
             path,
             Provenance {
-                origin: "sintetico-propio-sai030".to_string(),
+                origin: "own-synthetic-sai030".to_string(),
                 declared_by: "prueba-sai030".to_string(),
             },
             license,
@@ -2161,22 +2155,18 @@ mod tests {
         .unwrap()
     }
 
-    /// Oráculo independiente del informe: decodifica la salida y
-    /// la compara píxel a píxel contra los arrays generados por la
-    /// prueba (interior contra la fuente generada, exterior contra
-    /// el fondo generado), con el índice que manda la tabla.
+    /// Independent oracle of the report: decodes the output and compares
+    /// it pixel by pixel against the arrays generated by the test
+    /// (interior against the generated source, exterior against the
+    /// generated background), with the table's index ruling.
     fn assert_output_pixels(
         dest: &Path,
         source: &[Vec<u8>],
         background: &[Vec<u8>],
         mapping: &[usize],
     ) {
-        let decoded = decode_frames(dest, W, H, "rgb24", "la salida (prueba)").unwrap();
-        assert_eq!(
-            decoded.len(),
-            mapping.len(),
-            "conteo de salida decodificado"
-        );
+        let decoded = decode_frames(dest, W, H, "rgb24", "the output (test)").unwrap();
+        assert_eq!(decoded.len(), mapping.len(), "decoded output count");
         for (position, &source_index) in mapping.iter().enumerate() {
             for y in 0..H {
                 for x in 0..W {
@@ -2192,46 +2182,50 @@ mod tests {
                     assert_eq!(
                         &decoded[position][at..at + 3],
                         expected,
-                        "salida F{position} píxel ({x},{y}) interior={interior}"
+                        "output F{position} pixel ({x},{y}) interior={interior}"
                     );
                 }
             }
         }
     }
 
-    /// AC1+AC3 felices: 72 fotogramas a 24 fps con sincronía
-    /// identidad, interior opaco exacto antes de compresión y tras
-    /// decodificar la salida sin pérdida, fondo cambiado en todos
-    /// los píxeles exteriores y fiel al fondo nuevo, procedencia y
-    /// licencia citadas, y las tres entradas intactas.
+    /// Happy AC1+AC3: 72 frames at 24 fps with identity synchrony, exact
+    /// opaque interior before compression and after decoding the lossless
+    /// output, background changed in every exterior pixel and faithful to
+    /// the new background, provenance and license cited, and all three
+    /// inputs intact.
     #[test]
-    fn ac1_interior_exacto_fondo_cambiado_72_a_24fps() {
+    fn ac1_exact_interior_changed_background_72_at_24fps() {
         if !ffmpeg_present() {
             return;
         }
         let dir = TestDir::new("ac1");
-        let fuente = dir.path.join("fuente.mp4");
-        let mascara = dir.path.join("mascara.mp4");
-        let fondo = dir.path.join("fondo.mp4");
+        let source_path = dir.path.join("source.mp4");
+        let mask_path = dir.path.join("mask.mp4");
+        let background_path = dir.path.join("background.mp4");
         let source = source_frames(72);
         let background = background_frames(72);
-        write_video(&fuente, &source, W, H, 24);
-        write_video(&mascara, &mask_frames(72, 0), W, H, 24);
-        write_video(&fondo, &background, W, H, 24);
-        let hashes_before = (hash_of(&fuente), hash_of(&mascara), hash_of(&fondo));
-        let mat = material(&fuente, Some(license_local()));
+        write_video(&source_path, &source, W, H, 24);
+        write_video(&mask_path, &mask_frames(72, 0), W, H, 24);
+        write_video(&background_path, &background, W, H, 24);
+        let hashes_before = (
+            hash_of(&source_path),
+            hash_of(&mask_path),
+            hash_of(&background_path),
+        );
+        let mat = material(&source_path, Some(license_local()));
         let measured = measure_material(&mat).unwrap();
         assert_eq!(measured.frames_counted, 72);
         assert_eq!((measured.width, measured.height), (W, H));
         assert_eq!((measured.fps_num, measured.fps_den), (24, 1));
-        assert_eq!(measured.provenance.origin, "sintetico-propio-sai030");
+        assert_eq!(measured.provenance.origin, "own-synthetic-sai030");
         assert_eq!(
             measured.license.as_ref().unwrap().license,
-            "sintetico-propio; solo uso local"
+            "own-synthetic; local use only"
         );
 
-        let dest = dir.path.join("compuesto.mp4");
-        let report = compose(&mat, &mascara, &fondo, &dest, 24, 1, None).unwrap();
+        let dest = dir.path.join("composite.mp4");
+        let report = compose(&mat, &mask_path, &background_path, &dest, 24, 1, None).unwrap();
         assert_eq!(report.schema, COMPOSITION_SCHEMA);
         assert_eq!(report.classification, LOCAL_CLASSIFICATION);
         assert!(!report.external_export_authorized);
@@ -2278,12 +2272,12 @@ mod tests {
         );
         assert_eq!(v.alignment.best_shift, 0);
 
-        // Oráculo independiente: píxeles contra los arrays generados.
+        // Independent oracle: pixels against the generated arrays.
         let identity: Vec<usize> = (0..72).collect();
         assert_output_pixels(&dest, &source, &background, &identity);
         assert_eq!(received::frame_fingerprints(&dest).unwrap().len(), 72);
 
-        // El informe lateral cita procedencia y licencia.
+        // The sidecar report cites provenance and license.
         let sidecar = composition_path_for(&dest);
         let informe = read_json(&sidecar);
         assert_eq!(informe["schema"], COMPOSITION_SCHEMA);
@@ -2291,128 +2285,128 @@ mod tests {
         assert_eq!(informe["external_export_authorized"], false);
         assert_eq!(
             informe["source"]["provenance"]["origin"],
-            "sintetico-propio-sai030"
+            "own-synthetic-sai030"
         );
         assert_eq!(
             informe["source"]["license"]["license"],
-            "sintetico-propio; solo uso local"
+            "own-synthetic; local use only"
         );
         assert_eq!(informe["verification"]["frames_output_counted"], 72);
         assert_eq!(informe["correspondence"]["kind"], "identity");
 
-        // Nada de lo leído cambió, y un segundo intento al mismo
-        // destino se niega sin tocar el compuesto ya publicado.
-        assert_eq!(hash_of(&fuente), hashes_before.0);
-        assert_eq!(hash_of(&mascara), hashes_before.1);
-        assert_eq!(hash_of(&fondo), hashes_before.2);
+        // Nothing read changed, and a second attempt at the same destination
+        // is refused without touching the already published composite.
+        assert_eq!(hash_of(&source_path), hashes_before.0);
+        assert_eq!(hash_of(&mask_path), hashes_before.1);
+        assert_eq!(hash_of(&background_path), hashes_before.2);
         let dest_hash = hash_of(&dest);
-        let err = compose(&mat, &mascara, &fondo, &dest, 24, 1, None).unwrap_err();
+        let err = compose(&mat, &mask_path, &background_path, &dest, 24, 1, None).unwrap_err();
         assert_eq!(err.code, DESTINATION_EXISTS);
         assert_eq!(hash_of(&dest), dest_hash);
-        assert_eq!(hash_of(&fuente), hashes_before.0);
+        assert_eq!(hash_of(&source_path), hashes_before.0);
     }
 
-    /// AC2: máscara de otra duración, de otra geometría y
-    /// desplazada en el tiempo se rechazan cada una con su código
-    /// y su medida, sin salida ni informe, y con el original intacto.
+    /// AC2: mask of another duration, of another geometry and shifted in
+    /// time are each rejected with their code and measure, with no output
+    /// nor report, and with the original intact.
     #[test]
-    fn ac2_mascara_duracion_geometria_y_desfase_rechazadas() {
+    fn ac2_mask_duration_geometry_and_shift_rejected() {
         if !ffmpeg_present() {
             return;
         }
         let dir = TestDir::new("ac2");
-        let fuente = dir.path.join("fuente.mp4");
-        let fondo = dir.path.join("fondo.mp4");
-        write_video(&fuente, &source_frames(72), W, H, 24);
-        write_video(&fondo, &background_frames(72), W, H, 24);
-        let fuente_hash = hash_of(&fuente);
-        let mat = material(&fuente, Some(license_local()));
+        let source_path = dir.path.join("source.mp4");
+        let background_path = dir.path.join("background.mp4");
+        write_video(&source_path, &source_frames(72), W, H, 24);
+        write_video(&background_path, &background_frames(72), W, H, 24);
+        let source_hash = hash_of(&source_path);
+        let mat = material(&source_path, Some(license_local()));
 
-        // (a) Otra duración: 60 fotogramas de máscara contra 72.
-        let mascara60 = dir.path.join("mascara60.mp4");
-        write_video(&mascara60, &mask_frames(60, 0), W, H, 24);
-        let dest = dir.path.join("salida-duracion.mp4");
-        let err = compose(&mat, &mascara60, &fondo, &dest, 24, 1, None).unwrap_err();
+        // (a) Another duration: 60 mask frames against 72.
+        let mask60 = dir.path.join("mask60.mp4");
+        write_video(&mask60, &mask_frames(60, 0), W, H, 24);
+        let dest = dir.path.join("output-duration.mp4");
+        let err = compose(&mat, &mask60, &background_path, &dest, 24, 1, None).unwrap_err();
         assert_eq!(err.code, MASK_DURATION_MISMATCH, "{err}");
-        assert!(err.message.contains("60 fotogramas"), "{}", err.message);
+        assert!(err.message.contains("60 frames"), "{}", err.message);
         assert!(err.message.contains("72"), "{}", err.message);
         assert!(!dest.exists());
         assert!(!composition_path_for(&dest).exists());
-        assert_eq!(hash_of(&fuente), fuente_hash);
+        assert_eq!(hash_of(&source_path), source_hash);
 
-        // (b) Otra geometría: máscara de 96x48 contra fuente 192x96.
-        let mascara_geo = dir.path.join("mascara-geo.mp4");
+        // (b) Another geometry: 96x48 mask against 192x96 source.
+        let mask_geo = dir.path.join("mask-geo.mp4");
         let frames_geo: Vec<Vec<u8>> = (0..72).map(|_| vec![0u8; 96 * 48 * 3]).collect();
-        write_video(&mascara_geo, &frames_geo, 96, 48, 24);
+        write_video(&mask_geo, &frames_geo, 96, 48, 24);
         let dest = dir.path.join("salida-geometria.mp4");
-        let err = compose(&mat, &mascara_geo, &fondo, &dest, 24, 1, None).unwrap_err();
+        let err = compose(&mat, &mask_geo, &background_path, &dest, 24, 1, None).unwrap_err();
         assert_eq!(err.code, MASK_GEOMETRY_MISMATCH, "{err}");
         assert!(err.message.contains("96x48"), "{}", err.message);
         assert!(err.message.contains("192x96"), "{}", err.message);
         assert!(!dest.exists());
         assert!(!composition_path_for(&dest).exists());
-        assert_eq!(hash_of(&fuente), fuente_hash);
+        assert_eq!(hash_of(&source_path), source_hash);
 
-        // (c) Desplazada en el tiempo: mascara[i] es la de fuente[i+5]
-        // con el mismo conteo y la misma geometría; solo el contenido
-        // la delata, con el desfase medido (s=-5).
-        let mascara_desplazada = dir.path.join("mascara-desplazada.mp4");
-        write_video(&mascara_desplazada, &mask_frames(72, 5), W, H, 24);
+        // (c) Shifted in time: mask[i] is source[i+5]'s, with the same count
+        // and the same geometry; only the content gives it away, with the
+        // measured shift (s=-5).
+        let mask_shifted = dir.path.join("mask-desplazada.mp4");
+        write_video(&mask_shifted, &mask_frames(72, 5), W, H, 24);
         let dest = dir.path.join("salida-desfase.mp4");
-        let err = compose(&mat, &mascara_desplazada, &fondo, &dest, 24, 1, None).unwrap_err();
+        let err = compose(&mat, &mask_shifted, &background_path, &dest, 24, 1, None).unwrap_err();
         assert_eq!(err.code, MASK_MISALIGNED, "{err}");
         assert!(err.message.contains("s=-5"), "{}", err.message);
         assert!(err.message.contains("[i+5]"), "{}", err.message);
         assert!(err.message.contains("4.79 px"), "{}", err.message);
         assert!(!dest.exists());
         assert!(!composition_path_for(&dest).exists());
-        assert_eq!(hash_of(&fuente), fuente_hash);
+        assert_eq!(hash_of(&source_path), source_hash);
 
-        // (d) El fondo también se valida: otra geometría y otra
-        // duración se rechazan nombrando ambos valores.
-        let mascara = dir.path.join("mascara.mp4");
-        write_video(&mascara, &mask_frames(72, 0), W, H, 24);
-        let fondo_geo = dir.path.join("fondo-geo.mp4");
-        write_video(&fondo_geo, &frames_geo, 96, 48, 24);
-        let dest = dir.path.join("salida-fondo-geo.mp4");
-        let err = compose(&mat, &mascara, &fondo_geo, &dest, 24, 1, None).unwrap_err();
+        // (d) The background is also validated: another geometry and another
+        // duration are rejected naming both values.
+        let mask_path = dir.path.join("mask.mp4");
+        write_video(&mask_path, &mask_frames(72, 0), W, H, 24);
+        let background_geo = dir.path.join("background-geo.mp4");
+        write_video(&background_geo, &frames_geo, 96, 48, 24);
+        let dest = dir.path.join("salida-background-geo.mp4");
+        let err = compose(&mat, &mask_path, &background_geo, &dest, 24, 1, None).unwrap_err();
         assert_eq!(err.code, BACKGROUND_GEOMETRY_MISMATCH, "{err}");
         assert!(err.message.contains("96x48"), "{}", err.message);
         assert!(err.message.contains("192x96"), "{}", err.message);
         assert!(!dest.exists());
-        let fondo60 = dir.path.join("fondo60.mp4");
-        write_video(&fondo60, &background_frames(60), W, H, 24);
-        let dest = dir.path.join("salida-fondo60.mp4");
-        let err = compose(&mat, &mascara, &fondo60, &dest, 24, 1, None).unwrap_err();
+        let background60 = dir.path.join("background60.mp4");
+        write_video(&background60, &background_frames(60), W, H, 24);
+        let dest = dir.path.join("salida-background60.mp4");
+        let err = compose(&mat, &mask_path, &background60, &dest, 24, 1, None).unwrap_err();
         assert_eq!(err.code, BACKGROUND_DURATION_MISMATCH, "{err}");
-        assert!(err.message.contains("60 fotogramas"), "{}", err.message);
+        assert!(err.message.contains("60 frames"), "{}", err.message);
         assert!(!dest.exists());
         assert!(!composition_path_for(&dest).exists());
-        assert_eq!(hash_of(&fuente), fuente_hash);
+        assert_eq!(hash_of(&source_path), source_hash);
     }
 
-    /// AC2 declarada: cuando el contenido no se deja medir (fuente
-    /// uniforme, sin sujeto detectable contra las esquinas), la
-    /// alineación queda `no_medible` en el informe —geometría y
-    /// conteo ya validados— en vez de inventar un veredicto, y la
-    /// composición se verifica igual píxel a píxel.
+    /// Declared AC2: when the content is not measurable (uniform source,
+    /// no subject detectable against the corners), alignment stays
+    /// `no_medible` in the report —geometry and count already validated—
+    /// instead of inventing a verdict, and the composition is still
+    /// verified pixel by pixel.
     #[test]
     fn ac2_alineacion_no_medible_se_declara() {
         if !ffmpeg_present() {
             return;
         }
         let dir = TestDir::new("ac2-nomedible");
-        let fuente = dir.path.join("fuente-plana.mp4");
-        let mascara = dir.path.join("mascara.mp4");
-        let fondo = dir.path.join("fondo.mp4");
-        let plana: Vec<Vec<u8>> = (0..72).map(|_| vec![32u8; (W * H * 3) as usize]).collect();
-        write_video(&fuente, &plana, W, H, 24);
-        write_video(&mascara, &mask_frames(72, 0), W, H, 24);
-        write_video(&fondo, &background_frames(72), W, H, 24);
-        let fuente_hash = hash_of(&fuente);
-        let mat = material(&fuente, Some(license_local()));
+        let source_path = dir.path.join("source-flat_frames.mp4");
+        let mask_path = dir.path.join("mask.mp4");
+        let background_path = dir.path.join("background.mp4");
+        let flat_frames: Vec<Vec<u8>> = (0..72).map(|_| vec![32u8; (W * H * 3) as usize]).collect();
+        write_video(&source_path, &flat_frames, W, H, 24);
+        write_video(&mask_path, &mask_frames(72, 0), W, H, 24);
+        write_video(&background_path, &background_frames(72), W, H, 24);
+        let source_hash = hash_of(&source_path);
+        let mat = material(&source_path, Some(license_local()));
         let dest = dir.path.join("compuesto-plano.mp4");
-        let report = compose(&mat, &mascara, &fondo, &dest, 24, 1, None).unwrap();
+        let report = compose(&mat, &mask_path, &background_path, &dest, 24, 1, None).unwrap();
         assert_eq!(report.verification.alignment.status, "no_medible");
         assert_eq!(report.verification.alignment.frames_measured, 0);
         assert_eq!(
@@ -2430,45 +2424,49 @@ mod tests {
                 .exterior_exact_vs_background_after_decode
         );
         assert_eq!(report.verification.frames_output_counted, 72);
-        assert_eq!(hash_of(&fuente), fuente_hash);
+        assert_eq!(hash_of(&source_path), source_hash);
     }
 
-    /// AC2 de tasa: entradas a 30 fps sin correspondencia se
-    /// rechazan nombrando cada tasa; una tabla falsa se rechaza por
-    /// su error temporal; con la correspondencia explícita
-    /// registrada salen 72 fotogramas a 24 fps con la tabla en el
+    /// Rate AC2: 30 fps inputs with no correspondence are rejected naming
+    /// each rate; a fake table is rejected by its temporal error; with the
+    /// explicit registered correspondence, 72 frames at 24 fps come out with
+    /// the table in the report and the exact interior per mapped frame.
     /// informe y el interior exacto por fotograma mapeado.
     #[test]
-    fn ac2_tasa_distinta_exige_correspondencia_explicita() {
+    fn ac2_different_rate_requires_explicit_correspondence() {
         if !ffmpeg_present() {
             return;
         }
         let dir = TestDir::new("ac2-tasa");
-        let fuente = dir.path.join("fuente30.mp4");
-        let mascara = dir.path.join("mascara30.mp4");
-        let fondo = dir.path.join("fondo30.mp4");
+        let source_path = dir.path.join("fuente30.mp4");
+        let mask_path = dir.path.join("mascara30.mp4");
+        let background_path = dir.path.join("fondo30.mp4");
         let source = source_frames(90);
         let background = background_frames(90);
-        write_video(&fuente, &source, W, H, 30);
-        write_video(&mascara, &mask_frames(90, 0), W, H, 30);
-        write_video(&fondo, &background, W, H, 30);
-        let hashes_before = (hash_of(&fuente), hash_of(&mascara), hash_of(&fondo));
-        let mat = material(&fuente, Some(license_local()));
+        write_video(&source_path, &source, W, H, 30);
+        write_video(&mask_path, &mask_frames(90, 0), W, H, 30);
+        write_video(&background_path, &background, W, H, 30);
+        let hashes_before = (
+            hash_of(&source_path),
+            hash_of(&mask_path),
+            hash_of(&background_path),
+        );
+        let mat = material(&source_path, Some(license_local()));
 
-        // (a) Sin correspondencia: rechazo nombrando las tres tasas.
+        // (a) With no correspondence: rejection naming the three rates.
         let dest = dir.path.join("salida-sin-correspondencia.mp4");
-        let err = compose(&mat, &mascara, &fondo, &dest, 24, 1, None).unwrap_err();
+        let err = compose(&mat, &mask_path, &background_path, &dest, 24, 1, None).unwrap_err();
         assert_eq!(err.code, TEMPORAL_CORRESPONDENCE_REQUIRED, "{err}");
         assert!(err.message.contains("30/1 fps"), "{}", err.message);
         assert!(err.message.contains("24/1 fps"), "{}", err.message);
-        assert!(err.message.contains("fuente"), "{}", err.message);
-        assert!(err.message.contains("máscara"), "{}", err.message);
+        assert!(err.message.contains("source"), "{}", err.message);
+        assert!(err.message.contains("mask"), "{}", err.message);
         assert!(!dest.exists());
         assert!(!composition_path_for(&dest).exists());
-        assert_eq!(hash_of(&fuente), hashes_before.0);
+        assert_eq!(hash_of(&source_path), hashes_before.0);
 
-        // (b) Tabla falsa: todo al fotograma 0; el error temporal
-        // contra la salida la invalida en el segundo fotograma.
+        // (b) Fake table: everything to frame 0; the temporal error against
+        // the output invalidates it at the second frame.
         let bogus = TemporalCorrespondence {
             declared_by: "operador-prueba-sai030".to_string(),
             reason: "tabla falsa de prueba".to_string(),
@@ -2483,14 +2481,23 @@ mod tests {
                 })
                 .collect(),
         };
-        let dest = dir.path.join("salida-tabla-falsa.mp4");
-        let err = compose(&mat, &mascara, &fondo, &dest, 24, 1, Some(&bogus)).unwrap_err();
+        let dest = dir.path.join("output-fake-table.mp4");
+        let err = compose(
+            &mat,
+            &mask_path,
+            &background_path,
+            &dest,
+            24,
+            1,
+            Some(&bogus),
+        )
+        .unwrap_err();
         assert_eq!(err.code, INVALID_CORRESPONDENCE, "{err}");
-        assert!(err.message.contains("aleja"), "{}", err.message);
+        assert!(err.message.contains("strays"), "{}", err.message);
         assert!(!dest.exists());
         assert!(!composition_path_for(&dest).exists());
 
-        // (c) Correspondencia explícita por tiempo más cercano.
+        // (c) Explicit correspondence by nearest time.
         let correspondence = TemporalCorrespondence::nearest(
             "operador-prueba-sai030",
             "entradas a 30 fps para salida a 24 fps: tiempo mas cercano",
@@ -2508,8 +2515,17 @@ mod tests {
             90,
         )
         .unwrap();
-        let dest = dir.path.join("compuesto30.mp4");
-        let report = compose(&mat, &mascara, &fondo, &dest, 24, 1, Some(&correspondence)).unwrap();
+        let dest = dir.path.join("composite30.mp4");
+        let report = compose(
+            &mat,
+            &mask_path,
+            &background_path,
+            &dest,
+            24,
+            1,
+            Some(&correspondence),
+        )
+        .unwrap();
         assert_eq!(report.correspondence.kind, "declared");
         assert_eq!(
             report.correspondence.declared_by.as_deref(),
@@ -2545,7 +2561,7 @@ mod tests {
         assert_eq!(v.alignment.best_shift, 0);
         assert!(report.original_intact);
 
-        // Oráculo independiente con el mapeo de la tabla.
+        // Independent oracle with the table's mapping.
         let mapping: Vec<usize> = report
             .correspondence
             .entries
@@ -2563,25 +2579,25 @@ mod tests {
         );
         assert_eq!(informe["correspondence"]["entries"][2]["source_frame"], 3);
         assert_eq!(informe["correspondence"]["entries"][71]["source_frame"], 89);
-        assert_eq!(hash_of(&fuente), hashes_before.0);
-        assert_eq!(hash_of(&mascara), hashes_before.1);
-        assert_eq!(hash_of(&fondo), hashes_before.2);
+        assert_eq!(hash_of(&source_path), hashes_before.0);
+        assert_eq!(hash_of(&mask_path), hashes_before.1);
+        assert_eq!(hash_of(&background_path), hashes_before.2);
     }
 
-    /// AC3: sin licencia registrada y con licencia solo-local la
-    /// exportación externa se niega sin fichero ni informe; con
-    /// licencia que permite uso externo se publica la copia
-    /// verificada y su informe cita procedencia y licencia. El
+    /// AC3: with no registered license and with local-only license, external
+    /// export is refused with no file nor report; with a license allowing
+    /// external use the verified copy is published and its report cites
+    /// provenance and license. The original stays intact in all three cases.
     /// original queda intacto en los tres casos.
     #[test]
-    fn ac3_exportacion_externa_exige_autorizacion_del_material() {
+    fn ac3_external_export_requires_material_authorization() {
         if !ffmpeg_present() {
             return;
         }
         let dir = TestDir::new("ac3");
-        // Nadie registra material sin procedencia declarada.
+        // Nobody registers material with no declared provenance.
         let sin_origen = Material::new(
-            dir.path.join("fuente.mp4"),
+            dir.path.join("source.mp4"),
             Provenance {
                 origin: "  ".to_string(),
                 declared_by: "prueba-sai030".to_string(),
@@ -2590,19 +2606,28 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(sin_origen.code, INVALID_ARGUMENT, "{sin_origen}");
-        let fuente = dir.path.join("fuente.mp4");
-        let mascara = dir.path.join("mascara.mp4");
-        let fondo = dir.path.join("fondo.mp4");
-        write_video(&fuente, &source_frames(72), W, H, 24);
-        write_video(&mascara, &mask_frames(72, 0), W, H, 24);
-        write_video(&fondo, &background_frames(72), W, H, 24);
-        let fuente_hash = hash_of(&fuente);
+        let source_path = dir.path.join("source.mp4");
+        let mask_path = dir.path.join("mask.mp4");
+        let background_path = dir.path.join("background.mp4");
+        write_video(&source_path, &source_frames(72), W, H, 24);
+        write_video(&mask_path, &mask_frames(72, 0), W, H, 24);
+        write_video(&background_path, &background_frames(72), W, H, 24);
+        let source_hash = hash_of(&source_path);
 
-        // (a) Sin licencia: la composición local existe (interna),
-        // la exportación externa no.
-        let mat_sin = material(&fuente, None);
+        // (a) With no license: the local composition exists (internal), external
+        // export does not.
+        let mat_sin = material(&source_path, None);
         let dest_sin = dir.path.join("compuesto-sin-licencia.mp4");
-        let report_sin = compose(&mat_sin, &mascara, &fondo, &dest_sin, 24, 1, None).unwrap();
+        let report_sin = compose(
+            &mat_sin,
+            &mask_path,
+            &background_path,
+            &dest_sin,
+            24,
+            1,
+            None,
+        )
+        .unwrap();
         assert!(report_sin.source.license.is_none());
         assert!(!report_sin.external_export_authorized);
         assert_eq!(report_sin.classification, LOCAL_CLASSIFICATION);
@@ -2613,65 +2638,84 @@ mod tests {
         );
         assert_eq!(
             informe_sin["source"]["provenance"]["origin"],
-            "sintetico-propio-sai030"
+            "own-synthetic-sai030"
         );
-        let externa = dir.path.join("externa-sin.mp4");
+        let externa = dir.path.join("external-without.mp4");
         let err = export_for_external_use(&report_sin, &externa).unwrap_err();
         assert_eq!(err.code, EXTERNAL_EXPORT_NOT_AUTHORIZED, "{err}");
-        assert!(err.message.contains("no tiene licencia"), "{}", err.message);
+        assert!(
+            err.message.contains("has no registered license"),
+            "{}",
+            err.message
+        );
         assert!(!externa.exists());
         assert!(!export_path_for(&externa).exists());
-        assert_eq!(hash_of(&fuente), fuente_hash);
+        assert_eq!(hash_of(&source_path), source_hash);
 
-        // (b) Licencia solo-local: mismo destino denegado, con el
-        // texto de la licencia en el motivo.
-        let mat_local = material(&fuente, Some(license_local()));
+        // (b) Local-only license: same denied destination, with the license
+        // text in the reason.
+        let mat_local = material(&source_path, Some(license_local()));
         let dest_local = dir.path.join("compuesto-local.mp4");
-        let report_local = compose(&mat_local, &mascara, &fondo, &dest_local, 24, 1, None).unwrap();
+        let report_local = compose(
+            &mat_local,
+            &mask_path,
+            &background_path,
+            &dest_local,
+            24,
+            1,
+            None,
+        )
+        .unwrap();
         assert!(!report_local.external_export_authorized);
-        let externa = dir.path.join("externa-local.mp4");
+        let externa = dir.path.join("external-local.mp4");
         let err = export_for_external_use(&report_local, &externa).unwrap_err();
         assert_eq!(err.code, EXTERNAL_EXPORT_NOT_AUTHORIZED, "{err}");
-        assert!(err.message.contains("solo uso local"), "{}", err.message);
+        assert!(err.message.contains("local use only"), "{}", err.message);
         assert!(!externa.exists());
         assert!(!export_path_for(&externa).exists());
-        assert_eq!(hash_of(&fuente), fuente_hash);
+        assert_eq!(hash_of(&source_path), source_hash);
 
-        // (c) Licencia con uso externo: copia verificada e informe
-        // que cita procedencia y licencia del material.
-        let mat_ext = material(&fuente, Some(license_external()));
+        // (c) License with external use: verified copy and report citing the
+        // material's provenance and license.
+        let mat_ext = material(&source_path, Some(license_external()));
         let dest_ext = dir.path.join("compuesto-externo.mp4");
-        let report_ext = compose(&mat_ext, &mascara, &fondo, &dest_ext, 24, 1, None).unwrap();
+        let report_ext = compose(
+            &mat_ext,
+            &mask_path,
+            &background_path,
+            &dest_ext,
+            24,
+            1,
+            None,
+        )
+        .unwrap();
         assert!(report_ext.external_export_authorized);
         let externa = dir.path.join("externa.mp4");
         let exported = export_for_external_use(&report_ext, &externa).unwrap();
         assert_eq!(exported.schema, EXPORT_SCHEMA);
         assert_eq!(exported.classification, EXTERNAL_CLASSIFICATION);
         assert_eq!(exported.frames_counted, 72);
-        assert_eq!(exported.provenance.origin, "sintetico-propio-sai030");
+        assert_eq!(exported.provenance.origin, "own-synthetic-sai030");
         assert_eq!(
             exported.license.license,
-            "sintetico-propio; uso externo permitido"
+            "own-synthetic; external use allowed"
         );
-        assert!(exported.license.permite_uso_externo);
+        assert!(exported.license.allows_external_use);
         assert_eq!(exported.exported_blake3, exported.composition_blake3);
         assert_eq!(hash_of(&externa), exported.exported_blake3);
         assert_eq!(hash_of(&externa), hash_of(&dest_ext));
         let informe_ext = read_json(&export_path_for(&externa));
         assert_eq!(informe_ext["classification"], EXTERNAL_CLASSIFICATION);
-        assert_eq!(
-            informe_ext["provenance"]["origin"],
-            "sintetico-propio-sai030"
-        );
+        assert_eq!(informe_ext["provenance"]["origin"], "own-synthetic-sai030");
         assert_eq!(
             informe_ext["license"]["license"],
-            "sintetico-propio; uso externo permitido"
+            "own-synthetic; external use allowed"
         );
         assert_eq!(informe_ext["license"]["declared_by"], "prueba-sai030");
         assert_eq!(informe_ext["frames_counted"], 72);
-        assert_eq!(hash_of(&fuente), fuente_hash);
+        assert_eq!(hash_of(&source_path), source_hash);
 
-        // (d) Reexportar al mismo destino se niega sin tocarlo.
+        // (d) Re-exporting to the same destination is refused untouched.
         let externa_hash = hash_of(&externa);
         let err = export_for_external_use(&report_ext, &externa).unwrap_err();
         assert_eq!(err.code, DESTINATION_EXISTS, "{err}");
