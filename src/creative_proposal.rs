@@ -37,6 +37,7 @@ pub fn candidate(current: &Value, proposal: &Proposal, protected: bool) -> Resul
 }
 
 pub fn reverse(proposal: &Proposal) -> Result<Proposal, String> {
+    candidate(&proposal.before, proposal, false)?;
     propose(proposal.after.clone(), proposal.before.clone(), format!("Reverse: {}", proposal.intent))
 }
 
@@ -66,5 +67,6 @@ mod tests {
         let mut p = propose(a.clone(), json!({"camera":"close"}), "Closer view".into()).unwrap();
         p.base_revision = "invalid".into();
         assert!(candidate(&a, &p, false).is_err());
+        assert!(reverse(&p).is_err());
     }
 }
