@@ -18,6 +18,56 @@ MIT OR Apache-2.0 (owner decision, SAI-051). Canonical texts are in `LICENSE-MIT
 - Skill: independently installable saiakera-authoring in agent-skills; no bundled binary.
 - OCI, Homebrew, WinGet and Nix later when demand justifies maintenance.
 
+## Rust SDK channel decision (SAI-057)
+
+Status: recorded 2026-12-18. `publish = false` stays in
+`Cargo.toml`; a real crates.io publish is NOT_RUN and needs
+explicit owner confirmation (criteria below). Nothing in this
+section authorizes publishing.
+
+- Initial channel: pinned Git dependency. There are no release
+  tags yet, so pin the full commit SHA, never a floating branch:
+
+  ```toml
+  saiakera = { git = "https://github.com/Rubentxu/saiakera", rev = "<full-commit-sha>" }
+  ```
+
+- Criteria to open `publish = true` on crates.io (all must hold):
+  1. License: MIT OR Apache-2.0 settled by SAI-051 (texts at the
+     repository root; `license` field matches). Done.
+  2. API stability: the `src/lib.rs` surface (including the
+     SAI-023 bridge: film/plan/check pure-core calls) stays stable
+     for the declared 0.1.0; the breaking renames of SAI-045 stay
+     bounded to 0.1.0 and any further breaking rename requires a
+     version bump. An independent external consumer compiles
+     against the packaged artifact and exercises the bridge
+     without the checkout (evidence below).
+  3. Metadata and package: description, license, repository,
+     documentation (`https://docs.rs/saiakera`), keywords and
+     categories valid; `cargo publish --dry-run` clean (run on a
+     scratch copy with the flag flipped, since the real flag
+     stays `false`); packaged file list lean — see below.
+  4. Documentation: `cargo doc` builds the API docs that docs.rs
+     will render.
+  5. Explicit owner confirmation to flip `publish` and publish.
+     Without it, the flip stays NOT_RUN.
+
+Package file list (`exclude` in `Cargo.toml`): internal Puerto
+evidence (`evidence/*`, ~1.3 MiB with the guide video) and the
+SAI-020 working notes (`conversacion-sai020.md`,
+`receta-agente.md`, `repetir-sai020.sh`) are excluded: no source
+file includes them at compile time. Files embedded with
+`include_str!` must ship or the packaged library and binary do
+not build, so they stay: `docs/examples/action-cinema/**` and
+`docs/MANUAL.es.md` (`src/academy.rs`), `examples/puerto.json`,
+`examples/near.json`, `examples/two-views.json`
+(`src/project.rs`), and `tests/fixtures/*.json` (`src/budget.rs`,
+`src/request.rs`). `spike/` is a nested package; cargo omits it
+from the package automatically (verified in the file list).
+
+Evidence: `evidence/sai057-crates-readiness.md` (exact revision,
+commands, exit codes, PASS/FAIL/NOT_RUN per gate).
+
 ## Packaging machinery (implemented)
 
 `scripts/package-release.sh [--target TRIPLE] [--out DIR]`
