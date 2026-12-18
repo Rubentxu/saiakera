@@ -862,7 +862,7 @@ fn manifiesto_desde(
 /// Escribe un JSON en destino nuevo, nunca sobre uno existente y
 /// sin dejar un parcial si la escritura falla (SAI-040): el
 /// contenido, ya completo en memoria, se publica vía
-/// `crate::publicar` (temporal en el mismo directorio + enlace).
+/// `crate::publish` (temporal en el mismo directorio + enlace).
 fn escribir_nuevo(destino: &Path, contenido: &[u8]) -> Result<(), EstiloError> {
     if destino.exists() {
         return Err(EstiloError::new(
@@ -870,7 +870,7 @@ fn escribir_nuevo(destino: &Path, contenido: &[u8]) -> Result<(), EstiloError> {
             format!("El destino ya existe: {}", destino.display()),
         ));
     }
-    crate::publicar::publicar_bytes(destino, contenido).map_err(|e| {
+    crate::publish::publish_bytes(destino, contenido).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             EstiloError::new(
                 DESTINATION_EXISTS,

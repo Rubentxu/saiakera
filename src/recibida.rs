@@ -1592,13 +1592,13 @@ fn write_new_json(path: &Path, value: &serde_json::Value) -> Result<(), Recibida
         ));
     }
     // Sin parciales (SAI-040): temporal en el mismo directorio +
-    // enlace, vía `crate::publicar`; un fallo a mitad no deja un
+    // enlace, vía `crate::publish`; un fallo a mitad no deja un
     // registro ocupando el nombre final.
     let mut contenido = serde_json::to_string_pretty(value)
         .expect("registro serializable")
         .into_bytes();
     contenido.push(b'\n');
-    crate::publicar::publicar_bytes(path, &contenido)
+    crate::publish::publish_bytes(path, &contenido)
         .map_err(|e| io_err(format!("Escribiendo {}: {e}", path.display())))
 }
 
@@ -1845,9 +1845,9 @@ pub fn write_viewer(
         .ok_or_else(|| io_err("La plantilla del visor no trae el marcador de datos"))?;
     // Sin parciales (SAI-040): el visor se escribe sobre un
     // temporal del mismo directorio y se publica por enlace
-    // (`crate::publicar`); un fallo a mitad no deja un visor roto
+    // (`crate::publish`); un fallo a mitad no deja un visor roto
     // ocupando el nombre final.
-    crate::publicar::publicar_nuevo(dest, |out| {
+    crate::publish::publish_new(dest, |out| {
         out.write_all(head.as_bytes())?;
         serde_json::to_writer(&mut *out, &payload).map_err(std::io::Error::from)?;
         out.write_all(tail.as_bytes())

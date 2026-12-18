@@ -2123,9 +2123,9 @@ pub fn run(opts: &Options) -> Result<Report, MontajeError> {
                     )
                 })?;
             // Sin parciales ni sobrescritura (SAI-040): la vista
-            // previa se publica vía `crate::publicar` —antes un
+            // previa se publica vía `crate::publish` —antes un
             // `fs::write` directo truncaba un destino existente—.
-            crate::publicar::publicar_bytes(std::path::Path::new(path), &buffer).map_err(|e| {
+            crate::publish::publish_bytes(std::path::Path::new(path), &buffer).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
                     MontajeError::sin_ruta(
                         montaje::DESTINATION_EXISTS,

@@ -947,14 +947,14 @@ pub fn build_manifest(
 
 /// Publica un manifiesto sin sobrescribir nunca un destino
 /// existente y sin dejar un parcial si la escritura falla
-/// (SAI-040, vía `crate::publicar`). Devuelve la huella Blake3 del
+/// (SAI-040, vía `crate::publish`). Devuelve la huella Blake3 del
 /// fichero publicado.
 pub fn write_manifest(manifest: &MontageManifest, path: &Path) -> Result<String, MontajeError> {
     manifest.validate()?;
     let text = serde_json::to_string_pretty(manifest).expect("manifiesto serializable");
     let mut contenido = text.into_bytes();
     contenido.push(b'\n');
-    crate::publicar::publicar_bytes(path, &contenido).map_err(|e| {
+    crate::publish::publish_bytes(path, &contenido).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             MontajeError::new(
                 DESTINATION_EXISTS,
@@ -1578,7 +1578,7 @@ fn copy_and_verify_sound(
     }
     // Publicación sin parciales (SAI-040): si el destino ya existe
     // se rechaza sin tocarlo —antes la limpieza de error lo borraba—.
-    crate::publicar::publicar_bytes(&copied_to, &bytes).map_err(|e| {
+    crate::publish::publish_bytes(&copied_to, &bytes).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             MontajeError::new(
                 DESTINATION_EXISTS,
@@ -1930,7 +1930,7 @@ fn export_inner(
     // Sin parciales (SAI-040): el informe se publica completo o no
     // aparece; si falla, se retiran el vídeo y el sonido ya
     // publicados para no anunciar un resultado a medias.
-    if let Err(e) = crate::publicar::publicar_bytes(&report_path, &contenido) {
+    if let Err(e) = crate::publish::publish_bytes(&report_path, &contenido) {
         let _ = fs::remove_file(dest);
         let _ = fs::remove_file(sound_path_for(dest));
         return Err(if e.kind() == std::io::ErrorKind::AlreadyExists {

@@ -920,9 +920,9 @@ pub fn generar_revelacion(
         let limpio = codificar_tramo(&subdoc, &trabajo, "resto", esperados, apariencia)?;
         // Sin parciales ni sobrescritura en carrera (SAI-040): la
         // copia va a un temporal junto al destino y se publica por
-        // enlace (`crate::publicar`); un destino que aparezca
+        // enlace (`crate::publish`); un destino que aparezca
         // entretanto se respeta en vez de truncarse con `fs::copy`.
-        crate::publicar::publicar_copia(&limpio, destino_video).map_err(|e| {
+        crate::publish::publish_copy(&limpio, destino_video).map_err(|e| {
             io_err(format!(
                 "No se puede copiar el resto a {}: {e}",
                 destino_video.display()
