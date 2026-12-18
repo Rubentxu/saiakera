@@ -1,47 +1,48 @@
-//! Contrato público de Saiakera para consumidores externos (SAI-023).
+//! Public contract of Saiakera for external consumers (SAI-023).
 //!
-//! Un consumidor Rust fuera del binario (por ejemplo
-//! `examples/sai023_puente.rs`) construye escenas y películas con los
-//! tipos de esta biblioteca y emite el JSON que la CLI ya abre, sin
-//! recompilar el motor, sin GPU y sin proveedor de IA.
+//! A Rust consumer outside the binary (for example
+//! `examples/sai023_puente.rs`) builds scenes and films with the
+//! types of this library and emits the JSON the CLI already opens,
+//! without recompiling the engine, without GPU and without an AI
+//! provider.
 //!
-//! Desde SAI-044 hay un único núcleo: esta biblioteca declara todos
-//! los módulos de dominio y el binario (`src/main.rs`) es fino —
-//! consume el crate `saiakera` y solo conserva el cableado CLI
-//! (banderas, lectores acotados, tipos de la nota del director) y sus
-//! tests de cableado. CLI y SDK comparten así una única identidad de
-//! tipos, sin redeclarar módulos. Los ítems `pub(crate)` que antes
-//! obligaban a la doble declaración no cruzan la frontera: los tests
-//! del planificador y la caché (`src/tests.rs`) viven ahora en esta
-//! biblioteca, en el mismo crate que los define, y el test de
-//! `split_cache` vive en el binario junto a su función, con el mismo
-//! nombre y las mismas aserciones. La superficie MCP vive tras la
-//! feature `mcp`, igual que antes.
+//! Since SAI-044 there is a single core: this library declares all
+//! domain modules and the binary (`src/main.rs`) is thin — it
+//! consumes the `saiakera` crate and keeps only the CLI wiring
+//! (flags, bounded readers, director-note types) and its wiring
+//! tests. CLI and SDK thus share a single type identity, without
+//! redeclaring modules. The `pub(crate)` items that previously
+//! forced the double declaration do not cross the boundary: the
+//! planner and cache tests (`src/tests.rs`) now live in this
+//! library, in the same crate that defines them, and the
+//! `split_cache` test lives in the binary next to its function,
+//! with the same name and the same assertions. The MCP surface
+//! lives behind the `mcp` feature, as before.
 //!
-//! SAI-036 añadió mecánicamente `autorizacion`, `estilo`,
-//! `peticion`, `presupuesto` y `tramite`: el trámite compone esos
-//! cuatro módulos y necesita sus tipos públicos en la misma
-//! superficie. Su cableado CLI (`tramite ejecutar|estado` en el
-//! binario, sobre el mismo fichero fuente) llegó tras integrar
-//! SAI-030, con `TransportSimulator` como único adaptador.
+//! SAI-036 mechanically added `authorization`, `style`,
+//! `request`, `budget` and `processing`: the processing composes
+//! those four modules and needs their public types on the same
+//! surface. Its CLI wiring (`processing execute|state` in the
+//! binary, over the same source file) arrived after integrating
+//! SAI-030, with `TransportSimulator` as the only adapter.
 //!
-//! Superficie mínima ejercitada por el ejemplo:
+//! Minimal surface exercised by the example:
 //!
-//! - [`film`]: la película editable (`Film`, `Shot`, `FrameRate`,
-//!   `Clock`), su validación ([`film::Film::validate`]), su revisión
-//!   ([`film::Film::revision`]) y la consulta de fotogramas
-//!   ([`film::Film::query`]). Desde SAI-043 los identificadores son
-//!   tipos por concepto (`FilmId`, `ActorId`, `ShotId`, `EventId`,
-//!   `TakeId`), los fotogramas se tipan por reloj (`MontageFrame`,
-//!   `WorldFrame`, `LocalFrame`) y los intervalos son
-//!   `[inicio, fin)` (`FrameInterval`); el glosario completo está en
-//!   `docs/dominio.md` y la lectura JSON v1 no cambia.
-//! - [`modulos`]: la escena editable (`Ensamblaje`, `Instance`,
-//!   `Camera`), su validación ([`modules::Assembly::validate`]) con
-//!   códigos estables y la resolución de poses
+//! - [`film`]: the editable film (`Film`, `Shot`, `FrameRate`,
+//!   `Clock`), its validation ([`film::Film::validate`]), its
+//!   revision ([`film::Film::revision`]) and the frame query
+//!   ([`film::Film::query`]). Since SAI-043 identifiers are concept
+//!   types (`FilmId`, `ActorId`, `ShotId`, `EventId`, `TakeId`),
+//!   frames are typed by clock (`MontageFrame`, `WorldFrame`,
+//!   `LocalFrame`) and intervals are `[start, end)`
+//!   (`FrameInterval`); the full glossary is in `docs/domain.md`
+//!   and JSON v1 reading does not change.
+//! - [`modules`]: the editable scene (`Assembly`, `Instance`,
+//!   `Camera`), its validation ([`modules::Assembly::validate`])
+//!   with stable codes and pose resolution
 //!   ([`modules::resolve`]).
-//! - [`planner`]: el encargo de un plano (`Brief`) y su revisión.
-//! - [`scene`]: la geometría de Puerto y el sujeto medible.
+//! - [`planner`]: the shot brief (`Brief`) and its revision.
+//! - [`scene`]: Puerto's geometry and the measurable subject.
 pub mod authorization;
 pub mod budget;
 pub mod diagnose;
