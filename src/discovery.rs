@@ -237,6 +237,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         subcommands: &[],
     },
     CommandSpec {
+        name: "cinematic",
+        aliases: &[],
+        summary: "Compose a cinematic project, inspect context, check declared continuity and preview reversible proposals",
+        subcommands: &[],
+    },
+    CommandSpec {
         name: "schema",
         aliases: &[],
         summary: "Print the JSON Schemas of the public data contracts",
