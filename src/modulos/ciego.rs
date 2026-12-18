@@ -649,7 +649,7 @@ fn comprobar_corte(doc: &Ensayo, corte: u32) -> Result<u32, CiegoError> {
 fn subdoc_hasta(doc: &Ensayo, corte: u32) -> Ensayo {
     let mut sub = doc.clone();
     sub.name = "proyeccion-a".to_string();
-    sub.pelicula.film = "proyeccion-a".to_string();
+    sub.pelicula.film = "proyeccion-a".into();
     sub.pelicula.shots.retain(|s| s.end <= corte);
     let ids: BTreeSet<&str> = sub.pelicula.shots.iter().map(|s| s.id.as_str()).collect();
     sub.camaras.retain(|c| ids.contains(c.id.as_str()));
@@ -668,7 +668,7 @@ fn subdoc_hasta(doc: &Ensayo, corte: u32) -> Ensayo {
 fn subdoc_desde(doc: &Ensayo, corte: u32) -> Ensayo {
     let mut sub = doc.clone();
     sub.name = "proyeccion-b".to_string();
-    sub.pelicula.film = "proyeccion-b".to_string();
+    sub.pelicula.film = "proyeccion-b".into();
     sub.pelicula.shots.retain(|s| s.start >= corte);
     for shot in &mut sub.pelicula.shots {
         shot.start -= corte;

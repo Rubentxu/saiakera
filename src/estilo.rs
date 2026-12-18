@@ -456,7 +456,7 @@ fn comprobar_corte(film: &Film, corte: u32) -> Result<String, EstiloError> {
             ),
         ));
     }
-    Ok(despues.shot.id.clone())
+    Ok(despues.shot.id.to_string())
 }
 
 fn plano_por_id<'a>(film: &'a Film, id: &str, ruta: &str) -> Result<&'a Shot, EstiloError> {
@@ -487,7 +487,7 @@ fn resolver_alcance(
             let i = film
                 .shots
                 .iter()
-                .position(|s| &s.id == desde)
+                .position(|s| s.id == *desde)
                 .ok_or_else(|| {
                     EstiloError::con_ruta(
                         UNKNOWN_SHOT,
@@ -498,7 +498,7 @@ fn resolver_alcance(
             let j = film
                 .shots
                 .iter()
-                .position(|s| &s.id == hasta)
+                .position(|s| s.id == *hasta)
                 .ok_or_else(|| {
                     EstiloError::con_ruta(
                         UNKNOWN_SHOT,
@@ -829,7 +829,7 @@ fn manifiesto_desde(
         };
         let toma = huella_toma(shot, &camara, &referencias);
         tomas.push(TomaEstilo {
-            plano: shot.id.clone(),
+            plano: shot.id.to_string(),
             start: shot.start,
             end: shot.end,
             frames: shot.end - shot.start,
@@ -844,7 +844,7 @@ fn manifiesto_desde(
         schema: MANIFEST_SCHEMA.to_string(),
         version: 1,
         ensayo: doc.name.clone(),
-        pelicula: film.film.clone(),
+        pelicula: film.film.to_string(),
         corte,
         plano_revelacion: plano_revelacion.to_string(),
         referencias: ctx.catalogo.iter().map(|(r, _)| r.clone()).collect(),
@@ -853,8 +853,8 @@ fn manifiesto_desde(
             .shots
             .windows(2)
             .map(|par| UnionEstilo {
-                desde: par[0].id.clone(),
-                hasta: par[1].id.clone(),
+                desde: par[0].id.to_string(),
+                hasta: par[1].id.to_string(),
             })
             .collect(),
     }
@@ -1402,7 +1402,7 @@ pub fn escribir_preview(
             bloques = bloques,
         ));
         filas.push(FilaPreview {
-            plano: shot.id.clone(),
+            plano: shot.id.to_string(),
             start: shot.start,
             end: shot.end,
             fotograma_muestra,
@@ -1450,7 +1450,7 @@ pub fn escribir_preview(
     Ok(PreviewReport {
         schema: "saiakera.estilo-preview.v1",
         ensayo: doc.name.clone(),
-        pelicula: doc.pelicula.film.clone(),
+        pelicula: doc.pelicula.film.to_string(),
         corte,
         plano_revelacion,
         filas,

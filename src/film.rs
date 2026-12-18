@@ -8,14 +8,16 @@ use crate::planner::{
     CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, CutVerdict, Diagnostic, Displacement,
     Measurement, Occlusion, assess_cut, failure_at, measure_view,
 };
-use crate::scene::{Layout, View};
+use crate::scene::{Centimeter, Layout, View};
 use glam::Vec3;
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 use std::fs;
+use std::ops::Deref;
 
 /// Identificador del esquema de la película.
 pub const SCHEMA: &str = "saiakera.film.v1";
@@ -65,8 +67,8 @@ pub const MAX_SHOTS: usize = 64;
 /// Presupuesto de cada componente de la tasa racional.
 pub const MAX_RATE_COMPONENT: u32 = 1_000_000;
 
-fn default_subject() -> String {
-    PROBE_SUBJECT.to_string()
+fn default_subject() -> ActorId {
+    ActorId::from(PROBE_SUBJECT)
 }
 
 fn default_min_displacement_px() -> f32 {
@@ -85,6 +87,253 @@ fn gcd(mut a: u128, mut b: u128) -> u128 {
         b = r;
     }
     a
+}
+
+/// Nuevos tipos de identificador por concepto (SAI-043).
+///
+/// En v1 todos eran `String` pelado: el tipo no impedía entregar el
+/// identificador de una película donde iba el de un plano, ni el de
+/// una toma donde iba el de un actor. Cada envoltura es transparente
+/// en serde (`#[serde(transparent)]` sobre `String`) y en el esquema
+/// JSON (delega en el esquema de `String` en línea), así que los
+/// documentos v1 se leen y se escriben byte a byte igual. La
+/// validación de forma sigue en [`Film::validate`] /
+/// `tomas::valid_take_id`: envolver no valida, distingue.
+macro_rules! id_newtype {
+    ($name:ident, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(
+            Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+        )]
+        #[serde(transparent)]
+        pub struct $name(pub String);
+        impl JsonSchema for $name {
+            fn inline_schema() -> bool {
+                true
+            }
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed(stringify!($name))
+            }
+            fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+                String::json_schema(generator)
+            }
+        }
+        impl $name {
+            /// Construye el identificador desde cualquier texto.
+            pub fn new(value: impl Into<String>) -> Self {
+                Self(value.into())
+            }
+            /// El texto del identificador.
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+            /// El texto del identificador, consumiendo el envoltorio.
+            pub fn into_string(self) -> String {
+                self.0
+            }
+        }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+        impl Deref for $name {
+            type Target = String;
+            fn deref(&self) -> &String {
+                &self.0
+            }
+        }
+        impl AsRef<str> for $name {
+            fn as_ref(&self) -> &str {
+                &self.0
+            }
+        }
+        impl AsRef<String> for $name {
+            fn as_ref(&self) -> &String {
+                &self.0
+            }
+        }
+        impl From<String> for $name {
+            fn from(value: String) -> Self {
+                Self(value)
+            }
+        }
+        impl From<&str> for $name {
+            fn from(value: &str) -> Self {
+                Self(value.to_string())
+            }
+        }
+        impl From<&String> for $name {
+            fn from(value: &String) -> Self {
+                Self(value.clone())
+            }
+        }
+        impl From<$name> for String {
+            fn from(value: $name) -> Self {
+                value.0
+            }
+        }
+        impl PartialEq<str> for $name {
+            fn eq(&self, other: &str) -> bool {
+                self.0 == other
+            }
+        }
+        impl PartialEq<&str> for $name {
+            fn eq(&self, other: &&str) -> bool {
+                self.0 == *other
+            }
+        }
+        impl PartialEq<String> for $name {
+            fn eq(&self, other: &String) -> bool {
+                &self.0 == other
+            }
+        }
+        impl PartialEq<&String> for $name {
+            fn eq(&self, other: &&String) -> bool {
+                &self.0 == *other
+            }
+        }
+        impl PartialEq<$name> for String {
+            fn eq(&self, other: &$name) -> bool {
+                self == &other.0
+            }
+        }
+        impl PartialEq<$name> for &str {
+            fn eq(&self, other: &$name) -> bool {
+                *self == other.0.as_str()
+            }
+        }
+        impl PartialEq<$name> for &String {
+            fn eq(&self, other: &$name) -> bool {
+                *self == &other.0
+            }
+        }
+    };
+}
+
+id_newtype!(
+    FilmId,
+    "Identificador de la película (campo `film` v1): nombra el montaje completo, no un plano ni una toma."
+);
+id_newtype!(
+    ActorId,
+    "Identificador de actor: el sujeto estable al que miran reglas y eventos. En Puerto es `probe`; en `modulos`, la instancia objetivo."
+);
+id_newtype!(
+    ShotId,
+    "Identificador de plano del montaje (campo `id` de cada `Shot`): único entre los planos de una película."
+);
+id_newtype!(
+    EventId,
+    "Identificador de acontecimiento de la película (campo `id` de `FilmEvent`): único entre los eventos declarados."
+);
+id_newtype!(
+    TakeId,
+    "Identificador de toma del almacén (SAI-008): Blake3 del contenido, 64 hex minúsculas; nombra un fichero inmutable de `tomas`, no un plano."
+);
+
+/// Posición de fotograma en un reloj concreto (SAI-043).
+///
+/// En v1 los tres relojes eran `u32` pelado e intercambiables por
+/// error: el fotograma de montaje (salida), el del mundo (acción
+/// compartida) y el local (dentro del plano) se distinguen ahora por
+/// tipo. Transparentes en serde sobre `u32` y en el esquema JSON en
+/// línea, como los identificadores.
+macro_rules! frame_newtype {
+    ($name:ident, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(
+            Clone,
+            Copy,
+            Debug,
+            Default,
+            PartialEq,
+            Eq,
+            PartialOrd,
+            Ord,
+            Hash,
+            Serialize,
+            Deserialize,
+        )]
+        #[serde(transparent)]
+        pub struct $name(pub u32);
+        impl JsonSchema for $name {
+            fn inline_schema() -> bool {
+                true
+            }
+            fn schema_name() -> Cow<'static, str> {
+                Cow::Borrowed(stringify!($name))
+            }
+            fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+                u32::json_schema(generator)
+            }
+        }
+        impl $name {
+            /// El índice entero del fotograma en su reloj.
+            pub fn get(self) -> u32 {
+                self.0
+            }
+        }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}", self.0)
+            }
+        }
+        impl From<u32> for $name {
+            fn from(frame: u32) -> Self {
+                Self(frame)
+            }
+        }
+        impl From<u16> for $name {
+            fn from(frame: u16) -> Self {
+                Self(u32::from(frame))
+            }
+        }
+        impl From<$name> for u32 {
+            fn from(frame: $name) -> Self {
+                frame.0
+            }
+        }
+    };
+}
+
+frame_newtype!(
+    MontageFrame,
+    "Fotograma del montaje de salida (reloj global de pantalla): el índice que cuentan `frame`, `start` y `end` de un plano."
+);
+frame_newtype!(
+    WorldFrame,
+    "Fotograma del reloj del mundo (reloj global de la acción): el índice del que cuelga `world_origin` y lo que la acción muestra sin reiniciarse al cortar."
+);
+frame_newtype!(
+    LocalFrame,
+    "Fotograma dentro del plano (reloj local): 0 en el primer fotograma del plano y `len - 1` en el último; es el que mueve la cámara de ese plano."
+);
+
+/// Intervalo semiabierto `[start, end)` de fotogramas en un reloj:
+/// `end` es el primer fotograma fuera del intervalo, como en
+/// `Shot.start`/`Shot.end` y en las ventanas de `FilmRules`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FrameInterval {
+    /// Primer fotograma dentro del intervalo (incluido).
+    pub start: u32,
+    /// Primer fotograma fuera del intervalo (excluido).
+    pub end: u32,
+}
+impl FrameInterval {
+    /// Fotogramas del intervalo: `end - start` (0 si está vacío).
+    pub fn len(self) -> u32 {
+        self.end.saturating_sub(self.start)
+    }
+    /// Si el intervalo no contiene ningún fotograma.
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+    /// Si `frame` cae dentro: `start <= frame < end`.
+    pub fn contains(self, frame: u32) -> bool {
+        frame >= self.start && frame < self.end
+    }
 }
 
 /// Tasa de fotogramas racional exacta, en fotogramas por segundo.
@@ -181,7 +430,7 @@ impl Serialize for FilmError {
 pub struct Film {
     pub version: u8,
     /// Identificador de la película.
-    pub film: String,
+    pub film: FilmId,
     /// Fotogramas por segundo del montaje, superficie v1.
     ///
     /// Las entradas actuales lo declaran entero y siguen siendo
@@ -198,7 +447,7 @@ pub struct Film {
     pub shots: Vec<Shot>,
     /// Sujeto estable de las reglas y los eventos. En Puerto, la sonda.
     #[serde(default = "default_subject")]
-    pub subject: String,
+    pub subject: ActorId,
     /// Reglas de visibilidad de Puerto sobre el montaje, si se declaran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<FilmRules>,
@@ -267,16 +516,16 @@ pub struct ContinuityRule {
 #[serde(deny_unknown_fields)]
 pub struct FilmEvent {
     /// Identificador único del acontecimiento.
-    pub id: String,
+    pub id: EventId,
     /// Reloj al que pertenece el instante.
     pub clock: Clock,
     /// Instante en el reloj declarado: fotograma de mundo o de montaje.
     pub at: u32,
     /// Sujeto estable al que se refiere; debe ser el de la película.
-    pub subject: String,
+    pub subject: ActorId,
     /// Plano al que se acota el acontecimiento, si se declara.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shot: Option<String>,
+    pub shot: Option<ShotId>,
     /// Nota estética libre: no cambia el veredicto geométrico.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -287,7 +536,7 @@ pub struct FilmEvent {
 #[serde(deny_unknown_fields)]
 pub struct Shot {
     /// Identificador único del plano.
-    pub id: String,
+    pub id: ShotId,
     /// Primer fotograma del plano en el montaje.
     pub start: u32,
     /// Último fotograma del plano en el montaje, exclusivo.
@@ -296,6 +545,78 @@ pub struct Shot {
     pub world_origin: u32,
     /// Recorrido final de la cámara del plano, en centímetros.
     pub camera_end_cm: u16,
+}
+
+impl Shot {
+    /// Fotogramas del plano: `end - start` en el montaje.
+    pub fn frame_count(&self) -> u32 {
+        self.end.saturating_sub(self.start)
+    }
+
+    /// Intervalo del plano en el reloj del montaje, `[start, end)`.
+    pub fn montage_interval(&self) -> FrameInterval {
+        FrameInterval {
+            start: self.start,
+            end: self.end,
+        }
+    }
+
+    /// Intervalo del plano en el reloj del mundo,
+    /// `[world_origin, world_origin + frame_count)`.
+    pub fn world_interval(&self) -> FrameInterval {
+        FrameInterval {
+            start: self.world_origin,
+            end: self.world_origin.saturating_add(self.frame_count()),
+        }
+    }
+
+    /// Si un fotograma de montaje pertenece a este plano.
+    pub fn contains_montage(&self, frame: MontageFrame) -> bool {
+        self.montage_interval().contains(frame.get())
+    }
+
+    /// Fotograma local de un fotograma de montaje del plano, si cae
+    /// dentro de `[start, end)`: la inversa desplaza por `start`.
+    pub fn local_of_montage(&self, frame: MontageFrame) -> Option<LocalFrame> {
+        self.contains_montage(frame)
+            .then(|| LocalFrame(frame.get() - self.start))
+    }
+
+    /// Fotograma de montaje de un fotograma local del plano, si es
+    /// `< frame_count`: la inversa de [`Shot::local_of_montage`].
+    pub fn montage_of_local(&self, local: LocalFrame) -> Option<MontageFrame> {
+        (local.get() < self.frame_count()).then(|| MontageFrame(self.start + local.get()))
+    }
+
+    /// Fotograma del mundo de un fotograma local del plano, si es
+    /// `< frame_count`: desplaza por `world_origin`.
+    pub fn world_of_local(&self, local: LocalFrame) -> Option<WorldFrame> {
+        (local.get() < self.frame_count()).then(|| WorldFrame(self.world_origin + local.get()))
+    }
+
+    /// Fotograma local de un fotograma del mundo que cae en el
+    /// intervalo del plano en el mundo, si cae.
+    pub fn local_of_world(&self, world: WorldFrame) -> Option<LocalFrame> {
+        self.world_interval()
+            .contains(world.get())
+            .then(|| LocalFrame(world.get() - self.world_origin))
+    }
+
+    /// Fotograma de montaje de un fotograma del mundo del plano, si
+    /// cae en su intervalo del mundo: compone las dos anteriores.
+    pub fn montage_of_world(&self, world: WorldFrame) -> Option<MontageFrame> {
+        self.local_of_world(world)
+            .and_then(|local| self.montage_of_local(local))
+    }
+
+    /// Recorrido final de la cámara en metros del mundo: la
+    /// conversión cm→m de [`Centimeter::to_meters`] sobre el campo
+    /// declarado en centímetros. Superficie de la librería: el
+    /// binario sigue declarando y comparando el entero en cm de v1.
+    #[allow(dead_code)]
+    pub fn camera_end_m(&self) -> f32 {
+        Centimeter::from(self.camera_end_cm).to_meters()
+    }
 }
 
 /// Posición en el espacio.
@@ -347,13 +668,13 @@ pub struct FrameQuery {
     /// Identificador del esquema de la consulta.
     pub schema: &'static str,
     /// Identificador de la película.
-    pub film: String,
+    pub film: FilmId,
     /// Fotogramas por segundo del montaje, superficie v1.
     pub fps: u16,
     /// Tasa racional efectiva del montaje.
     pub frame_rate: FrameRate,
     /// Plano al que pertenece el fotograma.
-    pub shot: String,
+    pub shot: ShotId,
     /// Fotograma dentro del plano.
     pub local_frame: u32,
     /// Fotograma del mundo.
@@ -381,7 +702,7 @@ pub struct FrameQuery {
 /// Plano del montaje, con su intervalo y su origen en el mundo.
 #[derive(Clone, Debug, Serialize)]
 pub struct ShotInfo {
-    pub id: String,
+    pub id: ShotId,
     /// Primer fotograma del plano en el montaje.
     pub start: u32,
     /// Último fotograma del plano en el montaje, exclusivo.
@@ -420,9 +741,9 @@ impl ShotInfo {
 #[derive(Clone, Debug, Serialize)]
 pub struct Cut {
     /// Identificador del plano anterior.
-    pub from: String,
+    pub from: ShotId,
     /// Identificador del plano siguiente.
-    pub to: String,
+    pub to: ShotId,
     /// Último fotograma del plano anterior.
     pub before: FrameQuery,
     /// Primer fotograma del plano siguiente.
@@ -435,7 +756,7 @@ pub struct FailurePoint {
     /// Fotograma del montaje.
     pub montage_frame: u32,
     /// Plano del fotograma.
-    pub shot: String,
+    pub shot: ShotId,
     /// Fotograma dentro del plano.
     pub local_frame: u32,
     /// Fotograma del mundo.
@@ -450,7 +771,7 @@ pub struct RevealStart {
     /// Fotograma del montaje.
     pub montage_frame: u32,
     /// Plano que entra en la revelación.
-    pub shot: String,
+    pub shot: ShotId,
     /// Fotograma dentro del plano.
     pub local_frame: u32,
     /// Fotograma del mundo.
@@ -463,7 +784,7 @@ pub struct FilmVerdict {
     /// Reloj en el que se evaluaron las ventanas.
     pub clock: Clock,
     /// Sujeto estable evaluado.
-    pub subject: String,
+    pub subject: ActorId,
     /// Si el montaje cumple todas las reglas.
     pub passed: bool,
     /// Fotogramas del montaje que incumplen alguna regla.
@@ -482,24 +803,24 @@ pub struct FilmVerdict {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct ResolvedEvent {
     /// Identificador del acontecimiento.
-    pub id: String,
+    pub id: EventId,
     /// Reloj declarado.
     pub clock: Clock,
     /// Sujeto declarado.
-    pub subject: String,
+    pub subject: ActorId,
     /// Instante declarado, en su reloj.
     pub declared_at: u32,
     /// Fotograma del montaje (instante global de salida).
     pub montage_frame: u32,
     /// Plano al que pertenece el instante.
-    pub shot: String,
+    pub shot: ShotId,
     /// Fotograma dentro del plano (instante local).
     pub local_frame: u32,
     /// Fotograma del mundo.
     pub world_frame: u32,
     /// Plano declarado como acotación, si existe.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub declared_shot: Option<String>,
+    pub declared_shot: Option<ShotId>,
     /// Nota estética declarada, si existe. No altera el veredicto.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -511,7 +832,7 @@ pub struct FilmReport {
     /// Identificador del esquema de la película.
     pub schema: &'static str,
     /// Identificador de la película.
-    pub film: String,
+    pub film: FilmId,
     /// Fotogramas por segundo del montaje, superficie v1.
     pub fps: u16,
     /// Tasa racional efectiva del montaje.
@@ -549,12 +870,31 @@ pub struct Placement {
     /// Fotograma del mundo.
     pub world_frame: u32,
 }
+/// Los accesores tipados son superficie de la librería para
+/// consumidores externos (SAI-023); el binario sigue leyendo los
+/// campos enteros de v1.
+#[allow(dead_code)]
+impl Placement {
+    /// El mismo fotograma en el reloj del montaje (salida), tipado:
+    /// `start` del plano más el local.
+    pub fn montage(&self) -> MontageFrame {
+        MontageFrame(self.shot.start + self.local_frame)
+    }
+    /// El mismo fotograma en el reloj local del plano, tipado.
+    pub fn local(&self) -> LocalFrame {
+        LocalFrame(self.local_frame)
+    }
+    /// El mismo fotograma en el reloj del mundo, tipado.
+    pub fn world(&self) -> WorldFrame {
+        WorldFrame(self.world_frame)
+    }
+}
 
 /// Instante localizado en las tres coordenadas.
 #[derive(Clone, Debug)]
 struct Instant {
     montage_frame: u32,
-    shot: String,
+    shot: ShotId,
     local_frame: u32,
     world_frame: u32,
 }
@@ -689,7 +1029,7 @@ impl Film {
                     format!("$.shots[{index}].id: el plano {} está repetido", shot.id),
                 ));
             }
-            if shot.end <= shot.start {
+            if shot.montage_interval().is_empty() {
                 return Err(FilmError::new(
                     EMPTY_INTERVAL,
                     format!(
@@ -859,14 +1199,11 @@ impl Film {
     /// Si algún plano aporta fotogramas a la ventana `[lo, hi)` del reloj dado.
     fn window_has_frames(&self, clock: Clock, lo: u32, hi: Option<u32>) -> bool {
         self.shots.iter().any(|shot| {
-            let (seg_lo, seg_hi) = match clock {
-                Clock::Montage => (shot.start, shot.end),
-                Clock::World => (
-                    shot.world_origin,
-                    shot.world_origin + (shot.end - shot.start),
-                ),
+            let seg = match clock {
+                Clock::Montage => shot.montage_interval(),
+                Clock::World => shot.world_interval(),
             };
-            lo < seg_hi && hi.is_none_or(|h| h > seg_lo)
+            lo < seg.end && hi.is_none_or(|h| h > seg.start)
         })
     }
 
@@ -877,31 +1214,25 @@ impl Film {
     fn instant_of(&self, clock: Clock, at: u32) -> Option<Instant> {
         match clock {
             Clock::Montage => self.shots.iter().find_map(|shot| {
-                if at >= shot.start && at < shot.end {
-                    let local_frame = at - shot.start;
-                    Some(Instant {
+                shot.local_of_montage(MontageFrame(at)).and_then(|local| {
+                    shot.world_of_local(local).map(|world| Instant {
                         montage_frame: at,
                         shot: shot.id.clone(),
-                        local_frame,
-                        world_frame: shot.world_origin + local_frame,
+                        local_frame: local.get(),
+                        world_frame: world.get(),
                     })
-                } else {
-                    None
-                }
+                })
             }),
             Clock::World => self.shots.iter().find_map(|shot| {
-                let len = shot.end - shot.start;
-                if at >= shot.world_origin && at < shot.world_origin + len {
-                    let local_frame = at - shot.world_origin;
-                    Some(Instant {
-                        montage_frame: shot.start + local_frame,
-                        shot: shot.id.clone(),
-                        local_frame,
-                        world_frame: at,
-                    })
-                } else {
-                    None
-                }
+                shot.local_of_world(WorldFrame(at)).and_then(|local| {
+                    shot.montage_of_world(WorldFrame(at))
+                        .map(|montage| Instant {
+                            montage_frame: montage.get(),
+                            shot: shot.id.clone(),
+                            local_frame: local.get(),
+                            world_frame: at,
+                        })
+                })
             }),
         }
     }
@@ -994,12 +1325,13 @@ impl Film {
     /// Localiza el fotograma del montaje: plano, fotograma local y mundo.
     pub fn locate(&self, frame: u32) -> Result<Placement, FilmError> {
         for shot in &self.shots {
-            if frame >= shot.start && frame < shot.end {
-                let local = frame - shot.start;
+            if let Some(local) = shot.local_of_montage(MontageFrame(frame))
+                && let Some(world) = shot.world_of_local(local)
+            {
                 return Ok(Placement {
                     shot: shot.clone(),
-                    local_frame: local,
-                    world_frame: shot.world_origin + local,
+                    local_frame: local.get(),
+                    world_frame: world.get(),
                 });
             }
         }
@@ -1254,7 +1586,7 @@ pub enum FilmPatch {
     /// Fija el recorrido final de la cámara del plano autorizado.
     SetCameraEnd {
         /// Plano autorizado que se repara.
-        shot: String,
+        shot: ShotId,
         /// Revisión de la película sobre la que se propone el cambio.
         base_revision: String,
         /// Nuevo recorrido final de la cámara, en centímetros.
@@ -1358,7 +1690,7 @@ pub struct RepairCandidate {
 #[derive(Clone, Debug, Serialize, JsonSchema, PartialEq)]
 pub struct FrameCoords {
     pub montage_frame: u32,
-    pub shot: String,
+    pub shot: ShotId,
     pub local_frame: u32,
     pub world_frame: u32,
 }
@@ -1369,7 +1701,7 @@ pub struct FrameCoords {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct RepairDiagnosis {
     /// Plano al que pertenece el primer fallo (o el reparado, si no hay).
-    pub shot: String,
+    pub shot: ShotId,
     /// Revisión de la película diagnosticada.
     pub base_revision: String,
     /// Final de cámara declarado por el plano reparado en la base.
@@ -1393,11 +1725,11 @@ pub struct RepairDiagnosis {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct RepairConflict {
     /// Plano que se buscó reparar.
-    pub target_shot: String,
+    pub target_shot: ShotId,
     /// Planos bloqueados, conservados tal cual.
-    pub locked_shots: Vec<String>,
+    pub locked_shots: Vec<ShotId>,
     /// Todos los planos de la película, sin tocar.
-    pub preserved_shots: Vec<String>,
+    pub preserved_shots: Vec<ShotId>,
     /// Candidatas consideradas y descartadas con su causa.
     pub candidates_considered: usize,
 }
@@ -1412,13 +1744,13 @@ pub struct RepairReport {
     /// Identificador del esquema de la búsqueda.
     pub schema: &'static str,
     /// Identificador de la película.
-    pub film: String,
+    pub film: FilmId,
     /// Revisión de la película buscada, sobre la que vale el parche.
     pub base_revision: String,
     /// Plano autorizado para reparar.
-    pub target_shot: String,
+    pub target_shot: ShotId,
     /// Planos bloqueados: no se proponen cambios en ellos.
-    pub locked_shots: Vec<String>,
+    pub locked_shots: Vec<ShotId>,
     /// Propiedades autorizadas del plano destino.
     pub authorized_properties: Vec<&'static str>,
     /// Candidatas probadas, con la causa del descarte de cada una.
@@ -1440,11 +1772,11 @@ pub struct CheckReport {
     /// Identificador del esquema de la comprobación.
     pub schema: &'static str,
     /// Identificador de la película.
-    pub film: String,
+    pub film: FilmId,
     /// Revisión de la base comprobada.
     pub base_revision: String,
     /// Plano reparado por el parche.
-    pub shot: String,
+    pub shot: ShotId,
     /// Final de cámara aplicado, en centímetros.
     pub end_cm: u16,
     /// Si las medidas recomputadas reproducen las esperadas del parche.
@@ -1645,7 +1977,7 @@ impl Film {
                     .find(|c| c.end_cm == end)
                     .expect("elegida");
                 let patch = FilmPatch::SetCameraEnd {
-                    shot: target_shot.to_string(),
+                    shot: ShotId::from(target_shot),
                     base_revision: base_revision.clone(),
                     end_cm: end,
                     expected: ExpectedMeasures {
@@ -1680,7 +2012,7 @@ impl Film {
                 Some(f.world_frame),
                 Some(f.reason),
             ),
-            None => (target_shot.to_string(), None, None, None, None),
+            None => (ShotId::from(target_shot), None, None, None, None),
         };
         let before = self.locate(self.shots[target_idx - 1].end - 1)?;
         let after = self.locate(self.shots[target_idx].start)?;
@@ -1690,16 +2022,16 @@ impl Film {
             local_frame: p.local_frame,
             world_frame: p.world_frame,
         };
-        let locked_shots: Vec<String> = self
+        let locked_shots: Vec<ShotId> = self
             .shots
             .iter()
             .filter(|s| s.id != target_shot)
             .map(|s| s.id.clone())
             .collect();
-        let preserved_shots: Vec<String> = self.shots.iter().map(|s| s.id.clone()).collect();
+        let preserved_shots: Vec<ShotId> = self.shots.iter().map(|s| s.id.clone()).collect();
         let considered = candidates.len();
         let conflict = (status == "conflict").then(|| RepairConflict {
-            target_shot: target_shot.to_string(),
+            target_shot: ShotId::from(target_shot),
             locked_shots: locked_shots.clone(),
             preserved_shots,
             candidates_considered: considered,
@@ -1708,7 +2040,7 @@ impl Film {
             schema: "saiakera.repair.v1",
             film: self.film.clone(),
             base_revision: base_revision.clone(),
-            target_shot: target_shot.to_string(),
+            target_shot: ShotId::from(target_shot),
             locked_shots,
             authorized_properties: vec![AUTHORIZED_PROPERTY],
             candidates,
@@ -2523,7 +2855,7 @@ mod tests {
         // Tocar A: el parche apunta a otro plano y se rechaza.
         let mut sobre_a = patch.clone();
         let FilmPatch::SetCameraEnd { shot, .. } = &mut sobre_a;
-        *shot = "A".to_string();
+        *shot = "A".into();
         assert_eq!(
             f.apply_film_patch(&sobre_a, "B", &[400, 550, 900])
                 .unwrap_err()
@@ -2567,7 +2899,7 @@ mod tests {
         assert!(serde_json::from_value::<FilmPatch>(json).is_err());
         // Final no autorizado, aunque la revisión sea la vigente.
         let no_autorizado = FilmPatch::SetCameraEnd {
-            shot: "B".to_string(),
+            shot: "B".into(),
             base_revision: f.revision(),
             end_cm: 500,
             expected: expected.clone(),
@@ -2760,7 +3092,7 @@ mod tests {
         let actual: Vec<(String, u32, u32)> = f
             .shots
             .iter()
-            .map(|s| (s.id.clone(), s.start, s.end))
+            .map(|s| (s.id.to_string(), s.start, s.end))
             .collect();
         assert_eq!(actual, esperado);
         assert_eq!(f.shots.len(), 13);
@@ -2969,5 +3301,175 @@ mod tests {
                 denominator: 1
             }
         );
+    }
+
+    /// SAI-043 (AC1/AC3): los identificadores por concepto leen los
+    /// fixtures v1 reales y serializan transparentes, sin cambiar ni
+    /// un byte de la forma declarada.
+    #[test]
+    fn ids_tipados_leen_v1_y_serializan_transparentes() {
+        let f = load("examples/two-views.json").unwrap();
+        assert_eq!(f.film, "puerto-corte");
+        assert_eq!(f.subject, "probe");
+        assert_eq!(f.shots[0].id, "A");
+        assert_eq!(f.shots[1].id, "B");
+        let texto = serde_json::to_string(&f).unwrap();
+        assert!(texto.contains("\"film\":\"puerto-corte\""), "{texto}");
+        assert!(texto.contains("\"id\":\"A\""), "{texto}");
+        assert!(texto.contains("\"id\":\"B\""), "{texto}");
+        assert!(
+            !texto.contains("\"0\":"),
+            "sin envoltura de objeto: {texto}"
+        );
+        let reabierta: Film = serde_json::from_str(&texto).unwrap();
+        assert_eq!(serde_json::to_string(&reabierta).unwrap(), texto);
+
+        let relojes = load("examples/film-relojes.json").unwrap();
+        assert_eq!(relojes.film, "puerto-relojes");
+        assert_eq!(relojes.events[0].id, "accion-72");
+        assert_eq!(relojes.events[0].subject, "probe");
+        assert_eq!(relojes.events[1].shot, Some(ShotId::from("B")));
+        let texto = serde_json::to_string(&relojes).unwrap();
+        assert!(texto.contains("\"shot\":\"B\""), "{texto}");
+
+        // El esquema JSON sigue declarando cadenas e enteros pelados:
+        // la evidencia generada no cambia por los envoltorios.
+        let esquema = serde_json::to_value(schemars::schema_for!(Film)).unwrap();
+        assert_eq!(esquema["properties"]["film"]["type"], "string");
+        let plano = &esquema["$defs"]["Shot"]["properties"];
+        assert_eq!(plano["id"]["type"], "string");
+        assert_eq!(plano["start"]["type"], "integer");
+    }
+
+    /// SAI-043 (AC1/AC2): intervalos `[inicio, fin)` y conversiones
+    /// entre los tres relojes, en F0, en la frontera del corte y en
+    /// el mundo desplazado del ejemplo de relojes (plano B:
+    /// montaje [60, 120), mundo [30, 90)).
+    #[test]
+    fn intervalos_y_relojes_en_los_bordes() {
+        let f = load("examples/film-relojes.json").unwrap();
+        let (a, b) = (&f.shots[0], &f.shots[1]);
+        assert_eq!(a.montage_interval().len(), 60);
+        assert!(!a.montage_interval().is_empty());
+        assert!(FrameInterval { start: 5, end: 5 }.is_empty());
+        assert!(a.montage_interval().contains(0)); // F0 incluido
+        assert!(a.montage_interval().contains(59));
+        assert!(!a.montage_interval().contains(60)); // fin exclusivo: ya es B
+        assert_eq!(b.world_interval().len(), 60);
+
+        assert_eq!(a.local_of_montage(MontageFrame(0)), Some(LocalFrame(0)));
+        assert_eq!(b.local_of_montage(MontageFrame(59)), None);
+        assert_eq!(b.local_of_montage(MontageFrame(60)), Some(LocalFrame(0)));
+        assert_eq!(b.local_of_montage(MontageFrame(119)), Some(LocalFrame(59)));
+        assert_eq!(b.local_of_montage(MontageFrame(120)), None);
+        assert_eq!(b.montage_of_local(LocalFrame(0)), Some(MontageFrame(60)));
+        assert_eq!(b.montage_of_local(LocalFrame(59)), Some(MontageFrame(119)));
+        assert_eq!(b.montage_of_local(LocalFrame(60)), None);
+
+        assert_eq!(b.world_of_local(LocalFrame(0)), Some(WorldFrame(30)));
+        assert_eq!(b.world_of_local(LocalFrame(59)), Some(WorldFrame(89)));
+        assert_eq!(b.world_of_local(LocalFrame(60)), None);
+        assert_eq!(b.local_of_world(WorldFrame(29)), None);
+        assert_eq!(b.local_of_world(WorldFrame(30)), Some(LocalFrame(0)));
+        assert_eq!(b.local_of_world(WorldFrame(89)), Some(LocalFrame(59)));
+        assert_eq!(b.local_of_world(WorldFrame(90)), None);
+        // La inversa compone: mundo 72 es el montaje 102 (local 42).
+        assert_eq!(b.montage_of_world(WorldFrame(72)), Some(MontageFrame(102)));
+        assert_eq!(b.montage_of_world(WorldFrame(90)), None);
+
+        // Placement expone el mismo fotograma en los tres relojes.
+        let primero = f.locate(0).unwrap();
+        assert_eq!(primero.montage(), MontageFrame(0));
+        assert_eq!(primero.local(), LocalFrame(0));
+        assert_eq!(primero.world(), WorldFrame(0));
+        let tras_corte = f.locate(60).unwrap();
+        assert_eq!(tras_corte.montage(), MontageFrame(60));
+        assert_eq!(tras_corte.local(), LocalFrame(0));
+        assert_eq!(tras_corte.world(), WorldFrame(30));
+        assert_eq!(tras_corte.shot.id, "B");
+    }
+
+    /// SAI-043 (AC2): instantes exactos en los límites de tasa —
+    /// 24/1 entero, 25/1 entero sin 24, y 24000/1001 racional.
+    #[test]
+    fn tiempos_exactos_en_los_limites_de_tasa() {
+        let f = film(); // two-views a 24 fps enteros
+        assert_eq!(
+            f.time_at_frame(0),
+            TimeFraction {
+                numerator: 0,
+                denominator: 1
+            }
+        );
+        assert_eq!(
+            f.time_at_frame(24),
+            TimeFraction {
+                numerator: 1,
+                denominator: 1
+            }
+        );
+        assert_eq!(
+            f.time_at_frame(60),
+            TimeFraction {
+                numerator: 5,
+                denominator: 2
+            }
+        );
+        assert_eq!(
+            f.duration(),
+            TimeFraction {
+                numerator: 5,
+                denominator: 1
+            }
+        );
+
+        let mut a25 = film();
+        a25.fps = 25;
+        assert_eq!(
+            a25.time_at_frame(25),
+            TimeFraction {
+                numerator: 1,
+                denominator: 1
+            }
+        );
+        assert_eq!(
+            a25.time_at_frame(50),
+            TimeFraction {
+                numerator: 2,
+                denominator: 1
+            }
+        );
+
+        let ritmo = load("examples/ritmo-23976.json").unwrap();
+        assert_eq!(ritmo.film, "ritmo-23976");
+        assert_eq!(
+            ritmo.time_at_frame(24000),
+            TimeFraction {
+                numerator: 1001,
+                denominator: 1
+            }
+        );
+        assert_eq!(
+            FrameRate {
+                numerator: 30000,
+                denominator: 1001
+            }
+            .time_at(30000),
+            TimeFraction {
+                numerator: 1001,
+                denominator: 1
+            }
+        );
+    }
+
+    /// SAI-043 (AC2): el recorrido declarado en centímetros llega a
+    /// metros por la conversión tipada, sin salir del entero v1.
+    #[test]
+    fn centimetros_del_plano_en_metros() {
+        let f = film();
+        assert_eq!(f.shots[0].camera_end_cm, 200);
+        assert_eq!(f.shots[0].camera_end_m(), 2.0);
+        assert_eq!(f.shots[1].camera_end_cm, 400);
+        assert_eq!(f.shots[1].camera_end_m(), 4.0);
     }
 }

@@ -352,7 +352,7 @@ fn make_sample(
     Ok(SampleCompare {
         revision: label,
         revision_hash: hash.to_string(),
-        shot: q.shot.clone(),
+        shot: q.shot.to_string(),
         montage_frame: frame,
         local_frame: q.local_frame,
         world_frame: q.world_frame,
@@ -372,7 +372,7 @@ fn cut_pairs(f: &Film) -> Vec<(usize, String, String)> {
     f.shots
         .windows(2)
         .enumerate()
-        .map(|(i, pair)| (i, pair[0].id.clone(), pair[1].id.clone()))
+        .map(|(i, pair)| (i, pair[0].id.to_string(), pair[1].id.to_string()))
         .collect()
 }
 
@@ -401,10 +401,10 @@ pub fn compare_films(before: &Film, after: &Film) -> Result<CompareReport, Box<d
         before.shots.iter().map(|s| (s.id.as_str(), s)).collect();
     let after_by_id: HashMap<&str, &Shot> =
         after.shots.iter().map(|s| (s.id.as_str(), s)).collect();
-    let mut ordered_ids: Vec<String> = before.shots.iter().map(|s| s.id.clone()).collect();
+    let mut ordered_ids: Vec<String> = before.shots.iter().map(|s| s.id.to_string()).collect();
     for s in &after.shots {
         if !before_by_id.contains_key(s.id.as_str()) {
-            ordered_ids.push(s.id.clone());
+            ordered_ids.push(s.id.to_string());
         }
     }
 
@@ -573,7 +573,7 @@ pub fn compare_films(before: &Film, after: &Film) -> Result<CompareReport, Box<d
 
     Ok(CompareReport {
         schema: "saiakera.compare.v1",
-        film: before.film.clone(),
+        film: before.film.to_string(),
         before_revision: before_hash,
         after_revision: after_hash,
         shots,

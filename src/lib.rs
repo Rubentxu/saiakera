@@ -32,7 +32,12 @@
 //! - [`film`]: la película editable (`Film`, `Shot`, `FrameRate`,
 //!   `Clock`), su validación ([`film::Film::validate`]), su revisión
 //!   ([`film::Film::revision`]) y la consulta de fotogramas
-//!   ([`film::Film::query`]).
+//!   ([`film::Film::query`]). Desde SAI-043 los identificadores son
+//!   tipos por concepto (`FilmId`, `ActorId`, `ShotId`, `EventId`,
+//!   `TakeId`), los fotogramas se tipan por reloj (`MontageFrame`,
+//!   `WorldFrame`, `LocalFrame`) y los intervalos son
+//!   `[inicio, fin)` (`FrameInterval`); el glosario completo está en
+//!   `docs/dominio.md` y la lectura JSON v1 no cambia.
 //! - [`modulos`]: la escena editable (`Ensamblaje`, `Instance`,
 //!   `Camera`), su validación ([`modulos::Ensamblaje::validate`]) con
 //!   códigos estables y la resolución de poses

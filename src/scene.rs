@@ -129,6 +129,62 @@ impl FrameIndex for usize {
         u32::try_from(self).unwrap_or(u32::MAX)
     }
 }
+
+/// Longitud en centímetros: la unidad declarada de la cámara v1
+/// (`camera_end_cm`, `end_cm`) y de la profundidad medida en el plano.
+/// En JSON v1 sigue siendo un entero de centímetros; este envoltorio
+/// es la costura con los metros del mundo (ver [`Meter`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Centimeter(pub u32);
+impl Centimeter {
+    /// Metros correspondientes: `cm × 0,01`, la conversión que la
+    /// vista v1 ya aplicaba al recorrido de la cámara.
+    pub fn to_meters(self) -> f32 {
+        self.0 as f32 * 0.01
+    }
+    /// Centímetros de unos metros: redondea al centímetro entero más
+    /// cercano y satura en cero por debajo (una longitud declarada no
+    /// es negativa; el molde de `f32` a `u32` ya satura en el techo).
+    pub fn from_meters(meters: f32) -> Self {
+        Self((meters * 100.0).round().max(0.0) as u32)
+    }
+}
+impl From<u16> for Centimeter {
+    fn from(cm: u16) -> Self {
+        Self(u32::from(cm))
+    }
+}
+impl From<Centimeter> for u32 {
+    fn from(cm: Centimeter) -> Self {
+        cm.0
+    }
+}
+
+/// Longitud en metros: la unidad del mundo (posiciones, tamaños y
+/// el recorrido de la cámara ya resuelto a la vista).
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+pub struct Meter(pub f32);
+impl Meter {
+    /// Centímetros correspondientes, redondeados (ver
+    /// [`Centimeter::from_meters`]).
+    pub fn to_centimeters(self) -> Centimeter {
+        Centimeter::from_meters(self.0)
+    }
+    /// Metros de unos centímetros declarados.
+    pub fn from_centimeters(cm: Centimeter) -> Self {
+        Self(cm.to_meters())
+    }
+}
+impl From<Centimeter> for Meter {
+    fn from(cm: Centimeter) -> Self {
+        Self::from_centimeters(cm)
+    }
+}
+impl From<Meter> for Centimeter {
+    fn from(m: Meter) -> Self {
+        m.to_centimeters()
+    }
+}
 impl View {
     pub fn new(frame: u16, count: u16, fps: u16, end_cm: u16) -> Self {
         Self::with_layout(frame, count, fps, end_cm, Layout::puerto())
@@ -163,7 +219,7 @@ impl View {
     }
     fn build(frame: u32, count: u32, seconds: f32, end_cm: u16, layout: Layout) -> Self {
         let u = frame as f32 / count.saturating_sub(1) as f32;
-        let x = end_cm as f32 * 0.01 * u * u * (3.0 - 2.0 * u);
+        let x = Centimeter::from(end_cm).to_meters() * u * u * (3.0 - 2.0 * u);
         let eye = vec3(x, 2.0 + 0.55 * u, 8.0);
         let drone = layout.drone + vec3(0., 0.12 * (seconds * 2.7).sin(), 0.);
         let forward = (vec3(0., 2.32, -2.) - eye).normalize();
@@ -719,6 +775,28 @@ mod subject_tests {
 
     /// Carro GLB mínimo: carrocería y cabina como dos primitivas en un
     /// nativo de 4.0 × 1.0 × 2.0 m (distinto aspecto que la caja).
+    /// Unidades v1 (SAI-043): cm declarados ↔ metros del mundo, en
+    /// los límites del carril de cámara de Puerto (0..=900 cm).
+    #[test]
+    fn centimetros_y_metros_en_los_limites() {
+        assert_eq!(Centimeter(0).to_meters(), 0.0);
+        assert!((Centimeter(1).to_meters() - 0.01).abs() < 1e-6);
+        assert_eq!(Centimeter(200).to_meters(), 2.0);
+        assert_eq!(Centimeter(550).to_meters(), 5.5);
+        assert_eq!(Centimeter(900).to_meters(), 9.0);
+        assert_eq!(Meter::from_centimeters(Centimeter(550)), Meter(5.5));
+        assert_eq!(Meter(5.5).to_centimeters(), Centimeter(550));
+        assert_eq!(Centimeter::from_meters(0.0), Centimeter(0));
+        assert_eq!(Centimeter::from_meters(-3.25), Centimeter(0));
+        for cm in 0..=900u32 {
+            assert_eq!(
+                Centimeter::from_meters(Centimeter(cm).to_meters()),
+                Centimeter(cm),
+                "ida y vuelta de {cm} cm"
+            );
+        }
+    }
+
     fn carro_glb() -> Vec<u8> {
         glb::write_test_glb(
             &[

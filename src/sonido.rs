@@ -514,7 +514,7 @@ pub fn run(
             Ok(placement) => events.push(SoundEvent {
                 frame: mark.frame,
                 sample: mark.sample,
-                shot: placement.shot.id,
+                shot: placement.shot.id.to_string(),
             }),
             Err(e) => {
                 remove_quiet(&temp);
@@ -528,7 +528,7 @@ pub fn run(
     }
     Ok(SoundReport {
         schema: SCHEMA,
-        film: film.film.clone(),
+        film: film.film.to_string(),
         track: dest.to_string(),
         frame_rate: rate,
         sample_rate: SAMPLE_RATE,

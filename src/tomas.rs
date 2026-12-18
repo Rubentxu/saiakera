@@ -47,7 +47,7 @@
 //! base: si las medidas ya no se reproducen, la reapertura lo dice en
 //! vez de fingir que la toma sigue valiendo.
 
-use crate::film::{Film, FilmError, FilmPatch, FilmReport};
+use crate::film::{Film, FilmError, FilmId, FilmPatch, FilmReport, ShotId, TakeId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -148,11 +148,11 @@ pub struct TakeRecord {
     /// Identificador del esquema de la toma.
     pub schema: String,
     /// Identificador de la película de origen.
-    pub film: String,
+    pub film: FilmId,
     /// Identificador de esta toma (deriva del contenido, ver el módulo).
-    pub take_id: String,
+    pub take_id: TakeId,
     /// Toma seleccionada al aceptar esta, o `null` si partía del original.
-    pub parent_take_id: Option<String>,
+    pub parent_take_id: Option<TakeId>,
     /// Revisión de la película sobre la que se aplicó el parche.
     pub base_revision: String,
     /// Parche aceptado, tal como lo comprobó `check-film`.
@@ -168,9 +168,9 @@ pub struct Selection {
     /// Identificador del esquema de la selección.
     pub schema: String,
     /// Identificador de la película dueña del almacén.
-    pub film: String,
+    pub film: FilmId,
     /// Toma seleccionada, o `null` para el montaje original.
-    pub take_id: Option<String>,
+    pub take_id: Option<TakeId>,
 }
 
 /// Informe de una aceptación (`accept`).
@@ -179,11 +179,11 @@ pub struct AcceptReport {
     /// Identificador del esquema del informe.
     pub schema: &'static str,
     /// Identificador de la película.
-    pub film: String,
+    pub film: FilmId,
     /// Identificador de la toma aceptada.
-    pub take_id: String,
+    pub take_id: TakeId,
     /// Toma que estaba seleccionada, o `null` si era el original.
-    pub parent_take_id: Option<String>,
+    pub parent_take_id: Option<TakeId>,
     /// Revisión de origen de la propuesta.
     pub base_revision: String,
     /// Revisión del montaje tras aplicar el parche.
@@ -200,13 +200,13 @@ pub struct AcceptReport {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct TakeSummary {
     /// Identificador de la toma.
-    pub take_id: String,
+    pub take_id: TakeId,
     /// Toma padre, si la hay.
-    pub parent_take_id: Option<String>,
+    pub parent_take_id: Option<TakeId>,
     /// Revisión de origen.
     pub base_revision: String,
     /// Plano reparado por el parche.
-    pub shot: String,
+    pub shot: ShotId,
     /// Final de cámara aplicado, en centímetros.
     pub end_cm: u16,
 }
@@ -217,11 +217,11 @@ pub struct TakesReport {
     /// Identificador del esquema del informe.
     pub schema: &'static str,
     /// Identificador de la película.
-    pub film: String,
+    pub film: FilmId,
     /// Ruta del almacén consultado.
     pub store: String,
     /// Toma seleccionada, o `null` si manda el original.
-    pub selected_take_id: Option<String>,
+    pub selected_take_id: Option<TakeId>,
     /// Tomas guardadas, por identificador.
     pub takes: Vec<TakeSummary>,
 }
@@ -232,11 +232,11 @@ pub struct SelectionReport {
     /// Identificador del esquema del informe.
     pub schema: &'static str,
     /// Identificador de la película.
-    pub film: String,
+    pub film: FilmId,
     /// Toma seleccionada antes del cambio, si la había.
-    pub previous_take_id: Option<String>,
+    pub previous_take_id: Option<TakeId>,
     /// Toma seleccionada ahora, o `null` para el original.
-    pub selected_take_id: Option<String>,
+    pub selected_take_id: Option<TakeId>,
     /// Revisión del montaje que queda seleccionado.
     pub selected_revision: String,
 }
@@ -247,11 +247,11 @@ pub struct OpenReport {
     /// Identificador del esquema del informe.
     pub schema: &'static str,
     /// Identificador de la toma.
-    pub take_id: String,
+    pub take_id: TakeId,
     /// Identificador de la película.
-    pub film: String,
+    pub film: FilmId,
     /// Toma padre, si la hay.
-    pub parent_take_id: Option<String>,
+    pub parent_take_id: Option<TakeId>,
     /// Revisión de origen guardada en la toma.
     pub base_revision: String,
     /// Parche guardado en la toma.
@@ -293,13 +293,13 @@ fn patch_parts(patch: &FilmPatch) -> (&str, &str, u16) {
         end_cm,
         ..
     } = patch;
-    (shot, base_revision, *end_cm)
+    (shot.as_str(), base_revision, *end_cm)
 }
 
 /// Identificador de una toma: Blake3 de la toma padre (o de su
 /// ausencia), la revisión de origen y el parche serializado. Es lo
 /// que hace reconocible una operación repetida.
-pub fn take_id_for(parent_take_id: Option<&str>, base_revision: &str, patch: &FilmPatch) -> String {
+pub fn take_id_for(parent_take_id: Option<&str>, base_revision: &str, patch: &FilmPatch) -> TakeId {
     let mut h = blake3::Hasher::new();
     h.update(b"saiakera:take:v1");
     h.update(parent_take_id.unwrap_or("").as_bytes());
@@ -307,7 +307,7 @@ pub fn take_id_for(parent_take_id: Option<&str>, base_revision: &str, patch: &Fi
     h.update(base_revision.as_bytes());
     h.update(&[0]);
     h.update(&serde_json::to_vec(patch).expect("Serialización de parche"));
-    h.finalize().to_hex().to_string()
+    TakeId::new(h.finalize().to_hex().to_string())
 }
 
 /// Un identificador de toma con forma válida puede nombrar un fichero.
@@ -388,7 +388,7 @@ fn parse_take(raw: &[u8], file_take_id: &str) -> Result<TakeRecord, TomasError> 
     if patch_base != rec.base_revision
         || rec.take_id
             != take_id_for(
-                rec.parent_take_id.as_deref(),
+                rec.parent_take_id.as_ref().map(|t| t.as_str()),
                 &rec.base_revision,
                 &rec.patch,
             )
@@ -452,7 +452,7 @@ fn resolve_take(
         let parent = rec.parent_take_id.clone();
         chain.push(rec);
         match parent {
-            Some(p) => current = p,
+            Some(p) => current = p.to_string(),
             None => break,
         }
     }
@@ -481,11 +481,11 @@ fn resolve_effective(
     film: &Film,
     store: &Path,
     selection: Option<&Selection>,
-) -> Result<(Film, Option<String>), TomasError> {
+) -> Result<(Film, Option<TakeId>), TomasError> {
     match selection.and_then(|s| s.take_id.clone()) {
         None => Ok((film.clone(), None)),
         Some(id) => {
-            let (patched, _) = resolve_take(film, store, &id)?;
+            let (patched, _) = resolve_take(film, store, id.as_str())?;
             Ok((patched, Some(id)))
         }
     }
@@ -662,8 +662,8 @@ fn write_selection(
 ) -> Result<(), TomasError> {
     let selection = Selection {
         schema: SELECTION_SCHEMA.to_string(),
-        film: film_id.to_string(),
-        take_id: take_id.map(str::to_string),
+        film: FilmId::from(film_id),
+        take_id: take_id.map(TakeId::from),
     };
     let bytes = serde_json::to_vec_pretty(&selection)
         .map_err(|e| store_err(format!("No se puede serializar la selección: {e}")))?;
@@ -759,7 +759,11 @@ fn accept_inner(
             let patched_revision = resolve_take(film, store, &selected_id)?.0.revision();
             let _lock = acquire_lock(store, Duration::from_millis(LOCK_TIMEOUT_MS))?;
             let now = read_selection(store, &film.film)?;
-            if now.as_ref().and_then(|s| s.take_id.as_deref()) == Some(selected_id.as_str()) {
+            if now
+                .as_ref()
+                .and_then(|s| s.take_id.as_ref().map(|t| t.as_str()))
+                == Some(selected_id.as_str())
+            {
                 return Ok(AcceptReport {
                     schema: "saiakera.take-accept.v1",
                     film: film.film.clone(),
@@ -792,7 +796,7 @@ fn accept_inner(
             ),
         ));
     }
-    let take_id = take_id_for(parent_id.as_deref(), patch_base, patch);
+    let take_id = take_id_for(parent_id.as_ref().map(|t| t.as_str()), patch_base, patch);
     let patched = effective
         .apply_film_patch(patch, authorized_shot, &[end_cm])
         .map_err(TomasError::from_film)?;
@@ -805,7 +809,11 @@ fn accept_inner(
     // podrían sustituirse el uno al otro en silencio.
     let _lock = acquire_lock(store, Duration::from_millis(LOCK_TIMEOUT_MS))?;
     let now = read_selection(store, &film.film)?;
-    if now.as_ref().and_then(|s| s.take_id.as_deref()) == Some(take_id.as_str()) {
+    if now
+        .as_ref()
+        .and_then(|s| s.take_id.as_ref().map(|t| t.as_str()))
+        == Some(take_id.as_str())
+    {
         // La misma operación ya está aceptada y seleccionada: repetirla
         // no crea otra toma ni mueve nada.
         load_take(store, &take_id)?;
@@ -829,7 +837,10 @@ fn accept_inner(
                 "La selección ya no está en la revisión {}; otro escritor la movió \
                  (seleccionada: {}); esta aceptación no sustituye en silencio",
                 patch_base,
-                parent_now.as_deref().unwrap_or("el original")
+                parent_now
+                    .as_ref()
+                    .map(|t| t.as_str())
+                    .unwrap_or("el original")
             ),
         ));
     }
@@ -907,7 +918,7 @@ pub fn list(film: &Film, store: &Path) -> Result<TakesReport, TomasError> {
                 take_id: rec.take_id,
                 parent_take_id: rec.parent_take_id,
                 base_revision: rec.base_revision,
-                shot: shot.to_string(),
+                shot: ShotId::from(shot),
                 end_cm,
             });
         }
@@ -992,7 +1003,7 @@ pub fn select(
         schema: "saiakera.selection-report.v1",
         film: film.film.clone(),
         previous_take_id,
-        selected_take_id: target_id.map(str::to_string),
+        selected_take_id: target_id.map(TakeId::from),
         selected_revision: effective.revision(),
     })
 }
@@ -1033,7 +1044,7 @@ mod tests {
             .expect("candidata evaluada");
         assert!(cand.eligible, "la candidata {end_cm} debe ser elegible");
         FilmPatch::SetCameraEnd {
-            shot: shot.to_string(),
+            shot: ShotId::from(shot),
             base_revision: f.revision(),
             end_cm,
             expected: ExpectedMeasures {
@@ -1120,7 +1131,7 @@ mod tests {
         let patch900 = parche_para(&montaje1, "B", &[550, 900], 900);
         let segunda = accept(&f, &patch900, "B", &[550, 900], &store).unwrap();
         assert_eq!(
-            segunda.parent_take_id.as_deref(),
+            segunda.parent_take_id.as_ref().map(|t| t.as_str()),
             Some(aceptada.take_id.as_str())
         );
         assert_ne!(segunda.take_id, aceptada.take_id);
@@ -1132,7 +1143,7 @@ mod tests {
         // Seleccionar la anterior restaura el montaje previo exacto.
         let sel = select(&f, Some(&aceptada.take_id), &store).unwrap();
         assert_eq!(
-            sel.previous_take_id.as_deref(),
+            sel.previous_take_id.as_ref().map(|t| t.as_str()),
             Some(segunda.take_id.as_str())
         );
         assert_eq!(sel.selected_revision, aceptada.patched_revision);
@@ -1182,7 +1193,7 @@ mod tests {
         // Plano no autorizado (el anterior está bloqueado en SAI-007).
         let mut intruso = patch550.clone();
         let FilmPatch::SetCameraEnd { shot, .. } = &mut intruso;
-        *shot = "A".to_string();
+        *shot = "A".into();
         let err = accept(&f, &intruso, "B", &[550], &store2).unwrap_err();
         assert_eq!(err.code, crate::film::UNAUTHORIZED_SHOT);
         assert!(snapshot(&store2).is_empty());
@@ -1248,7 +1259,7 @@ mod tests {
             .unwrap()
             .takes
             .iter()
-            .map(|t| t.take_id.clone())
+            .map(|t| t.take_id.to_string())
             .collect();
         let segunda = accept(&f, &patch900, "B", &[550, 900], &store).unwrap();
         assert!(ids_tras_corte.contains(&segunda.take_id));

@@ -570,7 +570,7 @@ fn muestra_corte(
     });
     CutSample {
         montage_frame: frame,
-        shot: p.shot.id.clone(),
+        shot: p.shot.id.to_string(),
         local_frame: u16::try_from(p.local_frame).unwrap_or(u16::MAX),
         world_frame: p.world_frame,
         camera_end_cm: p.shot.camera_end_cm,
@@ -687,7 +687,7 @@ fn encode(
         let fps_f64 = f64::from(fps);
         attribution.push(FrameAttribution {
             frame,
-            shot: p.shot.id.clone(),
+            shot: p.shot.id.to_string(),
             local_frame: p.local_frame,
             world_frame: p.world_frame,
             output_time: f64::from(frame) / fps_f64,
@@ -707,7 +707,7 @@ fn encode(
                 .map(|(x, y)| [x, y]);
             muestras_clave.push(MuestraClave {
                 frame,
-                shot: p.shot.id.clone(),
+                shot: p.shot.id.to_string(),
                 world_frame: p.world_frame,
                 posiciones: resueltas
                     .iter()
@@ -856,7 +856,7 @@ fn generar_con_programa(
                 .find(|p| p.id == s.id)
                 .expect("validar garantiza la cámara");
             EnsayoShot {
-                id: s.id.clone(),
+                id: s.id.to_string(),
                 start: s.start,
                 end: s.end,
                 frames: s.end - s.start,
@@ -871,7 +871,7 @@ fn generar_con_programa(
         schema: MANIFEST_SCHEMA,
         ensayo: doc.name.clone(),
         escena: doc.escena.name.clone(),
-        pelicula: doc.pelicula.film.clone(),
+        pelicula: doc.pelicula.film.to_string(),
         fps,
         width: W,
         height: H,
@@ -890,7 +890,7 @@ fn generar_con_programa(
                     .find(|p| p.id == s.id)
                     .expect("validar garantiza la cámara");
                 ManifestShot {
-                    id: s.id.clone(),
+                    id: s.id.to_string(),
                     start: s.start,
                     end: s.end,
                     frames: s.end - s.start,

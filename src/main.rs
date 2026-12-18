@@ -1266,7 +1266,7 @@ fn run_note(
             )
             .into());
         }
-        if !f.shots.iter().any(|s| &s.id == locked) {
+        if !f.shots.iter().any(|s| s.id == *locked) {
             return Err(
                 format!("$.locked_shots: el plano {locked} no existe en la película").into(),
             );
@@ -1285,7 +1285,7 @@ fn run_note(
         );
     }
     let base_revision = f.revision();
-    let preserved_shots: Vec<String> = f.shots.iter().map(|s| s.id.clone()).collect();
+    let preserved_shots: Vec<String> = f.shots.iter().map(|s| s.id.to_string()).collect();
     let target = &f.shots[target_idx];
     let cut_instants: Vec<u32> = if target_idx > 0 {
         vec![target.start - 1, target.start]
@@ -1294,7 +1294,7 @@ fn run_note(
     };
     let mut report = NoteReport {
         schema: "saiakera.note.v1",
-        film: f.film.clone(),
+        film: f.film.to_string(),
         base_revision,
         note: note.clone(),
         target_shot: note.target_shot.clone(),

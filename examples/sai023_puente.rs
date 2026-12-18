@@ -164,7 +164,7 @@ fn pelicula() -> Film {
         .iter()
         .zip(intervalos)
         .map(|(puente, (start, end, world_origin))| Shot {
-            id: format!("camara-puente-{}", puente.sufijo),
+            id: format!("camara-puente-{}", puente.sufijo).into(),
             start,
             end,
             world_origin,
@@ -173,14 +173,14 @@ fn pelicula() -> Film {
         .collect();
     Film {
         version: 1,
-        film: "puente-sai023".to_string(),
+        film: "puente-sai023".into(),
         fps: 24,
         frame_rate: Some(FrameRate {
             numerator: 24000,
             denominator: 1001,
         }),
         shots,
-        subject: "probe".to_string(),
+        subject: "probe".into(),
         rules: Some(FilmRules {
             clock: Clock::World,
             keep_hidden_until: 24,
@@ -192,19 +192,19 @@ fn pelicula() -> Film {
         }),
         events: vec![
             FilmEvent {
-                id: "mundo-72".to_string(),
+                id: "mundo-72".into(),
                 clock: Clock::World,
                 at: 72,
-                subject: "probe".to_string(),
+                subject: "probe".into(),
                 shot: None,
                 note: None,
             },
             FilmEvent {
-                id: "montaje-60".to_string(),
+                id: "montaje-60".into(),
                 clock: Clock::Montage,
                 at: 60,
-                subject: "probe".to_string(),
-                shot: Some("camara-puente-b".to_string()),
+                subject: "probe".into(),
+                shot: Some("camara-puente-b".into()),
                 note: None,
             },
         ],
@@ -337,7 +337,7 @@ fn main() -> ExitCode {
             let mut pelicula = pelicula();
             // Mismo actor ausente en la película: el acontecimiento acota
             // un plano que no existe en el montaje.
-            pelicula.events[1].shot = Some("camara-inexistente".to_string());
+            pelicula.events[1].shot = Some("camara-inexistente".into());
             match pelicula.validate() {
                 Err(error) => publicar_error_pelicula(&error, salida, &pelicula),
                 Ok(()) => {

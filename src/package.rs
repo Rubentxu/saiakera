@@ -546,7 +546,7 @@ fn resolve_take(film: &Film, store: &Path, take_id: &str) -> Result<Resolved, Pa
             newest = Some(report.clone());
         }
         patches.push(report.patch.clone());
-        current = report.parent_take_id.clone();
+        current = report.parent_take_id.as_ref().map(|t| t.to_string());
     }
     let newest = newest.expect("cadena no vacía");
     let mut effective = film.clone();
@@ -582,7 +582,7 @@ fn resolve_take(film: &Film, store: &Path, take_id: &str) -> Result<Resolved, Pa
         source_kind: "take",
         base_revision: newest.base_revision.clone(),
         take_id: Some(take_id.to_string()),
-        parent_take_id: newest.parent_take_id.clone(),
+        parent_take_id: newest.parent_take_id.as_ref().map(|t| t.to_string()),
         take_file_blake3: Some(take_file_blake3),
         patch: Some(patch_value),
         measurements,
@@ -914,7 +914,7 @@ fn build_package(
         schema: SCHEMA.to_string(),
         version: VERSION,
         status: status.to_string(),
-        film: resolved.effective.film.clone(),
+        film: resolved.effective.film.to_string(),
         revision: revision.clone(),
         base_revision: resolved.base_revision.clone(),
         shot: opts.shot.clone(),
@@ -1249,7 +1249,7 @@ mod tests {
             .expect("candidata evaluada");
         assert!(cand.eligible, "la candidata 500 debe ser elegible");
         FilmPatch::SetCameraEnd {
-            shot: "B".to_string(),
+            shot: "B".into(),
             base_revision: film.revision(),
             end_cm: 500,
             expected: ExpectedMeasures {
@@ -1333,7 +1333,7 @@ mod tests {
         let dest = dir.join("paquete");
         let report = run_create(&opciones(
             dest.clone(),
-            SourceKind::Take(accept.take_id.clone()),
+            SourceKind::Take(accept.take_id.to_string()),
             store.clone(),
         ))
         .unwrap();

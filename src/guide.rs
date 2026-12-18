@@ -257,7 +257,7 @@ impl Source {
     }
     fn id(&self) -> String {
         match self {
-            Source::Film(f) => f.film.clone(),
+            Source::Film(f) => f.film.to_string(),
             Source::Brief { brief, .. } => brief.shot.clone(),
         }
     }
@@ -279,7 +279,7 @@ impl Source {
                 .shots
                 .iter()
                 .map(|s| ManifestShot {
-                    id: s.id.clone(),
+                    id: s.id.to_string(),
                     start: u32::from(s.start),
                     end: u32::from(s.end),
                     frames: u32::from(s.end - s.start),
@@ -310,16 +310,16 @@ impl Source {
             let before = f.query(before_frame).map_err(film_err)?;
             let after = f.query(after_frame).map_err(film_err)?;
             cuts.push(ManifestCut {
-                from: pair[0].id.clone(),
-                to: pair[1].id.clone(),
+                from: pair[0].id.to_string(),
+                to: pair[1].id.to_string(),
                 before: CutSide {
                     frame: before_frame,
-                    shot: before.shot,
+                    shot: before.shot.to_string(),
                     measurement: before.measurement,
                 },
                 after: CutSide {
                     frame: after_frame,
-                    shot: after.shot,
+                    shot: after.shot.to_string(),
                     measurement: after.measurement,
                 },
             });
@@ -418,7 +418,7 @@ fn planned_at(source: &Source, frame: u32) -> Result<Planned, GuideError> {
             Ok(Planned {
                 attribution: FrameAttribution {
                     frame,
-                    shot: p.shot.id.clone(),
+                    shot: p.shot.id.to_string(),
                     local_frame: u32::from(p.local_frame),
                     world_frame: p.world_frame,
                     output_time: f64::from(frame) / fps,

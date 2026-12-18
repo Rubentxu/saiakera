@@ -84,7 +84,7 @@ fn ensamblaje() -> Ensamblaje {
 fn pelicula() -> Film {
     Film {
         version: 1,
-        film: "puente-sai023".to_string(),
+        film: "puente-sai023".into(),
         fps: 24,
         frame_rate: Some(FrameRate {
             numerator: 24000,
@@ -92,28 +92,28 @@ fn pelicula() -> Film {
         }),
         shots: vec![
             Shot {
-                id: IDS_CAMARA[0].to_string(),
+                id: IDS_CAMARA[0].into(),
                 start: 0,
                 end: 60,
                 world_origin: 0,
                 camera_end_cm: 200,
             },
             Shot {
-                id: IDS_CAMARA[1].to_string(),
+                id: IDS_CAMARA[1].into(),
                 start: 60,
                 end: 120,
                 world_origin: 30,
                 camera_end_cm: 400,
             },
             Shot {
-                id: IDS_CAMARA[2].to_string(),
+                id: IDS_CAMARA[2].into(),
                 start: 120,
                 end: 180,
                 world_origin: 90,
                 camera_end_cm: 550,
             },
         ],
-        subject: "probe".to_string(),
+        subject: "probe".into(),
         rules: Some(FilmRules {
             clock: Clock::World,
             keep_hidden_until: 24,
@@ -125,19 +125,19 @@ fn pelicula() -> Film {
         }),
         events: vec![
             FilmEvent {
-                id: "mundo-72".to_string(),
+                id: "mundo-72".into(),
                 clock: Clock::World,
                 at: 72,
-                subject: "probe".to_string(),
+                subject: "probe".into(),
                 shot: None,
                 note: None,
             },
             FilmEvent {
-                id: "montaje-60".to_string(),
+                id: "montaje-60".into(),
                 clock: Clock::Montage,
                 at: 60,
-                subject: "probe".to_string(),
-                shot: Some(IDS_CAMARA[1].to_string()),
+                subject: "probe".into(),
+                shot: Some(IDS_CAMARA[1].into()),
                 note: None,
             },
         ],
@@ -357,7 +357,7 @@ fn errores_gemelos_de_escala_y_actor_ausente_en_rust_y_en_cli() {
     // Actor ausente en la película: el acontecimiento acota un plano
     // inexistente; el código estable es el de referencia desconocida.
     let mut pelicula_error = pelicula();
-    pelicula_error.events[1].shot = Some("camara-inexistente".to_string());
+    pelicula_error.events[1].shot = Some("camara-inexistente".into());
     let error_rust = pelicula_error
         .validate()
         .expect_err("plano ausente en Rust");

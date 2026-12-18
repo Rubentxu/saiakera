@@ -310,7 +310,7 @@ impl Config {
                 format!("La toma seleccionada {take_id} no reproduce su revisión"),
             ));
         }
-        Ok((patched, Some(take_id)))
+        Ok((patched, Some(take_id.to_string())))
     }
 
     /// Nombre visible de la raíz fijada, sin la ruta del anfitrión.
@@ -1469,7 +1469,7 @@ mod tests {
         let responses = run_session(&config, &input);
         let frame = &by_id(&responses, 21)["result"]["structuredContent"];
         assert_eq!(frame["camera_end_cm"], 500);
-        assert_eq!(frame["selected_take_id"], accept.take_id);
+        assert_eq!(frame["selected_take_id"], accept.take_id.as_str());
         assert_eq!(frame["revision"], accept.patched_revision);
         assert_eq!(frame["shot"], "B");
         // Con la revisión del original ya caducó: mandaba otra toma.
