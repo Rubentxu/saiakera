@@ -44,7 +44,6 @@
 //! - [`scene`]: la geometría de Puerto y el sujeto medible.
 pub mod autorizacion;
 pub mod diagnose;
-pub mod estilo;
 pub mod film;
 #[allow(clippy::useless_conversion)]
 pub mod guide;
@@ -61,6 +60,7 @@ pub mod received;
 pub mod render;
 pub mod scene;
 pub mod sound;
+pub mod style;
 pub mod takes;
 pub mod tramite;
 

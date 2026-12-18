@@ -10,8 +10,8 @@
 //! oferta vigente, `autorizacion` (SAI-033) reserva/envía/concilia
 //! en su libro persistente, y `recibida` (SAI-034) importa la toma
 //! y localiza el primer desvío contra la guía. `estilo` (SAI-029)
-//! actúa de guardián: aporta el tipo `Rol` (vía `peticion`) y la
-//! `Clasificacion` frente a la revelación de cada material.
+//! actúa de guardián: aporta el tipo `Role` (vía `peticion`) y la
+//! `Classification` frente a la revelación de cada material.
 //!
 //! **Sin envío real.** No hay red, cuentas ni créditos: el
 //! adaptador por defecto es [`SimuladorTransporte`], un doble en
@@ -37,8 +37,8 @@
 //! como bandera, jamás como valor) y nunca material no declarado
 //! en el plan: el trámite detiene el envío si un material no está
 //! en el plan, si falta alguno, o si una referencia está declarada
-//! `Reveladora` (guardián de estilo). Las referencias
-//! `SinClasificar` pueden salir marcadas en el informe para
+//! `Revealing` (guardián de estilo). Las referencias
+//! `Unclassified` pueden salir marcadas en el informe para
 //! revisión, como en SAI-029.
 //!
 //! **Seam con `autorizacion`.** La API pública de SAI-033 mueve el
@@ -96,12 +96,12 @@ use crate::autorizacion::{
     AlmacenAutorizacion, EstadoOperacion, IdentidadIntencion, MaterialAutorizado, ProveedorFalso,
     RespuestaProgramada, RespuestaProveedor, ResultadoEnvio, Vigencia,
 };
-use crate::estilo::Clasificacion;
 use crate::peticion::{CatalogoProveedor, PlanPeticion, Ritmo, Solicitud, Veredicto};
 use crate::presupuesto::{
     Importe, InformeComparacion, OfertaPresupuesto, SolicitudComparacion, comparar,
 };
 use crate::received::{DeclaredProvenance, GuideRef};
+use crate::style::Classification;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -297,8 +297,8 @@ pub struct RefMovimientoSobre {
 pub struct RefAspectoSobre {
     /// Identificador declarado de la referencia.
     pub id: String,
-    /// Rol declarado de la referencia de aspecto.
-    pub rol: crate::estilo::Rol,
+    /// Role declarado de la referencia de aspecto.
+    pub rol: crate::style::Role,
     /// Hash Blake3 del material autorizado (64 hex minúsculas).
     pub blake3_hex: String,
     /// Tamaño del material autorizado, en bytes.
@@ -638,8 +638,8 @@ impl AdaptadorTransporte for SimuladorTransporte {
 /// Un material declarado para la autorización: identificador, hash
 /// Blake3 y tamaño (los bytes nunca salen), más su clasificación
 /// frente a la revelación de SAI-029. El guardián del trámite usa
-/// esa clasificación tal cual: `Reveladora` no sale nunca;
-/// `SinClasificar` sale marcada para revisión en el informe.
+/// esa clasificación tal cual: `Revealing` no sale nunca;
+/// `Unclassified` sale marcada para revisión en el informe.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialDeclarado {
@@ -652,7 +652,7 @@ pub struct MaterialDeclarado {
     pub tamano_bytes: u64,
     /// Clasificación frente a la revelación (SAI-029).
     #[serde(default)]
-    pub clasificacion: Clasificacion,
+    pub clasificacion: Classification,
 }
 impl MaterialDeclarado {
     /// El mismo material como material autorizado de SAI-033 (sin
@@ -1520,7 +1520,7 @@ impl Tramite {
     /// Guardián de materiales de estilo y construcción del sobre:
     /// cada referencia del plan debe tener su material declarado
     /// exactamente una vez, sin extras, y ninguna referencia puede
-    /// estar clasificada `Reveladora`. Las `SinClasificar` quedan
+    /// estar clasificada `Revealing`. Las `Unclassified` quedan
     /// anotadas para el informe. Devuelve el sobre ya construido
     /// contra la operación autorizada que se le pase.
     fn sobre_desde_plan(&self, operacion_id: &str) -> Result<SobreTransporte, TramiteError> {
@@ -1618,14 +1618,14 @@ impl Tramite {
                 return self.detener(FASE_DETENIDA_GUARDIAN, motivo);
             }
             match material.clasificacion {
-                Clasificacion::Reveladora => {
+                Classification::Revealing => {
                     let motivo = format!("referencia_reveladora:{}", material.identificador);
                     return self.detener(FASE_DETENIDA_GUARDIAN, motivo);
                 }
-                Clasificacion::SinClasificar => {
+                Classification::Unclassified => {
                     sin_clasificar.push(material.identificador.clone());
                 }
-                Clasificacion::NoReveladora => {}
+                Classification::NonRevealing => {}
             }
         }
         for id in &ids_plan {
@@ -2110,12 +2110,12 @@ fn compared_status(report: &crate::received::CompareReport) -> String {
 mod tests {
     use super::*;
     use crate::autorizacion::{RespuestaProveedor as RespProv, ResultadoProveedor};
-    use crate::estilo::Rol;
     use crate::peticion::{
         Control, DuracionDeclarada, Modo, PoliticaFraccionario, RefAspecto, RefMovimiento,
         Resolucion as ResolucionPeticion, catalogo_referencia,
     };
     use crate::presupuesto::{Concepto, Escenario, oferta_simulada};
+    use crate::style::Role;
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2208,7 +2208,7 @@ mod tests {
             }],
             referencias_aspecto: vec![RefAspecto {
                 id: "aspecto-puerto-escena".to_string(),
-                rol: Rol::Escena,
+                rol: Role::Scene,
             }],
             fotograma_inicial: None,
             fotograma_final: None,
@@ -2256,13 +2256,13 @@ mod tests {
                     identificador: "guia-movimiento-paso".to_string(),
                     blake3_hex: hash_de("material-guia-movimiento-paso"),
                     tamano_bytes: 2048,
-                    clasificacion: Clasificacion::NoReveladora,
+                    clasificacion: Classification::NonRevealing,
                 },
                 MaterialDeclarado {
                     identificador: "aspecto-puerto-escena".to_string(),
                     blake3_hex: hash_de("material-aspecto-puerto-escena"),
                     tamano_bytes: 1024,
-                    clasificacion: Clasificacion::SinClasificar,
+                    clasificacion: Classification::Unclassified,
                 },
             ],
             importe,
@@ -2378,7 +2378,7 @@ mod tests {
         assert_eq!(sobre.referencias_aspecto.len(), 1);
         let asp = &sobre.referencias_aspecto[0];
         assert_eq!(asp.id, "aspecto-puerto-escena");
-        assert_eq!(asp.rol, Rol::Escena);
+        assert_eq!(asp.rol, Role::Scene);
         assert_eq!(asp.blake3_hex, hash_de("material-aspecto-puerto-escena"));
         assert_eq!(asp.tamano_bytes, 1024);
         assert_eq!(sobre.fotograma_inicial, None);
@@ -2889,7 +2889,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Guardián de estilo: una referencia declarada `Reveladora`
+    /// Guardián de estilo: una referencia declarada `Revealing`
     /// detiene el trámite antes de autorizar, sin reserva ni envío.
     #[test]
     fn guardian_reveladora_detiene_sin_reserva() {
@@ -2899,7 +2899,7 @@ mod tests {
         let almacen = almacen_en(&dir);
         let simulador = SimuladorTransporte::nuevo();
         let mut entradas = entradas_base(&dir, &guia);
-        entradas.materiales[1].clasificacion = Clasificacion::Reveladora;
+        entradas.materiales[1].clasificacion = Classification::Revealing;
         let mut tramite = Tramite::nuevo(dir.join("tramite"), entradas).unwrap();
         tramite.preparar().unwrap();
         tramite.evaluar_presupuesto().unwrap();

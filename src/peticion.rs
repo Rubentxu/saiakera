@@ -23,10 +23,10 @@
 //! declarada nunca produce un veredicto de compatible.
 //!
 //! Los roles de aspecto son el tipo único de SAI-029,
-//! `crate::estilo::Rol` (`estilo`, `escena`, `sujeto`): no hay
+//! `crate::style::Role` (`estilo`, `escena`, `sujeto`): no hay
 //! una segunda taxonomía local y el JSON del plan lleva esos
 //! mismos nombres de cable.
-use crate::estilo::Rol;
+use crate::style::Role;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -353,8 +353,8 @@ pub struct RefMovimiento {
 pub struct RefAspecto {
     /// Identificador declarado de la referencia.
     pub id: String,
-    /// Rol declarado de la imagen.
-    pub rol: Rol,
+    /// Role declarado de la imagen.
+    pub rol: Role,
 }
 
 /// Solicitud de preparación: el material declarado del que se
