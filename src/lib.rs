@@ -52,6 +52,7 @@
 //!   discovery surface, extended with `init` and `demo`).
 pub mod authorization;
 pub mod budget;
+pub mod cinematic_project;
 pub mod creative_proposal;
 pub mod diagnose;
 pub mod discovery;
