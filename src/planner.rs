@@ -86,22 +86,46 @@ impl Measurement {
         (self.isolated_px > 0).then(|| 100.0 * self.visible_px as f64 / self.isolated_px as f64)
     }
     fn failure(&self, b: &Brief) -> Option<&'static str> {
-        let v = 100 * self.visible_px;
-        let area = self.isolated_px;
-        if area == 0 {
-            Some("out_of_view")
-        } else if self.clipped {
-            Some("clipped")
-        } else if self.frame < b.keep_hidden_until && v > u32::from(b.max_visible_before_pct) * area
-        {
-            Some("early_reveal")
-        } else if self.frame >= b.show_from && v < u32::from(b.min_visible_pct) * area {
-            Some("occluded")
-        } else if self.frame >= b.show_from && v < u32::from(b.min_screen_pct) * (W * H) as u32 {
-            Some("too_small")
-        } else {
-            None
-        }
+        failure_at(
+            self,
+            u32::from(self.frame),
+            u32::from(b.keep_hidden_until),
+            b.max_visible_before_pct,
+            u32::from(b.show_from),
+            b.min_visible_pct,
+            b.min_screen_pct,
+        )
+    }
+}
+/// Motivo de fallo de un fotograma bajo una ventana oculta y una de
+/// revelación expresadas en el reloj que manda en `at`.
+///
+/// En v1 el reloj es el fotograma del plano. El montaje pasa el fotograma
+/// de mundo o de salida, según el reloj declarado en sus reglas, sin
+/// cambiar la regla geométrica.
+pub fn failure_at(
+    m: &Measurement,
+    at: u32,
+    keep_hidden_until: u32,
+    max_visible_before_pct: u8,
+    show_from: u32,
+    min_visible_pct: u8,
+    min_screen_pct: u8,
+) -> Option<&'static str> {
+    let v = 100 * m.visible_px;
+    let area = m.isolated_px;
+    if area == 0 {
+        Some("out_of_view")
+    } else if m.clipped {
+        Some("clipped")
+    } else if at < keep_hidden_until && v > u32::from(max_visible_before_pct) * area {
+        Some("early_reveal")
+    } else if at >= show_from && v < u32::from(min_visible_pct) * area {
+        Some("occluded")
+    } else if at >= show_from && v < u32::from(min_screen_pct) * (W * H) as u32 {
+        Some("too_small")
+    } else {
+        None
     }
 }
 #[derive(Debug, Serialize)]
@@ -222,6 +246,55 @@ fn occlusion_of(px: &[u32; 2], depth: &[f32; 2]) -> Option<Occlusion> {
         depth_cm: (100.0 * depth).round() as u32,
         px,
     })
+}
+/// Medida de un fotograma y píxeles tapados por primitiva, con su profundidad.
+///
+/// Único bucle de medición: lo comparten el plano v1 y el montaje.
+fn measure_counts(view: &View, frame: u16) -> (Measurement, [u32; 2], [f32; 2]) {
+    let mut m = Measurement {
+        frame,
+        isolated_px: 0,
+        visible_px: 0,
+        clipped: false,
+        diagnostic: Diagnostic::Clear,
+        occlusion: None,
+    };
+    let mut blocked_px = [0u32; 2];
+    let mut blocked_depth = [f32::INFINITY; 2];
+    for y in 0..H {
+        for x in 0..W {
+            let s = view.sample(x, y);
+            if s.drone_t.is_some() {
+                m.isolated_px += 1;
+                if s.visible() {
+                    m.visible_px += 1;
+                } else if let Some((surface, t)) = s.occluder() {
+                    let i = surface.index();
+                    blocked_px[i] += 1;
+                    blocked_depth[i] = blocked_depth[i].min(t);
+                }
+                m.clipped |= x == 0 || y == 0 || x == W - 1 || y == H - 1;
+            }
+        }
+    }
+    m.diagnostic = if m.isolated_px == 0 {
+        Diagnostic::NoSubject
+    } else if m.visible_px == 0 {
+        Diagnostic::Covered
+    } else if m.clipped {
+        Diagnostic::Clipped
+    } else if m.visible_px < m.isolated_px {
+        Diagnostic::Partial
+    } else {
+        Diagnostic::Clear
+    };
+    m.occlusion = occlusion_of(&blocked_px, &blocked_depth);
+    (m, blocked_px, blocked_depth)
+}
+
+/// Medida geométrica del sujeto en un fotograma ya construido.
+pub fn measure_view(view: &View, frame: u16) -> Measurement {
+    measure_counts(view, frame).0
 }
 /// El sujeto se revela bastante en este fotograma: cabe en el plano y llega
 /// a los dos mínimos de la revelación.
@@ -359,47 +432,11 @@ impl Brief {
         let mut total_depth = [f32::INFINITY; 2];
         for f in 0..self.frames {
             let view = self.view_with_layout(f, end, layout);
-            let mut m = Measurement {
-                frame: f,
-                isolated_px: 0,
-                visible_px: 0,
-                clipped: false,
-                diagnostic: Diagnostic::Clear,
-                occlusion: None,
-            };
-            // Píxeles tapados por cada primitiva en el fotograma.
-            let mut blocked_px = [0u32; 2];
-            let mut blocked_depth = [f32::INFINITY; 2];
-            for y in 0..H {
-                for x in 0..W {
-                    let s = view.sample(x, y);
-                    if s.drone_t.is_some() {
-                        m.isolated_px += 1;
-                        if s.visible() {
-                            m.visible_px += 1;
-                        } else if let Some((surface, t)) = s.occluder() {
-                            let i = surface.index();
-                            blocked_px[i] += 1;
-                            blocked_depth[i] = blocked_depth[i].min(t);
-                            total_px[i] += 1;
-                            total_depth[i] = total_depth[i].min(t);
-                        }
-                        m.clipped |= x == 0 || y == 0 || x == W - 1 || y == H - 1;
-                    }
-                }
+            let (m, blocked_px, blocked_depth) = measure_counts(&view, f);
+            for i in 0..2 {
+                total_px[i] += blocked_px[i];
+                total_depth[i] = total_depth[i].min(blocked_depth[i]);
             }
-            m.diagnostic = if m.isolated_px == 0 {
-                Diagnostic::NoSubject
-            } else if m.visible_px == 0 {
-                Diagnostic::Covered
-            } else if m.clipped {
-                Diagnostic::Clipped
-            } else if m.visible_px < m.isolated_px {
-                Diagnostic::Partial
-            } else {
-                Diagnostic::Clear
-            };
-            m.occlusion = occlusion_of(&blocked_px, &blocked_depth);
             if let Some(reason) = m.failure(self) {
                 e.passed = false;
                 if e.first_failure.is_none() {
