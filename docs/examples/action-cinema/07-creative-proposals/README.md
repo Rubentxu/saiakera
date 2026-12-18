@@ -7,11 +7,11 @@ Experimentar con una cámara sin alterar la escena original. Una propuesta guard
 Desde la raíz, utiliza una carpeta de trabajo nueva y estos comandos. Los ficheros de salida no deben existir.
 
 ```sh
-cargo run --release --locked --example cinematic_project -- --propose docs/examples/action-cinema/03-dojo-continuity/starter.json docs/examples/action-cinema/03-dojo-continuity/solution.json "Preserve screen direction" > proposal.json
-cargo run --release --locked --example cinematic_project -- --preview-proposal docs/examples/action-cinema/03-dojo-continuity/starter.json proposal.json > candidate.json
+saiakera cinematic --propose docs/examples/action-cinema/03-dojo-continuity/starter.json docs/examples/action-cinema/03-dojo-continuity/solution.json "Preserve screen direction" > proposal.json
+saiakera cinematic --preview-proposal docs/examples/action-cinema/03-dojo-continuity/starter.json proposal.json > candidate.json
 saiakera modules candidate.json --rehearsal candidate.mp4
-cargo run --release --locked --example cinematic_project -- --reverse-proposal proposal.json > reverse.json
-cargo run --release --locked --example cinematic_project -- --preview-proposal candidate.json reverse.json > restored.json
+saiakera cinematic --reverse-proposal proposal.json > reverse.json
+saiakera cinematic --preview-proposal candidate.json reverse.json > restored.json
 ```
 
 Compara restored.json con starter.json como valores JSON, no por espacios. Prueba a previsualizar proposal.json sobre solution.json: debe rechazarse por revisión obsoleta. No sobrescribas originales.
