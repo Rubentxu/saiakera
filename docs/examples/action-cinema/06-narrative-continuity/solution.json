@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "scenes": [
+    {
+      "id": "station-entry",
+      "actors": {
+        "hero": {
+          "character": "traveller",
+          "wardrobe": "dark-coat",
+          "inventory": [
+            "access-card"
+          ]
+        }
+      }
+    },
+    {
+      "id": "station-exit",
+      "actors": {
+        "hero": {
+          "character": "traveller",
+          "wardrobe": "dark-coat",
+          "inventory": [],
+          "transitions": {
+            "inventory": "The card was left at the station desk."
+          }
+        }
+      }
+    }
+  ]
+}
