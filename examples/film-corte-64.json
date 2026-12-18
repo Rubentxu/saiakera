@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "film": "puerto-corte-64",
+  "fps": 24,
+  "subject": "probe",
+  "shots": [
+    {
+      "id": "A",
+      "start": 0,
+      "end": 64,
+      "world_origin": 0,
+      "camera_end_cm": 200
+    },
+    {
+      "id": "B",
+      "start": 64,
+      "end": 120,
+      "world_origin": 64,
+      "camera_end_cm": 400
+    }
+  ],
+  "rules": {
+    "clock": "world",
+    "keep_hidden_until": 24,
+    "max_visible_before_pct": 5,
+    "show_from": 72,
+    "min_visible_pct": 90,
+    "min_screen_pct": 3
+  }
+}

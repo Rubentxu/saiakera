@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "film": "puerto-relojes",
+  "fps": 24,
+  "subject": "probe",
+  "shots": [
+    {
+      "id": "A",
+      "start": 0,
+      "end": 60,
+      "world_origin": 0,
+      "camera_end_cm": 200
+    },
+    {
+      "id": "B",
+      "start": 60,
+      "end": 120,
+      "world_origin": 30,
+      "camera_end_cm": 400
+    }
+  ],
+  "rules": {
+    "clock": "world",
+    "keep_hidden_until": 24,
+    "max_visible_before_pct": 5,
+    "show_from": 72,
+    "min_visible_pct": 90,
+    "min_screen_pct": 3,
+    "note": "Paleta cálida en la revelación"
+  },
+  "events": [
+    {
+      "id": "accion-72",
+      "clock": "world",
+      "at": 72,
+      "subject": "probe"
+    },
+    {
+      "id": "montaje-72",
+      "clock": "montage",
+      "at": 72,
+      "subject": "probe",
+      "shot": "B",
+      "note": "El gesto debe leerse claro justo tras el corte"
+    }
+  ]
+}

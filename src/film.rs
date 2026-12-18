@@ -4,8 +4,8 @@
 //! intervalo [inicio, fin), su origen en el reloj del mundo y su cámara. La
 //! cámara puede cambiar al cortar; el mundo no se reinicia: el sujeto sigue
 //! el reloj del mundo y solo la cámara cambia de plano.
-use crate::planner::{Diagnostic, Occlusion};
-use crate::scene::{H, Layout, Surface, View, W};
+use crate::planner::{Diagnostic, Measurement, Occlusion, failure_at, measure_view};
+use crate::scene::{Layout, View};
 use glam::Vec3;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,20 @@ pub const GAP_IN_TIMELINE: &str = "gap_in_timeline";
 pub const OVERLAPPING_SHOTS: &str = "overlapping_shots";
 /// Un identificador de plano está repetido.
 pub const DUPLICATE_SHOT_ID: &str = "duplicate_shot_id";
+/// Una referencia (sujeto o plano) no existe en la película.
+pub const UNKNOWN_REFERENCE: &str = "unknown_reference";
+/// Un intervalo de regla no tiene fotogramas en la toma.
+pub const EMPTY_INTERVAL: &str = "empty_interval";
+/// Un evento cae fuera de la toma: el montaje, el mundo o el plano declarado.
+pub const EVENT_OUT_OF_RANGE: &str = "event_out_of_range";
+/// Un identificador de evento está repetido.
+pub const DUPLICATE_EVENT_ID: &str = "duplicate_event_id";
+/// Sujeto estable de Puerto: la sonda.
+pub const PROBE_SUBJECT: &str = "probe";
+
+fn default_subject() -> String {
+    PROBE_SUBJECT.to_string()
+}
 
 /// Error de la película con código estable para el cliente.
 #[derive(Debug, Clone)]
@@ -84,6 +98,70 @@ pub struct Film {
     pub fps: u16,
     /// Planos del montaje, en orden de salida.
     pub shots: Vec<Shot>,
+    /// Sujeto estable de las reglas y los eventos. En Puerto, la sonda.
+    #[serde(default = "default_subject")]
+    pub subject: String,
+    /// Reglas de visibilidad de Puerto sobre el montaje, si se declaran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<FilmRules>,
+    /// Acontecimientos anclados a un reloj identificado, si se declaran.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<FilmEvent>,
+}
+
+/// Reloj al que pertenece una regla o un acontecimiento.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Clock {
+    /// Tiempo de la acción en el mundo. Mover un corte no desplaza el instante.
+    World,
+    /// Fotograma del montaje de salida. Mover un corte sí lo desplaza en el mundo.
+    Montage,
+}
+
+/// Reglas de visibilidad de Puerto sobre el montaje completo.
+///
+/// La ventana oculta es `[0, keep_hidden_until)` y la de revelación,
+/// `[show_from, ...)`, ambas en el reloj declarado. La nota estética, si
+/// existe, se conserva en el informe y no altera el veredicto geométrico.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FilmRules {
+    /// Reloj en el que se expresan las ventanas.
+    pub clock: Clock,
+    /// Fin exclusivo de la ventana oculta, en el reloj declarado.
+    pub keep_hidden_until: u32,
+    /// Visibilidad máxima tolerada en la ventana oculta, en porcentaje.
+    pub max_visible_before_pct: u8,
+    /// Primer fotograma de la revelación, en el reloj declarado.
+    pub show_from: u32,
+    /// Visibilidad mínima exigida en la revelación, en porcentaje.
+    pub min_visible_pct: u8,
+    /// Ocupación mínima de pantalla en la revelación, en porcentaje.
+    pub min_screen_pct: u8,
+    /// Nota estética libre: no cambia el veredicto geométrico.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Acontecimiento vinculado a un reloj identificado y a un sujeto estable.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FilmEvent {
+    /// Identificador único del acontecimiento.
+    pub id: String,
+    /// Reloj al que pertenece el instante.
+    pub clock: Clock,
+    /// Instante en el reloj declarado: fotograma de mundo o de montaje.
+    pub at: u32,
+    /// Sujeto estable al que se refiere; debe ser el de la película.
+    pub subject: String,
+    /// Plano al que se acota el acontecimiento, si se declara.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot: Option<String>,
+    /// Nota estética libre: no cambia el veredicto geométrico.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Un plano del montaje.
@@ -133,6 +211,17 @@ pub struct ShotMeasurement {
     /// Qué tapa al sujeto en el fotograma, si algo lo tapa.
     pub occlusion: Option<Occlusion>,
 }
+impl From<Measurement> for ShotMeasurement {
+    fn from(m: Measurement) -> Self {
+        Self {
+            isolated_px: m.isolated_px,
+            visible_px: m.visible_px,
+            clipped: m.clipped,
+            diagnostic: m.diagnostic,
+            occlusion: m.occlusion,
+        }
+    }
+}
 
 /// Consulta de un fotograma del montage.
 #[derive(Clone, Debug, Serialize)]
@@ -159,6 +248,10 @@ pub struct FrameQuery {
     pub probe: Point,
     /// Medida del sujeto en este fotograma.
     pub measurement: ShotMeasurement,
+    /// Motivo de fallo bajo las reglas declaradas, si el fotograma incumple.
+    /// Sin reglas declaradas el campo se omite, como en la lectura de SAI-001.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<&'static str>,
 }
 
 /// Plano del montaje, con su intervalo y su origen en el mundo.
@@ -206,6 +299,82 @@ pub struct Cut {
     pub after: FrameQuery,
 }
 
+/// Primer incumplimiento de las reglas, con sus tres coordenadas.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct FailurePoint {
+    /// Fotograma del montaje.
+    pub montage_frame: u32,
+    /// Plano del fotograma.
+    pub shot: String,
+    /// Fotograma dentro del plano.
+    pub local_frame: u16,
+    /// Fotograma del mundo.
+    pub world_frame: u32,
+    /// Motivo del incumplimiento.
+    pub reason: &'static str,
+}
+
+/// Primer fotograma de cada plano que entra en la ventana de revelación.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct RevealStart {
+    /// Fotograma del montaje.
+    pub montage_frame: u32,
+    /// Plano que entra en la revelación.
+    pub shot: String,
+    /// Fotograma dentro del plano.
+    pub local_frame: u16,
+    /// Fotograma del mundo.
+    pub world_frame: u32,
+}
+
+/// Veredicto geométrico del montaje bajo las reglas declaradas.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct FilmVerdict {
+    /// Reloj en el que se evaluaron las ventanas.
+    pub clock: Clock,
+    /// Sujeto estable evaluado.
+    pub subject: String,
+    /// Si el montaje cumple todas las reglas.
+    pub passed: bool,
+    /// Fotogramas del montaje que incumplen alguna regla.
+    pub failed_frames: u32,
+    /// Primer fotograma que incumple, si existe.
+    pub first_failure: Option<FailurePoint>,
+    /// Visibilidad máxima en la ventana oculta, en porcentaje.
+    pub hidden_max_pct: f64,
+    /// Visibilidad mínima en la ventana de revelación, en porcentaje.
+    pub reveal_min_pct: f64,
+    /// Dónde empieza la revelación en cada plano que la alcanza.
+    pub reveal_starts: Vec<RevealStart>,
+}
+
+/// Acontecimiento resuelto a sus coordenadas de montaje, plano y mundo.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct ResolvedEvent {
+    /// Identificador del acontecimiento.
+    pub id: String,
+    /// Reloj declarado.
+    pub clock: Clock,
+    /// Sujeto declarado.
+    pub subject: String,
+    /// Instante declarado, en su reloj.
+    pub declared_at: u32,
+    /// Fotograma del montaje (instante global de salida).
+    pub montage_frame: u32,
+    /// Plano al que pertenece el instante.
+    pub shot: String,
+    /// Fotograma dentro del plano (instante local).
+    pub local_frame: u16,
+    /// Fotograma del mundo.
+    pub world_frame: u32,
+    /// Plano declarado como acotación, si existe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub declared_shot: Option<String>,
+    /// Nota estética declarada, si existe. No altera el veredicto.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 /// Informe del montaje.
 #[derive(Clone, Debug, Serialize)]
 pub struct FilmReport {
@@ -221,6 +390,15 @@ pub struct FilmReport {
     pub shots: Vec<ShotInfo>,
     /// Cortes entre planos, con la consulta de sus dos lados.
     pub cuts: Vec<Cut>,
+    /// Reglas declaradas, si existen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<FilmRules>,
+    /// Veredicto geométrico, si hay reglas declaradas.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<FilmVerdict>,
+    /// Acontecimientos resueltos, si se declararon.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<ResolvedEvent>,
 }
 
 /// Ubicación de un fotograma del montaje.
@@ -232,6 +410,15 @@ pub struct Placement {
     pub local_frame: u16,
     /// Fotograma del mundo.
     pub world_frame: u32,
+}
+
+/// Instante localizado en las tres coordenadas.
+#[derive(Clone, Debug)]
+struct Instant {
+    montage_frame: u32,
+    shot: String,
+    local_frame: u16,
+    world_frame: u32,
 }
 
 /// Identificadores de plano y de película: los mismos límites que en v1.
@@ -317,7 +504,233 @@ impl Film {
             }
             expected = shot.end;
         }
+        if !valid_id(&self.subject) {
+            return Err(FilmError::new(
+                INVALID_SCENE,
+                format!("$.subject: identificador incorrecto: {}", self.subject),
+            ));
+        }
+        if self.subject != PROBE_SUBJECT {
+            return Err(FilmError::new(
+                UNKNOWN_REFERENCE,
+                format!(
+                    "$.subject: el sujeto {} no existe en Puerto; el único sujeto estable es {}",
+                    self.subject, PROBE_SUBJECT
+                ),
+            ));
+        }
+        if let Some(rules) = &self.rules {
+            self.validate_rules(rules)?;
+        }
+        let mut event_ids: BTreeSet<&str> = BTreeSet::new();
+        for (index, event) in self.events.iter().enumerate() {
+            if !valid_id(&event.id) {
+                return Err(FilmError::new(
+                    INVALID_SCENE,
+                    format!(
+                        "$.events[{index}].id: identificador incorrecto: {}",
+                        event.id
+                    ),
+                ));
+            }
+            if !event_ids.insert(event.id.as_str()) {
+                return Err(FilmError::new(
+                    DUPLICATE_EVENT_ID,
+                    format!(
+                        "$.events[{index}].id: el acontecimiento {} está repetido",
+                        event.id
+                    ),
+                ));
+            }
+            self.resolve_event(index, event)?;
+        }
         Ok(())
+    }
+
+    /// Valida las ventanas de las reglas y que tengan fotogramas en la toma.
+    fn validate_rules(&self, rules: &FilmRules) -> Result<(), FilmError> {
+        if rules.max_visible_before_pct >= rules.min_visible_pct || rules.min_visible_pct > 100 {
+            return Err(FilmError::new(
+                INVALID_SCENE,
+                format!(
+                    "$.rules.min_visible_pct: porcentajes incompatibles (máximo antes {}%, mínimo en revelación {}%)",
+                    rules.max_visible_before_pct, rules.min_visible_pct
+                ),
+            ));
+        }
+        if !(1..=100).contains(&rules.min_screen_pct) {
+            return Err(FilmError::new(
+                INVALID_SCENE,
+                format!(
+                    "$.rules.min_screen_pct: ocupación mínima no válida: {}%",
+                    rules.min_screen_pct
+                ),
+            ));
+        }
+        if rules.keep_hidden_until == 0 {
+            return Err(FilmError::new(
+                EMPTY_INTERVAL,
+                "$.rules.keep_hidden_until: el intervalo oculto [0, 0) está vacío",
+            ));
+        }
+        if rules.show_from <= rules.keep_hidden_until {
+            return Err(FilmError::new(
+                EMPTY_INTERVAL,
+                format!(
+                    "$.rules.show_from: la revelación empieza en {} y solapa el intervalo oculto [0, {})",
+                    rules.show_from, rules.keep_hidden_until
+                ),
+            ));
+        }
+        if !self.window_has_frames(rules.clock, 0, Some(rules.keep_hidden_until)) {
+            return Err(FilmError::new(
+                EMPTY_INTERVAL,
+                format!(
+                    "$.rules.keep_hidden_until: la ventana oculta [0, {}) no tiene fotogramas en la toma",
+                    rules.keep_hidden_until
+                ),
+            ));
+        }
+        if !self.window_has_frames(rules.clock, rules.show_from, None) {
+            return Err(FilmError::new(
+                EMPTY_INTERVAL,
+                format!(
+                    "$.rules.show_from: la ventana de revelación desde {} no tiene fotogramas en la toma",
+                    rules.show_from
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Si algún plano aporta fotogramas a la ventana `[lo, hi)` del reloj dado.
+    fn window_has_frames(&self, clock: Clock, lo: u32, hi: Option<u32>) -> bool {
+        self.shots.iter().any(|shot| {
+            let (seg_lo, seg_hi) = match clock {
+                Clock::Montage => (u32::from(shot.start), u32::from(shot.end)),
+                Clock::World => (
+                    shot.world_origin,
+                    shot.world_origin + u32::from(shot.end - shot.start),
+                ),
+            };
+            lo < seg_hi && hi.is_none_or(|h| h > seg_lo)
+        })
+    }
+
+    /// Instante del reloj dado en coordenadas de montaje, plano y mundo.
+    ///
+    /// En el reloj del mundo, si dos planos cubren el mismo instante manda
+    /// el primero en orden de montaje.
+    fn instant_of(&self, clock: Clock, at: u32) -> Option<Instant> {
+        match clock {
+            Clock::Montage => self.shots.iter().find_map(|shot| {
+                if at >= u32::from(shot.start) && at < u32::from(shot.end) {
+                    let local_frame = (at - u32::from(shot.start)) as u16;
+                    Some(Instant {
+                        montage_frame: at,
+                        shot: shot.id.clone(),
+                        local_frame,
+                        world_frame: shot.world_origin + u32::from(local_frame),
+                    })
+                } else {
+                    None
+                }
+            }),
+            Clock::World => self.shots.iter().find_map(|shot| {
+                let len = u32::from(shot.end - shot.start);
+                if at >= shot.world_origin && at < shot.world_origin + len {
+                    let local_frame = (at - shot.world_origin) as u16;
+                    Some(Instant {
+                        montage_frame: u32::from(shot.start) + u32::from(local_frame),
+                        shot: shot.id.clone(),
+                        local_frame,
+                        world_frame: at,
+                    })
+                } else {
+                    None
+                }
+            }),
+        }
+    }
+
+    /// Resuelve un acontecimiento y comprueba sus referencias y su toma.
+    fn resolve_event(&self, index: usize, event: &FilmEvent) -> Result<ResolvedEvent, FilmError> {
+        if event.subject != self.subject {
+            return Err(FilmError::new(
+                UNKNOWN_REFERENCE,
+                format!(
+                    "$.events[{index}].subject: el sujeto {} no es el sujeto estable {} de la película",
+                    event.subject, self.subject
+                ),
+            ));
+        }
+        if let Some(shot) = &event.shot
+            && !self.shots.iter().any(|s| &s.id == shot)
+        {
+            return Err(FilmError::new(
+                UNKNOWN_REFERENCE,
+                format!("$.events[{index}].shot: el plano {shot} no existe en la película"),
+            ));
+        }
+        let instant = self.instant_of(event.clock, event.at).ok_or_else(|| {
+            FilmError::new(
+                EVENT_OUT_OF_RANGE,
+                format!(
+                    "$.events[{index}].at: el instante {} del reloj {:?} está fuera de la toma",
+                    event.at, event.clock
+                ),
+            )
+        })?;
+        if let Some(shot) = &event.shot
+            && instant.shot != *shot
+        {
+            return Err(FilmError::new(
+                EVENT_OUT_OF_RANGE,
+                format!(
+                    "$.events[{index}].at: el instante {} cae en el plano {}, fuera de la toma declarada {}",
+                    event.at, instant.shot, shot
+                ),
+            ));
+        }
+        Ok(ResolvedEvent {
+            id: event.id.clone(),
+            clock: event.clock,
+            subject: event.subject.clone(),
+            declared_at: event.at,
+            montage_frame: instant.montage_frame,
+            shot: instant.shot,
+            local_frame: instant.local_frame,
+            world_frame: instant.world_frame,
+            declared_shot: event.shot.clone(),
+            note: event.note.clone(),
+        })
+    }
+
+    /// Valor del reloj de las reglas en un fotograma del montaje.
+    fn rule_clock(&self, clock: Clock, montage_frame: u32, world_frame: u32) -> u32 {
+        match clock {
+            Clock::World => world_frame,
+            Clock::Montage => montage_frame,
+        }
+    }
+
+    /// Motivo de fallo de un fotograma bajo las reglas, si incumple.
+    fn failure_of(
+        &self,
+        rules: &FilmRules,
+        montage_frame: u32,
+        placement: &Placement,
+        m: &Measurement,
+    ) -> Option<&'static str> {
+        failure_at(
+            m,
+            self.rule_clock(rules.clock, montage_frame, placement.world_frame),
+            rules.keep_hidden_until,
+            rules.max_visible_before_pct,
+            rules.show_from,
+            rules.min_visible_pct,
+            rules.min_screen_pct,
+        )
     }
 
     /// Fotogramas del montaje.
@@ -377,6 +790,11 @@ impl Film {
     pub fn query(&self, frame: u32) -> Result<FrameQuery, FilmError> {
         let p = self.locate(frame)?;
         let view = self.view_of(&p);
+        let m = measure_view(&view, p.world_frame as u16);
+        let failure = match &self.rules {
+            Some(rules) => self.failure_of(rules, frame, &p, &m),
+            None => None,
+        };
         Ok(FrameQuery {
             schema: "saiakera.film.frame.v1",
             film: self.film.clone(),
@@ -388,8 +806,62 @@ impl Film {
             camera_end_cm: p.shot.camera_end_cm,
             eye: view.eye.into(),
             probe: view.drone.into(),
-            measurement: measure(&view),
+            measurement: ShotMeasurement::from(m),
+            failure,
         })
+    }
+
+    /// Veredicto geométrico del montaje bajo las reglas declaradas.
+    ///
+    /// Cada fotograma de salida se clasifica con el valor del reloj
+    /// declarado en las reglas: mover un corte no desplaza una ventana de
+    /// mundo, pero sí una de montaje. Las notas estéticas no se consultan.
+    fn evaluate_rules(&self, rules: &FilmRules) -> Result<FilmVerdict, FilmError> {
+        let mut verdict = FilmVerdict {
+            clock: rules.clock,
+            subject: self.subject.clone(),
+            passed: true,
+            failed_frames: 0,
+            first_failure: None,
+            hidden_max_pct: 0.,
+            reveal_min_pct: 100.,
+            reveal_starts: Vec::new(),
+        };
+        for montage_frame in 0..self.frames() {
+            let p = self.locate(montage_frame)?;
+            let view = self.view_of(&p);
+            let m = measure_view(&view, p.world_frame as u16);
+            let at = self.rule_clock(rules.clock, montage_frame, p.world_frame);
+            if at >= rules.show_from && !verdict.reveal_starts.iter().any(|r| r.shot == p.shot.id) {
+                verdict.reveal_starts.push(RevealStart {
+                    montage_frame,
+                    shot: p.shot.id.clone(),
+                    local_frame: p.local_frame,
+                    world_frame: p.world_frame,
+                });
+            }
+            let pct = m.pct().unwrap_or(0.);
+            if at < rules.keep_hidden_until {
+                verdict.hidden_max_pct = verdict.hidden_max_pct.max(pct);
+            }
+            if at >= rules.show_from {
+                verdict.reveal_min_pct = verdict.reveal_min_pct.min(pct);
+            }
+            if let Some(reason) = self.failure_of(rules, montage_frame, &p, &m) {
+                verdict.passed = false;
+                verdict.failed_frames += 1;
+                if verdict.first_failure.is_none() {
+                    verdict.first_failure = Some(FailurePoint {
+                        montage_frame,
+                        shot: p.shot.id.clone(),
+                        local_frame: p.local_frame,
+                        world_frame: p.world_frame,
+                        reason,
+                    });
+                }
+            }
+        }
+        Ok(verdict)
     }
 
     /// Informe del montaje con la consulta de los dos lados de cada corte.
@@ -403,6 +875,16 @@ impl Film {
                 after: self.query(u32::from(pair[1].start))?,
             });
         }
+        let verdict = match &self.rules {
+            Some(rules) => Some(self.evaluate_rules(rules)?),
+            None => None,
+        };
+        let events = self
+            .events
+            .iter()
+            .enumerate()
+            .map(|(index, event)| self.resolve_event(index, event))
+            .collect::<Result<Vec<_>, FilmError>>()?;
         Ok(FilmReport {
             schema: SCHEMA,
             film: self.film.clone(),
@@ -410,6 +892,9 @@ impl Film {
             frames: self.frames(),
             shots: self.shots.iter().map(ShotInfo::from).collect(),
             cuts,
+            rules: self.rules.clone(),
+            verdict,
+            events,
         })
     }
 }
@@ -436,78 +921,6 @@ pub fn load(path: &str) -> Result<Film, FilmError> {
     })?;
     film.validate()?;
     Ok(film)
-}
-
-/// Medida geométrica del sujeto en un fotograma. Misma regla que el
-/// planificador: manda el objeto más cercano y el pilar gana el empate.
-fn measure(view: &View) -> ShotMeasurement {
-    let mut isolated_px = 0u32;
-    let mut visible_px = 0u32;
-    let mut clipped = false;
-    let mut blocked_px = [0u32; 2];
-    let mut blocked_depth = [f32::INFINITY; 2];
-    for y in 0..H {
-        for x in 0..W {
-            let s = view.sample(x, y);
-            if s.drone_t.is_none() {
-                continue;
-            }
-            isolated_px += 1;
-            if s.visible() {
-                visible_px += 1;
-            } else if let Some((surface, t)) = s.occluder() {
-                let i = surface.index();
-                blocked_px[i] += 1;
-                blocked_depth[i] = blocked_depth[i].min(t);
-            }
-            clipped |= x == 0 || y == 0 || x == W - 1 || y == H - 1;
-        }
-    }
-    let diagnostic = if isolated_px == 0 {
-        Diagnostic::NoSubject
-    } else if visible_px == 0 {
-        Diagnostic::Covered
-    } else if clipped {
-        Diagnostic::Clipped
-    } else if visible_px < isolated_px {
-        Diagnostic::Partial
-    } else {
-        Diagnostic::Clear
-    };
-    ShotMeasurement {
-        isolated_px,
-        visible_px,
-        clipped,
-        diagnostic,
-        occlusion: occlusion_of(&blocked_px, &blocked_depth),
-    }
-}
-
-/// Primitiva que tapa más píxeles. Empate: la más cercana y, si también
-/// empata, la primera del catálogo.
-fn occlusion_of(px: &[u32; 2], depth: &[f32; 2]) -> Option<Occlusion> {
-    let mut best: Option<(Surface, u32, f32)> = None;
-    for surface in [Surface::Pier, Surface::Drone] {
-        let i = surface.index();
-        if px[i] == 0 {
-            continue;
-        }
-        let candidate = (surface, px[i], depth[i]);
-        let better = match best {
-            None => true,
-            Some((_, best_px, best_depth)) => {
-                candidate.1 > best_px || (candidate.1 == best_px && candidate.2 < best_depth)
-            }
-        };
-        if better {
-            best = Some(candidate);
-        }
-    }
-    best.map(|(surface, px, depth)| Occlusion {
-        by: surface.id(),
-        depth_cm: (100.0 * depth).round() as u32,
-        px,
-    })
 }
 
 #[cfg(test)]
@@ -688,5 +1101,230 @@ mod tests {
         // El esquema de la película no acepta una escena v1 ni al revés.
         assert!(serde_json::from_str::<Film>(include_str!("../examples/puerto.json")).is_err());
         assert!(serde_json::from_str::<Brief>(include_str!("../examples/two-views.json")).is_err());
+    }
+
+    /// SAI-005 AC1: las reglas de mundo se evalúan en [0, 24) y [72, ...).
+    /// Con corte en F60 la revelación empieza en B12 y con corte en F64 en B8.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "evalúa el montaje completo en release")]
+    fn la_revelacion_de_mundo_empieza_en_b12_o_b8_segun_el_corte() {
+        let c60: Film =
+            serde_json::from_str(include_str!("../examples/film-corte-60.json")).unwrap();
+        let c64: Film =
+            serde_json::from_str(include_str!("../examples/film-corte-64.json")).unwrap();
+        c60.validate().unwrap();
+        c64.validate().unwrap();
+        let v60 = c60
+            .report()
+            .unwrap()
+            .verdict
+            .expect("hay reglas declaradas");
+        let v64 = c64
+            .report()
+            .unwrap()
+            .verdict
+            .expect("hay reglas declaradas");
+        assert_eq!(v60.clock, Clock::World);
+        assert_eq!(
+            v60.reveal_starts,
+            vec![RevealStart {
+                montage_frame: 72,
+                shot: "B".into(),
+                local_frame: 12,
+                world_frame: 72,
+            }]
+        );
+        assert_eq!(
+            v64.reveal_starts,
+            vec![RevealStart {
+                montage_frame: 72,
+                shot: "B".into(),
+                local_frame: 8,
+                world_frame: 72,
+            }]
+        );
+        // El primer incumplimiento está en ese mismo instante de mundo.
+        let f60 = v60.first_failure.as_ref().expect("falla en la revelación");
+        assert_eq!(
+            (
+                f60.montage_frame,
+                f60.shot.as_str(),
+                f60.local_frame,
+                f60.world_frame
+            ),
+            (72, "B", 12, 72)
+        );
+        let f64 = v64.first_failure.as_ref().expect("falla en la revelación");
+        assert_eq!(
+            (
+                f64.montage_frame,
+                f64.shot.as_str(),
+                f64.local_frame,
+                f64.world_frame
+            ),
+            (72, "B", 8, 72)
+        );
+        // La ventana oculta de mundo [0, 24) se cumple en ambos montajes.
+        assert_eq!(v60.hidden_max_pct, 0.0);
+        assert_eq!(v64.hidden_max_pct, 0.0);
+        // Mismo instante de mundo, misma sonda: cambia el local, no la acción.
+        let q60 = c60.query(72).unwrap();
+        let q64 = c64.query(72).unwrap();
+        assert_eq!(q60.probe, q64.probe);
+        assert_eq!((q60.local_frame, q64.local_frame), (12, 8));
+        assert_eq!(q60.failure, Some(f60.reason));
+        assert_eq!(q64.failure, Some(f64.reason));
+    }
+
+    /// SAI-005 AC2: con orígenes de mundo distintos (0 y 30), el evento de
+    /// acción en mundo 72 y el de montaje en 72 se resuelven distinto y el
+    /// informe muestra el instante global y el local correctos.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "evalúa el montaje completo en release")]
+    fn un_evento_de_accion_y_uno_de_montaje_se_resuelven_distinto() {
+        let f: Film = serde_json::from_str(include_str!("../examples/film-relojes.json")).unwrap();
+        f.validate().unwrap();
+        let report = f.report().unwrap();
+        assert_eq!(report.events.len(), 2);
+        let accion = &report.events[0];
+        assert_eq!(
+            (accion.id.as_str(), accion.clock, accion.declared_at),
+            ("accion-72", Clock::World, 72)
+        );
+        assert_eq!(
+            (
+                accion.montage_frame,
+                accion.shot.as_str(),
+                accion.local_frame,
+                accion.world_frame
+            ),
+            (102, "B", 42, 72)
+        );
+        let montaje = &report.events[1];
+        assert_eq!(
+            (montaje.id.as_str(), montaje.clock, montaje.declared_at),
+            ("montaje-72", Clock::Montage, 72)
+        );
+        assert_eq!(
+            (
+                montaje.montage_frame,
+                montaje.shot.as_str(),
+                montaje.local_frame,
+                montaje.world_frame
+            ),
+            (72, "B", 12, 42)
+        );
+        // Las coordenadas resueltas coinciden con la consulta directa.
+        let q = f.query(accion.montage_frame).unwrap();
+        assert_eq!(
+            (q.shot.as_str(), q.local_frame, q.world_frame),
+            ("B", 42, 72)
+        );
+        let q = f.query(montaje.montage_frame).unwrap();
+        assert_eq!(
+            (q.shot.as_str(), q.local_frame, q.world_frame),
+            ("B", 12, 42)
+        );
+    }
+
+    /// SAI-005 AC3: referencia inexistente, intervalo vacío y evento fuera
+    /// de la toma se rechazan con ruta y causa.
+    #[test]
+    fn referencia_intervalo_y_fuera_de_toma_dan_ruta_y_causa() {
+        let base: Film =
+            serde_json::from_str(include_str!("../examples/film-relojes.json")).unwrap();
+        base.validate().unwrap();
+        // Sujeto inexistente.
+        let mut f = base.clone();
+        f.events[0].subject = "otra".into();
+        let e = f.validate().unwrap_err();
+        assert_eq!(e.code, UNKNOWN_REFERENCE);
+        assert!(e.message.contains("$.events[0].subject"), "{}", e.message);
+        assert!(e.message.contains("otra"), "{}", e.message);
+        // Plano inexistente.
+        let mut f = base.clone();
+        f.events[1].shot = Some("Z".into());
+        let e = f.validate().unwrap_err();
+        assert_eq!(e.code, UNKNOWN_REFERENCE);
+        assert!(e.message.contains("$.events[1].shot"), "{}", e.message);
+        assert!(e.message.contains('Z'), "{}", e.message);
+        // Intervalo oculto vacío: [0, 0).
+        let mut f = base.clone();
+        f.rules.as_mut().unwrap().keep_hidden_until = 0;
+        let e = f.validate().unwrap_err();
+        assert_eq!(e.code, EMPTY_INTERVAL);
+        assert!(
+            e.message.contains("$.rules.keep_hidden_until"),
+            "{}",
+            e.message
+        );
+        // La revelación solapa el intervalo oculto.
+        let mut f = base.clone();
+        f.rules.as_mut().unwrap().show_from = 24;
+        let e = f.validate().unwrap_err();
+        assert_eq!(e.code, EMPTY_INTERVAL);
+        assert!(e.message.contains("$.rules.show_from"), "{}", e.message);
+        // Revelación sin fotogramas: el mundo cubierto termina antes de 90.
+        let mut f = base.clone();
+        f.rules.as_mut().unwrap().show_from = 90;
+        let e = f.validate().unwrap_err();
+        assert_eq!(e.code, EMPTY_INTERVAL);
+        assert!(e.message.contains("$.rules.show_from"), "{}", e.message);
+        // Evento de montaje fuera de la toma.
+        let mut f = base.clone();
+        f.events[1].at = 120;
+        let e = f.validate().unwrap_err();
+        assert_eq!(e.code, EVENT_OUT_OF_RANGE);
+        assert!(e.message.contains("$.events[1].at"), "{}", e.message);
+        // Evento de mundo en un hueco del reloj del mundo.
+        let mut f = base.clone();
+        f.events[0].at = 95;
+        let e = f.validate().unwrap_err();
+        assert_eq!(e.code, EVENT_OUT_OF_RANGE);
+        assert!(e.message.contains("$.events[0].at"), "{}", e.message);
+        // Evento acotado a un plano que no contiene el instante.
+        let mut f = base.clone();
+        f.events[1].shot = Some("A".into());
+        let e = f.validate().unwrap_err();
+        assert_eq!(e.code, EVENT_OUT_OF_RANGE);
+        assert!(e.message.contains("$.events[1].at"), "{}", e.message);
+        assert!(e.message.contains('A'), "{}", e.message);
+    }
+
+    /// SAI-005 AC3: la nota estética se conserva en el informe, pero no
+    /// cambia el veredicto geométrico.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "evalúa el montaje completo en release")]
+    fn la_nota_estetica_no_cambia_el_veredicto() {
+        let con_notas: Film =
+            serde_json::from_str(include_str!("../examples/film-relojes.json")).unwrap();
+        let mut sin_notas = con_notas.clone();
+        sin_notas.rules.as_mut().unwrap().note = None;
+        for event in &mut sin_notas.events {
+            event.note = None;
+        }
+        let v_con = con_notas.report().unwrap().verdict.expect("hay reglas");
+        let v_sin = sin_notas.report().unwrap().verdict.expect("hay reglas");
+        assert_eq!(v_con, v_sin);
+        let report = con_notas.report().unwrap();
+        assert_eq!(
+            report.events[1].note.as_deref(),
+            Some("El gesto debe leerse claro justo tras el corte")
+        );
+        assert_eq!(
+            report.rules.expect("hay reglas").note.as_deref(),
+            Some("Paleta cálida en la revelación")
+        );
+    }
+
+    /// Sin reglas declaradas no hay veredicto: se conserva la lectura SAI-001.
+    #[test]
+    fn sin_reglas_no_hay_veredicto_como_en_sai_001() {
+        let f = film();
+        let report = f.report().unwrap();
+        assert!(report.rules.is_none());
+        assert!(report.verdict.is_none());
+        assert!(report.events.is_empty());
+        assert_eq!(f.query(60).unwrap().failure, None);
     }
 }
