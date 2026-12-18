@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "source": "fixture local fabricado para SAI-020 sin agente real y sin red: dos finales que cumplen visibilidad pero no certifican el corte con direccion exigida, para agotar el presupuesto",
+  "proposals": [
+    { "end_cm": 550, "rationale": "descubrir en F72 con más recorrido" },
+    { "end_cm": 900, "rationale": "insistir con el recorrido máximo" }
+  ]
+}

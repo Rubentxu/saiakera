@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "source": "fixture local fabricado para SAI-020 sin agente real y sin red: una propuesta repetida a propósito para ejercitar la terminacion explicable",
+  "proposals": [
+    { "end_cm": 400, "rationale": "probar el final actual" },
+    { "end_cm": 400, "rationale": "repetir el mismo final sin cambiar nada" }
+  ]
+}

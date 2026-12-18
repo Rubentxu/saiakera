@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "text": "descubre la sonda antes sin tocar A",
+  "target_shot": "B",
+  "locked_shots": ["A"],
+  "intent": "reveal_by_frame",
+  "required_reveal_frame": 72,
+  "clock": "world",
+  "candidate_ends_cm": [400, 500, 550, 900],
+  "max_attempts": 3
+}

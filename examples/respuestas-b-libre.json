@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "source": "fixture local fabricado para SAI-020 sin agente real y sin red: finales escritos a mano sobre los autorizados; los veredictos los calcula el motor al repetir",
+  "proposals": [
+    { "end_cm": 400, "rationale": "probar primero el final ya declarado" },
+    { "end_cm": 500, "rationale": "subir el recorrido hasta descubrir la sonda en F72" }
+  ]
+}

@@ -14,7 +14,10 @@ mod scene;
 mod tests;
 mod tomas;
 use planner::{Brief, MeasureCache, Patch};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fs;
 use std::io::{self, Write};
@@ -89,6 +92,634 @@ fn split_store(args: &[String]) -> Result<(PathBuf, Vec<String>), Box<dyn Error>
     ))
 }
 
+/// Intención declarada de una nota del director (SAI-020).
+///
+/// La nota entra como datos tipados, nunca como instrucciones
+/// ejecutables: el texto libre se conserva solo como procedencia y
+/// la única intención que la receta interpreta hoy es revelar a más
+/// tardar en el fotograma declarado, dentro del reloj de las reglas.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteIntent {
+    /// Cumplir la revelación en `required_reveal_frame` o antes, sin
+    /// desplazar ese fotograma ni tocar los planos bloqueados.
+    RevealByFrame,
+}
+
+fn default_max_attempts() -> usize {
+    3
+}
+
+/// Nota del director transformada a datos de restricción (SAI-020).
+///
+/// Transformar la nota es tiparla y comprobar sus permisos antes de
+/// buscar: plano destino existente y distinto de los bloqueados,
+/// finales dentro del carril autorizado (1..=24, hasta 900 cm) y, si
+/// se declara reloj, el mismo que el de las reglas. El texto literal
+/// nunca se ejecuta ni compila código de escena.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DirectorNote {
+    pub version: u8,
+    /// Texto literal de la nota, conservado solo como procedencia.
+    pub text: String,
+    /// Plano sobre el que puede proponerse la única propiedad autorizada.
+    pub target_shot: String,
+    /// Planos que la dirección declara intocables en esta nota.
+    #[serde(default)]
+    pub locked_shots: Vec<String>,
+    pub intent: NoteIntent,
+    /// Fotograma límite de la revelación, en el reloj de las reglas.
+    pub required_reveal_frame: u32,
+    /// Reloj declarado por la nota; si no es el de las reglas, la nota
+    /// se rechaza en vez de convertir el instante en silencio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<film::Clock>,
+    /// Finales de cámara autorizados para las propuestas.
+    pub candidate_ends_cm: Vec<u16>,
+    /// Presupuesto de intentos del bucle; `--budget` lo sobrescribe.
+    #[serde(default = "default_max_attempts")]
+    pub max_attempts: usize,
+}
+
+/// Propuesta registrada de un agente externo, tal como quedó en una
+/// sesión. En la repetición local de SAI-020 estos ficheros son
+/// fixtures fabricados por quien implementa la receta: reproducen
+/// el formato, no la comprensión de ningún modelo.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordedProposal {
+    pub end_cm: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rationale: String,
+}
+
+/// Respuestas registradas que la repetición local consume sin red.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordedProposals {
+    pub version: u8,
+    /// Procedencia declarada de las respuestas (fixture, sesión real…).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    #[serde(default)]
+    pub proposals: Vec<RecordedProposal>,
+}
+
+/// Solicitud de decisión editorial: la nota pide mover el instante
+/// bloqueado de la revelación. No se emite parche alguno y la
+/// película queda intacta (la decisión de permisos de decision-004:
+/// si falta permiso, devolver opciones y dejar intacto el original).
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct EditorialDecision {
+    /// Fotograma exigido por la nota, en el reloj de las reglas.
+    pub requested_frame: u32,
+    /// Fotograma bloqueado por las reglas, en el mismo reloj.
+    pub held_frame: u32,
+    pub clock: film::Clock,
+    pub target_shot: String,
+    pub locked_shots: Vec<String>,
+    pub message: String,
+}
+
+/// Un intento del bucle nota→opciones, con el veredicto del motor.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct NoteAttempt {
+    pub n: usize,
+    pub end_cm: u16,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub rationale: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visibility_passed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reveal_min_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eligible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discard_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discard_detail: Option<String>,
+    /// Si este final ya se había probado en un intento anterior.
+    pub repeated: bool,
+    /// Si mejora al mejor intento previo (visibilidad, revelación, fallos).
+    pub improved: bool,
+    /// Si la comprobación independiente reprodujo la candidata elegible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_passed: Option<bool>,
+}
+
+/// Opción presentada, ya verificada por la vía independiente.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct NoteOption {
+    /// `minimal_change`, `max_visibility_margin` o ambas si coinciden.
+    pub role: String,
+    pub end_cm: u16,
+    pub check: film::CheckReport,
+}
+
+/// Informe de transformar una nota en alternativas acotadas (SAI-020).
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct NoteReport {
+    pub schema: &'static str,
+    pub film: String,
+    /// Revisión real de la película sobre la que valen las propuestas.
+    pub base_revision: String,
+    pub note: DirectorNote,
+    pub target_shot: String,
+    pub locked_shots: Vec<String>,
+    /// Única propiedad que la búsqueda puede proponer, como en `repair`.
+    pub authorized_properties: Vec<&'static str>,
+    pub budget: usize,
+    /// `options_ready`, `candidate_verified`, `no_options`,
+    /// `editorial_decision_required`, `repeated_proposal`,
+    /// `budget_exhausted` o `no_eligible_proposal`.
+    pub outcome: &'static str,
+    /// Explicación legible del resultado, incluido el motivo cuando no
+    /// hay opciones: qué se probó y por qué se descartó cada cosa.
+    pub outcome_detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editorial_decision: Option<EditorialDecision>,
+    /// Estado de la búsqueda `repair` subyacente, si llegó a ejecutarse.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair_status: Option<&'static str>,
+    /// Instantes de montaje consultados del lado del agente: el primer
+    /// fallo, los dos lados del corte de entrada y el instante exigido
+    /// dentro del plano destino. El motor evalúa el montaje completo
+    /// en `repair` y `check-film`; la consulta queda acotada a esto.
+    pub consulted_instants: Vec<u32>,
+    pub attempts: Vec<NoteAttempt>,
+    pub options: Vec<NoteOption>,
+    /// Planos conservados tal cual: la nota nunca escribe la película.
+    pub preserved_shots: Vec<String>,
+}
+
+impl NoteReport {
+    fn passed(&self) -> bool {
+        matches!(self.outcome, "options_ready" | "candidate_verified")
+    }
+}
+
+/// Separa `--recorded` / `--recorded=FICHERO` y `--budget` /
+/// `--budget=N` de los posicionales de `note`, como `--store` en las
+/// tomas. Sin `--recorded` no hay propuestas externas que repetir:
+/// la búsqueda se limita a las opciones de `repair` verificadas.
+/// Resultado de separar las opciones de `note`: respuestas
+/// registradas, presupuesto y posicionales (película, nota).
+type NoteFlags = (Option<PathBuf>, Option<usize>, Vec<String>);
+
+fn split_note_flags(args: &[String]) -> Result<NoteFlags, Box<dyn Error>> {
+    let mut recorded: Option<PathBuf> = None;
+    let mut budget: Option<usize> = None;
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        let inline = |prefix: &str| arg.strip_prefix(prefix).filter(|v| !v.is_empty());
+        if arg == "--recorded" || arg.starts_with("--recorded=") {
+            if recorded.is_some() {
+                return Err("La opción --recorded solo puede aparecer una vez".into());
+            }
+            if arg == "--recorded" {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or("Falta el fichero de respuestas en --recorded")?;
+                recorded = Some(PathBuf::from(value));
+            } else {
+                let value = inline("--recorded=")
+                    .ok_or("Falta el fichero de respuestas en --recorded=FICHERO")?;
+                recorded = Some(PathBuf::from(value));
+            }
+        } else if arg == "--budget" || arg.starts_with("--budget=") {
+            if budget.is_some() {
+                return Err("La opción --budget solo puede aparecer una vez".into());
+            }
+            let value: String = if arg == "--budget" {
+                i += 1;
+                args.get(i)
+                    .ok_or("Falta el número de intentos en --budget")?
+                    .clone()
+            } else {
+                inline("--budget=")
+                    .ok_or("Falta el número de intentos en --budget=N")?
+                    .to_string()
+            };
+            budget = Some(
+                value
+                    .parse::<usize>()
+                    .map_err(|_| format!("--budget debe ser un entero positivo, no `{value}`"))?,
+            );
+        } else {
+            positional.push(arg.clone());
+        }
+        i += 1;
+    }
+    Ok((recorded, budget, positional))
+}
+
+fn clock_name(clock: film::Clock) -> &'static str {
+    match clock {
+        film::Clock::World => "world",
+        film::Clock::Montage => "montage",
+    }
+}
+
+/// Instante exigido por la nota en fotogramas de montaje, si cae
+/// dentro del plano destino bajo el reloj de las reglas.
+fn required_montage_frame(
+    target: &film::Shot,
+    rules: &film::FilmRules,
+    required: u32,
+) -> Option<u32> {
+    match rules.clock {
+        film::Clock::World => {
+            let frames = target.end - target.start;
+            (target.world_origin..target.world_origin + frames)
+                .contains(&required)
+                .then(|| target.start + (required - target.world_origin))
+        }
+        film::Clock::Montage => (target.start..target.end)
+            .contains(&required)
+            .then_some(required),
+    }
+}
+
+/// ¿La nota exige desplazar el instante bloqueado de la revelación?
+/// Solo la cámara del plano destino es propiedad autorizada: mover
+/// `show_from` es una decisión editorial, nunca una corrección.
+fn editorial_decision(note: &DirectorNote, rules: &film::FilmRules) -> Option<EditorialDecision> {
+    if note.required_reveal_frame == rules.show_from {
+        return None;
+    }
+    Some(EditorialDecision {
+        requested_frame: note.required_reveal_frame,
+        held_frame: rules.show_from,
+        clock: rules.clock,
+        target_shot: note.target_shot.clone(),
+        locked_shots: note.locked_shots.clone(),
+        message: format!(
+            "la nota exige revelar en {} ({}) pero las reglas bloquean la revelación en {} ({}); \
+             desplazar ese instante exige una decisión editorial y no se emite parche",
+            note.required_reveal_frame,
+            clock_name(rules.clock),
+            rules.show_from,
+            clock_name(rules.clock),
+        ),
+    })
+}
+
+/// Clave de mejora entre intentos: visibilidad primero, después
+/// revelación mínima y, al final, menos fotogramas fallidos.
+fn improvement_key(c: &film::RepairCandidate) -> (bool, i64, i64) {
+    (
+        c.visibility_passed.unwrap_or(false),
+        (c.reveal_min_pct.unwrap_or(-1.0) * 1000.0) as i64,
+        -i64::from(c.failed_frames.unwrap_or(u32::MAX)),
+    )
+}
+
+/// Verifica una candidata elegible por la vía independiente de
+/// `check-film`, construyendo su parche esperado desde la búsqueda.
+fn verify_candidate(
+    f: &film::Film,
+    repair: &film::RepairReport,
+    candidate: &film::RepairCandidate,
+    authorized_ends_cm: &[u16],
+) -> Result<film::CheckReport, Box<dyn Error>> {
+    let patch = film::FilmPatch::SetCameraEnd {
+        shot: repair.target_shot.clone(),
+        base_revision: repair.base_revision.clone(),
+        end_cm: candidate.end_cm,
+        expected: film::ExpectedMeasures {
+            visibility_passed: true,
+            failed_frames: candidate
+                .failed_frames
+                .ok_or("candidata elegible sin recuento de fallos")?,
+            reveal_min_pct: candidate
+                .reveal_min_pct
+                .ok_or("candidata elegible sin revelación medida")?,
+            hidden_max_pct: candidate
+                .hidden_max_pct
+                .ok_or("candidata elegible sin ventana oculta medida")?,
+            continuity_verdict: candidate.continuity_verdict.clone(),
+            continuity_certified: candidate.continuity_certified,
+        },
+    };
+    Ok(f.check_film_patch(&patch, &repair.target_shot, authorized_ends_cm)?)
+}
+
+/// Transforma una nota en datos, comprueba sus permisos y orquesta
+/// las capacidades existentes (`repair` y `check-film`) sin escribir
+/// nunca la película. Con respuestas registradas consume las
+/// propuestas de un fichero local una a una, dentro del presupuesto;
+/// no invoca agente ni red alguna.
+fn run_note(
+    pelicula: &str,
+    nota_path: &str,
+    recorded_path: Option<&std::path::Path>,
+    budget_override: Option<usize>,
+) -> Result<NoteReport, Box<dyn Error>> {
+    let f = film::load(pelicula)?;
+    let note: DirectorNote = serde_json::from_slice(&fs::read(nota_path)?)
+        .map_err(|e| format!("La nota no cumple el contrato: {e}"))?;
+    if note.version != 1 {
+        return Err("La nota debe declarar version 1".into());
+    }
+    let target_idx = f
+        .shots
+        .iter()
+        .position(|s| s.id == note.target_shot)
+        .ok_or_else(|| {
+            format!(
+                "$.target_shot: el plano {} no existe en la película",
+                note.target_shot
+            )
+        })?;
+    let mut locked_sorted = note.locked_shots.clone();
+    locked_sorted.sort();
+    locked_sorted.dedup();
+    if locked_sorted.len() != note.locked_shots.len() {
+        return Err("$.locked_shots: hay planos bloqueados repetidos".into());
+    }
+    for locked in &note.locked_shots {
+        if locked == &note.target_shot {
+            return Err(format!(
+                "$.locked_shots: el plano destino {locked} no puede estar bloqueado"
+            )
+            .into());
+        }
+        if !f.shots.iter().any(|s| &s.id == locked) {
+            return Err(
+                format!("$.locked_shots: el plano {locked} no existe en la película").into(),
+            );
+        }
+    }
+    if note.candidate_ends_cm.is_empty() || note.candidate_ends_cm.len() > 24 {
+        return Err("Entre 1 y 24 finales de cámara autorizados".into());
+    }
+    if note.candidate_ends_cm.iter().any(|&v| v > 900) {
+        return Err("Los finales autorizados están en un carril de 0 a 900 cm".into());
+    }
+    let budget = budget_override.unwrap_or(note.max_attempts);
+    if !(1..=24).contains(&budget) {
+        return Err(
+            format!("El presupuesto de intentos debe estar entre 1 y 24, no {budget}").into(),
+        );
+    }
+    let base_revision = f.revision();
+    let preserved_shots: Vec<String> = f.shots.iter().map(|s| s.id.clone()).collect();
+    let target = &f.shots[target_idx];
+    let cut_instants: Vec<u32> = if target_idx > 0 {
+        vec![target.start - 1, target.start]
+    } else {
+        Vec::new()
+    };
+    let mut report = NoteReport {
+        schema: "saiakera.note.v1",
+        film: f.film.clone(),
+        base_revision,
+        note: note.clone(),
+        target_shot: note.target_shot.clone(),
+        locked_shots: note.locked_shots.clone(),
+        authorized_properties: vec![film::AUTHORIZED_PROPERTY],
+        budget,
+        outcome: "",
+        outcome_detail: String::new(),
+        editorial_decision: None,
+        repair_status: None,
+        consulted_instants: cut_instants.clone(),
+        attempts: Vec::new(),
+        options: Vec::new(),
+        preserved_shots,
+    };
+    let Some(rules) = &f.rules else {
+        report.outcome = "no_options";
+        report.outcome_detail =
+            "sin reglas declaradas: no hay evidencia de visibilidad para verificar ninguna \
+             candidata; se conservan todos los planos"
+                .to_string();
+        return Ok(report);
+    };
+    if let Some(clock) = note.clock
+        && clock != rules.clock
+    {
+        return Err(format!(
+            "La nota expresa el instante en el reloj {} pero las reglas usan {}; \
+             no se convierte en silencio",
+            clock_name(clock),
+            clock_name(rules.clock),
+        )
+        .into());
+    }
+    if let Some(decision) = editorial_decision(&note, rules) {
+        let mut consulted = cut_instants.clone();
+        if let Some(m) = required_montage_frame(target, rules, note.required_reveal_frame) {
+            consulted.push(m);
+        }
+        consulted.sort();
+        consulted.dedup();
+        report.consulted_instants = consulted;
+        report.outcome_detail = decision.message.clone();
+        report.editorial_decision = Some(decision);
+        report.outcome = "editorial_decision_required";
+        return Ok(report);
+    }
+    let repair = f.repair(&note.target_shot, &note.candidate_ends_cm)?;
+    report.repair_status = Some(repair.status);
+    let mut consulted = cut_instants.clone();
+    if let Some(m) = repair.diagnosis.montage_frame {
+        consulted.push(m);
+    }
+    if let Some(m) = required_montage_frame(target, rules, note.required_reveal_frame) {
+        consulted.push(m);
+    }
+    consulted.sort();
+    consulted.dedup();
+    report.consulted_instants = consulted;
+    let current = target.camera_end_cm;
+    let eligible: Vec<&film::RepairCandidate> =
+        repair.candidates.iter().filter(|c| c.eligible).collect();
+    // Dos opciones como mucho, verificadas: la que menos cambia el
+    // final declarado y la de mayor margen de visibilidad (mayor
+    // revelación mínima; el empate se resuelve por el mayor
+    // desplazamiento desde el final actual, declarado aquí y no
+    // presentado como margen de fotogramas, que `repair` no mide).
+    let minimal = eligible
+        .iter()
+        .min_by_key(|c| (c.end_cm.abs_diff(current), c.end_cm));
+    let max_margin = eligible.iter().max_by(|a, b| {
+        a.reveal_min_pct
+            .unwrap_or(-1.0)
+            .total_cmp(&b.reveal_min_pct.unwrap_or(-1.0))
+            .then_with(|| a.end_cm.abs_diff(current).cmp(&b.end_cm.abs_diff(current)))
+            .then_with(|| a.end_cm.cmp(&b.end_cm))
+    });
+    let mut chosen: Vec<(&'static str, &film::RepairCandidate)> = Vec::new();
+    match (minimal, max_margin) {
+        (Some(min_c), Some(max_c)) if min_c.end_cm == max_c.end_cm => {
+            chosen.push(("minimal_change_and_max_visibility_margin", min_c));
+        }
+        (Some(min_c), Some(max_c)) => {
+            chosen.push(("minimal_change", min_c));
+            chosen.push(("max_visibility_margin", max_c));
+        }
+        _ => {}
+    }
+    for (role, candidate) in chosen {
+        let check = verify_candidate(&f, &repair, candidate, &note.candidate_ends_cm)?;
+        report.options.push(NoteOption {
+            role: role.to_string(),
+            end_cm: candidate.end_cm,
+            check,
+        });
+    }
+    if let Some(path) = recorded_path {
+        let recorded: RecordedProposals = serde_json::from_slice(&fs::read(path)?)
+            .map_err(|e| format!("Las respuestas registradas no cumplen el contrato: {e}"))?;
+        if recorded.version != 1 {
+            return Err("Las respuestas registradas deben declarar version 1".into());
+        }
+        if recorded.proposals.is_empty() {
+            return Err("Las respuestas registradas no contienen propuestas".into());
+        }
+        let mut seen: BTreeSet<u16> = BTreeSet::new();
+        let mut best: Option<(bool, i64, i64)> = None;
+        let mut outcome: Option<(&'static str, String)> = None;
+        for (idx, proposal) in recorded.proposals.iter().take(budget).enumerate() {
+            let repeated = !seen.insert(proposal.end_cm);
+            let candidate = repair
+                .candidates
+                .iter()
+                .find(|c| c.end_cm == proposal.end_cm);
+            let key = candidate.map(improvement_key);
+            let improved = match (candidate, best) {
+                (Some(_), None) => true,
+                (Some(_), Some(b)) => key.is_some_and(|k| k > b),
+                (None, _) => false,
+            };
+            if improved {
+                best = key;
+            }
+            let mut attempt = NoteAttempt {
+                n: idx + 1,
+                end_cm: proposal.end_cm,
+                rationale: proposal.rationale.clone(),
+                visibility_passed: candidate.and_then(|c| c.visibility_passed),
+                reveal_min_pct: candidate.and_then(|c| c.reveal_min_pct),
+                eligible: candidate.map(|c| c.eligible),
+                discard_code: match candidate {
+                    Some(c) => c.discard_code.map(str::to_string),
+                    None => Some("end_not_authorized".to_string()),
+                },
+                discard_detail: match candidate {
+                    Some(c) => c.discard_detail.clone(),
+                    None => Some(format!(
+                        "el final {} cm no está entre los autorizados por la nota",
+                        proposal.end_cm
+                    )),
+                },
+                repeated,
+                improved,
+                check_passed: None,
+            };
+            if repeated {
+                report.attempts.push(attempt);
+                outcome = Some((
+                    "repeated_proposal",
+                    format!(
+                        "la propuesta de {} cm repite un final ya probado sobre la misma \
+                         revisión, sin información nueva; el bucle se detiene en el intento {} \
+                         y el original se conserva",
+                        proposal.end_cm,
+                        idx + 1
+                    ),
+                ));
+                break;
+            }
+            if let Some(c) = candidate.filter(|c| c.eligible) {
+                let check = verify_candidate(&f, &repair, c, &note.candidate_ends_cm)?;
+                attempt.check_passed = Some(check.passed);
+                let passed = check.passed;
+                report.attempts.push(attempt);
+                outcome = Some(if passed {
+                    (
+                        "candidate_verified",
+                        format!(
+                            "la propuesta registrada de {} cm se reproduce en check-film \
+                             (medidas, visibilidad y corte certificado)",
+                            proposal.end_cm
+                        ),
+                    )
+                } else {
+                    (
+                        "no_eligible_proposal",
+                        format!(
+                            "la propuesta elegible de {} cm no reprodujo las medidas \
+                             esperadas en check-film",
+                            proposal.end_cm
+                        ),
+                    )
+                });
+                break;
+            }
+            report.attempts.push(attempt);
+        }
+        let (outcome_name, detail) = match outcome {
+            Some(o) => o,
+            None if report.attempts.len() >= budget => (
+                "budget_exhausted",
+                format!(
+                    "presupuesto de {budget} intentos agotado sin candidata verificada; \
+                     la búsqueda es determinista sobre la revisión y seguir insistiendo \
+                     no aporta información nueva"
+                ),
+            ),
+            None => (
+                "no_eligible_proposal",
+                format!(
+                    "las respuestas registradas se agotaron tras {} intento(s) sin \
+                     candidata verificada",
+                    report.attempts.len()
+                ),
+            ),
+        };
+        report.outcome = outcome_name;
+        report.outcome_detail = detail;
+        return Ok(report);
+    }
+    let verified = !report.options.is_empty() && report.options.iter().all(|o| o.check.passed);
+    if verified {
+        report.outcome = "options_ready";
+        report.outcome_detail = format!(
+            "{} opción(es) verificadas con check-film sobre la revisión {}; la película \
+             no se escribe",
+            report.options.len(),
+            report.base_revision
+        );
+    } else if report.options.is_empty() {
+        let discards: Vec<String> = repair
+            .candidates
+            .iter()
+            .filter_map(|c| {
+                c.discard_code
+                    .map(|code| format!("{} cm: {code}", c.end_cm))
+            })
+            .collect();
+        report.outcome = "no_options";
+        report.outcome_detail = format!(
+            "ninguna candidata autorizada cumple a la vez la revelación en {} y el corte \
+             certificado ({})",
+            note.required_reveal_frame,
+            discards.join("; ")
+        );
+    } else {
+        report.outcome = "no_options";
+        report.outcome_detail =
+            "las opciones de la búsqueda no se reprodujeron en check-film".to_string();
+    }
+    Ok(report)
+}
+
 fn run() -> Result<bool, Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let command = args.first().map_or("help", String::as_str);
@@ -108,12 +739,15 @@ fn run() -> Result<bool, Box<dyn Error>> {
             "takes_report": schemars::schema_for!(tomas::TakesReport),
             "selection_report": schemars::schema_for!(tomas::SelectionReport),
             "modulos": schemars::schema_for!(modulos::Ensamblaje),
+            "director_note": schemars::schema_for!(DirectorNote),
+            "recorded_proposals": schemars::schema_for!(RecordedProposals),
+            "note_report": schemars::schema_for!(NoteReport),
         }))?;
         return Ok(true);
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no."
+            "saiakera schema | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] | note PELICULA NOTA [--recorded=R] [--budget=N]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe."
         );
         return Ok(true);
     }
@@ -230,6 +864,16 @@ fn run() -> Result<bool, Box<dyn Error>> {
         println!("{}", serde_json::to_string(&report)?);
         return Ok(report.passed);
     }
+    if command == "note" {
+        let (recorded, budget, pos) = split_note_flags(&args[1..])?;
+        if pos.len() != 2 {
+            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+        }
+        let report = run_note(&pos[0], &pos[1], recorded.as_deref(), budget)?;
+        let passed = report.passed();
+        emit(&report)?;
+        return Ok(passed);
+    }
     if matches!(command, "inspect" | "plan" | "check") {
         let (cache_dir, pos) = split_cache(&args[1..])?;
         let b: Brief = serde_json::from_slice(&fs::read(pos.first().ok_or("Falta la escena")?)?)?;
@@ -333,5 +977,161 @@ fn main() -> std::process::ExitCode {
             eprintln!("{}", value);
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod note_tests {
+    use super::*;
+
+    fn example(name: &str) -> String {
+        format!("{}/examples/{name}", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    fn temp_file(name: &str, content: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("saiakera-sai020-{name}-{}", std::process::id()));
+        fs::write(&path, content).expect("escribir fixture temporal");
+        path
+    }
+
+    fn note_json(required: u32) -> String {
+        serde_json::json!({
+            "version": 1,
+            "text": "descubre la sonda antes sin tocar A",
+            "target_shot": "B",
+            "locked_shots": ["A"],
+            "intent": "reveal_by_frame",
+            "required_reveal_frame": required,
+            "clock": "world",
+            "candidate_ends_cm": [400, 500, 550, 900],
+            "max_attempts": 3
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn mover_f72_exige_decision_editorial() {
+        let film: film::Film =
+            serde_json::from_str(&fs::read_to_string(example("film-repara.json")).unwrap())
+                .unwrap();
+        let rules = film.rules.clone().expect("reglas declaradas");
+        let note = note_json(72);
+        let note: DirectorNote = serde_json::from_str(&note).unwrap();
+        assert!(editorial_decision(&note, &rules).is_none());
+        let note71: DirectorNote = serde_json::from_str(&note_json(71)).unwrap();
+        let decision = editorial_decision(&note71, &rules).expect("F71 mueve el instante");
+        assert_eq!(decision.held_frame, 72);
+        assert_eq!(decision.requested_frame, 71);
+    }
+
+    #[test]
+    fn nota_sin_mover_f72_pide_decision_editorial_sin_parche() {
+        let nota = temp_file("f71", &note_json(71));
+        let report = run_note(
+            &example("film-repara.json"),
+            nota.to_str().unwrap(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(report.outcome, "editorial_decision_required");
+        assert!(!report.passed());
+        assert!(report.options.is_empty());
+        assert!(report.attempts.is_empty());
+        assert_eq!(report.editorial_decision.expect("decision").held_frame, 72);
+        assert_eq!(report.preserved_shots, ["A", "B"]);
+    }
+
+    #[test]
+    fn nota_permitida_libre_devuelve_dos_opciones_verificadas() {
+        let report = run_note(
+            &example("film-repara-libre.json"),
+            &example("nota-descubre-b.json"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(report.outcome, "options_ready");
+        assert!(report.passed());
+        let roles: Vec<(&str, u16)> = report
+            .options
+            .iter()
+            .map(|o| (o.role.as_str(), o.end_cm))
+            .collect();
+        assert_eq!(
+            roles,
+            [("minimal_change", 500), ("max_visibility_margin", 900)]
+        );
+        assert!(report.options.iter().all(|o| o.check.passed));
+        assert_eq!(report.consulted_instants, [59, 60, 102]);
+        assert_eq!(
+            report.base_revision,
+            film::load(&example("film-repara-libre.json"))
+                .unwrap()
+                .revision()
+        );
+    }
+
+    #[test]
+    fn propuesta_repetida_y_presupuesto_agotado_terminan_explicables() {
+        let repetidas = run_note(
+            &example("film-repara-libre.json"),
+            &example("nota-descubre-b.json"),
+            Some(std::path::Path::new(&example("respuestas-repetidas.json"))),
+            None,
+        )
+        .unwrap();
+        assert_eq!(repetidas.outcome, "repeated_proposal");
+        assert_eq!(repetidas.attempts.len(), 2);
+        assert!(repetidas.attempts[1].repeated);
+        assert!(!repetidas.attempts[1].improved);
+
+        let agotada = run_note(
+            &example("film-repara.json"),
+            &example("nota-descubre-b.json"),
+            Some(std::path::Path::new(&example("respuestas-agotada.json"))),
+            Some(2),
+        )
+        .unwrap();
+        assert_eq!(agotada.outcome, "budget_exhausted");
+        assert_eq!(agotada.attempts.len(), 2);
+        assert!(agotada.options.is_empty());
+    }
+
+    #[test]
+    fn propuesta_registrada_verificada_en_dos_intentos() {
+        let report = run_note(
+            &example("film-repara-libre.json"),
+            &example("nota-descubre-b.json"),
+            Some(std::path::Path::new(&example("respuestas-b-libre.json"))),
+            None,
+        )
+        .unwrap();
+        assert_eq!(report.outcome, "candidate_verified");
+        assert_eq!(report.attempts.len(), 2);
+        assert_eq!(report.attempts[1].check_passed, Some(true));
+        assert!(report.attempts[1].improved);
+    }
+
+    #[test]
+    fn final_no_autorizado_se_descarta_sin_verificar() {
+        let registradas = temp_file(
+            "no-autorizado",
+            r#"{"version":1,"proposals":[{"end_cm":123,"rationale":"final inventado"}]}"#,
+        );
+        let report = run_note(
+            &example("film-repara-libre.json"),
+            &example("nota-descubre-b.json"),
+            Some(registradas.as_path()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(report.outcome, "no_eligible_proposal");
+        assert_eq!(
+            report.attempts[0].discard_code.as_deref(),
+            Some("end_not_authorized")
+        );
+        assert_eq!(report.attempts[0].check_passed, None);
     }
 }
