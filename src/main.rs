@@ -52,17 +52,17 @@ const INPUT_TOO_LARGE: &str = "input_too_large";
 /// no cumple el contrato JSON declarado.
 const INVALID_INPUT: &str = "invalid_input";
 /// Código estable (tipo «presupuesto»): la operación exigiría más
-/// muestras que el presupuesto explícito [`MAX_SAMPLES`].
+/// samples que el presupuesto explícito [`MAX_SAMPLES`].
 const SAMPLE_BUDGET_EXCEEDED: &str = "sample_budget_exceeded";
 /// Código estable (tipo «restricciones»): la entrada se lee y cabe
 /// en el presupuesto, pero incumple una restricción declarada.
 const CONSTRAINT_VIOLATION: &str = "constraint_violation";
 
-/// Presupuesto explícito de muestras del plano v1 (SAI-039 AC2):
+/// Presupuesto explícito de samples del plano v1 (SAI-039 AC2):
 /// fotogramas × candidatas. Es el producto de los máximos que
 /// `Brief::validate` ya imponía por separado (240 fotogramas y 24
 /// candidatas), hecho explícito como presupuesto único: ninguna
-/// entrada válida hasta hoy lo supera (5760 muestras), así que
+/// entrada válida hasta hoy lo supera (5760 samples), así que
 /// ningún veredicto legítimo cambia; lo que cambia es que el
 /// exceso se nombra y se rechaza antes de evaluar.
 const MAX_SAMPLES: u64 = 240 * 24;
@@ -76,7 +76,7 @@ struct InputError {
     code: &'static str,
     /// Explicación para la persona que lee el error.
     message: String,
-    /// Ruta del dato que falla (fichero o campo JSON).
+    /// Ruta del dato que falla (fichero o field JSON).
     path: Option<String>,
 }
 impl InputError {
@@ -137,7 +137,7 @@ fn read_bytes_bounded(ruta: &Path, max_bytes: u64) -> Result<Vec<u8>, InputError
         return Err(InputError::with_path(
             INPUT_TOO_LARGE,
             format!(
-                "{} supera el máximo de {max_bytes} bytes de entrada",
+                "{} exceeds the input maximum of {max_bytes} bytes",
                 ruta.display()
             ),
             ruta.display().to_string(),
@@ -174,20 +174,20 @@ fn read_json<T: serde::de::DeserializeOwned>(ruta: &Path) -> Result<T, InputErro
     read_json_bounded(ruta, MAX_INPUT_BYTES)
 }
 
-/// Presupuesto explícito de muestras de un plano v1 (SAI-039 AC2):
+/// Presupuesto explícito de samples de un plano v1 (SAI-039 AC2):
 /// `frames × candidatas` no puede superar [`MAX_SAMPLES`]. Se
 /// comprueba antes que las restricciones concretas, así que el
 /// exceso de cómputo se nombra como presupuesto y no como
 /// restricción; dentro del presupuesto, `validate` sigue siendo
 /// quien nombra las restricciones incumplidas.
 fn budget_samples_check(b: &Brief) -> Result<(), InputError> {
-    let muestras = u64::from(b.frames) * b.candidate_ends_cm.len() as u64;
-    if muestras > MAX_SAMPLES {
+    let samples = u64::from(b.frames) * b.candidate_ends_cm.len() as u64;
+    if samples > MAX_SAMPLES {
         return Err(InputError::with_path(
             SAMPLE_BUDGET_EXCEEDED,
             format!(
-                "la operación exige {muestras} muestras ({} fotogramas × {} candidatas) \
-                 y el presupuesto explícito es {MAX_SAMPLES}",
+                "la operación exige {samples} samples ({} fotogramas × {} candidatas) \
+                 and the explicit budget is {MAX_SAMPLES}",
                 b.frames,
                 b.candidate_ends_cm.len()
             ),
@@ -198,7 +198,7 @@ fn budget_samples_check(b: &Brief) -> Result<(), InputError> {
 }
 
 /// Carga un plano v1 acotado (SAI-039): bytes antes de deserializar,
-/// presupuesto de muestras antes de evaluar y restricciones con su
+/// presupuesto de samples antes de evaluar y restricciones con su
 /// código estable [`CONSTRAINT_VIOLATION`] en vez del mensaje suelto.
 fn load_brief(ruta: &Path) -> Result<Brief, Box<dyn Error>> {
     let b: Brief = read_json(ruta)?;
@@ -234,7 +234,7 @@ fn split_cache(args: &[String]) -> Result<(Option<PathBuf>, Vec<String>), Box<dy
             continue;
         };
         if cache.is_some() {
-            return Err("La opción --cache solo puede aparecer una vez".into());
+            return Err("Option --cache may only appear once".into());
         }
         cache = dir;
     }
@@ -261,7 +261,7 @@ fn split_store(args: &[String]) -> Result<(PathBuf, Vec<String>), Box<dyn Error>
             continue;
         };
         if store.is_some() {
-            return Err("La opción --store solo puede aparecer una vez".into());
+            return Err("Option --store may only appear once".into());
         }
         store = dir;
     }
@@ -320,7 +320,7 @@ fn split_package(args: &[String]) -> Result<PackageFlags, Box<dyn Error>> {
             "--sonido" => flags.sound = true,
             _ if arg == "--store" || arg.starts_with("--store=") => {
                 if store_seen {
-                    return Err("La opción --store solo puede aparecer una vez".into());
+                    return Err("Option --store may only appear once".into());
                 }
                 store_seen = true;
                 if arg == "--store" {
@@ -331,36 +331,36 @@ fn split_package(args: &[String]) -> Result<PackageFlags, Box<dyn Error>> {
             }
             _ if arg == "--toma" || arg.starts_with("--toma=") => {
                 if flags.take_id_flag.is_some() {
-                    return Err("La opción --toma solo puede aparecer una vez".into());
+                    return Err("Option --toma may only appear once".into());
                 }
                 flags.take_id_flag = Some(take_value("--toma")?);
             }
             _ if arg == "--patch" || arg.starts_with("--patch=") => {
                 if flags.patch.is_some() {
-                    return Err("La opción --patch solo puede aparecer una vez".into());
+                    return Err("Option --patch may only appear once".into());
                 }
                 flags.patch = Some(PathBuf::from(take_value("--patch")?));
             }
             _ if arg == "--expected-revision" || arg.starts_with("--expected-revision=") => {
                 if flags.expected_revision.is_some() {
-                    return Err("La opción --expected-revision solo puede aparecer una vez".into());
+                    return Err("Option --expected-revision may only appear once".into());
                 }
                 flags.expected_revision = Some(take_value("--expected-revision")?);
             }
             _ if arg == "--marcas" || arg.starts_with("--marcas=") => {
                 if flags.marks.is_some() {
-                    return Err("La opción --marcas solo puede aparecer una vez".into());
+                    return Err("Option --marcas may only appear once".into());
                 }
                 flags.marks = Some(PathBuf::from(take_value("--marcas")?));
             }
             _ if arg == "--validate" || arg.starts_with("--validate=") => {
                 if flags.validate.is_some() {
-                    return Err("La opción --validate solo puede aparecer una vez".into());
+                    return Err("Option --validate may only appear once".into());
                 }
                 flags.validate = Some(PathBuf::from(take_value("--validate")?));
             }
             _ if arg.starts_with("--") => {
-                return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+                return Err(format!("Unrecognized option: {arg}. Try saiakera help").into());
             }
             _ => flags.positional.push(arg.clone()),
         }
@@ -384,15 +384,15 @@ fn split_sound(args: &[String], allow_sonido: bool) -> Result<SoundSplit, Box<dy
         let arg = &args[index];
         if arg == "--sonido" {
             if !allow_sonido {
-                return Err("La opción --sonido no aplica a este comando".into());
+                return Err("Option --sonido does not apply to this command".into());
             }
             if sonido_flag {
-                return Err("La opción --sonido solo puede aparecer una vez".into());
+                return Err("Option --sonido may only appear once".into());
             }
             sonido_flag = true;
         } else if arg == "--marcas" {
             if marks.is_some() {
-                return Err("La opción --marcas solo puede aparecer una vez".into());
+                return Err("Option --marcas may only appear once".into());
             }
             index += 1;
             let value = args
@@ -401,14 +401,14 @@ fn split_sound(args: &[String], allow_sonido: bool) -> Result<SoundSplit, Box<dy
             marks = Some(PathBuf::from(value));
         } else if let Some(value) = arg.strip_prefix("--marcas=") {
             if marks.is_some() {
-                return Err("La opción --marcas solo puede aparecer una vez".into());
+                return Err("Option --marcas may only appear once".into());
             }
             if value.is_empty() {
                 return Err("Falta la ruta en --marcas=RUTA".into());
             }
             marks = Some(PathBuf::from(value));
         } else if arg.starts_with("--") {
-            return Err(format!("Opción no reconocida: {arg}").into());
+            return Err(format!("Unrecognized option: {arg}").into());
         } else {
             positional.push(arg.clone());
         }
@@ -602,7 +602,7 @@ fn split_note_flags(args: &[String]) -> Result<NoteFlags, Box<dyn Error>> {
         let inline = |prefix: &str| arg.strip_prefix(prefix).filter(|v| !v.is_empty());
         if arg == "--recorded" || arg.starts_with("--recorded=") {
             if recorded.is_some() {
-                return Err("La opción --recorded solo puede aparecer una vez".into());
+                return Err("Option --recorded may only appear once".into());
             }
             if arg == "--recorded" {
                 i += 1;
@@ -617,16 +617,16 @@ fn split_note_flags(args: &[String]) -> Result<NoteFlags, Box<dyn Error>> {
             }
         } else if arg == "--budget" || arg.starts_with("--budget=") {
             if budget.is_some() {
-                return Err("La opción --budget solo puede aparecer una vez".into());
+                return Err("Option --budget may only appear once".into());
             }
             let value: String = if arg == "--budget" {
                 i += 1;
                 args.get(i)
-                    .ok_or("Falta el número de intentos en --budget")?
+                    .ok_or("Missing the attempt count in --budget")?
                     .clone()
             } else {
                 inline("--budget=")
-                    .ok_or("Falta el número de intentos en --budget=N")?
+                    .ok_or("Missing the attempt count in --budget=N")?
                     .to_string()
             };
             budget = Some(
@@ -678,7 +678,7 @@ fn split_glb_flags(args: &[String]) -> Result<GlbFlags, Box<dyn Error>> {
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
-        // Valor de una bandera con valor: `--nombre=VALOR` o el
+        // Valor de una bandera con valor: `--name=VALOR` o el
         // argumento siguiente. Vacío o ausente es error de uso.
         let mut take_value = |name: &str| -> Result<String, Box<dyn Error>> {
             if let Some(value) = arg.strip_prefix(&format!("{name}=")) {
@@ -695,7 +695,7 @@ fn split_glb_flags(args: &[String]) -> Result<GlbFlags, Box<dyn Error>> {
         match arg.as_str() {
             _ if arg == "--vista" || arg.starts_with("--vista=") => {
                 if view_seen {
-                    return Err("La opción --vista solo puede aparecer una vez".into());
+                    return Err("Option --vista may only appear once".into());
                 }
                 view_seen = true;
                 let value = take_value("--vista")?;
@@ -712,12 +712,12 @@ fn split_glb_flags(args: &[String]) -> Result<GlbFlags, Box<dyn Error>> {
             }
             _ if arg == "--at" || arg.starts_with("--at=") => {
                 if flags.at.is_some() {
-                    return Err("La opción --at solo puede aparecer una vez".into());
+                    return Err("Option --at may only appear once".into());
                 }
                 let value = take_value("--at")?;
                 let seconds: f32 = value
                     .parse()
-                    .map_err(|_| format!("--at debe ser un número de segundos, no `{value}`"))?;
+                    .map_err(|_| format!("--at must be a number of seconds, not `{value}`"))?;
                 if !seconds.is_finite() || seconds < 0.0 {
                     return Err(format!(
                         "--at debe ser un instante finito no negativo, no `{value}`"
@@ -728,15 +728,15 @@ fn split_glb_flags(args: &[String]) -> Result<GlbFlags, Box<dyn Error>> {
             }
             _ if arg == "--clip" || arg.starts_with("--clip=") => {
                 if flags.clip.is_some() {
-                    return Err("La opción --clip solo puede aparecer una vez".into());
+                    return Err("Option --clip may only appear once".into());
                 }
                 let value = take_value("--clip")?;
                 flags.clip = Some(value.parse::<usize>().map_err(|_| {
-                    format!("--clip debe ser un índice entero no negativo, no `{value}`")
+                    format!("--clip must be a non-negative integer index, not `{value}`")
                 })?);
             }
             _ if arg.starts_with("--") => {
-                return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+                return Err(format!("Unrecognized option: {arg}. Try saiakera help").into());
             }
             _ => flags.positional.push(arg.clone()),
         }
@@ -762,7 +762,7 @@ fn split_glb_flags(args: &[String]) -> Result<GlbFlags, Box<dyn Error>> {
 /// clip certifica); en `t > 0` el primer clip declarado (índice 0).
 /// Si el recurso no declara clips, [`scene::glb::GlbGeometry::pose_at`]
 /// lo nombra como error; si declara varios, el defecto es siempre
-/// el primero y `--clip=N` elige otro.
+/// el primero y `--clip=N` elige other.
 fn resolve_glb_clip(time: f32, clip: Option<usize>) -> Option<usize> {
     match clip {
         Some(explicito) => Some(explicito),
@@ -784,7 +784,7 @@ fn read_subject_declaration(declaracion: &Path) -> Result<scene::Subject, Box<dy
     let subject: scene::Subject = serde_json::from_slice(&bytes).map_err(|e| {
         InputError::with_path(
             INVALID_INPUT,
-            format!("La declaración del sujeto no cumple el contrato: {e}"),
+            format!("The subject declaration does not meet the contract: {e}"),
             declaracion.display().to_string(),
         )
     })?;
@@ -865,7 +865,7 @@ fn run_glb(
             let glb_bytes = read_glb_resource(&subject, declaracion)?;
             // `measure_with_glb` conserva la ruta declarada en el
             // recurso y en la huella: la medida depende del contenido
-            // y del nombre declarado, no de la ruta de la máquina.
+            // y del name declarado, no de la ruta de la máquina.
             Ok(subject.measure_with_glb(&glb_bytes, &scene::glb::GlbBudget::default())?)
         }
     }
@@ -933,8 +933,8 @@ fn glb_pose_json(posed: &scene::glb::PosedSubjectMeasure) -> serde_json::Value {
 const BLIND_DEFAULT_CUT: u32 = 576;
 
 /// Formatea segundos desde la época Unix como instante UTC
-/// ISO-8601 `AAAA-MM-DDTHH:MM:SSZ`, de ancho fijo: la comparación
-/// léxica de estos textos es la comparación cronológica, que es
+/// ISO-8601 `AAAA-MM-DDTHH:MM:SSZ`, de ancho fijo: the comparison
+/// léxica de estos textos es the comparison cronológica, que es
 /// la que el protocolo ciego necesita (guardada ≤ entregada).
 fn format_utc_instant(segundos: u64) -> String {
     let dias = (segundos / 86_400) as i64;
@@ -1012,7 +1012,7 @@ fn split_blind(args: &[String]) -> Result<BlindFlags, Box<dyn Error>> {
         match arg.as_str() {
             _ if arg == "--corte" || arg.starts_with("--corte=") => {
                 if flags.cut.is_some() {
-                    return Err("La opción --corte solo puede aparecer una vez".into());
+                    return Err("Option --corte may only appear once".into());
                 }
                 let valor = take_value("--corte")?;
                 flags.cut =
@@ -1022,7 +1022,7 @@ fn split_blind(args: &[String]) -> Result<BlindFlags, Box<dyn Error>> {
             }
             _ if arg == "--vista" || arg.starts_with("--vista=") => {
                 if flags.view.is_some() {
-                    return Err("La opción --vista solo puede aparecer una vez".into());
+                    return Err("Option --vista may only appear once".into());
                 }
                 let valor = take_value("--vista")?;
                 flags.view = Some(match valor.as_str() {
@@ -1037,30 +1037,30 @@ fn split_blind(args: &[String]) -> Result<BlindFlags, Box<dyn Error>> {
             }
             _ if arg == "--instante" || arg.starts_with("--instante=") => {
                 if flags.instant.is_some() {
-                    return Err("La opción --instante solo puede aparecer una vez".into());
+                    return Err("Option --instante may only appear once".into());
                 }
                 flags.instant = Some(take_value("--instante")?);
             }
             _ if arg == "--procedencia-kind" || arg.starts_with("--procedencia-kind=") => {
                 if flags.provenance_kind.is_some() {
-                    return Err("La opción --procedencia-kind solo puede aparecer una vez".into());
+                    return Err("Option --procedencia-kind may only appear once".into());
                 }
                 flags.provenance_kind = Some(take_value("--procedencia-kind")?);
             }
             _ if arg == "--procedencia-desc" || arg.starts_with("--procedencia-desc=") => {
                 if flags.provenance_desc.is_some() {
-                    return Err("La opción --procedencia-desc solo puede aparecer una vez".into());
+                    return Err("Option --procedencia-desc may only appear once".into());
                 }
                 flags.provenance_desc = Some(take_value("--procedencia-desc")?);
             }
             _ if arg == "--validate" || arg.starts_with("--validate=") => {
                 if flags.validate.is_some() {
-                    return Err("La opción --validate solo puede aparecer una vez".into());
+                    return Err("Option --validate may only appear once".into());
                 }
                 flags.validate = Some(PathBuf::from(take_value("--validate")?));
             }
             _ if arg.starts_with("--") => {
-                return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+                return Err(format!("Unrecognized option: {arg}. Try saiakera help").into());
             }
             _ => flags.positional.push(arg.clone()),
         }
@@ -1169,8 +1169,8 @@ fn editorial_decision(note: &DirectorNote, rules: &film::FilmRules) -> Option<Ed
         target_shot: note.target_shot.clone(),
         locked_shots: note.locked_shots.clone(),
         message: format!(
-            "la nota exige revelar en {} ({}) pero las reglas bloquean la revelación en {} ({}); \
-             desplazar ese instante exige una decisión editorial y no se emite parche",
+            "the note demands revealing at {} ({}) but the rules lock the reveal at {} ({}); \
+             moving that instant requires an editorial decision and no patch is emitted",
             note.required_reveal_frame,
             clock_name(rules.clock),
             rules.show_from,
@@ -1208,7 +1208,7 @@ fn verify_candidate(
                 .ok_or("candidata elegible sin recuento de fallos")?,
             reveal_min_pct: candidate
                 .reveal_min_pct
-                .ok_or("candidata elegible sin revelación medida")?,
+                .ok_or("eligible candidate with no measured reveal")?,
             hidden_max_pct: candidate
                 .hidden_max_pct
                 .ok_or("candidata elegible sin ventana oculta medida")?,
@@ -1248,7 +1248,7 @@ fn run_note(
         .position(|s| s.id == note.target_shot)
         .ok_or_else(|| {
             format!(
-                "$.target_shot: el plano {} no existe en la película",
+                "$.target_shot: shot {} does not exist in the film",
                 note.target_shot
             )
         })?;
@@ -1266,16 +1266,14 @@ fn run_note(
             .into());
         }
         if !f.shots.iter().any(|s| s.id == *locked) {
-            return Err(
-                format!("$.locked_shots: el plano {locked} no existe en la película").into(),
-            );
+            return Err(format!("$.locked_shots: shot {locked} does not exist in the film").into());
         }
     }
     if note.candidate_ends_cm.is_empty() || note.candidate_ends_cm.len() > 24 {
-        return Err("Entre 1 y 24 finales de cámara autorizados".into());
+        return Err("Between 1 and 24 authorized camera ends".into());
     }
     if note.candidate_ends_cm.iter().any(|&v| v > 900) {
-        return Err("Los finales autorizados están en un carril de 0 a 900 cm".into());
+        return Err("Authorized ends are in a 0 to 900 cm lane".into());
     }
     let budget = budget_override.unwrap_or(note.max_attempts);
     if !(1..=24).contains(&budget) {
@@ -1437,7 +1435,7 @@ fn run_note(
                 discard_detail: match candidate {
                     Some(c) => c.discard_detail.clone(),
                     None => Some(format!(
-                        "el final {} cm no está entre los autorizados por la nota",
+                        "end {} cm is not among those authorized by the note",
                         proposal.end_cm
                     )),
                 },
@@ -1450,9 +1448,9 @@ fn run_note(
                 outcome = Some((
                     "repeated_proposal",
                     format!(
-                        "la propuesta de {} cm repite un final ya probado sobre la misma \
-                         revisión, sin información nueva; el bucle se detiene en el intento {} \
-                         y el original se conserva",
+                        "the {} cm proposal repeats an end already tried on the same \
+                         revision, with no new information; the loop stops at attempt {} \
+                         and the original is kept",
                         proposal.end_cm,
                         idx + 1
                     ),
@@ -1492,9 +1490,9 @@ fn run_note(
             None if report.attempts.len() >= budget => (
                 "budget_exhausted",
                 format!(
-                    "presupuesto de {budget} intentos agotado sin candidata verificada; \
-                     la búsqueda es determinista sobre la revisión y seguir insistiendo \
-                     no aporta información nueva"
+                    "budget of {budget} attempts exhausted with no verified candidate; \
+                     the search is deterministic over the revision and insisting further \
+                     adds no new information"
                 ),
             ),
             None => (
@@ -1514,8 +1512,8 @@ fn run_note(
     if verified {
         report.outcome = "options_ready";
         report.outcome_detail = format!(
-            "{} opción(es) verificadas con check-film sobre la revisión {}; la película \
-             no se escribe",
+            "{} option(s) verified with check-film over revision {}; the film \
+             is not written",
             report.options.len(),
             report.base_revision
         );
@@ -1530,22 +1528,21 @@ fn run_note(
             .collect();
         report.outcome = "no_options";
         report.outcome_detail = format!(
-            "ninguna candidata autorizada cumple a la vez la revelación en {} y el corte \
-             certificado ({})",
+            "no authorized candidate meets both the reveal at {} and the certified \
+             cut ({})",
             note.required_reveal_frame,
             discards.join("; ")
         );
     } else {
         report.outcome = "no_options";
-        report.outcome_detail =
-            "las opciones de la búsqueda no se reprodujeron en check-film".to_string();
+        report.outcome_detail = "the search options were not reproduced by check-film".to_string();
     }
     Ok(report)
 }
 
 /// Separa `--corte` / `--corte=N` de los posicionales de `estilo`
 /// (SAI-029). Sin la opción manda el corte por defecto de la
-/// revelación en El paso (F576, el mismo que `ciego`); otro ensayo
+/// revelación en El paso (F576, el mismo que `ciego`); other ensayo
 /// pide su corte alineado explícito y la API lo comprueba.
 fn split_style(args: &[String]) -> Result<(Option<u32>, Vec<String>), Box<dyn Error>> {
     let mut cut: Option<u32> = None;
@@ -1555,7 +1552,7 @@ fn split_style(args: &[String]) -> Result<(Option<u32>, Vec<String>), Box<dyn Er
         let arg = &args[i];
         if arg == "--corte" || arg.starts_with("--corte=") {
             if cut.is_some() {
-                return Err("La opción --corte solo puede aparecer una vez".into());
+                return Err("Option --corte may only appear once".into());
             }
             let valor: String = if arg == "--corte" {
                 i += 1;
@@ -1573,7 +1570,7 @@ fn split_style(args: &[String]) -> Result<(Option<u32>, Vec<String>), Box<dyn Er
                     .map_err(|_| format!("--corte debe ser un fotograma entero, no `{valor}`"))?,
             );
         } else if arg.starts_with("--") {
-            return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+            return Err(format!("Unrecognized option: {arg}. Try saiakera help").into());
         } else {
             positional.push(arg.clone());
         }
@@ -1593,7 +1590,7 @@ fn split_request(args: &[String]) -> Result<(Option<String>, Vec<String>), Box<d
         let arg = &args[i];
         if arg == "--fecha" || arg.starts_with("--fecha=") {
             if date.is_some() {
-                return Err("La opción --fecha solo puede aparecer una vez".into());
+                return Err("Option --fecha may only appear once".into());
             }
             let valor: String = if arg == "--fecha" {
                 i += 1;
@@ -1609,7 +1606,7 @@ fn split_request(args: &[String]) -> Result<(Option<String>, Vec<String>), Box<d
             };
             date = Some(valor);
         } else if arg.starts_with("--") {
-            return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+            return Err(format!("Unrecognized option: {arg}. Try saiakera help").into());
         } else {
             positional.push(arg.clone());
         }
@@ -1634,12 +1631,12 @@ fn split_budget(args: &[String]) -> Result<BudgetSplit, Box<dyn Error>> {
         let arg = &args[i];
         if arg == "--simulada" {
             if simulada {
-                return Err("La opción --simulada solo puede aparecer una vez".into());
+                return Err("Option --simulada may only appear once".into());
             }
             simulada = true;
         } else if arg == "--fecha" || arg.starts_with("--fecha=") {
             if date.is_some() {
-                return Err("La opción --fecha solo puede aparecer una vez".into());
+                return Err("Option --fecha may only appear once".into());
             }
             let valor: String = if arg == "--fecha" {
                 i += 1;
@@ -1655,7 +1652,7 @@ fn split_budget(args: &[String]) -> Result<BudgetSplit, Box<dyn Error>> {
             };
             date = Some(valor);
         } else if arg.starts_with("--") {
-            return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+            return Err(format!("Unrecognized option: {arg}. Try saiakera help").into());
         } else {
             positional.push(arg.clone());
         }
@@ -1691,7 +1688,7 @@ fn parse_authorization_limit(text: &str) -> Result<budget::Amount, Box<dyn Error
         .parse()
         .map_err(|_| format!("La cantidad del tope «{text}» no es un entero no negativo"))?;
     if unidad.is_empty() || unidad.chars().any(|c| c.is_whitespace()) {
-        return Err(format!("La unidad del tope «{text}» está vacía o contiene espacios").into());
+        return Err(format!("The limit unit «{text}» is empty or contains spaces").into());
     }
     Ok(budget::Amount {
         amount_value: cantidad,
@@ -1713,7 +1710,7 @@ fn split_authorization(args: &[String]) -> Result<AuthorizationFlags, Box<dyn Er
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
-        let nombre = [
+        let name = [
             "--tope",
             "--fecha",
             "--cliente",
@@ -1724,31 +1721,31 @@ fn split_authorization(args: &[String]) -> Result<AuthorizationFlags, Box<dyn Er
         ]
         .iter()
         .find(|op| arg == **op || arg.starts_with(&format!("{op}=")));
-        let Some(nombre) = nombre else {
+        let Some(name) = name else {
             if arg.starts_with("--") {
-                return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+                return Err(format!("Unrecognized option: {arg}. Try saiakera help").into());
             }
             flags.positional.push(arg.clone());
             i += 1;
             continue;
         };
-        let valor: String = if arg == *nombre {
+        let valor: String = if arg == *name {
             i += 1;
             let valor = args
                 .get(i)
-                .ok_or_else(|| format!("Falta el valor en {nombre}=..."))?;
+                .ok_or_else(|| format!("Falta el valor en {name}=..."))?;
             valor.clone()
         } else {
-            let valor = arg.strip_prefix(&format!("{nombre}=")).unwrap_or("");
+            let valor = arg.strip_prefix(&format!("{name}=")).unwrap_or("");
             if valor.is_empty() {
-                return Err(format!("Falta el valor en {nombre}=...").into());
+                return Err(format!("Falta el valor en {name}=...").into());
             }
             valor.to_string()
         };
-        let destino = match *nombre {
+        let destino = match *name {
             "--tope" => {
                 if flags.limit.is_some() {
-                    return Err("La opción --tope solo puede aparecer una vez".into());
+                    return Err("Option --tope may only appear once".into());
                 }
                 flags.limit = Some(parse_authorization_limit(&valor)?);
                 i += 1;
@@ -1766,7 +1763,7 @@ fn split_authorization(args: &[String]) -> Result<AuthorizationFlags, Box<dyn Er
             _ => &mut flags.response,
         };
         if destino.is_some() {
-            return Err(format!("La opción {nombre} solo puede aparecer una vez").into());
+            return Err(format!("Option {name} may only appear once").into());
         }
         *destino = Some(valor);
         i += 1;
@@ -1778,12 +1775,12 @@ fn split_authorization(args: &[String]) -> Result<AuthorizationFlags, Box<dyn Er
 /// `enviar --proveedor=`. Es un simulador local: la respuesta se
 /// programa por bandera porque el proveedor vive en proceso y
 /// ningún proceso CLI conserva estado del doble entre llamadas.
-fn programmed_provider(nombre: &str) -> Result<authorization::ProgrammedResponse, Box<dyn Error>> {
-    match nombre {
+fn programmed_provider(name: &str) -> Result<authorization::ProgrammedResponse, Box<dyn Error>> {
+    match name {
         "ok" => Ok(authorization::ProgrammedResponse::Success),
         "timeout" => Ok(authorization::ProgrammedResponse::TimeoutAfterSend),
         "rechazo" => Ok(authorization::ProgrammedResponse::RejectionBeforeAcceptance),
-        otro => Err(format!("--proveedor={otro} no vale: usa ok, timeout o rechazo").into()),
+        other => Err(format!("--proveedor={other} no vale: usa ok, timeout o rechazo").into()),
     }
 }
 
@@ -1801,8 +1798,8 @@ fn authorization_response_cli(
     let result = match result.unwrap_or("confirmada") {
         "confirmada" => authorization::ProviderOutcome::Confirmed,
         "rechazada" => authorization::ProviderOutcome::Rejected,
-        otro => {
-            return Err(format!("--resultado={otro} no vale: usa confirmada o rechazada").into());
+        other => {
+            return Err(format!("--resultado={other} no vale: usa confirmada o rechazada").into());
         }
     };
     Ok(authorization::ProviderResponse {
@@ -1847,7 +1844,7 @@ fn open_authorization(
                 return Err(authorization::AuthorizationError {
                     code: authorization::INVALID_ARGUMENT,
                     message: format!(
-                        "No hay libro de autorización en «{}»: créalo con \
+                        "There is no authorization ledger at «{}»: create it with \
                          `autorizacion abrir DIR --tope=CANT:UNIDAD`",
                         directorio.display()
                     ),
@@ -1911,7 +1908,7 @@ fn emit_authorization(
 /// declarados, la guía y la procedencia de `recibida`. Las rutas
 /// relativas se resuelven contra el directorio de la declaración
 /// (como `entorno` y `montaje`).
-const TRAMITE_DECLARACION_SCHEMA: &str = "saiakera.tramite-declaracion.v1";
+const PROCESSING_DECLARATION_SCHEMA: &str = "saiakera.tramite-declaracion.v1";
 
 /// Consultas máximas de poleo por llamada a `tramite ejecutar`
 /// (SAI-036): un `pendiente:N` más allá de este tope queda en
@@ -1942,7 +1939,7 @@ struct DeclaredProvenanceDecl {
 
 /// Declaración del operador de un trámite (SAI-036). Reúne, sin
 /// inventar semántica nueva, el catálogo y la solicitud de
-/// `peticion`, la oferta y la comparación de `presupuesto`, los
+/// `peticion`, la oferta y the comparison de `presupuesto`, los
 /// materiales con su clasificación de estilo, el importe exacto
 /// a reservar, la cuenta de destino como identificador opaco
 /// (el informe solo publica su huella `opaca:<8hex>`), la ventana
@@ -2015,7 +2012,7 @@ fn read_processing_declaration(
     let text = String::from_utf8(bytes).map_err(|e| processing::ProcessingError {
         code: processing::INVALID_ARGUMENT,
         message: format!(
-            "La declaración de trámite {} no es texto UTF-8: {e}",
+            "Processing declaration {} is not UTF-8 text: {e}",
             ruta.display()
         ),
         path: Some(ruta.display().to_string()),
@@ -2024,16 +2021,16 @@ fn read_processing_declaration(
         serde_json::from_str(&text).map_err(|e| processing::ProcessingError {
             code: processing::INVALID_ARGUMENT,
             message: format!(
-                "La declaración de trámite {} no cumple el contrato: {e}",
+                "Processing declaration {} does not meet the contract: {e}",
                 ruta.display()
             ),
             path: Some(ruta.display().to_string()),
         })?;
-    if declaracion.schema != TRAMITE_DECLARACION_SCHEMA {
+    if declaracion.schema != PROCESSING_DECLARATION_SCHEMA {
         return Err(processing::ProcessingError {
             code: processing::INVALID_ARGUMENT,
             message: format!(
-                "El esquema de la declaración es «{}», no «{TRAMITE_DECLARACION_SCHEMA}»",
+                "The declaration schema is «{}», not «{PROCESSING_DECLARATION_SCHEMA}»",
                 declaracion.schema
             ),
             path: Some(ruta.display().to_string()),
@@ -2110,58 +2107,58 @@ fn split_processing(args: &[String]) -> Result<ProcessingFlags, Box<dyn Error>> 
         let arg = &args[i];
         if arg == "--conciliar" {
             if flags.reconcile {
-                return Err("La opción --conciliar solo puede aparecer una vez".into());
+                return Err("Option --conciliar may only appear once".into());
             }
             flags.reconcile = true;
             i += 1;
             continue;
         }
-        let nombre = ["--fecha", "--proveedor", "--tope", "--resultado"]
+        let name = ["--fecha", "--proveedor", "--tope", "--resultado"]
             .iter()
             .find(|op| arg == **op || arg.starts_with(&format!("{op}=")));
-        let Some(nombre) = nombre else {
+        let Some(name) = name else {
             if arg.starts_with("--") {
-                return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+                return Err(format!("Unrecognized option: {arg}. Try saiakera help").into());
             }
             flags.positional.push(arg.clone());
             i += 1;
             continue;
         };
-        let valor: String = if arg == *nombre {
+        let valor: String = if arg == *name {
             i += 1;
             let valor = args
                 .get(i)
-                .ok_or_else(|| format!("Falta el valor en {nombre}=..."))?;
+                .ok_or_else(|| format!("Falta el valor en {name}=..."))?;
             valor.clone()
         } else {
-            let valor = arg.strip_prefix(&format!("{nombre}=")).unwrap_or("");
+            let valor = arg.strip_prefix(&format!("{name}=")).unwrap_or("");
             if valor.is_empty() {
-                return Err(format!("Falta el valor en {nombre}=...").into());
+                return Err(format!("Falta el valor en {name}=...").into());
             }
             valor.to_string()
         };
-        match *nombre {
+        match *name {
             "--tope" => {
                 if flags.limit.is_some() {
-                    return Err("La opción --tope solo puede aparecer una vez".into());
+                    return Err("Option --tope may only appear once".into());
                 }
                 flags.limit = Some(parse_authorization_limit(&valor)?);
             }
             "--fecha" => {
                 if flags.date.is_some() {
-                    return Err("La opción --fecha solo puede aparecer una vez".into());
+                    return Err("Option --fecha may only appear once".into());
                 }
                 flags.date = Some(valor);
             }
             "--proveedor" => {
                 if flags.provider.is_some() {
-                    return Err("La opción --proveedor solo puede aparecer una vez".into());
+                    return Err("Option --proveedor may only appear once".into());
                 }
                 flags.provider = Some(valor);
             }
             _ => {
                 if flags.result.is_some() {
-                    return Err("La opción --resultado solo puede aparecer una vez".into());
+                    return Err("Option --resultado may only appear once".into());
                 }
                 flags.result = Some(PathBuf::from(valor));
             }
@@ -2178,16 +2175,16 @@ fn split_processing(args: &[String]) -> Result<ProcessingFlags, Box<dyn Error>> 
 /// el doble de `autorizacion`). `pendiente` sin N son 2 consultas
 /// hasta el resultado; `pendiente:N` pide N.
 fn programmed_processing_provider(
-    nombre: &str,
+    name: &str,
 ) -> Result<processing::ProgrammedTransportResponse, Box<dyn Error>> {
-    match nombre {
+    match name {
         "ok" => Ok(processing::ProgrammedTransportResponse::ImmediateSuccess),
         "timeout" => Ok(processing::ProgrammedTransportResponse::TimeoutAfterAcceptance),
         "rechazo" => Ok(processing::ProgrammedTransportResponse::PriorRejection),
         "pendiente" => Ok(processing::ProgrammedTransportResponse::Pending {
             queries_until_ready: 2,
         }),
-        otro => match otro.strip_prefix("pendiente:") {
+        other => match other.strip_prefix("pendiente:") {
             Some(n) => n
                 .parse::<u32>()
                 .map(
@@ -2196,10 +2193,10 @@ fn programmed_processing_provider(
                     },
                 )
                 .map_err(|_| {
-                    format!("--proveedor={otro} no vale: N debe ser un entero de consultas").into()
+                    format!("--proveedor={other} no vale: N debe ser un entero de consultas").into()
                 }),
             None => Err(format!(
-                "--proveedor={otro} no vale: usa ok, timeout, rechazo o pendiente[:N]"
+                "--proveedor={other} no vale: usa ok, timeout, rechazo o pendiente[:N]"
             )
             .into()),
         },
@@ -2211,7 +2208,7 @@ fn programmed_processing_provider(
 /// `ejecutar` admite todas las suyas.
 fn validate_processing_flags(sub: &str, flags: &ProcessingFlags) -> Result<(), Box<dyn Error>> {
     if sub == "estado" {
-        for (nombre, presente) in [
+        for (name, presente) in [
             ("--fecha", flags.date.is_some()),
             ("--proveedor", flags.provider.is_some()),
             ("--tope", flags.limit.is_some()),
@@ -2220,7 +2217,7 @@ fn validate_processing_flags(sub: &str, flags: &ProcessingFlags) -> Result<(), B
         ] {
             if presente {
                 return Err(format!(
-                    "La opción {nombre} no aplica a tramite estado. Prueba saiakera help"
+                    "Option {name} does not apply to processing state. Try saiakera help"
                 )
                 .into());
             }
@@ -2272,50 +2269,48 @@ fn split_received(args: &[String]) -> Result<ReceivedFlags, Box<dyn Error>> {
         match arg.as_str() {
             _ if arg == "--procedencia-origen" || arg.starts_with("--procedencia-origen=") => {
                 if flags.provenance_origin.is_some() {
-                    return Err("La opción --procedencia-origen solo puede aparecer una vez".into());
+                    return Err("Option --procedencia-origen may only appear once".into());
                 }
                 flags.provenance_origin = Some(take_value("--procedencia-origen")?);
             }
             _ if arg == "--procedencia-declara" || arg.starts_with("--procedencia-declara=") => {
                 if flags.provenance_by.is_some() {
-                    return Err(
-                        "La opción --procedencia-declara solo puede aparecer una vez".into(),
-                    );
+                    return Err("Option --procedencia-declara may only appear once".into());
                 }
                 flags.provenance_by = Some(take_value("--procedencia-declara")?);
             }
             _ if arg == "--guia-manifiesto" || arg.starts_with("--guia-manifiesto=") => {
                 if flags.guide_manifest.is_some() {
-                    return Err("La opción --guia-manifiesto solo puede aparecer una vez".into());
+                    return Err("Option --guia-manifiesto may only appear once".into());
                 }
                 flags.guide_manifest = Some(PathBuf::from(take_value("--guia-manifiesto")?));
             }
             _ if arg == "--anotacion" || arg.starts_with("--anotacion=") => {
                 if flags.annotation.is_some() {
-                    return Err("La opción --anotacion solo puede aparecer una vez".into());
+                    return Err("Option --anotacion may only appear once".into());
                 }
                 flags.annotation = Some(PathBuf::from(take_value("--anotacion")?));
             }
             _ if arg == "--clase" || arg.starts_with("--clase=") => {
                 if flags.class.is_some() {
-                    return Err("La opción --clase solo puede aparecer una vez".into());
+                    return Err("Option --clase may only appear once".into());
                 }
                 flags.class = Some(take_value("--clase")?);
             }
             _ if arg == "--texto" || arg.starts_with("--texto=") => {
                 if flags.text.is_some() {
-                    return Err("La opción --texto solo puede aparecer una vez".into());
+                    return Err("Option --texto may only appear once".into());
                 }
                 flags.text = Some(take_value("--texto")?);
             }
             _ if arg == "--motivo" || arg.starts_with("--motivo=") => {
                 if flags.reason.is_some() {
-                    return Err("La opción --motivo solo puede aparecer una vez".into());
+                    return Err("Option --motivo may only appear once".into());
                 }
                 flags.reason = Some(take_value("--motivo")?);
             }
             _ if arg.starts_with("--") => {
-                return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+                return Err(format!("Unrecognized option: {arg}. Try saiakera help").into());
             }
             _ => flags.positional.push(arg.clone()),
         }
@@ -2362,8 +2357,8 @@ fn received_guide(clip: &str, manifiesto: Option<&PathBuf>) -> received::GuideRe
 /// `--clase` (la taxonomía la valida el módulo). El resto de
 /// valores por defecto se resuelven al despachar.
 fn validate_received_flags(sub: &str, flags: &ReceivedFlags) -> Result<(), Box<dyn Error>> {
-    let sobra = |nombre: &str| -> Box<dyn Error> {
-        format!("La opción {nombre} no aplica a recibida {sub}. Prueba saiakera help").into()
+    let sobra = |name: &str| -> Box<dyn Error> {
+        format!("Option {name} does not apply to received {sub}. Try saiakera help").into()
     };
     match sub {
         "importar" => {
@@ -2475,17 +2470,14 @@ fn validate_received_flags(sub: &str, flags: &ReceivedFlags) -> Result<(), Box<d
             }
         }
         _ => {
-            return Err(format!(
-                "Suboperación de recibida desconocida: {sub}. Prueba saiakera help"
-            )
-            .into());
+            return Err(format!("Unknown received suboperation: {sub}. Try saiakera help").into());
         }
     }
     Ok(())
 }
 
 /// Esquema de la declaración del operador para `montaje build`.
-const MONTAJE_DECLARACION_SCHEMA: &str = "saiakera.montaje-declaracion.v1";
+const ASSEMBLY_DECLARATION_SCHEMA: &str = "saiakera.montaje-declaracion.v1";
 
 /// Declaración del operador de un montaje inicial (SAI-035): el
 /// identificador, la tasa y la geometría del montaje, sus segmentos
@@ -2575,36 +2567,36 @@ fn split_assembly(args: &[String]) -> Result<AssemblyFlags, Box<dyn Error>> {
         match arg.as_str() {
             _ if arg == "--kind" || arg.starts_with("--kind=") => {
                 if flags.kind.is_some() {
-                    return Err("La opción --kind solo puede aparecer una vez".into());
+                    return Err("Option --kind may only appear once".into());
                 }
                 flags.kind = Some(take_value("--kind")?);
             }
             _ if arg == "--identity" || arg.starts_with("--identity=") => {
                 if flags.identity.is_some() {
-                    return Err("La opción --identity solo puede aparecer una vez".into());
+                    return Err("Option --identity may only appear once".into());
                 }
                 flags.identity = Some(take_value("--identity")?);
             }
             _ if arg == "--normalizar" || arg.starts_with("--normalizar=") => {
                 if flags.normalize.is_some() {
-                    return Err("La opción --normalizar solo puede aparecer una vez".into());
+                    return Err("Option --normalizar may only appear once".into());
                 }
                 flags.normalize = Some(take_value("--normalizar")?);
             }
             _ if arg == "--declared-by" || arg.starts_with("--declared-by=") => {
                 if flags.declared_by.is_some() {
-                    return Err("La opción --declared-by solo puede aparecer una vez".into());
+                    return Err("Option --declared-by may only appear once".into());
                 }
                 flags.declared_by = Some(take_value("--declared-by")?);
             }
             _ if arg == "--motivo" || arg.starts_with("--motivo=") => {
                 if flags.reason.is_some() {
-                    return Err("La opción --motivo solo puede aparecer una vez".into());
+                    return Err("Option --motivo may only appear once".into());
                 }
                 flags.reason = Some(take_value("--motivo")?);
             }
             _ if arg.starts_with("--") => {
-                return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+                return Err(format!("Unrecognized option: {arg}. Try saiakera help").into());
             }
             _ => flags.positional.push(arg.clone()),
         }
@@ -2621,8 +2613,8 @@ fn split_assembly(args: &[String]) -> Result<AssemblyFlags, Box<dyn Error>> {
 /// `--normalizar` exige `--declared-by` y `--motivo`, y ninguno de
 /// los dos tiene sentido sin ella.
 fn validate_assembly_flags(sub: &str, flags: &AssemblyFlags) -> Result<(), Box<dyn Error>> {
-    let sobra = |nombre: &str| -> Box<dyn Error> {
-        format!("La opción {nombre} no aplica a montaje {sub}. Prueba saiakera help").into()
+    let sobra = |name: &str| -> Box<dyn Error> {
+        format!("Option {name} does not apply to assembly {sub}. Try saiakera help").into()
     };
     match sub {
         "build" | "revertir" | "uniones" | "exportar" => {
@@ -2646,8 +2638,8 @@ fn validate_assembly_flags(sub: &str, flags: &AssemblyFlags) -> Result<(), Box<d
             match flags.kind.as_deref() {
                 None | Some("local") => {
                     if flags.identity.is_some() {
-                        return Err("La opción --identity solo aplica con --kind=guia en \
-                             montaje sustituir. Prueba saiakera help"
+                        return Err("Option --identity only applies with --kind=guia in \
+                             assembly substitute. Try saiakera help"
                             .into());
                     }
                 }
@@ -2660,8 +2652,8 @@ fn validate_assembly_flags(sub: &str, flags: &AssemblyFlags) -> Result<(), Box<d
                 }
                 Some("recibida" | "received") => {
                     if flags.identity.is_some() {
-                        return Err("La opción --identity no aplica con --kind=recibida: \
-                             la identidad sale del registro. Prueba saiakera help"
+                        return Err("Option --identity does not apply with --kind=recibida: \
+                             identity comes from the record. Try saiakera help"
                             .into());
                     }
                 }
@@ -2694,10 +2686,7 @@ fn validate_assembly_flags(sub: &str, flags: &AssemblyFlags) -> Result<(), Box<d
             }
         }
         _ => {
-            return Err(format!(
-                "Suboperación de montaje desconocida: {sub}. Prueba saiakera help"
-            )
-            .into());
+            return Err(format!("Unknown assembly suboperation: {sub}. Try saiakera help").into());
         }
     }
     Ok(())
@@ -2705,7 +2694,7 @@ fn validate_assembly_flags(sub: &str, flags: &AssemblyFlags) -> Result<(), Box<d
 
 /// Las banderas de `--normalizar` (lista separada por comas) como
 /// terna del módulo: remuestrear la tasa, escalar/recortar la
-/// geometría, ajustar la duración. Un nombre desconocido o vacío
+/// geometría, ajustar la duración. Un name desconocido o vacío
 /// se rechaza nombrándolo: una decisión incompleta no se adivina.
 fn assembly_normalization_flags(valor: &str) -> Result<(bool, bool, bool), Box<dyn Error>> {
     let mut flags = (false, false, false);
@@ -2714,9 +2703,9 @@ fn assembly_normalization_flags(valor: &str) -> Result<(bool, bool, bool), Box<d
             "remuestrear_tasa" | "resample_rate" => flags.0 = true,
             "escalar_recortar_geometria" | "scale_crop_geometry" => flags.1 = true,
             "ajustar_duracion" | "adjust_duration" => flags.2 = true,
-            otro => {
+            other => {
                 return Err(format!(
-                    "Bandera de normalización desconocida: `{otro}`. Vale: \
+                    "Unknown normalization flag: `{other}`. Valid: \
                      remuestrear_tasa, escalar_recortar_geometria, ajustar_duracion. \
                      Prueba saiakera help"
                 )
@@ -2735,15 +2724,15 @@ fn read_assembly_declaration(ruta: &Path) -> Result<AssemblyDeclaration, Box<dyn
         InputError::with_path(
             INVALID_INPUT,
             format!(
-                "La declaración {} no cumple el contrato: {e}",
+                "Declaration {} does not meet the contract: {e}",
                 ruta.display()
             ),
             ruta.display().to_string(),
         )
     })?;
-    if declaracion.schema != MONTAJE_DECLARACION_SCHEMA {
+    if declaracion.schema != ASSEMBLY_DECLARATION_SCHEMA {
         return Err(format!(
-            "La declaración {} declara el esquema {:?}, no {MONTAJE_DECLARACION_SCHEMA:?}",
+            "Declaration {} declares schema {:?}, not {ASSEMBLY_DECLARATION_SCHEMA:?}",
             ruta.display(),
             declaracion.schema
         )
@@ -2755,16 +2744,16 @@ fn read_assembly_declaration(ruta: &Path) -> Result<AssemblyDeclaration, Box<dyn
 /// La fuente aprobada de un segmento declarado, resolviendo su
 /// ruta contra el directorio de la declaración (como `glb`): la
 /// declaración y sus clips pueden vivir juntos y el comando
-/// ejecutarse desde otro directorio. Los campos ajenos a la clase
+/// ejecutarse desde other directorio. Los campos ajenos a la clase
 /// se rechazan en vez de ignorarse en silencio.
 fn assembly_declared_source(
     base: &Path,
     seg: &AssemblyDeclarationSegment,
 ) -> Result<modules::assembly::ApprovedSource, Box<dyn Error>> {
-    let exige_sin = |campo: Option<&str>, nombre: &str, kind: &str| -> Result<(), Box<dyn Error>> {
-        if campo.is_some() {
+    let exige_sin = |field: Option<&str>, name: &str, kind: &str| -> Result<(), Box<dyn Error>> {
+        if field.is_some() {
             return Err(format!(
-                "El segmento {} ({kind}) no admite `{nombre}` en la declaración",
+                "Segment {} ({kind}) does not admit `{name}` in the declaration",
                 seg.shot
             )
             .into());
@@ -2773,7 +2762,7 @@ fn assembly_declared_source(
     };
     let exige_path = |path: &Option<String>| -> Result<String, Box<dyn Error>> {
         path.clone().ok_or_else(|| {
-            format!("El segmento {} exige `path` en la declaración", seg.shot).into()
+            format!("Segment {} requires `path` in the declaration", seg.shot).into()
         })
     };
     match seg.kind.as_str() {
@@ -2788,7 +2777,7 @@ fn assembly_declared_source(
             exige_sin(seg.record.as_deref(), "record", "guia")?;
             let identity = seg.identity.clone().ok_or_else(|| -> Box<dyn Error> {
                 format!(
-                    "El segmento {} (guia) exige `identity` en la declaración",
+                    "Segment {} (guia) requires `identity` in the declaration",
                     seg.shot
                 )
                 .into()
@@ -2803,7 +2792,7 @@ fn assembly_declared_source(
             exige_sin(seg.identity.as_deref(), "identity", "recibida")?;
             let record = seg.record.clone().ok_or_else(|| -> Box<dyn Error> {
                 format!(
-                    "El segmento {} (recibida) exige `record` en la declaración",
+                    "Segment {} (recibida) requires `record` in the declaration",
                     seg.shot
                 )
                 .into()
@@ -2848,7 +2837,7 @@ fn assembly_substitute_source(
 }
 
 /// Esquema de la declaración del operador para `entorno componer`.
-const ENTORNO_DECLARACION_SCHEMA: &str = "saiakera.entorno-declaracion.v1";
+const ENVIRONMENT_DECLARATION_SCHEMA: &str = "saiakera.entorno-declaracion.v1";
 
 /// Fuente declarada de una composición (SAI-030): clip, procedencia
 /// y licencia/permiso opcional como datos del material. Sin
@@ -2952,12 +2941,12 @@ fn split_environment(args: &[String]) -> Result<EnvironmentFlags, Box<dyn Error>
         match arg.as_str() {
             _ if arg == "--fps" || arg.starts_with("--fps=") => {
                 if flags.fps.is_some() {
-                    return Err("La opción --fps solo puede aparecer una vez".into());
+                    return Err("Option --fps may only appear once".into());
                 }
                 flags.fps = Some(environment_parse_fps(&take_value("--fps")?)?);
             }
             _ if arg.starts_with("--") => {
-                return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+                return Err(format!("Unrecognized option: {arg}. Try saiakera help").into());
             }
             _ => flags.positional.push(arg.clone()),
         }
@@ -2973,15 +2962,13 @@ fn validate_environment_flags(sub: &str, flags: &EnvironmentFlags) -> Result<(),
         "componer" => Ok(()),
         "exportar" => {
             if flags.fps.is_some() {
-                return Err("La opción --fps no aplica a entorno exportar. \
+                return Err("Option --fps does not apply to environment export. \
                      Prueba saiakera help"
                     .into());
             }
             Ok(())
         }
-        _ => {
-            Err(format!("Suboperación de entorno desconocida: {sub}. Prueba saiakera help").into())
-        }
+        _ => Err(format!("Unknown environment suboperation: {sub}. Try saiakera help").into()),
     }
 }
 
@@ -2993,15 +2980,15 @@ fn read_environment_declaration(ruta: &Path) -> Result<EnvironmentDeclaration, B
         InputError::with_path(
             INVALID_INPUT,
             format!(
-                "La declaración {} no cumple el contrato: {e}",
+                "Declaration {} does not meet the contract: {e}",
                 ruta.display()
             ),
             ruta.display().to_string(),
         )
     })?;
-    if declaracion.schema != ENTORNO_DECLARACION_SCHEMA {
+    if declaracion.schema != ENVIRONMENT_DECLARATION_SCHEMA {
         return Err(format!(
-            "La declaración {} declara el esquema {:?}, no {ENTORNO_DECLARACION_SCHEMA:?}",
+            "Declaration {} declares schema {:?}, not {ENVIRONMENT_DECLARATION_SCHEMA:?}",
             ruta.display(),
             declaracion.schema
         )
@@ -3055,8 +3042,8 @@ fn environment_output_fps(
             Ok(fuente)
         }
         _ => Err(
-            "La declaración trae solo uno de output_fps_num/output_fps_den: \
-             declara ambos o ninguno. Prueba saiakera help"
+            "The declaration brings only one of output_fps_num/output_fps_den: \
+             declare both or neither. Try saiakera help"
                 .into(),
         ),
     }
@@ -3090,14 +3077,14 @@ fn environment_measure_for_nearest(ruta: &Path) -> Result<((u32, u32), u32), Box
         })?;
     if !out.status.success() {
         return Err(format!(
-            "La sonda externa no pudo medir {} para la correspondencia por tiempo más cercano",
+            "The external probe could not measure {} for the nearest-time correspondence",
             ruta.display()
         )
         .into());
     }
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| {
         format!(
-            "La sonda devolvió una medida ilegible sobre {}: {e}",
+            "The probe returned an unreadable measure over {}: {e}",
             ruta.display()
         )
     })?;
@@ -3156,8 +3143,8 @@ fn environment_correspondence(
 ) -> Result<Option<modules::environment::TemporalCorrespondence>, Box<dyn Error>> {
     if declaracion.correspondence.is_some() && declaracion.correspondence_nearest.is_some() {
         return Err(
-            "La declaración trae correspondence y correspondence_nearest \
-             a la vez: declara solo una forma de correspondencia"
+            "The declaration brings correspondence and correspondence_nearest \
+             at once: declare only one correspondence form"
                 .into(),
         );
     }
@@ -3191,7 +3178,7 @@ fn environment_correspondence(
 
 /// Reconstruye el informe de composición desde su JSON lateral
 /// (`<compuesto>.entorno.json`) para `exportar`: el esquema debe
-/// ser el de composición y cada campo se lee con su tipo, sin
+/// ser el de composición y cada field se lee con su tipo, sin
 /// inventar ninguno. La ruta del compuesto se rehace junto al
 /// informe desde `output_file_name` —el informe no guarda rutas
 /// de máquina—, y la autorización la vuelve a decidir el módulo
@@ -3204,64 +3191,60 @@ fn environment_load_report(
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
         InputError::with_path(
             INVALID_INPUT,
-            format!("El informe {} no es JSON válido: {e}", ruta.display()),
+            format!("Report {} is not valid JSON: {e}", ruta.display()),
             ruta.display().to_string(),
         )
     })?;
     let objeto = value.as_object().ok_or_else(|| -> Box<dyn Error> {
-        format!(
-            "El informe {} no es un objeto JSON de composición",
-            ruta.display()
-        )
-        .into()
+        format!("Report {} is not a composition JSON object", ruta.display()).into()
     })?;
-    let text = |campo: &str| -> Result<String, Box<dyn Error>> {
+    let text = |field: &str| -> Result<String, Box<dyn Error>> {
         objeto
-            .get(campo)
+            .get(field)
             .and_then(serde_json::Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| {
                 format!(
-                    "El informe {} no declara `{campo}` como texto",
+                    "El informe {} no declara `{field}` como texto",
                     ruta.display()
                 )
                 .into()
             })
     };
-    let entero = |campo: &str| -> Result<u32, Box<dyn Error>> {
+    let entero = |field: &str| -> Result<u32, Box<dyn Error>> {
         objeto
-            .get(campo)
+            .get(field)
             .and_then(serde_json::Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
             .ok_or_else(|| {
                 format!(
-                    "El informe {} no declara `{campo}` como entero",
+                    "El informe {} no declara `{field}` como entero",
                     ruta.display()
                 )
                 .into()
             })
     };
-    let logico = |campo: &str| -> Result<bool, Box<dyn Error>> {
+    let logico = |field: &str| -> Result<bool, Box<dyn Error>> {
         objeto
-            .get(campo)
+            .get(field)
             .and_then(serde_json::Value::as_bool)
             .ok_or_else(|| {
                 format!(
-                    "El informe {} no declara `{campo}` como lógico",
+                    "Report {} does not declare `{field}` as logical",
                     ruta.display()
                 )
                 .into()
             })
     };
-    let extrae = |campo: &str| -> Result<serde_json::Value, Box<dyn Error>> {
+    let extrae = |field: &str| -> Result<serde_json::Value, Box<dyn Error>> {
         objeto
-            .get(campo)
+            .get(field)
             .cloned()
-            .ok_or_else(|| format!("El informe {} no declara `{campo}`", ruta.display()).into())
+            .ok_or_else(|| format!("El informe {} no declara `{field}`", ruta.display()).into())
     };
     if text("schema")? != ent::COMPOSITION_SCHEMA {
         return Err(format!(
-            "El informe {} no es un informe de composición {}",
+            "Report {} is not a {} composition report",
             ruta.display(),
             ent::COMPOSITION_SCHEMA
         )
@@ -3269,7 +3252,7 @@ fn environment_load_report(
     }
     if text("classification")? != ent::LOCAL_CLASSIFICATION {
         return Err(format!(
-            "El informe {} no declara la clasificación interna de composición",
+            "Report {} does not declare the internal composition classification",
             ruta.display()
         )
         .into());
@@ -3285,7 +3268,7 @@ fn environment_load_report(
         external_export_authorized: logico("external_export_authorized")?,
         source: serde_json::from_value(extrae("source")?).map_err(|e| {
             format!(
-                "El campo `source` del informe {} no cumple su contrato: {e}",
+                "El field `source` del informe {} no cumple su contrato: {e}",
                 ruta.display()
             )
         })?,
@@ -3294,13 +3277,13 @@ fn environment_load_report(
         original_intact: logico("original_intact")?,
         mask: serde_json::from_value(extrae("mask")?).map_err(|e| {
             format!(
-                "El campo `mask` del informe {} no cumple su contrato: {e}",
+                "El field `mask` del informe {} no cumple su contrato: {e}",
                 ruta.display()
             )
         })?,
         background: serde_json::from_value(extrae("background")?).map_err(|e| {
             format!(
-                "El campo `background` del informe {} no cumple su contrato: {e}",
+                "El field `background` del informe {} no cumple su contrato: {e}",
                 ruta.display()
             )
         })?,
@@ -3314,13 +3297,13 @@ fn environment_load_report(
         sidecar_file_name: text("sidecar_file_name")?,
         correspondence: serde_json::from_value(extrae("correspondence")?).map_err(|e| {
             format!(
-                "El campo `correspondence` del informe {} no cumple su contrato: {e}",
+                "El field `correspondence` del informe {} no cumple su contrato: {e}",
                 ruta.display()
             )
         })?,
         verification: serde_json::from_value(extrae("verification")?).map_err(|e| {
             format!(
-                "El campo `verification` del informe {} no cumple su contrato: {e}",
+                "El field `verification` del informe {} no cumple su contrato: {e}",
                 ruta.display()
             )
         })?,
@@ -3334,6 +3317,26 @@ fn environment_load_report(
 fn today_utc_yyyy_mm_dd() -> String {
     now_utc_iso8601()[..10].to_string()
 }
+
+const HELP_TEXT: &str = r#"saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (only with --features mcp; local MCP surface over stdio) | inspect SCENE [--cache[=DIR]] | plan SCENE [--cache[=DIR]] | check SCENE PATCH [--cache[=DIR]] | diagnose SCENE [PATCH] [F] | still SCENE F [PATCH] | rgb SCENE [PATCH] | lab SCENE REPORT.html | lab --compare BEFORE.json AFTER.json REPORT.html | film SCENE | frame SCENE F | repair FILM SHOT ENDS | check-film FILM PATCH SHOT ENDS | accept FILM PATCH SHOT ENDS [--store[=DIR]] | takes FILM [--store[=DIR]] | open-take FILM TAKE [--store[=DIR]] | select FILM TAKE|--original [--store[=DIR]] | guide SCENE DEST.mp4 [PATCH] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | sound FILM DEST.wav [--marks=PATH|--marcas=RUTA] (legacy: sonido) | modules SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view=neutral|blue-night|--vista=neutra|noche-azul] [--fog=0..1|--niebla=0..1] [--amber=R,G,B|--ambar=R,G,B] [--seed=N|--semilla=N] [--instant=S|--instante=S] [--simple-water|--agua-simple] [--legibility|--legibilidad] [--frame=N|--fotograma=N] [--rehearsal DEST.mp4|--ensayo DESTINO.mp4] (legacy: modulos) | note FILM NOTE [--recorded=R] [--budget=N] | glb SUBJECT.json [--view=detailed|simplified|--vista=detallada|simplificada] [--at=SECONDS [--clip=N]] | blind build REHEARSAL.json DEST [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind rest REHEARSAL.json CUSTODY.mp4 [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind response PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic|--procedencia-kind=humano|sintetico] [--provenance-desc=TEXT|--procedencia-desc=TEXTO] | blind deliver PACKAGE CUSTODY.mp4 | blind compare PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic] [--provenance-desc=TEXT] | blind --validate PACKAGE (legacy: ciego; suboperations resto|rest, respuesta|response, entregar|deliver) | style preview REHEARSAL DECLARATION REPORT.html [--cut=N|--corte=N] | style attach REHEARSAL DECLARATION MANIFEST.json [--cut=N|--corte=N] | style compare BEFORE.json AFTER.json (legacy: estilo) | request CATALOG.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] (legacy: peticion) | received import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] | received compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE|--anotacion=FICHERO] [--guide-manifest=PATH] | received classify RECORD_DIR GUIDE.mp4 --class=CLASS|--clase=CLASE [--text=TEXT|--texto=TEXTO] [--guide-manifest=PATH] | received reject RECORD_DIR GUIDE.mp4 [--reason=TEXT|--motivo=TEXTO] [--guide-manifest=PATH] | received viewer RECORD_DIR GUIDE.mp4 REPORT.html [--guide-manifest=PATH] | received previous RECORD_DIR (legacy: recibida; suboperations importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous) | assembly build DECLARATION.json MANIFEST.json | assembly substitute MANIFEST.json SHOT SOURCE NEW.json [--kind=local|guide|received|--kind=local|guia|recibida [--identity=ID]] [--normalize=resample_rate,scale_crop_geometry,adjust_duration|--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=WHO --reason=TEXT|--motivo=TEXTO] | assembly revert MANIFEST.json NEW.json | assembly junctions MANIFEST.json EXPORTED.mp4 SHOT | assembly export MANIFEST.json DEST.mp4 (legacy: montaje; suboperations sustituir|substitute, revertir|revert, uniones|junctions, exportar|export) | budget OFFER.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | budget --simulated REQUEST.json|--simulada SOLICITUD.json [--date=YYYY-MM-DD] (legacy: presupuesto) | authorization open DIR --limit=AMOUNT:UNIT|--tope=CANT:UNIDAD | authorization authorize DIR INTENTION.json | authorization send DIR OPERATION [--provider=ok|timeout|rejected|--proveedor=ok|timeout|rechazo] | authorization reconcile DIR OPERATION [--result=confirmed|rejected|--resultado=confirmada|rechazada] [--response=ID|--respuesta=ID] | authorization cancel DIR OPERATION --reason=CODE|--motivo=CODIGO | authorization state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID|--cliente=ID] (legacy: autorizacion; suboperations abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state) | processing execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4|--resultado=RESULTADO.mp4 [--provider=ok|timeout|rejected|pending[:N]|--proveedor=ok|timeout|rechazo|pendiente[:N]] [--reconcile|--conciliar] [--limit=AMOUNT:UNIT|--tope=CANT:UNIDAD] [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | processing state PROCESSING_DIR (legacy: tramite; suboperations ejecutar|execute, estado|state) | environment compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] | environment export REPORT.json DEST.mp4 (legacy: entorno; suboperations componer|compose, exportar|export)
+--cache enables the local measure cache in inspect, plan and check; with no value it uses .saiakera-cache in the current directory, and with no option there is no cache. diagnose and film do not admit it in this increment.
+--store fixes the local take store of accept, takes, open-take and select; with no value it uses .saiakera-takes in the current directory. accept makes an already check-film-verified proposal durable (0 if saved or already saved, 1 if rejected without touching the store); the original document is never written. open-take returns 0 only if the saved check reproduces, and 2 if it no longer does.
+note FILM NOTE [--recorded=R] [--budget=N] transforms a director's note into data and returns bounded options verified with check-film (0 if there are options or a recorded proposal passes, 2 if there are no options, if the note demands moving the locked instant —it asks for an editorial decision without emitting a patch— or if the loop stops by repetition or budget, 1 if the note or the responses do not meet the contract). --recorded replays recorded proposals from a local file, with no network nor agent; the film is never written.
+sound FILM DEST.wav [--marks=PATH] publishes a guide WAV track PCM s16le at 48 kHz stereo with a 20 ms pulse at each mark; without --marks the marks are the cuts (shot starts except the first) and with --marks the assembly-clock frames of a JSON [576, 720] or {"marks": [576, 720]} rule, validated against the duration. Each frame's onset is exact round-half-even (no floats nor accumulation) of frame*48000*inverse rate: at 24 fps, F576→1152000 and F720→1440000. guide admits [--sound] [--marks=PATH] and also publishes <guide>.sound.wav next to the MP4, never muxed inside (an AAC would shift the onset); without --sound the guide is the usual one, with no audio nor track, and --marks without --sound is rejected.
+lab --compare BEFORE.json AFTER.json REPORT.html compares two revisions of the same assembly, writes the sheet to a new destination (never overwrites an existing one) and publishes the comparison's JSON report to stdout; it returns 0 if the sheet was generated, even if the compared revisions have failures, and 1 if usage is incorrect, an input is missing or the destination already exists. Without --compare, lab SCENE REPORT.html keeps its usual behavior.
+package FILM SHOT DEST [--take ID|--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | package FILM SHOT DEST ENDS --patch PATCH [--expected-revision=R] | package --validate DIR [--expected-revision=R]
+package writes a new local package (never overwrites an existing destination) with the effective assembly's guide, three real key images of the shot interval, the measurements and a versioned manifest (saiakera.package.v1) with film, revision, shot, take, rate, interval, camera, use permissions, provenance with no machine paths and the Blake3 hash of each file; audio goes as a channel (guide.sound.wav) only with --sound, and the maps channel declares absent with reason, never silently. Reproducible key images (first, critical, last) always fall inside the interval and carry their frame, shot and world coordinates. A package is declared only from the original (ensayo), from an accepted store take (aprobada) or from an unaccepted patch checked in memory (ensayo): an unaccepted proposal is never declared approved. With --expected-revision, a mismatch with the packaged assembly's revision aborts before creating anything or delivering (stale_revision). package --validate moves nowhere and reads the manifest as found: it checks contained relative paths and hashes, the key images inside the interval and, only if the expected revision is provided, freshness; without it, freshness stays declared unverified. Without --store it uses .saiakera-takes; --original and --take are mutually exclusive.
+glb SUBJECT.json [--view=detailed|simplified] [--at=SECONDS [--clip=N]] measures a declared subject (box or self-contained local GLB) and publishes its measure to stdout (0 if the measure is emitted; 1 if usage, declaration or resource are invalid, with an error naming the subject and no partial measure). Without --view the measure is the detailed one, the natural one of a GLB subject (it imports the resource with the default budget, bounded before measuring); --view=simplified measures the fallback box without reading the .glb, with the same pose and a single primitive. A box subject measures equally in both views. The .glb path declared in the JSON resolves relative to the declaration file's directory (an absolute path is used as is): declaration and resource may live together in the same directory and the command run from another. The detailed measure keeps the declared path and identifies the resource by its content blake3 hash: replacing the bytes under the same name changes the hash. With --at=SECONDS (or --at SECONDS) the command samples the articulated pose of a GLB subject and publishes the posed measure to stdout as JSON with measure, clip, time, marker and joint_positions fields (0 if emitted; 1 with the structured GlbError and empty stdout if sampling is rejected, with no partial measure): LINEAR and STEP subset over translation/rotation/scale, declared tolerance 1e-4 m; CUBICSPLINE, the weights path, a duplicated channel or an animated Matrix node fail when sampling that clip, naming resource and channel. Without --clip, --at=0 certifies the rest pose (null clip) and --at greater than 0 samples the first declared clip (index 0), with an error if the resource declares no clips; --clip=N asks for that index and fails if it does not exist. --view=simplified admits no --at and --clip without --at is also rejected; without --at the behavior is the usual SAI-026 one. The resource's rasterized silhouette stays out of this command (NOT_RUN).
+blind runs the blind protocol (SAI-017) over the modules::blind API and publishes the JSON report to stdout (0 success; 1 incorrect usage, invalid input or protocol error —with its stable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… codes in the error JSON—; 2 only in --validate with valid:false). build REHEARSAL DEST writes a blind package with the first projection [0, cut), neutral questions and neutral manifest; the cut must fall on a shot boundary. generateRest|rest REHEARSAL CUSTODY generates the rest of the montage in the operator's custody, outside the package. response PACKAGE TEXT writes the viewer's free response before delivering the rest; a second write or one after delivery is rejected. deliver PACKAGE CUSTODY copies the rest into the package only with a saved prior response. compare PACKAGE TEXT writes the before/after hypothesis only after delivery. --validate PACKAGE admits no suboperation nor flags and checks integrity and seal order. --view chooses the encoding appearance (neutral by default, no effects; blue-night with modules' defaults). Provenance defaults to synthetic with a CLI demo description: nobody declares themselves human silently, human only if --provenance-kind=human is explicitly passed. The real blind session is later run by a context-free person over the verified package; this command does not act as viewer.
+style assigns declared visual appearance without advancing the reveal (SAI-029) and publishes the JSON report to stdout (0 success; 1 incorrect usage, invalid declaration or anti-spoiler guard —with its stable code in the error JSON—). The declaration (saiakera.estilo.v1) carries a catalogue of local images with relative path, declared provenance, role (style|scene|subject), declared instant in the world clock of the rehearsal and an appearance recipe (base, anchors, fog density, seed); inputs must already exist when previewing or attaching. preview\|attach REHEARSAL DECLARATION REPORT.html\|MANIFEST.json [--cut=N|--corte=N] renders/attaches with the selected image, anchor, fog, seed and instant, publishing the report or the style manifest (both saiakera.estilo-*.v1) to new destinations only. compare BEFORE.json AFTER.json declares the pair (before, after) of two style reports of the same rehearsal and publishes the comparison JSON (saiakera.estilo-comparacion.v1) to stdout: identity (ids, frames, pose, state, coverage and blocker) and the declared appearance difference in light (seed, instant, fog and amber), with the anti-spoiler guard as check: a pixel difference is never a geometric verdict. The before report must be style-free (no declared appearance, no fog, no amber) and the after one must declare a recipe; a declared appearance already in the before is rejected —it is no longer the base— and every field mismatch is named in the error. Roles are declared data: nothing is inferred from file names and the declared instant is never edited in silence.
+request CATALOG.json REQUEST.json [--date=YYYY-MM-DD] prepares locally (SAI-031) the plan of a request against the declared catalogue and publishes the RequestPlan JSON to stdout: 0 if the plan is emitted, including incompatible and unverified verdicts as result —they are plan data, not execution errors—; 1 if usage or input are invalid (unreadable files, broken JSON, catalogue or request not meeting the contract, invalid date). The plan declares the catalog, request and budget checks as data (no silent conversion of a mismatch into a zero budget), names the material that would be needed outside catalogue or budget and puts the request in the queue as data, with no network, provider calls nor public sending. --date (default: today's UTC date) is the only date injected; legacy: peticion.
+received imports the guide into the local store (SAI-034) and publishes the JSON report to stdout (0 success; 1 incorrect usage, invalid input or invalid guide —with its stable code in the error JSON—; 2 only in compare when the guide and the received take differ beyond the declared tolerance). import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] copies the received MP4 by content (never moves or overwrites the guide), measures it by decoding and writes its immutable record in RECORD_DIR (index.json, never overwritten): identity and hashes of both files, measured rate/geometry, declared provenance and the record's own hash, so any later change is detected. compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE] [--guide-manifest=PATH] compares the guide with the recorded copy (48x27 hash and MAE distance, declared threshold) and publishes saiakera.recibida-comparacion.v1 with per-frame identical/different, counts and MAE percentiles; a guide manifest, if provided, contrasts the declared cuts and frame count. classify RECORD_DIR GUIDE.mp4 --class=CLASS [--text=TEXT] [--guide-manifest=PATH] registers the human classification (temporal_offset|subject_absent|subject_duplicated|different_camera|other; legacy: desfase_temporal|sujeto_ausente|sujeto_duplicado|camara_distinta|other) in its own file, never overwriting the record. reject RECORD_DIR GUIDE.mp4 [--reason=TEXT] [--guide-manifest=PATH] rejects with an explicit reason on record. viewer RECORD_DIR GUIDE.mp4 REPORT.html writes the visual sheet (first failure per shot, the two sides of each cut and the classification, with the guide's frames as images) to a new destination and returns 2 if the record is already rejected. previous RECORD_DIR publishes the acceptance history of a take (pending|accepted|rejected) with the reason of each state change. Legacy spelling suboperations: importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous (legacy: recibida).
+budget evaluates a budget offer against a request locally (SAI-032) and publishes the JSON report to stdout (0 success, including insufficient verdicts as result; 1 incorrect usage or invalid input). With --simulated|--simulada it evaluates a request against a simulated offer. --date (default: today's UTC date) is the only date injected. Legacy spelling: presupuesto.
+assembly substitutes a shot of an assembly and exports honestly (SAI-035) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid declaration or broken contract —with their stable codes in the error JSON—). build DECLARATION.json MANIFEST.json measures each declared source (decoding) and publishes the initial versioned manifest (saiakera.montaje.v1) to a new destination. substitute MANIFEST.json SHOT SOURCE.json NEW.json [--kind=local|guide|received [--identity=ID] | --kind=local|guia|recibida] [--normalize=resample_rate,scale_crop_geometry,adjust_duration --declared-by=WHO --reason=TEXT | --normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=QUIEN --motivo=TEXTO] publishes a new manifest version pointing SHOT at the approved source (with a received take, the record rules: identity, directory and hash are verified by measuring): with no incompatibilities the source enters as is; with a rate, geometry or duration incompatibility it requires the declared normalization decision covering each one, with numbers. revert MANIFEST.json NEW.json publishes a new version restoring the previous manifest's sources, verifying its hash and touching nothing. junctions MANIFEST.json EXPORTED.mp4 SHOT reviews both cuts of SHOT comparing neighboring frames with received's method. export MANIFEST.json DEST.mp4 exports to a new MP4, reusing the stream when the source is already compatible (rate, geometry, duration and H.264 codec) and re-encoding when there is registered normalization or the codec is not copyable, with the reason in the per-segment report (saiakera.montaje-export.v1) published next to the video (<dest>.montaje-export.json); the sidecar track, if the assembly declares one, is copied as <dest>.sound.wav with its onsets verified at their exact samples, never muxed into the MP4. No destination is ever overwritten and no source is opened for writing. Legacy spellings: montaje, sustituir|substitute, revertir|revert, uniones|junctions, exportar|export, --normalizar|--normalize with values remuestrear_tasa|resample_rate, escalar_recortar_geometria|scale_crop_geometry, ajustar_duracion|adjust_duration.
+authorization manages a local spending authorization (SAI-033) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid input or rejected operation —with its stable code in the error JSON—). open DIR --limit=AMOUNT:UNIT creates the store and declares the initial limit (for example 20:credits); the directory is only created new. authorize DIR INTENTION.json registers a spending intention with its typed amount and destination account, leaving it pending. send DIR OPERATION [--provider=ok|timeout|rejected] simulates the provider response (ok|timeout|rejected; legacy: rechazo) and records it; with no --provider the simulated response is timeout (no sending, no real provider), and an operation already answered is not sent again. reconcile DIR OPERATION [--response=ID] contrasts the stored provider response with the one reported (default: the same): confirmed|rejected (legacy: confirmada|rechazada) updates the state, and a mismatch stays pending with a discrepancy record. cancel DIR OPERATION --reason=CODE records a cancellation with reason (legacy: --motivo=CODIGO). state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID] publishes the store's current state: ledger with committed and pending amounts, operations with dates, and declared limit and validity. Amounts are exact integers with declared unit, never floats converted in silence. Legacy spellings: autorizacion, abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state, --tope|--limit, --proveedor|--provider, --resultado|--result, --respuesta|--response, --cliente|--client, --fecha|--date.
+processing executes a declared processing (SAI-036) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid declaration or broken contract —with their stable codes in the error JSON—). execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4 [--provider=ok|timeout|rejected|pending[:N]] [--reconcile] [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] is the only operation that closes a sending: it requests authorization over the declared catalog and request, sends with the programmed provider response (ok|timeout|rejected|pending[:N]; legacy: rechazo|pendiente[:N]; default pending:1: no sending, no real provider), reconciles when --reconcile|--conciliar is declared (default: no reconcile, and the pending operation stays declared in the ledger) and, only with a confirmed payment and a registered license/permission, copies the material to the result destination with its hash verified. Without authorization, license or result --result|--resultado, nothing is sent and the result file is not created. state PROCESSING_DIR publishes the processing's current state: ledger, operations and payments (credits_in_cents, no floats), materials with provenance and license and the declared permission. --limit|--tope and --date|--fecha are the authorized limit and the only date injected (default: today's UTC today). Legacy spellings: tramite, ejecutar|execute, estado|state, --proveedor|--provider, --conciliar|--reconcile, --resultado|--result.
+environment replaces the environment keeping the interior (SAI-030) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid declaration or broken contract —with their stable codes in the error JSON—). compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] composes locally keeping the source's opaque interior (gray >=128) over a new background: the declaration fixes source (with provenance and optional license), mask, background, output rate and, when rates differ, the explicit temporal correspondence table (who declares it and why); without that table a different rate is rejected naming each rate, and a mask of another duration, geometry or shifted in time is rejected naming the measured values. It publishes the composite losslessly (libx264rgb, qp 0) and its sidecar report <dest>.entorno.json citing provenance, license, applied correspondence and region verification (exact interior before compression and after decoding, exterior faithful to the background), classified composicion_local_interna: the interior is exact by construction and the source, mask and background are never opened for writing nor changed. export REPORT.json DEST.mp4 reads a composition's sidecar report and, only if the registered license authorizes external use, copies the verified composite to a new destination citing provenance and license in its <dest>.entorno-export.json report; without authorization it creates neither the clip nor its report. Video-only scope: the mask is provided by the operator (gray ≥128 is kept interior), with no automatic segmentation nor biometrics, and no audio track is read nor kept (NOT_RUN audio). No source is opened for writing and no destination is overwritten. Legacy spellings: entorno, componer|compose, exportar|export.
+"#;
 
 fn run() -> Result<bool, Box<dyn Error>> {
     let raw_args: Vec<_> = std::env::args().skip(1).collect();
@@ -3385,7 +3388,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 ("--clase", "subject_absent", "sujeto_ausente"),
                 ("--clase", "subject_duplicated", "sujeto_duplicado"),
                 ("--clase", "different_camera", "camara_distinta"),
-                ("--clase", "other", "otro"),
+                ("--clase", "other", "other"),
                 ("--vista", "neutral", "neutra"),
                 ("--vista", "blue-night", "noche-azul"),
                 ("--proveedor", "pending", "pendiente"),
@@ -3456,14 +3459,12 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
     }
     if matches!(command, "help" | "--help" | "-h") {
-        println!(
-            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] | ciego build ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego compare PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE | estilo preview ENSAYO DECLARACION INFORME.html [--corte=N] | estilo attach ENSAYO DECLARACION MANIFIESTO.json [--corte=N] | estilo compare ANTES.json DESPUES.json | peticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] | recibida importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR [--procedencia-origen=TEXTO] [--procedencia-declara=TEXTO] [--guia-manifiesto=RUTA] | recibida compare GUIA.mp4 REGISTRO_DIR|RECIBIDA.mp4 [--anotacion=FICHERO] [--guia-manifiesto=RUTA] | recibida clasificar REGISTRO_DIR GUIA.mp4 --clase=CLASE [--texto=TEXTO] [--guia-manifiesto=RUTA] | recibida rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] [--guia-manifiesto=RUTA] | recibida visor REGISTRO_DIR GUIA.mp4 INFORME.html [--guia-manifiesto=RUTA] | recibida previo REGISTRO_DIR | montaje build DECLARACION.json MANIFIESTO.json | montaje sustituir MANIFIESTO.json PLANO FUENTE NUEVO.json [--kind=local|guia|recibida [--identity=ID]] [--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=QUIEN --motivo=TEXTO] | montaje revertir MANIFIESTO.json NUEVO.json | montaje uniones MANIFIESTO.json EXPORTADO.mp4 PLANO | montaje exportar MANIFIESTO.json DESTINO.mp4 | presupuesto OFERTA.json SOLICITUD.json [--fecha=AAAA-MM-DD] | presupuesto --simulada SOLICITUD.json [--fecha=AAAA-MM-DD] | autorizacion abrir DIR --tope=CANT:UNIDAD | autorizacion autorizar DIR INTENCION.json | autorizacion enviar DIR OPERACION [--proveedor=ok|timeout|rechazo] | autorizacion conciliar DIR OPERACION [--resultado=confirmada|rechazada] [--respuesta=ID] | autorizacion cancelar DIR OPERACION --motivo=CODIGO | autorizacion estado DIR [--tope=CANT:UNIDAD] [--fecha=AAAA-MM-DD] [--cliente=ID] | tramite ejecutar TRAMITE_DIR LIBRO_DIR DECLARACION.json --resultado=RESULTADO.mp4 [--proveedor=ok|timeout|rechazo|pendiente[:N]] [--conciliar] [--tope=CANT:UNIDAD] [--fecha=AAAA-MM-DD] | tramite estado TRAMITE_DIR | entorno componer DECLARACION.json DESTINO.mp4 [--fps=NUM/DEN] | entorno exportar INFORME.json DESTINO.mp4\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. Con --at=SEGUNDOS (o --at SEGUNDOS) el comando muestrea la pose articulada de un sujeto GLB y publica por stdout la medida posada como JSON con campos measure, clip, time, marker y joint_positions (0 si se emite; 1 con el GlbError estructurado y stdout vacío si el muestreo se rechaza, sin medida parcial): subconjunto LINEAR y STEP sobre translation/rotation/scale, tolerancia declarada 1e-4 m; CUBICSPLINE, la ruta weights, un canal duplicado o un nodo Matrix animado fallan al muestrear ese clip nombrando recurso y canal. Sin --clip, --at=0 certifica la pose de reposo (clip nulo) y --at mayor que 0 muestrea el primer clip declarado (índice 0), con error si el recurso no declara clips; --clip=N pide ese índice y falla si no existe. --vista=simplificada no admite --at y --clip sin --at también se rechaza; sin --at el comportamiento es el habitual de SAI-026. La silueta rasterizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modules::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). build ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; compare PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador.\nestilo asigna aspecto visual declarado sin adelantar la revelación (SAI-029) y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, declaración inválida o guardia anti-spoiler —con su código estable en el JSON de error—). La declaración (saiakera.estilo.v1) lleva un catálogo de imágenes locales con ruta relativa, procedencia declarada, rol (estilo|escena|sujeto), instante declarado en el reloj del montaje si se declara, clasificación (reveladora|no_reveladora; sin declarar queda sin clasificar y marcada para revisión, nunca inferida del nombre de fichero), elementos que debe conservar, y asignaciones a plano, rango de planos o intervalo de fotogramas. El corte por defecto es 576, la frontera F576 de El paso (la misma regla que ciego: frontera exacta de plano; otro ensayo pide --corte alineado). preview ENSAYO DECLARACION INFORME.html escribe en destino nuevo una hoja autónoma lado a lado —guía, muestra real del fotograma central del plano dibujada con su cámara, a la izquierda e imagen de estilo elegida a la derecha, con ID, huella de contenido, procedencia, rol, alcance temporal resuelto y elementos a conservar— marcando POSTERIOR A LA REVELACIÓN toda referencia cuyo instante declarado cae en o tras el corte o declarada reveladora, y REQUIERE REVISIÓN toda sin clasificar; preview no adjunta nada. attach ENSAYO DECLARACION MANIFIESTO.json materializa el manifiesto de estilo (saiakera.estilo-manifest.v1, destino nuevo, sin rutas absolutas) con una toma por plano: huella de cámara intacta al sustituir y huella de toma que incluye las referencias (contenido, rol, clasificación, estado y conservar); si una referencia posterior a la revelación se asigna a un destino que empieza antes del corte, la adjunta se rechaza con spoiler_attachment nombrando referencia y destino y no se publica manifiesto. compare ANTES.json DESPUES.json marca para re-revisión solo las tomas cuya huella cambió y sus uniones pertinentes (como lab --compare), declarando qué cámaras permanecen intactas; sustituir es publicar otra declaración y otro manifiesto sin tocar ensayo, imágenes ni mediciones originales.\npeticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] prepara localmente (SAI-031) el plan de una petición contra el catálogo declarado y publica el RequestPlan JSON por stdout: 0 si el plan se emite, incluidos los veredictos incompatible y sin_verificar como resultado —son datos del plan, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, catálogo o solicitud que no cumplen su contrato, fecha mal formada); nunca 2. La solicitud lleva modo (texto_a_video, imagen_a_video, referencia o edicion), fuente declarada por fotogramas y ritmo racional, resolución objetivo, referencias de movimiento y de aspecto con rol (estilo, escena o sujeto) en campos separados, fotogramas inicial y final pedidos, controles exigidos y política fraccionaria; el catálogo es un documento fechable y sustituible con límites por modo. El plan declara veredicto con motivos, pérdidas de control nombradas, ajuste fraccionario con números antes y después, división ofrecida si la combinación única no cabe y presupuesto en unidades de la operación. --fecha fija la fecha de evaluación de la vigencia del catálogo en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. La preparación es local y sin red: el plan declara siempre efectos con cero cargas y cero generaciones. NOT_RUN: la compatibilidad real con HappyWan no se verifica —el único catálogo ejercitado es el sintético fechado happywan-ref-2026-12— y un catálogo desconocido o fuera de vigencia nunca se anuncia compatible.\nrecibida importa, compara, clasifica y rechaza una toma recibida (SAI-034) y publica el informe JSON por stdout: 0 si la operación se ejecuta —en compare, un primer desvío localizado o el estado pendiente_inspeccion sin anotación son resultados del informe, no errores de ejecución, y jamás un aprobado heredado—; 1 si el uso o la entrada no son válidos, con el código estable del módulo en el JSON de error; nunca 2. importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR copia el clip a un registro nuevo (nunca sobrescribe un destino existente) con identidad y huella propias, la guía enlazada y la procedencia declarada (--procedencia-origen/--procedencia-declara; por defecto la CLI declara «sin-origen-declarado (defecto de la CLI recibida)» y «operador via CLI recibida»: nadie declara un origen concreto en silencio), y medidas contadas decodificando, nunca del nb_frames declarado. compare GUIA.mp4 REGISTRO_DIR [--anotacion=FICHERO] verifica ambas huellas y localiza el primer desvío en ambas escalas (huella gris 48x27, umbral 1.0 y margen de resincronización 0.20 declarados en cada informe); con un fichero .mp4 suelto en lugar del registro compara sin procedencia declarada. clasificar REGISTRO_DIR GUIA.mp4 --clase=desfase_temporal|sujeto_ausente|sujeto_duplicado|camara_distinta|otro [--texto=TEXTO] y rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] (por defecto «rechazo registrado via CLI recibida») recomputan la comparación del registro y escriben solo el registro local (clasificacion.json o rechazo.json con efecto sin_generacion): ningún camino genera una toma nueva. visor REGISTRO_DIR GUIA.mp4 INFORME.html escribe en destino nuevo el visor autónomo lado a lado en el primer desvío, con los instantes adyacentes y la vuelta a la toma anterior; previo REGISTRO_DIR devuelve la guía enlazada por identidad sin mutar nada. La guía se identifica por su MP4 y, si existe junto a él, su manifiesto público <guia>.manifest.json, o el pedido con --guia-manifiesto. NOT_RUN: la pulsación real del visor no la ejerce este comando y no hay detector universal más allá del material sintético demostrado.\npresupuesto OFERTA.json SOLICITUD.json [--fecha=AAAA-MM-DD] | presupuesto --simulada SOLICITUD.json [--fecha=AAAA-MM-DD] compara localmente (SAI-032) el coste de «borrador + sustitución parcial» frente a «pasada completa» sobre una oferta declarada y publica el ComparisonReport JSON por stdout: 0 siempre que el informe se emite —oferta inválida por identidad o caducidad, línea sin cotizar y exceso de límite son datos del informe, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, contrato incumplido, unidades mezcladas, fecha mal formada), con el BudgetError estructurado (code y path) en el JSON de error; nunca 2. La solicitud declara trabajo, secuencia y plano a sustituir, identidad actual a cotejar, gasto previo y reservado con unidad exacta, límite total opcional y escenario elegido; el informe desglosa gasto previo, reservado y máximo adicional por escenario, advierte cuando las calidades finales difieren y, si el límite no alcanza, muestra el exceso exacto con una alternativa local. --simulada usa la oferta simulada de referencia empaquetada sin fichero de oferta; sin --simulada la oferta se lee del fichero local indicado, tal cual fue importada. --fecha fija la fecha de evaluación de la vigencia en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. Todos los importes son cotizaciones simuladas o importadas, jamás cargos: el informe declara siempre naturaleza «cotizacion» y ninguna línea sin cotizar vale cero. La comparación es local y sin red: ningún importe se contrasta con cuentas ni tarifas reales. NOT_RUN: ninguna consulta a proveedores; los valores simulados son datos de prueba, no tarifas.\nmontaje construye el manifiesto de un montaje local, sustituye un único plano y recupera el anterior (SAI-035) sobre la API de modules::montaje, y publica el informe JSON por stdout: 0 si la operación se ejecuta; 1 si el uso o la entrada no son válidos o el módulo rechaza —una fuente incompatible sin decisión de normalización completa se rechaza con el código normalization_required nombrando cada choque (tasa, geometría o duración, con ambos valores) y no publica manifiesto nuevo—; nunca 2. build DECLARACION MANIFIESTO mide cada fuente declarada contando fotogramas decodificados (nunca el nb_frames declarado) y publica el manifiesto nuevo (saiakera.montaje.v1): la declaración lleva schema saiakera.montaje-declaracion.v1, id, fps_num/fps_den, width/height, los segmentos en orden con su fuente —kind guia con path e identity, kind local con path, o kind recibida con record, el directorio del registro de recibida— y un sound opcional {{path, marks}}; las rutas relativas se resuelven contra el directorio de la declaración y los intervalos salen del conteo, contiguos desde 0. sustituir MANIFIESTO PLANO FUENTE NUEVO publica la versión siguiente con el plano cambiado y las demás fuentes intactas: FUENTE es un clip local por defecto, un clip de guía con --kind=guia --identity=ID, o el registro recibida con --kind=recibida; si la fuente choca en tasa, geometría o duración, exige la decisión completa --normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion (solo las banderas que cubran cada choque) con --declared-by y --motivo, y la decisión queda registrada con sus números. revertir MANIFIESTO NUEVO publica una versión nueva con el contenido del manifiesto anterior enlazado, verificando su huella. uniones MANIFIESTO EXPORTADO PLANO revisa las uniones del plano en la exportación con el comparador de recibida (huellas 48x27 y umbral declarados en cada informe). exportar MANIFIESTO DESTINO.mp4 publica el MP4 nuevo, verificado contando antes de publicar, y su informe lateral DESTINO.montaje-export.json con reutilizado/recodificado y motivo por segmento; el sonido lateral, si el manifiesto lo tiene, se copia como hermano y nunca se muxa. Ningún destino se sobrescribe y ninguna fuente se escribe. Alcance: cortes directos, sin transiciones (NOT_RUN: el render real de El paso no se ejercita por este comando; la maqueta sintética de las pruebas basta para el cableado).\nautorizacion es el simulador local persistente de autorización, reserva, envío, conciliación y cancelación (SAI-033) sobre la API de autorizacion, y publica el informe público JSON por stdout: 0 si la operación se ejecuta —fondos_insuficientes, permiso_denegado, vigencia_expirada, estado_incierto, operacion_ya_confirmada y estado_no_enviable son resultados con su código en el informe (codigo y mensaje junto a las denegaciones registradas), no errores de ejecución—; 1 si el uso o la entrada no son válidos (suboperación o banderas que no aplican, --tope sin la forma CANTIDAD:UNIDAD, fichero de intención ilegible o fuera de contrato, operación inexistente, libro ilegible o tope distinto del declarado), con el AuthorizationError estructurado (code, message, path) en el JSON de error por stderr; nunca 2. SIN envío real ni red en ningún caso: el proveedor es el doble falso en proceso (FakeProvider) y la respuesta se programa por proceso CLI con --proveedor=ok|timeout|rechazo (sin la bandera, ok); conciliar aplica la respuesta tardía de ese doble —sin --respuesta se re-deriva fake-<operacion>-1, la de su primer envío aceptado, y repetirla es un no-op—. abrir DIR --tope=CANT:UNIDAD crea el libro (autorizacion.json en el directorio declarado) o lo abre si el tope coincide; el resto de suboperaciones lee el tope del libro existente si no se pasa --tope, y sin libro exigen abrir primero. autorizar DIR INTENCION.json reserva el importe de la intención exacta declarada (trabajo, base_revision espejada como dato, identidad cotizada de presupuesto, hashes de material, importe, cuenta opaca y vigencia; el permiso de envío va en la intención y no entra en la identidad): repetir la intención activa devuelve la misma operación (creada:false) y un cambio de intención del mismo trabajo invalida la reserva anterior. cancelar exige --motivo=CODIGO explícito y solo libera desde reservada; la incierta se deniega (estado_incierto): se concilia, no se libera por silencio. --fecha=AAAA-MM-DD fija la fecha de evaluación de la vigencia; sin ella manda la fecha UTC real de la CLI (la API nunca lee el reloj). --cliente=ID declara quién ejecuta (defecto: cli). El informe nunca contiene secretos: la cuenta de destino sale solo como huella opaca:<8hex> y los motivos libres de cancelación no salen; ningún secreto va a stdout ni a los errores. NOT_RUN: ninguna garantía sobre proveedores reales ni respuestas inciertas reales —el doble es un simulador en proceso—; concurrencia serial en proceso sin lock multiproceso (cada operación relee el libro, pero dos procesos CLI simultáneos no se excluyen).\ntramite ejecuta por CLI el trámite completo de una generación autorizada (SAI-036) sobre la API de tramite y publica el ProcessingReport JSON por stdout: 0 si el recorrido se ejecuta —incluidas las detenciones nombradas (preparación no compatible, presupuesto inválido, guardián de estilo, autorización denegada, cortafuegos de envío sin permiso o sin credenciales declaradas, rechazo previo del adaptador y caída tras el envío), que son datos del informe con su fase y motivo_detenido, como las denegaciones de autorizacion—; 1 si el uso o la entrada no son válidos (declaración ilegible o fuera de contrato, --proveedor desconocido, libro sin tope, trámite ya existente en el directorio), con el ProcessingError estructurado (code, message, path) en el JSON de error por stderr; nunca 2. SIN red ni adaptador real en ningún caso: el transporte es TransportSimulator en proceso, programado por proceso con --proveedor=ok|timeout|rechazo|pendiente[:N] (sin la bandera, ok; pendiente sin N son 2 consultas), y el material que el simulador entrega al consultar se declara con --resultado=RUTA.mp4. ejecutar TRAMITE_DIR LIBRO_DIR DECLARACION.json corre en un solo proceso el recorrido entero —preparación contra el catálogo, presupuesto contra la oferta, autorización sobre el libro de autorizacion de LIBRO_DIR (con --tope=CANT:UNIDAD si el libro aún no existe), envío del sobre al simulador, consulta, recepción de la toma y comparación con la guía— porque las entradas declaradas y la memoria del simulador viven solo en proceso; con --conciliar, si el envío quedó incierto (timeout tras aceptar), la CLI aplica en el mismo proceso la conciliación explícita y completa la recepción sin reenviar jamás. estado TRAMITE_DIR reabre el estado persistido (tramite.json) y publica su informe sin mutar nada. La declaración (saiakera.tramite-declaracion.v1) lleva el catálogo y la solicitud de peticion, la oferta y la comparación de presupuesto, los materiales declarados con su clasificación frente a la revelación, el importe exacto a reservar, la cuenta de destino como identificador opaco, la vigencia, el permiso de envío, la bandera de credenciales declaradas (nunca su valor), la guía con su manifiesto opcional y el destino de la recepción con su procedencia; las rutas relativas se resuelven contra el directorio de la declaración. --fecha=AAAA-MM-DD fija la fecha inyectada del trámite (defecto: la UTC real de la CLI; la API nunca lee el reloj). El informe declara siempre naturaleza_ejecucion contrato_simulado, capacidad_remota sin_verificar y adaptador_es_simulador, y la cuenta de destino sale solo como huella opaca:<8hex>: ningún importe es un cargo y ningún secreto va a stdout ni a los errores. NOT_RUN: la capacidad remota queda sin verificar por construcción —no existe adaptador real— y la memoria del simulador no sobrevive a un proceso nuevo, así que tras un reinicio una consulta no encuentra el trabajo y el trámite se detiene sin reenviar en lugar de fingir recuperación; la certificación externa de la API no se expone por este comando.\nentorno reemplaza el entorno conservando el interior (SAI-030) sobre la API de modules::entorno y publica el informe JSON por stdout: 0 si la operación se ejecuta; 1 si el uso o la declaración no son válidos o el módulo rechaza —mask_duration_mismatch, mask_geometry_mismatch, mask_misaligned, temporal_correspondence_required, invalid_correspondence, destination_exists, external_export_not_authorized… con su código estable en el JSON de error y sin fichero de salida—; nunca 2. componer DECLARACION.json DESTINO.mp4 [--fps=NUM/DEN] publica el clip compuesto sin pérdida y su informe lateral <destino>.entorno.json: la declaración (saiakera.entorno-declaracion.v1) lleva source {{path, origin, declared_by, license opcional {{license, permite_uso_externo, declared_by}}}}, mask, background, output_fps_num/output_fps_den opcionales (ambos o ninguno; sin ellos ni --fps manda la tasa medida de la fuente) y correspondence —tabla declarada {{declared_by, reason, output_fps_num, output_fps_den, entries}}— o correspondence_nearest {{declared_by, reason, output_frames}}, que la CLI genera por tiempo más cercano y pasa declarada al módulo para que la valide; nunca las dos formas a la vez y jamás se remuestrea sin correspondencia. Las rutas relativas de source, mask y background se resuelven contra el directorio de la declaración. Sin licencia registrada la composición local puede hacerse marcada interna, pero exportar se niega: ningún defecto autoriza en silencio y permite_uso_externo solo vale explícito en la declaración. exportar INFORME.json DESTINO.mp4 lee el informe lateral de una composición y, solo si la licencia registrada autoriza el uso externo, copia el compuesto verificado a un destino nuevo citando procedencia y licencia en su informe <destino>.entorno-export.json; sin autorización no crea ni el clip ni su informe. Alcance solo-vídeo: la máscara la proporciona el operador (gris ≥128 es interior conservado), sin segmentación automática ni biometría, y ninguna pista de audio se lee ni se conserva (NOT_RUN audio). Ninguna fuente se abre en escritura y ningún destino se sobrescribe."
-        );
+        print!("{HELP_TEXT}");
         return Ok(true);
     }
     if command == "film" {
         if args.len() != 2 {
-            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+            return Err("Incorrect command or argument count. Try saiakera help".into());
         }
         let f = film::load(&args[1])?;
         emit(&f.report()?)?;
@@ -3472,11 +3473,11 @@ fn run() -> Result<bool, Box<dyn Error>> {
     if command == "guide" {
         let (sound, marks, pos) = split_sound(&args[1..], true)?;
         if !(2..=3).contains(&pos.len()) {
-            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+            return Err("Incorrect command or argument count. Try saiakera help".into());
         }
         if marks.is_some() && !sound {
             return Err(
-                "--marcas solo tiene efecto con --sonido en guide; sin --sonido la guía no lleva pista"
+                "--marcas only takes effect with --sonido in guide; without --sonido the guide carries no track"
                     .into(),
             );
         }
@@ -3496,7 +3497,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     if matches!(command, "sonido" | "sound") {
         let (_, marks, pos) = split_sound(&args[1..], false)?;
         if pos.len() != 2 {
-            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+            return Err("Incorrect command or argument count. Try saiakera help".into());
         }
         let report = sound::run(&pos[0], &pos[1], marks.as_deref())?;
         emit(&report)?;
@@ -3510,7 +3511,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if command == "frame" {
         if args.len() != 3 {
-            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+            return Err("Incorrect command or argument count. Try saiakera help".into());
         }
         let frame = film::parse_frame(&args[2])?;
         let f = film::load(&args[1])?;
@@ -3519,7 +3520,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if command == "repair" {
         if args.len() != 4 {
-            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+            return Err("Incorrect command or argument count. Try saiakera help".into());
         }
         let f = film::load(&args[1])?;
         let ends = film::parse_candidate_ends(&args[3])?;
@@ -3529,7 +3530,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if command == "check-film" {
         if args.len() != 5 {
-            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+            return Err("Incorrect command or argument count. Try saiakera help".into());
         }
         let f = film::load(&args[1])?;
         let patch = film::load_patch(&args[2])?;
@@ -3542,7 +3543,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         let (store, pos) = split_store(&args[1..])?;
         let (pelicula, resto) = pos
             .split_first()
-            .ok_or("Comando o número de argumentos incorrecto. Prueba saiakera help")?;
+            .ok_or("Incorrect command or argument count. Try saiakera help")?;
         let f = film::load(pelicula)?;
         match (command, resto.len()) {
             ("accept", 3) => {
@@ -3576,9 +3577,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 return Ok(true);
             }
             _ => {
-                return Err(
-                    "Comando o número de argumentos incorrecto. Prueba saiakera help".into(),
-                );
+                return Err("Incorrect command or argument count. Try saiakera help".into());
             }
         }
     }
@@ -3590,7 +3589,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
             .any(|a| a == "--cache" || a.starts_with("--cache="))
         {
             return Err(
-                "diagnose no admite --cache en este incremento; la caché está en inspect, plan y check"
+                "diagnose does not admit --cache in this increment; the cache is in inspect, plan and check"
                     .into(),
             );
         }
@@ -3659,9 +3658,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 flags.positional[2].clone(),
             ),
             _ => {
-                return Err(
-                    "Comando o número de argumentos incorrecto. Prueba saiakera help".into(),
-                );
+                return Err("Incorrect command or argument count. Try saiakera help".into());
             }
         };
         let opts = package::CreateOptions {
@@ -3681,7 +3678,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     if command == "note" {
         let (recorded, budget, pos) = split_note_flags(&args[1..])?;
         if pos.len() != 2 {
-            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+            return Err("Incorrect command or argument count. Try saiakera help".into());
         }
         let report = run_note(&pos[0], &pos[1], recorded.as_deref(), budget)?;
         let passed = report.passed();
@@ -3696,7 +3693,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         // sin `--at` el comportamiento es el de SAI-026 intacto.
         let flags = split_glb_flags(&args[1..])?;
         if flags.positional.len() != 1 {
-            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+            return Err("Incorrect command or argument count. Try saiakera help".into());
         }
         if let Some(time) = flags.at {
             let posed = run_glb_at(Path::new(&flags.positional[0]), time, flags.clip)?;
@@ -3724,7 +3721,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 || flags.provenance_desc.is_some()
             {
                 return Err(
-                    "ciego --validate PAQUETE no admite suboperación ni --corte/--vista/--instante/--procedencia-*"
+                    "ciego --validate PACKAGE admits no suboperation nor --corte/--vista/--instante/--procedencia-*"
                         .into(),
                 );
             }
@@ -3778,7 +3775,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 return Ok(true);
             }
             Some("compare") if pos.len() == 3 => {
-                let text = read_blind_text(&pos[2], "la comparación")?;
+                let text = read_blind_text(&pos[2], "the comparison")?;
                 let report = modules::blind::save_comparison(
                     Path::new(&pos[1]),
                     &text,
@@ -3838,7 +3835,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
     }
     if matches!(command, "peticion" | "request") {
-        // SAI-031: preparación local de una petición contra un
+        // SAI-031: local preparation de una petición contra un
         // catálogo declarado. El plan va a stdout y emitirlo es
         // éxito (0), incluidos los veredictos incompatible y
         // sin_verificar, que son datos del plan; 1 solo si el uso
@@ -3846,7 +3843,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         // declara cero cargas y cero generaciones.
         let (date, pos) = split_request(&args[1..])?;
         if pos.len() != 2 {
-            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+            return Err("Incorrect command or argument count. Try saiakera help".into());
         }
         let catalog: request::ProviderCatalog = read_json(Path::new(&pos[0]))?;
         let request: request::Request = read_json(Path::new(&pos[1]))?;
@@ -3874,9 +3871,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
             (true, 1) => (budget::simulated_offer()?, pos[0].clone()),
             (false, 2) => (budget::load_offer(Path::new(&pos[0]))?, pos[1].clone()),
             _ => {
-                return Err(
-                    "Comando o número de argumentos incorrecto. Prueba saiakera help".into(),
-                );
+                return Err("Incorrect command or argument count. Try saiakera help".into());
             }
         };
         let solicitud_bytes = read_bytes_bounded(Path::new(&solicitud_ruta), MAX_INPUT_BYTES)
@@ -3973,7 +3968,10 @@ fn run() -> Result<bool, Box<dyn Error>> {
                     serde_json::from_slice(&intencion_bytes).map_err(|e| {
                         authorization::AuthorizationError {
                             code: authorization::INVALID_ARGUMENT,
-                            message: format!("La intención {} no cumple el contrato: {e}", pos[2]),
+                            message: format!(
+                                "Intention {} does not meet the contract: {e}",
+                                pos[2]
+                            ),
                             path: Some(pos[2].clone()),
                         }
                     })?;
@@ -4094,7 +4092,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                     return Err(uso.into());
                 }
                 let Some(reason) = flags.reason.as_deref() else {
-                    return Err(format!("cancelar exige --motivo=CODIGO explícito: {uso}").into());
+                    return Err(format!("cancel requires an explicit --motivo=CODE: {uso}").into());
                 };
                 let almacen = open_authorization(Path::new(&pos[1]), flags.limit.as_ref())?;
                 match almacen.cancel(client, &pos[2], &date, reason) {
@@ -4232,7 +4230,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         // del informe y jamás un aprobado heredado; 1 si el uso o
         // la entrada no son válidos, con el código estable del
         // módulo en el JSON de error; nunca 2. Clasificar,
-        // rechazar y el visor recomputan la comparación del
+        // rechazar y el visor recomputan the comparison del
         // registro antes de escribir su registro local: ningún
         // camino genera una toma nueva.
         let flags = split_received(&args[1..])?;
@@ -4611,9 +4609,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 return Ok(result.passed);
             }
             _ => {
-                return Err(
-                    "Comando o número de argumentos incorrecto. Prueba saiakera help".into(),
-                );
+                return Err("Incorrect command or argument count. Try saiakera help".into());
             }
         }
     }
@@ -4661,7 +4657,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
             }
         }
         ("lab", 3) => lab::write(&b, &args[2])?,
-        _ => return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into()),
+        _ => return Err("Incorrect command or argument count. Try saiakera help".into()),
     }
     Ok(true)
 }
@@ -5077,7 +5073,7 @@ mod glb_wiring_tests {
         assert_eq!(simple.primitives.len(), 1);
         assert!(simple.resource.is_none());
 
-        // Mismo nombre, bytes nuevos: otra huella.
+        // Mismo name, bytes nuevos: otra huella.
         std::fs::write(&glb, carro_glb(1.6)).unwrap();
         let variante = run_glb(&decl, super::scene::SubjectView::Detailed).unwrap();
         assert_ne!(variante.fingerprint, detallada.fingerprint);
@@ -5205,7 +5201,7 @@ mod glb_wiring_tests {
         );
         assert!(
             m1.measure.world_max[1] > m0.measure.world_max[1] + 0.5,
-            "la envolvente no subió a mitad de clip"
+            "the envelope did not rise mid-clip"
         );
         let m2 = run_glb_at(&decl, 2.0, None).unwrap();
         cerca(
@@ -5395,7 +5391,7 @@ mod estilo_wiring_tests {
 
 #[cfg(test)]
 mod peticion_tests {
-    // SAI-031: preparación local de peticiones contra el catálogo
+    // SAI-031: local preparation de peticiones contra el catálogo
     // de referencia sintético fechado, sobre la API cableada en
     // `crate::request` con el rol único de `crate::style` (la
     // conversión de rol sustituye al tipo local duplicado; el JSON
@@ -5405,7 +5401,7 @@ mod peticion_tests {
     // `crate::style` sin arrastrar el resto del crate, así que al
     // cablear pasan aquí contra el tipo real, con las mismas
     // aserciones. Datos sintéticos, sin red: a este módulo no se
-    // puede llegar desde fuera de la preparación local.
+    // puede llegar desde fuera de la local preparation.
     use super::request::{
         self, AspectReference, Control, DeclaredDuration, FractionPolicy, Mode, MotionReference,
         Rate, Request, Resolution, Verdict, prepare, reference_catalog,
@@ -5486,12 +5482,12 @@ mod peticion_tests {
     /// (a) Plan feliz multi-referencia: roles separados y pérdidas declaradas.
     #[test]
     fn plan_feliz_roles_separados_y_perdidas_declaradas() {
-        let catalog = reference_catalog().expect("catálogo de referencia válido");
+        let catalog = reference_catalog().expect("valid reference catalogue");
         let mut request = base(Mode::Reference, 200);
         request.motion_references = vec![ref_mov("guia-plano-1", 200)];
         request.aspect_references = vec![
             AspectReference {
-                id: "atmósfera".to_string(),
+                id: "atmosphere".to_string(),
                 role: Role::Style,
             },
             AspectReference {
@@ -5502,7 +5498,7 @@ mod peticion_tests {
         request.initial_frame = Some("F0000".to_string());
         request.required_controls = vec![Control::Camera];
 
-        let plan = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
+        let plan = prepare(&catalog, &request, "2026-12-18").expect("local preparation");
         assert_eq!(plan.verdict, Verdict::Compatible);
         assert_eq!(plan.verdict.name(), "compatible");
         assert_eq!(plan.schema, request::SCHEMA);
@@ -5549,13 +5545,13 @@ mod peticion_tests {
     /// única se rechaza y el plan ofrece la división por separado.
     #[test]
     fn trece_referencias_se_rechazan_y_se_ofrece_division() {
-        let catalog = reference_catalog().expect("catálogo de referencia válido");
+        let catalog = reference_catalog().expect("valid reference catalogue");
         let mut request = base(Mode::Reference, 100);
         request.motion_references = (1..=13)
             .map(|i| ref_mov(&format!("guia-{i:02}"), 100))
             .collect();
 
-        let plan = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
+        let plan = prepare(&catalog, &request, "2026-12-18").expect("local preparation");
         assert_eq!(plan.verdict, Verdict::Incompatible);
         assert!(
             plan.reasons
@@ -5565,7 +5561,7 @@ mod peticion_tests {
             "{:?}",
             plan.reasons
         );
-        let division = plan.division.as_ref().expect("división ofrecida");
+        let division = plan.division.as_ref().expect("offered division");
         let tamanos: Vec<usize> = division
             .requests
             .iter()
@@ -5588,19 +5584,19 @@ mod peticion_tests {
     /// el resto de restricciones se cumplen; una de 61 s no.
     #[test]
     fn guia_unica_de_40s_cabe_y_la_de_61s_no() {
-        let catalog = reference_catalog().expect("catálogo de referencia válido");
+        let catalog = reference_catalog().expect("valid reference catalogue");
         let mut request = base(Mode::Reference, 1000);
         request.motion_references = vec![ref_mov("guia-40s", 1000)];
         request.required_controls = vec![Control::Camera, Control::Motion];
 
-        let plan = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
+        let plan = prepare(&catalog, &request, "2026-12-18").expect("local preparation");
         assert_eq!(plan.verdict, Verdict::Compatible, "{:?}", plan.reasons);
         assert_eq!(plan.resulting_seconds.numerator, 40);
         assert_eq!(plan.motion_references.len(), 1);
 
         let mut larga = request.clone();
         larga.motion_references = vec![ref_mov("guia-61s", 1525)];
-        let plan_larga = prepare(&catalog, &larga, "2026-12-18").expect("preparación local");
+        let plan_larga = prepare(&catalog, &larga, "2026-12-18").expect("local preparation");
         assert_eq!(plan_larga.verdict, Verdict::Incompatible);
         assert!(
             plan_larga
@@ -5616,7 +5612,7 @@ mod peticion_tests {
     /// y recorte con números de fotogramas antes y después.
     #[test]
     fn fraccionario_declara_recorte_ampliacion_y_rechazo() {
-        let catalog = reference_catalog().expect("catálogo de referencia válido");
+        let catalog = reference_catalog().expect("valid reference catalogue");
         let rate = Rate {
             numerator: 24000,
             denominator: 1001,
@@ -5631,7 +5627,7 @@ mod peticion_tests {
 
         // Recortar al entero: 10 s -> floor(10 * 24000/1001) = 239 fotogramas.
         request.fraction_policy = FractionPolicy::TrimToInteger;
-        let recorte = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
+        let recorte = prepare(&catalog, &request, "2026-12-18").expect("local preparation");
         assert_eq!(
             recorte.verdict,
             Verdict::Compatible,
@@ -5651,7 +5647,7 @@ mod peticion_tests {
 
         // Ampliar con margen de 5: techo 11 s -> ceil(11*24000/1001)=264, +5 = 269.
         request.fraction_policy = FractionPolicy::ExtendWithMargin { margin_frames: 5 };
-        let ampliado = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
+        let ampliado = prepare(&catalog, &request, "2026-12-18").expect("local preparation");
         assert_eq!(
             ampliado.verdict,
             Verdict::Compatible,
@@ -5663,7 +5659,7 @@ mod peticion_tests {
 
         // Rechazar si fraccionario: incompatible con el motivo nombrado.
         request.fraction_policy = FractionPolicy::RejectIfFractional;
-        let rechazado = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
+        let rechazado = prepare(&catalog, &request, "2026-12-18").expect("local preparation");
         assert_eq!(rechazado.verdict, Verdict::Incompatible);
         assert!(
             rechazado
@@ -5677,7 +5673,7 @@ mod peticion_tests {
         // Conservar sin política ante segundos enteros exigidos: también
         // se rechaza, nunca se ajusta en silencio.
         request.fraction_policy = FractionPolicy::Keep;
-        let conservado = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
+        let conservado = prepare(&catalog, &request, "2026-12-18").expect("local preparation");
         assert_eq!(conservado.verdict, Verdict::Incompatible);
         assert!(
             conservado
@@ -5694,7 +5690,7 @@ mod peticion_tests {
     /// se declare una política de recorte.
     #[test]
     fn edicion_conserva_la_duracion_exacta() {
-        let catalog = reference_catalog().expect("catálogo de referencia válido");
+        let catalog = reference_catalog().expect("valid reference catalogue");
         let rate = Rate {
             numerator: 24000,
             denominator: 1001,
@@ -5704,7 +5700,7 @@ mod peticion_tests {
         request.fraction_policy = FractionPolicy::TrimToInteger;
         request.required_controls = vec![Control::SourceDuration];
 
-        let plan = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
+        let plan = prepare(&catalog, &request, "2026-12-18").expect("local preparation");
         assert_eq!(plan.verdict, Verdict::Compatible, "{:?}", plan.reasons);
         assert_eq!(plan.fraction_adjustment.frames_before, 240);
         assert_eq!(plan.fraction_adjustment.frames_after, 240);
@@ -5724,7 +5720,7 @@ mod peticion_tests {
     /// sin soporte: nunca compatible, siempre con el motivo nombrado.
     #[test]
     fn catalogo_desconocido_y_control_sin_soporte_no_anuncian_compatibilidad() {
-        let catalog = reference_catalog().expect("catálogo de referencia válido");
+        let catalog = reference_catalog().expect("valid reference catalogue");
         let mut request = base(Mode::Reference, 200);
         request.motion_references = vec![ref_mov("guia-1", 200)];
 
@@ -5732,7 +5728,7 @@ mod peticion_tests {
         // diagnosticar, pero el veredicto nunca es compatible.
         let mut desconocido = catalog.clone();
         desconocido.id = "catalogo-inventado-2099".to_string();
-        let plan = prepare(&desconocido, &request, "2026-12-18").expect("preparación local");
+        let plan = prepare(&desconocido, &request, "2026-12-18").expect("local preparation");
         assert_eq!(plan.verdict, Verdict::Unverified);
         assert_eq!(plan.catalog_state, request::CatalogState::Unknown);
         assert!(
@@ -5742,7 +5738,7 @@ mod peticion_tests {
         );
 
         // Fecha de referencia fuera de la ventana de vigencia declarada.
-        let plan_fuera = prepare(&catalog, &request, "2027-01-15").expect("preparación local");
+        let plan_fuera = prepare(&catalog, &request, "2027-01-15").expect("local preparation");
         assert_eq!(plan_fuera.verdict, Verdict::Unverified);
         assert_eq!(
             plan_fuera.catalog_state,
@@ -5761,7 +5757,7 @@ mod peticion_tests {
         // pérdida queda nombrada entre las pérdidas de control.
         let mut text = base(Mode::TextToVideo, 125);
         text.required_controls = vec![Control::Camera];
-        let plan_texto = prepare(&catalog, &text, "2026-12-18").expect("preparación local");
+        let plan_texto = prepare(&catalog, &text, "2026-12-18").expect("local preparation");
         assert_eq!(plan_texto.verdict, Verdict::Incompatible);
         assert!(
             plan_texto
@@ -5777,7 +5773,7 @@ mod peticion_tests {
         let mut imagen = base(Mode::ImageToVideo, 125);
         imagen.initial_frame = Some("F0000".to_string());
         imagen.final_frame = Some("F0124".to_string());
-        let plan_imagen = prepare(&catalog, &imagen, "2026-12-18").expect("preparación local");
+        let plan_imagen = prepare(&catalog, &imagen, "2026-12-18").expect("local preparation");
         assert_eq!(plan_imagen.verdict, Verdict::Incompatible);
         assert!(
             plan_imagen
@@ -5795,7 +5791,7 @@ mod peticion_tests {
     /// referencias dejan de rechazarse sin tocar código.
     #[test]
     fn el_catalogo_es_un_dato_sustituible_sin_tocar_codigo() {
-        let mut catalog = reference_catalog().expect("catálogo de referencia válido");
+        let mut catalog = reference_catalog().expect("valid reference catalogue");
         for limite in catalog.modes.iter_mut() {
             if limite.mode == Mode::Reference {
                 limite.max_motion_references = 13;
@@ -5805,7 +5801,7 @@ mod peticion_tests {
         request.motion_references = (1..=13)
             .map(|i| ref_mov(&format!("guia-{i:02}"), 100))
             .collect();
-        let plan = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
+        let plan = prepare(&catalog, &request, "2026-12-18").expect("local preparation");
         assert_eq!(plan.verdict, Verdict::Compatible, "{:?}", plan.reasons);
         assert!(plan.division.is_none());
     }
@@ -5830,8 +5826,8 @@ mod peticion_tests {
     fn cero_cargas_cero_generaciones_por_construccion() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let fuente = std::fs::read_to_string(manifest_dir.join("src/request.rs"))
-            .expect("leer el módulo bajo prueba");
-        for prohibido in [
+            .expect("read the module under test");
+        for forbidden in [
             "std::net",
             "TcpStream",
             "UdpSocket",
@@ -5844,32 +5840,32 @@ mod peticion_tests {
             "OpenOptions",
         ] {
             assert!(
-                !fuente.contains(prohibido),
-                "el módulo no debe referenciar {prohibido}"
+                !fuente.contains(forbidden),
+                "the module must not reference {forbidden}"
             );
         }
         let manifiesto = std::fs::read_to_string(manifest_dir.join("Cargo.toml"))
             .expect("leer el manifiesto del paquete");
-        for prohibido in ["reqwest", "ureq", "hyper", "tokio"] {
+        for forbidden in ["reqwest", "ureq", "hyper", "tokio"] {
             assert!(
-                !manifiesto.contains(prohibido),
-                "sin dependencia de red: {prohibido}"
+                !manifiesto.contains(forbidden),
+                "sin dependencia de red: {forbidden}"
             );
         }
 
         let intercambio =
             std::env::temp_dir().join(format!("sai031-sin-efectos-{}", std::process::id()));
-        std::fs::create_dir_all(&intercambio).expect("crear el directorio de observación");
+        std::fs::create_dir_all(&intercambio).expect("create the observation directory");
         let antes: BTreeSet<PathBuf> = {
             let mut conjunto = BTreeSet::new();
             arbol(&intercambio, &intercambio, &mut conjunto);
             conjunto
         };
 
-        let catalog = reference_catalog().expect("catálogo de referencia válido");
+        let catalog = reference_catalog().expect("valid reference catalogue");
         let mut request = base(Mode::Reference, 200);
         request.motion_references = vec![ref_mov("guia-1", 200)];
-        let plan = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
+        let plan = prepare(&catalog, &request, "2026-12-18").expect("local preparation");
         let _json = serde_json::to_string(&plan).expect("serializar sin escribir");
         assert_eq!(plan.effects.uploads, 0);
         assert_eq!(plan.effects.generations, 0);
@@ -5879,7 +5875,7 @@ mod peticion_tests {
             arbol(&intercambio, &intercambio, &mut conjunto);
             conjunto
         };
-        assert_eq!(antes, despues, "prepare no debe crear ningún fichero");
+        assert_eq!(antes, despues, "prepare must not create any file");
         let _ = std::fs::remove_dir(&intercambio);
     }
 
@@ -5887,7 +5883,7 @@ mod peticion_tests {
     /// conflictos de compatibilidad son planes con veredicto.
     #[test]
     fn errores_estructurales_distintos_de_incompatibilidades() {
-        let catalog = reference_catalog().expect("catálogo de referencia válido");
+        let catalog = reference_catalog().expect("valid reference catalogue");
         let mut request = base(Mode::Reference, 200);
         request.motion_references = vec![ref_mov("repetida", 100), ref_mov("repetida", 100)];
         let error = prepare(&catalog, &request, "2026-12-18").expect_err("duplicada");
@@ -5970,7 +5966,7 @@ mod recibida_wiring_tests {
     fn validar_banderas_rechaza_las_ajenas_por_suboperacion() {
         let flags = split_received(&args(&["importar", "g", "r", "reg"])).unwrap();
         assert!(validate_received_flags("importar", &flags).is_ok());
-        let flags = split_received(&args(&["importar", "g", "r", "reg", "--clase=otro"])).unwrap();
+        let flags = split_received(&args(&["importar", "g", "r", "reg", "--clase=other"])).unwrap();
         assert!(validate_received_flags("importar", &flags).is_err());
 
         let flags = split_received(&args(&["clasificar", "reg", "g.mp4"])).unwrap();
@@ -5979,7 +5975,7 @@ mod recibida_wiring_tests {
             "clasificar",
             "reg",
             "g.mp4",
-            "--clase=otro",
+            "--clase=other",
             "--texto=t",
         ]))
         .unwrap();
@@ -6032,7 +6028,7 @@ mod recibida_wiring_tests {
         let guide = received_guide(clip.to_str().unwrap(), None);
         assert_eq!(guide.manifest, Some(sibling.clone()));
 
-        let explicito = dir.join("otro.json");
+        let explicito = dir.join("other.json");
         let guide = received_guide(clip.to_str().unwrap(), Some(&explicito));
         assert_eq!(guide.manifest, Some(explicito));
 
@@ -6209,7 +6205,7 @@ mod presupuesto_tests {
         assert_eq!(parcial.unquoted_lines.len(), 1);
         assert_eq!(parcial.unquoted_lines[0].concept, "sustitucion_parcial");
         assert!(parcial.description.contains("at least 40 creditos"));
-        // El otro escenario sí se cierra y la diferencia ya no existe.
+        // El other escenario sí se cierra y la diferencia ya no existe.
         assert_eq!(informe.full_pass_scenario.total, Some(amount(200)));
         assert!(informe.additional_maxima_difference.is_none());
 
@@ -6264,7 +6260,7 @@ mod presupuesto_tests {
             (
                 "trabajo_distinto",
                 Box::new(|s| {
-                    s.job_id = "otro-trabajo".to_string();
+                    s.job_id = "other-trabajo".to_string();
                     FECHA.to_string()
                 }),
             ),
@@ -6371,7 +6367,7 @@ mod presupuesto_tests {
     }
 
     /// AC2 (f): ninguna salida presenta la cotización como cargo; los
-    /// nombres de campo lo impiden y el JSON serializado tampoco
+    /// nombres de field lo impiden y el JSON serializado tampoco
     /// contiene esas palabras.
     #[test]
     fn ninguna_salida_presenta_la_cotizacion_como_cargo() {
@@ -6518,7 +6514,7 @@ mod presupuesto_tests {
     }
 
     /// SAI-032 (cableado): la solicitud entra como JSON (como por
-    /// fichero en el comando) y la comparación da 52 frente a 200
+    /// fichero en el comando) y the comparison da 52 frente a 200
     /// con el aviso de calidades 480p/1080p y naturaleza cotizacion.
     #[test]
     fn solicitud_json_sintetica_compara_52_frente_a_200() {
@@ -6662,7 +6658,7 @@ mod montaje_wiring_tests {
     }
 
     /// SAI-035: la lista de `--normalizar` se separa por comas y un
-    /// nombre desconocido o vacío se rechaza nombrándolo.
+    /// name desconocido o vacío se rechaza nombrándolo.
     #[test]
     fn normalizar_separa_banderas_y_rechaza_las_desconocidas() {
         assert_eq!(
@@ -6727,7 +6723,7 @@ mod montaje_wiring_tests {
         ] {
             assert!(
                 assembly_declared_source(base, &segmento(json)).is_err(),
-                "debía rechazar: {json}"
+                "should have rejected: {json}"
             );
         }
         // `recibida` con sus campos sí pasa la validación de la CLI y
@@ -6896,16 +6892,16 @@ mod autorizacion_tests {
     }
 
     /// Directorio de estado propio de cada test, bajo el worktree.
-    fn directorio(nombre: &str) -> PathBuf {
+    fn directorio(name: &str) -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target/test-state-sai033")
-            .join(format!("{nombre}-{}", std::process::id()));
+            .join(format!("{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
 
     fn abrir(dir: &std::path::Path, limit: u64) -> AuthorizationStore {
-        AuthorizationStore::open(dir.to_path_buf(), amount(limit)).expect("abrir el almacén")
+        AuthorizationStore::open(dir.to_path_buf(), amount(limit)).expect("open the store")
     }
 
     fn assert_invariante(almacen: &AuthorizationStore, limit: u64) {
@@ -6937,7 +6933,7 @@ mod autorizacion_tests {
         assert_eq!(reserva.operation.state, OperationState::Reserved);
         assert_invariante(&cliente_b, 20);
 
-        // B compite por otro trabajo distinto de 12: rechazado por tope,
+        // B compite por other trabajo distinto de 12: rechazado por tope,
         // sin tocar lo reservado por A.
         let rechazo = cliente_b
             .authorize("cliente-b", &trabajo_y, FECHA)
@@ -6954,7 +6950,7 @@ mod autorizacion_tests {
                 .any(|d: &Denial| d.reason == "fondos_insuficientes")
         );
 
-        // Repetir la misma intención (mismo cliente u otro) devuelve la
+        // Repetir la misma intención (mismo cliente u other) devuelve la
         // operación existente: ni id nuevo ni segunda reserva.
         for (client, quien) in [(&cliente_a, "cliente-a"), (&cliente_b, "cliente-b")] {
             let repetida = client
@@ -7034,7 +7030,7 @@ mod autorizacion_tests {
         // el libro no cambia y el doble sigue en 1 llamada.
         let tardia = provider
             .late_response(&operacion_id)
-            .expect("respuesta tardía");
+            .expect("late response");
         let primera = almacen
             .reconcile("cliente-b", &operacion_id, &tardia, FECHA)
             .expect("conciliar");
@@ -7061,7 +7057,7 @@ mod autorizacion_tests {
         // Reenviar lo confirmado tampoco llama al doble, y cancelarlo se deniega.
         let ya = almacen
             .send("cliente-a", &operacion_id, FECHA, &mut provider)
-            .expect("envío replay");
+            .expect("replay send");
         assert!(matches!(ya, SendOutcome::AlreadyConfirmed(_)));
         assert_eq!(provider.calls(), 1);
         let cancel_confirmada = almacen
@@ -7097,29 +7093,29 @@ mod autorizacion_tests {
                 Box::new(|i| i.validity.to = "2026-12-30".to_string()),
             ),
         ];
-        for (nombre, mutar) in causas {
-            let dir = directorio(&format!("ac3-{nombre}"));
+        for (name, mutar) in causas {
+            let dir = directorio(&format!("ac3-{name}"));
             let almacen = abrir(&dir, 20);
             let base = intencion("trabajo-x", 12);
             let primera = almacen
                 .authorize("cliente-a", &base, FECHA)
                 .expect("autorizar base");
-            assert!(primera.created, "{nombre}");
+            assert!(primera.created, "{name}");
             let mut variante = base.clone();
             mutar(&mut variante);
             assert_ne!(
                 operation_id_for(&variante),
                 operation_id_for(&base),
-                "{nombre}"
+                "{name}"
             );
 
             let segunda = almacen
                 .authorize("cliente-b", &variante, FECHA)
-                .expect("nueva autorización");
-            assert!(segunda.created, "{nombre}");
+                .expect("new authorization");
+            assert!(segunda.created, "{name}");
             assert_ne!(
                 segunda.operation.operation_id, primera.operation.operation_id,
-                "{nombre}"
+                "{name}"
             );
             // La vieja no se reutiliza ni se actualiza: queda invalidada
             // y solo cuenta la nueva reserva.
@@ -7129,20 +7125,20 @@ mod autorizacion_tests {
                 .iter()
                 .find(|op| op.operation_id == primera.operation.operation_id)
                 .expect("la vieja sigue registrada");
-            assert_eq!(vieja.state, OperationState::Invalidated, "{nombre}");
+            assert_eq!(vieja.state, OperationState::Invalidated, "{name}");
             assert_eq!(
                 libro.committed_amount(),
                 variante.amount.amount_value,
-                "{nombre}"
+                "{name}"
             );
             // Repetir la variante devuelve la nueva operación existente.
             let repetida = almacen
                 .authorize("cliente-a", &variante, FECHA)
                 .expect("replay variante");
-            assert!(!repetida.created, "{nombre}");
+            assert!(!repetida.created, "{name}");
             assert_eq!(
                 repetida.operation.operation_id, segunda.operation.operation_id,
-                "{nombre}"
+                "{name}"
             );
             assert_invariante(&almacen, 20);
         }
@@ -7187,7 +7183,7 @@ mod autorizacion_tests {
                 FECHA,
                 &mut provider,
             )
-            .expect_err("sin permiso no se envía");
+            .expect_err("with no permission nothing is sent");
         assert_eq!(error.code, PERMISSION_DENIED);
         assert_eq!(provider.calls(), 0);
         assert!(provider.sends().is_empty());
@@ -7246,7 +7242,7 @@ mod autorizacion_tests {
             .operations
             .iter()
             .find(|op| op.operation_id == reserva.operation.operation_id)
-            .expect("operación en el informe");
+            .expect("operation in the report");
         assert!(publica.destination_account_ref.starts_with("opaca:"));
         assert_eq!(publica.destination_account_ref.len(), "opaca:".len() + 8);
         // El libro local sí conserva la identidad (es el registro de la
@@ -7371,7 +7367,7 @@ mod autorizacion_tests {
                 FECHA,
                 &mut provider,
             )
-            .expect("primer envío");
+            .expect("first send");
         assert!(matches!(primero, SendOutcome::RejectedBeforeAcceptance(_)));
         assert_eq!(
             almacen.current_state().expect("libro").operations[0].state,
@@ -7418,7 +7414,7 @@ mod autorizacion_tests {
         };
         let error_sin_envio = almacen
             .reconcile("cliente-a", &op, &propia, FECHA)
-            .expect_err("sin envío");
+            .expect_err("no send");
         assert_eq!(
             error_sin_envio.code,
             super::authorization::STATE_NOT_SENDABLE
@@ -7480,7 +7476,7 @@ mod autorizacion_tests {
             "2026-12-18",
             "--cliente=ana",
         ]))
-        .expect("split válido");
+        .expect("valid split");
         assert_eq!(
             flags.positional,
             vec!["autorizar", "dir-estado", "intencion.json"]
@@ -7491,7 +7487,7 @@ mod autorizacion_tests {
         assert!(flags.provider.is_none() && flags.reason.is_none());
 
         let por_defecto = super::split_authorization(&args_cableado(&["estado", "dir-estado"]))
-            .expect("split mínimo");
+            .expect("minimum split");
         assert_eq!(por_defecto.client, "cli");
         assert!(por_defecto.limit.is_none() && por_defecto.date.is_none());
 
@@ -7513,7 +7509,7 @@ mod autorizacion_tests {
     #[test]
     fn cableado_tope_texto_exige_cantidad_dos_puntos_unidad() {
         assert_eq!(
-            super::parse_authorization_limit("20:creditos").expect("tope válido"),
+            super::parse_authorization_limit("20:creditos").expect("valid limit"),
             amount(20)
         );
         assert!(super::parse_authorization_limit("20creditos").is_err());
@@ -7580,7 +7576,7 @@ mod autorizacion_tests {
         // El despacho programa el doble desde la bandera y envía: el
         // timeout deja la operación incierta persistida.
         assert_eq!(
-            super::programmed_provider("timeout").expect("timeout válido"),
+            super::programmed_provider("timeout").expect("valid timeout"),
             ProgrammedResponse::TimeoutAfterSend
         );
         assert!(super::programmed_provider("inventado").is_err());
@@ -7597,7 +7593,7 @@ mod autorizacion_tests {
         let libro = almacen.current_state().expect("libro");
         assert_eq!(libro.operations[0].state, OperationState::SentUncertain);
 
-        // Conciliar re-deriva la respuesta tardía del doble y aplica
+        // Conciliar re-deriva la late response del doble y aplica
         // una sola vez; repetirla es no-op declarado.
         let tardia = super::authorization_response_cli(&operacion_id, None, None)
             .expect("respuesta derivada");
@@ -7605,7 +7601,7 @@ mod autorizacion_tests {
         assert_eq!(tardia.outcome, ProviderOutcome::Confirmed);
         let explicita =
             super::authorization_response_cli(&operacion_id, Some("otra"), Some("rechazada"))
-                .expect("respuesta explícita");
+                .expect("explicit response");
         assert_eq!(explicita.response_id, "otra");
         assert_eq!(explicita.outcome, ProviderOutcome::Rejected);
         assert!(super::authorization_response_cli(&operacion_id, None, Some("inventado")).is_err());
@@ -7660,10 +7656,10 @@ mod tramite_wiring_tests {
     }
 
     /// Directorio de estado propio de cada test, bajo el worktree.
-    fn directorio(nombre: &str) -> PathBuf {
+    fn directorio(name: &str) -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target/test-state-sai036")
-            .join(format!("{nombre}-{}", std::process::id()));
+            .join(format!("{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -7683,8 +7679,8 @@ mod tramite_wiring_tests {
             .unwrap_or(false)
     }
 
-    fn make_clip(dir: &Path, nombre: &str) -> PathBuf {
-        let dest = dir.join(nombre);
+    fn make_clip(dir: &Path, name: &str) -> PathBuf {
+        let dest = dir.join(name);
         let out = Command::new("ffmpeg")
             .args([
                 "-y",
@@ -7760,7 +7756,7 @@ mod tramite_wiring_tests {
             .and_then(|l| l.amount.clone())
             .expect("la oferta simulada cotiza la pasada completa");
         super::ProcessingDeclaration {
-            schema: super::TRAMITE_DECLARACION_SCHEMA.to_string(),
+            schema: super::PROCESSING_DECLARATION_SCHEMA.to_string(),
             client_id: None,
             catalog: super::request::reference_catalog().unwrap(),
             request: solicitud_referencia(),
@@ -7919,7 +7915,7 @@ mod tramite_wiring_tests {
     fn cableado_declaracion_resuelve_rutas_y_exige_esquema() {
         let dir = directorio("declaracion");
         let ruta = escribir_declaracion(&dir, &declaracion());
-        let leida = super::read_processing_declaration(&ruta).expect("declaración válida");
+        let leida = super::read_processing_declaration(&ruta).expect("valid declaration");
         let entradas = entradas_desde(&dir, leida);
         assert_eq!(entradas.client_id, "cli");
         assert_eq!(entradas.date, FECHA);
@@ -7946,11 +7942,11 @@ mod tramite_wiring_tests {
     }
 
     fn simulador_cableado(
-        nombre: &str,
+        name: &str,
         result: Option<&Path>,
     ) -> super::processing::TransportSimulator {
         let mut simulador = super::processing::TransportSimulator::new();
-        simulador.schedule(super::programmed_processing_provider(nombre).unwrap());
+        simulador.schedule(super::programmed_processing_provider(name).unwrap());
         if let Some(ruta) = result {
             simulador.next_send_result(ruta.to_path_buf());
         }
@@ -8242,7 +8238,7 @@ mod entorno_wiring_tests {
     }
 
     /// SAI-030: la declaración se lee con su esquema y su contrato
-    /// (licencia explícita incluida); esquema distinto, campo
+    /// (licencia explícita incluida); esquema distinto, field
     /// desconocido o JSON roto se rechazan antes de medir nada.
     #[test]
     fn leer_declaracion_exige_esquema_y_contrato() {
@@ -8379,7 +8375,7 @@ mod entorno_wiring_tests {
 mod limites_tests {
     use super::*;
 
-    fn temporal(nombre: &str, contenido: &str) -> PathBuf {
+    fn temporal(name: &str, contenido: &str) -> PathBuf {
         // Bajo el directorio de compilación, no en el temporal del
         // sistema: esta suite se ejecuta con `/tmp` al 100 %.
         let base = std::env::var_os("CARGO_TARGET_DIR")
@@ -8387,7 +8383,7 @@ mod limites_tests {
             .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
         let dir = base.join("sai039-fixtures");
         fs::create_dir_all(&dir).expect("crear el directorio de fixtures");
-        let ruta = dir.join(format!("{nombre}-{}", std::process::id()));
+        let ruta = dir.join(format!("{name}-{}", std::process::id()));
         fs::write(&ruta, contenido).expect("escribir fixture temporal");
         ruta
     }
@@ -8413,7 +8409,7 @@ mod limites_tests {
         // de producción pasa por el mismo `read_bytes_bounded`.
         let ruta = temporal(
             "grande",
-            "esto no es JSON y ocupa más que el límite de prueba",
+            "this is not JSON and is larger than the test limit",
         );
         let err = read_json_bounded::<serde_json::Value>(&ruta, 8).unwrap_err();
         assert_eq!(err.code, INPUT_TOO_LARGE);
@@ -8444,7 +8440,7 @@ mod limites_tests {
         let err_entrada = load_brief(&rota).unwrap_err();
         assert_eq!(codigo_de(&err_entrada), INVALID_INPUT);
 
-        // Presupuesto: deserializa, pero exige 6000 muestras > 5760.
+        // Presupuesto: deserializa, pero exige 6000 samples > 5760.
         let mut b = puerto();
         b.frames = 240;
         b.candidate_ends_cm = vec![550; 25];
@@ -8488,7 +8484,7 @@ mod limites_tests {
 /// Cableado de `--cache` (SAI-044): este test vivía en `src/tests.rs`,
 /// que pasó a la biblioteca con el núcleo único; `split_cache` es
 /// cableado del binario y el test queda junto a su función, con el
-/// mismo nombre y las mismas aserciones.
+/// mismo name y las mismas aserciones.
 #[cfg(test)]
 mod cache_wiring_tests {
     use super::split_cache;
@@ -8516,7 +8512,7 @@ mod cache_wiring_tests {
         assert_eq!(pos, args(&["a.json", "p.json"]));
         assert!(
             split_cache(&args(&["a.json", "--cache", "--cache=/tmp/x"])).is_err(),
-            "repetir la opción es un error"
+            "repeating the option is an error"
         );
         assert!(
             split_cache(&args(&["a.json", "--cache="])).is_err(),
