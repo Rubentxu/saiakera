@@ -10,7 +10,7 @@ use crate::film::{self, ContinuityRule, Film, Shot};
 use crate::planner::measure_cache::{self, MEASURE_EVALUATOR_VERSION};
 use crate::planner::{
     Brief, CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, CutVerdict, Evaluation,
-    assess_cut, measure_view,
+    Measurement, Patch, assess_cut, measure_view,
 };
 use crate::render;
 use crate::scene::{Layout, View};
@@ -38,13 +38,26 @@ pub fn write(b: &Brief, path: &str) -> Result<(), Box<dyn Error>> {
     if std::path::Path::new(path).exists() {
         return Err("El destino ya existe".into());
     }
-    let plan = b.plan();
-    let before = b.evaluate(b.camera_end_cm);
+    // Una sola pasada de medición (SAI-042): el plan ya evaluó cada
+    // final distinto, incluida la cámara inicial. El visor reutiliza
+    // esas evaluaciones para «before», «after» y cada opción, en vez de
+    // volver a medirlas; el plan declara los totales en `cache`.
+    let (plan, evaluations) = b.plan_with_evaluations();
+    let by_end: HashMap<u16, &Evaluation> = evaluations.iter().map(|e| (e.end_cm, e)).collect();
+    let before = by_end
+        .get(&b.camera_end_cm)
+        .copied()
+        .expect("la cámara inicial siempre está en el plan");
     // Solo hay dos tomas que comparar cuando existe una propuesta que supera la segunda comprobación.
     // Una toma que ya cumple o una búsqueda agotada se revisan con la cámara original, sin inventar otra.
-    let after: Option<Evaluation> = match &plan.patch {
-        Some(patch) => {
-            let e = b.check(patch)?;
+    // La propuesta es una de las candidatas ya evaluadas: su evaluación
+    // conservada es la segunda comprobación, sin una nueva pasada.
+    let after: Option<&Evaluation> = match &plan.patch {
+        Some(Patch::SetCameraEnd { end_cm, .. }) => {
+            let e = by_end
+                .get(end_cm)
+                .copied()
+                .expect("la propuesta procede de las candidatas evaluadas");
             if !e.passed {
                 return Err("La propuesta no ha superado la segunda comprobación".into());
             }
@@ -53,7 +66,7 @@ pub fn write(b: &Brief, path: &str) -> Result<(), Box<dyn Error>> {
         None => None,
     };
     let mut images = Vec::new();
-    for e in [Some(&before), after.as_ref()].into_iter().flatten() {
+    for e in [Some(before), after].into_iter().flatten() {
         let mut frames = Vec::new();
         for f in 0..b.frames {
             frames.push(still(b, f, e.end_cm)?);
@@ -61,11 +74,11 @@ pub fn write(b: &Brief, path: &str) -> Result<(), Box<dyn Error>> {
         images.push(frames);
     }
     // Cada alternativa se diagnostica en su primer fallo real, no en el inicio de la revelación.
+    // Las opciones son las evaluaciones conservadas, en el mismo orden que las candidatas.
     let mut options = Vec::new();
-    for c in &plan.candidates {
-        let e = b.evaluate(c.end_cm);
-        let frame = diagnostic_frame(b, &e);
-        options.push(json!({"frame": frame, "image": still(b, frame, c.end_cm)?}));
+    for e in &evaluations {
+        let frame = diagnostic_frame(b, e);
+        options.push(json!({"frame": frame, "image": still(b, frame, e.end_cm)?}));
     }
     let data =
         json!({"b":b,"plan":plan,"before":before,"after":after,"images":images,"options":options});
@@ -151,20 +164,69 @@ fn shot_fingerprint(f: &Film, shot: &Shot, keys: &HashMap<u32, [u8; 32]>) -> Str
     h.finalize().to_hex().to_string()
 }
 
+/// Consultas y medidas ya hechas en una misma comparación (SAI-042):
+/// un fotograma de una revisión se mide una sola vez aunque lo pidan la
+/// continuidad de un corte, una muestra de la hoja y la búsqueda del
+/// vecino válido. La clave distingue la revisión dueña del fotograma.
+#[derive(Default)]
+struct CompareMemo {
+    queries: HashMap<(bool, u32), film::FrameQuery>,
+    measures: HashMap<(bool, u32), Measurement>,
+}
+
+impl CompareMemo {
+    fn query(
+        &mut self,
+        before: bool,
+        f: &Film,
+        frame: u32,
+    ) -> Result<film::FrameQuery, Box<dyn Error>> {
+        if let Some(q) = self.queries.get(&(before, frame)) {
+            return Ok(q.clone());
+        }
+        let q = f.query(frame)?;
+        self.queries.insert((before, frame), q.clone());
+        Ok(q)
+    }
+
+    fn measure(
+        &mut self,
+        before: bool,
+        f: &Film,
+        frame: u32,
+    ) -> Result<(View, Measurement), Box<dyn Error>> {
+        let p = f.locate(frame)?;
+        let view = view_of(f, frame)?;
+        let m = match self.measures.get(&(before, frame)) {
+            Some(m) => *m,
+            None => {
+                let m = measure_view(&view, p.world_frame as u16);
+                self.measures.insert((before, frame), m);
+                m
+            }
+        };
+        Ok((view, m))
+    }
+}
+
 /// Continuidad del corte tras el plano `from_idx`, con la misma regla
 /// efectiva que el informe del montaje (la declarada o, en su defecto,
 /// conservar la dirección con el umbral por defecto).
-fn continuity_lab(f: &Film, from_idx: usize) -> Result<CutContinuity, Box<dyn Error>> {
+fn continuity_lab(
+    f: &Film,
+    from_idx: usize,
+    before: bool,
+    memo: &mut CompareMemo,
+) -> Result<CutContinuity, Box<dyn Error>> {
     let rule = f.continuity.unwrap_or(ContinuityRule {
         preserve_direction: true,
         min_displacement_px: CUT_DISPLACEMENT_THRESHOLD_PX,
     });
     let from = &f.shots[from_idx];
     let to = &f.shots[from_idx + 1];
-    let sample = |frame: u32| -> Result<CutSample, Box<dyn Error>> {
+    let mut sample = |frame: u32| -> Result<CutSample, Box<dyn Error>> {
         let p = f.locate(frame)?;
-        let view = view_of(f, frame)?;
-        let m = measure_view(&view, p.world_frame as u16);
+        let (view, m) = memo.measure(before, f, frame)?;
         Ok(CutSample::from_view(
             frame,
             &p.shot.id,
@@ -307,11 +369,17 @@ fn visible_pct(m: &film::ShotMeasurement) -> f64 {
 /// Vecino válido más cercano a `from` en la dirección `step` (−1 o +1):
 /// el primer fotograma, saliendo desde `from`, que no incumple las
 /// reglas de su propia revisión.
-fn nearest_valid(f: &Film, from: u32, step: i64) -> Option<u32> {
+fn nearest_valid(
+    f: &Film,
+    from: u32,
+    step: i64,
+    before: bool,
+    memo: &mut CompareMemo,
+) -> Option<u32> {
     let total = i64::from(f.frames());
     let mut cur = i64::from(from) + step;
     while (0..total).contains(&cur) {
-        let Ok(q) = f.query(cur as u32) else {
+        let Ok(q) = memo.query(before, f, cur as u32) else {
             return None;
         };
         if q.failure.is_none() {
@@ -325,15 +393,17 @@ fn nearest_valid(f: &Film, from: u32, step: i64) -> Option<u32> {
 /// Muestra de un fotograma en la revisión dueña, con la diferencia de
 /// medida frente a la otra revisión en el mismo instante de montaje.
 fn make_sample(
-    label: &'static str,
     owner: &Film,
     other: &Film,
     hash: &str,
     frame: u32,
     kind: &'static str,
+    owner_before: bool,
+    memo: &mut CompareMemo,
 ) -> Result<SampleCompare, Box<dyn Error>> {
-    let q = owner.query(frame)?;
-    let qo = other.query(frame)?;
+    let label = if owner_before { "before" } else { "after" };
+    let q = memo.query(owner_before, owner, frame)?;
+    let qo = memo.query(!owner_before, other, frame)?;
     let (after_pct, before_pct, after_px, before_px) = if label == "before" {
         (
             visible_pct(&qo.measurement),
@@ -486,6 +556,7 @@ pub fn compare_films(before: &Film, after: &Film) -> Result<CompareReport, Box<d
             pair_keys.push((from.clone(), to.clone()));
         }
     }
+    let mut memo = CompareMemo::default();
     let mut cuts = Vec::new();
     let mut affected_cuts = Vec::new();
     for (from, to) in &pair_keys {
@@ -497,8 +568,12 @@ pub fn compare_films(before: &Film, after: &Film) -> Result<CompareReport, Box<d
             .iter()
             .find(|(_, f, t)| f == from && t == to)
             .map(|(i, _, _)| *i);
-        let cc_before = idx_before.map(|i| continuity_lab(before, i)).transpose()?;
-        let cc_after = idx_after.map(|i| continuity_lab(after, i)).transpose()?;
+        let cc_before = idx_before
+            .map(|i| continuity_lab(before, i, true, &mut memo))
+            .transpose()?;
+        let cc_after = idx_after
+            .map(|i| continuity_lab(after, i, false, &mut memo))
+            .transpose()?;
         let verdict_changed = match (&cc_before, &cc_after) {
             (Some(b), Some(a)) => {
                 b.verdict != a.verdict || b.reason != a.reason || b.certified != a.certified
@@ -527,30 +602,67 @@ pub fn compare_films(before: &Film, after: &Film) -> Result<CompareReport, Box<d
 
     let mut samples = Vec::new();
     let mut seen: HashSet<(&'static str, u32)> = HashSet::new();
-    let mut push = |label: &'static str,
+    let mut push = |memo: &mut CompareMemo,
+                    label: &'static str,
                     owner: &Film,
                     other: &Film,
                     hash: &str,
                     frame: u32,
-                    kind: &'static str|
+                    kind: &'static str,
+                    owner_before: bool|
      -> Result<(), Box<dyn Error>> {
         if seen.insert((label, frame)) {
-            samples.push(make_sample(label, owner, other, hash, frame, kind)?);
+            samples.push(make_sample(
+                owner,
+                other,
+                hash,
+                frame,
+                kind,
+                owner_before,
+                memo,
+            )?);
         }
         Ok(())
     };
-    for (label, owner, other, hash, verdict) in [
-        ("before", before, after, &before_hash, &verdict_before),
-        ("after", after, before, &after_hash, &verdict_after),
+    for (label, owner_before, owner, other, hash, verdict) in [
+        ("before", true, before, after, &before_hash, &verdict_before),
+        ("after", false, after, before, &after_hash, &verdict_after),
     ] {
         if let Some(failure) = verdict.as_ref().and_then(|v| v.first_failure.as_ref()) {
             let center = failure.montage_frame;
-            push(label, owner, other, hash, center, "first_failure")?;
-            if let Some(prev) = nearest_valid(owner, center, -1) {
-                push(label, owner, other, hash, prev, "valid_neighbor")?;
+            push(
+                &mut memo,
+                label,
+                owner,
+                other,
+                hash,
+                center,
+                "first_failure",
+                owner_before,
+            )?;
+            if let Some(prev) = nearest_valid(owner, center, -1, owner_before, &mut memo) {
+                push(
+                    &mut memo,
+                    label,
+                    owner,
+                    other,
+                    hash,
+                    prev,
+                    "valid_neighbor",
+                    owner_before,
+                )?;
             }
-            if let Some(next) = nearest_valid(owner, center, 1) {
-                push(label, owner, other, hash, next, "valid_neighbor")?;
+            if let Some(next) = nearest_valid(owner, center, 1, owner_before, &mut memo) {
+                push(
+                    &mut memo,
+                    label,
+                    owner,
+                    other,
+                    hash,
+                    next,
+                    "valid_neighbor",
+                    owner_before,
+                )?;
             }
         }
     }
@@ -562,11 +674,29 @@ pub fn compare_films(before: &Film, after: &Film) -> Result<CompareReport, Box<d
             continue;
         };
         for frame in [from_shot.end - 1, to_shot.start] {
-            push("after", after, before, &after_hash, frame, "cut")?;
+            push(
+                &mut memo,
+                "after",
+                after,
+                before,
+                &after_hash,
+                frame,
+                "cut",
+                false,
+            )?;
             if before_by_id.contains_key(cut.from.as_str())
                 && before_by_id.contains_key(cut.to.as_str())
             {
-                push("before", before, after, &before_hash, frame, "cut")?;
+                push(
+                    &mut memo,
+                    "before",
+                    before,
+                    after,
+                    &before_hash,
+                    frame,
+                    "cut",
+                    true,
+                )?;
             }
         }
     }
@@ -1052,5 +1182,224 @@ mod tests {
         assert!(rep2.shots.iter().all(|s| s.reusable));
         assert_eq!(rep2.reused_frames, 180);
         assert_eq!(rep2.computed_frames, 0);
+    }
+
+    /// Mismo veredicto y mismas muestras que el barrido completo en frío.
+    fn assert_mismo_veredicto(a: &Evaluation, b: &Evaluation) {
+        assert_eq!(a.end_cm, b.end_cm);
+        assert_eq!(a.passed, b.passed, "passed en {}", a.end_cm);
+        assert_eq!(
+            a.first_failure, b.first_failure,
+            "primer fallo en {}",
+            a.end_cm
+        );
+        assert_eq!(a.failed_frames, b.failed_frames, "fallos en {}", a.end_cm);
+        assert_eq!(a.hidden_max_pct, b.hidden_max_pct, "oculto en {}", a.end_cm);
+        assert_eq!(
+            a.reveal_min_pct, b.reveal_min_pct,
+            "revelación en {}",
+            a.end_cm
+        );
+        assert_eq!(
+            a.reveal_min_screen_pct, b.reveal_min_screen_pct,
+            "ocupación en {}",
+            a.end_cm
+        );
+        assert_eq!(a.margin_frames, b.margin_frames, "margen en {}", a.end_cm);
+        assert_eq!(a.viable_from, b.viable_from, "viable en {}", a.end_cm);
+        assert_eq!(a.occluder, b.occluder, "obstáculo en {}", a.end_cm);
+        assert_eq!(
+            a.occluder_px, b.occluder_px,
+            "píxeles tapados en {}",
+            a.end_cm
+        );
+        assert_eq!(a.samples.len(), b.samples.len());
+        assert_eq!(measure_hash(a), measure_hash(b), "muestras en {}", a.end_cm);
+    }
+
+    #[test]
+    fn sai042_plan_con_evaluaciones_conserva_veredictos_del_barrido() {
+        let brief = puerto_brief();
+        brief.validate().unwrap();
+        let (plan, evaluations) = brief.plan_with_evaluations();
+        // Una evaluación por final distinto, alineada con las candidatas.
+        assert_eq!(evaluations.len(), 3);
+        assert_eq!(plan.candidates.len(), 3);
+        for (summary, evaluation) in plan.candidates.iter().zip(&evaluations) {
+            assert_eq!(summary.end_cm, evaluation.end_cm);
+        }
+        assert_eq!(
+            evaluations.iter().map(|e| e.end_cm).collect::<Vec<_>>(),
+            [200, 500, 600]
+        );
+        // Sin el campo `cache` declarado, el plan es el de siempre.
+        let mut con_cache = serde_json::to_value(&plan).unwrap();
+        let totales = con_cache
+            .as_object_mut()
+            .unwrap()
+            .remove("cache")
+            .expect("totales declarados");
+        assert_eq!(
+            totales,
+            json!({"reused_frames": 0, "computed_frames": 360, "rejected_entries": 0})
+        );
+        assert_eq!(con_cache, serde_json::to_value(brief.plan()).unwrap());
+        // Cada evaluación conservada coincide con medirla desde cero.
+        for evaluation in &evaluations {
+            assert_eq!(
+                (
+                    evaluation.cache.reused_frames,
+                    evaluation.cache.computed_frames
+                ),
+                (0, 120)
+            );
+            let fresh = brief.evaluate(evaluation.end_cm);
+            assert_mismo_veredicto(evaluation, &fresh);
+        }
+    }
+
+    #[test]
+    fn sai042_puerto_conserva_recuentos_y_propuesta() {
+        let brief: Brief = serde_json::from_str(include_str!("../examples/puerto.json")).unwrap();
+        let (plan, evaluations) = brief.plan_with_evaluations();
+        assert_eq!(evaluations.len(), 12);
+        let cache = plan.cache.expect("totales del plan");
+        assert_eq!(
+            (
+                cache.reused_frames,
+                cache.computed_frames,
+                cache.rejected_entries
+            ),
+            (0, 1440, 0)
+        );
+        match &plan.patch {
+            Some(Patch::SetCameraEnd { end_cm, .. }) => assert_eq!(*end_cm, 550),
+            None => panic!("Puerto debe proponer 550"),
+        }
+        let by_end = |end: u16| evaluations.iter().find(|e| e.end_cm == end).unwrap();
+        let inicial = by_end(200);
+        assert!(!inicial.passed);
+        assert_eq!(inicial.first_failure, Some((72, "occluded")));
+        let casi = by_end(500);
+        assert!(!casi.passed);
+        assert_eq!(casi.failed_frames, 1);
+        assert_eq!(casi.first_failure, Some((72, "occluded")));
+        assert!(by_end(550).passed);
+        // Contraste puntual con el barrido completo sin conservar nada.
+        for end in [200, 500, 550] {
+            assert_mismo_veredicto(by_end(end), &brief.evaluate(end));
+        }
+    }
+
+    fn payload_from_html(html: &str) -> serde_json::Value {
+        let start = html.find("{\"after\"").expect("carga útil del informe");
+        serde_json::Deserializer::from_str(&html[start..])
+            .into_iter::<serde_json::Value>()
+            .next()
+            .expect("carga útil completa")
+            .unwrap()
+    }
+
+    #[test]
+    fn sai042_write_reutiliza_el_plan_y_no_cambia_veredictos() {
+        // Plano corto para que el informe no renderice 240 fotogramas:
+        // la reutilización que se comprueba es la de las evaluaciones.
+        let brief = Brief {
+            version: 1,
+            shot: "sai042-write".into(),
+            fps: 24,
+            frames: 12,
+            camera_end_cm: 200,
+            candidate_ends_cm: vec![500, 600],
+            keep_hidden_until: 3,
+            max_visible_before_pct: 5,
+            show_from: 6,
+            min_visible_pct: 90,
+            min_screen_pct: 3,
+            preference: None,
+        };
+        brief.validate().unwrap();
+        let dir = temp_dir("sai042-write");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("informe.html");
+        write(&brief, &path.to_string_lossy()).unwrap();
+        let html = std::fs::read_to_string(&path).unwrap();
+        let payload = payload_from_html(&html);
+        // El plan declara la única pasada: 3 finales × 12 fotogramas.
+        assert_eq!(
+            payload["plan"]["cache"],
+            json!({"reused_frames": 0, "computed_frames": 36, "rejected_entries": 0})
+        );
+        let fresh_before = brief.evaluate(200);
+        assert_eq!(
+            payload["before"],
+            serde_json::to_value(&fresh_before).unwrap(),
+            "before es la evaluación del plan, idéntica al barrido completo"
+        );
+        assert_eq!(payload["before"]["samples"].as_array().unwrap().len(), 12);
+        if !payload["after"].is_null() {
+            let end_cm = payload["after"]["end_cm"].as_u64().unwrap() as u16;
+            assert_eq!(
+                payload["after"],
+                serde_json::to_value(brief.evaluate(end_cm)).unwrap(),
+                "after es la evaluación del plan, idéntica al barrido completo"
+            );
+        }
+        // Cada opción se diagnostica desde la evaluación conservada de
+        // su final, igual que si se midiera otra vez.
+        let options = payload["options"].as_array().unwrap();
+        assert_eq!(options.len(), 3);
+        for (option, end_cm) in options.iter().zip([200, 500, 600]) {
+            let fresh = brief.evaluate(end_cm);
+            let expected = diagnostic_frame(&brief, &fresh);
+            assert_eq!(
+                option["frame"].as_u64().unwrap() as u16,
+                expected,
+                "opción {end_cm}"
+            );
+            assert!(!option["image"].as_str().unwrap().is_empty());
+        }
+        for toma in payload["images"].as_array().unwrap() {
+            assert_eq!(toma.as_array().unwrap().len(), 12);
+        }
+        // La ruta de escritura no cambia: destino ocupado, intacto.
+        let err = write(&brief, &path.to_string_lossy())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ya existe"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sai042_compare_muestras_coinciden_con_consulta_directa() {
+        // La memo de la comparación no mezcla revisiones: cada muestra
+        // coincide con la consulta directa (barrido completo) a su
+        // propia revisión, aunque B cambie de cámara entre ambas.
+        let before = abc_film(400);
+        let after = abc_film(500);
+        let report = compare_films(&before, &after).unwrap();
+        assert!(!report.samples.is_empty());
+        for sample in &report.samples {
+            let owner = if sample.revision == "before" {
+                &before
+            } else {
+                &after
+            };
+            let q = owner.query(sample.montage_frame).unwrap();
+            assert_eq!(
+                sample.measurement.visible_px, q.measurement.visible_px,
+                "{} F{}",
+                sample.revision, sample.montage_frame
+            );
+            assert_eq!(sample.measurement.isolated_px, q.measurement.isolated_px);
+            assert_eq!(sample.reason, q.failure);
+            assert_eq!(sample.shot, q.shot);
+        }
+        // Repetir la comparación devuelve el mismo informe.
+        let again = compare_films(&before, &after).unwrap();
+        assert_eq!(
+            serde_json::to_value(&report).unwrap(),
+            serde_json::to_value(&again).unwrap()
+        );
     }
 }

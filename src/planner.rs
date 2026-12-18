@@ -752,7 +752,28 @@ impl Brief {
     pub fn plan_cached(&self, cache: &MeasureCache) -> Plan {
         self.plan_with_cache(Some(cache))
     }
+    /// Como [`Brief::plan`], pero conserva las evaluaciones de la única
+    /// pasada de medición, alineadas con `Plan::candidates` (mismo orden:
+    /// cada final distinto una sola vez). El visor (`lab`) reutiliza estas
+    /// evaluaciones para la cámara inicial, la propuesta y las opciones
+    /// en la misma ejecución, en lugar de volver a medirlas (SAI-042).
+    /// El plan declara en `cache` los totales de esa pasada, con el mismo
+    /// formato que `plan_cached`.
+    pub fn plan_with_evaluations(&self) -> (Plan, Vec<Evaluation>) {
+        let (mut plan, evaluations) = self.plan_inner(None);
+        let mut total = MeasureStats::default();
+        for e in &evaluations {
+            total.reused_frames += e.cache.reused_frames;
+            total.computed_frames += e.cache.computed_frames;
+            total.rejected_entries += e.cache.rejected_entries;
+        }
+        plan.cache = Some(total);
+        (plan, evaluations)
+    }
     fn plan_with_cache(&self, cache: Option<&MeasureCache>) -> Plan {
+        self.plan_inner(cache).0
+    }
+    fn plan_inner(&self, cache: Option<&MeasureCache>) -> (Plan, Vec<Evaluation>) {
         let base_revision = self.revision();
         let ends: BTreeSet<_> = self
             .candidate_ends_cm
@@ -798,15 +819,18 @@ impl Brief {
             PlanDecision::Unsatisfied => best_failure_candidate(self.camera_end_cm, &observations),
             _ => None,
         };
-        Plan {
-            base_revision,
-            status,
-            preference: self.preference,
-            candidates,
-            patch,
-            failure,
-            cache: cache_totals,
-        }
+        (
+            Plan {
+                base_revision,
+                status,
+                preference: self.preference,
+                candidates,
+                patch,
+                failure,
+                cache: cache_totals,
+            },
+            evaluations,
+        )
     }
 }
 
