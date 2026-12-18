@@ -42,11 +42,11 @@
 //! revisión, como en SAI-029.
 //!
 //! **Seam con `autorizacion`.** La API pública de SAI-033 mueve el
-//! libro solo a través de su `ProveedorFalso` concreto, y este
+//! libro solo a través de su `FakeProvider` concreto, y este
 //! incremento no modifica ese módulo. Por eso el envío es una
 //! traducción 1:1 declarada: el adaptador responde primero
 //! (acepta/confirmada/timeout/rechazo previo) y el trámite aplica
-//! ese mismo resultado al libro con un `ProveedorFalso` espejo
+//! ese mismo resultado al libro con un `FakeProvider` espejo
 //! programado en consecuencia, comprobando que el `respuesta_id`
 //! coincide (el simulador deriva `fake-<operacion>-<n>` por
 //! operación aceptada, la misma fórmula de SAI-033). La lógica de
@@ -64,7 +64,7 @@
 //! Si el proveedor declara no tener clave de idempotencia, una
 //! caída tras el envío deja el trámite en
 //! `enviada_incierta_exige_conciliacion`: jamás reenvía; exige
-//! `conciliar_explicita` (que delega en `autorizacion::conciliar`,
+//! `conciliar_explicita` (que delega en `authorization::conciliar`,
 //! una sola aplicación por respuesta) y cualquier reintento exige
 //! una intención nueva con autorización nueva.
 //!
@@ -92,9 +92,9 @@
 //! ambos, el registro se rechaza. Ni siquiera entonces cambia la
 //! naturaleza de *esta* ejecución, que fue simulada. Los importes
 //! se nombran siempre reserva/cotización simulada, nunca cargo.
-use crate::autorizacion::{
-    AlmacenAutorizacion, EstadoOperacion, IdentidadIntencion, MaterialAutorizado, ProveedorFalso,
-    RespuestaProgramada, RespuestaProveedor, ResultadoEnvio, Vigencia,
+use crate::authorization::{
+    AuthorizationStore, AuthorizedMaterial, FakeProvider, IntentionIdentity, OperationState,
+    ProgrammedResponse, ProviderResponse, SendOutcome, Validity,
 };
 use crate::budget::{Amount, BudgetOffer, ComparisonReport, ComparisonRequest, compare};
 use crate::received::{DeclaredProvenance, GuideRef};
@@ -376,7 +376,7 @@ pub struct ResultadoTransporte {
     /// Identificador de trabajo del adaptador.
     pub proveedor_id: String,
     /// Respuesta del proveedor sobre la operación (para conciliar).
-    pub respuesta: RespuestaProveedor,
+    pub respuesta: ProviderResponse,
     /// Ruta local del material entregado, si lo hubo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fuente: Option<PathBuf>,
@@ -386,7 +386,7 @@ pub struct ResultadoTransporte {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResultadoEnvioTransporte {
     /// Aceptó y confirmó en la misma llamada, con su respuesta.
-    Confirmada(RespuestaProveedor),
+    Confirmada(ProviderResponse),
     /// Aceptó sin respuesta al cliente (timeout tras aceptar): el
     /// trabajo existe en el proveedor pero su resultado solo puede
     /// saberse consultando/conciliando.
@@ -394,7 +394,7 @@ pub enum ResultadoEnvioTransporte {
         /// Identificador de trabajo devuelto al aceptar.
         proveedor_id: String,
         /// Respuesta tardía que una consulta posterior entregará.
-        respuesta_tardia: RespuestaProveedor,
+        respuesta_tardia: ProviderResponse,
     },
     /// Aceptó y el resultado estará listo tras más consultas:
     /// poleo normal, no una caída.
@@ -478,7 +478,7 @@ pub struct EnvioTransporteRegistrado {
 #[derive(Clone, Debug)]
 struct TrabajoSimulado {
     proveedor_id: String,
-    respuesta: RespuestaProveedor,
+    respuesta: ProviderResponse,
     consultas_restantes: u32,
     fuente: Option<PathBuf>,
 }
@@ -544,7 +544,7 @@ impl SimuladorTransporte {
         &mut self,
         sobre: &SobreTransporte,
         consultas_restantes: u32,
-    ) -> (String, RespuestaProveedor) {
+    ) -> (String, ProviderResponse) {
         // La misma fórmula de SAI-033 por operación aceptada, para
         // que la traducción al libro coincida en el respuesta_id.
         let n = self
@@ -554,10 +554,10 @@ impl SimuladorTransporte {
             .count()
             + 1;
         let proveedor_id = format!("sim-{}-{n}", sobre.operacion_id);
-        let respuesta = RespuestaProveedor {
-            respuesta_id: format!("fake-{}-{n}", sobre.operacion_id),
-            operacion_id: sobre.operacion_id.clone(),
-            resultado: crate::autorizacion::ResultadoProveedor::Confirmada,
+        let respuesta = ProviderResponse {
+            response_id: format!("fake-{}-{n}", sobre.operacion_id),
+            operation_id: sobre.operacion_id.clone(),
+            outcome: crate::authorization::ProviderOutcome::Confirmed,
         };
         self.envios.push(EnvioTransporteRegistrado {
             proveedor_id: proveedor_id.clone(),
@@ -611,7 +611,7 @@ impl AdaptadorTransporte for SimuladorTransporte {
         let trabajo = self.trabajos.iter_mut().find(|t| {
             consulta.proveedor_id.as_deref() == Some(t.proveedor_id.as_str())
                 || (consulta.proveedor_id.is_none()
-                    && t.respuesta.operacion_id == consulta.operacion_id)
+                    && t.respuesta.operation_id == consulta.operacion_id)
         });
         let Some(trabajo) = trabajo else {
             return EstadoConsultaTransporte::NoEncontrada;
@@ -655,11 +655,11 @@ pub struct MaterialDeclarado {
 impl MaterialDeclarado {
     /// El mismo material como material autorizado de SAI-033 (sin
     /// la clasificación, que es del guardián y no de la identidad).
-    pub fn autorizado(&self) -> MaterialAutorizado {
-        MaterialAutorizado {
-            identificador: self.identificador.clone(),
+    pub fn autorizado(&self) -> AuthorizedMaterial {
+        AuthorizedMaterial {
+            identifier: self.identificador.clone(),
             blake3_hex: self.blake3_hex.clone(),
-            tamano_bytes: self.tamano_bytes,
+            size_bytes: self.tamano_bytes,
         }
     }
 }
@@ -698,7 +698,7 @@ pub struct EntradasTramite {
     /// Cuenta de destino como identificador opaco (nunca credencial).
     pub cuenta_destino_id: String,
     /// Ventana de vigencia de la intención.
-    pub vigencia: Vigencia,
+    pub vigencia: Validity,
     /// Permiso de envío del perfil (idéntico al de la intención).
     pub permiso_envio: bool,
     /// Si hay credenciales declaradas para un adaptador real. Es
@@ -712,20 +712,20 @@ pub struct EntradasTramite {
     pub procedencia: DeclaredProvenance,
 }
 impl EntradasTramite {
-    fn intencion(&self) -> IdentidadIntencion {
-        IdentidadIntencion {
-            trabajo_id: self.oferta.job_id.clone(),
+    fn intencion(&self) -> IntentionIdentity {
+        IntentionIdentity {
+            job_id: self.oferta.job_id.clone(),
             base_revision: self.base_revision.clone(),
-            identidad_cotizada: self.oferta.identity.clone(),
-            materiales: self
+            quoted_identity: self.oferta.identity.clone(),
+            materials: self
                 .materiales
                 .iter()
                 .map(MaterialDeclarado::autorizado)
                 .collect(),
-            importe: self.importe.clone(),
-            cuenta_destino_id: self.cuenta_destino_id.clone(),
-            vigencia: self.vigencia.clone(),
-            permiso_envio: self.permiso_envio,
+            amount: self.importe.clone(),
+            destination_account_id: self.cuenta_destino_id.clone(),
+            validity: self.vigencia.clone(),
+            send_permission: self.permiso_envio,
         }
     }
     fn validar(&self) -> Result<(), TramiteError> {
@@ -961,7 +961,7 @@ pub struct EstadoPersistido {
     pub generaciones_transporte: u64,
     /// Consultas registradas en el adaptador por este trámite.
     pub consultas_transporte: u64,
-    /// Llamadas reales al `ProveedorFalso` espejo del libro.
+    /// Llamadas reales al `FakeProvider` espejo del libro.
     pub llamadas_espejo_libro: u64,
     /// Si el adaptador declaró clave de idempotencia al enviar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1185,7 +1185,7 @@ impl Tramite {
         let intencion = entradas.intencion();
         let estado = EstadoPersistido {
             schema: SCHEMA_ESTADO.to_string(),
-            operacion_base_id: crate::autorizacion::operacion_id_para(&intencion),
+            operacion_base_id: crate::authorization::operation_id_for(&intencion),
             operacion_id: None,
             proveedor_id: None,
             respuesta_id: None,
@@ -1592,7 +1592,7 @@ impl Tramite {
     /// libro (vigencia, saldo) detiene el trámite aquí registrado.
     pub fn autorizar(
         &mut self,
-        almacen: &AlmacenAutorizacion,
+        almacen: &AuthorizationStore,
     ) -> Result<InformeTramite, TramiteError> {
         self.exigir_fase(&[FASE_PRESUPUESTO_OK], "autorizar")?;
         let entradas = self.entradas()?;
@@ -1637,7 +1637,7 @@ impl Tramite {
         let fecha = entradas.fecha.clone();
         self.estado.referencias_sin_clasificar = sin_clasificar;
         let resultado = almacen
-            .autorizar(&cliente_id, &intencion, &fecha)
+            .authorize(&cliente_id, &intencion, &fecha)
             .map_err(|e| TramiteError::new(e.code, e.message));
         let resultado = match resultado {
             Ok(r) => r,
@@ -1646,9 +1646,9 @@ impl Tramite {
                 return self.detener(FASE_DETENIDA_AUTORIZACION, motivo);
             }
         };
-        self.estado.operacion_id = Some(resultado.operacion.operacion_id.clone());
-        self.estado.importe_reservado = Some(resultado.operacion.importe_reservado.clone());
-        self.estado.sobre = Some(self.sobre_desde_plan(&resultado.operacion.operacion_id)?);
+        self.estado.operacion_id = Some(resultado.operation.operation_id.clone());
+        self.estado.importe_reservado = Some(resultado.operation.reserved_amount.clone());
+        self.estado.sobre = Some(self.sobre_desde_plan(&resultado.operation.operation_id)?);
         self.estado.fase = FASE_AUTORIZADA.to_string();
         self.estado.motivo_detenido = None;
         self.persistir()?;
@@ -1656,7 +1656,7 @@ impl Tramite {
     }
 
     /// Aplica al libro de autorización el resultado ya obtenido del
-    /// adaptador, con un `ProveedorFalso` espejo programado en
+    /// adaptador, con un `FakeProvider` espejo programado en
     /// consecuencia (ver la nota de cabecera sobre el seam). Las
     /// llamadas reales al espejo se cuentan en el estado; las
     /// denegaciones del cortafuegos no llaman a ningún doble y
@@ -1664,31 +1664,31 @@ impl Tramite {
     /// adaptador, es un error interno nombrado, nunca un silencio.
     fn aplicar_en_libro(
         &mut self,
-        almacen: &AlmacenAutorizacion,
+        almacen: &AuthorizationStore,
         cliente_id: &str,
         fecha: &str,
         operacion_id: &str,
         outcome: &ResultadoEnvioTransporte,
     ) -> Result<(), TramiteError> {
-        let mut falso = ProveedorFalso::nuevo();
+        let mut falso = FakeProvider::new();
         match outcome {
-            ResultadoEnvioTransporte::Confirmada(_) => falso.programar(RespuestaProgramada::Exito),
+            ResultadoEnvioTransporte::Confirmada(_) => falso.schedule(ProgrammedResponse::Success),
             ResultadoEnvioTransporte::TimeoutTrasAceptar { .. }
             | ResultadoEnvioTransporte::Pendiente { .. } => {
-                falso.programar(RespuestaProgramada::TimeoutTrasEnvio)
+                falso.schedule(ProgrammedResponse::TimeoutAfterSend)
             }
             ResultadoEnvioTransporte::RechazadaPrevia => {}
         }
-        let resultado = almacen.enviar(cliente_id, operacion_id, fecha, &mut falso);
-        self.estado.llamadas_espejo_libro += falso.llamadas() as u64;
+        let resultado = almacen.send(cliente_id, operacion_id, fecha, &mut falso);
+        self.estado.llamadas_espejo_libro += falso.calls() as u64;
         let resultado = resultado.map_err(|e| TramiteError::new(e.code, e.message))?;
         let esperada = match outcome {
-            ResultadoEnvioTransporte::Confirmada(r) => Some(r.respuesta_id.as_str()),
+            ResultadoEnvioTransporte::Confirmada(r) => Some(r.response_id.as_str()),
             _ => None,
         };
         let aplicada = match &resultado {
-            ResultadoEnvio::Confirmada(r) | ResultadoEnvio::YaConfirmada(r) => {
-                Some(r.respuesta_id.as_str())
+            SendOutcome::Confirmed(r) | SendOutcome::AlreadyConfirmed(r) => {
+                Some(r.response_id.as_str())
             }
             _ => None,
         };
@@ -1715,7 +1715,7 @@ impl Tramite {
     /// libro. Reenviar tras un envío aceptado se deniega siempre.
     pub fn enviar(
         &mut self,
-        almacen: &AlmacenAutorizacion,
+        almacen: &AuthorizationStore,
         adaptador: &mut dyn AdaptadorTransporte,
     ) -> Result<InformeTramite, TramiteError> {
         if matches!(
@@ -1748,15 +1748,15 @@ impl Tramite {
                 "sin_credenciales_declaradas".to_string(),
             );
         }
-        if !entradas.permiso_envio || !entradas.vigencia.contiene(&entradas.fecha) {
-            let mut falso = ProveedorFalso::nuevo();
-            let denegacion = almacen.enviar(
+        if !entradas.permiso_envio || !entradas.vigencia.contains(&entradas.fecha) {
+            let mut falso = FakeProvider::new();
+            let denegacion = almacen.send(
                 &entradas.cliente_id,
                 &operacion_id,
                 &entradas.fecha,
                 &mut falso,
             );
-            self.estado.llamadas_espejo_libro += falso.llamadas() as u64;
+            self.estado.llamadas_espejo_libro += falso.calls() as u64;
             let motivo = match denegacion {
                 Err(e) => e.code.to_string(),
                 Ok(_) => "envio_detenido_en_cortafuegos".to_string(),
@@ -1776,7 +1776,7 @@ impl Tramite {
         self.estado.generaciones_transporte += 1;
         match &outcome {
             ResultadoEnvioTransporte::Confirmada(r) => {
-                self.estado.respuesta_id = Some(r.respuesta_id.clone());
+                self.estado.respuesta_id = Some(r.response_id.clone());
                 self.estado.proveedor_id = None;
             }
             ResultadoEnvioTransporte::TimeoutTrasAceptar {
@@ -1784,7 +1784,7 @@ impl Tramite {
                 respuesta_tardia,
             } => {
                 self.estado.proveedor_id = Some(proveedor_id.clone());
-                self.estado.respuesta_id = Some(respuesta_tardia.respuesta_id.clone());
+                self.estado.respuesta_id = Some(respuesta_tardia.response_id.clone());
             }
             ResultadoEnvioTransporte::Pendiente { proveedor_id, .. } => {
                 self.estado.proveedor_id = Some(proveedor_id.clone());
@@ -1822,13 +1822,13 @@ impl Tramite {
 
     /// Conciliación explícita de una caída tras el envío: consulta
     /// el resultado tardío una vez y lo aplica al libro vía
-    /// `autorizacion::conciliar` (la primera aplicación manda; la
+    /// `authorization::conciliar` (la primera aplicación manda; la
     /// misma respuesta no duplica cargo ni liberación). Solo vale
     /// desde `enviada_incierta_exige_conciliacion`, haya o no clave
     /// de idempotencia declarada. No reenvía nada.
     pub fn conciliar_explicita(
         &mut self,
-        almacen: &AlmacenAutorizacion,
+        almacen: &AuthorizationStore,
         adaptador: &mut dyn AdaptadorTransporte,
     ) -> Result<InformeTramite, TramiteError> {
         self.exigir_fase(&[FASE_ENVIADA_INCIERTA], "conciliar_explicita")?;
@@ -1842,7 +1842,7 @@ impl Tramite {
             EstadoConsultaTransporte::Pendiente { .. } => {
                 self.persistir()?;
                 Err(TramiteError::new(
-                    crate::autorizacion::ESTADO_INCIERTO,
+                    crate::authorization::UNCERTAIN_STATE,
                     "El resultado tardío aún no está listo en el adaptador: la operación sigue incierta y exige conciliación cuando lo esté",
                 ))
             }
@@ -1855,23 +1855,23 @@ impl Tramite {
             }
             EstadoConsultaTransporte::Lista(resultado) => {
                 let conciliacion = almacen
-                    .conciliar(&cliente_id, &operacion_id, &resultado.respuesta, &fecha)
+                    .reconcile(&cliente_id, &operacion_id, &resultado.respuesta, &fecha)
                     .map_err(|e| TramiteError::new(e.code, e.message))?;
-                if !conciliacion.aplicada {
-                    self.estado.fase = match conciliacion.operacion.estado {
-                        EstadoOperacion::Confirmada => FASE_CONCILIADA.to_string(),
+                if !conciliacion.applied {
+                    self.estado.fase = match conciliacion.operation.state {
+                        OperationState::Confirmed => FASE_CONCILIADA.to_string(),
                         _ => self.estado.fase.clone(),
                     };
                     self.persistir()?;
                     return Err(TramiteError::new(
-                        conciliacion.motivo,
+                        conciliacion.reason,
                         format!(
                             "La respuesta ya estaba aplicada ({}) o no corresponde a una incierta: conciliar dos veces no cambia el libro",
-                            conciliacion.motivo
+                            conciliacion.reason
                         ),
                     ));
                 }
-                self.estado.respuesta_id = Some(resultado.respuesta.respuesta_id.clone());
+                self.estado.respuesta_id = Some(resultado.respuesta.response_id.clone());
                 self.estado.proveedor_id = Some(resultado.proveedor_id.clone());
                 self.estado.fuente_resultado =
                     resultado.fuente.as_ref().map(|p| p.display().to_string());
@@ -1891,7 +1891,7 @@ impl Tramite {
     /// reenviar (límite de recuperación tras un reinicio completo).
     pub fn consultar_hasta_listo(
         &mut self,
-        almacen: &AlmacenAutorizacion,
+        almacen: &AuthorizationStore,
         adaptador: &mut dyn AdaptadorTransporte,
         max_consultas: u32,
     ) -> Result<InformeTramite, TramiteError> {
@@ -1928,19 +1928,19 @@ impl Tramite {
                 EstadoConsultaTransporte::Lista(resultado) => {
                     if incierto_al_listar {
                         let conciliacion = almacen
-                            .conciliar(&cliente_id, &operacion_id, &resultado.respuesta, &fecha)
+                            .reconcile(&cliente_id, &operacion_id, &resultado.respuesta, &fecha)
                             .map_err(|e| TramiteError::new(e.code, e.message))?;
-                        if !conciliacion.aplicada && conciliacion.motivo == "respuesta_duplicada" {
+                        if !conciliacion.applied && conciliacion.reason == "respuesta_duplicada" {
                             // Ya conciliada antes (p. ej. tras un
                             // reinicio): el resultado sigue utilizable.
-                        } else if !conciliacion.aplicada {
+                        } else if !conciliacion.applied {
                             return Err(TramiteError::new(
-                                conciliacion.motivo,
+                                conciliacion.reason,
                                 "La respuesta del adaptador no se pudo aplicar a una operación incierta",
                             ));
                         }
                     }
-                    self.estado.respuesta_id = Some(resultado.respuesta.respuesta_id.clone());
+                    self.estado.respuesta_id = Some(resultado.respuesta.response_id.clone());
                     self.estado.proveedor_id = Some(resultado.proveedor_id.clone());
                     self.estado.fuente_resultado =
                         resultado.fuente.as_ref().map(|p| p.display().to_string());
@@ -2043,7 +2043,7 @@ impl Tramite {
             || autorizacion.alcance.trim().is_empty()
         {
             return Err(TramiteError::new(
-                crate::autorizacion::INVALID_ARGUMENT,
+                crate::authorization::INVALID_ARGUMENT,
                 "La autorización independiente está incompleta (quién, cuándo y alcance)",
             ));
         }
@@ -2073,7 +2073,7 @@ impl Tramite {
     /// `Err`. No concilia caídas: eso exige `conciliar_explicita`.
     pub fn ejecutar_completo(
         &mut self,
-        almacen: &AlmacenAutorizacion,
+        almacen: &AuthorizationStore,
         adaptador: &mut dyn AdaptadorTransporte,
         max_consultas: u32,
     ) -> Result<InformeTramite, TramiteError> {
@@ -2107,7 +2107,7 @@ fn compared_status(report: &crate::received::CompareReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::autorizacion::{RespuestaProveedor as RespProv, ResultadoProveedor};
+    use crate::authorization::{ProviderOutcome, ProviderResponse as RespProv};
     use crate::budget::{Concept, Scenario, simulated_offer};
     use crate::request::{
         AspectReference, Control, DeclaredDuration, FractionPolicy, Mode, MotionReference,
@@ -2265,9 +2265,9 @@ mod tests {
             ],
             importe,
             cuenta_destino_id: "cuenta-tesoro-42".to_string(),
-            vigencia: Vigencia {
-                desde: "2026-12-01".to_string(),
-                hasta: "2026-12-31".to_string(),
+            vigencia: Validity {
+                from: "2026-12-01".to_string(),
+                to: "2026-12-31".to_string(),
             },
             permiso_envio: true,
             credenciales_declaradas: true,
@@ -2283,8 +2283,8 @@ mod tests {
         }
     }
 
-    fn almacen_en(dir: &Path) -> AlmacenAutorizacion {
-        AlmacenAutorizacion::abrir(
+    fn almacen_en(dir: &Path) -> AuthorizationStore {
+        AuthorizationStore::open(
             dir.join("libro"),
             Amount {
                 amount_value: 1000,
@@ -2294,7 +2294,7 @@ mod tests {
         .unwrap()
     }
 
-    fn hasta_autorizada(tramite: &mut Tramite, almacen: &AlmacenAutorizacion) {
+    fn hasta_autorizada(tramite: &mut Tramite, almacen: &AuthorizationStore) {
         let informe = tramite.prepare().unwrap();
         assert_eq!(informe.fase, FASE_PREPARADA, "{informe:?}");
         let informe = tramite.evaluar_presupuesto().unwrap();
@@ -2330,7 +2330,7 @@ mod tests {
         simulador.resultado_para_proximo_envio(&resultado);
         let mut tramite = Tramite::nuevo(dir.join("tramite"), entradas_base(&dir, &guia)).unwrap();
         hasta_autorizada(&mut tramite, &almacen);
-        let comprometido = almacen.comprometido().unwrap();
+        let comprometido = almacen.committed().unwrap();
         assert_eq!(comprometido.amount_value, 160);
         assert_eq!(comprometido.unit, "creditos");
 
@@ -2437,10 +2437,10 @@ mod tests {
         assert_eq!(informe.cargas_transporte, 1);
         assert_eq!(informe.generaciones_transporte, 1);
         assert_eq!(informe.llamadas_espejo_libro, 1);
-        let libro = almacen.estado_actual().unwrap();
-        assert_eq!(libro.operaciones.len(), 1);
-        assert_eq!(libro.operaciones[0].estado, EstadoOperacion::Confirmada);
-        assert_eq!(libro.comprometido_cantidad(), 160);
+        let libro = almacen.current_state().unwrap();
+        assert_eq!(libro.operations.len(), 1);
+        assert_eq!(libro.operations[0].state, OperationState::Confirmed);
+        assert_eq!(libro.committed_amount(), 160);
         let informe_json = serde_json::to_string(&informe).unwrap();
         assert!(informe_json.contains("contrato_simulado"), "{informe_json}");
         assert!(informe_json.contains("sin_verificar"), "{informe_json}");
@@ -2487,8 +2487,8 @@ mod tests {
             let informe = tramite.enviar(&almacen, &mut simulador).unwrap();
             assert_eq!(informe.fase, FASE_ENVIADA_PENDIENTE, "{informe:?}");
             assert_eq!(
-                almacen.estado_actual().unwrap().operaciones[0].estado,
-                EstadoOperacion::EnviadaIncierta
+                almacen.current_state().unwrap().operations[0].state,
+                OperationState::SentUncertain
             );
             (
                 informe.autorizacion.operacion_id.clone().unwrap(),
@@ -2522,8 +2522,8 @@ mod tests {
         assert_eq!(simulador.cargas(), 1);
         assert_eq!(informe.primer_desvio, None);
         assert_eq!(
-            almacen.estado_actual().unwrap().operaciones[0].estado,
-            EstadoOperacion::Confirmada
+            almacen.current_state().unwrap().operations[0].state,
+            OperationState::Confirmed
         );
 
         // Límite declarado: un simulador nuevo (otro proceso) no
@@ -2566,15 +2566,15 @@ mod tests {
             "el sobre existe pero nunca salió"
         );
         assert_eq!(simulador.envios().len(), 0);
-        let libro = almacen.estado_actual().unwrap();
-        assert_eq!(libro.operaciones[0].estado, EstadoOperacion::Reservada);
+        let libro = almacen.current_state().unwrap();
+        assert_eq!(libro.operations[0].state, OperationState::Reserved);
         assert!(
             libro
-                .denegaciones
+                .denials
                 .iter()
-                .any(|d| d.motivo == "sin_permiso_envio"),
+                .any(|d| d.reason == "sin_permiso_envio"),
             "{:?}",
-            libro.denegaciones
+            libro.denials
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2601,9 +2601,9 @@ mod tests {
         );
         assert_eq!((simulador.cargas(), simulador.generaciones()), (0, 0));
         assert_eq!(informe.llamadas_espejo_libro, 0);
-        let libro = almacen.estado_actual().unwrap();
-        assert_eq!(libro.operaciones[0].estado, EstadoOperacion::Reservada);
-        assert!(libro.denegaciones.is_empty(), "{:?}", libro.denegaciones);
+        let libro = almacen.current_state().unwrap();
+        assert_eq!(libro.operations[0].state, OperationState::Reserved);
+        assert!(libro.denials.is_empty(), "{:?}", libro.denials);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2632,9 +2632,9 @@ mod tests {
                 .contains(&"oferta_caducada".to_string())
         );
         assert_eq!((simulador.cargas(), simulador.generaciones()), (0, 0));
-        let libro = almacen.estado_actual().unwrap();
-        assert!(libro.operaciones.is_empty());
-        assert_eq!(libro.comprometido_cantidad(), 0);
+        let libro = almacen.current_state().unwrap();
+        assert!(libro.operations.is_empty());
+        assert_eq!(libro.committed_amount(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2677,7 +2677,7 @@ mod tests {
             assert_eq!(informe.preparacion.efectos_cargas, 0);
             assert_eq!(informe.preparacion.efectos_generaciones, 0);
             assert_eq!((simulador.cargas(), simulador.generaciones()), (0, 0));
-            assert!(almacen.estado_actual().unwrap().operaciones.is_empty());
+            assert!(almacen.current_state().unwrap().operations.is_empty());
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
@@ -2711,13 +2711,10 @@ mod tests {
         assert_eq!(proveedor_id, format!("sim-{op_id}-1"));
         assert_eq!(respuesta_id, format!("fake-{op_id}-1"));
         assert_eq!((simulador.cargas(), simulador.generaciones()), (1, 1));
-        let libro = almacen.estado_actual().unwrap();
-        assert_eq!(
-            libro.operaciones[0].estado,
-            EstadoOperacion::EnviadaIncierta
-        );
-        assert_eq!(libro.comprometido_cantidad(), 160);
-        let asientos_incierta = libro.asientos.len();
+        let libro = almacen.current_state().unwrap();
+        assert_eq!(libro.operations[0].state, OperationState::SentUncertain);
+        assert_eq!(libro.committed_amount(), 160);
+        let asientos_incierta = libro.entries.len();
 
         // Sin conciliación no hay reenvío: denegado, conteos intactos.
         let error = tramite.enviar(&almacen, &mut simulador).unwrap_err();
@@ -2729,10 +2726,10 @@ mod tests {
             .unwrap();
         assert_eq!(informe.fase, FASE_CONCILIADA, "{informe:?}");
         assert!(!informe.exige_conciliacion);
-        let libro = almacen.estado_actual().unwrap();
-        assert_eq!(libro.operaciones[0].estado, EstadoOperacion::Confirmada);
-        assert_eq!(libro.comprometido_cantidad(), 160);
-        let asientos_confirmada = libro.asientos.len();
+        let libro = almacen.current_state().unwrap();
+        assert_eq!(libro.operations[0].state, OperationState::Confirmed);
+        assert_eq!(libro.committed_amount(), 160);
+        let asientos_confirmada = libro.entries.len();
         assert!(asientos_confirmada > asientos_incierta);
 
         // Segunda conciliación del trámite: rechazada, libro intacto.
@@ -2742,20 +2739,20 @@ mod tests {
         assert_eq!(error.code, TRANSICION_INVALIDA, "{error}");
         // Y en el libro, la misma respuesta es un no-op duplicado.
         let misma = RespProv {
-            respuesta_id: respuesta_id.clone(),
-            operacion_id: op_id.clone(),
-            resultado: ResultadoProveedor::Confirmada,
+            response_id: respuesta_id.clone(),
+            operation_id: op_id.clone(),
+            outcome: ProviderOutcome::Confirmed,
         };
         let duplicada = almacen
-            .conciliar("cliente-tramite-036", &op_id, &misma, "2026-12-18")
+            .reconcile("cliente-tramite-036", &op_id, &misma, "2026-12-18")
             .unwrap();
-        assert!(!duplicada.aplicada);
-        assert_eq!(duplicada.motivo, "respuesta_duplicada");
+        assert!(!duplicada.applied);
+        assert_eq!(duplicada.reason, "respuesta_duplicada");
         assert_eq!(
-            almacen.estado_actual().unwrap().asientos.len(),
+            almacen.current_state().unwrap().entries.len(),
             asientos_confirmada
         );
-        assert_eq!(almacen.comprometido().unwrap().amount_value, 160);
+        assert_eq!(almacen.committed().unwrap().amount_value, 160);
 
         // Enviar de nuevo sin autorización nueva: denegado también.
         let error = tramite.enviar(&almacen, &mut simulador).unwrap_err();
@@ -2911,7 +2908,7 @@ mod tests {
             Some("referencia_reveladora:aspecto-puerto-escena")
         );
         assert_eq!((simulador.cargas(), simulador.generaciones()), (0, 0));
-        assert!(almacen.estado_actual().unwrap().operaciones.is_empty());
+        assert!(almacen.current_state().unwrap().operations.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

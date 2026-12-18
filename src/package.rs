@@ -1180,7 +1180,7 @@ pub fn run_validate(
             ));
         }
     }
-    // Vigencia: sin revisión esperada queda declarada sin verificar.
+    // Validity: sin revisión esperada queda declarada sin verificar.
     let freshness = match expected_revision {
         None => "unverified",
         Some(expected) if expected == manifest.revision => "current",

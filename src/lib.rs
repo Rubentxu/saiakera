@@ -42,7 +42,7 @@
 //!   ([`modulos::resolver`]).
 //! - [`planner`]: el encargo de un plano (`Brief`) y su revisión.
 //! - [`scene`]: la geometría de Puerto y el sujeto medible.
-pub mod autorizacion;
+pub mod authorization;
 pub mod budget;
 pub mod diagnose;
 pub mod film;
