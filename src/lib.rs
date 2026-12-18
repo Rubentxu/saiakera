@@ -50,6 +50,7 @@
 //! - [`project`] (SAI-053): portable `init`/`demo` scaffolding
 //!   from examples embedded in the binary (SAI-052's sibling
 //!   discovery surface, extended with `init` and `demo`).
+pub mod academy;
 pub mod authorization;
 pub mod budget;
 pub mod cinematic_project;
