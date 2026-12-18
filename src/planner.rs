@@ -1,23 +1,23 @@
-//! El contrato no acepta cambios de umbrales a través de un parche.
+//! The contract does not accept threshold changes through a patch.
 use crate::scene::{H, Layout, Surface, View, W};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Reutilización local de medidas opacas por escena, vista y fotograma
-/// (SAI-019): clave geométrica separada de la revisión de autoría y de la
-/// huella de la regla.
+/// Local reuse of opaque measures per scene, view and frame
+/// (SAI-019): geometric key separate from the authorship revision and
+/// the rule hash.
 pub mod measure_cache;
 pub use measure_cache::{MeasureCache, MeasureStats};
 
-/// Preferencia que la dirección declara al elegir entre candidatas válidas.
+/// Preference the direction declares when choosing among valid candidates.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Preference {
-    /// Recorrido mínimo: la candidata válida más cercana al final original.
+    /// Minimum travel: the valid candidate closest to the original end.
     MinimalTravel,
-    /// Margen de un fotograma: la candidata válida que conserva la revelación
-    /// aunque la revelación se adelante un fotograma.
+    /// One-frame margin: the valid candidate keeping the reveal even if the
+    /// reveal moves one frame earlier.
     OneFrameMargin,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -29,15 +29,15 @@ pub struct Brief {
     pub frames: u16,
     pub camera_end_cm: u16,
     pub candidate_ends_cm: Vec<u16>,
-    /// Intervalo oculto [0, keep_hidden_until).
+    /// Hidden interval [0, keep_hidden_until).
     pub keep_hidden_until: u16,
     pub max_visible_before_pct: u8,
-    /// Intervalo de revelación [show_from, frames).
+    /// Reveal interval [show_from, frames).
     pub show_from: u16,
     pub min_visible_pct: u8,
     pub min_screen_pct: u8,
-    /// Preferencia de selección entre las candidatas válidas. Si no se declara,
-    /// se aplica el desempate v1: la válida más cercana al final original.
+    /// Selection preference among valid candidates. If none is declared,
+    /// the v1 tie-break applies: the valid one closest to the original end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preference: Option<Preference>,
 }
@@ -50,30 +50,30 @@ pub enum Patch {
         end_cm: u16,
     },
 }
-/// Estado geométrico del sujeto en un fotograma. El orden refleja la
-/// gravedad del hecho: sin sujeto, tapado, recortado, tapado en parte, libre.
+/// Geometric state of the subject in a frame. The order reflects the
+/// gravity of the fact: no subject, covered, clipped, partly covered, free.
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Diagnostic {
-    /// El sujeto no se proyecta en el fotograma.
+    /// The subject is not projected in the frame.
     NoSubject,
-    /// El sujeto está completamente tapado.
+    /// The subject is fully covered.
     Covered,
-    /// El sujeto toca el borde del fotograma.
+    /// The subject touches the frame edge.
     Clipped,
-    /// Una parte del sujeto queda tapada.
+    /// Part of the subject stays covered.
     Partial,
-    /// El sujeto se ve entero y sin recorte.
+    /// The subject is seen whole and unclipped.
     Clear,
 }
-/// Identificación de la primitiva opaca que tapa al sujeto.
+/// Identification of the opaque primitive covering the subject.
 #[derive(Debug, Serialize, Clone, Copy)]
 pub struct Occlusion {
-    /// Identificador de la primitiva que tapa.
+    /// Identifier of the covering primitive.
     pub by: &'static str,
-    /// Profundidad del punto tapado más cercano a la cámara, en centímetros.
+    /// Depth of the covered point closest to the camera, in centimeters.
     pub depth_cm: u32,
-    /// Píxeles del sujeto tapados por esa primitiva.
+    /// Subject pixels covered by that primitive.
     pub px: u32,
 }
 #[derive(Debug, Serialize, Clone, Copy)]
@@ -82,9 +82,9 @@ pub struct Measurement {
     pub isolated_px: u32,
     pub visible_px: u32,
     pub clipped: bool,
-    /// Estado geométrico del sujeto en el fotograma.
+    /// Geometric state of the subject in the frame.
     pub diagnostic: Diagnostic,
-    /// Qué tapa al sujeto en el fotograma, si algo lo tapa.
+    /// What covers the subject in the frame, if anything covers it.
     pub occlusion: Option<Occlusion>,
 }
 impl Measurement {
@@ -103,12 +103,12 @@ impl Measurement {
         )
     }
 }
-/// Motivo de fallo de un fotograma bajo una ventana oculta y una de
-/// revelación expresadas en el reloj que manda en `at`.
+/// Failure reason of a frame under a hidden window and a reveal window
+/// expressed on the clock ruling in `at`.
 ///
-/// En v1 el reloj es el fotograma del plano. El montaje pasa el fotograma
-/// de mundo o de salida, según el reloj declarado en sus reglas, sin
-/// cambiar la regla geométrica.
+/// In v1 the clock is the shot frame. The assembly passes the world or
+/// output frame, per the clock declared in its rules, without changing
+/// the geometric rule.
 pub fn failure_at(
     m: &Measurement,
     at: u32,
@@ -142,24 +142,24 @@ pub struct Evaluation {
     pub failed_frames: u16,
     pub hidden_max_pct: f64,
     pub reveal_min_pct: f64,
-    /// Fotograma donde se alcanza el mínimo de visibilidad de la revelación.
+    /// Frame where the reveal visibility minimum is reached.
     pub reveal_min_pct_frame: u16,
     pub reveal_min_screen_pct: f64,
-    /// Fotograma donde se alcanza la ocupación mínima de la revelación.
+    /// Frame where the reveal occupation minimum is reached.
     pub reveal_min_screen_pct_frame: u16,
-    /// Fotogramas que la revelación puede adelantarse sin romper el contrato.
+    /// Frames the reveal may move earlier without breaking the contract.
     pub margin_frames: u16,
-    /// Fotograma desde el que la revelación sería viable si se desplazara el
-    /// plazo. Alternativa temporal: no entra en el parche de cámara.
+    /// Frame from which the reveal would be viable if the deadline moved.
+    /// Temporal alternative: it does not enter the camera patch.
     pub viable_from: Option<u16>,
-    /// Qué tapa al sujeto en el primer fotograma fallido.
+    /// What covers the subject in the first failed frame.
     pub first_failure_occlusion: Option<Occlusion>,
-    /// Primitiva que tapa más píxeles en todo el plano.
+    /// Primitive covering most pixels in the whole shot.
     pub occluder: Option<&'static str>,
-    /// Píxeles tapados por esa primitiva en todo el plano.
+    /// Pixels covered by that primitive in the whole shot.
     pub occluder_px: u32,
-    /// Reutilización de medidas en esta evaluación. Sin caché, todo el
-    /// plano cuenta como recalculado y nada como reutilizado.
+    /// Measure reuse in this evaluation. With no cache, the whole shot counts
+    /// as recomputed and nothing as reused.
     pub cache: MeasureStats,
     pub samples: Vec<Measurement>,
 }
@@ -167,29 +167,29 @@ pub struct Evaluation {
 pub struct Plan {
     pub base_revision: String,
     pub status: &'static str,
-    /// Preferencia aplicada, si la escena la declara.
+    /// Applied preference, if the scene declares one.
     pub preference: Option<Preference>,
     pub candidates: Vec<Summary>,
     pub patch: Option<Patch>,
-    /// Mejor explicación de fallo cuando ninguna candidata cumple.
+    /// Best failure explanation when no candidate passes.
     pub failure: Option<Failure>,
-    /// Totales de reutilización de medidas sumados sobre todas las
-    /// candidatas. Solo aparece si el plan se pidió con caché; sin
-    /// ella el informe es el de siempre, sin este campo.
+    /// Measure reuse totals summed over all candidates. Only appears if the
+    /// plan was requested with cache; without it the report is the usual one,
+    /// without this field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<MeasureStats>,
 }
-/// Mejor explicación de fallo de un conjunto de candidatas sin solución.
+/// Best failure explanation of a set of candidates with no solution.
 #[derive(Serialize)]
 pub struct Failure {
-    /// Candidata que más se acerca a cumplir.
+    /// Candidate closest to passing.
     pub end_cm: u16,
-    /// Primer fotograma que incumple.
+    /// First frame failing.
     pub frame: u16,
-    /// Motivo del incumplimiento.
+    /// Reason of the failure.
     pub reason: &'static str,
-    /// Fotograma desde el que la revelación sería viable si se desplazara el
-    /// plazo. Alternativa temporal: no entra en el parche de cámara.
+    /// Frame from which the reveal would be viable if the deadline moved.
+    /// Temporal alternative: it does not enter the camera patch.
     pub viable_from: Option<u16>,
 }
 #[derive(Serialize)]
@@ -200,17 +200,17 @@ pub struct Summary {
     first_failure: Option<(u16, &'static str)>,
     hidden_max_pct: f64,
     reveal_min_pct: f64,
-    /// Fotograma donde se alcanza el mínimo de visibilidad de la revelación.
+    /// Frame where the reveal visibility minimum is reached.
     reveal_min_pct_frame: u16,
     reveal_min_screen_pct: f64,
-    /// Fotograma donde se alcanza la ocupación mínima de la revelación.
+    /// Frame where the reveal occupation minimum is reached.
     reveal_min_screen_pct_frame: u16,
-    /// Fotogramas que la revelación puede adelantarse sin romper el contrato.
+    /// Frames the reveal may move earlier without breaking the contract.
     margin_frames: u16,
-    /// Fotograma desde el que la revelación sería viable si se desplazara el
-    /// plazo. Alternativa temporal: no entra en el parche de cámara.
+    /// Frame from which the reveal would be viable if the deadline moved.
+    /// Temporal alternative: it does not enter the camera patch.
     viable_from: Option<u16>,
-    /// Qué tapa al sujeto en el primer fotograma fallido de la candidata.
+    /// What covers the subject in the candidate's first failed frame.
     first_failure_occlusion: Option<Occlusion>,
 }
 impl From<&Evaluation> for Summary {
@@ -231,12 +231,12 @@ impl From<&Evaluation> for Summary {
         }
     }
 }
-/// Observación de una candidata a efectos de la decisión de selección
-/// (SAI-037): lo que la política necesita saber de una alternativa sin
-/// mirar píxeles. La medición geométrica produce [`Measurement`] por
-/// fotograma y el juicio agrega [`Evaluation`]; esta proyección es la
-/// única entrada de la decisión, así que en pruebas puede construirse
-/// sintéticamente, sin invocar el barrido de `measure_counts` ni
+/// Observation of a candidate for selection-decision purposes (SAI-037):
+/// what the policy needs to know about an alternative without looking at
+/// pixels. Geometric measurement produces [`Measurement`] per frame and
+/// judgment aggregates [`Evaluation`]; this projection is the decision's
+/// only input, so in tests it can be built synthetically, without invoking
+/// the `measure_counts` sweep nor rendering.
 /// renderizar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CandidateObservation {
@@ -272,14 +272,14 @@ impl From<&Summary> for CandidateObservation {
     }
 }
 
-/// Índice de la candidata válida que prefiere la política, o `None` si
-/// ninguna cumple. Decisión pura sobre observaciones: no mide nada.
+/// Index of the valid candidate the policy prefers, or `None` if none passes.
+/// Pure decision over observations: it measures nothing.
 ///
-/// Sin preferencia declarada (y con [`Preference::MinimalTravel`]) gana
-/// la válida más cercana al final original y, en caso de empate, la
-/// menor. Con [`Preference::OneFrameMargin`] solo entran las válidas que
-/// conservan la revelación aunque se adelante un fotograma; si ninguna
-/// conserva ese margen, se vuelve al desempate anterior.
+/// With no declared preference (and with [`Preference::MinimalTravel`]) the
+/// valid one closest to the original end wins and, on tie, the smallest.
+/// With [`Preference::OneFrameMargin`] only valid candidates keeping the
+/// reveal even if it moves one frame earlier enter; if none keeps that
+/// margin, it falls back to the previous tie-break.
 pub fn select_candidate(
     preference: Option<Preference>,
     camera_end_cm: u16,
@@ -317,9 +317,9 @@ pub fn select_candidate(
     })
 }
 
-/// Mejor explicación de fallo entre observaciones que incumplen: la que
-/// menos incumple y, en empate, la que aguanta más fotogramas antes del
-/// primer fallo. Decisión pura, como [`select_candidate`].
+/// Best failure explanation among failing observations: the one failing least
+/// and, on tie, the one enduring most frames before the first failure. Pure
+/// decision, like [`select_candidate`].
 pub fn best_failure_candidate(
     camera_end_cm: u16,
     candidates: &[CandidateObservation],
@@ -346,9 +346,9 @@ pub fn best_failure_candidate(
         })
 }
 
-/// Decisión del plan sobre las observaciones de las candidatas: conservar
-/// el final original si es la elegida, proponer otra cámara o declarar
-/// que ninguna candidata cumple. Pura: el parche y el estado del informe
+/// Plan decision over candidate observations: keep the original end if it is
+/// chosen, propose another camera or declare that no candidate passes. Pure:
+/// the patch and the report status derive from it in `plan`.
 /// se derivan de ella en `plan`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlanDecision {
@@ -372,8 +372,8 @@ pub fn decide_plan(
     }
 }
 
-/// Primitiva que tapa más píxeles. Empate: la más cercana y, si también empata,
-/// la primera del catálogo.
+/// Primitive covering most pixels. Tie: the closest and, if also tied, the
+/// catalogue's first.
 fn dominant(px: &[u32; 2], depth: &[f32; 2]) -> Option<(Surface, u32, f32)> {
     let mut best = None;
     for surface in [Surface::Pier, Surface::Drone] {
@@ -394,7 +394,7 @@ fn dominant(px: &[u32; 2], depth: &[f32; 2]) -> Option<(Surface, u32, f32)> {
     }
     best
 }
-/// Oclusión dominante de un fotograma o del plano.
+/// Dominant occlusion of a frame or of the shot.
 fn occlusion_of(px: &[u32; 2], depth: &[f32; 2]) -> Option<Occlusion> {
     dominant(px, depth).map(|(surface, px, depth)| Occlusion {
         by: surface.id(),
@@ -402,9 +402,9 @@ fn occlusion_of(px: &[u32; 2], depth: &[f32; 2]) -> Option<Occlusion> {
         px,
     })
 }
-/// Medida de un fotograma y píxeles tapados por primitiva, con su profundidad.
+/// Measure of a frame and covered pixels per primitive, with its depth.
 ///
-/// Único bucle de medición: lo comparten el plano v1 y el montaje.
+/// Single measurement loop: shared by the v1 shot and the assembly.
 fn measure_counts(view: &View, frame: u16) -> (Measurement, [u32; 2], [f32; 2]) {
     let mut m = Measurement {
         frame,
@@ -447,12 +447,12 @@ fn measure_counts(view: &View, frame: u16) -> (Measurement, [u32; 2], [f32; 2]) 
     (m, blocked_px, blocked_depth)
 }
 
-/// Medida geométrica del sujeto en un fotograma ya construido.
+/// Geometric measure of the subject in an already built frame.
 pub fn measure_view(view: &View, frame: u16) -> Measurement {
     measure_counts(view, frame).0
 }
-/// El sujeto se revela bastante en este fotograma: cabe en el plano y llega
-/// a los dos mínimos de la revelación.
+/// The subject is revealed enough in this frame: it fits in the shot and reaches
+/// both reveal minimums.
 fn revealable(b: &Brief, m: &Measurement) -> bool {
     let v = 100 * m.visible_px;
     m.isolated_px > 0
@@ -460,13 +460,13 @@ fn revealable(b: &Brief, m: &Measurement) -> bool {
         && v >= u32::from(b.min_visible_pct) * m.isolated_px
         && v >= u32::from(b.min_screen_pct) * (W * H) as u32
 }
-/// Fotogramas consecutivos antes del plazo que también revelarían: el margen
-/// que permite adelantar la revelación sin romper el contrato.
+/// Consecutive frames before the deadline that would also reveal: the margin
+/// allowing the reveal to move earlier without breaking the contract.
 fn margin_of(b: &Brief, e: &Evaluation) -> u16 {
     let mut margin = 0;
     let mut f = b.show_from;
-    // El margen no puede entrar en la ventana oculta: allí el sujeto debe
-    // seguir escondido.
+    // The margin cannot enter the hidden window: there the subject must
+    // stay hidden.
     while f > b.keep_hidden_until {
         if !revealable(b, &e.samples[f as usize - 1]) {
             break;
@@ -476,23 +476,23 @@ fn margin_of(b: &Brief, e: &Evaluation) -> u16 {
     }
     margin
 }
-/// Desde qué fotograma se sostendría la revelación hasta el final del plano.
+/// From which frame the reveal would hold until the shot's end.
 ///
-/// Solo hay alternativa temporal cuando el primer fallo es de visibilidad
-/// dentro de la ventana de revelación: desplazar el plazo saca ese fotograma
-/// de la ventana, pero no arregla un recorte ni un fallo temprano.
+/// A temporal alternative only exists when the first failure is visibility
+/// inside the reveal window: moving the deadline takes that frame out of the
+/// window, but fixes neither a clip nor an early failure.
 fn viable_of(b: &Brief, e: &Evaluation) -> Option<u16> {
     let (frame, reason) = e.first_failure?;
     if frame < b.show_from || !matches!(reason, "occluded" | "too_small") {
         return None;
     }
     (b.show_from + 1..b.frames).find(|&f| {
-        // La cola tiene que sostenerse hasta el final del plano.
+        // The tail must hold until the shot's end.
         let cola = e.samples.iter().filter(|m| m.frame >= f);
         if !cola.clone().all(|m| revealable(b, m)) {
             return false;
         }
-        // Lo que queda fuera de la ventana solo puede fallar por visibilidad.
+        // What stays outside the window can only fail by visibility.
         e.samples
             .iter()
             .filter(|m| m.frame < f)
@@ -509,25 +509,25 @@ impl Brief {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
         {
-            return Err("Versión o identificador incorrecto".into());
+            return Err("Incorrect version or identifier".into());
         }
         let ordered = 0 < self.keep_hidden_until
             && self.keep_hidden_until < self.show_from
             && self.show_from < self.frames;
         if !(1..=60).contains(&self.fps) || !(3..=240).contains(&self.frames) || !ordered {
-            return Err("Frecuencia o intervalos no válidos".into());
+            return Err("Invalid rate or intervals".into());
         }
         if self.max_visible_before_pct >= self.min_visible_pct
             || self.min_visible_pct > 100
             || !(1..=100).contains(&self.min_screen_pct)
         {
-            return Err("Porcentajes incompatibles".into());
+            return Err("Incompatible percentages".into());
         }
         if self.candidate_ends_cm.len() > 24
             || self.camera_end_cm > 900
             || self.candidate_ends_cm.iter().any(|&v| v > 900)
         {
-            return Err("Se permiten hasta 24 alternativas en un carril de 0 a 900 cm".into());
+            return Err("Up to 24 alternatives allowed in a 0 to 900 cm lane".into());
         }
         Ok(())
     }
@@ -536,13 +536,13 @@ impl Brief {
         h.update(b"saiakera:puerto:v1");
         h.update(include_bytes!("scene.rs"));
         h.update(include_bytes!("planner.rs"));
-        h.update(&serde_json::to_vec(self).expect("Serialización de Brief"));
+        h.update(&serde_json::to_vec(self).expect("Brief serialization"));
         h.finalize().to_hex().to_string()
     }
-    /// Huella de la regla de visibilidad: ventanas, porcentajes y
-    /// preferencia de selección. Cambiarla produce un juicio nuevo (y una
-    /// revisión nueva, que rechaza el parche anterior), pero no invalida
-    /// ninguna medida geométrica: la clave de observación de
+    /// Visibility rule hash: windows, percentages and selection preference.
+    /// Changing it produces a new judgment (and a new revision, rejecting the
+    /// previous patch), but invalidates no geometric measure: the observation key
+    /// of [`measure_cache`] does not include it.
     /// [`measure_cache`] no la incluye.
     #[allow(dead_code)]
     pub fn rule_fingerprint(&self) -> String {
@@ -568,9 +568,9 @@ impl Brief {
     pub fn check(&self, p: &Patch) -> Result<Evaluation, String> {
         self.check_with_cache(p, None)
     }
-    /// Como [`Brief::check`], reutilizando las medidas ya publicadas en la
-    /// caché. La revisión se comprueba igual: un parche de la revisión
-    /// anterior se rechaza antes de medir nada.
+    /// Like [`Brief::check`], reusing measures already published in the cache.
+    /// The revision is checked equally: a patch from the previous revision is
+    /// rejected before measuring anything.
     pub fn check_cached(&self, p: &Patch, cache: &MeasureCache) -> Result<Evaluation, String> {
         self.check_with_cache(p, Some(cache))
     }
@@ -595,24 +595,23 @@ impl Brief {
     pub fn view(&self, f: u16, end: u16) -> View {
         View::new(f, self.frames, self.fps, end)
     }
-    /// Vista con una disposición alternativa de las primitivas opacas.
+    /// View with an alternative arrangement of the opaque primitives.
     pub fn view_with_layout(&self, f: u16, end: u16, layout: Layout) -> View {
         View::with_layout(f, self.frames, self.fps, end, layout)
     }
     pub fn evaluate(&self, end: u16) -> Evaluation {
         self.evaluate_with_layout(end, Layout::puerto())
     }
-    /// Como [`Brief::evaluate`], reutilizando las medidas geométricas ya
-    /// publicadas en la caché. El juicio se deriva de las medidas con la
-    /// regla vigente, igual que en frío.
+    /// Like [`Brief::evaluate`], reusing geometric measures already published in
+    /// the cache. Judgment derives from measures under the current rule, as cold.
     pub fn evaluate_cached(&self, end: u16, cache: &MeasureCache) -> Evaluation {
         self.evaluate_with_cache(end, Layout::puerto(), Some(cache))
     }
-    /// Evalúa el plano con una disposición alternativa de las primitivas opacas.
+    /// Evaluates the shot with an alternative arrangement of the opaque primitives.
     pub fn evaluate_with_layout(&self, end: u16, layout: Layout) -> Evaluation {
         self.evaluate_with_cache(end, layout, None)
     }
-    /// Como [`Brief::evaluate_with_layout`], con reutilización de medidas.
+    /// Like [`Brief::evaluate_with_layout`], with measure reuse.
     #[allow(dead_code)]
     pub fn evaluate_with_layout_cached(
         &self,
@@ -646,15 +645,15 @@ impl Brief {
             cache: MeasureStats::default(),
             samples: Vec::new(),
         };
-        // Píxeles tapados por cada primitiva en todo el plano.
+        // Pixels covered by each primitive in the whole shot.
         let mut total_px = [0u32; 2];
         let mut total_depth = [f32::INFINITY; 2];
         for f in 0..self.frames {
             let view = self.view_with_layout(f, end, layout);
-            // La medida de un fotograma se reutiliza solo si la clave
-            // geométrica coincide; la regla se aplica después, sobre la
-            // medida, igual que en frío. Una entrada rechazada se mide de
-            // nuevo en esta misma evaluación y se vuelve a publicar.
+            // A frame's measure is reused only if the geometric key
+            // matches; the rule is applied afterwards, over the
+            // measure, as cold. A rejected entry is measured again
+            // in this same evaluation and published again.
             let measured = cache.map(|c| {
                 let key = measure_cache::key_for_view(&view, layout, c.evaluator_version());
                 (key, c.lookup(&key))
@@ -669,7 +668,7 @@ impl Brief {
                 Some((key, measure_cache::Lookup::Miss)) => {
                     e.cache.computed_frames += 1;
                     let r = measure_counts(&view, f);
-                    cache.expect("hay caché si hay clave").store(
+                    cache.expect("there is cache if there is key").store(
                         &key,
                         &measure_cache::CachedMeasure {
                             measurement: r.0,
@@ -683,7 +682,7 @@ impl Brief {
                     e.cache.rejected_entries += 1;
                     e.cache.computed_frames += 1;
                     let r = measure_counts(&view, f);
-                    cache.expect("hay caché si hay clave").store(
+                    cache.expect("there is cache if there is key").store(
                         &key,
                         &measure_cache::CachedMeasure {
                             measurement: r.0,
@@ -714,7 +713,7 @@ impl Brief {
                 e.hidden_max_pct = e.hidden_max_pct.max(m.pct().unwrap_or(0.));
             }
             if f >= self.show_from {
-                // El peor valor y su instante: en empate gana el primer fotograma.
+                // The worst value and its instant: on tie the first frame wins.
                 let pct = m.pct().unwrap_or(0.);
                 if pct < e.reveal_min_pct {
                     e.reveal_min_pct = pct;
@@ -732,9 +731,9 @@ impl Brief {
             e.occluder = Some(surface.id());
             e.occluder_px = px;
         }
-        // El margen solo existe si la candidata cumple: el plazo puede
-        // adelantarse sin romper el contrato. Si no cumple, la alternativa es
-        // temporal y se informa aparte.
+        // The margin only exists if the candidate passes: the deadline may move
+        // earlier without breaking the contract. If it does not pass, the alternative is
+        // temporal and reported separately.
         if e.passed {
             let margin = margin_of(self, &e);
             e.margin_frames = margin;
@@ -747,18 +746,18 @@ impl Brief {
     pub fn plan(&self) -> Plan {
         self.plan_with_cache(None)
     }
-    /// Como [`Brief::plan`], reutilizando las medidas ya publicadas en la
-    /// caché al evaluar cada candidata.
+    /// Like [`Brief::plan`], reusing measures already published in the cache when
+    /// evaluating each candidate.
     pub fn plan_cached(&self, cache: &MeasureCache) -> Plan {
         self.plan_with_cache(Some(cache))
     }
-    /// Como [`Brief::plan`], pero conserva las evaluaciones de la única
-    /// pasada de medición, alineadas con `Plan::candidates` (mismo orden:
-    /// cada final distinto una sola vez). El visor (`lab`) reutiliza estas
-    /// evaluaciones para la cámara inicial, la propuesta y las opciones
-    /// en la misma ejecución, en lugar de volver a medirlas (SAI-042).
-    /// El plan declara en `cache` los totales de esa pasada, con el mismo
-    /// formato que `plan_cached`.
+    /// Like [`Brief::plan`], but keeps the evaluations of the single measurement
+    /// pass, aligned with `Plan::candidates` (same order: each distinct end once).
+    /// The viewer (`lab`) reuses these evaluations for the initial camera, the
+    /// proposed one and the options in the same run, instead of measuring them again
+    /// (SAI-042). The plan declares in `cache` the totals of that pass, in the same
+    /// format as `plan_cached`.
+    /// format as `plan_cached`.
     pub fn plan_with_evaluations(&self) -> (Plan, Vec<Evaluation>) {
         let (mut plan, evaluations) = self.plan_inner(None);
         let mut total = MeasureStats::default();
@@ -785,8 +784,8 @@ impl Brief {
             .into_iter()
             .map(|end| self.evaluate_with_cache(end, Layout::puerto(), cache))
             .collect();
-        // Con caché, el plan declara el total reutilizado y recalculado
-        // sumando las candidatas; sin ella no hay campo nuevo en la salida.
+        // With cache, the plan declares the reused and recomputed total summing the
+        // candidates; without it there is no new field in the output.
         let cache_totals = cache.map(|_| {
             let mut total = MeasureStats::default();
             for e in &evaluations {
@@ -797,9 +796,9 @@ impl Brief {
             total
         });
         let candidates: Vec<_> = evaluations.iter().map(Summary::from).collect();
-        // La decisión consume solo observaciones: medir y juzgar arriba ya
-        // produjo las evaluaciones; elegir entre ellas no vuelve a mirar
-        // píxeles (SAI-037).
+        // The decision consumes only observations: measuring and judging above already
+        // produced the evaluations; choosing among them does not look at pixels again
+        // (SAI-037).
         let observations: Vec<CandidateObservation> =
             evaluations.iter().map(CandidateObservation::from).collect();
         let decision = decide_plan(self.preference, self.camera_end_cm, &observations);
@@ -834,19 +833,19 @@ impl Brief {
     }
 }
 
-/// Desplazamiento mínimo, en píxeles, para dar por comprobable el sentido
-/// del movimiento del centro proyectado entre dos fotogramas internos.
+/// Minimum displacement, in pixels, to deem the direction of movement of the
+/// projected center between two internal frames checkable.
 pub const CUT_DISPLACEMENT_THRESHOLD_PX: f32 = 0.25;
 
-/// Posición proyectada de un punto, en píxeles del fotograma.
+/// Projected position of a point, in frame pixels.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
 pub struct ScreenPosition {
     pub x_px: f32,
     pub y_px: f32,
 }
 
-/// Muestra del sujeto en un fotograma cercano al corte, con la evidencia
-/// necesaria para reproducir la comparación de desplazamientos.
+/// Sample of the subject in a frame near the cut, with the evidence needed to
+/// reproduce the displacement comparison.
 #[derive(Clone, Debug, Serialize)]
 pub struct CutSample {
     pub montage_frame: u32,
@@ -854,15 +853,15 @@ pub struct CutSample {
     pub local_frame: u16,
     pub world_frame: u32,
     pub camera_end_cm: u16,
-    /// Posición proyectada del centro del sujeto, si está ante la cámara.
+    /// Projected position of the subject's center, if before the camera.
     pub projected: Option<ScreenPosition>,
-    /// El rayo del píxel del centro proyectado encuentra primero al sujeto.
+    /// The projected center pixel's ray hits the subject first.
     pub center_visible: bool,
     pub isolated_px: u32,
     pub visible_px: u32,
 }
 impl CutSample {
-    /// Muestra tomada de una vista ya medida con [`measure_view`].
+    /// Sample taken from a view already measured with [`measure_view`].
     pub fn from_view(
         montage_frame: u32,
         shot: &str,
@@ -899,7 +898,7 @@ impl CutSample {
             visible_px: measurement.visible_px,
         }
     }
-    /// Motivo por el que esta muestra no permite fijar la trayectoria.
+    /// Reason why this sample does not let the trajectory be fixed.
     fn unusable_reason(&self) -> Option<&'static str> {
         let inside = self.projected.is_some_and(|p| {
             p.x_px >= 0.0 && p.x_px < W as f32 && p.y_px >= 0.0 && p.y_px < H as f32
@@ -916,7 +915,7 @@ impl CutSample {
     }
 }
 
-/// Desplazamiento interno del centro proyectado entre dos fotogramas.
+/// Internal displacement of the projected center between two frames.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
 pub struct Displacement {
     pub from_frame: u32,
@@ -938,67 +937,66 @@ fn displacement(a: &CutSample, b: &CutSample) -> Option<Displacement> {
     })
 }
 
-/// Sentido del movimiento del sujeto a través de un corte, medido sobre
-/// los desplazamientos internos de ambos planos.
+/// Sense of the subject's movement across a cut, measured over both shots'
+/// internal displacements.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CutVerdict {
-    /// Ambos desplazamientos internos conservan el sentido.
+    /// Both internal displacements keep the sense.
     Preserved,
-    /// El desplazamiento interno posterior invierte el anterior.
+    /// The later internal displacement reverses the earlier one.
     Inverted,
-    /// Sin evidencia suficiente: el motivo va en `reason`.
+    /// Without enough evidence: the reason goes in `reason`.
     Indeterminate,
 }
 
-/// Informe de continuidad de un corte entre dos planos.
+/// Continuity report of a cut between two shots.
 ///
-/// Compara el desplazamiento interno del plano anterior (penúltimo →
-/// último fotograma) con el del posterior (primero → segundo). El salto
-/// de encuadre entre el último fotograma de un plano y el primero del
-/// otro no cuenta: solo manda el sentido dentro de cada plano. La
-/// dirección solo se exige si se pidió conservarla; con dirección libre
-/// el corte se permite tal cual, sin juzgar si el salto es intencional.
+/// Compares the previous shot's internal displacement (penultimate → last
+/// frame) with the following one's (first → second). The framing jump between
+/// the last frame of one shot and the first of the next does not count: only the
+/// sense inside each shot rules. Direction is only required if keeping it was
+/// requested; with free direction the cut is allowed as is, without judging
+/// whether the jump is intentional.
 #[derive(Clone, Debug, Serialize)]
 pub struct CutContinuity {
     pub from_shot: String,
     pub to_shot: String,
-    /// Último fotograma del plano anterior, en el montaje.
+    /// Last frame of the previous shot, in the assembly.
     pub frame_before_cut: Option<u32>,
-    /// Primer fotograma del plano posterior, en el montaje.
+    /// First frame of the following shot, in the assembly.
     pub frame_after_cut: Option<u32>,
-    /// Posición proyectada del centro a la salida del plano anterior.
+    /// Projected center position exiting the previous shot.
     pub position_before_cut: Option<ScreenPosition>,
-    /// Posición proyectada del centro a la entrada del plano posterior.
+    /// Projected center position entering the following shot.
     pub position_after_cut: Option<ScreenPosition>,
-    /// Desplazamiento interno del plano anterior.
+    /// Internal displacement of the previous shot.
     pub displacement_before: Option<Displacement>,
-    /// Desplazamiento interno del plano posterior.
+    /// Internal displacement of the following shot.
     pub displacement_after: Option<Displacement>,
-    /// Umbral de desplazamiento, en píxeles, aplicado a ambos lados.
+    /// Displacement threshold, in pixels, applied on both sides.
     pub threshold_px: f32,
-    /// Si se pidió conservar la dirección del movimiento.
+    /// Whether keeping the movement direction was requested.
     pub direction_required: bool,
     pub verdict: CutVerdict,
-    /// Motivo del resultado indeterminado, si lo hay.
+    /// Reason of the indeterminate result, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
-    /// Si el corte se certifica: con dirección exigida solo lo certifica
-    /// un veredicto conservado; invertido o indeterminado no certifican.
-    /// Con dirección libre se permite el mismo corte.
+    /// Whether the cut certifies: with required direction only a preserved verdict
+    /// certifies; reversed or indeterminate do not. With free direction the same
+    /// cut is allowed.
     pub certified: bool,
-    /// Muestras de los cuatro fotogramas internos, para reproducirla.
+    /// Samples of the four internal frames, to reproduce it.
     pub samples: Vec<CutSample>,
 }
 
-/// Compara los desplazamientos internos a ambos lados de un corte.
+/// Compares internal displacements on both sides of a cut.
 ///
-/// Recibe, en orden de montaje, el penúltimo y el último fotograma del
-/// plano anterior y el primero y el segundo del posterior; cada uno
-/// puede faltar si el plano no llega. Falta de muestras, sujeto tapado
-/// en su totalidad, centro tapado o movimiento bajo el umbral dan un
-/// resultado indeterminado, que no certifica el corte si la dirección
-/// se exigió conservarla.
+/// Receives, in assembly order, the penultimate and last frames of the previous
+/// shot and the first and second of the following; each may be missing if the
+/// shot does not reach. Missing samples, fully covered subject, covered center
+/// or movement under threshold give an indeterminate result, which does not
+/// certify the cut if direction was required to be kept.
 pub fn assess_cut(
     before_prev: Option<CutSample>,
     before_last: Option<CutSample>,
@@ -1030,8 +1028,8 @@ pub fn assess_cut(
         || before_last.is_none()
         || after_first.is_none()
         || after_next.is_none();
-    // Prioridad del motivo: primero la falta de evidencia, después la
-    // ocultación total, después el centro tapado.
+    // Priority of the reason: first missing evidence, then total occlusion, then the
+    // covered center.
     let blocked = ["missing_sample", "subject_covered", "center_occluded"]
         .into_iter()
         .find(|reason| present.iter().any(|s| s.unusable_reason() == Some(*reason)));
@@ -1088,7 +1086,7 @@ mod continuity_tests {
     use super::*;
     use glam::vec3;
 
-    /// Vista como la construye el montaje: cámara del fotograma local del
+    /// View as the assembly builds it: shot-local frame camera and world-clock subject.
     /// plano y sujeto del reloj del mundo.
     fn cut_view(local: u16, world: u32, shot_len: u16, end_cm: u16, layout: Layout) -> View {
         let mut view = View::with_layout(local, shot_len, 24, end_cm, layout);
@@ -1097,7 +1095,7 @@ mod continuity_tests {
         view.seconds = world_view.seconds;
         view
     }
-    fn muestra(
+    fn sample(
         montage: u32,
         shot: &str,
         local: u16,
@@ -1109,7 +1107,7 @@ mod continuity_tests {
         let m = measure_view(&view, world as u16);
         CutSample::from_view(montage, shot, local, world, end_cm, &view, &m)
     }
-    /// Pilar detrás de la sonda: el centro queda visible en los fotogramas.
+    /// Pillar behind the probe: the center stays visible in the frames.
     fn pilar_detras() -> Layout {
         Layout {
             pier_lo: vec3(-0.45, -0.1, -5.0),
@@ -1122,33 +1120,29 @@ mod continuity_tests {
         for m in muestras {
             assert!(
                 m.center_visible && m.visible_px > 0,
-                "muestra no visible: {m:?}"
+                "invisible sample: {m:?}"
             );
         }
     }
-    /// `true`: B entra en el mundo desfasado (80) y su tramo interno
-    /// invierte al de A; `false`: B entra en continuo (60) y solo salta
-    /// la cámara, de 200 a 400 cm.
-    fn muestras_clasicas(invertido: bool) -> [CutSample; 4] {
+    /// `true`: B enters the world offset (80) and its internal stretch reverses A's;
+    /// `false`: B enters in continuo (60) and only the camera jumps, from 200 to 400 cm.
+    fn classic_samples(inverted: bool) -> [CutSample; 4] {
         let layout = pilar_detras();
-        let (b60, b61) = if invertido { (80, 81) } else { (60, 61) };
+        let (b60, b61) = if inverted { (80, 81) } else { (60, 61) };
         [
-            muestra(58, "A", 58, 58, 200, layout),
-            muestra(59, "A", 59, 59, 200, layout),
-            muestra(60, "B", 0, b60, 400, layout),
-            muestra(61, "B", 1, b61, 400, layout),
+            sample(58, "A", 58, 58, 200, layout),
+            sample(59, "A", 59, 59, 200, layout),
+            sample(60, "B", 0, b60, 400, layout),
+            sample(61, "B", 1, b61, 400, layout),
         ]
     }
 
-    /// SAI-006 AC1: F58→59 frente a F60→61 detecta la inversión de B en
-    /// el corte F59/F60 cuando B entra desfasada del mundo.
+    /// SAI-006 AC1: F58→59 against F60→61 detects B's inversion at the F59/F60 cut
+    /// when B enters offset from the world.
     #[test]
-    #[cfg_attr(
-        debug_assertions,
-        ignore = "mide fotogramas completos; se ejecuta en release"
-    )]
+    #[cfg_attr(debug_assertions, ignore = "measures full frames; runs in release")]
     fn ac1_detecta_la_inversion_en_el_corte_f59_f60() {
-        let muestras = muestras_clasicas(true);
+        let muestras = classic_samples(true);
         assert_visibles(&muestras);
         let [a58, a59, b60, b61] = muestras;
         let informe = assess_cut(
@@ -1169,15 +1163,12 @@ mod continuity_tests {
         eprintln!("{}", serde_json::to_string_pretty(&informe).unwrap());
     }
 
-    /// SAI-006 AC1: un salto de encuadre que conserva el sentido en ambos
-    /// tramos no activa la incidencia.
+    /// SAI-006 AC1: a framing jump preserving the sense on both stretches does not
+    /// trigger the incident.
     #[test]
-    #[cfg_attr(
-        debug_assertions,
-        ignore = "mide fotogramas completos; se ejecuta en release"
-    )]
+    #[cfg_attr(debug_assertions, ignore = "measures full frames; runs in release")]
     fn ac1_salto_de_encuadre_sin_inversion_no_activa_la_incidencia() {
-        let muestras = muestras_clasicas(false);
+        let muestras = classic_samples(false);
         assert_visibles(&muestras);
         let [a58, a59, b60, b61] = muestras;
         let informe = assess_cut(
@@ -1192,16 +1183,13 @@ mod continuity_tests {
         assert!(informe.certified);
     }
 
-    /// SAI-006 AC2: la salida nombra ambos planos, las posiciones
-    /// proyectadas a ambos lados del corte, el umbral y las muestras;
-    /// con dirección libre el mismo corte invertido se permite.
+    /// SAI-006 AC2: the output names both shots, the projected positions on both
+    /// sides of the cut, the threshold and the samples; with free direction the same
+    /// reversed cut is allowed.
     #[test]
-    #[cfg_attr(
-        debug_assertions,
-        ignore = "mide fotogramas completos; se ejecuta en release"
-    )]
+    #[cfg_attr(debug_assertions, ignore = "measures full frames; runs in release")]
     fn ac2_salida_completa_y_direccion_libre_permite_el_mismo_corte() {
-        let muestras = muestras_clasicas(true);
+        let muestras = classic_samples(true);
         assert_visibles(&muestras);
         let [a58, a59, b60, b61] = muestras;
         let informe = assess_cut(
@@ -1232,16 +1220,13 @@ mod continuity_tests {
         assert_eq!(v["samples"][2]["world_frame"], 80);
     }
 
-    /// SAI-006 AC3: movimiento bajo el umbral, falta de muestras y
-    /// ocultación total dan indeterminado, que no certifica el corte
+    /// SAI-006 AC3: movement under threshold, missing samples and total occlusion give
+    /// indeterminate, which does not certify the cut when the rule is required.
     /// cuando la regla se exige.
     #[test]
-    #[cfg_attr(
-        debug_assertions,
-        ignore = "mide fotogramas completos; se ejecuta en release"
-    )]
+    #[cfg_attr(debug_assertions, ignore = "measures full frames; runs in release")]
     fn ac3_bajo_el_umbral_es_indeterminado_y_no_certifica() {
-        let muestras = muestras_clasicas(false);
+        let muestras = classic_samples(false);
         assert_visibles(&muestras);
         let [a58, a59, b60, b61] = muestras.clone().map(Some);
         let informe = assess_cut(a58, a59, b60, b61, 5.0, true);
@@ -1252,7 +1237,7 @@ mod continuity_tests {
             informe.displacement_before.unwrap().magnitude_px < 5.0
                 && informe.displacement_after.unwrap().magnitude_px < 5.0
         );
-        // Sin exigir la dirección, el mismo umbral no bloquea el corte.
+        // Without requiring direction, the same threshold does not block the cut.
         let [a58, a59, b60, b61] = muestras.map(Some);
         let libre = assess_cut(a58, a59, b60, b61, 5.0, false);
         assert_eq!(libre.verdict, CutVerdict::Indeterminate);
@@ -1260,12 +1245,9 @@ mod continuity_tests {
     }
 
     #[test]
-    #[cfg_attr(
-        debug_assertions,
-        ignore = "mide fotogramas completos; se ejecuta en release"
-    )]
+    #[cfg_attr(debug_assertions, ignore = "measures full frames; runs in release")]
     fn ac3_falta_de_muestras_es_indeterminado_y_no_certifica() {
-        let muestras = muestras_clasicas(false);
+        let muestras = classic_samples(false);
         assert_visibles(&muestras);
         let [a58, a59, b60, _] = muestras;
         let informe = assess_cut(
@@ -1284,19 +1266,16 @@ mod continuity_tests {
     }
 
     #[test]
-    #[cfg_attr(
-        debug_assertions,
-        ignore = "mide fotogramas completos; se ejecuta en release"
-    )]
+    #[cfg_attr(debug_assertions, ignore = "measures full frames; runs in release")]
     fn ac3_ocultacion_total_en_puerto_es_indeterminado_y_no_certifica() {
-        // Los dos planos de examples/two-views.json sobre la disposición
-        // de Puerto: al entrar en B el sujeto queda tapado entero.
+        // The two shots of examples/two-views.json over Puerto's arrangement: on entering
+        // B the subject ends up fully covered.
         let layout = Layout::puerto();
         let muestras = [
-            muestra(58, "A", 58, 58, 200, layout),
-            muestra(59, "A", 59, 59, 200, layout),
-            muestra(60, "B", 0, 60, 400, layout),
-            muestra(61, "B", 1, 61, 400, layout),
+            sample(58, "A", 58, 58, 200, layout),
+            sample(59, "A", 59, 59, 200, layout),
+            sample(60, "B", 0, 60, 400, layout),
+            sample(61, "B", 1, 61, 400, layout),
         ];
         assert_eq!(muestras[2].visible_px, 0);
         assert!(muestras[2].isolated_px > 0);
