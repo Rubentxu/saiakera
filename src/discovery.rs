@@ -225,6 +225,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         subcommands: &[],
     },
     CommandSpec {
+        name: "init",
+        aliases: &[],
+        summary: "Create a new project directory from an embedded template (no source checkout needed)",
+        subcommands: &[],
+    },
+    CommandSpec {
+        name: "demo",
+        aliases: &[],
+        summary: "Run the embedded Puerto and two-view examples into a new output directory, declaring any step that cannot run (guide video without ffmpeg) instead of faking it",
+        subcommands: &[],
+    },
+    CommandSpec {
         name: "schema",
         aliases: &[],
         summary: "Print the JSON Schemas of the public data contracts",

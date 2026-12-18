@@ -47,6 +47,9 @@
 //!   token and cumulative frame budget threaded through the long
 //!   operations; the plain entry points delegate with an unlimited
 //!   context.
+//! - [`project`] (SAI-053): portable `init`/`demo` scaffolding
+//!   from examples embedded in the binary (SAI-052's sibling
+//!   discovery surface, extended with `init` and `demo`).
 pub mod authorization;
 pub mod budget;
 pub mod diagnose;
@@ -62,6 +65,7 @@ pub mod operation;
 pub mod package;
 pub mod planner;
 pub mod processing;
+pub mod project;
 pub mod publish;
 pub mod received;
 pub mod render;
