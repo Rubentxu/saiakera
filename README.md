@@ -39,7 +39,7 @@ cargo run --release --locked -- plan examples/puerto.json
 cargo run --release --locked -- lab examples/puerto.json ensayo.html
 ```
 
-Abre el informe local generado en un navegador con JavaScript. No necesita cuenta de IA. La última orden protege archivos existentes. Usa otro nombre si ya hay un informe. Para revisar el caso de 500 cm usa `check examples/puerto.json examples/near.json`. La salida 2 es el fallo esperado.
+Abre el informe local generado en un navegador con JavaScript. No necesita cuenta de IA. La última orden protege archivos existentes. Usa otro nombre si ya hay un informe. Para revisar el caso de 500 cm usa `check examples/puerto.json examples/near.json`. La salida 2 es el fallo esperado. Para pedir solo el primer fallo, con su motivo y la referencia de la imagen, usa `cargo run --release --locked -- diagnose examples/puerto.json examples/near.json`: la respuesta es una línea JSON y no trae las 120 muestras del informe.
 
 ## Leer la propuesta en el tablero
 
