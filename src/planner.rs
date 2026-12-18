@@ -1,5 +1,5 @@
 //! El contrato no acepta cambios de umbrales a través de un parche.
-use crate::scene::{H, View, W};
+use crate::scene::{H, Layout, Surface, View, W};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -30,12 +30,42 @@ pub enum Patch {
         end_cm: u16,
     },
 }
+/// Estado geométrico del sujeto en un fotograma. El orden refleja la
+/// gravedad del hecho: sin sujeto, tapado, recortado, tapado en parte, libre.
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Diagnostic {
+    /// El sujeto no se proyecta en el fotograma.
+    NoSubject,
+    /// El sujeto está completamente tapado.
+    Covered,
+    /// El sujeto toca el borde del fotograma.
+    Clipped,
+    /// Una parte del sujeto queda tapada.
+    Partial,
+    /// El sujeto se ve entero y sin recorte.
+    Clear,
+}
+/// Identificación de la primitiva opaca que tapa al sujeto.
+#[derive(Debug, Serialize, Clone, Copy)]
+pub struct Occlusion {
+    /// Identificador de la primitiva que tapa.
+    pub by: &'static str,
+    /// Profundidad del punto tapado más cercano a la cámara, en centímetros.
+    pub depth_cm: u32,
+    /// Píxeles del sujeto tapados por esa primitiva.
+    pub px: u32,
+}
 #[derive(Debug, Serialize, Clone, Copy)]
 pub struct Measurement {
     pub frame: u16,
     pub isolated_px: u32,
     pub visible_px: u32,
     pub clipped: bool,
+    /// Estado geométrico del sujeto en el fotograma.
+    pub diagnostic: Diagnostic,
+    /// Qué tapa al sujeto en el fotograma, si algo lo tapa.
+    pub occlusion: Option<Occlusion>,
 }
 impl Measurement {
     pub fn pct(&self) -> Option<f64> {
@@ -69,6 +99,12 @@ pub struct Evaluation {
     pub hidden_max_pct: f64,
     pub reveal_min_pct: f64,
     pub reveal_min_screen_pct: f64,
+    /// Qué tapa al sujeto en el primer fotograma fallido.
+    pub first_failure_occlusion: Option<Occlusion>,
+    /// Primitiva que tapa más píxeles en todo el plano.
+    pub occluder: Option<&'static str>,
+    /// Píxeles tapados por esa primitiva en todo el plano.
+    pub occluder_px: u32,
     pub samples: Vec<Measurement>,
 }
 #[derive(Serialize)]
@@ -87,6 +123,8 @@ pub struct Summary {
     hidden_max_pct: f64,
     reveal_min_pct: f64,
     reveal_min_screen_pct: f64,
+    /// Qué tapa al sujeto en el primer fotograma fallido de la candidata.
+    first_failure_occlusion: Option<Occlusion>,
 }
 impl From<&Evaluation> for Summary {
     fn from(e: &Evaluation) -> Self {
@@ -98,8 +136,39 @@ impl From<&Evaluation> for Summary {
             hidden_max_pct: e.hidden_max_pct,
             reveal_min_pct: e.reveal_min_pct,
             reveal_min_screen_pct: e.reveal_min_screen_pct,
+            first_failure_occlusion: e.first_failure_occlusion,
         }
     }
+}
+/// Primitiva que tapa más píxeles. Empate: la más cercana y, si también empata,
+/// la primera del catálogo.
+fn dominant(px: &[u32; 2], depth: &[f32; 2]) -> Option<(Surface, u32, f32)> {
+    let mut best = None;
+    for surface in [Surface::Pier, Surface::Drone] {
+        let i = surface.index();
+        if px[i] == 0 {
+            continue;
+        }
+        let candidate = (surface, px[i], depth[i]);
+        let better = match best {
+            None => true,
+            Some((_, best_px, best_depth)) => {
+                candidate.1 > best_px || (candidate.1 == best_px && candidate.2 < best_depth)
+            }
+        };
+        if better {
+            best = Some(candidate);
+        }
+    }
+    best
+}
+/// Oclusión dominante de un fotograma o del plano.
+fn occlusion_of(px: &[u32; 2], depth: &[f32; 2]) -> Option<Occlusion> {
+    dominant(px, depth).map(|(surface, px, depth)| Occlusion {
+        by: surface.id(),
+        depth_cm: (100.0 * depth).round() as u32,
+        px,
+    })
 }
 impl Brief {
     pub fn validate(&self) -> Result<(), String> {
@@ -158,7 +227,15 @@ impl Brief {
     pub fn view(&self, f: u16, end: u16) -> View {
         View::new(f, self.frames, self.fps, end)
     }
+    /// Vista con una disposición alternativa de las primitivas opacas.
+    pub fn view_with_layout(&self, f: u16, end: u16, layout: Layout) -> View {
+        View::with_layout(f, self.frames, self.fps, end, layout)
+    }
     pub fn evaluate(&self, end: u16) -> Evaluation {
+        self.evaluate_with_layout(end, Layout::puerto())
+    }
+    /// Evalúa el plano con una disposición alternativa de las primitivas opacas.
+    pub fn evaluate_with_layout(&self, end: u16, layout: Layout) -> Evaluation {
         let mut e = Evaluation {
             end_cm: end,
             passed: true,
@@ -167,29 +244,63 @@ impl Brief {
             hidden_max_pct: 0.,
             reveal_min_pct: 100.,
             reveal_min_screen_pct: 100.,
+            first_failure_occlusion: None,
+            occluder: None,
+            occluder_px: 0,
             samples: Vec::new(),
         };
+        // Píxeles tapados por cada primitiva en todo el plano.
+        let mut total_px = [0u32; 2];
+        let mut total_depth = [f32::INFINITY; 2];
         for f in 0..self.frames {
-            let view = self.view(f, end);
+            let view = self.view_with_layout(f, end, layout);
             let mut m = Measurement {
                 frame: f,
                 isolated_px: 0,
                 visible_px: 0,
                 clipped: false,
+                diagnostic: Diagnostic::Clear,
+                occlusion: None,
             };
+            // Píxeles tapados por cada primitiva en el fotograma.
+            let mut blocked_px = [0u32; 2];
+            let mut blocked_depth = [f32::INFINITY; 2];
             for y in 0..H {
                 for x in 0..W {
                     let s = view.sample(x, y);
                     if s.drone_t.is_some() {
                         m.isolated_px += 1;
-                        m.visible_px += u32::from(s.visible());
+                        if s.visible() {
+                            m.visible_px += 1;
+                        } else if let Some((surface, t)) = s.occluder() {
+                            let i = surface.index();
+                            blocked_px[i] += 1;
+                            blocked_depth[i] = blocked_depth[i].min(t);
+                            total_px[i] += 1;
+                            total_depth[i] = total_depth[i].min(t);
+                        }
                         m.clipped |= x == 0 || y == 0 || x == W - 1 || y == H - 1;
                     }
                 }
             }
+            m.diagnostic = if m.isolated_px == 0 {
+                Diagnostic::NoSubject
+            } else if m.visible_px == 0 {
+                Diagnostic::Covered
+            } else if m.clipped {
+                Diagnostic::Clipped
+            } else if m.visible_px < m.isolated_px {
+                Diagnostic::Partial
+            } else {
+                Diagnostic::Clear
+            };
+            m.occlusion = occlusion_of(&blocked_px, &blocked_depth);
             if let Some(reason) = m.failure(self) {
                 e.passed = false;
-                e.first_failure.get_or_insert((f, reason));
+                if e.first_failure.is_none() {
+                    e.first_failure = Some((f, reason));
+                    e.first_failure_occlusion = m.occlusion;
+                }
                 e.failed_frames += 1;
             }
             if f < self.keep_hidden_until {
@@ -202,6 +313,10 @@ impl Brief {
                     .min(100.0 * m.visible_px as f64 / (W * H) as f64);
             }
             e.samples.push(m);
+        }
+        if let Some((surface, px, _)) = dominant(&total_px, &total_depth) {
+            e.occluder = Some(surface.id());
+            e.occluder_px = px;
         }
         e
     }
