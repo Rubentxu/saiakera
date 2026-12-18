@@ -28,11 +28,13 @@
 //! y el comparador solo coteja igualdad y vigencia. `peticion.rs`
 //! no se modifica.
 //!
-//! **Superficie.** API y tests únicamente: el cableado en la CLI
-//! queda pendiente tras integrar SAI-034 (criterio SAI-019), así
-//! que `main.rs` no se toca en este incremento. `src/lib.rs`
-//! declara este módulo como biblioteca para ejercitar la API desde
-//! `tests/presupuesto.rs` sin cablear el binario.
+//! **Superficie.** Este módulo se declara en el binario
+//! (`mod presupuesto;` en `main.rs`) y el comando `presupuesto`
+//! de la CLI lo cablea sobre esta API: oferta importada de un
+//! fichero local o simulada con `--simulada`, solicitud JSON de
+//! fichero e informe por stdout. La biblioteca provisional
+//! `src/lib.rs` de la fase de API se retiró al cablear; los tests
+//! viven en el módulo `presupuesto_tests` de `main.rs`.
 //!
 //! Los valores ilustrativos de la fixture simulada
 //! (`tests/fixtures/presupuesto-simulado-40-160-12.json`) son
@@ -279,6 +281,7 @@ pub enum OrigenOferta {
 }
 impl OrigenOferta {
     /// Nombre estable del origen.
+    #[allow(dead_code)]
     pub fn nombre(self) -> &'static str {
         match self {
             OrigenOferta::Simulado => "simulado",
@@ -566,6 +569,7 @@ pub enum NaturalezaDocumento {
 }
 impl NaturalezaDocumento {
     /// Nombre estable de la naturaleza.
+    #[allow(dead_code)]
     pub fn nombre(self) -> &'static str {
         match self {
             NaturalezaDocumento::Cotizacion => "cotizacion",
@@ -693,6 +697,7 @@ pub enum TipoAlternativa {
 }
 impl TipoAlternativa {
     /// Nombre estable del tipo de alternativa.
+    #[allow(dead_code)]
     pub fn nombre(self) -> &'static str {
         match self {
             TipoAlternativa::SustitucionParcial => "sustitucion_parcial",

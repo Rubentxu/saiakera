@@ -13,6 +13,7 @@ mod modulos;
 mod package;
 mod peticion;
 mod planner;
+mod presupuesto;
 mod recibida;
 mod render;
 mod scene;
@@ -1405,6 +1406,52 @@ fn split_peticion(args: &[String]) -> Result<(Option<String>, Vec<String>), Box<
     Ok((fecha, positional))
 }
 
+/// Separa `--fecha` / `--fecha=AAAA-MM-DD` y `--simulada` de los
+/// posicionales de `presupuesto` (SAI-032). Con `--simulada` la
+/// oferta es la simulada empaquetada y solo queda la solicitud;
+/// sin ella van oferta y solicitud. Sin `--fecha` manda la fecha
+/// UTC real de la CLI; la API de comparación nunca lee el reloj.
+type PresupuestoSplit = (Option<String>, bool, Vec<String>);
+
+fn split_presupuesto(args: &[String]) -> Result<PresupuestoSplit, Box<dyn Error>> {
+    let mut fecha: Option<String> = None;
+    let mut simulada = false;
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--simulada" {
+            if simulada {
+                return Err("La opción --simulada solo puede aparecer una vez".into());
+            }
+            simulada = true;
+        } else if arg == "--fecha" || arg.starts_with("--fecha=") {
+            if fecha.is_some() {
+                return Err("La opción --fecha solo puede aparecer una vez".into());
+            }
+            let valor: String = if arg == "--fecha" {
+                i += 1;
+                args.get(i)
+                    .ok_or("Falta el valor en --fecha=AAAA-MM-DD")?
+                    .clone()
+            } else {
+                let valor = arg.strip_prefix("--fecha=").unwrap_or("");
+                if valor.is_empty() {
+                    return Err("Falta el valor en --fecha=AAAA-MM-DD".into());
+                }
+                valor.to_string()
+            };
+            fecha = Some(valor);
+        } else if arg.starts_with("--") {
+            return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+        } else {
+            positional.push(arg.clone());
+        }
+        i += 1;
+    }
+    Ok((fecha, simulada, positional))
+}
+
 /// Banderas del comando `recibida` (SAI-034), ya separadas de los
 /// posicionales. Cada suboperación admite solo las suyas
 /// ([`validar_banderas_recibida`]), como `--validate` en `ciego`.
@@ -1692,6 +1739,9 @@ fn run() -> Result<bool, Box<dyn Error>> {
             "peticion_catalogo": schemars::schema_for!(peticion::CatalogoProveedor),
             "peticion_solicitud": schemars::schema_for!(peticion::Solicitud),
             "peticion_plan": schemars::schema_for!(peticion::PlanPeticion),
+            "presupuesto_oferta": schemars::schema_for!(presupuesto::OfertaPresupuesto),
+            "presupuesto_solicitud": schemars::schema_for!(presupuesto::SolicitudComparacion),
+            "presupuesto_informe": schemars::schema_for!(presupuesto::InformeComparacion),
             "director_note": schemars::schema_for!(DirectorNote),
             "recorded_proposals": schemars::schema_for!(RecordedProposals),
             "note_report": schemars::schema_for!(NoteReport),
@@ -1717,7 +1767,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] | ciego construir ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego comparar PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE | estilo preview ENSAYO DECLARACION INFORME.html [--corte=N] | estilo adjuntar ENSAYO DECLARACION MANIFIESTO.json [--corte=N] | estilo comparar ANTES.json DESPUES.json | peticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] | recibida importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR [--procedencia-origen=TEXTO] [--procedencia-declara=TEXTO] [--guia-manifiesto=RUTA] | recibida comparar GUIA.mp4 REGISTRO_DIR|RECIBIDA.mp4 [--anotacion=FICHERO] [--guia-manifiesto=RUTA] | recibida clasificar REGISTRO_DIR GUIA.mp4 --clase=CLASE [--texto=TEXTO] [--guia-manifiesto=RUTA] | recibida rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] [--guia-manifiesto=RUTA] | recibida visor REGISTRO_DIR GUIA.mp4 INFORME.html [--guia-manifiesto=RUTA] | recibida previo REGISTRO_DIR\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. Con --at=SEGUNDOS (o --at SEGUNDOS) el comando muestrea la pose articulada de un sujeto GLB y publica por stdout la medida posada como JSON con campos measure, clip, time, marker y joint_positions (0 si se emite; 1 con el GlbError estructurado y stdout vacío si el muestreo se rechaza, sin medida parcial): subconjunto LINEAR y STEP sobre translation/rotation/scale, tolerancia declarada 1e-4 m; CUBICSPLINE, la ruta weights, un canal duplicado o un nodo Matrix animado fallan al muestrear ese clip nombrando recurso y canal. Sin --clip, --at=0 certifica la pose de reposo (clip nulo) y --at mayor que 0 muestrea el primer clip declarado (índice 0), con error si el recurso no declara clips; --clip=N pide ese índice y falla si no existe. --vista=simplificada no admite --at y --clip sin --at también se rechaza; sin --at el comportamiento es el habitual de SAI-026. La silueta rasterizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modulos::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). construir ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; comparar PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador.\nestilo asigna aspecto visual declarado sin adelantar la revelación (SAI-029) y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, declaración inválida o guardia anti-spoiler —con su código estable en el JSON de error—). La declaración (saiakera.estilo.v1) lleva un catálogo de imágenes locales con ruta relativa, procedencia declarada, rol (estilo|escena|sujeto), instante declarado en el reloj del montaje si se declara, clasificación (reveladora|no_reveladora; sin declarar queda sin clasificar y marcada para revisión, nunca inferida del nombre de fichero), elementos que debe conservar, y asignaciones a plano, rango de planos o intervalo de fotogramas. El corte por defecto es 576, la frontera F576 de El paso (la misma regla que ciego: frontera exacta de plano; otro ensayo pide --corte alineado). preview ENSAYO DECLARACION INFORME.html escribe en destino nuevo una hoja autónoma lado a lado —guía, muestra real del fotograma central del plano dibujada con su cámara, a la izquierda e imagen de estilo elegida a la derecha, con ID, huella de contenido, procedencia, rol, alcance temporal resuelto y elementos a conservar— marcando POSTERIOR A LA REVELACIÓN toda referencia cuyo instante declarado cae en o tras el corte o declarada reveladora, y REQUIERE REVISIÓN toda sin clasificar; preview no adjunta nada. adjuntar ENSAYO DECLARACION MANIFIESTO.json materializa el manifiesto de estilo (saiakera.estilo-manifest.v1, destino nuevo, sin rutas absolutas) con una toma por plano: huella de cámara intacta al sustituir y huella de toma que incluye las referencias (contenido, rol, clasificación, estado y conservar); si una referencia posterior a la revelación se asigna a un destino que empieza antes del corte, la adjunta se rechaza con spoiler_attachment nombrando referencia y destino y no se publica manifiesto. comparar ANTES.json DESPUES.json marca para re-revisión solo las tomas cuya huella cambió y sus uniones pertinentes (como lab --compare), declarando qué cámaras permanecen intactas; sustituir es publicar otra declaración y otro manifiesto sin tocar ensayo, imágenes ni mediciones originales.\npeticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] prepara localmente (SAI-031) el plan de una petición contra el catálogo declarado y publica el PlanPeticion JSON por stdout: 0 si el plan se emite, incluidos los veredictos incompatible y sin_verificar como resultado —son datos del plan, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, catálogo o solicitud que no cumplen su contrato, fecha mal formada); nunca 2. La solicitud lleva modo (texto_a_video, imagen_a_video, referencia o edicion), fuente declarada por fotogramas y ritmo racional, resolución objetivo, referencias de movimiento y de aspecto con rol (estilo, escena o sujeto) en campos separados, fotogramas inicial y final pedidos, controles exigidos y política fraccionaria; el catálogo es un documento fechable y sustituible con límites por modo. El plan declara veredicto con motivos, pérdidas de control nombradas, ajuste fraccionario con números antes y después, división ofrecida si la combinación única no cabe y presupuesto en unidades de la operación. --fecha fija la fecha de evaluación de la vigencia del catálogo en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. La preparación es local y sin red: el plan declara siempre efectos con cero cargas y cero generaciones. NOT_RUN: la compatibilidad real con HappyWan no se verifica —el único catálogo ejercitado es el sintético fechado happywan-ref-2026-12— y un catálogo desconocido o fuera de vigencia nunca se anuncia compatible.\nrecibida importa, compara, clasifica y rechaza una toma recibida (SAI-034) y publica el informe JSON por stdout: 0 si la operación se ejecuta —en comparar, un primer desvío localizado o el estado pendiente_inspeccion sin anotación son resultados del informe, no errores de ejecución, y jamás un aprobado heredado—; 1 si el uso o la entrada no son válidos, con el código estable del módulo en el JSON de error; nunca 2. importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR copia el clip a un registro nuevo (nunca sobrescribe un destino existente) con identidad y huella propias, la guía enlazada y la procedencia declarada (--procedencia-origen/--procedencia-declara; por defecto la CLI declara «sin-origen-declarado (defecto de la CLI recibida)» y «operador via CLI recibida»: nadie declara un origen concreto en silencio), y medidas contadas decodificando, nunca del nb_frames declarado. comparar GUIA.mp4 REGISTRO_DIR [--anotacion=FICHERO] verifica ambas huellas y localiza el primer desvío en ambas escalas (huella gris 48x27, umbral 1.0 y margen de resincronización 0.20 declarados en cada informe); con un fichero .mp4 suelto en lugar del registro compara sin procedencia declarada. clasificar REGISTRO_DIR GUIA.mp4 --clase=desfase_temporal|sujeto_ausente|sujeto_duplicado|camara_distinta|otro [--texto=TEXTO] y rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] (por defecto «rechazo registrado via CLI recibida») recomputan la comparación del registro y escriben solo el registro local (clasificacion.json o rechazo.json con efecto sin_generacion): ningún camino genera una toma nueva. visor REGISTRO_DIR GUIA.mp4 INFORME.html escribe en destino nuevo el visor autónomo lado a lado en el primer desvío, con los instantes adyacentes y la vuelta a la toma anterior; previo REGISTRO_DIR devuelve la guía enlazada por identidad sin mutar nada. La guía se identifica por su MP4 y, si existe junto a él, su manifiesto público <guia>.manifest.json, o el pedido con --guia-manifiesto. NOT_RUN: la pulsación real del visor no la ejerce este comando y no hay detector universal más allá del material sintético demostrado."
+            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] | ciego construir ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego comparar PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE | estilo preview ENSAYO DECLARACION INFORME.html [--corte=N] | estilo adjuntar ENSAYO DECLARACION MANIFIESTO.json [--corte=N] | estilo comparar ANTES.json DESPUES.json | peticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] | recibida importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR [--procedencia-origen=TEXTO] [--procedencia-declara=TEXTO] [--guia-manifiesto=RUTA] | recibida comparar GUIA.mp4 REGISTRO_DIR|RECIBIDA.mp4 [--anotacion=FICHERO] [--guia-manifiesto=RUTA] | recibida clasificar REGISTRO_DIR GUIA.mp4 --clase=CLASE [--texto=TEXTO] [--guia-manifiesto=RUTA] | recibida rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] [--guia-manifiesto=RUTA] | recibida visor REGISTRO_DIR GUIA.mp4 INFORME.html [--guia-manifiesto=RUTA] | recibida previo REGISTRO_DIR | presupuesto OFERTA.json SOLICITUD.json [--fecha=AAAA-MM-DD] | presupuesto --simulada SOLICITUD.json [--fecha=AAAA-MM-DD]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. Con --at=SEGUNDOS (o --at SEGUNDOS) el comando muestrea la pose articulada de un sujeto GLB y publica por stdout la medida posada como JSON con campos measure, clip, time, marker y joint_positions (0 si se emite; 1 con el GlbError estructurado y stdout vacío si el muestreo se rechaza, sin medida parcial): subconjunto LINEAR y STEP sobre translation/rotation/scale, tolerancia declarada 1e-4 m; CUBICSPLINE, la ruta weights, un canal duplicado o un nodo Matrix animado fallan al muestrear ese clip nombrando recurso y canal. Sin --clip, --at=0 certifica la pose de reposo (clip nulo) y --at mayor que 0 muestrea el primer clip declarado (índice 0), con error si el recurso no declara clips; --clip=N pide ese índice y falla si no existe. --vista=simplificada no admite --at y --clip sin --at también se rechaza; sin --at el comportamiento es el habitual de SAI-026. La silueta rasterizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modulos::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). construir ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; comparar PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador.\nestilo asigna aspecto visual declarado sin adelantar la revelación (SAI-029) y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, declaración inválida o guardia anti-spoiler —con su código estable en el JSON de error—). La declaración (saiakera.estilo.v1) lleva un catálogo de imágenes locales con ruta relativa, procedencia declarada, rol (estilo|escena|sujeto), instante declarado en el reloj del montaje si se declara, clasificación (reveladora|no_reveladora; sin declarar queda sin clasificar y marcada para revisión, nunca inferida del nombre de fichero), elementos que debe conservar, y asignaciones a plano, rango de planos o intervalo de fotogramas. El corte por defecto es 576, la frontera F576 de El paso (la misma regla que ciego: frontera exacta de plano; otro ensayo pide --corte alineado). preview ENSAYO DECLARACION INFORME.html escribe en destino nuevo una hoja autónoma lado a lado —guía, muestra real del fotograma central del plano dibujada con su cámara, a la izquierda e imagen de estilo elegida a la derecha, con ID, huella de contenido, procedencia, rol, alcance temporal resuelto y elementos a conservar— marcando POSTERIOR A LA REVELACIÓN toda referencia cuyo instante declarado cae en o tras el corte o declarada reveladora, y REQUIERE REVISIÓN toda sin clasificar; preview no adjunta nada. adjuntar ENSAYO DECLARACION MANIFIESTO.json materializa el manifiesto de estilo (saiakera.estilo-manifest.v1, destino nuevo, sin rutas absolutas) con una toma por plano: huella de cámara intacta al sustituir y huella de toma que incluye las referencias (contenido, rol, clasificación, estado y conservar); si una referencia posterior a la revelación se asigna a un destino que empieza antes del corte, la adjunta se rechaza con spoiler_attachment nombrando referencia y destino y no se publica manifiesto. comparar ANTES.json DESPUES.json marca para re-revisión solo las tomas cuya huella cambió y sus uniones pertinentes (como lab --compare), declarando qué cámaras permanecen intactas; sustituir es publicar otra declaración y otro manifiesto sin tocar ensayo, imágenes ni mediciones originales.\npeticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] prepara localmente (SAI-031) el plan de una petición contra el catálogo declarado y publica el PlanPeticion JSON por stdout: 0 si el plan se emite, incluidos los veredictos incompatible y sin_verificar como resultado —son datos del plan, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, catálogo o solicitud que no cumplen su contrato, fecha mal formada); nunca 2. La solicitud lleva modo (texto_a_video, imagen_a_video, referencia o edicion), fuente declarada por fotogramas y ritmo racional, resolución objetivo, referencias de movimiento y de aspecto con rol (estilo, escena o sujeto) en campos separados, fotogramas inicial y final pedidos, controles exigidos y política fraccionaria; el catálogo es un documento fechable y sustituible con límites por modo. El plan declara veredicto con motivos, pérdidas de control nombradas, ajuste fraccionario con números antes y después, división ofrecida si la combinación única no cabe y presupuesto en unidades de la operación. --fecha fija la fecha de evaluación de la vigencia del catálogo en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. La preparación es local y sin red: el plan declara siempre efectos con cero cargas y cero generaciones. NOT_RUN: la compatibilidad real con HappyWan no se verifica —el único catálogo ejercitado es el sintético fechado happywan-ref-2026-12— y un catálogo desconocido o fuera de vigencia nunca se anuncia compatible.\nrecibida importa, compara, clasifica y rechaza una toma recibida (SAI-034) y publica el informe JSON por stdout: 0 si la operación se ejecuta —en comparar, un primer desvío localizado o el estado pendiente_inspeccion sin anotación son resultados del informe, no errores de ejecución, y jamás un aprobado heredado—; 1 si el uso o la entrada no son válidos, con el código estable del módulo en el JSON de error; nunca 2. importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR copia el clip a un registro nuevo (nunca sobrescribe un destino existente) con identidad y huella propias, la guía enlazada y la procedencia declarada (--procedencia-origen/--procedencia-declara; por defecto la CLI declara «sin-origen-declarado (defecto de la CLI recibida)» y «operador via CLI recibida»: nadie declara un origen concreto en silencio), y medidas contadas decodificando, nunca del nb_frames declarado. comparar GUIA.mp4 REGISTRO_DIR [--anotacion=FICHERO] verifica ambas huellas y localiza el primer desvío en ambas escalas (huella gris 48x27, umbral 1.0 y margen de resincronización 0.20 declarados en cada informe); con un fichero .mp4 suelto en lugar del registro compara sin procedencia declarada. clasificar REGISTRO_DIR GUIA.mp4 --clase=desfase_temporal|sujeto_ausente|sujeto_duplicado|camara_distinta|otro [--texto=TEXTO] y rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] (por defecto «rechazo registrado via CLI recibida») recomputan la comparación del registro y escriben solo el registro local (clasificacion.json o rechazo.json con efecto sin_generacion): ningún camino genera una toma nueva. visor REGISTRO_DIR GUIA.mp4 INFORME.html escribe en destino nuevo el visor autónomo lado a lado en el primer desvío, con los instantes adyacentes y la vuelta a la toma anterior; previo REGISTRO_DIR devuelve la guía enlazada por identidad sin mutar nada. La guía se identifica por su MP4 y, si existe junto a él, su manifiesto público <guia>.manifest.json, o el pedido con --guia-manifiesto. NOT_RUN: la pulsación real del visor no la ejerce este comando y no hay detector universal más allá del material sintético demostrado.\npresupuesto OFERTA.json SOLICITUD.json [--fecha=AAAA-MM-DD] | presupuesto --simulada SOLICITUD.json [--fecha=AAAA-MM-DD] compara localmente (SAI-032) el coste de «borrador + sustitución parcial» frente a «pasada completa» sobre una oferta declarada y publica el InformeComparacion JSON por stdout: 0 siempre que el informe se emite —oferta inválida por identidad o caducidad, línea sin cotizar y exceso de límite son datos del informe, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, contrato incumplido, unidades mezcladas, fecha mal formada), con el PresupuestoError estructurado (code y path) en el JSON de error; nunca 2. La solicitud declara trabajo, secuencia y plano a sustituir, identidad actual a cotejar, gasto previo y reservado con unidad exacta, límite total opcional y escenario elegido; el informe desglosa gasto previo, reservado y máximo adicional por escenario, advierte cuando las calidades finales difieren y, si el límite no alcanza, muestra el exceso exacto con una alternativa local. --simulada usa la oferta simulada de referencia empaquetada sin fichero de oferta; sin --simulada la oferta se lee del fichero local indicado, tal cual fue importada. --fecha fija la fecha de evaluación de la vigencia en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. Todos los importes son cotizaciones simuladas o importadas, jamás cargos: el informe declara siempre naturaleza «cotizacion» y ninguna línea sin cotizar vale cero. La comparación es local y sin red: ningún importe se contrasta con cuentas ni tarifas reales. NOT_RUN: ninguna consulta a proveedores; los valores simulados son datos de prueba, no tarifas."
         );
         return Ok(true);
     }
@@ -2123,6 +2173,50 @@ fn run() -> Result<bool, Box<dyn Error>> {
         emit(&plan)?;
         return Ok(true);
     }
+    if command == "presupuesto" {
+        // SAI-032: comparación local de presupuestos importados o
+        // simulados sobre la API de `presupuesto`. El informe va a
+        // stdout y emitirlo es éxito (0), incluidos una oferta
+        // inválida por identidad o caducidad, una línea sin
+        // cotizar y un exceso de límite, que son datos del
+        // informe y no errores de ejecución; 1 solo si el uso o
+        // la entrada no son válidos, con el PresupuestoError
+        // estructurado (code y path) en el JSON de error. Nunca
+        // hay red ni cuentas: la oferta se lee de un fichero
+        // local o es la simulada empaquetada con --simulada, y
+        // la API nunca lee el reloj (la fecha la inyecta la CLI).
+        // Todos los importes del informe son cotizaciones
+        // (naturaleza «cotizacion»), jamás cargos.
+        let (fecha, simulada, pos) = split_presupuesto(&args[1..])?;
+        let (oferta, solicitud_ruta) = match (simulada, pos.len()) {
+            (true, 1) => (presupuesto::oferta_simulada()?, pos[0].clone()),
+            (false, 2) => (
+                presupuesto::cargar_oferta(Path::new(&pos[0]))?,
+                pos[1].clone(),
+            ),
+            _ => {
+                return Err(
+                    "Comando o número de argumentos incorrecto. Prueba saiakera help".into(),
+                );
+            }
+        };
+        let solicitud_bytes =
+            fs::read(&solicitud_ruta).map_err(|e| presupuesto::PresupuestoError {
+                code: presupuesto::INVALID_ARGUMENT,
+                message: format!("No se puede leer la solicitud {solicitud_ruta}: {e}"),
+                path: Some(solicitud_ruta.clone()),
+            })?;
+        let solicitud: presupuesto::SolicitudComparacion = serde_json::from_slice(&solicitud_bytes)
+            .map_err(|e| presupuesto::PresupuestoError {
+                code: presupuesto::INVALID_ARGUMENT,
+                message: format!("La solicitud {solicitud_ruta} no cumple el contrato: {e}"),
+                path: None,
+            })?;
+        let fecha_referencia = fecha.unwrap_or_else(hoy_utc_aaaa_mm_dd);
+        let informe = presupuesto::comparar(&oferta, &solicitud, &fecha_referencia)?;
+        emit(&informe)?;
+        return Ok(true);
+    }
     if command == "recibida" {
         // SAI-034: toma recibida comparada con la guía. El informe
         // JSON va a stdout y emitirlo es éxito (0), incluidos un
@@ -2362,9 +2456,14 @@ fn main() -> std::process::ExitCode {
                                                                     .downcast_ref::<recibida::RecibidaError>()
                                                                 {
                                                                     Some(r) => json!(r),
-                                                                    None => {
-                                                                        json!({"error": e.to_string()})
-                                                                    }
+                                                                    None => match e
+                                                                        .downcast_ref::<presupuesto::PresupuestoError>()
+                                                                    {
+                                                                        Some(p) => json!(p),
+                                                                        None => {
+                                                                            json!({"error": e.to_string()})
+                                                                        }
+                                                                    },
                                                                 },
                                                             },
                                                         },
@@ -3693,5 +3792,546 @@ mod recibida_wiring_tests {
         assert_eq!(guia.manifest, Some(explicito));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod presupuesto_tests {
+    // SAI-032: comparador local de presupuestos importados o
+    // simulados, sin red ni cuentas, sobre la API cableada en
+    // `crate::presupuesto`. Estos tests vivían en
+    // `tests/presupuesto.rs` contra la biblioteca provisional
+    // `src/lib.rs` mientras `main.rs` estaba reservado: al
+    // cablear el comando el módulo se declara en el binario, la
+    // biblioteca desaparece y los tests pasan aquí con las
+    // mismas aserciones. Fixture simulada: 40 (borrador) + 12
+    // (parcial de 3 s) = 52 frente a 40 + 160 (pasada completa)
+    // = 200, en `creditos`. La fecha de evaluación se fija
+    // siempre aquí (2026-12-18 dentro de la vigencia de la
+    // fixture); ningún test lee el reloj.
+    use super::presupuesto::{
+        Concepto, Escenario, IdentidadCotizada, Importe, InformeComparacion, LineaOferta,
+        OFERTA_SIMULADA_JSON, OfertaPresupuesto, ResolucionCotizada, SolicitudComparacion,
+        TipoAlternativa, cargar_oferta, comparar, oferta_desde_str, oferta_simulada,
+    };
+    use std::path::PathBuf;
+
+    const FECHA: &str = "2026-12-18";
+
+    fn importe(cantidad: u64) -> Importe {
+        Importe {
+            cantidad,
+            unidad: "creditos".to_string(),
+        }
+    }
+
+    fn identidad_actual() -> IdentidadCotizada {
+        IdentidadCotizada {
+            resolucion: ResolucionCotizada {
+                ancho: 1920,
+                alto: 1080,
+            },
+            prompt_id: "prompt-paso-v1".to_string(),
+            referencias: vec![
+                "guia-movimiento-paso".to_string(),
+                "aspecto-puerto-escena".to_string(),
+            ],
+            calidad_final: "1080p".to_string(),
+        }
+    }
+
+    fn solicitud_base() -> SolicitudComparacion {
+        SolicitudComparacion {
+            trabajo_id: "paso-sustituir-plano".to_string(),
+            secuencia_id: "paso".to_string(),
+            plano_id: "S08".to_string(),
+            sustitucion_segundos: 3,
+            identidad_actual: identidad_actual(),
+            gasto_previo: importe(40),
+            reservado: importe(0),
+            limite_total: None,
+            escenario_elegido: Escenario::PasadaCompleta,
+        }
+    }
+
+    fn informe_base() -> InformeComparacion {
+        comparar(&oferta_simulada().unwrap(), &solicitud_base(), FECHA).unwrap()
+    }
+
+    fn linea_mut(oferta: &mut OfertaPresupuesto, concepto: Concepto) -> &mut LineaOferta {
+        oferta
+            .lineas
+            .iter_mut()
+            .find(|l| l.concepto == concepto)
+            .unwrap()
+    }
+
+    fn codigos(informe: &InformeComparacion) -> Vec<String> {
+        informe
+            .motivos_invalidacion
+            .iter()
+            .map(|m| m.codigo.clone())
+            .collect()
+    }
+
+    /// AC1 + AC2: 40 + 12 = 52 frente a 40 + 160 = 200, con el 40
+    /// compartido como gasto previo y el máximo adicional separado.
+    #[test]
+    fn simulada_52_frente_a_200_con_desglose() {
+        let informe = informe_base();
+        assert!(informe.oferta_valida);
+        assert!(informe.motivos_invalidacion.is_empty());
+        assert!(!informe.requiere_oferta_nueva);
+        assert!(informe.es_simulado);
+        assert_eq!(informe.oferta_id, "oferta-simulada-paso-2026-12");
+
+        let parcial = &informe.escenario_borrador_parcial;
+        assert!(parcial.comparable);
+        assert_eq!(parcial.gasto_previo, importe(40));
+        assert_eq!(parcial.reservado, importe(0));
+        assert_eq!(parcial.maximo_adicional, Some(importe(12)));
+        assert_eq!(parcial.total, Some(importe(52)));
+        assert!(parcial.total_minimo_conocido.is_none());
+        assert_eq!(parcial.calidad_final.as_deref(), Some("480p"));
+        assert_eq!(
+            parcial.descripcion,
+            "40 creditos (gasto previo) + 0 creditos (reservado) + 12 creditos (sustitución parcial de 3 s; cotización) = 52 creditos"
+        );
+
+        let completa = &informe.escenario_pasada_completa;
+        assert!(completa.comparable);
+        assert_eq!(completa.gasto_previo, importe(40));
+        assert_eq!(completa.reservado, importe(0));
+        assert_eq!(completa.maximo_adicional, Some(importe(160)));
+        assert_eq!(completa.total, Some(importe(200)));
+        assert_eq!(completa.calidad_final.as_deref(), Some("1080p"));
+
+        let diferencia = informe
+            .diferencia_entre_maximos_adicionales
+            .as_ref()
+            .unwrap();
+        assert_eq!(diferencia.borrador_parcial, importe(12));
+        assert_eq!(diferencia.pasada_completa, importe(160));
+        assert_eq!(diferencia.diferencia_completa_menos_parcial, 148);
+        assert_eq!(diferencia.unidad, "creditos");
+    }
+
+    /// AC1: las calidades finales difieren (480p frente a 1080p) y el
+    /// informe lo advierte nombrando ambas; si coinciden, no hay aviso.
+    #[test]
+    fn aviso_de_calidades_solo_cuando_difieren() {
+        let informe = informe_base();
+        let aviso = informe.aviso_calidades.as_ref().unwrap();
+        assert_eq!(
+            aviso.calidad_final_borrador_parcial.as_deref(),
+            Some("480p")
+        );
+        assert_eq!(
+            aviso.calidad_final_pasada_completa.as_deref(),
+            Some("1080p")
+        );
+        assert!(aviso.mensaje.contains("480p") && aviso.mensaje.contains("1080p"));
+
+        let mut oferta = oferta_simulada().unwrap();
+        linea_mut(&mut oferta, Concepto::SustitucionParcial).calidad_final =
+            Some("1080p".to_string());
+        let informe = comparar(&oferta, &solicitud_base(), FECHA).unwrap();
+        assert!(informe.aviso_calidades.is_none());
+        let json = serde_json::to_string(&informe).unwrap();
+        assert!(!json.contains("aviso_calidades"), "{json}");
+    }
+
+    /// AC2: lo reservado se desglosa en ambos totales, nunca se funde
+    /// con el gasto previo ni con el máximo adicional.
+    #[test]
+    fn reservado_se_desglosa_en_ambos_scenarios() {
+        let mut solicitud = solicitud_base();
+        solicitud.reservado = importe(5);
+        let informe = comparar(&oferta_simulada().unwrap(), &solicitud, FECHA).unwrap();
+        assert_eq!(informe.escenario_borrador_parcial.reservado, importe(5));
+        assert_eq!(informe.escenario_borrador_parcial.total, Some(importe(57)));
+        assert_eq!(informe.escenario_pasada_completa.total, Some(importe(205)));
+        assert_eq!(
+            informe.escenario_pasada_completa.maximo_adicional,
+            Some(importe(160))
+        );
+    }
+
+    /// AC2: una línea sin cotizar jamás vale cero: el total queda como
+    /// suelo «al menos» y el escenario, no comparable, con la línea
+    /// nombrada.
+    #[test]
+    fn sin_cotizar_nunca_es_cero() {
+        let mut oferta = oferta_simulada().unwrap();
+        linea_mut(&mut oferta, Concepto::SustitucionParcial).importe = None;
+        let informe = comparar(&oferta, &solicitud_base(), FECHA).unwrap();
+        let parcial = &informe.escenario_borrador_parcial;
+        assert!(!parcial.comparable);
+        assert!(parcial.maximo_adicional.is_none());
+        assert!(parcial.total.is_none());
+        assert_eq!(parcial.total_minimo_conocido, Some(importe(40)));
+        assert_eq!(parcial.lineas_sin_cotizar.len(), 1);
+        assert_eq!(
+            parcial.lineas_sin_cotizar[0].concepto,
+            "sustitucion_parcial"
+        );
+        assert!(parcial.descripcion.contains("al menos 40 creditos"));
+        // El otro escenario sí se cierra y la diferencia ya no existe.
+        assert_eq!(informe.escenario_pasada_completa.total, Some(importe(200)));
+        assert!(informe.diferencia_entre_maximos_adicionales.is_none());
+
+        // Línea ausente por completo: mismo trato, concepto nombrado.
+        let mut oferta = oferta_simulada().unwrap();
+        oferta
+            .lineas
+            .retain(|l| l.concepto != Concepto::PasadaCompleta);
+        let informe = comparar(&oferta, &solicitud_base(), FECHA).unwrap();
+        let completa = &informe.escenario_pasada_completa;
+        assert!(!completa.comparable);
+        assert_eq!(completa.lineas_sin_cotizar[0].concepto, "pasada_completa");
+        assert_eq!(informe.escenario_borrador_parcial.total, Some(importe(52)));
+    }
+
+    /// AC3: invalidación por resolución, prompt, referencias, calidad,
+    /// trabajo y caducidad, cada una con su motivo exacto y sin
+    /// reutilizar importes.
+    #[test]
+    fn invalidacion_por_cada_causa_con_motivo_exacto() {
+        type Caso = (
+            &'static str,
+            Box<dyn Fn(&mut SolicitudComparacion) -> String>,
+        );
+        let casos: Vec<Caso> = vec![
+            (
+                "resolucion_distinta",
+                Box::new(|s| {
+                    s.identidad_actual.resolucion = ResolucionCotizada {
+                        ancho: 1280,
+                        alto: 720,
+                    };
+                    FECHA.to_string()
+                }),
+            ),
+            (
+                "prompt_distinto",
+                Box::new(|s| {
+                    s.identidad_actual.prompt_id = "prompt-paso-v2".to_string();
+                    FECHA.to_string()
+                }),
+            ),
+            (
+                "referencias_distintas",
+                Box::new(|s| {
+                    s.identidad_actual.referencias = vec!["guia-movimiento-paso".to_string()];
+                    FECHA.to_string()
+                }),
+            ),
+            (
+                "calidad_distinta",
+                Box::new(|s| {
+                    s.identidad_actual.calidad_final = "720p".to_string();
+                    FECHA.to_string()
+                }),
+            ),
+            (
+                "trabajo_distinto",
+                Box::new(|s| {
+                    s.trabajo_id = "otro-trabajo".to_string();
+                    FECHA.to_string()
+                }),
+            ),
+            ("oferta_caducada", Box::new(|_s| "2027-01-15".to_string())),
+            (
+                "oferta_aun_no_vigente",
+                Box::new(|_s| "2026-11-01".to_string()),
+            ),
+        ];
+        for (codigo, aplicar) in casos {
+            let mut solicitud = solicitud_base();
+            let oferta = oferta_simulada().unwrap();
+            let fecha = aplicar(&mut solicitud);
+            let informe = comparar(&oferta, &solicitud, &fecha).unwrap();
+            assert!(!informe.oferta_valida, "{codigo}");
+            assert!(informe.requiere_oferta_nueva, "{codigo}");
+            assert!(
+                codigos(&informe).contains(&codigo.to_string()),
+                "{codigo}: {:?}",
+                codigos(&informe)
+            );
+            // Ningún importe cotizado se reutiliza tras invalidar.
+            assert!(
+                informe.escenario_borrador_parcial.total.is_none(),
+                "{codigo}"
+            );
+            assert!(
+                informe.escenario_pasada_completa.total.is_none(),
+                "{codigo}"
+            );
+            assert!(!informe.escenario_borrador_parcial.comparable, "{codigo}");
+            assert!(informe.aviso_limite.is_none(), "{codigo}");
+            assert!(informe.alternativa_local.is_none(), "{codigo}");
+        }
+        // El motivo de resolución nombra ambos lados.
+        let mut solicitud = solicitud_base();
+        solicitud.identidad_actual.resolucion = ResolucionCotizada {
+            ancho: 1280,
+            alto: 720,
+        };
+        let informe = comparar(&oferta_simulada().unwrap(), &solicitud, FECHA).unwrap();
+        let mensaje = &informe.motivos_invalidacion[0].mensaje;
+        assert!(
+            mensaje.contains("1920x1080") && mensaje.contains("1280x720"),
+            "{mensaje}"
+        );
+    }
+
+    /// AC3: límite justo (el total lo iguala) no genera exceso ni
+    /// alternativa.
+    #[test]
+    fn limite_justo_no_genera_exceso() {
+        let mut solicitud = solicitud_base();
+        solicitud.limite_total = Some(importe(200));
+        let informe = comparar(&oferta_simulada().unwrap(), &solicitud, FECHA).unwrap();
+        assert!(informe.aviso_limite.is_none());
+        assert!(informe.alternativa_local.is_none());
+    }
+
+    /// AC3: límite insuficiente muestra el exceso exacto y ofrece la
+    /// alternativa local ya cotizada (parcial, total 52 desglosado).
+    #[test]
+    fn limite_insuficiente_exceso_y_alternativa_parcial() {
+        let mut solicitud = solicitud_base();
+        solicitud.limite_total = Some(importe(150));
+        let informe = comparar(&oferta_simulada().unwrap(), &solicitud, FECHA).unwrap();
+        let aviso = informe.aviso_limite.as_ref().unwrap();
+        assert_eq!(aviso.escenario_elegido, Escenario::PasadaCompleta);
+        assert_eq!(aviso.total_escenario_elegido, importe(200));
+        assert_eq!(aviso.limite, importe(150));
+        assert_eq!(aviso.exceso, importe(50));
+        assert!(aviso.mensaje.contains("50 creditos"));
+
+        let alternativa = informe.alternativa_local.as_ref().unwrap();
+        assert_eq!(alternativa.tipo, TipoAlternativa::SustitucionParcial);
+        assert_eq!(alternativa.tipo.nombre(), "sustitucion_parcial");
+        assert_eq!(alternativa.gasto_previo, importe(40));
+        assert_eq!(alternativa.reservado, importe(0));
+        assert_eq!(alternativa.maximo_adicional, importe(12));
+        assert_eq!(alternativa.total, importe(52));
+        assert!(alternativa.dentro_del_limite);
+        assert_eq!(alternativa.calidad_final.as_deref(), Some("480p"));
+    }
+
+    /// AC3: si ni la parcial cabe en el límite, la alternativa local es
+    /// quedarse en el borrador, sin gasto nuevo.
+    #[test]
+    fn limite_bajo_alternativa_quedarse_en_el_borrador() {
+        let mut solicitud = solicitud_base();
+        solicitud.limite_total = Some(importe(40));
+        let informe = comparar(&oferta_simulada().unwrap(), &solicitud, FECHA).unwrap();
+        assert_eq!(informe.aviso_limite.as_ref().unwrap().exceso, importe(160));
+        let alternativa = informe.alternativa_local.as_ref().unwrap();
+        assert_eq!(alternativa.tipo, TipoAlternativa::QuedarseEnElBorrador);
+        assert_eq!(alternativa.maximo_adicional, importe(0));
+        assert_eq!(alternativa.total, importe(40));
+        assert!(alternativa.dentro_del_limite);
+        assert_eq!(alternativa.calidad_final.as_deref(), Some("480p"));
+
+        // Elegida la parcial con límite 50: exceso 2 y misma salida.
+        let mut solicitud = solicitud_base();
+        solicitud.escenario_elegido = Escenario::BorradorParcial;
+        solicitud.limite_total = Some(importe(50));
+        let informe = comparar(&oferta_simulada().unwrap(), &solicitud, FECHA).unwrap();
+        assert_eq!(informe.aviso_limite.as_ref().unwrap().exceso, importe(2));
+        assert_eq!(
+            informe.alternativa_local.as_ref().unwrap().tipo,
+            TipoAlternativa::QuedarseEnElBorrador
+        );
+    }
+
+    /// AC2 (f): ninguna salida presenta la cotización como cargo; los
+    /// nombres de campo lo impiden y el JSON serializado tampoco
+    /// contiene esas palabras.
+    #[test]
+    fn ninguna_salida_presenta_la_cotizacion_como_cargo() {
+        let mut solicitud = solicitud_base();
+        solicitud.limite_total = Some(importe(150));
+        let informe = comparar(&oferta_simulada().unwrap(), &solicitud, FECHA).unwrap();
+        let json = serde_json::to_string_pretty(&informe).unwrap();
+        for palabra in ["cobrado", "pagado", "\"cargo\""] {
+            assert!(
+                !json.contains(palabra),
+                "el informe contiene «{palabra}»:\n{json}"
+            );
+        }
+        assert_eq!(informe.naturaleza.nombre(), "cotizacion");
+        assert!(json.contains("\"naturaleza\": \"cotizacion\""));
+        assert!(json.contains("\"es_simulado\": true"));
+        assert!(json.contains("\"unidad\": \"creditos\""));
+    }
+
+    /// AC2: mezclar unidades al sumar es un error explícito con código
+    /// estable, tanto en el reservado como en el límite.
+    #[test]
+    fn unidades_mezcladas_es_error_explicito() {
+        let mut solicitud = solicitud_base();
+        solicitud.reservado = Importe {
+            cantidad: 5,
+            unidad: "euros".to_string(),
+        };
+        let error = comparar(&oferta_simulada().unwrap(), &solicitud, FECHA).unwrap_err();
+        assert_eq!(error.code, "unidades_mezcladas");
+
+        let mut solicitud = solicitud_base();
+        solicitud.limite_total = Some(Importe {
+            cantidad: 150,
+            unidad: "euros".to_string(),
+        });
+        let error = comparar(&oferta_simulada().unwrap(), &solicitud, FECHA).unwrap_err();
+        assert_eq!(error.code, "unidades_mezcladas");
+    }
+
+    /// Un importe sin unidad exacta no es utilizable, y la fecha de
+    /// evaluación debe tener forma de fecha.
+    #[test]
+    fn importe_sin_unidad_y_fecha_invalida_son_error() {
+        let mut solicitud = solicitud_base();
+        solicitud.gasto_previo = Importe {
+            cantidad: 40,
+            unidad: String::new(),
+        };
+        let error = comparar(&oferta_simulada().unwrap(), &solicitud, FECHA).unwrap_err();
+        assert_eq!(error.code, "invalid_argument");
+        assert_eq!(error.path.as_deref(), Some("gasto_previo.unidad"));
+
+        let error =
+            comparar(&oferta_simulada().unwrap(), &solicitud_base(), "18/12/2026").unwrap_err();
+        assert_eq!(error.code, "invalid_argument");
+        assert_eq!(error.path.as_deref(), Some("fecha_evaluacion"));
+    }
+
+    /// Vías de entrada: texto JSON y fichero local; un esquema ajeno o
+    /// un fichero ausente son errores de oferta, nunca un informe.
+    #[test]
+    fn oferta_desde_texto_y_desde_fichero() {
+        let desde_texto = oferta_desde_str(OFERTA_SIMULADA_JSON).unwrap();
+        assert_eq!(desde_texto.oferta_id, "oferta-simulada-paso-2026-12");
+        assert_eq!(desde_texto.origen.nombre(), "simulado");
+
+        let ruta: PathBuf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/presupuesto-simulado-40-160-12.json");
+        let desde_fichero = cargar_oferta(&ruta).unwrap();
+        assert_eq!(desde_fichero, desde_texto);
+
+        let ausente = ruta.with_file_name("no-existe-sai032.json");
+        let error = cargar_oferta(&ausente).unwrap_err();
+        assert_eq!(error.code, "invalid_oferta");
+
+        let error = oferta_desde_str("{\"schema\": \"otra.cosa.v9\"}").unwrap_err();
+        assert_eq!(error.code, "invalid_oferta");
+        let error = oferta_desde_str("no es json").unwrap_err();
+        assert_eq!(error.code, "invalid_oferta");
+    }
+
+    /// Imprime el informe simulado completo para lectura humana en la
+    /// evidencia de la ejecución (salida de test con --nocapture).
+    #[test]
+    fn mostrar_informe_simulado() {
+        let json = serde_json::to_string_pretty(&informe_base()).unwrap();
+        println!("{json}");
+    }
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// SAI-032 (cableado): `--fecha` en ambas formas y `--simulada`
+    /// se separan de los posicionales; lo ajeno, duplicado o vacío
+    /// se rechaza como en `peticion`.
+    #[test]
+    fn split_presupuesto_separa_fecha_simulada_y_posicionales() {
+        let (fecha, simulada, pos) =
+            super::split_presupuesto(&args(&["o.json", "s.json"])).unwrap();
+        assert_eq!(fecha, None);
+        assert!(!simulada);
+        assert_eq!(pos, args(&["o.json", "s.json"]));
+
+        let (fecha, simulada, pos) =
+            super::split_presupuesto(&args(&["--simulada", "s.json", "--fecha=2026-12-18"]))
+                .unwrap();
+        assert_eq!(fecha.as_deref(), Some("2026-12-18"));
+        assert!(simulada);
+        assert_eq!(pos, args(&["s.json"]));
+
+        let (fecha, _, _) =
+            super::split_presupuesto(&args(&["--fecha", "2026-12-18", "s.json"])).unwrap();
+        assert_eq!(fecha.as_deref(), Some("2026-12-18"));
+        assert!(super::split_presupuesto(&args(&["--fecha="])).is_err());
+        assert!(super::split_presupuesto(&args(&["--fecha"])).is_err());
+        assert!(
+            super::split_presupuesto(&args(&["--fecha=2026-01-01", "--fecha=2026-01-02"])).is_err()
+        );
+        assert!(super::split_presupuesto(&args(&["--simulada", "--simulada"])).is_err());
+        assert!(super::split_presupuesto(&args(&["--otra"])).is_err());
+    }
+
+    /// Solicitud sintética como JSON de fichero, coherente con la
+    /// fixture simulada (identidad actual igual a la cotizada,
+    /// gasto previo 40 creditos, escenario pasada completa).
+    fn solicitud_json(limite_total: Option<u64>) -> String {
+        let mut valor = serde_json::json!({
+            "trabajo_id": "paso-sustituir-plano",
+            "secuencia_id": "paso",
+            "plano_id": "S08",
+            "sustitucion_segundos": 3,
+            "identidad_actual": {
+                "resolucion": {"ancho": 1920, "alto": 1080},
+                "prompt_id": "prompt-paso-v1",
+                "referencias": ["guia-movimiento-paso", "aspecto-puerto-escena"],
+                "calidad_final": "1080p"
+            },
+            "gasto_previo": {"cantidad": 40, "unidad": "creditos"},
+            "reservado": {"cantidad": 0, "unidad": "creditos"},
+            "escenario_elegido": "pasada_completa"
+        });
+        if let Some(cantidad) = limite_total {
+            valor["limite_total"] = serde_json::json!({"cantidad": cantidad, "unidad": "creditos"});
+        }
+        valor.to_string()
+    }
+
+    /// SAI-032 (cableado): la solicitud entra como JSON (como por
+    /// fichero en el comando) y la comparación da 52 frente a 200
+    /// con el aviso de calidades 480p/1080p y naturaleza cotizacion.
+    #[test]
+    fn solicitud_json_sintetica_compara_52_frente_a_200() {
+        let solicitud: SolicitudComparacion = serde_json::from_str(&solicitud_json(None)).unwrap();
+        let informe = comparar(&oferta_simulada().unwrap(), &solicitud, FECHA).unwrap();
+        assert!(informe.es_simulado);
+        assert_eq!(informe.escenario_borrador_parcial.total, Some(importe(52)));
+        assert_eq!(informe.escenario_pasada_completa.total, Some(importe(200)));
+        let aviso = informe.aviso_calidades.as_ref().unwrap();
+        assert_eq!(
+            aviso.calidad_final_borrador_parcial.as_deref(),
+            Some("480p")
+        );
+        assert_eq!(
+            aviso.calidad_final_pasada_completa.as_deref(),
+            Some("1080p")
+        );
+        assert_eq!(informe.naturaleza.nombre(), "cotizacion");
+    }
+
+    /// SAI-032 (cableado): con límite 150 y escenario pasada
+    /// completa, el JSON comparado muestra el exceso exacto 50 y
+    /// la alternativa local parcial con total 52.
+    #[test]
+    fn solicitud_json_con_limite_150_exceso_y_alternativa() {
+        let solicitud: SolicitudComparacion =
+            serde_json::from_str(&solicitud_json(Some(150))).unwrap();
+        let informe = comparar(&oferta_simulada().unwrap(), &solicitud, FECHA).unwrap();
+        assert_eq!(informe.aviso_limite.as_ref().unwrap().exceso, importe(50));
+        let alternativa = informe.alternativa_local.as_ref().unwrap();
+        assert_eq!(alternativa.tipo, TipoAlternativa::SustitucionParcial);
+        assert_eq!(alternativa.total, importe(52));
     }
 }
