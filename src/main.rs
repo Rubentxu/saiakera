@@ -1,8 +1,5 @@
-// Binario fino (SAI-044): los módulos de dominio viven una sola vez en
-// la biblioteca (`src/lib.rs`) y aquí se consumen como crate
-// `saiakera`. Solo quedan en este fichero el cableado CLI (banderas,
-// lectores acotados, tipos de la nota del director) y sus tests de
-// cableado. `publicar` no se enlaza: el binario no lo nombra.
+// Thin binary (SAI-044): domain modules live once in the library (`src/lib.rs`) and are consumed here as the `saiakera` crate. Only CLI wiring (flags, bounded readers, director-note types) and its wiring tests remain in this file. `publish` is not linked: the binary does not name it.
+// Only the CLI wiring remains in this file (flags, bounded readers, director-note types) and its wiring tests. `publish` is not linked: the binary does not name it.
 use planner::{Brief, MeasureCache, Patch};
 use saiakera::authorization;
 use saiakera::budget;
@@ -38,45 +35,31 @@ fn emit(value: impl serde::Serialize) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Bytes máximos de un fichero de entrada JSON o de texto que la CLI
-/// lee antes de deserializar (SAI-039 AC1). 16 MiB queda muy por
-/// encima de cualquier declaración legítima actual (el ejemplo
-/// mayor, `el-paso-ensayo.json`, ocupa ~16 KiB) y acota la memoria
-/// que una entrada hostil puede forzar antes de tocar el contrato.
+/// Maximum bytes of a JSON or text input file the CLI reads before deserializing (SAI-039 AC1). 16 MiB sits well above any current legitimate declaration (the largest example, `el-paso-ensayo.json`, is ~16 KiB) and bounds the memory a hostile input can force before touching the contract.
+/// above any current legitimate declaration (the largest example,
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Código estable (tipo «entrada»): la entrada supera
-/// [`MAX_INPUT_BYTES`] y se rechaza antes de deserializar.
+/// Stable code ("input" kind): the input exceeds [`MAX_INPUT_BYTES`] and is rejected before deserializing.
 const INPUT_TOO_LARGE: &str = "input_too_large";
-/// Código estable (tipo «entrada»): el fichero no se puede leer o
-/// no cumple el contrato JSON declarado.
+/// Stable code ("input" kind): the file cannot be read or does not meet the declared JSON contract.
 const INVALID_INPUT: &str = "invalid_input";
-/// Código estable (tipo «presupuesto»): la operación exigiría más
-/// samples que el presupuesto explícito [`MAX_SAMPLES`].
+/// Stable code ("budget" kind): the operation would require more samples than the explicit budget [`MAX_SAMPLES`].
 const SAMPLE_BUDGET_EXCEEDED: &str = "sample_budget_exceeded";
-/// Código estable (tipo «restricciones»): la entrada se lee y cabe
-/// en el presupuesto, pero incumple una restricción declarada.
+/// Stable code ("constraints" kind): the input reads and fits the budget, but breaks a declared constraint.
 const CONSTRAINT_VIOLATION: &str = "constraint_violation";
 
-/// Presupuesto explícito de samples del plano v1 (SAI-039 AC2):
-/// fotogramas × candidatas. Es el producto de los máximos que
-/// `Brief::validate` ya imponía por separado (240 fotogramas y 24
-/// candidatas), hecho explícito como presupuesto único: ninguna
-/// entrada válida hasta hoy lo supera (5760 samples), así que
-/// ningún veredicto legítimo cambia; lo que cambia es que el
-/// exceso se nombra y se rechaza antes de evaluar.
+/// Explicit sample budget of the v1 shot (SAI-039 AC2): frames × candidates. It is the product of the maxima `Brief::validate` already enforced separately (240 frames and 24 candidates), made explicit as a single budget: no valid input so far exceeds it (5760 samples), so no legitimate verdict changes; what changes is that the excess is named and rejected before evaluating.
 const MAX_SAMPLES: u64 = 240 * 24;
 
-/// Error de entrada de la CLI con código estable (SAI-039 AC3),
-/// con la misma forma serializada que los errores de módulo:
+/// CLI input error with stable code (SAI-039 AC3), with the same serialized shape as module errors: `{"error": {"code", "message", "path"}}` to stderr, exit 1.
 /// `{"error": {"code", "message", "path"}}` por stderr, salida 1.
 #[derive(Debug, Clone)]
 struct InputError {
-    /// Código estable, legible sin interpretar texto humano.
+    /// Stable code, readable without interpreting human text.
     code: &'static str,
-    /// Explicación para la persona que lee el error.
+    /// Explanation for the person reading the error.
     message: String,
-    /// Ruta del dato que falla (fichero o field JSON).
+    /// Path of the failing datum (file or JSON field).
     path: Option<String>,
 }
 impl InputError {
@@ -120,10 +103,8 @@ impl Serialize for InputError {
     }
 }
 
-/// Lee un fichero acotado a `max_bytes`: lee como mucho un byte más
-/// del límite y, si hay más, rechaza con [`INPUT_TOO_LARGE`] sin
-/// haber deserializado nada (SAI-039 AC1). Un fallo de lectura se
-/// nombra [`INVALID_INPUT`], nunca como presupuesto.
+/// Reads a file bounded to `max_bytes`: reads at most one byte past the limit and, if there is more, rejects with [`INPUT_TOO_LARGE`] without having deserialized anything (SAI-039 AC1). A read failure is named [`INVALID_INPUT`], never as budget.
+// never as budget (SAI-039 AC1). A read failure is named [`INVALID_INPUT`], never as budget.
 fn read_bytes_bounded(ruta: &Path, max_bytes: u64) -> Result<Vec<u8>, InputError> {
     let en_fichero =
         |mensaje: String| InputError::with_path(INVALID_INPUT, mensaje, ruta.display().to_string());
@@ -146,15 +127,13 @@ fn read_bytes_bounded(ruta: &Path, max_bytes: u64) -> Result<Vec<u8>, InputError
     Ok(bytes)
 }
 
-/// Lee un fichero de entrada con el tope general [`MAX_INPUT_BYTES`].
+/// Reads an input file with the general cap [`MAX_INPUT_BYTES`].
 fn read_bytes(ruta: &Path) -> Result<Vec<u8>, InputError> {
     read_bytes_bounded(ruta, MAX_INPUT_BYTES)
 }
 
-/// Lee y deserializa un JSON ya acotado por [`read_bytes_bounded`]:
-/// el tamaño se comprueba antes de parsear, así que un fichero
-/// sobredimensionado se rechaza como [`INPUT_TOO_LARGE`] aunque su
-/// contenido tampoco fuera JSON válido.
+/// Reads and deserializes a JSON already bounded by [`read_bytes_bounded`]: size is checked before parsing, so an oversized file is rejected as [`INPUT_TOO_LARGE`] even if its content also was not valid JSON.
+/// content also was not valid JSON.
 fn read_json_bounded<T: serde::de::DeserializeOwned>(
     ruta: &Path,
     max_bytes: u64,
@@ -169,24 +148,23 @@ fn read_json_bounded<T: serde::de::DeserializeOwned>(
     })
 }
 
-/// Lee y deserializa un JSON con el tope general [`MAX_INPUT_BYTES`].
+/// Reads and deserializes a JSON with the general cap [`MAX_INPUT_BYTES`].
 fn read_json<T: serde::de::DeserializeOwned>(ruta: &Path) -> Result<T, InputError> {
     read_json_bounded(ruta, MAX_INPUT_BYTES)
 }
 
-/// Presupuesto explícito de samples de un plano v1 (SAI-039 AC2):
+/// Explicit sample budget of a v1 shot (SAI-039 AC2): `frames × candidates` may not exceed [`MAX_SAMPLES`]. It is checked before the concrete constraints, so a compute excess is named as budget and not as constraint; within budget, `validate` still names the broken constraints.
 /// `frames × candidatas` no puede superar [`MAX_SAMPLES`]. Se
-/// comprueba antes que las restricciones concretas, así que el
-/// exceso de cómputo se nombra como presupuesto y no como
-/// restricción; dentro del presupuesto, `validate` sigue siendo
-/// quien nombra las restricciones incumplidas.
+/// checked before the concrete constraints, so a compute excess is
+/// named as budget and not as constraint; within budget, `validate`
+/// still names the broken constraints.
 fn budget_samples_check(b: &Brief) -> Result<(), InputError> {
     let samples = u64::from(b.frames) * b.candidate_ends_cm.len() as u64;
     if samples > MAX_SAMPLES {
         return Err(InputError::with_path(
             SAMPLE_BUDGET_EXCEEDED,
             format!(
-                "la operación exige {samples} samples ({} fotogramas × {} candidatas) \
+                "the operation requires {samples} samples ({} frames × {} candidates) \
                  and the explicit budget is {MAX_SAMPLES}",
                 b.frames,
                 b.candidate_ends_cm.len()
@@ -197,9 +175,8 @@ fn budget_samples_check(b: &Brief) -> Result<(), InputError> {
     Ok(())
 }
 
-/// Carga un plano v1 acotado (SAI-039): bytes antes de deserializar,
-/// presupuesto de samples antes de evaluar y restricciones con su
-/// código estable [`CONSTRAINT_VIOLATION`] en vez del mensaje suelto.
+/// Loads a v1 shot bounded (SAI-039): bytes before deserializing, sample budget before evaluating and constraints with their stable code [`CONSTRAINT_VIOLATION`] instead of the loose message.
+/// stable code [`CONSTRAINT_VIOLATION`] instead of the loose message.
 fn load_brief(ruta: &Path) -> Result<Brief, Box<dyn Error>> {
     let b: Brief = read_json(ruta)?;
     budget_samples_check(&b)?;
@@ -208,15 +185,13 @@ fn load_brief(ruta: &Path) -> Result<Brief, Box<dyn Error>> {
     Ok(b)
 }
 
-/// Directorio de la caché de medidas cuando `--cache` va sin valor.
+/// Measure-cache directory when `--cache` goes without a value.
 const DEFAULT_CACHE_DIR: &str = ".saiakera-cache";
 
-/// Directorio del almacén de tomas cuando `--store` va sin valor.
+/// Take-store directory when `--store` goes without a value.
 const DEFAULT_STORE_DIR: &str = ".saiakera-takes";
 
-/// Separa `--cache` / `--cache=DIR` de los posicionales de `inspect`,
-/// `plan` y `check`. Sin la opción no hay caché (`None`) y la salida es
-/// la habitual; con ella, la evaluación reutiliza las medidas ya
+/// Separates `--cache` / `--cache=DIR` from the positionals of `inspect`, `plan` and `check`. Without the option there is no cache (`None`) and output is the usual one; with it, evaluation reuses measures already published in that directory.
 /// publicadas en ese directorio.
 fn split_cache(args: &[String]) -> Result<(Option<PathBuf>, Vec<String>), Box<dyn Error>> {
     let mut cache: Option<PathBuf> = None;
@@ -241,10 +216,8 @@ fn split_cache(args: &[String]) -> Result<(Option<PathBuf>, Vec<String>), Box<dy
     Ok((cache, positional))
 }
 
-/// Separa `--store` / `--store=DIR` de los posicionales de `accept`,
-/// `takes`, `open-take` y `select`. Sin la opción el almacén es
-/// `.saiakera-takes` en el directorio actual; el original nunca se
-/// escribe, la aceptación vive solo en ese almacén local.
+/// Separates `--store` / `--store=DIR` from the positionals of `accept`, `takes`, `open-take` and `select`. Without the option the store is `.saiakera-takes` in the current directory; the original is never written, acceptance lives only in that local store.
+/// written, acceptance lives only in that local store.
 fn split_store(args: &[String]) -> Result<(PathBuf, Vec<String>), Box<dyn Error>> {
     let mut store: Option<PathBuf> = None;
     let mut positional: Vec<String> = Vec::new();
@@ -271,10 +244,8 @@ fn split_store(args: &[String]) -> Result<(PathBuf, Vec<String>), Box<dyn Error>
     ))
 }
 
-/// Banderas del comando `package` (SAI-028), ya separadas de los
-/// posicionales. `--toma`, `--original` y `--patch` son excluyentes;
-/// `--validate` lleva su propio directorio y no admite las demás
-/// banderas de creación.
+/// Flags of the `package` command (SAI-028), already separated from positionals. `--take`, `--original` and `--patch` are mutually exclusive; `--validate` carries its own directory and admits no creation flags.
+/// `--validate` carries its own directory and admits neither suboperation nor the other creation flags.
 struct PackageFlags {
     store: PathBuf,
     take_id_flag: Option<String>,
@@ -369,10 +340,8 @@ fn split_package(args: &[String]) -> Result<PackageFlags, Box<dyn Error>> {
     Ok(flags)
 }
 
-/// Separa `--sonido` y `--marcas` / `--marcas=RUTA` de los posicionales
-/// de `sonido` y `guide` (SAI-015). Sin `--sonido`, `guide` no publica
-/// pista alguna y su salida es la habitual sin audio; `--marcas` exige
-/// `--sonido` en `guide` y en `sonido` manda por sí sola.
+/// Separates `--sound`/`--sonido` and `--marks`/`--marcas` / `--marks=PATH`/`--marcas=RUTA` from the positionals of `sound`/`sonido` and `guide` (SAI-015). Without `--sound`, `guide` publishes no track and its output is the usual one with no audio; `--marks` requires `--sound` in `guide` and rules alone in `sound`.
+/// `--sound` in `guide` and rules alone in `sound`.
 type SoundSplit = (bool, Option<PathBuf>, Vec<String>);
 
 fn split_sound(args: &[String], allow_sonido: bool) -> Result<SoundSplit, Box<dyn Error>> {
@@ -417,17 +386,14 @@ fn split_sound(args: &[String], allow_sonido: bool) -> Result<SoundSplit, Box<dy
     Ok((sonido_flag, marks, positional))
 }
 
-/// Intención declarada de una nota del director (SAI-020).
+/// Declared intention of a director's note (SAI-020).
 ///
-/// La nota entra como datos tipados, nunca como instrucciones
-/// ejecutables: el texto libre se conserva solo como procedencia y
-/// la única intención que la receta interpreta hoy es revelar a más
-/// tardar en el fotograma declarado, dentro del reloj de las reglas.
+/// The note arrives as typed data, never as executable instructions: free text is kept only as provenance and the only intention the recipe interprets today is revealing by the declared frame at the latest, within the rules' clock.
+/// the only intention the recipe interprets today is revealing by
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NoteIntent {
-    /// Cumplir la revelación en `required_reveal_frame` o antes, sin
-    /// desplazar ese fotograma ni tocar los planos bloqueados.
+    /// Reveal by `required_reveal_frame` or earlier, without shifting that frame nor touching locked shots.
     RevealByFrame,
 }
 
@@ -435,42 +401,36 @@ fn default_max_attempts() -> usize {
     3
 }
 
-/// Nota del director transformada a datos de restricción (SAI-020).
+/// Director's note transformed into constraint data (SAI-020).
 ///
-/// Transformar la nota es tiparla y comprobar sus permisos antes de
-/// buscar: plano destino existente y distinto de los bloqueados,
-/// finales dentro del carril autorizado (1..=24, hasta 900 cm) y, si
-/// se declara reloj, el mismo que el de las reglas. El texto literal
-/// nunca se ejecuta ni compila código de escena.
+/// Transforming the note is typing it and checking its permissions before searching: existing target shot distinct from locked ones, ends within the authorized lane (1..=24, up to 900 cm) and, if a clock is declared, the same as the rules'. Literal text is never executed nor compiles scene code.
+/// never executed nor compiles scene code.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DirectorNote {
     pub version: u8,
-    /// Texto literal de la nota, conservado solo como procedencia.
+    /// Literal text of the note, kept only as provenance.
     pub text: String,
-    /// Plano sobre el que puede proponerse la única propiedad autorizada.
+    /// Shot the sole authorized property may be proposed on.
     pub target_shot: String,
-    /// Planos que la dirección declara intocables en esta nota.
+    /// Shots the direction declares untouchable in this note.
     #[serde(default)]
     pub locked_shots: Vec<String>,
     pub intent: NoteIntent,
-    /// Fotograma límite de la revelación, en el reloj de las reglas.
+    /// Limit frame of the reveal, on the rules' clock.
     pub required_reveal_frame: u32,
-    /// Reloj declarado por la nota; si no es el de las reglas, la nota
-    /// se rechaza en vez de convertir el instante en silencio.
+    /// Clock declared by the note; if it is not the rules', the note is rejected instead of converting the instant silently.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<film::Clock>,
-    /// Finales de cámara autorizados para las propuestas.
+    /// Camera ends authorized for proposals.
     pub candidate_ends_cm: Vec<u16>,
-    /// Presupuesto de intentos del bucle; `--budget` lo sobrescribe.
+    /// Attempt budget of the loop; `--budget` overwrites it.
     #[serde(default = "default_max_attempts")]
     pub max_attempts: usize,
 }
 
-/// Propuesta registrada de un agente externo, tal como quedó en una
-/// sesión. En la repetición local de SAI-020 estos ficheros son
-/// fixtures fabricados por quien implementa la receta: reproducen
-/// el formato, no la comprensión de ningún modelo.
+/// Recorded proposal of an external agent, as it remained in a session. In SAI-020's local replay these files are fixtures fabricated by whoever implements the recipe: they reproduce the format, not any model's comprehension.
+/// the format, not any model's comprehension.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RecordedProposal {
@@ -479,27 +439,24 @@ pub struct RecordedProposal {
     pub rationale: String,
 }
 
-/// Respuestas registradas que la repetición local consume sin red.
+/// Recorded responses the local replay consumes with no network.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RecordedProposals {
     pub version: u8,
-    /// Provenance declarada de las respuestas (fixture, sesión real…).
+    /// Declared provenance of the responses (fixture, real session…).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
     #[serde(default)]
     pub proposals: Vec<RecordedProposal>,
 }
 
-/// Request de decisión editorial: la nota pide mover el instante
-/// bloqueado de la revelación. No se emite parche alguno y la
-/// película queda intacta (la decisión de permisos de decision-004:
-/// si falta permiso, devolver opciones y dejar intacto el original).
+/// Editorial-decision request: the note asks to move the locked reveal instant. No patch is emitted and the film stays intact (decision-004's permission decision: if permission is missing, return options and leave the original intact).
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct EditorialDecision {
-    /// Fotograma exigido por la nota, en el reloj de las reglas.
+    /// Frame demanded by the note, on the rules' clock.
     pub requested_frame: u32,
-    /// Fotograma bloqueado por las reglas, en el mismo reloj.
+    /// Frame locked by the rules, on the same clock.
     pub held_frame: u32,
     pub clock: film::Clock,
     pub target_shot: String,
@@ -507,7 +464,7 @@ pub struct EditorialDecision {
     pub message: String,
 }
 
-/// Un intento del bucle nota→opciones, con el veredicto del motor.
+/// One attempt of the note→options loop, with the engine's verdict.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct NoteAttempt {
     pub n: usize,
@@ -524,57 +481,54 @@ pub struct NoteAttempt {
     pub discard_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discard_detail: Option<String>,
-    /// Si este final ya se había probado en un intento anterior.
+    /// Whether this end had already been tried in an earlier attempt.
     pub repeated: bool,
-    /// Si mejora al mejor intento previo (visibilidad, revelación, fallos).
+    /// Whether it improves on the best previous attempt (visibility, reveal, failures).
     pub improved: bool,
-    /// Si la comprobación independiente reprodujo la candidata elegible.
+    /// Whether independent checking reproduced the eligible candidate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check_passed: Option<bool>,
 }
 
-/// Opción presentada, ya verificada por la vía independiente.
+/// Presented option, already verified by the independent route.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct NoteOption {
-    /// `minimal_change`, `max_visibility_margin` o ambas si coinciden.
+    /// `minimal_change`, `max_visibility_margin` or both if they coincide.
     pub role: String,
     pub end_cm: u16,
     pub check: film::CheckReport,
 }
 
-/// Informe de transformar una nota en alternativas acotadas (SAI-020).
+/// Report of transforming a note into bounded alternatives (SAI-020).
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct NoteReport {
     pub schema: &'static str,
     pub film: String,
-    /// Revisión real de la película sobre la que valen las propuestas.
+    /// Real revision of the film the proposals are valid over.
     pub base_revision: String,
     pub note: DirectorNote,
     pub target_shot: String,
     pub locked_shots: Vec<String>,
-    /// Única propiedad que la búsqueda puede proponer, como en `repair`.
+    /// Sole property the search may propose, as in `repair`.
     pub authorized_properties: Vec<&'static str>,
     pub budget: usize,
-    /// `options_ready`, `candidate_verified`, `no_options`,
+    /// `options_ready`, `candidate_verified`, `no_options`, `editorial_decision_required`, `repeated_proposal`, `budget_exhausted` or `no_eligible_proposal`.
     /// `editorial_decision_required`, `repeated_proposal`,
     /// `budget_exhausted` o `no_eligible_proposal`.
     pub outcome: &'static str,
-    /// Explicación legible del resultado, incluido el motivo cuando no
-    /// hay opciones: qué se probó y por qué se descartó cada cosa.
+    /// Readable explanation of the result, including the reason when there are no options: what was tried and why each thing was discarded.
     pub outcome_detail: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editorial_decision: Option<EditorialDecision>,
-    /// Estado de la búsqueda `repair` subyacente, si llegó a ejecutarse.
+    /// State of the underlying `repair` search, if it ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repair_status: Option<&'static str>,
-    /// Instantes de montaje consultados del lado del agente: el primer
-    /// fallo, los dos lados del corte de entrada y el instante exigido
-    /// dentro del plano destino. El motor evalúa el montaje completo
-    /// en `repair` y `check-film`; la consulta queda acotada a esto.
+    /// Assembly instants queried from the agent side: the first failure, both sides of the incoming cut and the demanded instant inside the target shot. The engine evaluates the full assembly in `repair` and `check-film`; the query stays bounded to this.
+    /// inside the target shot. The engine evaluates the full assembly
     pub consulted_instants: Vec<u32>,
     pub attempts: Vec<NoteAttempt>,
     pub options: Vec<NoteOption>,
-    /// Planos conservados tal cual: la nota nunca escribe la película.
+    /// Shots kept as is: the note never writes the film.
     pub preserved_shots: Vec<String>,
 }
 
@@ -584,12 +538,8 @@ impl NoteReport {
     }
 }
 
-/// Separa `--recorded` / `--recorded=FICHERO` y `--budget` /
-/// `--budget=N` de los posicionales de `note`, como `--store` en las
-/// tomas. Sin `--recorded` no hay propuestas externas que repetir:
-/// la búsqueda se limita a las opciones de `repair` verificadas.
-/// Resultado de separar las opciones de `note`: respuestas
-/// registradas, presupuesto y posicionales (película, nota).
+/// Separates `--recorded` / `--recorded=FILE` and `--budget` / `--budget=N` from `note`'s positionals, like `--store` in takes. Without `--recorded` there are no external proposals to replay: the search is limited to verified `repair` options.
+/// Result of separating `note`'s options: recorded responses, budget and positionals (film, note).
 type NoteFlags = (Option<PathBuf>, Option<usize>, Vec<String>);
 
 fn split_note_flags(args: &[String]) -> Result<NoteFlags, Box<dyn Error>> {
@@ -642,30 +592,22 @@ fn split_note_flags(args: &[String]) -> Result<NoteFlags, Box<dyn Error>> {
     Ok((recorded, budget, positional))
 }
 
-/// Banderas del comando `glb` (SAI-026/027), ya separadas de los
-/// posicionales. `--at`/`--clip` piden la medida posada (SAI-027):
-/// no cambian el comportamiento sin `--at`, que sigue siendo la
-/// medida en reposo de SAI-026.
+/// Flags of the `glb` command (SAI-026/027), already separated from positionals. `--at`/`--clip` ask for the posed measure (SAI-027): they do not change behavior without `--at`, which stays SAI-026's rest measure.
 struct GlbFlags {
     view: scene::SubjectView,
-    /// Instante de pose en segundos; sin `--at` no hay muestreo.
+    /// Pose instant in seconds; without `--at` there is no sampling.
     at: Option<f32>,
-    /// Clip pedido explícitamente; sin `--clip` lo resuelve
+    /// Explicitly requested clip; without `--clip` [`resolve_glb_clip`] resolves it.
     /// [`resolve_glb_clip`].
     clip: Option<usize>,
     positional: Vec<String>,
 }
 
-/// Separa `--vista` / `--vista=detallada|simplificada`, `--at` /
-/// `--at=SEGUNDOS` y `--clip` / `--clip=N` de los posicionales de
-/// `glb` (SAI-026). Sin la opción la vista es la detallada: es la
-/// vista natural de un sujeto GLB (mide el recurso declarado, no su
-/// caja de reserva); la simplificada recupera la caja sin leer el
+/// Separates `--view`/`--vista` / `--view=detailed|simplified`/`--vista=detallada|simplificada`, `--at` / `--at=SECONDS` and `--clip` / `--clip=N` from `glb`'s positionals (SAI-026). Without the option the view is detailed: it is a GLB subject's natural view (measures the declared resource, not its fallback box); simplified recovers the box without reading the `.glb`. A box subject measures equally in both.
+/// `glb` (SAI-026). Without the option the view is detailed: it is
 /// `.glb`. Un sujeto caja mide igual en ambas.
 ///
-/// SAI-027: `--at` muestrea la pose articulada y exige la vista
-/// detallada (`--vista=simplificada` con `--at` se rechaza, nunca se
-/// mezcla en silencio); `--clip` solo tiene efecto con `--at`. El
+/// SAI-027: `--at` samples the articulated pose and requires the detailed view (`--view=simplified` with `--at` is rejected, never mixed silently); `--clip` only takes effect with `--at`. The instant must be finite and non-negative.
 /// instante debe ser finito y no negativo.
 fn split_glb_flags(args: &[String]) -> Result<GlbFlags, Box<dyn Error>> {
     let mut flags = GlbFlags {
@@ -678,8 +620,7 @@ fn split_glb_flags(args: &[String]) -> Result<GlbFlags, Box<dyn Error>> {
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
-        // Valor de una bandera con valor: `--name=VALOR` o el
-        // argumento siguiente. Vacío o ausente es error de uso.
+        // Value of a valued flag: `--name=VALUE` or the next argument. Empty or absent is a usage error.
         let mut take_value = |name: &str| -> Result<String, Box<dyn Error>> {
             if let Some(value) = arg.strip_prefix(&format!("{name}=")) {
                 if value.is_empty() {
@@ -757,12 +698,7 @@ fn split_glb_flags(args: &[String]) -> Result<GlbFlags, Box<dyn Error>> {
     Ok(flags)
 }
 
-/// Clip que se muestrea sin `--clip` explícito (SAI-027): en
-/// `t == 0` el reposo (`None`, el único instante que un recurso sin
-/// clip certifica); en `t > 0` el primer clip declarado (índice 0).
-/// Si el recurso no declara clips, [`scene::glb::GlbGeometry::pose_at`]
-/// lo nombra como error; si declara varios, el defecto es siempre
-/// el primero y `--clip=N` elige other.
+/// Clip sampled without explicit `--clip` (SAI-027): at `t == 0` rest (`None`, the only instant a clipless resource certifies); at `t > 0` the first declared clip (index 0). If the resource declares no clips, [`scene::glb::GlbGeometry::pose_at`] names it as error; if several, the default is always the first and `--clip=N` chooses another.
 fn resolve_glb_clip(time: f32, clip: Option<usize>) -> Option<usize> {
     match clip {
         Some(explicito) => Some(explicito),
@@ -776,9 +712,7 @@ fn resolve_glb_clip(time: f32, clip: Option<usize>) -> Option<usize> {
     }
 }
 
-/// Lee la declaración de un sujeto y la valida (SAI-026). El
-/// rechazo de lectura o de contrato no nombra a ningún recurso: la
-/// declaración todavía no es un sujeto del que hablar.
+/// Reads a subject declaration and validates it (SAI-026). A read or contract rejection names no resource: the declaration is not yet a subject to talk about.
 fn read_subject_declaration(declaracion: &Path) -> Result<scene::Subject, Box<dyn Error>> {
     let bytes = read_bytes(declaracion)?;
     let subject: scene::Subject = serde_json::from_slice(&bytes).map_err(|e| {
@@ -792,11 +726,8 @@ fn read_subject_declaration(declaracion: &Path) -> Result<scene::Subject, Box<dy
     Ok(subject)
 }
 
-/// Lee los bytes del `.glb` declarado por un sujeto GLB. La ruta
-/// declarada se resuelve RELATIVA al directorio del fichero de
-/// declaración (una ruta absoluta se usa tal cual). Solo se llama
-/// con un sujeto GLB: un fallo de lectura es un `GlbError` que
-/// nombra al sujeto.
+/// Reads the bytes of the `.glb` declared by a GLB subject. The declared path resolves RELATIVE to the declaration file's directory (an absolute path is used as is). Only called with a GLB subject: a read failure is a `GlbError` naming the subject.
+/// declaration (an absolute path is used as is). Only called
 fn read_glb_resource(
     subject: &scene::Subject,
     declaracion: &Path,
@@ -816,9 +747,8 @@ fn read_glb_resource(
             None => declared.to_path_buf(),
         }
     };
-    // SAI-039 AC1: el recurso se lee acotado al presupuesto de bytes
-    // del propio importador GLB, antes de parsear nada; el exceso se
-    // nombra con el código de presupuesto ya existente.
+    // SAI-039 AC1: the resource is read bounded to the GLB importer's own byte budget, before parsing anything; the excess is named with the existing budget code.
+    // // names it with the existing budget code.
     let max_bytes = scene::glb::GlbBudget::default().max_bytes as u64;
     match read_bytes_bounded(&resolved, max_bytes) {
         Ok(bytes) => Ok(bytes),
@@ -845,12 +775,8 @@ fn read_glb_resource(
     }
 }
 
-/// Lee la declaración de un sujeto, la valida y la mide en la vista
-/// pedida (SAI-026). La ruta del `.glb` declarada se resuelve
-/// RELATIVA al directorio del fichero de declaración (una ruta
-/// absoluta se usa tal cual); en la vista simplificada no se toca el
-/// disco del recurso. Cualquier rechazo es un `GlbError` localizado
-/// que nombra al sujeto y no produce medida alguna.
+/// Reads a subject declaration, validates it and measures it in the requested view (SAI-026). The declared `.glb` path resolves RELATIVE to the declaration file's directory (an absolute path is used as is); in the simplified view the resource's disk is not touched. Any rejection is a located `GlbError` naming the subject and producing no measure.
+/// RELATIVE to the declaration file's directory (an absolute path
 fn run_glb(
     declaracion: &Path,
     view: scene::SubjectView,
@@ -863,20 +789,16 @@ fn run_glb(
         scene::SubjectShape::Box { .. } => Ok(subject.measure(scene::SubjectView::Detailed)?),
         scene::SubjectShape::Glb { .. } => {
             let glb_bytes = read_glb_resource(&subject, declaracion)?;
-            // `measure_with_glb` conserva la ruta declarada en el
-            // recurso y en la huella: la medida depende del contenido
-            // y del name declarado, no de la ruta de la máquina.
+            // `measure_with_glb` keeps the declared path in the resource and in the hash: the measure depends on content and declared name, not on the machine path.
+            // // and of the declared name, not of the machine path.
             Ok(subject.measure_with_glb(&glb_bytes, &scene::glb::GlbBudget::default())?)
         }
     }
 }
 
-/// Lee la declaración de un sujeto GLB, la valida y mide su pose
-/// articulada en el instante pedido (SAI-027). El clip lo resuelve
-/// [`resolve_glb_clip`] salvo petición explícita. Cualquier
-/// rechazo del muestreo (canal no admitido, instante sin clip,
-/// índice inexistente, recurso corrupto o ausente) es el `GlbError`
-/// localizado de la API y no produce medida alguna: quien llama no
+/// Reads a GLB subject declaration, validates it and measures its articulated pose at the requested instant (SAI-027). The clip is resolved by [`resolve_glb_clip`] unless explicitly requested. Any sampling rejection (unsupported channel, clipless instant, nonexistent index, corrupt or absent resource) is the API's located `GlbError` and produces no measure: the caller emits nothing to stdout in that case.
+/// [`resolve_glb_clip`] unless explicitly requested. Any
+/// nonexistent index, corrupt or absent resource) is the located `GlbError`
 /// emite nada por stdout en ese caso.
 fn run_glb_at(
     declaracion: &Path,
@@ -887,8 +809,7 @@ fn run_glb_at(
     let resolved = resolve_glb_clip(time, clip);
     let budget = scene::glb::GlbBudget::default();
     match &subject.shape {
-        // La API responde `subject_invalid` sin tocar bytes: un
-        // sujeto caja no tiene recurso que muestrear.
+        // The API answers `subject_invalid` without touching bytes: a box subject has no resource to sample.
         scene::SubjectShape::Box { .. } => {
             match subject.measure_with_glb_at_time(&[], &budget, resolved, time) {
                 Ok(_) => Err(scene::glb::GlbError::new(
@@ -907,11 +828,7 @@ fn run_glb_at(
     }
 }
 
-/// Forma JSON de la medida posada que publica `glb --at` por stdout
-/// (SAI-027): la medida del sujeto más el clip e instante muestreados,
-/// el marcador (última articulación de la primera piel, o nulo si el
-/// recurso no tiene piel) y las posiciones de todas las
-/// articulaciones, todo en el mundo del sujeto.
+/// JSON shape of the posed measure `glb --at` publishes to stdout (SAI-027): the subject measure plus the sampled clip and instant, the marker (last joint of the first skin, or null if the resource has no skin) and all joint positions, all in the subject's world.
 fn glb_pose_json(posed: &scene::glb::PosedSubjectMeasure) -> serde_json::Value {
     json!({
         "measure": posed.measure,
@@ -926,21 +843,17 @@ fn glb_pose_json(posed: &scene::glb::PosedSubjectMeasure) -> serde_json::Value {
     })
 }
 
-/// Corte por defecto del comando `ciego` (SAI-017): la frontera
-/// F576 de El paso (último fotograma incluido, F575). Otro ensayo
-/// exige `--corte` explícito alineado con su montaje; un corte
-/// desalineado lo rechaza la API (`cut_not_aligned`).
+/// Default cut of the `blind` command (SAI-017): El paso's F576 boundary (last included frame, F575). Another rehearsal requires an explicit aligned `--cut`; a misaligned cut is rejected by the API (`cut_not_aligned`).
 const BLIND_DEFAULT_CUT: u32 = 576;
 
-/// Formatea segundos desde la época Unix como instante UTC
+/// Formats seconds since Unix epoch as UTC ISO-8601 instant `YYYY-MM-DDTHH:MM:SSZ`, fixed width: lexical comparison of these texts is chronological comparison, which is what the blind protocol needs (saved ≤ delivered).
 /// ISO-8601 `AAAA-MM-DDTHH:MM:SSZ`, de ancho fijo: the comparison
-/// léxica de estos textos es the comparison cronológica, que es
-/// la que el protocolo ciego necesita (guardada ≤ entregada).
+/// lexical comparison of these texts is chronological comparison, which is
 fn format_utc_instant(segundos: u64) -> String {
     let dias = (segundos / 86_400) as i64;
     let resto = segundos % 86_400;
     let (hora, minuto, segundo) = (resto / 3600, (resto % 3600) / 60, resto % 60);
-    // Civil desde días (algoritmo de Hinnant, época 1970-01-01).
+    // Civil from days (Hinnant's algorithm, epoch 1970-01-01).
     let z = dias + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;
@@ -958,9 +871,7 @@ fn format_utc_instant(segundos: u64) -> String {
     format!("{anio:04}-{mes:02}-{dia:02}T{hora:02}:{minuto:02}:{segundo:02}Z")
 }
 
-/// Hora real UTC para el reloj que la CLI inyecta en la API ciega.
-/// El módulo `ciego` nunca lee el reloj del sistema: este es el
-/// único punto donde la pared pasa a ser un texto comparable.
+/// Real UTC time for the clock the CLI injects into the blind API. The `blind` module never reads the system clock: this is the only point where the wall becomes a comparable text.
 fn now_utc_iso8601() -> String {
     let segundos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -969,11 +880,9 @@ fn now_utc_iso8601() -> String {
     format_utc_instant(segundos)
 }
 
-/// Banderas del comando `ciego` (SAI-017), ya separadas de los
-/// posicionales. La primera posición es la suboperación
+/// Flags of the `blind` command (SAI-017), already separated from positionals. The first positional is the suboperation (`build`, `rest`, `response`, `deliver`, `compare`); `--validate` carries its own directory and admits neither suboperation nor other flags, as in `package`.
 /// (`build`, `resto`, `respuesta`, `entregar`, `compare`);
-/// `--validate` lleva su propio directorio y no admite
-/// suboperación ni las demás banderas, como en `package`.
+/// suboperation nor other flags, as in `package`.
 struct BlindFlags {
     cut: Option<u32>,
     view: Option<render::AppearanceView>,
@@ -1069,10 +978,9 @@ fn split_blind(args: &[String]) -> Result<BlindFlags, Box<dyn Error>> {
     Ok(flags)
 }
 
-/// Provenance declarada de un registro ciego. Por defecto nadie
-/// se declara humano en silencio: el kind es `sintetico` y la
-/// descripción lo dice; `humano` solo entra si el operador lo
-/// pasa explícito con `--procedencia-kind=humano`. La API valida
+/// Declared provenance of a blind record. By default nobody declares themselves human silently: kind is `sintetico` (synthetic) and the description says so; `humano` (human) only enters if the operator passes it explicitly with `--provenance-kind=humano`. The API validates kind and label (`invalid_provenance`).
+/// description says so; `humano` only enters if the operator passes
+/// it explicitly with `--provenance-kind=humano`. The API validates
 /// clase y etiqueta (`invalid_provenance`).
 fn blind_provenance(flags: &BlindFlags) -> modules::blind::Provenance {
     let kind = flags
@@ -1089,8 +997,7 @@ fn blind_provenance(flags: &BlindFlags) -> modules::blind::Provenance {
     modules::blind::Provenance { kind, description }
 }
 
-/// Appearance de codificación del paquete ciego: la neutra sin
-/// efectos de siempre, o la noche azul por defecto de `modulos`
+/// Encoding appearance of the blind package: the usual effects-free neutral, or modules' default blue night (seed 0, instant 0, fog 0.35, simplified water).
 /// (semilla 0, instante 0, niebla 0.35, agua simplificada).
 fn blind_appearance(flags: &BlindFlags) -> Result<render::Appearance, Box<dyn Error>> {
     let apariencia = match flags.view {
@@ -1101,8 +1008,7 @@ fn blind_appearance(flags: &BlindFlags) -> Result<render::Appearance, Box<dyn Er
     Ok(apariencia)
 }
 
-/// Lee el documento de ensayo de `build`/`resto`; su contrato
-/// lo valida la API al build (`invalid_scene` y afines).
+/// Reads the rehearsal document of `build`/`rest`; its contract is validated by the API at build (`invalid_scene` and kin).
 fn load_rehearsal(ruta: &str) -> Result<modules::rehearsal::Rehearsal, Box<dyn Error>> {
     let bytes = read_bytes(Path::new(ruta))?;
     let ensayo: modules::rehearsal::Rehearsal = serde_json::from_slice(&bytes).map_err(|e| {
@@ -1115,7 +1021,7 @@ fn load_rehearsal(ruta: &str) -> Result<modules::rehearsal::Rehearsal, Box<dyn E
     Ok(ensayo)
 }
 
-/// Lee el texto libre de `respuesta`/`compare` desde un fichero.
+/// Reads the free text of `response`/`compare` from a file.
 fn read_blind_text(ruta: &str, que: &str) -> Result<String, Box<dyn Error>> {
     let bytes = read_bytes(Path::new(ruta))?;
     let text = String::from_utf8(bytes).map_err(|e| {
@@ -1135,8 +1041,7 @@ fn clock_name(clock: film::Clock) -> &'static str {
     }
 }
 
-/// Instante exigido por la nota en fotogramas de montaje, si cae
-/// dentro del plano destino bajo el reloj de las reglas.
+/// Instant demanded by the note in assembly frames, if it falls inside the target shot under the rules' clock.
 fn required_montage_frame(
     target: &film::Shot,
     rules: &film::FilmRules,
@@ -1155,9 +1060,7 @@ fn required_montage_frame(
     }
 }
 
-/// ¿La nota exige desplazar el instante bloqueado de la revelación?
-/// Solo la cámara del plano destino es propiedad autorizada: mover
-/// `show_from` es una decisión editorial, nunca una corrección.
+/// Does the note demand moving the locked reveal instant? Only the target shot's camera is authorized property: moving `show_from` is an editorial decision, never a correction.
 fn editorial_decision(note: &DirectorNote, rules: &film::FilmRules) -> Option<EditorialDecision> {
     if note.required_reveal_frame == rules.show_from {
         return None;
@@ -1179,8 +1082,7 @@ fn editorial_decision(note: &DirectorNote, rules: &film::FilmRules) -> Option<Ed
     })
 }
 
-/// Key de mejora entre intentos: visibilidad primero, después
-/// revelación mínima y, al final, menos fotogramas fallidos.
+/// Improvement key between attempts: visibility first, then minimum reveal and, at the end, fewer failed frames.
 fn improvement_key(c: &film::RepairCandidate) -> (bool, i64, i64) {
     (
         c.visibility_passed.unwrap_or(false),
@@ -1189,8 +1091,7 @@ fn improvement_key(c: &film::RepairCandidate) -> (bool, i64, i64) {
     )
 }
 
-/// Verifica una candidata elegible por la vía independiente de
-/// `check-film`, construyendo su parche esperado desde la búsqueda.
+/// Verifies an eligible candidate by `check-film`'s independent route, building its expected patch from the search.
 fn verify_candidate(
     f: &film::Film,
     repair: &film::RepairReport,
@@ -1219,10 +1120,8 @@ fn verify_candidate(
     Ok(f.check_film_patch(&patch, &repair.target_shot, authorized_ends_cm)?)
 }
 
-/// Transforma una nota en datos, comprueba sus permisos y orquesta
-/// las capacidades existentes (`repair` y `check-film`) sin escribir
-/// nunca la película. Con respuestas registradas consume las
-/// propuestas de un fichero local una a una, dentro del presupuesto;
+/// Transforms a note into data, checks its permissions and orchestrates existing capabilities (`repair` and `check-film`) without ever writing the film. With recorded responses it consumes a local file's proposals one by one, within budget; it invokes no agent nor network.
+/// never the film. With recorded responses it consumes
 /// no invoca agente ni red alguna.
 fn run_note(
     pelicula: &str,
@@ -1354,11 +1253,7 @@ fn run_note(
     let current = target.camera_end_cm;
     let eligible: Vec<&film::RepairCandidate> =
         repair.candidates.iter().filter(|c| c.eligible).collect();
-    // Dos opciones como mucho, verificadas: la que menos cambia el
-    // final declarado y la de mayor margen de visibilidad (mayor
-    // revelación mínima; el empate se resuelve por el mayor
-    // desplazamiento desde el final actual, declarado aquí y no
-    // presentado como margen de fotogramas, que `repair` no mide).
+    // At most two options, verified: the one that changes the declared end least and the one with the greatest visibility margin (greatest margin in frames, which `repair` does not measure).
     let minimal = eligible
         .iter()
         .min_by_key(|c| (c.end_cm.abs_diff(current), c.end_cm));
@@ -1540,10 +1435,6 @@ fn run_note(
     Ok(report)
 }
 
-/// Separa `--corte` / `--corte=N` de los posicionales de `estilo`
-/// (SAI-029). Sin la opción manda el corte por defecto de la
-/// revelación en El paso (F576, el mismo que `ciego`); other ensayo
-/// pide su corte alineado explícito y la API lo comprueba.
 fn split_style(args: &[String]) -> Result<(Option<u32>, Vec<String>), Box<dyn Error>> {
     let mut cut: Option<u32> = None;
     let mut positional: Vec<String> = Vec::new();
@@ -1579,9 +1470,8 @@ fn split_style(args: &[String]) -> Result<(Option<u32>, Vec<String>), Box<dyn Er
     Ok((cut, positional))
 }
 
-/// Separa `--fecha` / `--fecha=AAAA-MM-DD` de los posicionales de
-/// `peticion` (SAI-031). Sin la opción manda la fecha UTC real de
-/// la CLI; la API de preparación nunca lee el reloj del sistema.
+/// `peticion` (SAI-031). Without the option the CLI's real UTC date rules;
+/// the preparation API never reads the system clock.
 fn split_request(args: &[String]) -> Result<(Option<String>, Vec<String>), Box<dyn Error>> {
     let mut date: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
@@ -1615,11 +1505,7 @@ fn split_request(args: &[String]) -> Result<(Option<String>, Vec<String>), Box<d
     Ok((date, positional))
 }
 
-/// Separa `--fecha` / `--fecha=AAAA-MM-DD` y `--simulada` de los
-/// posicionales de `presupuesto` (SAI-032). Con `--simulada` la
-/// oferta es la simulada empaquetada y solo queda la solicitud;
-/// sin ella van oferta y solicitud. Sin `--fecha` manda la fecha
-/// UTC real de la CLI; la API de comparación nunca lee el reloj.
+/// real UTC date of the CLI; the comparison API never reads the clock.
 type BudgetSplit = (Option<String>, bool, Vec<String>);
 
 fn split_budget(args: &[String]) -> Result<BudgetSplit, Box<dyn Error>> {
@@ -1661,10 +1547,8 @@ fn split_budget(args: &[String]) -> Result<BudgetSplit, Box<dyn Error>> {
     Ok((date, simulada, positional))
 }
 
-/// Banderas del comando `autorizacion` (SAI-033), ya separadas de
-/// los posicionales. La primera posicional es la suboperación
+/// positionals. The first positional is the suboperation
 /// (`abrir`, `autorizar`, `enviar`, `conciliar`, `cancelar` o
-/// `estado`); el despacho admite en cada una solo sus banderas.
 struct AuthorizationFlags {
     limit: Option<budget::Amount>,
     date: Option<String>,
@@ -1676,9 +1560,7 @@ struct AuthorizationFlags {
     positional: Vec<String>,
 }
 
-/// Lee `CANTIDAD:UNIDAD` (p. ej. `20:creditos`) como el tope del
-/// libro. Sin dos puntos, con cantidad no numérica o unidad vacía
-/// es uso inválido (1), nunca un número pelado silencioso.
+/// ledger. With no colon, non-numeric amount or empty unit it is invalid usage (1), never a bare silent number.
 fn parse_authorization_limit(text: &str) -> Result<budget::Amount, Box<dyn Error>> {
     let (cantidad, unidad) = text.split_once(':').ok_or_else(|| {
         format!("El tope «{text}» no tiene la forma CANTIDAD:UNIDAD (p. ej. 20:creditos)")
@@ -1771,10 +1653,7 @@ fn split_authorization(args: &[String]) -> Result<AuthorizationFlags, Box<dyn Er
     Ok(flags)
 }
 
-/// Respuesta programada del doble falso que declara la CLI en
-/// `enviar --proveedor=`. Es un simulador local: la respuesta se
-/// programa por bandera porque el proveedor vive en proceso y
-/// ningún proceso CLI conserva estado del doble entre llamadas.
+/// no CLI process keeps the double's state between calls.
 fn programmed_provider(name: &str) -> Result<authorization::ProgrammedResponse, Box<dyn Error>> {
     match name {
         "ok" => Ok(authorization::ProgrammedResponse::Success),
@@ -1784,12 +1663,7 @@ fn programmed_provider(name: &str) -> Result<authorization::ProgrammedResponse, 
     }
 }
 
-/// Respuesta tardía que `conciliar` aplica. El doble falso no
-/// persiste entre procesos CLI, así que sin `--respuesta` se
-/// re-deriva la que un doble recién creado genera para su primer
-/// envío aceptado de esta operación (`fake-<operacion>-1`, el
-/// esquema de `FakeProvider::registrar_envio`): es la misma
-/// respuesta siempre, y conciliar dos veces es un no-op.
+/// Late response `conciliar` applies. The fake double does not persist across CLI processes, so without `--respuesta` it is re-derived
 fn authorization_response_cli(
     operacion_id: &str,
     response: Option<&str>,
@@ -1811,11 +1685,7 @@ fn authorization_response_cli(
     })
 }
 
-/// Códigos de autorización que son resultados del simulador (0 con
-/// informe: el intento quedó registrado o el estado es el
-/// declarado), no errores de ejecución. El resto —uso o entrada
-/// inválida, operación inexistente, libro ilegible— sale como 1
-/// con el error estructurado por stderr.
+/// Authorization codes that are simulator results (0 with report: the attempt was recorded or the state is the declared one), not execution errors. The rest —invalid usage or input, nonexistent operation, unreadable ledger— exits as 1
 fn authorization_is_outcome(codigo: &str) -> bool {
     matches!(
         codigo,
@@ -1828,10 +1698,7 @@ fn authorization_is_outcome(codigo: &str) -> bool {
     )
 }
 
-/// Abre el almacén de autorización de `directorio`. Con `--tope`
-/// lo declara (y debe coincidir con el libro si ya existe, como
-/// exige la API); sin él se lee el tope del libro existente, y si
-/// no hay libro todavía se exige declararlo en `abrir`.
+/// Opens the authorization store of `directory`. With `--tope` it declares it (and must match the ledger if it exists, as the API demands); without it the existing ledger's limit is read, and if there is no ledger yet it must be declared in `abrir`.
 fn open_authorization(
     directorio: &Path,
     limit: Option<&budget::Amount>,
@@ -1884,9 +1751,7 @@ fn open_authorization(
     )?)
 }
 
-/// Publica por stdout el informe público (sin secretos: la cuenta
-/// de destino solo viaja como huella opaca) con los campos extra
-/// de la suboperación ya ejecutada o denegada.
+/// Publishes to stdout the public report (no secrets: the destination account travels only as opaque hash) with the extra fields of the executed or denied suboperation.
 fn emit_authorization(
     almacen: &authorization::AuthorizationStore,
     extras: serde_json::Value,
@@ -1902,23 +1767,14 @@ fn emit_authorization(
     emit(&valor)
 }
 
-/// Esquema de la declaración del operador para `tramite ejecutar`
-/// (SAI-036): un solo documento con las entradas ya tipadas de
-/// `peticion`, `presupuesto` y `autorizacion` más los materiales
-/// declarados, la guía y la procedencia de `recibida`. Las rutas
-/// relativas se resuelven contra el directorio de la declaración
+/// Operator declaration schema for `tramite ejecutar` (SAI-036): a single document with the already-typed inputs of `peticion`, `presupuesto` and `autorizacion` plus declared materials, guide and `recibida` provenance. Relative paths resolve against the declaration's directory (as in `entorno` and `montaje`).
 /// (como `entorno` y `montaje`).
 const PROCESSING_DECLARATION_SCHEMA: &str = "saiakera.tramite-declaracion.v1";
 
-/// Consultas máximas de poleo por llamada a `tramite ejecutar`
-/// (SAI-036): un `pendiente:N` más allá de este tope queda en
-/// `consultando_pendiente`, nunca en un éxito fingido.
+/// Maximum polling queries per `tramite ejecutar` call (SAI-036): a `pendiente:N` beyond this limit stays in `consultando_pendiente`, never in a faked success.
 const TRAMITE_MAX_CONSULTAS: u32 = 10;
 
-/// Guía declarada del trámite: el clip y, si existe, su manifiesto
-/// público. `received::GuideRef` no es un documento JSON (es un
-/// par de rutas del módulo), así que la declaración lleva su
-/// propia forma y la CLI la traduce.
+/// Declared guide of the processing: the clip and, if it exists, its public manifest. `received::GuideRef` is not a JSON document (it is a pair of module paths), so the declaration carries its own shape and the CLI translates it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DeclaredGuideRef {
@@ -1927,9 +1783,7 @@ struct DeclaredGuideRef {
     manifest: Option<PathBuf>,
 }
 
-/// Provenance declarada de la toma recibida, con la misma
-/// salvedad que la guía: `received::DeclaredProvenance` no es un
-/// documento JSON y la CLI traduce esta forma declarada.
+/// same caveat as the guide: `received::DeclaredProvenance` is not a JSON document and the CLI translates this declared shape.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DeclaredProvenanceDecl {
@@ -1937,16 +1791,8 @@ struct DeclaredProvenanceDecl {
     declared_by: String,
 }
 
-/// Declaración del operador de un trámite (SAI-036). Reúne, sin
-/// inventar semántica nueva, el catálogo y la solicitud de
+/// Operator declaration of a processing (SAI-036). It gathers, inventing no new semantics, `peticion`'s catalog and request, `presupuesto`'s offer and comparison, materials with their style classification, the exact amount to reserve, the destination account as opaque identifier (the report only publishes its `opaca:<8hex>` hash), the validity window, send permission, the declared-credentials flag (never its value), the guide and the reception destination with its provenance. `cliente_id` is optional and defaults to `cli`, as in `autorizacion`.
 /// `peticion`, la oferta y the comparison de `presupuesto`, los
-/// materiales con su clasificación de estilo, el importe exacto
-/// a reservar, la cuenta de destino como identificador opaco
-/// (el informe solo publica su huella `opaca:<8hex>`), la ventana
-/// de vigencia, el permiso de envío, la bandera de credenciales
-/// declaradas (nunca su valor), la guía y el destino de la
-/// recepción con su procedencia. `cliente_id` es opcional y por
-/// defecto es `cli`, como en `autorizacion`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProcessingDeclaration {
@@ -1982,9 +1828,7 @@ struct ProcessingDeclaration {
     provenance: DeclaredProvenanceDecl,
 }
 
-/// Resuelve una ruta de la declaración contra su directorio: una
-/// ruta absoluta se usa tal cual y una relativa cuelga del
-/// directorio del fichero de declaración, como en `entorno`.
+/// Resolves a declaration path against its directory: an absolute path is used as is and a relative one hangs from the declaration file's directory, as in `entorno`.
 fn processing_resolved_path(base: &Path, ruta: &Path) -> PathBuf {
     if ruta.is_absolute() {
         ruta.to_path_buf()
@@ -1993,9 +1837,7 @@ fn processing_resolved_path(base: &Path, ruta: &Path) -> PathBuf {
     }
 }
 
-/// Lee la declaración de `tramite ejecutar` y comprueba su
-/// esquema, con el `ProcessingError` estructurado (1) si el fichero
-/// no se puede leer o no cumple el contrato.
+/// Reads the `tramite ejecutar` declaration and checks its schema, with the structured `ProcessingError` (1) if the file cannot be read or does not meet the contract.
 fn read_processing_declaration(
     ruta: &Path,
 ) -> Result<ProcessingDeclaration, processing::ProcessingError> {
@@ -2039,10 +1881,7 @@ fn read_processing_declaration(
     Ok(declaracion)
 }
 
-/// Traduce la declaración a las entradas del trámite: la fecha
-/// inyectada por la CLI (`--fecha` o la UTC real) manda en los
-/// tres campos de fecha de la API y las rutas relativas de guía
-/// y destino se resuelven contra el directorio de la declaración.
+/// Translates the declaration into the processing inputs: the CLI-injected date (`--fecha` or real UTC) rules the API's three date fields and the guide/destination relative paths resolve against the declaration's directory.
 fn processing_inputs(
     declaracion: ProcessingDeclaration,
     base: &Path,
@@ -2080,10 +1919,7 @@ fn processing_inputs(
     }
 }
 
-/// Banderas del comando `tramite` (SAI-036), ya separadas de los
-/// posicionales. La primera posicional es la suboperación
-/// (`ejecutar` o `estado`); el despacho admite en cada una solo
-/// sus banderas ([`validate_processing_flags`]).
+/// positionals. The first positional is the suboperation
 struct ProcessingFlags {
     date: Option<String>,
     provider: Option<String>,
@@ -2168,12 +2004,7 @@ fn split_processing(args: &[String]) -> Result<ProcessingFlags, Box<dyn Error>> 
     Ok(flags)
 }
 
-/// Respuesta programada del simulador de transporte que declara
-/// la CLI en `ejecutar --proveedor=` (SAI-036). Es un simulador
-/// local en proceso: la respuesta se programa por bandera porque
-/// ningún proceso CLI conserva su memoria entre llamadas (como
-/// el doble de `autorizacion`). `pendiente` sin N son 2 consultas
-/// hasta el resultado; `pendiente:N` pide N.
+/// no CLI process keeps its memory between calls (like the `autorizacion` double). `pendiente` with no N means 2 queries until the result; `pendiente:N` asks for N.
 fn programmed_processing_provider(
     name: &str,
 ) -> Result<processing::ProgrammedTransportResponse, Box<dyn Error>> {
@@ -2203,9 +2034,7 @@ fn programmed_processing_provider(
     }
 }
 
-/// Banderas admitidas por suboperación de `tramite`: `estado`
-/// solo lee el estado persistido y no admite ninguna bandera;
-/// `ejecutar` admite todas las suyas.
+/// Flags admitted per `tramite` suboperation: `estado` only reads persisted state and admits no flag; `ejecutar` admits all of its own.
 fn validate_processing_flags(sub: &str, flags: &ProcessingFlags) -> Result<(), Box<dyn Error>> {
     if sub == "estado" {
         for (name, presente) in [
@@ -2226,9 +2055,7 @@ fn validate_processing_flags(sub: &str, flags: &ProcessingFlags) -> Result<(), B
     Ok(())
 }
 
-/// Banderas del comando `recibida` (SAI-034), ya separadas de los
-/// posicionales. Cada suboperación admite solo las suyas
-/// ([`validate_received_flags`]), como `--validate` en `ciego`.
+/// positionals. Each suboperation admits only its own ([`validate_received_flags`]), like `--validate` in `ciego`.
 struct ReceivedFlags {
     provenance_origin: Option<String>,
     provenance_by: Option<String>,
@@ -2319,11 +2146,7 @@ fn split_received(args: &[String]) -> Result<ReceivedFlags, Box<dyn Error>> {
     Ok(flags)
 }
 
-/// Provenance declarada de una toma importada por la CLI. Por
-/// defecto nadie declara un origen concreto en silencio: el
-/// origen dice que la CLI no lo conoce y quien declara es el
 /// operador; `--procedencia-origen` y `--procedencia-declara`
-/// sustituyen ambos valores. La API valida que no sean vacíos.
 fn received_provenance(flags: &ReceivedFlags) -> received::DeclaredProvenance {
     received::DeclaredProvenance {
         origin: flags
@@ -2337,9 +2160,7 @@ fn received_provenance(flags: &ReceivedFlags) -> received::DeclaredProvenance {
     }
 }
 
-/// Referencia a la guía de `recibida`: el MP4 pedido y su
-/// manifiesto público, explícito con `--guia-manifiesto` o el
-/// hermano `<guia>.manifest.json` que publica `guide` si existe.
+/// Reference to the `recibida` guide: the requested MP4 and its public manifest, explicit with `--guide-manifest` or the sibling `<guia>.manifest.json` that `guide` publishes if it exists.
 fn received_guide(clip: &str, manifiesto: Option<&PathBuf>) -> received::GuideRef {
     let clip = PathBuf::from(clip);
     let manifest = manifiesto.cloned().or_else(|| {
@@ -2352,10 +2173,7 @@ fn received_guide(clip: &str, manifiesto: Option<&PathBuf>) -> received::GuideRe
     received::GuideRef { clip, manifest }
 }
 
-/// Banderas admitidas por suboperación de `recibida`: las ajenas
-/// se rechazan como en `ciego --validate`, y `clasificar` exige
-/// `--clase` (la taxonomía la valida el módulo). El resto de
-/// valores por defecto se resuelven al despachar.
+/// Flags admitted per `recibida` suboperation: foreign ones are rejected as in `ciego --validate`, and `clasificar` requires `--clase` (the module validates taxonomy). Other defaults resolve at dispatch.
 fn validate_received_flags(sub: &str, flags: &ReceivedFlags) -> Result<(), Box<dyn Error>> {
     let sobra = |name: &str| -> Box<dyn Error> {
         format!("Option {name} does not apply to received {sub}. Try saiakera help").into()
@@ -2476,16 +2294,10 @@ fn validate_received_flags(sub: &str, flags: &ReceivedFlags) -> Result<(), Box<d
     Ok(())
 }
 
-/// Esquema de la declaración del operador para `montaje build`.
+/// Operator declaration schema for `montaje build`.
 const ASSEMBLY_DECLARATION_SCHEMA: &str = "saiakera.montaje-declaracion.v1";
 
-/// Declaración del operador de un montaje inicial (SAI-035): el
-/// identificador, la tasa y la geometría del montaje, sus segmentos
-/// en orden con la fuente aprobada de cada uno y, si lo hay, el
-/// sonido lateral con sus marcas. Los intervalos no se declaran:
-/// salen de contar los fotogramas decodificados de cada fuente, en
-/// orden, como exige `build_manifest`; declarar duraciones sería
-/// declarar el `nb_frames` del contenedor, no medir.
+/// Declaration of an initial assembly (SAI-035): the assembly's identifier, rate and geometry, its segments in order with each approved source and, if any, the sidecar sound with its marks. Intervals are not declared: they come from counting each source's decoded frames, in order, as `build_manifest` demands; declaring durations would declare the container's `nb_frames`, not measure.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AssemblyDeclaration {
@@ -2501,8 +2313,7 @@ struct AssemblyDeclaration {
 }
 
 /// Una fuente declarada, por clase. `guia` y `local` apuntan a un
-/// clip aprobado (`path`; la guía además declara su `identity`);
-/// `recibida` apunta al directorio del registro (`record`), del que
+/// approved clip (`path`; the guide also declares its `identity`); `recibida` points at the record directory (`record`), from which verified identity and hash come, never declared by hand.
 /// salen identidad y huella verificadas, nunca declaradas a mano.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2517,9 +2328,6 @@ struct AssemblyDeclarationSegment {
     record: Option<String>,
 }
 
-/// El sonido lateral declarado: pista y marcas del reloj del
-/// montaje. La pista solo se lee; al exportar se copia como
-/// hermano, nunca muxada dentro del MP4.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AssemblyDeclarationSound {
@@ -2528,9 +2336,7 @@ struct AssemblyDeclarationSound {
     marks: Vec<u32>,
 }
 
-/// Banderas del comando `montaje` (SAI-035), ya separadas de los
-/// posicionales. Cada suboperación admite solo las suyas
-/// ([`validate_assembly_flags`]), como en `recibida`.
+/// positionals. Each suboperation admits only its own ([`validate_assembly_flags`]), as in `recibida`.
 struct AssemblyFlags {
     kind: Option<String>,
     identity: Option<String>,
@@ -2605,13 +2411,8 @@ fn split_assembly(args: &[String]) -> Result<AssemblyFlags, Box<dyn Error>> {
     Ok(flags)
 }
 
-/// Banderas admitidas por suboperación de `montaje`: las ajenas se
-/// rechazan como en `recibida`. Solo `sustituir` admite banderas:
-/// `--kind` elige qué es FUENTE (clip local por defecto, clip de
-/// guía con `--identity`, o directorio de registro `recibida`), y
-/// la decisión de normalización llega completa o no llega:
+/// Flags admitted per `montaje` suboperation: foreign ones are rejected as in `recibida`. Only `sustituir` admits flags: `--kind` chooses what FUENTE (source) is (local clip by default, guide clip with `--identity`, or `recibida` record directory), and the normalization decision arrives complete or not at all: `--normalizar` requires `--declared-by` and `--motivo`, and neither makes sense without it.
 /// `--normalizar` exige `--declared-by` y `--motivo`, y ninguno de
-/// los dos tiene sentido sin ella.
 fn validate_assembly_flags(sub: &str, flags: &AssemblyFlags) -> Result<(), Box<dyn Error>> {
     let sobra = |name: &str| -> Box<dyn Error> {
         format!("Option {name} does not apply to assembly {sub}. Try saiakera help").into()
@@ -2692,10 +2493,7 @@ fn validate_assembly_flags(sub: &str, flags: &AssemblyFlags) -> Result<(), Box<d
     Ok(())
 }
 
-/// Las banderas de `--normalizar` (lista separada por comas) como
-/// terna del módulo: remuestrear la tasa, escalar/recortar la
-/// geometría, ajustar la duración. Un name desconocido o vacío
-/// se rechaza nombrándolo: una decisión incompleta no se adivina.
+/// The `--normalize` flags (comma-separated list) as the module's triple: resample the rate, scale/crop the geometry, adjust the duration. An unknown or empty name is rejected naming it: an incomplete decision is not guessed.
 fn assembly_normalization_flags(valor: &str) -> Result<(bool, bool, bool), Box<dyn Error>> {
     let mut flags = (false, false, false);
     for token in valor.split(',') {
@@ -2716,8 +2514,7 @@ fn assembly_normalization_flags(valor: &str) -> Result<(bool, bool, bool), Box<d
     Ok(flags)
 }
 
-/// Lee la declaración del operador de `montaje build` y
-/// comprueba su esquema antes de medir nada.
+/// Reads the `montaje build` operator declaration and checks its schema before measuring anything.
 fn read_assembly_declaration(ruta: &Path) -> Result<AssemblyDeclaration, Box<dyn Error>> {
     let bytes = read_bytes(ruta)?;
     let declaracion: AssemblyDeclaration = serde_json::from_slice(&bytes).map_err(|e| {
@@ -2741,11 +2538,7 @@ fn read_assembly_declaration(ruta: &Path) -> Result<AssemblyDeclaration, Box<dyn
     Ok(declaracion)
 }
 
-/// La fuente aprobada de un segmento declarado, resolviendo su
-/// ruta contra el directorio de la declaración (como `glb`): la
-/// declaración y sus clips pueden vivir juntos y el comando
-/// ejecutarse desde other directorio. Los campos ajenos a la clase
-/// se rechazan en vez de ignorarse en silencio.
+/// path against the declaration's directory (as `glb`): the declaration and its clips may live together and the command run from another directory. Fields foreign to the kind are rejected instead of silently ignored.
 fn assembly_declared_source(
     base: &Path,
     seg: &AssemblyDeclarationSegment,
@@ -2809,11 +2602,7 @@ fn assembly_declared_source(
     }
 }
 
-/// La fuente aprobada de `montaje sustituir`: FUENTE es el clip
-/// (local, o de guía con `--kind=guia --identity=ID`) o el
-/// directorio del registro `recibida` según `--kind` (local por
-/// defecto; `validate_assembly_flags` ya exigió `--identity` con
-/// `guia` y rechazó las combinaciones ajenas).
+/// (local, or guide with `--kind=guia --identity=ID`) or the `recibida` record directory per `--kind` (local by default; `validate_assembly_flags` already required `--identity` with `guia` and rejected foreign combinations).
 fn assembly_substitute_source(
     fuente: &str,
     flags: &AssemblyFlags,
@@ -2836,15 +2625,10 @@ fn assembly_substitute_source(
     }
 }
 
-/// Esquema de la declaración del operador para `entorno componer`.
+/// Operator declaration schema for `entorno componer`.
 const ENVIRONMENT_DECLARATION_SCHEMA: &str = "saiakera.entorno-declaracion.v1";
 
-/// Fuente declarada de una composición (SAI-030): clip, procedencia
-/// y licencia/permiso opcional como datos del material. Sin
-/// `license` (o con permiso solo local) la composición local puede
-/// existir marcada interna, pero la exportación externa se niega:
-/// ningún defecto de la CLI autoriza en silencio y
-/// `permite_uso_externo` solo vale explícito en esta declaración.
+/// Declared source of a composition (SAI-030): clip, provenance and optional license/permission as material data. Without `license` (or with local-only permission) local composition may exist marked internal, but external export is refused: no CLI default authorizes silently and `permite_uso_externo` only counts explicit in this declaration.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EnvironmentSourceDeclaration {
@@ -2855,11 +2639,8 @@ struct EnvironmentSourceDeclaration {
     license: Option<modules::environment::License>,
 }
 
-/// Propuesta de correspondencia por tiempo más cercano: la CLI
-/// genera la tabla con `TemporalCorrespondence::nearest` y la pasa
-/// declarada al módulo, que la valida igual que una tabla escrita
+/// Nearest-time correspondence proposal: the CLI generates the table with `TemporalCorrespondence::nearest` and passes it declared to the module, which validates it like a hand-written table. With no correspondence (declared or proposed) at different rates the module rejects: nothing is resampled silently.
 /// a mano. Sin correspondencia (declarada o propuesta) ante tasas
-/// distintas el módulo rechaza: nada se remuestrea en silencio.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EnvironmentNearestDeclaration {
@@ -2868,13 +2649,7 @@ struct EnvironmentNearestDeclaration {
     output_frames: u32,
 }
 
-/// Declaración del operador de una composición de entorno
-/// (SAI-030): la fuente registrada con procedencia y licencia, la
-/// máscara y el fondo proporcionados por fichero, la tasa de
-/// salida opcional y, solo si hace falta, la correspondencia
-/// temporal explícita —tabla declarada o propuesta por tiempo más
-/// cercano, nunca ambas—. Las rutas relativas se resuelven contra
-/// el directorio de la declaración (como `montaje` y `glb`).
+/// Operator declaration of an environment composition (SAI-030): the registered source with provenance and license, mask and background provided by file, optional output rate and, only if needed, the explicit temporal correspondence —declared table or nearest-time proposal, never both—. Relative paths resolve against the declaration's directory (as `montaje` and `glb`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EnvironmentDeclaration {
@@ -2892,9 +2667,7 @@ struct EnvironmentDeclaration {
     correspondence_nearest: Option<EnvironmentNearestDeclaration>,
 }
 
-/// Banderas del comando `entorno` (SAI-030), ya separadas de los
 /// posicionales. Solo `componer` admite `--fps`
-/// ([`validate_environment_flags`]), como en `montaje`.
 struct EnvironmentFlags {
     fps: Option<(u32, u32)>,
     positional: Vec<String>,
@@ -2955,8 +2728,7 @@ fn split_environment(args: &[String]) -> Result<EnvironmentFlags, Box<dyn Error>
     Ok(flags)
 }
 
-/// Banderas admitidas por suboperación de `entorno`: solo
-/// `componer` admite `--fps` (tasa de salida); en `exportar` sobra.
+/// Flags admitted per `entorno` suboperation: only `componer` admits `--fps` (output rate); in `exportar` it is surplus.
 fn validate_environment_flags(sub: &str, flags: &EnvironmentFlags) -> Result<(), Box<dyn Error>> {
     match sub {
         "componer" => Ok(()),
@@ -2972,8 +2744,7 @@ fn validate_environment_flags(sub: &str, flags: &EnvironmentFlags) -> Result<(),
     }
 }
 
-/// Lee la declaración del operador de `entorno componer` y
-/// comprueba su esquema antes de medir nada.
+/// Reads the `entorno componer` operator declaration and checks its schema before measuring anything.
 fn read_environment_declaration(ruta: &Path) -> Result<EnvironmentDeclaration, Box<dyn Error>> {
     let bytes = read_bytes(ruta)?;
     let declaracion: EnvironmentDeclaration = serde_json::from_slice(&bytes).map_err(|e| {
@@ -2997,9 +2768,7 @@ fn read_environment_declaration(ruta: &Path) -> Result<EnvironmentDeclaration, B
     Ok(declaracion)
 }
 
-/// El material registrado de la declaración, resolviendo la ruta
-/// del clip contra el directorio de la declaración. La validación
-/// de procedencia/licencia no vacías es del módulo.
+/// The declaration's registered material, resolving the clip path against the declaration's directory. Non-empty provenance/license validation is the module's.
 fn environment_material(
     base: &Path,
     fuente: &EnvironmentSourceDeclaration,
@@ -3014,10 +2783,8 @@ fn environment_material(
     )?)
 }
 
-/// Tasa de salida de la composición: manda `--fps`; sin él, la
+/// Composition output rate: `--fps` rules; without it, the one declared in `output_fps_num`/`output_fps_den` (both or neither); without either, the source's measured rate. A single declared component or a null rate is rejected naming it.
 /// declarada en `output_fps_num`/`output_fps_den` (ambos o
-/// ninguno); sin ninguno, la tasa medida de la fuente. Un solo
-/// componente declarado o una tasa nula se rechazan nombrándola.
 fn environment_output_fps(
     declaracion: &EnvironmentDeclaration,
     bandera: Option<(u32, u32)>,
@@ -3049,11 +2816,7 @@ fn environment_output_fps(
     }
 }
 
-/// Tasa y fotogramas contados de un clip para proponer la tabla
-/// por tiempo más cercano: la sonda externa cuenta decodificando
-/// (`nb_read_frames` bajo `-count_frames`), nunca el `nb_frames`
-/// declarado por el contenedor. La tabla propuesta la valida el
-/// módulo contra sus propios conteos antes de componer.
+/// Rate and counted frames of a clip to propose the nearest-time table: the external probe counts by decoding (`nb_read_frames` under `-count_frames`), never the container-declared `nb_frames`. The module validates the proposed table against its own counts before composing.
 fn environment_measure_for_nearest(ruta: &Path) -> Result<((u32, u32), u32), Box<dyn Error>> {
     let out = std::process::Command::new("ffprobe")
         .args([
@@ -3128,11 +2891,7 @@ fn environment_measure_for_nearest(ruta: &Path) -> Result<((u32, u32), u32), Box
     Ok((rate, frames))
 }
 
-/// La correspondencia a pasar al módulo: la tabla declarada tal
-/// cual, o la propuesta por tiempo más cercano ya generada con su
-/// declarante y motivo (la validación fina sigue siendo del
-/// módulo). Ambas formas a la vez se rechazan; ninguna devuelve
-/// `None` y ante tasas distintas el módulo exigirá la suya.
+/// The correspondence to pass to the module: the declared table as is, or the generated nearest-time proposal with its declarer and reason (fine validation stays the module's). Both forms at once are rejected; neither returns `None` and at different rates the module will demand its own.
 #[allow(clippy::too_many_arguments)]
 fn environment_correspondence(
     declaracion: &EnvironmentDeclaration,
@@ -3176,13 +2935,8 @@ fn environment_correspondence(
     Ok(None)
 }
 
-/// Reconstruye el informe de composición desde su JSON lateral
-/// (`<compuesto>.entorno.json`) para `exportar`: el esquema debe
-/// ser el de composición y cada field se lee con su tipo, sin
-/// inventar ninguno. La ruta del compuesto se rehace junto al
+/// Rebuilds the composition report from its sidecar JSON (`<compuesto>.entorno.json`) for `exportar`: the schema must be composition's and each field is read with its type, inventing none. The composite's path is remade next to the report from `output_file_name` —the report stores no machine paths—, and authorization is decided again by the module from the registered license, not from this file.
 /// informe desde `output_file_name` —el informe no guarda rutas
-/// de máquina—, y la autorización la vuelve a decidir el módulo
-/// desde la licencia registrada, no desde este fichero.
 fn environment_load_report(
     ruta: &Path,
 ) -> Result<modules::environment::CompositionReport, Box<dyn Error>> {
@@ -3311,9 +3065,7 @@ fn environment_load_report(
     })
 }
 
-/// Fecha UTC de hoy en forma `AAAA-MM-DD`, para la vigencia del
-/// catálogo cuando `peticion` va sin `--fecha`: la CLI inyecta la
-/// pared una sola vez, como el reloj del paquete ciego.
+/// catalog when `peticion` goes without `--fecha`: the CLI injects the wall once, like the blind package's clock.
 fn today_utc_yyyy_mm_dd() -> String {
     now_utc_iso8601()[..10].to_string()
 }
@@ -3442,8 +3194,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         return Ok(true);
     }
     if command == "mcp" {
-        // SAI-021: superficie MCP local por stdio, solo con --features mcp;
-        // sin la feature el comando se rechaza y la CLI v1 no cambia.
+        // SAI-021: local MCP surface over stdio, only with --features mcp; without the feature the command is rejected and the v1 CLI does not change.
         #[cfg(feature = "mcp")]
         {
             let config = mcp::Config::parse(&args[1..])?;
@@ -3582,8 +3333,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
     }
     if command == "diagnose" {
-        // `diagnose` queda en frío en este incremento (su informe no
-        // declara contadores); pedírselo sería mentir en silencio.
+        // `diagnose` stays cold in this increment (its report declares no counters); asking for it would lie silently.
         if args[1..]
             .iter()
             .any(|a| a == "--cache" || a.starts_with("--cache="))
@@ -3599,10 +3349,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         return Ok(report.passed);
     }
     if command == "package" {
-        // SAI-028: paquete local de ensayo con manifiesto versionado.
-        // Crear devuelve 0 con el paquete sellado; validar devuelve 0
-        // solo si el paquete es íntegro y la vigencia, si se pidió,
-        // coincide (sin revisión esperada, `unverified` declarado).
+        // SAI-028: local rehearsal package with versioned manifest. Create returns 0 with the package sealed; validate returns 0 only if the package is intact and the revision, if requested, matches (with no expected revision, declared `unverified`).
         let flags = split_package(&args[1..])?;
         let modes = u8::from(flags.take_id_flag.is_some())
             + u8::from(flags.original)
@@ -3686,11 +3433,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         return Ok(passed);
     }
     if command == "glb" {
-        // SAI-026: medir un sujeto declarado (caja o GLB local). La
-        // medida va a stdout; cualquier rechazo nombra al sujeto y
-        // sale con 1 sin medida parcial. SAI-027: con `--at` se
-        // muestrea la pose articulada y se publica la medida posada;
-        // sin `--at` el comportamiento es el de SAI-026 intacto.
+        // SAI-026: measure a declared subject (box or local GLB). The measure goes to stdout; any rejection names the subject and exits 1 with no partial measure. SAI-027: with `--at` the articulated pose is sampled and the posed measure published; without `--at` behavior is SAI-026's intact.
         let flags = split_glb_flags(&args[1..])?;
         if flags.positional.len() != 1 {
             return Err("Incorrect command or argument count. Try saiakera help".into());
@@ -3705,12 +3448,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         return Ok(true);
     }
     if matches!(command, "ciego" | "blind") {
-        // SAI-017: paquete ciego y protocolo de captura. La CLI solo
-        // despacha a la API de `modules::ciego` inyectando la hora
-        // real UTC como reloj; el informe va a stdout (0 éxito) y
-        // los errores del protocolo conservan su código estable en
-        // el JSON de error (1). `--validate` devuelve 0 si el
-        // paquete es válido y 2 si no (`valid:false`).
+        // SAI-017: blind package and capture protocol. The CLI only dispatches to the `modules::blind` API injecting real UTC time as clock; the report goes to stdout (0 success) and protocol errors keep their stable code in the error JSON (1). `--validate` returns 0 if the package is valid and 2 if not (`valid:false`).
         let flags = split_blind(&args[1..])?;
         if let Some(dir) = &flags.validate {
             if !flags.positional.is_empty()
@@ -3797,12 +3535,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
     }
     if matches!(command, "estilo" | "style") {
-        // SAI-029: aspecto visual declarado sin adelantar la
-        // revelación. `preview` escribe la hoja lado a lado sin
-        // attach nada; `attach` materializa el manifiesto (la
-        // guardia rechaza sin publicar); `compare` marca solo las
-        // tomas y uniones afectadas al sustituir. El informe JSON
-        // va a stdout (0 éxito; 1 uso, contrato o guardia).
+        // SAI-029: declared visual appearance without advancing the reveal. `preview` writes the side-by-side sheet without attaching anything; `attach` materializes the manifest (the guard rejects without publishing); `compare` marks only the takes and junctions affected when substituting. The JSON report goes to stdout (0 success; 1 usage, contract or guard).
         let (cut, pos) = split_style(&args[1..])?;
         let cut = cut.unwrap_or(BLIND_DEFAULT_CUT);
         match pos.first().map(String::as_str) {
@@ -3835,12 +3568,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
     }
     if matches!(command, "peticion" | "request") {
-        // SAI-031: local preparation de una petición contra un
-        // catálogo declarado. El plan va a stdout y emitirlo es
-        // éxito (0), incluidos los veredictos incompatible y
-        // sin_verificar, que son datos del plan; 1 solo si el uso
-        // o la entrada no son válidos. Nunca hay red: el plan
-        // declara cero cargas y cero generaciones.
+        // SAI-031: local preparation of a request against a declared catalog. The plan goes to stdout and emitting it is success (0), including incompatible and unverified verdicts, which are plan data; 1 only if usage or input are invalid. There is never network: the plan declares zero loads and zero generations.
         let (date, pos) = split_request(&args[1..])?;
         if pos.len() != 2 {
             return Err("Incorrect command or argument count. Try saiakera help".into());
@@ -3853,19 +3581,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         return Ok(true);
     }
     if matches!(command, "presupuesto" | "budget") {
-        // SAI-032: comparación local de presupuestos importados o
-        // simulados sobre la API de `presupuesto`. El informe va a
-        // stdout y emitirlo es éxito (0), incluidos una oferta
-        // inválida por identidad o caducidad, una línea sin
-        // cotizar y un exceso de límite, que son datos del
-        // informe y no errores de ejecución; 1 solo si el uso o
-        // la entrada no son válidos, con el BudgetError
-        // estructurado (code y path) en el JSON de error. Nunca
-        // hay red ni cuentas: la oferta se lee de un fichero
-        // local o es la simulada empaquetada con --simulada, y
-        // la API nunca lee el reloj (la fecha la inyecta la CLI).
-        // Todos los importes del informe son cotizaciones
-        // (naturaleza «cotizacion»), jamás cargos.
+        // SAI-032: local comparison of imported or simulated budgets over the `budget` API. The report goes to stdout and emitting it is success (0), including an offer invalid by identity or expiry, an unquoted line and a limit excess, which are report data and not execution errors; 1 only if usage or input are invalid, with the structured BudgetError (code and path) in the error JSON. There is never network nor accounts: the offer is read from a local file or is the packaged simulated one with --simulated, and the API never reads the clock (the CLI injects the date). All report amounts are quotations ("cotizacion" nature), never charges.
         let (date, simulada, pos) = split_budget(&args[1..])?;
         let (offer, solicitud_ruta) = match (simulada, pos.len()) {
             (true, 1) => (budget::simulated_offer()?, pos[0].clone()),
@@ -3896,22 +3612,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         return Ok(true);
     }
     if matches!(command, "autorizacion" | "authorization") {
-        // SAI-033: simulador local persistente de autorización,
-        // reserva, envío al doble falso, conciliación y
-        // cancelación sobre la API de `autorizacion`. SIN envío
-        // real ni red: el proveedor es `FakeProvider` en proceso
-        // y su respuesta se programa por --proveedor. El informe
-        // público va a stdout sin secretos (la cuenta de destino
-        // solo viaja como huella opaca, los motivos libres no
-        // salen): 0 si la operación se ejecuta —incluidas las
-        // denegaciones fondos_insuficientes, permiso_denegado,
-        // vigencia_expirada, estado_incierto,
-        // operacion_ya_confirmada y estado_no_enviable, que son
-        // resultados con su código en el informe—; 1 si el uso o
-        // la entrada no son válidos, con el AuthorizationError
-        // estructurado (code, message, path) en el JSON de error;
-        // nunca 2. La fecha de evaluación la inyecta la CLI
-        // (--fecha o la UTC real); la API nunca lee el reloj.
+        // SAI-033: persistent local simulator of authorization, reserve, sending to the fake double, reconciliation and cancellation over the `authorization` API. WITHOUT real sending nor network: the provider is in-process `FakeProvider` and its response is programmed by --provider. The public report goes to stdout with no secrets (the destination account travels only as opaque hash, free reasons do not leave): 0 if the operation executes —including denials fondos_insuficientes, permiso_denegado, vigencia_expirada, estado_incierto, operacion_ya_confirmada and estado_no_enviable, which are results with their code in the report—; 1 if usage or input are invalid, with the structured AuthorizationError (code, message, path) in the error JSON; never 2. The evaluation date is injected by the CLI (--date or real UTC); the API never reads the clock.
         let flags = split_authorization(&args[1..])?;
         let pos = &flags.positional;
         let uso = "Uso de autorizacion: abrir DIR --tope=CANT:UNIDAD | \
@@ -4130,32 +3831,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         return Ok(true);
     }
     if matches!(command, "tramite" | "processing") {
-        // SAI-036: trámite completo de una generación autorizada
-        // sobre la API de `tramite`, con `TransportSimulator` como
-        // único adaptador. SIN red ni envío real en ningún caso:
-        // la respuesta del simulador se programa por proceso con
-        // --proveedor y el material que entrega se declara con
-        // --resultado. El informe del trámite va a stdout: 0 si el
-        // recorrido se ejecuta —incluidas las detenciones nombradas
-        // (preparación, presupuesto, guardián, autorización,
-        // cortafuegos de envío, rechazo previo y caída tras el
-        // envío), que son datos del informe con su fase y
-        // motivo_detenido, como las denegaciones de
-        // `autorizacion`—; 1 si el uso o la entrada no son válidos
-        // (declaración ilegible o fuera de contrato, --proveedor
-        // desconocido, libro sin tope, trámite ya existente), con
-        // el ProcessingError estructurado (code, message, path) en el
-        // JSON de error por stderr; nunca 2. `ejecutar` corre en
-        // un solo proceso (preparación → presupuesto →
-        // autorización sobre el libro de LIBRO_DIR → envío →
-        // consulta → recepción → comparación) porque las entradas
-        // declaradas y la memoria del simulador viven solo en
-        // proceso: tras un reinicio, `estado` publica el informe
-        // persistido sin reenviar jamás. Con --conciliar, si el
-        // envío quedó incierto (timeout), se aplica además la
-        // conciliación explícita en el mismo proceso y se
-        // completa la recepción. La fecha la inyecta la CLI
-        // (--fecha o la UTC real); la API nunca lee el reloj.
+        // SAI-036: full processing of an authorized generation over the `processing` API, with `TransportSimulator` as sole adapter. WITHOUT network nor real sending in any case: the simulator's response is programmed per process with --provider and the material it delivers is declared with --result. The processing report goes to stdout: 0 if the run executes —including named stoppages (preparation, budget, guardian, authorization, sending firewall, prior rejection and fall after sending), which are report data with their phase and stopped reason, like `authorization` denials—; 1 if usage or input are invalid (unreadable or out-of-contract declaration, unknown --provider, limit-less ledger, existing processing), with the structured ProcessingError (code, message, path) in the stderr error JSON; never 2. `ejecutar` runs in a single process (preparation → budget → authorization over LEDGER_DIR's ledger → sending → query → reception → comparison) because declared inputs and simulator memory live only in process: after a restart, `estado` publishes the persisted report without ever resending.
         let flags = split_processing(&args[1..])?;
         let pos = &flags.positional;
         let uso = "Uso de tramite: ejecutar TRAMITE_DIR LIBRO_DIR DECLARACION.json \
@@ -4223,16 +3899,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         return Ok(true);
     }
     if matches!(command, "recibida" | "received") {
-        // SAI-034: toma recibida comparada con la guía. El informe
-        // JSON va a stdout y emitirlo es éxito (0), incluidos un
-        // primer desvío localizado o el estado
-        // `pendiente_inspeccion` sin anotación, que son resultados
-        // del informe y jamás un aprobado heredado; 1 si el uso o
-        // la entrada no son válidos, con el código estable del
-        // módulo en el JSON de error; nunca 2. Clasificar,
-        // rechazar y el visor recomputan the comparison del
-        // registro antes de escribir su registro local: ningún
-        // camino genera una toma nueva.
+        // SAI-034: received take compared with the guide. The JSON report goes to stdout and emitting it is success (0), including a located first deviation or the `pendiente_inspeccion` state without annotation, which are report results and never an inherited approval; 1 if usage or input are invalid, with the module's stable code in the error JSON; never 2.
         let flags = split_received(&args[1..])?;
         let pos = &flags.positional;
         let usage = "Uso de recibida: importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR \
@@ -4339,17 +4006,9 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
     }
     if matches!(command, "montaje" | "assembly") {
-        // SAI-035: montaje local con sustitución de un plano y
-        // recuperación del anterior, sobre la API de
         // `modules::montaje`. El informe JSON va a stdout y emitirlo
-        // es éxito (0); 1 si el uso o la entrada no son válidos o el
-        // módulo rechaza la operación, con su código estable en el
-        // JSON de error —una incompatibilidad sin decisión de
         // normalización completa es `normalization_required`, nunca
-        // un informe: no se publica manifiesto nuevo—; nunca 2.
-        // Ningún destino se sobrescribe: build, sustituir,
         // revertir y exportar exigen destino nuevo y ninguna fuente
-        // se abre en escritura.
         let flags = split_assembly(&args[1..])?;
         let pos = &flags.positional;
         let usage = "Uso de montaje: build DECLARACION.json MANIFIESTO.json | \
@@ -4495,19 +4154,9 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
     }
     if matches!(command, "entorno" | "environment") {
-        // SAI-030: reemplazo del entorno conservando el interior,
-        // sobre la API de `modules::entorno`. El informe JSON va a
-        // stdout y emitirlo es éxito (0); 1 si el uso o la
-        // declaración no son válidos o el módulo rechaza la
-        // operación, con su código estable en el JSON de error
         // (`mask_duration_mismatch`, `mask_geometry_mismatch`,
         // `mask_misaligned`, `temporal_correspondence_required`,
         // `invalid_correspondence`, `destination_exists`,
-        // `external_export_not_authorized`…) y sin fichero de
-        // salida; nunca 2. Ninguna fuente se abre en escritura y
-        // ningún destino se sobrescribe. La licencia/procedencia
-        // siempre viaja en el informe: sin licencia la composición
-        // local puede hacerse (marcada interna), pero exportar se
         // niega —ningún defecto autoriza en silencio—.
         let flags = split_environment(&args[1..])?;
         let pos = &flags.positional;
@@ -4536,9 +4185,6 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 let material = environment_material(&base, &declaracion.source)?;
                 let mascara = base.join(&declaracion.mask);
                 let fondo = base.join(&declaracion.background);
-                // La medida de la fuente solo hace falta para la
-                // tasa por defecto; con --fps o tasa declarada el
-                // módulo mide y verifica lo suyo al componer.
                 let necesita_medida = flags.fps.is_none()
                     && declaracion.output_fps_num.is_none()
                     && declaracion.output_fps_den.is_none();
@@ -4614,9 +4260,6 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
     }
     if command == "lab" && args.get(1).map(String::as_str) == Some("--compare") {
-        // SAI-022: compare dos revisiones y escribir la hoja; el
-        // informe JSON va a stdout y generate la hoja es éxito (0)
-        // aunque las revisiones comparadas tengan fallos.
         let opts = lab::parse_compare(&args[1..])?;
         let report = lab::run_compare(&opts)?;
         emit(&report)?;
@@ -4629,7 +4272,6 @@ fn run() -> Result<bool, Box<dyn Error>> {
             if frame >= b.frames {
                 return Err("Fotograma fuera del plano".into());
             }
-            // Permite ver el fallo incluso si la alternativa no cumple los umbrales.
             let end = if let Some(path) = args.get(3) {
                 let p: Patch = read_json(Path::new(path))?;
                 b.check(&p)?.end_cm
