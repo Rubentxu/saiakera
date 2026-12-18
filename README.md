@@ -119,3 +119,8 @@ This repository contains no credentials, compiled tools nor
 instructions to start services automatically. Remote operations
 and automatic board commits are disabled in the home
 configuration.
+
+## License
+
+Licensed under MIT OR Apache-2.0, at your option. See
+[LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
