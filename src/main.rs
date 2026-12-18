@@ -713,13 +713,13 @@ fn resolve_glb_clip(time: f32, clip: Option<usize>) -> Option<usize> {
 }
 
 /// Reads a subject declaration and validates it (SAI-026). A read or contract rejection names no resource: the declaration is not yet a subject to talk about.
-fn read_subject_declaration(declaracion: &Path) -> Result<scene::Subject, Box<dyn Error>> {
-    let bytes = read_bytes(declaracion)?;
+fn read_subject_declaration(declaration: &Path) -> Result<scene::Subject, Box<dyn Error>> {
+    let bytes = read_bytes(declaration)?;
     let subject: scene::Subject = serde_json::from_slice(&bytes).map_err(|e| {
         InputError::with_path(
             INVALID_INPUT,
             format!("The subject declaration does not meet the contract: {e}"),
-            declaracion.display().to_string(),
+            declaration.display().to_string(),
         )
     })?;
     subject.validate()?;
@@ -730,7 +730,7 @@ fn read_subject_declaration(declaracion: &Path) -> Result<scene::Subject, Box<dy
 /// declaration (an absolute path is used as is). Only called
 fn read_glb_resource(
     subject: &scene::Subject,
-    declaracion: &Path,
+    declaration: &Path,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     let path = match &subject.shape {
         scene::SubjectShape::Glb { path, .. } => path,
@@ -742,7 +742,7 @@ fn read_glb_resource(
     let resolved = if declared.is_absolute() {
         declared.to_path_buf()
     } else {
-        match declaracion.parent() {
+        match declaration.parent() {
             Some(dir) => dir.join(declared),
             None => declared.to_path_buf(),
         }
@@ -767,7 +767,7 @@ fn read_glb_resource(
             format!(
                 "no se puede leer el recurso local {} (declarado {path:?} junto a {}): {}",
                 resolved.display(),
-                declaracion.display(),
+                declaration.display(),
                 e.message
             ),
         )
@@ -778,17 +778,17 @@ fn read_glb_resource(
 /// Reads a subject declaration, validates it and measures it in the requested view (SAI-026). The declared `.glb` path resolves RELATIVE to the declaration file's directory (an absolute path is used as is); in the simplified view the resource's disk is not touched. Any rejection is a located `GlbError` naming the subject and producing no measure.
 /// RELATIVE to the declaration file's directory (an absolute path
 fn run_glb(
-    declaracion: &Path,
+    declaration: &Path,
     view: scene::SubjectView,
 ) -> Result<scene::SubjectMeasure, Box<dyn Error>> {
-    let subject = read_subject_declaration(declaracion)?;
+    let subject = read_subject_declaration(declaration)?;
     if view == scene::SubjectView::Simplified {
         return Ok(subject.measure(scene::SubjectView::Simplified)?);
     }
     match &subject.shape {
         scene::SubjectShape::Box { .. } => Ok(subject.measure(scene::SubjectView::Detailed)?),
         scene::SubjectShape::Glb { .. } => {
-            let glb_bytes = read_glb_resource(&subject, declaracion)?;
+            let glb_bytes = read_glb_resource(&subject, declaration)?;
             // `measure_with_glb` keeps the declared path in the resource and in the hash: the measure depends on content and declared name, not on the machine path.
             // // and of the declared name, not of the machine path.
             Ok(subject.measure_with_glb(&glb_bytes, &scene::glb::GlbBudget::default())?)
@@ -801,11 +801,11 @@ fn run_glb(
 /// nonexistent index, corrupt or absent resource) is the located `GlbError`
 /// emite nada por stdout en ese caso.
 fn run_glb_at(
-    declaracion: &Path,
+    declaration: &Path,
     time: f32,
     clip: Option<usize>,
 ) -> Result<scene::glb::PosedSubjectMeasure, Box<dyn Error>> {
-    let subject = read_subject_declaration(declaracion)?;
+    let subject = read_subject_declaration(declaration)?;
     let resolved = resolve_glb_clip(time, clip);
     let budget = scene::glb::GlbBudget::default();
     match &subject.shape {
@@ -822,7 +822,7 @@ fn run_glb_at(
             }
         }
         scene::SubjectShape::Glb { .. } => {
-            let glb_bytes = read_glb_resource(&subject, declaracion)?;
+            let glb_bytes = read_glb_resource(&subject, declaration)?;
             Ok(subject.measure_with_glb_at_time(&glb_bytes, &budget, resolved, time)?)
         }
     }
@@ -1700,20 +1700,20 @@ fn authorization_is_outcome(codigo: &str) -> bool {
 
 /// Opens the authorization store of `directory`. With `--tope` it declares it (and must match the ledger if it exists, as the API demands); without it the existing ledger's limit is read, and if there is no ledger yet it must be declared in `abrir`.
 fn open_authorization(
-    directorio: &Path,
+    directory: &Path,
     limit: Option<&budget::Amount>,
 ) -> Result<authorization::AuthorizationStore, Box<dyn Error>> {
     let limit = match limit {
         Some(limit) => limit.clone(),
         None => {
-            let ruta = directorio.join(authorization::STATE_FILE);
+            let ruta = directory.join(authorization::STATE_FILE);
             if !ruta.exists() {
                 return Err(authorization::AuthorizationError {
                     code: authorization::INVALID_ARGUMENT,
                     message: format!(
                         "There is no authorization ledger at «{}»: create it with \
                          `autorizacion abrir DIR --tope=CANT:UNIDAD`",
-                        directorio.display()
+                        directory.display()
                     ),
                     path: Some(ruta.display().to_string()),
                 }
@@ -1746,7 +1746,7 @@ fn open_authorization(
         }
     };
     Ok(authorization::AuthorizationStore::open(
-        directorio.to_path_buf(),
+        directory.to_path_buf(),
         limit,
     )?)
 }
@@ -1859,7 +1859,7 @@ fn read_processing_declaration(
         ),
         path: Some(ruta.display().to_string()),
     })?;
-    let declaracion: ProcessingDeclaration =
+    let declaration: ProcessingDeclaration =
         serde_json::from_str(&text).map_err(|e| processing::ProcessingError {
             code: processing::INVALID_ARGUMENT,
             message: format!(
@@ -1868,53 +1868,53 @@ fn read_processing_declaration(
             ),
             path: Some(ruta.display().to_string()),
         })?;
-    if declaracion.schema != PROCESSING_DECLARATION_SCHEMA {
+    if declaration.schema != PROCESSING_DECLARATION_SCHEMA {
         return Err(processing::ProcessingError {
             code: processing::INVALID_ARGUMENT,
             message: format!(
                 "The declaration schema is «{}», not «{PROCESSING_DECLARATION_SCHEMA}»",
-                declaracion.schema
+                declaration.schema
             ),
             path: Some(ruta.display().to_string()),
         });
     }
-    Ok(declaracion)
+    Ok(declaration)
 }
 
 /// Translates the declaration into the processing inputs: the CLI-injected date (`--fecha` or real UTC) rules the API's three date fields and the guide/destination relative paths resolve against the declaration's directory.
 fn processing_inputs(
-    declaracion: ProcessingDeclaration,
+    declaration: ProcessingDeclaration,
     base: &Path,
     date: &str,
 ) -> processing::ProcessingInputs {
     processing::ProcessingInputs {
-        client_id: declaracion.client_id.unwrap_or_else(|| "cli".to_string()),
+        client_id: declaration.client_id.unwrap_or_else(|| "cli".to_string()),
         date: date.to_string(),
-        catalog: declaracion.catalog,
-        request: declaracion.request,
+        catalog: declaration.catalog,
+        request: declaration.request,
         reference_date: date.to_string(),
-        offer: declaracion.offer,
-        comparison: declaracion.comparison,
+        offer: declaration.offer,
+        comparison: declaration.comparison,
         evaluation_date: date.to_string(),
-        base_revision: declaracion.base_revision,
-        materials: declaracion.materials,
-        amount: declaracion.amount,
-        destination_account_id: declaracion.destination_account_id,
-        validity: declaracion.validity,
-        send_permission: declaracion.send_permission,
-        declared_credentials: declaracion.credentials_declared,
+        base_revision: declaration.base_revision,
+        materials: declaration.materials,
+        amount: declaration.amount,
+        destination_account_id: declaration.destination_account_id,
+        validity: declaration.validity,
+        send_permission: declaration.send_permission,
+        declared_credentials: declaration.credentials_declared,
         guide: received::GuideRef {
-            clip: processing_resolved_path(base, &declaracion.guide.clip),
-            manifest: declaracion
+            clip: processing_resolved_path(base, &declaration.guide.clip),
+            manifest: declaration
                 .guide
                 .manifest
                 .as_ref()
                 .map(|ruta| processing_resolved_path(base, ruta)),
         },
-        received_destination: processing_resolved_path(base, &declaracion.received_destination),
+        received_destination: processing_resolved_path(base, &declaration.received_destination),
         provenance: received::DeclaredProvenance {
-            origin: declaracion.provenance.origin,
-            declared_by: declaracion.provenance.declared_by,
+            origin: declaration.provenance.origin,
+            declared_by: declaration.provenance.declared_by,
         },
     }
 }
@@ -2517,7 +2517,7 @@ fn assembly_normalization_flags(valor: &str) -> Result<(bool, bool, bool), Box<d
 /// Reads the `montaje build` operator declaration and checks its schema before measuring anything.
 fn read_assembly_declaration(ruta: &Path) -> Result<AssemblyDeclaration, Box<dyn Error>> {
     let bytes = read_bytes(ruta)?;
-    let declaracion: AssemblyDeclaration = serde_json::from_slice(&bytes).map_err(|e| {
+    let declaration: AssemblyDeclaration = serde_json::from_slice(&bytes).map_err(|e| {
         InputError::with_path(
             INVALID_INPUT,
             format!(
@@ -2527,15 +2527,15 @@ fn read_assembly_declaration(ruta: &Path) -> Result<AssemblyDeclaration, Box<dyn
             ruta.display().to_string(),
         )
     })?;
-    if declaracion.schema != ASSEMBLY_DECLARATION_SCHEMA {
+    if declaration.schema != ASSEMBLY_DECLARATION_SCHEMA {
         return Err(format!(
             "Declaration {} declares schema {:?}, not {ASSEMBLY_DECLARATION_SCHEMA:?}",
             ruta.display(),
-            declaracion.schema
+            declaration.schema
         )
         .into());
     }
-    Ok(declaracion)
+    Ok(declaration)
 }
 
 /// path against the declaration's directory (as `glb`): the declaration and its clips may live together and the command run from another directory. Fields foreign to the kind are rejected instead of silently ignored.
@@ -2747,7 +2747,7 @@ fn validate_environment_flags(sub: &str, flags: &EnvironmentFlags) -> Result<(),
 /// Reads the `entorno componer` operator declaration and checks its schema before measuring anything.
 fn read_environment_declaration(ruta: &Path) -> Result<EnvironmentDeclaration, Box<dyn Error>> {
     let bytes = read_bytes(ruta)?;
-    let declaracion: EnvironmentDeclaration = serde_json::from_slice(&bytes).map_err(|e| {
+    let declaration: EnvironmentDeclaration = serde_json::from_slice(&bytes).map_err(|e| {
         InputError::with_path(
             INVALID_INPUT,
             format!(
@@ -2757,15 +2757,15 @@ fn read_environment_declaration(ruta: &Path) -> Result<EnvironmentDeclaration, B
             ruta.display().to_string(),
         )
     })?;
-    if declaracion.schema != ENVIRONMENT_DECLARATION_SCHEMA {
+    if declaration.schema != ENVIRONMENT_DECLARATION_SCHEMA {
         return Err(format!(
             "Declaration {} declares schema {:?}, not {ENVIRONMENT_DECLARATION_SCHEMA:?}",
             ruta.display(),
-            declaracion.schema
+            declaration.schema
         )
         .into());
     }
-    Ok(declaracion)
+    Ok(declaration)
 }
 
 /// The declaration's registered material, resolving the clip path against the declaration's directory. Non-empty provenance/license validation is the module's.
@@ -2786,14 +2786,14 @@ fn environment_material(
 /// Composition output rate: `--fps` rules; without it, the one declared in `output_fps_num`/`output_fps_den` (both or neither); without either, the source's measured rate. A single declared component or a null rate is rejected naming it.
 /// declarada en `output_fps_num`/`output_fps_den` (ambos o
 fn environment_output_fps(
-    declaracion: &EnvironmentDeclaration,
+    declaration: &EnvironmentDeclaration,
     bandera: Option<(u32, u32)>,
     fuente: (u32, u32),
 ) -> Result<(u32, u32), Box<dyn Error>> {
     if let Some(fps) = bandera {
         return Ok(fps);
     }
-    match (declaracion.output_fps_num, declaracion.output_fps_den) {
+    match (declaration.output_fps_num, declaration.output_fps_den) {
         (Some(num), Some(den)) => {
             if num == 0 || den == 0 {
                 return Err("La tasa de salida declarada debe ser positiva \
@@ -2894,23 +2894,23 @@ fn environment_measure_for_nearest(ruta: &Path) -> Result<((u32, u32), u32), Box
 /// The correspondence to pass to the module: the declared table as is, or the generated nearest-time proposal with its declarer and reason (fine validation stays the module's). Both forms at once are rejected; neither returns `None` and at different rates the module will demand its own.
 #[allow(clippy::too_many_arguments)]
 fn environment_correspondence(
-    declaracion: &EnvironmentDeclaration,
+    declaration: &EnvironmentDeclaration,
     salida: (u32, u32),
     fuente: &Path,
     mascara: &Path,
     fondo: &Path,
 ) -> Result<Option<modules::environment::TemporalCorrespondence>, Box<dyn Error>> {
-    if declaracion.correspondence.is_some() && declaracion.correspondence_nearest.is_some() {
+    if declaration.correspondence.is_some() && declaration.correspondence_nearest.is_some() {
         return Err(
             "The declaration brings correspondence and correspondence_nearest \
              at once: declare only one correspondence form"
                 .into(),
         );
     }
-    if let Some(tabla) = &declaracion.correspondence {
+    if let Some(tabla) = &declaration.correspondence {
         return Ok(Some(tabla.clone()));
     }
-    if let Some(nearest) = &declaracion.correspondence_nearest {
+    if let Some(nearest) = &declaration.correspondence_nearest {
         let (tasa_fuente, frames_fuente) = environment_measure_for_nearest(fuente)?;
         let (tasa_mascara, frames_mascara) = environment_measure_for_nearest(mascara)?;
         let (tasa_fondo, frames_fondo) = environment_measure_for_nearest(fondo)?;
@@ -3665,7 +3665,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                         message: e.message,
                         path: Some(pos[2].clone()),
                     })?;
-                let intencion: authorization::IntentionIdentity =
+                let intention: authorization::IntentionIdentity =
                     serde_json::from_slice(&intencion_bytes).map_err(|e| {
                         authorization::AuthorizationError {
                             code: authorization::INVALID_ARGUMENT,
@@ -3676,7 +3676,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                             path: Some(pos[2].clone()),
                         }
                     })?;
-                match almacen.authorize(client, &intencion, &date) {
+                match almacen.authorize(client, &intention, &date) {
                     Ok(result) => {
                         emit_authorization(
                             &almacen,
@@ -3863,9 +3863,9 @@ fn run() -> Result<bool, Box<dyn Error>> {
                     .parent()
                     .unwrap_or_else(|| Path::new("."))
                     .to_path_buf();
-                let declaracion = read_processing_declaration(declaracion_ruta)?;
+                let declaration = read_processing_declaration(declaracion_ruta)?;
                 let date = flags.date.clone().unwrap_or_else(today_utc_yyyy_mm_dd);
-                let entradas = processing_inputs(declaracion, &base, &date);
+                let entradas = processing_inputs(declaration, &base, &date);
                 let mut simulador = processing::TransportSimulator::new();
                 simulador.schedule(programmed_processing_provider(
                     flags.provider.as_deref().unwrap_or("ok"),
@@ -4007,7 +4007,6 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "montaje" | "assembly") {
         // `modules::montaje`. El informe JSON va a stdout y emitirlo
-        // normalización completa es `normalization_required`, nunca
         // revertir y exportar exigen destino nuevo y ninguna fuente
         let flags = split_assembly(&args[1..])?;
         let pos = &flags.positional;
@@ -4039,12 +4038,12 @@ fn run() -> Result<bool, Box<dyn Error>> {
         match (sub, pos.len()) {
             ("build", 3) => {
                 let ruta = Path::new(&pos[1]);
-                let declaracion = read_assembly_declaration(ruta)?;
+                let declaration = read_assembly_declaration(ruta)?;
                 let base = ruta
                     .parent()
                     .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
-                let mut specs = Vec::with_capacity(declaracion.segments.len());
-                for seg in &declaracion.segments {
+                let mut specs = Vec::with_capacity(declaration.segments.len());
+                for seg in &declaration.segments {
                     let candidata = assembly_declared_source(&base, seg)?;
                     let medida = modules::assembly::measure_approved_source(&candidata)?;
                     specs.push((seg.shot.clone(), medida));
@@ -4053,22 +4052,22 @@ fn run() -> Result<bool, Box<dyn Error>> {
                     .iter()
                     .map(|(_, medida)| medida.measured.frames_counted)
                     .sum();
-                let sonido = match &declaracion.sound {
+                let sonido = match &declaration.sound {
                     Some(s) => Some(modules::assembly::sound_ref(
                         &base.join(&s.path),
-                        declaracion.fps_num,
-                        declaracion.fps_den,
+                        declaration.fps_num,
+                        declaration.fps_den,
                         total,
                         &s.marks,
                     )?),
                     None => None,
                 };
                 let manifiesto = modules::assembly::build_manifest(
-                    declaracion.id,
-                    declaracion.fps_num,
-                    declaracion.fps_den,
-                    declaracion.width,
-                    declaracion.height,
+                    declaration.id,
+                    declaration.fps_num,
+                    declaration.fps_den,
+                    declaration.width,
+                    declaration.height,
                     specs,
                     sonido,
                 )?;
@@ -4157,7 +4156,6 @@ fn run() -> Result<bool, Box<dyn Error>> {
         // (`mask_duration_mismatch`, `mask_geometry_mismatch`,
         // `mask_misaligned`, `temporal_correspondence_required`,
         // `invalid_correspondence`, `destination_exists`,
-        // niega —ningún defecto autoriza en silencio—.
         let flags = split_environment(&args[1..])?;
         let pos = &flags.positional;
         let usage = "Uso de entorno: componer DECLARACION.json DESTINO.mp4 \
@@ -4178,25 +4176,25 @@ fn run() -> Result<bool, Box<dyn Error>> {
         match (sub, pos.len()) {
             ("componer", 3) => {
                 let ruta = Path::new(&pos[1]);
-                let declaracion = read_environment_declaration(ruta)?;
+                let declaration = read_environment_declaration(ruta)?;
                 let base = ruta
                     .parent()
                     .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
-                let material = environment_material(&base, &declaracion.source)?;
-                let mascara = base.join(&declaracion.mask);
-                let fondo = base.join(&declaracion.background);
+                let material = environment_material(&base, &declaration.source)?;
+                let mascara = base.join(&declaration.mask);
+                let fondo = base.join(&declaration.background);
                 let necesita_medida = flags.fps.is_none()
-                    && declaracion.output_fps_num.is_none()
-                    && declaracion.output_fps_den.is_none();
+                    && declaration.output_fps_num.is_none()
+                    && declaration.output_fps_den.is_none();
                 let fps_fuente = if necesita_medida {
                     let medida = modules::environment::measure_material(&material)?;
                     (medida.fps_num, medida.fps_den)
                 } else {
                     (0, 0)
                 };
-                let salida = environment_output_fps(&declaracion, flags.fps, fps_fuente)?;
+                let salida = environment_output_fps(&declaration, flags.fps, fps_fuente)?;
                 let correspondencia = environment_correspondence(
-                    &declaracion,
+                    &declaration,
                     salida,
                     &material.path,
                     &mascara,
@@ -4508,7 +4506,7 @@ mod note_tests {
     }
 
     #[test]
-    fn propuesta_registrada_verificada_en_dos_intentos() {
+    fn registered_proposal_verified_in_two_attempts() {
         let report = run_note(
             &example("film-repara-libre.json"),
             &example("nota-descubre-b.json"),
@@ -4523,7 +4521,7 @@ mod note_tests {
     }
 
     #[test]
-    fn final_no_autorizado_se_descarta_sin_verificar() {
+    fn unauthorized_end_is_discarded_without_verification() {
         let registradas = temp_file(
             "no-autorizado",
             r#"{"version":1,"proposals":[{"end_cm":123,"rationale":"final inventado"}]}"#,
@@ -4553,10 +4551,8 @@ mod sound_wiring_tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
-    /// SAI-015: las opciones de sonido se separan de los posicionales
-    /// en cualquier posición y no admiten duplicados ni huérfanas.
     #[test]
-    fn split_sound_separa_banderas_y_posicionales() {
+    fn split_sound_separates_flags_and_positionals() {
         let (sound, marks, pos) = split_sound(
             &args(&["escena.json", "guia.mp4", "--sonido", "--marcas=m.json"]),
             true,
@@ -4573,7 +4569,6 @@ mod sound_wiring_tests {
         assert!(!sound);
         assert_eq!(marks, Some(PathBuf::from("m.json")));
         assert_eq!(pos, args(&["pelicula.json", "pista.wav"]));
-        // guide sin banderas conserva sus posicionales de siempre.
         let (sound, marks, pos) =
             split_sound(&args(&["escena.json", "guia.mp4", "parche.json"]), true).unwrap();
         assert!(!sound);
@@ -4596,11 +4591,9 @@ mod glb_wiring_tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
-    /// SAI-026: `--vista` se separa en ambas formas, la detallada es
-    /// el defecto y se rechazan duplicados, valores ajenos y opciones
     /// desconocidas.
     #[test]
-    fn split_glb_separa_vista_y_posicionales() {
+    fn split_glb_separates_view_and_positionals() {
         let flags = split_glb_flags(&args(&["sujeto.json"])).unwrap();
         assert_eq!(flags.view, super::scene::SubjectView::Detailed);
         assert_eq!(flags.at, None);
@@ -4618,11 +4611,8 @@ mod glb_wiring_tests {
         assert!(split_glb_flags(&args(&["--otra"])).is_err());
     }
 
-    /// SAI-027: `--at`/`--clip` se separan en ambas formas, el
-    /// instante debe ser finito y no negativo, el índice entero, y
-    /// las combinaciones sin sentido se rechazan como uso.
     #[test]
-    fn split_glb_separa_at_y_clip_y_rechaza_defectos() {
+    fn split_glb_separates_at_and_clip_and_rejects_defects() {
         let flags = split_glb_flags(&args(&["sujeto.json", "--at=1.5"])).unwrap();
         assert_eq!(flags.at, Some(1.5));
         assert_eq!(flags.clip, None);
@@ -4632,9 +4622,7 @@ mod glb_wiring_tests {
         assert_eq!(flags.positional, args(&["sujeto.json"]));
         let flags = split_glb_flags(&args(&["sujeto.json", "--at=0", "--clip=3"])).unwrap();
         assert_eq!(flags.clip, Some(3));
-        // `--vista=detallada` explícita sí admite `--at`.
         assert!(split_glb_flags(&args(&["sujeto.json", "--vista=detallada", "--at=1"])).is_ok());
-        // Defectos de valor y duplicados.
         assert!(split_glb_flags(&args(&["--at="])).is_err());
         assert!(split_glb_flags(&args(&["--at"])).is_err());
         assert!(split_glb_flags(&args(&["--at=abc"])).is_err());
@@ -4648,7 +4636,6 @@ mod glb_wiring_tests {
         assert!(split_glb_flags(&args(&["--at=1", "--clip=-1"])).is_err());
         assert!(split_glb_flags(&args(&["--at=1", "--clip=1.5"])).is_err());
         assert!(split_glb_flags(&args(&["--at=1", "--clip=0", "--clip=1"])).is_err());
-        // Combinaciones: `--clip` sin `--at` y simplificada con pose.
         assert!(split_glb_flags(&args(&["sujeto.json", "--clip=0"])).is_err());
         assert!(
             split_glb_flags(&args(&["sujeto.json", "--at=1", "--vista=simplificada"])).is_err()
@@ -4656,14 +4643,13 @@ mod glb_wiring_tests {
         assert!(
             split_glb_flags(&args(&["sujeto.json", "--vista=simplificada", "--at=1"])).is_err()
         );
-        // El defecto de clip: reposo en t=0, primer clip después.
         assert_eq!(resolve_glb_clip(0.0, None), None);
         assert_eq!(resolve_glb_clip(1.0, None), Some(0));
         assert_eq!(resolve_glb_clip(0.0, Some(3)), Some(3));
         assert_eq!(resolve_glb_clip(2.0, Some(3)), Some(3));
     }
 
-    fn carro_glb(cabina_alta: f32) -> Vec<u8> {
+    fn glb_cart(cabina_alta: f32) -> Vec<u8> {
         super::scene::glb::write_test_glb(
             &[
                 ([-2.0, 0.0, -1.0], [2.0, 0.6, 1.0]),
@@ -4681,17 +4667,14 @@ mod glb_wiring_tests {
       "anchor": "bottom"
     }"#;
 
-    /// SAI-026: la ruta del `.glb` se resuelve junto a la declaración
-    /// (el cwd del proceso de pruebas no es ese directorio), la
-    /// simplificada no toca el recurso y lo corrupto nombra al sujeto.
     #[test]
-    fn run_glb_resuelve_junto_a_la_declaracion_y_localiza_errores() {
+    fn run_glb_resolves_next_to_the_declaration_and_localizes_errors() {
         let dir = std::env::temp_dir().join(format!("saiakera-sai026-glb-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let glb = dir.join("carro.glb");
         let decl = dir.join("sujeto.json");
-        std::fs::write(&glb, carro_glb(1.0)).unwrap();
+        std::fs::write(&glb, glb_cart(1.0)).unwrap();
         std::fs::write(&decl, CARRO_JSON).unwrap();
 
         let detallada = run_glb(&decl, super::scene::SubjectView::Detailed).unwrap();
@@ -4716,13 +4699,11 @@ mod glb_wiring_tests {
         assert!(simple.resource.is_none());
 
         // Mismo name, bytes nuevos: otra huella.
-        std::fs::write(&glb, carro_glb(1.6)).unwrap();
+        std::fs::write(&glb, glb_cart(1.6)).unwrap();
         let variante = run_glb(&decl, super::scene::SubjectView::Detailed).unwrap();
         assert_ne!(variante.fingerprint, detallada.fingerprint);
         assert_ne!(variante.resource.expect("recurso").hash, recurso.hash);
 
-        // Corrupto: error localizado con el sujeto y sin medida; la
-        // simplificada ni siquiera abre el recurso.
         std::fs::write(&glb, b"basura no glb").unwrap();
         let err = run_glb(&decl, super::scene::SubjectView::Detailed).unwrap_err();
         let text = err.to_string();
@@ -4733,9 +4714,8 @@ mod glb_wiring_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// SAI-026: un sujeto caja mide en ambas vistas sin recurso.
     #[test]
-    fn run_glb_sujeto_caja_en_ambas_vistas() {
+    fn run_glb_box_subject_in_both_views() {
         let dir = std::env::temp_dir().join(format!("saiakera-sai026-box-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -4757,14 +4737,10 @@ mod glb_wiring_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // --- SAI-027: cableado de la pose (`glb --at`) ---
-
-    /// Claves del brazo de prueba de `glb.rs`: (instante, grados
-    /// sobre Z) del hombro y del codo; el clip dura 2 s.
     const BRAZO_HOMBRO: [(f32, f32); 3] = [(0.0, 0.0), (1.0, 0.0), (2.0, 90.0)];
     const BRAZO_CODO: [(f32, f32); 3] = [(0.0, 0.0), (1.0, 90.0), (2.0, 90.0)];
 
-    fn brazo_glb(interpolation: &str) -> Vec<u8> {
+    fn glb_arm(interpolation: &str) -> Vec<u8> {
         super::scene::glb::write_test_glb_arm(
             &BRAZO_HOMBRO,
             &BRAZO_CODO,
@@ -4775,9 +4751,6 @@ mod glb_wiring_tests {
         )
     }
 
-    /// Declaración del brazo idéntica a la de los tests de `glb.rs`:
-    /// ajuste identidad `fit(p) = (p.x - 1, p.y + 0.05, p.z)`, así que
-    /// el marcador (el codo) en el mundo vale (0, 0.05, 0) en t=0 y
     /// t=1, y (-1, 1.05, 0) en t=2.
     const BRAZO_JSON: &str = r#"{
       "id": "brazo",
@@ -4786,7 +4759,7 @@ mod glb_wiring_tests {
       "anchor": "bottom"
     }"#;
 
-    fn cerca(atributo: [f32; 3], esperado: [f32; 3], que: &str) {
+    fn near(atributo: [f32; 3], esperado: [f32; 3], que: &str) {
         for eje in 0..3 {
             assert!(
                 (atributo[eje] - esperado[eje]).abs() < 1e-4,
@@ -4797,46 +4770,38 @@ mod glb_wiring_tests {
         }
     }
 
-    /// SAI-027: `run_glb_at` muestrea el brazo junto a la declaración,
-    /// el defecto de clip es el reposo en t=0 y el primer clip
-    /// después, saltar y rebobinar reproduce la huella, y cada
-    /// rechazo del muestreo llega como `GlbError` sin medida.
     #[test]
-    fn run_glb_at_muestrea_el_brazo_y_localiza_errores() {
+    fn run_glb_at_samples_the_arm_and_localizes_errors() {
         let dir = std::env::temp_dir().join(format!("saiakera-sai027-glb-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let glb = dir.join("brazo.glb");
         let decl = dir.join("sujeto.json");
-        std::fs::write(&glb, brazo_glb("LINEAR")).unwrap();
+        std::fs::write(&glb, glb_arm("LINEAR")).unwrap();
         std::fs::write(&decl, BRAZO_JSON).unwrap();
 
-        // t=0 sin --clip: reposo certificado (clip nulo).
         let m0 = run_glb_at(&decl, 0.0, None).unwrap();
         assert_eq!(m0.clip, None);
         assert_eq!(m0.time, 0.0);
-        cerca(
+        near(
             m0.marker.expect("marcador con piel").to_array(),
             [0.0, 0.05, 0.0],
             "marcador t=0",
         );
         assert_eq!(m0.joint_positions.len(), 2);
-        cerca(
+        near(
             m0.joint_positions[0].to_array(),
             [-1.0, 0.05, 0.0],
             "hombro mundo t=0",
         );
-        // Con --clip=0 explícito el instante 0 se muestrea del clip:
-        // mismo marcador, otra huella (el clip forma parte de ella).
         let m0_clip = run_glb_at(&decl, 0.0, Some(0)).unwrap();
         assert_eq!(m0_clip.clip, Some(0));
         assert_eq!(m0_clip.marker, m0.marker);
         assert_ne!(m0_clip.measure.fingerprint, m0.measure.fingerprint);
 
-        // t=1 y t=2 sin --clip: el primer clip (índice 0).
         let m1 = run_glb_at(&decl, 1.0, None).unwrap();
         assert_eq!(m1.clip, Some(0));
-        cerca(
+        near(
             m1.marker.expect("marcador t=1").to_array(),
             [0.0, 0.05, 0.0],
             "marcador t=1",
@@ -4846,13 +4811,12 @@ mod glb_wiring_tests {
             "the envelope did not rise mid-clip"
         );
         let m2 = run_glb_at(&decl, 2.0, None).unwrap();
-        cerca(
+        near(
             m2.marker.expect("marcador t=2").to_array(),
             [-1.0, 1.05, 0.0],
             "marcador t=2",
         );
 
-        // Saltar y rebobinar: la misma huella posada que la primera vez.
         let _ = run_glb_at(&decl, 2.0, None).unwrap();
         let _ = run_glb_at(&decl, 0.0, None).unwrap();
         let otra_vez = run_glb_at(&decl, 1.0, None).unwrap();
@@ -4863,7 +4827,6 @@ mod glb_wiring_tests {
         assert_ne!(m1.measure.fingerprint, m2.measure.fingerprint);
 
         // La forma JSON conserva medida, clip, instante, marcador y
-        // articulaciones en el mundo del sujeto.
         let valor = glb_pose_json(&m2);
         assert_eq!(valor["clip"], 0);
         assert_eq!(valor["time"], 2.0);
@@ -4872,7 +4835,6 @@ mod glb_wiring_tests {
         let marcador = valor["marker"].as_array().expect("marcador JSON");
         assert_eq!(marcador.len(), 3);
 
-        // Índice inexistente: error nombrado, sin medida.
         let err = run_glb_at(&decl, 1.0, Some(9)).unwrap_err();
         let text = err.to_string();
         assert!(text.contains("brazo"), "{text}");
@@ -4882,7 +4844,7 @@ mod glb_wiring_tests {
 
         // CUBICSPLINE: carga en reposo, pero muestrear falla nombrando
         // recurso y canal exacto.
-        std::fs::write(&glb, brazo_glb("CUBICSPLINE")).unwrap();
+        std::fs::write(&glb, glb_arm("CUBICSPLINE")).unwrap();
         let err = run_glb_at(&decl, 1.0, Some(0)).unwrap_err();
         let text = err.to_string();
         assert!(text.contains("brazo"), "{text}");
@@ -4892,7 +4854,6 @@ mod glb_wiring_tests {
         assert!(text.contains("hash"), "{text}");
         assert!(run_glb(&decl, super::scene::SubjectView::Detailed).is_ok());
 
-        // Corrupto y ausente: también sin medida aprobada.
         std::fs::write(&glb, b"basura no glb").unwrap();
         let err = run_glb_at(&decl, 0.0, None).unwrap_err();
         assert!(err.to_string().contains("glb_corrupt"), "{err}");
@@ -4903,17 +4864,13 @@ mod glb_wiring_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// SAI-027: sin clip solo t=0 certifica (el reposo de un recurso
-    /// sin animación mide, con marcador nulo), y un sujeto caja no
-    /// tiene pose de recurso que muestrear.
     #[test]
-    fn run_glb_at_sin_clip_solo_certifica_t0_y_la_caja_falla() {
+    fn run_glb_at_without_clip_only_certifies_t0_and_box_fails() {
         let dir = std::env::temp_dir().join(format!("saiakera-sai027-box-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        // El carro de SAI-026 no declara clips.
-        std::fs::write(dir.join("carro.glb"), carro_glb(1.0)).unwrap();
+        std::fs::write(dir.join("carro.glb"), glb_cart(1.0)).unwrap();
         let decl_carro = dir.join("carro.json");
         std::fs::write(&decl_carro, CARRO_JSON).unwrap();
         let m0 = run_glb_at(&decl_carro, 0.0, None).unwrap();
@@ -4925,7 +4882,6 @@ mod glb_wiring_tests {
         assert!(text.contains("declares no clip 0"), "{text}");
         assert!(text.contains("0 clips"), "{text}");
 
-        // Un sujeto caja con `--at` es `subject_invalid`.
         let decl_caja = dir.join("caja.json");
         std::fs::write(
             &decl_caja,
@@ -4950,23 +4906,18 @@ mod ciego_wiring_tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
-    /// SAI-017: el reloj de la CLI formatea UTC ISO-8601 de ancho
-    /// fijo; los instantes conocidos fijan el calendario civil.
     #[test]
-    fn formatear_instante_utc_conoce_el_calendario() {
+    fn utc_instant_format_knows_the_civil_calendar() {
         assert_eq!(format_utc_instant(0), "1970-01-01T00:00:00Z");
         assert_eq!(format_utc_instant(1_704_067_200), "2024-01-01T00:00:00Z");
         assert_eq!(format_utc_instant(1_709_210_096), "2024-02-29T12:34:56Z");
         assert_eq!(format_utc_instant(1_893_456_000), "2030-01-01T00:00:00Z");
-        // El orden guardada ≤ entregada se decide leyendo el texto.
         assert!(format_utc_instant(1_704_067_200) <= format_utc_instant(1_704_067_201));
         assert!(now_utc_iso8601().ends_with('Z'));
     }
 
-    /// SAI-017: las banderas se separan en ambas formas, el
-    /// defecto nunca declara humano y lo ajeno se rechaza.
     #[test]
-    fn split_ciego_separa_banderas_y_defectos() {
+    fn split_blind_separates_flags_and_defaults() {
         let flags = split_blind(&args(&["build", "ensayo.json", "paquete"])).unwrap();
         assert_eq!(flags.positional, args(&["build", "ensayo.json", "paquete"]));
         assert_eq!(flags.cut, None);
@@ -5009,10 +4960,8 @@ mod estilo_wiring_tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
-    /// SAI-029: `--corte` se separa en ambas formas y lo ajeno,
-    /// duplicado o vacío se rechaza como en `ciego`.
     #[test]
-    fn split_estilo_separa_corte_y_posicionales() {
+    fn split_style_separates_cut_and_positionals() {
         let (cut, pos) = split_style(&args(&["preview", "e.json", "d.json", "p.html"])).unwrap();
         assert_eq!(cut, None);
         assert_eq!(pos, args(&["preview", "e.json", "d.json", "p.html"]));
@@ -5033,17 +4982,7 @@ mod estilo_wiring_tests {
 
 #[cfg(test)]
 mod peticion_tests {
-    // SAI-031: local preparation de peticiones contra el catálogo
-    // de referencia sintético fechado, sobre la API cableada en
-    // `crate::request` con el rol único de `crate::style` (la
-    // conversión de rol sustituye al tipo local duplicado; el JSON
-    // del plan no cambia). Estos tests vivían en
     // `tests/peticion_local.rs` incluidos por ruta mientras
-    // `main.rs` estaba reservado: ese arnés no puede resolve
-    // `crate::style` sin arrastrar el resto del crate, así que al
-    // cablear pasan aquí contra el tipo real, con las mismas
-    // aserciones. Datos sintéticos, sin red: a este módulo no se
-    // puede llegar desde fuera de la local preparation.
     use super::request::{
         self, AspectReference, Control, DeclaredDuration, FractionPolicy, Mode, MotionReference,
         Rate, Request, Resolution, Verdict, prepare, reference_catalog,
@@ -5091,17 +5030,15 @@ mod peticion_tests {
         }
     }
 
-    fn nombres_perdidas(plan: &request::RequestPlan) -> Vec<&str> {
+    fn loss_names(plan: &request::RequestPlan) -> Vec<&str> {
         plan.control_losses
             .iter()
             .map(|p| p.name.as_str())
             .collect()
     }
 
-    /// SAI-031: `--fecha` se separa en ambas formas y lo ajeno,
-    /// duplicado o vacío se rechaza como en `estilo`.
     #[test]
-    fn split_peticion_separa_fecha_y_posicionales() {
+    fn split_request_separates_date_and_positionals() {
         let (date, pos) = super::split_request(&args(&["c.json", "s.json"])).unwrap();
         assert_eq!(date, None);
         assert_eq!(pos, args(&["c.json", "s.json"]));
@@ -5121,9 +5058,8 @@ mod peticion_tests {
         assert!(super::split_request(&args(&["--otra"])).is_err());
     }
 
-    /// (a) Plan feliz multi-referencia: roles separados y pérdidas declaradas.
     #[test]
-    fn plan_feliz_roles_separados_y_perdidas_declaradas() {
+    fn happy_plan_separated_roles_and_declared_losses() {
         let catalog = reference_catalog().expect("valid reference catalogue");
         let mut request = base(Mode::Reference, 200);
         request.motion_references = vec![ref_mov("guia-plano-1", 200)];
@@ -5161,21 +5097,17 @@ mod peticion_tests {
         assert_eq!(plan.initial_frame.as_deref(), Some("F0000"));
         assert_eq!(plan.final_frame, None);
 
-        // Pérdidas explícitas: en referencia no se garantizan aspecto ni
-        // duración de fuente; cámara exigida sí está soportada.
-        let perdidas = nombres_perdidas(&plan);
+        let perdidas = loss_names(&plan);
         assert!(perdidas.contains(&"aspecto"), "{perdidas:?}");
         assert!(perdidas.contains(&"duracion_fuente"), "{perdidas:?}");
         assert!(!perdidas.contains(&"camara"), "{perdidas:?}");
 
-        // Presupuesto en unidades declaradas, sin proveedor concreto.
         assert_eq!(plan.budget.motion_references, 1);
         assert_eq!(plan.budget.aspect_references, 2);
         assert_eq!(plan.budget.requests_in_division, 1);
         assert_eq!(plan.effects.uploads, 0);
         assert_eq!(plan.effects.generations, 0);
 
-        // El plan es un documento JSON local serializable.
         let json = serde_json::to_string(&plan).expect("serializar el plan");
         assert!(json.contains("\"compatible\""), "{json}");
         assert!(json.contains("\"estilo\""), "{json}");
@@ -5183,10 +5115,8 @@ mod peticion_tests {
         assert_eq!(relectura.verdict, Verdict::Compatible);
     }
 
-    /// (b) 13 referencias de movimiento independientes: la combinación
-    /// única se rechaza y el plan ofrece la división por separado.
     #[test]
-    fn trece_referencias_se_rechazan_y_se_ofrece_division() {
+    fn thirteen_references_are_rejected_and_a_split_is_offered() {
         let catalog = reference_catalog().expect("valid reference catalogue");
         let mut request = base(Mode::Reference, 100);
         request.motion_references = (1..=13)
@@ -5211,7 +5141,6 @@ mod peticion_tests {
             .collect();
         assert_eq!(tamanos, vec![3, 3, 3, 3, 1]);
         assert_eq!(plan.budget.requests_in_division, 5);
-        // La división conserva el orden declarado, sin perder ninguna.
         let todas: Vec<&str> = division
             .requests
             .iter()
@@ -5222,10 +5151,8 @@ mod peticion_tests {
         assert_eq!(todas[12], "guia-13");
     }
 
-    /// (c) Una única guía de 40 s como referencia de movimiento cabe si
-    /// el resto de restricciones se cumplen; una de 61 s no.
     #[test]
-    fn guia_unica_de_40s_cabe_y_la_de_61s_no() {
+    fn single_40s_guide_fits_and_the_61s_one_does_not() {
         let catalog = reference_catalog().expect("valid reference catalogue");
         let mut request = base(Mode::Reference, 1000);
         request.motion_references = vec![ref_mov("guia-40s", 1000)];
@@ -5250,10 +5177,8 @@ mod peticion_tests {
         );
     }
 
-    /// (d) Plano fraccionario (24000/1001): política explícita de margen
-    /// y recorte con números de fotogramas antes y después.
     #[test]
-    fn fraccionario_declara_recorte_ampliacion_y_rechazo() {
+    fn fractional_declares_trim_extension_and_rejection() {
         let catalog = reference_catalog().expect("valid reference catalogue");
         let rate = Rate {
             numerator: 24000,
@@ -5267,7 +5192,6 @@ mod peticion_tests {
             duration: duration(240, rate),
         }];
 
-        // Recortar al entero: 10 s -> floor(10 * 24000/1001) = 239 fotogramas.
         request.fraction_policy = FractionPolicy::TrimToInteger;
         let recorte = prepare(&catalog, &request, "2026-12-18").expect("local preparation");
         assert_eq!(
@@ -5287,7 +5211,6 @@ mod peticion_tests {
         assert_eq!(ajuste.seconds_after.denominator, 24000);
         assert!(ajuste.description.contains("239"), "{}", ajuste.description);
 
-        // Ampliar con margen de 5: techo 11 s -> ceil(11*24000/1001)=264, +5 = 269.
         request.fraction_policy = FractionPolicy::ExtendWithMargin { margin_frames: 5 };
         let ampliado = prepare(&catalog, &request, "2026-12-18").expect("local preparation");
         assert_eq!(
@@ -5299,7 +5222,6 @@ mod peticion_tests {
         assert_eq!(ampliado.fraction_adjustment.frames_after, 269);
         assert_eq!(ampliado.fraction_adjustment.frame_difference, 29);
 
-        // Rechazar si fraccionario: incompatible con el motivo nombrado.
         request.fraction_policy = FractionPolicy::RejectIfFractional;
         let rechazado = prepare(&catalog, &request, "2026-12-18").expect("local preparation");
         assert_eq!(rechazado.verdict, Verdict::Incompatible);
@@ -5312,8 +5234,6 @@ mod peticion_tests {
             rechazado.reasons
         );
 
-        // Conservar sin política ante segundos enteros exigidos: también
-        // se rechaza, nunca se ajusta en silencio.
         request.fraction_policy = FractionPolicy::Keep;
         let conservado = prepare(&catalog, &request, "2026-12-18").expect("local preparation");
         assert_eq!(conservado.verdict, Verdict::Incompatible);
@@ -5327,11 +5247,8 @@ mod peticion_tests {
         );
     }
 
-    /// (e) El modo edición conserva la duración exacta de la fuente,
-    /// mismo intervalo del reloj, aunque la fuente sea fraccionaria y
-    /// se declare una política de recorte.
     #[test]
-    fn edicion_conserva_la_duracion_exacta() {
+    fn edition_keeps_the_exact_duration() {
         let catalog = reference_catalog().expect("valid reference catalogue");
         let rate = Rate {
             numerator: 24000,
@@ -5352,22 +5269,18 @@ mod peticion_tests {
         assert_eq!(plan.resulting_seconds.denominator, 100);
         assert_eq!(plan.fraction_adjustment.policy, FractionPolicy::Keep);
         assert!(
-            nombres_perdidas(&plan).contains(&"politica_fraccionario"),
+            loss_names(&plan).contains(&"politica_fraccionario"),
             "{:?}",
-            nombres_perdidas(&plan)
+            loss_names(&plan)
         );
     }
 
-    /// (f) Catálogo desconocido o fuera de vigencia y control exigido
-    /// sin soporte: nunca compatible, siempre con el motivo nombrado.
     #[test]
-    fn catalogo_desconocido_y_control_sin_soporte_no_anuncian_compatibilidad() {
+    fn unknown_catalog_and_unsupported_control_never_announce_compatibility() {
         let catalog = reference_catalog().expect("valid reference catalogue");
         let mut request = base(Mode::Reference, 200);
         request.motion_references = vec![ref_mov("guia-1", 200)];
 
-        // Identificador desconocido: los límites del dato se aplican para
-        // diagnosticar, pero el veredicto nunca es compatible.
         let mut desconocido = catalog.clone();
         desconocido.id = "catalogo-inventado-2099".to_string();
         let plan = prepare(&desconocido, &request, "2026-12-18").expect("local preparation");
@@ -5379,7 +5292,6 @@ mod peticion_tests {
             plan.reasons
         );
 
-        // Fecha de referencia fuera de la ventana de vigencia declarada.
         let plan_fuera = prepare(&catalog, &request, "2027-01-15").expect("local preparation");
         assert_eq!(plan_fuera.verdict, Verdict::Unverified);
         assert_eq!(
@@ -5395,8 +5307,6 @@ mod peticion_tests {
             plan_fuera.reasons
         );
 
-        // Control exigido sin soporte en el mode: incompatible y la
-        // pérdida queda nombrada entre las pérdidas de control.
         let mut text = base(Mode::TextToVideo, 125);
         text.required_controls = vec![Control::Camera];
         let plan_texto = prepare(&catalog, &text, "2026-12-18").expect("local preparation");
@@ -5409,9 +5319,8 @@ mod peticion_tests {
             "{:?}",
             plan_texto.reasons
         );
-        assert!(nombres_perdidas(&plan_texto).contains(&"camara"));
+        assert!(loss_names(&plan_texto).contains(&"camara"));
 
-        // Fotograma final pedido en un modo que no lo admite: incompatible.
         let mut imagen = base(Mode::ImageToVideo, 125);
         imagen.initial_frame = Some("F0000".to_string());
         imagen.final_frame = Some("F0124".to_string());
@@ -5425,14 +5334,11 @@ mod peticion_tests {
             "{:?}",
             plan_imagen.reasons
         );
-        assert!(nombres_perdidas(&plan_imagen).contains(&"fotograma_final"));
+        assert!(loss_names(&plan_imagen).contains(&"fotograma_final"));
     }
 
-    /// El catálogo es un dato sustituible: con el mismo identificador
-    /// reconocido pero un límite mayor declarado en los datos, las 13
-    /// referencias dejan de rechazarse sin tocar código.
     #[test]
-    fn el_catalogo_es_un_dato_sustituible_sin_tocar_codigo() {
+    fn the_catalog_is_replaceable_data_without_touching_code() {
         let mut catalog = reference_catalog().expect("valid reference catalogue");
         for limite in catalog.modes.iter_mut() {
             if limite.mode == Mode::Reference {
@@ -5448,24 +5354,20 @@ mod peticion_tests {
         assert!(plan.division.is_none());
     }
 
-    fn arbol(base_dir: &Path, actual: &Path, salida: &mut BTreeSet<PathBuf>) {
+    fn tree(base_dir: &Path, actual: &Path, salida: &mut BTreeSet<PathBuf>) {
         if let Ok(entradas) = std::fs::read_dir(actual) {
             for entrada in entradas.flatten() {
                 let ruta = entrada.path();
                 salida.insert(ruta.strip_prefix(base_dir).unwrap_or(&ruta).to_path_buf());
                 if ruta.is_dir() {
-                    arbol(base_dir, &ruta, salida);
+                    tree(base_dir, &ruta, salida);
                 }
             }
         }
     }
 
-    /// (g) Cero cargas y cero generaciones, verificado por construcción:
-    /// el módulo no referencia red ni proceso ni escritura, el manifiesto
-    /// de dependencias no declara crate de red, y prepare un plan no
-    /// crea ningún fichero.
     #[test]
-    fn cero_cargas_cero_generaciones_por_construccion() {
+    fn zero_loads_zero_generations_by_construction() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let fuente = std::fs::read_to_string(manifest_dir.join("src/request.rs"))
             .expect("read the module under test");
@@ -5500,7 +5402,7 @@ mod peticion_tests {
         std::fs::create_dir_all(&intercambio).expect("create the observation directory");
         let antes: BTreeSet<PathBuf> = {
             let mut conjunto = BTreeSet::new();
-            arbol(&intercambio, &intercambio, &mut conjunto);
+            tree(&intercambio, &intercambio, &mut conjunto);
             conjunto
         };
 
@@ -5514,17 +5416,15 @@ mod peticion_tests {
 
         let despues: BTreeSet<PathBuf> = {
             let mut conjunto = BTreeSet::new();
-            arbol(&intercambio, &intercambio, &mut conjunto);
+            tree(&intercambio, &intercambio, &mut conjunto);
             conjunto
         };
         assert_eq!(antes, despues, "prepare must not create any file");
         let _ = std::fs::remove_dir(&intercambio);
     }
 
-    /// Los errores estructurales son `Err` con código estable; los
-    /// conflictos de compatibilidad son planes con veredicto.
     #[test]
-    fn errores_estructurales_distintos_de_incompatibilidades() {
+    fn structural_errors_distinct_from_incompatibilities() {
         let catalog = reference_catalog().expect("valid reference catalogue");
         let mut request = base(Mode::Reference, 200);
         request.motion_references = vec![ref_mov("repetida", 100), ref_mov("repetida", 100)];
@@ -5535,8 +5435,6 @@ mod peticion_tests {
             .expect_err("fecha mal formada");
         assert_eq!(error_fecha.code, request::INVALID_ARGUMENT);
 
-        // Role es el tipo único de SAI-029: los nombres de cable son
-        // los mismos en el plan y «movimiento» no es un rol de aspecto.
         assert_eq!(Role::Style.name(), "estilo");
         assert_eq!(Role::Scene.name(), "escena");
         assert_eq!(Role::Subject.name(), "sujeto");
@@ -5561,10 +5459,8 @@ mod recibida_wiring_tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
-    /// SAI-034: las banderas se separan en ambas formas y lo ajeno,
-    /// duplicado, vacío o sin valor se rechaza como en `ciego`.
     #[test]
-    fn split_recibida_separa_banderas_y_posicionales() {
+    fn split_received_separates_flags_and_positionals() {
         let flags = split_received(&args(&["compare", "g.mp4", "reg"])).unwrap();
         assert_eq!(flags.positional, args(&["compare", "g.mp4", "reg"]));
         assert!(flags.annotation.is_none());
@@ -5602,10 +5498,8 @@ mod recibida_wiring_tests {
         assert!(split_received(&args(&["--otra"])).is_err());
     }
 
-    /// SAI-034: cada suboperación admite solo sus banderas y
-    /// `clasificar` exige `--clase`, como `ciego --validate`.
     #[test]
-    fn validar_banderas_rechaza_las_ajenas_por_suboperacion() {
+    fn validate_flags_rejects_foreign_ones_per_suboperation() {
         let flags = split_received(&args(&["importar", "g", "r", "reg"])).unwrap();
         assert!(validate_received_flags("importar", &flags).is_ok());
         let flags = split_received(&args(&["importar", "g", "r", "reg", "--clase=other"])).unwrap();
@@ -5630,10 +5524,8 @@ mod recibida_wiring_tests {
         assert!(validate_received_flags("inventada", &flags).is_err());
     }
 
-    /// SAI-034: sin banderas nadie declara un origen concreto en
-    /// silencio; las banderas sustituyen ambos valores.
     #[test]
-    fn procedencia_por_defecto_queda_declarada() {
+    fn default_provenance_stays_declared() {
         let flags = split_received(&args(&[])).unwrap();
         let provenance = received_provenance(&flags);
         assert_eq!(
@@ -5652,10 +5544,9 @@ mod recibida_wiring_tests {
         assert_eq!(provenance.declared_by, "yo");
     }
 
-    /// SAI-034: la guía resuelve su manifiesto explícito o el
     /// hermano `<guia>.manifest.json` si existe; si no, ninguno.
     #[test]
-    fn guia_resuelve_el_manifiesto_hermano_si_existe() {
+    fn guide_resolves_the_sibling_manifest_if_it_exists() {
         let dir = std::env::temp_dir().join(format!("saiakera-sai034-guia-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -5680,18 +5571,7 @@ mod recibida_wiring_tests {
 
 #[cfg(test)]
 mod presupuesto_tests {
-    // SAI-032: comparador local de presupuestos importados o
-    // simulados, sin red ni cuentas, sobre la API cableada en
-    // `crate::budget`. Estos tests vivían en
-    // `tests/presupuesto.rs` contra la biblioteca provisional
-    // `src/lib.rs` mientras `main.rs` estaba reservado: al
-    // cablear el comando el módulo se declara en el binario, la
-    // biblioteca desaparece y los tests pasan aquí con las
     // mismas aserciones. Fixture simulada: 40 (borrador) + 12
-    // (parcial de 3 s) = 52 frente a 40 + 160 (pasada completa)
-    // = 200, en `creditos`. La fecha de evaluación se fija
-    // siempre aquí (2026-12-18 dentro de la vigencia de la
-    // fixture); ningún test lee el reloj.
     use super::budget::{
         AlternativeKind, Amount, BudgetOffer, ComparisonReport, ComparisonRequest, Concept,
         OfferLine, QuotedIdentity, QuotedResolution, SIMULATED_OFFER_JSON, Scenario, compare,
@@ -5708,7 +5588,7 @@ mod presupuesto_tests {
         }
     }
 
-    fn identidad_actual() -> QuotedIdentity {
+    fn current_identity() -> QuotedIdentity {
         QuotedIdentity {
             resolution: QuotedResolution {
                 width: 1920,
@@ -5723,13 +5603,13 @@ mod presupuesto_tests {
         }
     }
 
-    fn solicitud_base() -> ComparisonRequest {
+    fn base_request() -> ComparisonRequest {
         ComparisonRequest {
             job_id: "paso-sustituir-plano".to_string(),
             sequence_id: "paso".to_string(),
             shot_id: "S08".to_string(),
             substitution_seconds: 3,
-            current_identity: identidad_actual(),
+            current_identity: current_identity(),
             prior_spend: amount(40),
             reserved: amount(0),
             total_limit: None,
@@ -5737,11 +5617,11 @@ mod presupuesto_tests {
         }
     }
 
-    fn informe_base() -> ComparisonReport {
-        compare(&simulated_offer().unwrap(), &solicitud_base(), FECHA).unwrap()
+    fn base_report() -> ComparisonReport {
+        compare(&simulated_offer().unwrap(), &base_request(), FECHA).unwrap()
     }
 
-    fn linea_mut(offer: &mut BudgetOffer, concepto: Concept) -> &mut OfferLine {
+    fn mut_line(offer: &mut BudgetOffer, concepto: Concept) -> &mut OfferLine {
         offer
             .lines
             .iter_mut()
@@ -5749,7 +5629,7 @@ mod presupuesto_tests {
             .unwrap()
     }
 
-    fn codigos(informe: &ComparisonReport) -> Vec<String> {
+    fn codes(informe: &ComparisonReport) -> Vec<String> {
         informe
             .invalidation_reasons
             .iter()
@@ -5757,11 +5637,9 @@ mod presupuesto_tests {
             .collect()
     }
 
-    /// AC1 + AC2: 40 + 12 = 52 frente a 40 + 160 = 200, con el 40
-    /// compartido como gasto previo y el máximo adicional separado.
     #[test]
-    fn simulada_52_frente_a_200_con_desglose() {
-        let informe = informe_base();
+    fn simulated_52_versus_200_with_breakdown() {
+        let informe = base_report();
         assert!(informe.offer_valid);
         assert!(informe.invalidation_reasons.is_empty());
         assert!(!informe.requires_new_offer);
@@ -5796,30 +5674,27 @@ mod presupuesto_tests {
         assert_eq!(diferencia.unit, "creditos");
     }
 
-    /// AC1: las calidades finales difieren (480p frente a 1080p) y el
     /// informe lo advierte nombrando ambas; si coinciden, no hay aviso.
     #[test]
-    fn aviso_de_calidades_solo_cuando_difieren() {
-        let informe = informe_base();
+    fn quality_notice_only_when_they_differ() {
+        let informe = base_report();
         let aviso = informe.quality_warning.as_ref().unwrap();
         assert_eq!(aviso.partial_draft_final_quality.as_deref(), Some("480p"));
         assert_eq!(aviso.full_pass_final_quality.as_deref(), Some("1080p"));
         assert!(aviso.message.contains("480p") && aviso.message.contains("1080p"));
 
         let mut offer = simulated_offer().unwrap();
-        linea_mut(&mut offer, Concept::PartialSubstitution).final_quality =
+        mut_line(&mut offer, Concept::PartialSubstitution).final_quality =
             Some("1080p".to_string());
-        let informe = compare(&offer, &solicitud_base(), FECHA).unwrap();
+        let informe = compare(&offer, &base_request(), FECHA).unwrap();
         assert!(informe.quality_warning.is_none());
         let json = serde_json::to_string(&informe).unwrap();
         assert!(!json.contains("aviso_calidades"), "{json}");
     }
 
-    /// AC2: lo reservado se desglosa en ambos totales, nunca se funde
-    /// con el gasto previo ni con el máximo adicional.
     #[test]
-    fn reservado_se_desglosa_en_ambos_scenarios() {
-        let mut request = solicitud_base();
+    fn reserved_breaks_down_in_both_scenarios() {
+        let mut request = base_request();
         request.reserved = amount(5);
         let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
         assert_eq!(informe.partial_draft_scenario.reserved, amount(5));
@@ -5831,14 +5706,12 @@ mod presupuesto_tests {
         );
     }
 
-    /// AC2: una línea sin cotizar jamás vale cero: el total queda como
-    /// suelo «al menos» y el escenario, no comparable, con la línea
     /// nombrada.
     #[test]
-    fn sin_cotizar_nunca_es_cero() {
+    fn unquoted_is_never_zero() {
         let mut offer = simulated_offer().unwrap();
-        linea_mut(&mut offer, Concept::PartialSubstitution).amount = None;
-        let informe = compare(&offer, &solicitud_base(), FECHA).unwrap();
+        mut_line(&mut offer, Concept::PartialSubstitution).amount = None;
+        let informe = compare(&offer, &base_request(), FECHA).unwrap();
         let parcial = &informe.partial_draft_scenario;
         assert!(!parcial.comparable);
         assert!(parcial.additional_maximum.is_none());
@@ -5847,25 +5720,21 @@ mod presupuesto_tests {
         assert_eq!(parcial.unquoted_lines.len(), 1);
         assert_eq!(parcial.unquoted_lines[0].concept, "sustitucion_parcial");
         assert!(parcial.description.contains("at least 40 creditos"));
-        // El other escenario sí se cierra y la diferencia ya no existe.
         assert_eq!(informe.full_pass_scenario.total, Some(amount(200)));
         assert!(informe.additional_maxima_difference.is_none());
 
-        // Línea ausente por completo: mismo trato, concepto nombrado.
         let mut offer = simulated_offer().unwrap();
         offer.lines.retain(|l| l.concept != Concept::FullPass);
-        let informe = compare(&offer, &solicitud_base(), FECHA).unwrap();
+        let informe = compare(&offer, &base_request(), FECHA).unwrap();
         let completa = &informe.full_pass_scenario;
         assert!(!completa.comparable);
         assert_eq!(completa.unquoted_lines[0].concept, "pasada_completa");
         assert_eq!(informe.partial_draft_scenario.total, Some(amount(52)));
     }
 
-    /// AC3: invalidación por resolución, prompt, referencias, calidad,
-    /// trabajo y caducidad, cada una con su motivo exacto y sin
     /// reutilizar importes.
     #[test]
-    fn invalidacion_por_cada_causa_con_motivo_exacto() {
+    fn invalidation_for_each_cause_with_exact_reason() {
         type Caso = (&'static str, Box<dyn Fn(&mut ComparisonRequest) -> String>);
         let casos: Vec<Caso> = vec![
             (
@@ -5913,26 +5782,24 @@ mod presupuesto_tests {
             ),
         ];
         for (codigo, aplicar) in casos {
-            let mut request = solicitud_base();
+            let mut request = base_request();
             let offer = simulated_offer().unwrap();
             let date = aplicar(&mut request);
             let informe = compare(&offer, &request, &date).unwrap();
             assert!(!informe.offer_valid, "{codigo}");
             assert!(informe.requires_new_offer, "{codigo}");
             assert!(
-                codigos(&informe).contains(&codigo.to_string()),
+                codes(&informe).contains(&codigo.to_string()),
                 "{codigo}: {:?}",
-                codigos(&informe)
+                codes(&informe)
             );
-            // Ningún importe cotizado se reutiliza tras invalidar.
             assert!(informe.partial_draft_scenario.total.is_none(), "{codigo}");
             assert!(informe.full_pass_scenario.total.is_none(), "{codigo}");
             assert!(!informe.partial_draft_scenario.comparable, "{codigo}");
             assert!(informe.limit_warning.is_none(), "{codigo}");
             assert!(informe.local_alternative.is_none(), "{codigo}");
         }
-        // El motivo de resolución nombra ambos lados.
-        let mut request = solicitud_base();
+        let mut request = base_request();
         request.current_identity.resolution = QuotedResolution {
             width: 1280,
             height: 720,
@@ -5945,22 +5812,20 @@ mod presupuesto_tests {
         );
     }
 
-    /// AC3: límite justo (el total lo iguala) no genera exceso ni
     /// alternativa.
     #[test]
-    fn limite_justo_no_genera_exceso() {
-        let mut request = solicitud_base();
+    fn exact_limit_generates_no_excess() {
+        let mut request = base_request();
         request.total_limit = Some(amount(200));
         let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
         assert!(informe.limit_warning.is_none());
         assert!(informe.local_alternative.is_none());
     }
 
-    /// AC3: límite insuficiente muestra el exceso exacto y ofrece la
     /// alternativa local ya cotizada (parcial, total 52 desglosado).
     #[test]
-    fn limite_insuficiente_exceso_y_alternativa_parcial() {
-        let mut request = solicitud_base();
+    fn insufficient_limit_excess_and_partial_alternative() {
+        let mut request = base_request();
         request.total_limit = Some(amount(150));
         let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
         let aviso = informe.limit_warning.as_ref().unwrap();
@@ -5981,11 +5846,9 @@ mod presupuesto_tests {
         assert_eq!(alternativa.final_quality.as_deref(), Some("480p"));
     }
 
-    /// AC3: si ni la parcial cabe en el límite, la alternativa local es
-    /// quedarse en el borrador, sin gasto nuevo.
     #[test]
-    fn limite_bajo_alternativa_quedarse_en_el_borrador() {
-        let mut request = solicitud_base();
+    fn low_limit_alternative_staying_in_draft() {
+        let mut request = base_request();
         request.total_limit = Some(amount(40));
         let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
         assert_eq!(informe.limit_warning.as_ref().unwrap().excess, amount(160));
@@ -5996,8 +5859,7 @@ mod presupuesto_tests {
         assert!(alternativa.within_limit);
         assert_eq!(alternativa.final_quality.as_deref(), Some("480p"));
 
-        // Elegida la parcial con límite 50: exceso 2 y misma salida.
-        let mut request = solicitud_base();
+        let mut request = base_request();
         request.chosen_scenario = Scenario::PartialDraft;
         request.total_limit = Some(amount(50));
         let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
@@ -6008,12 +5870,10 @@ mod presupuesto_tests {
         );
     }
 
-    /// AC2 (f): ninguna salida presenta la cotización como cargo; los
-    /// nombres de field lo impiden y el JSON serializado tampoco
     /// contiene esas palabras.
     #[test]
-    fn ninguna_salida_presenta_la_cotizacion_como_cargo() {
-        let mut request = solicitud_base();
+    fn no_output_presents_the_quotation_as_a_charge() {
+        let mut request = base_request();
         request.total_limit = Some(amount(150));
         let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
         let json = serde_json::to_string_pretty(&informe).unwrap();
@@ -6029,11 +5889,9 @@ mod presupuesto_tests {
         assert!(json.contains("\"unidad\": \"creditos\""));
     }
 
-    /// AC2: mezclar unidades al sumar es un error explícito con código
-    /// estable, tanto en el reservado como en el límite.
     #[test]
-    fn unidades_mezcladas_es_error_explicito() {
-        let mut request = solicitud_base();
+    fn mixed_units_is_an_explicit_error() {
+        let mut request = base_request();
         request.reserved = Amount {
             amount_value: 5,
             unit: "euros".to_string(),
@@ -6041,7 +5899,7 @@ mod presupuesto_tests {
         let error = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap_err();
         assert_eq!(error.code, "unidades_mezcladas");
 
-        let mut request = solicitud_base();
+        let mut request = base_request();
         request.total_limit = Some(Amount {
             amount_value: 150,
             unit: "euros".to_string(),
@@ -6050,11 +5908,9 @@ mod presupuesto_tests {
         assert_eq!(error.code, "unidades_mezcladas");
     }
 
-    /// Un importe sin unidad exacta no es utilizable, y la fecha de
-    /// evaluación debe tener forma de fecha.
     #[test]
-    fn importe_sin_unidad_y_fecha_invalida_son_error() {
-        let mut request = solicitud_base();
+    fn amount_without_unit_and_invalid_date_are_errors() {
+        let mut request = base_request();
         request.prior_spend = Amount {
             amount_value: 40,
             unit: String::new(),
@@ -6064,15 +5920,13 @@ mod presupuesto_tests {
         assert_eq!(error.path.as_deref(), Some("gasto_previo.unidad"));
 
         let error =
-            compare(&simulated_offer().unwrap(), &solicitud_base(), "18/12/2026").unwrap_err();
+            compare(&simulated_offer().unwrap(), &base_request(), "18/12/2026").unwrap_err();
         assert_eq!(error.code, "invalid_argument");
         assert_eq!(error.path.as_deref(), Some("fecha_evaluacion"));
     }
 
-    /// Vías de entrada: texto JSON y fichero local; un esquema ajeno o
-    /// un fichero ausente son errores de oferta, nunca un informe.
     #[test]
-    fn oferta_desde_texto_y_desde_fichero() {
+    fn offer_from_text_and_from_file() {
         let desde_texto = offer_from_str(SIMULATED_OFFER_JSON).unwrap();
         assert_eq!(desde_texto.offer_id, "oferta-simulada-paso-2026-12");
         assert_eq!(desde_texto.origin.name(), "simulado");
@@ -6092,11 +5946,9 @@ mod presupuesto_tests {
         assert_eq!(error.code, "invalid_oferta");
     }
 
-    /// Imprime el informe simulado completo para lectura humana en la
-    /// evidencia de la ejecución (salida de test con --nocapture).
     #[test]
-    fn mostrar_informe_simulado() {
-        let json = serde_json::to_string_pretty(&informe_base()).unwrap();
+    fn show_simulated_report() {
+        let json = serde_json::to_string_pretty(&base_report()).unwrap();
         println!("{json}");
     }
 
@@ -6105,10 +5957,8 @@ mod presupuesto_tests {
     }
 
     /// SAI-032 (cableado): `--fecha` en ambas formas y `--simulada`
-    /// se separan de los posicionales; lo ajeno, duplicado o vacío
-    /// se rechaza como en `peticion`.
     #[test]
-    fn split_presupuesto_separa_fecha_simulada_y_posicionales() {
+    fn split_budget_separates_date_simulated_and_positionals() {
         let (date, simulada, pos) = super::split_budget(&args(&["o.json", "s.json"])).unwrap();
         assert_eq!(date, None);
         assert!(!simulada);
@@ -6130,10 +5980,8 @@ mod presupuesto_tests {
         assert!(super::split_budget(&args(&["--otra"])).is_err());
     }
 
-    /// Request sintética como JSON de fichero, coherente con la
-    /// fixture simulada (identidad actual igual a la cotizada,
     /// gasto previo 40 creditos, escenario pasada completa).
-    fn solicitud_json(limite_total: Option<u64>) -> String {
+    fn request_json(limite_total: Option<u64>) -> String {
         let mut valor = serde_json::json!({
             "trabajo_id": "paso-sustituir-plano",
             "secuencia_id": "paso",
@@ -6155,12 +6003,10 @@ mod presupuesto_tests {
         valor.to_string()
     }
 
-    /// SAI-032 (cableado): la solicitud entra como JSON (como por
     /// fichero en el comando) y the comparison da 52 frente a 200
-    /// con el aviso de calidades 480p/1080p y naturaleza cotizacion.
     #[test]
-    fn solicitud_json_sintetica_compara_52_frente_a_200() {
-        let request: ComparisonRequest = serde_json::from_str(&solicitud_json(None)).unwrap();
+    fn synthetic_request_json_compares_52_versus_200() {
+        let request: ComparisonRequest = serde_json::from_str(&request_json(None)).unwrap();
         let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
         assert!(informe.is_simulated);
         assert_eq!(informe.partial_draft_scenario.total, Some(amount(52)));
@@ -6171,12 +6017,9 @@ mod presupuesto_tests {
         assert_eq!(informe.nature.name(), "cotizacion");
     }
 
-    /// SAI-032 (cableado): con límite 150 y escenario pasada
-    /// completa, el JSON comparado muestra el exceso exacto 50 y
-    /// la alternativa local parcial con total 52.
     #[test]
-    fn solicitud_json_con_limite_150_exceso_y_alternativa() {
-        let request: ComparisonRequest = serde_json::from_str(&solicitud_json(Some(150))).unwrap();
+    fn request_json_with_limit_150_excess_and_alternative() {
+        let request: ComparisonRequest = serde_json::from_str(&request_json(Some(150))).unwrap();
         let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
         assert_eq!(informe.limit_warning.as_ref().unwrap().excess, amount(50));
         let alternativa = informe.local_alternative.as_ref().unwrap();
@@ -6198,10 +6041,8 @@ mod montaje_wiring_tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
-    /// SAI-035: las banderas se separan en ambas formas y lo ajeno,
-    /// duplicado, vacío o sin valor se rechaza como en `recibida`.
     #[test]
-    fn split_montaje_separa_banderas_y_posicionales() {
+    fn split_assembly_separates_flags_and_positionals() {
         let flags = split_assembly(&args(&["build", "d.json", "m.json"])).unwrap();
         assert_eq!(flags.positional, args(&["build", "d.json", "m.json"]));
         assert!(flags.kind.is_none());
@@ -6241,11 +6082,8 @@ mod montaje_wiring_tests {
         assert!(split_assembly(&args(&["--otra"])).is_err());
     }
 
-    /// SAI-035: solo `sustituir` admite banderas; la identidad solo
-    /// va con guía y la decisión de normalización llega completa o
-    /// no llega, como `--validate` en `ciego`.
     #[test]
-    fn validar_banderas_rechaza_las_ajenas_por_suboperacion() {
+    fn validate_flags_rejects_foreign_ones_per_suboperation() {
         for sub in ["build", "revertir", "uniones", "exportar"] {
             let flags = split_assembly(&args(&[sub, "x"])).unwrap();
             assert!(validate_assembly_flags(sub, &flags).is_ok(), "{sub}");
@@ -6299,10 +6137,8 @@ mod montaje_wiring_tests {
         assert!(validate_assembly_flags("inventada", &flags).is_err());
     }
 
-    /// SAI-035: la lista de `--normalizar` se separa por comas y un
-    /// name desconocido o vacío se rechaza nombrándolo.
     #[test]
-    fn normalizar_separa_banderas_y_rechaza_las_desconocidas() {
+    fn normalize_separates_flags_and_rejects_unknown_ones() {
         assert_eq!(
             assembly_normalization_flags("remuestrear_tasa").unwrap(),
             (true, false, false)
@@ -6320,19 +6156,16 @@ mod montaje_wiring_tests {
         assert!(assembly_normalization_flags("").is_err());
     }
 
-    fn segmento(json: &str) -> AssemblyDeclarationSegment {
+    fn segment(json: &str) -> AssemblyDeclarationSegment {
         serde_json::from_str(json).unwrap()
     }
 
-    /// SAI-035: cada clase de fuente declarada exige sus campos y
-    /// rechaza los ajenos; las rutas se resuelven contra el
-    /// directorio de la declaración.
     #[test]
-    fn declaracion_exige_los_campos_de_su_clase() {
+    fn declaration_requires_its_kind_fields() {
         let base = Path::new("dir-decl");
         let local = assembly_declared_source(
             base,
-            &segmento(r#"{"shot":"S01","kind":"local","path":"S01.mp4"}"#),
+            &segment(r#"{"shot":"S01","kind":"local","path":"S01.mp4"}"#),
         )
         .unwrap();
         assert_eq!(local.kind, modules::assembly::SourceKind::Local);
@@ -6341,7 +6174,7 @@ mod montaje_wiring_tests {
 
         let guide = assembly_declared_source(
             base,
-            &segmento(r#"{"shot":"S01","kind":"guia","path":"S01.mp4","identity":"guia:S01"}"#),
+            &segment(r#"{"shot":"S01","kind":"guia","path":"S01.mp4","identity":"guia:S01"}"#),
         )
         .unwrap();
         assert_eq!(guide.kind, modules::assembly::SourceKind::Guide);
@@ -6349,7 +6182,7 @@ mod montaje_wiring_tests {
 
         let sin_identidad = assembly_declared_source(
             base,
-            &segmento(r#"{"shot":"S01","kind":"guia","path":"S01.mp4"}"#),
+            &segment(r#"{"shot":"S01","kind":"guia","path":"S01.mp4"}"#),
         )
         .unwrap_err();
         assert!(sin_identidad.to_string().contains("identity"));
@@ -6364,20 +6197,17 @@ mod montaje_wiring_tests {
             r#"{"shot":"S01","kind":"otra","path":"S01.mp4"}"#,
         ] {
             assert!(
-                assembly_declared_source(base, &segmento(json)).is_err(),
+                assembly_declared_source(base, &segment(json)).is_err(),
                 "should have rejected: {json}"
             );
         }
-        // `recibida` con sus campos sí pasa la validación de la CLI y
-        // falla al cargar el registro, que no existe en la prueba.
         assert!(
             assembly_declared_source(
                 base,
-                &segmento(r#"{"shot":"S01","kind":"recibida","record":"sin-registro"}"#),
+                &segment(r#"{"shot":"S01","kind":"recibida","record":"sin-registro"}"#),
             )
             .is_err()
         );
-        // Campos desconocidos: la declaración no los tolera.
         assert!(
             serde_json::from_str::<AssemblyDeclarationSegment>(
                 r#"{"shot":"S01","kind":"local","path":"S01.mp4","frames":72}"#
@@ -6386,10 +6216,8 @@ mod montaje_wiring_tests {
         );
     }
 
-    /// SAI-035: la declaración completa se lee y su esquema se
-    /// comprueba antes de medir; un esquema distinto se rechaza.
     #[test]
-    fn declaracion_completa_exige_su_esquema() {
+    fn complete_declaration_requires_its_schema() {
         let ruta =
             std::env::temp_dir().join(format!("saiakera-sai035-decl-{}.json", std::process::id()));
         let valida = r#"{
@@ -6402,10 +6230,10 @@ mod montaje_wiring_tests {
             "segments": [{"shot": "S01", "kind": "local", "path": "S01.mp4"}]
         }"#;
         std::fs::write(&ruta, valida).unwrap();
-        let declaracion = read_assembly_declaration(&ruta).unwrap();
-        assert_eq!(declaracion.id, "paso-demo");
-        assert_eq!(declaracion.segments.len(), 1);
-        assert!(declaracion.sound.is_none());
+        let declaration = read_assembly_declaration(&ruta).unwrap();
+        assert_eq!(declaration.id, "paso-demo");
+        assert_eq!(declaration.segments.len(), 1);
+        assert!(declaration.sound.is_none());
 
         let otro_esquema = valida.replace("montaje-declaracion.v1", "montaje-declaracion.v0");
         std::fs::write(&ruta, otro_esquema).unwrap();
@@ -6415,10 +6243,8 @@ mod montaje_wiring_tests {
         let _ = std::fs::remove_file(&ruta);
     }
 
-    /// SAI-035: FUENTE de `sustituir` se resuelve por clase; la guía
-    /// exige identidad incluso al build la fuente.
     #[test]
-    fn fuente_sustituir_resuelve_la_clase() {
+    fn substitute_source_resolves_the_kind() {
         let flags = split_assembly(&args(&["sustituir", "v1", "S09", "c.mp4", "v2"])).unwrap();
         let local = assembly_substitute_source("c.mp4", &flags).unwrap();
         assert_eq!(local.kind, modules::assembly::SourceKind::Local);
@@ -6467,22 +6293,9 @@ mod montaje_wiring_tests {
 
 #[cfg(test)]
 mod autorizacion_tests {
-    // SAI-033: simulador local persistente de autorización,
-    // reserva, conciliación y cancelación, ejercitado con dos
-    // clientes (dos instancias del almacén sobre el mismo
     // directorio) y un proveedor falso en proceso. Estos tests
-    // vivían en `tests/autorizacion.rs` contra la biblioteca
     // provisional `src/lib.rs` mientras `main.rs` estaba
-    // reservado: al cablear el comando el módulo se declara en
-    // el binario, la biblioteca desaparece y los tests pasan
-    // aquí con las mismas aserciones (solo cambian los caminos
     // `saiakera::` por `super::`). Sin red ni cargos reales. Las
-    // fechas se inyectan siempre (2026-12-18 dentro de la
-    // vigencia declarada); ningún test lee el reloj. Los estados
-    // viven en subdirectorios del worktree
-    // (`target/test-state-sai033/…`). Al final van los tests del
-    // cableado CLI (split, tope, clasificación y flujo con los
-    // helpers del despacho).
     use super::authorization::{
         AuthorizationStore, AuthorizedMaterial, Denial, EntryKind, INSUFFICIENT_FUNDS,
         INVALID_RESPONSE, IntentionIdentity, OPERATION_ALREADY_CONFIRMED, OperationState,
@@ -6501,11 +6314,11 @@ mod autorizacion_tests {
         }
     }
 
-    fn hash_de(semilla: &str) -> String {
+    fn hash_of(semilla: &str) -> String {
         blake3::hash(semilla.as_bytes()).to_hex().to_string()
     }
 
-    fn intencion(trabajo_id: &str, cantidad: u64) -> IntentionIdentity {
+    fn intention(trabajo_id: &str, cantidad: u64) -> IntentionIdentity {
         IntentionIdentity {
             job_id: trabajo_id.to_string(),
             base_revision: "rev-0001".to_string(),
@@ -6520,7 +6333,7 @@ mod autorizacion_tests {
             },
             materials: vec![AuthorizedMaterial {
                 identifier: "material-1".to_string(),
-                blake3_hex: hash_de(&format!("material-{trabajo_id}")),
+                blake3_hex: hash_of(&format!("material-{trabajo_id}")),
                 size_bytes: 128,
             }],
             amount: amount(cantidad),
@@ -6533,8 +6346,7 @@ mod autorizacion_tests {
         }
     }
 
-    /// Directorio de estado propio de cada test, bajo el worktree.
-    fn directorio(name: &str) -> PathBuf {
+    fn directory(name: &str) -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target/test-state-sai033")
             .join(format!("{name}-{}", std::process::id()));
@@ -6542,11 +6354,11 @@ mod autorizacion_tests {
         dir
     }
 
-    fn abrir(dir: &std::path::Path, limit: u64) -> AuthorizationStore {
+    fn open_cmd(dir: &std::path::Path, limit: u64) -> AuthorizationStore {
         AuthorizationStore::open(dir.to_path_buf(), amount(limit)).expect("open the store")
     }
 
-    fn assert_invariante(almacen: &AuthorizationStore, limit: u64) {
+    fn assert_invariant(almacen: &AuthorizationStore, limit: u64) {
         let libro = almacen.current_state().expect("leer el libro");
         assert!(
             libro.committed_amount() <= limit,
@@ -6560,12 +6372,12 @@ mod autorizacion_tests {
     }
 
     #[test]
-    fn ac1_saldo_20_dos_trabajos_de_12_solo_uno_reserva() {
-        let dir = directorio("ac1");
-        let cliente_a = abrir(&dir, 20);
-        let cliente_b = abrir(&dir, 20);
-        let trabajo_x = intencion("trabajo-x", 12);
-        let trabajo_y = intencion("trabajo-y", 12);
+    fn ac1_balance_20_two_jobs_of_12_only_one_reserves() {
+        let dir = directory("ac1");
+        let cliente_a = open_cmd(&dir, 20);
+        let cliente_b = open_cmd(&dir, 20);
+        let trabajo_x = intention("trabajo-x", 12);
+        let trabajo_y = intention("trabajo-y", 12);
 
         let reserva = cliente_a
             .authorize("cliente-a", &trabajo_x, FECHA)
@@ -6573,15 +6385,13 @@ mod autorizacion_tests {
         assert!(reserva.created);
         assert_eq!(reserva.committed, amount(12));
         assert_eq!(reserva.operation.state, OperationState::Reserved);
-        assert_invariante(&cliente_b, 20);
+        assert_invariant(&cliente_b, 20);
 
-        // B compite por other trabajo distinto de 12: rechazado por tope,
-        // sin tocar lo reservado por A.
         let rechazo = cliente_b
             .authorize("cliente-b", &trabajo_y, FECHA)
             .expect_err("Y no cabe");
         assert_eq!(rechazo.code, INSUFFICIENT_FUNDS);
-        assert_invariante(&cliente_a, 20);
+        assert_invariant(&cliente_a, 20);
         let libro = cliente_a.current_state().expect("libro");
         assert_eq!(libro.operations.len(), 1);
         assert_eq!(libro.committed_amount(), 12);
@@ -6592,8 +6402,6 @@ mod autorizacion_tests {
                 .any(|d: &Denial| d.reason == "fondos_insuficientes")
         );
 
-        // Repetir la misma intención (mismo cliente u other) devuelve la
-        // operación existente: ni id nuevo ni segunda reserva.
         for (client, quien) in [(&cliente_a, "cliente-a"), (&cliente_b, "cliente-b")] {
             let repetida = client
                 .authorize(quien, &trabajo_x, FECHA)
@@ -6604,7 +6412,7 @@ mod autorizacion_tests {
                 reserva.operation.operation_id
             );
             assert_eq!(repetida.committed, amount(12));
-            assert_invariante(client, 20);
+            assert_invariant(client, 20);
         }
         assert_eq!(
             cliente_b.current_state().expect("libro").operations.len(),
@@ -6613,15 +6421,15 @@ mod autorizacion_tests {
     }
 
     #[test]
-    fn ac2_timeout_persiste_tras_reinicio_y_concilia_una_sola_vez() {
-        let dir = directorio("ac2");
+    fn ac2_timeout_persists_across_restart_and_reconciles_once() {
+        let dir = directory("ac2");
         let mut provider = super::authorization::FakeProvider::new();
         provider.schedule(ProgrammedResponse::TimeoutAfterSend);
         let operacion_id;
         {
-            let almacen = abrir(&dir, 20);
+            let almacen = open_cmd(&dir, 20);
             let reserva = almacen
-                .authorize("cliente-a", &intencion("trabajo-x", 12), FECHA)
+                .authorize("cliente-a", &intention("trabajo-x", 12), FECHA)
                 .expect("reservar X");
             operacion_id = reserva.operation.operation_id.clone();
             let envio = almacen
@@ -6632,14 +6440,11 @@ mod autorizacion_tests {
             );
             assert_eq!(provider.calls(), 1);
             assert_eq!(provider.sends().len(), 1);
-            assert_invariante(&almacen, 20);
+            assert_invariant(&almacen, 20);
         }
-        let bytes_antes = std::fs::read(abrir(&dir, 20).ledger_path()).expect("leer estado");
+        let bytes_antes = std::fs::read(open_cmd(&dir, 20).ledger_path()).expect("leer estado");
 
-        // Reinicio: nueva instancia sobre el mismo directorio. El
-        // fichero no cambia al abrir y la operación incierta y su
-        // reserva siguen idénticas.
-        let almacen = abrir(&dir, 20);
+        let almacen = open_cmd(&dir, 20);
         let bytes_despues = std::fs::read(almacen.ledger_path()).expect("leer estado");
         assert_eq!(bytes_antes, bytes_despues);
         let libro = almacen.current_state().expect("libro tras reinicio");
@@ -6649,8 +6454,6 @@ mod autorizacion_tests {
         assert_eq!(incierta.reserved_amount, amount(12));
         assert_eq!(libro.committed_amount(), 12);
 
-        // Incierta: ni reenvío (el doble no recibe otra llamada) ni
-        // liberación por cancelar en silencio.
         provider.schedule(ProgrammedResponse::Success);
         let reenvio = almacen
             .send("cliente-b", &operacion_id, FECHA, &mut provider)
@@ -6666,10 +6469,8 @@ mod autorizacion_tests {
             almacen.current_state().expect("libro").committed_amount(),
             12
         );
-        assert_invariante(&almacen, 20);
+        assert_invariant(&almacen, 20);
 
-        // Respuesta tardía: concilia una sola vez. Repetirla es no-op:
-        // el libro no cambia y el doble sigue en 1 llamada.
         let tardia = provider
             .late_response(&operacion_id)
             .expect("late response");
@@ -6694,9 +6495,8 @@ mod autorizacion_tests {
         assert_eq!(almacen.current_state().expect("libro"), tras_primera);
         assert_eq!(provider.calls(), 1);
         assert_eq!(provider.sends().len(), 1);
-        assert_invariante(&almacen, 20);
+        assert_invariant(&almacen, 20);
 
-        // Reenviar lo confirmado tampoco llama al doble, y cancelarlo se deniega.
         let ya = almacen
             .send("cliente-a", &operacion_id, FECHA, &mut provider)
             .expect("replay send");
@@ -6713,8 +6513,7 @@ mod autorizacion_tests {
     }
 
     #[test]
-    fn ac3_cinco_invalidaciones_exigen_nueva_autorizacion() {
-        // Una causa por escenario: revisión, bytes, coste, cuenta, vigencia.
+    fn ac3_five_invalidations_require_new_authorization() {
         type Mutacion = Box<dyn Fn(&mut IntentionIdentity)>;
         let causas: Vec<(&str, Mutacion)> = vec![
             (
@@ -6723,7 +6522,7 @@ mod autorizacion_tests {
             ),
             (
                 "bytes",
-                Box::new(|i| i.materials[0].blake3_hex = hash_de("material-distinto")),
+                Box::new(|i| i.materials[0].blake3_hex = hash_of("material-distinto")),
             ),
             ("coste", Box::new(|i| i.amount = amount(13))),
             (
@@ -6736,9 +6535,9 @@ mod autorizacion_tests {
             ),
         ];
         for (name, mutar) in causas {
-            let dir = directorio(&format!("ac3-{name}"));
-            let almacen = abrir(&dir, 20);
-            let base = intencion("trabajo-x", 12);
+            let dir = directory(&format!("ac3-{name}"));
+            let almacen = open_cmd(&dir, 20);
+            let base = intention("trabajo-x", 12);
             let primera = almacen
                 .authorize("cliente-a", &base, FECHA)
                 .expect("autorizar base");
@@ -6759,8 +6558,6 @@ mod autorizacion_tests {
                 segunda.operation.operation_id, primera.operation.operation_id,
                 "{name}"
             );
-            // La vieja no se reutiliza ni se actualiza: queda invalidada
-            // y solo cuenta la nueva reserva.
             let libro = almacen.current_state().expect("libro");
             let vieja = libro
                 .operations
@@ -6773,7 +6570,6 @@ mod autorizacion_tests {
                 variante.amount.amount_value,
                 "{name}"
             );
-            // Repetir la variante devuelve la nueva operación existente.
             let repetida = almacen
                 .authorize("cliente-a", &variante, FECHA)
                 .expect("replay variante");
@@ -6782,16 +6578,16 @@ mod autorizacion_tests {
                 repetida.operation.operation_id, segunda.operation.operation_id,
                 "{name}"
             );
-            assert_invariante(&almacen, 20);
+            assert_invariant(&almacen, 20);
         }
     }
 
     #[test]
-    fn ac3_vigencia_expirada_por_fecha_inyectada_no_reserva() {
-        let dir = directorio("ac3-vigencia-fecha");
-        let almacen = abrir(&dir, 20);
+    fn ac3_expired_validity_by_injected_date_reserves_nothing() {
+        let dir = directory("ac3-vigencia-fecha");
+        let almacen = open_cmd(&dir, 20);
         let error = almacen
-            .authorize("cliente-a", &intencion("trabajo-x", 12), "2027-01-15")
+            .authorize("cliente-a", &intention("trabajo-x", 12), "2027-01-15")
             .expect_err("fecha tras el fin de vigencia");
         assert_eq!(error.code, VALIDITY_EXPIRED);
         let libro = almacen.current_state().expect("libro");
@@ -6806,10 +6602,10 @@ mod autorizacion_tests {
     }
 
     #[test]
-    fn ac3_sin_permiso_de_envio_no_transmite_nada() {
-        let dir = directorio("ac3-sin-permiso");
-        let almacen = abrir(&dir, 20);
-        let mut sin_permiso = intencion("trabajo-x", 12);
+    fn ac3_without_send_permission_nothing_is_transmitted() {
+        let dir = directory("ac3-sin-permiso");
+        let almacen = open_cmd(&dir, 20);
+        let mut sin_permiso = intention("trabajo-x", 12);
         sin_permiso.send_permission = false;
         let reserva = almacen
             .authorize("cliente-a", &sin_permiso, FECHA)
@@ -6849,17 +6645,16 @@ mod autorizacion_tests {
     }
 
     #[test]
-    fn ac3_informe_omite_secretos_y_enmascara_la_cuenta() {
-        let dir = directorio("ac3-secretos");
-        let almacen = abrir(&dir, 20);
-        let mut con_secreto = intencion("trabajo-x", 12);
+    fn ac3_report_omits_secrets_and_masks_the_account() {
+        let dir = directory("ac3-secretos");
+        let almacen = open_cmd(&dir, 20);
+        let mut con_secreto = intention("trabajo-x", 12);
         con_secreto.destination_account_id = "cuenta-secreta-XYZ987".to_string();
         let reserva = almacen
             .authorize("cliente-a", &con_secreto, FECHA)
             .expect("reservar");
-        // Un motivo libre con aspecto de secreto tampoco puede salir.
         let otra = almacen
-            .authorize("cliente-a", &intencion("trabajo-y", 5), FECHA)
+            .authorize("cliente-a", &intention("trabajo-y", 5), FECHA)
             .expect("reservar Y");
         almacen
             .cancel(
@@ -6887,8 +6682,6 @@ mod autorizacion_tests {
             .expect("operation in the report");
         assert!(publica.destination_account_ref.starts_with("opaca:"));
         assert_eq!(publica.destination_account_ref.len(), "opaca:".len() + 8);
-        // El libro local sí conserva la identidad (es el registro de la
-        // autorización); el informe es la superficie que enmascara.
         let libro = almacen.current_state().expect("libro");
         assert_eq!(
             libro.operations[0].identity.destination_account_id,
@@ -6902,10 +6695,10 @@ mod autorizacion_tests {
     }
 
     #[test]
-    fn cancelacion_explicita_libera_y_repetir_es_noop() {
-        let dir = directorio("cancelar");
-        let almacen = abrir(&dir, 20);
-        let intento = intencion("trabajo-x", 12);
+    fn explicit_cancellation_frees_and_repeating_is_a_noop() {
+        let dir = directory("cancelar");
+        let almacen = open_cmd(&dir, 20);
+        let intento = intention("trabajo-x", 12);
         let reserva = almacen
             .authorize("cliente-a", &intento, FECHA)
             .expect("reservar");
@@ -6934,7 +6727,6 @@ mod autorizacion_tests {
         assert!(!repetida.applied);
         assert_eq!(almacen.current_state().expect("libro"), tras_cancelar);
 
-        // Reautorizar la misma intención tras cancelar crea la generación 2.
         let nueva = almacen
             .authorize("cliente-a", &intento, FECHA)
             .expect("reautorizar");
@@ -6945,29 +6737,29 @@ mod autorizacion_tests {
         );
         assert_eq!(nueva.operation.base_id, reserva.operation.base_id);
         assert_eq!(almacen.committed().expect("comprometido"), amount(12));
-        assert_invariante(&almacen, 20);
+        assert_invariant(&almacen, 20);
     }
 
     #[test]
-    fn entrelazado_dos_clientes_nunca_supera_el_tope() {
-        let dir = directorio("entrelazado");
-        let cliente_a = abrir(&dir, 20);
-        let cliente_b = abrir(&dir, 20);
-        let x = intencion("trabajo-x", 8);
-        let y = intencion("trabajo-y", 8);
-        let z = intencion("trabajo-z", 8);
-        let w = intencion("trabajo-w", 5);
+    fn interleaved_two_clients_never_exceeds_the_limit() {
+        let dir = directory("entrelazado");
+        let cliente_a = open_cmd(&dir, 20);
+        let cliente_b = open_cmd(&dir, 20);
+        let x = intention("trabajo-x", 8);
+        let y = intention("trabajo-y", 8);
+        let z = intention("trabajo-z", 8);
+        let w = intention("trabajo-w", 5);
 
         cliente_a
             .authorize("cliente-a", &x, FECHA)
             .expect("A reserva X");
-        assert_invariante(&cliente_b, 20);
+        assert_invariant(&cliente_b, 20);
         let reserva_y = cliente_b
             .authorize("cliente-b", &y, FECHA)
             .expect("B reserva Y");
-        assert_invariante(&cliente_a, 20);
+        assert_invariant(&cliente_a, 20);
         assert!(cliente_a.authorize("cliente-a", &z, FECHA).is_err());
-        assert_invariante(&cliente_b, 20);
+        assert_invariant(&cliente_b, 20);
         cliente_b
             .cancel(
                 "cliente-b",
@@ -6976,28 +6768,27 @@ mod autorizacion_tests {
                 "libero",
             )
             .expect("B cancela Y");
-        assert_invariante(&cliente_a, 20);
+        assert_invariant(&cliente_a, 20);
         cliente_a
             .authorize("cliente-a", &z, FECHA)
             .expect("A reserva Z tras liberar");
-        assert_invariante(&cliente_b, 20);
-        // 8 + 8 + 5 = 21 > 20: W se rechaza siempre.
+        assert_invariant(&cliente_b, 20);
         let error_w = cliente_b
             .authorize("cliente-b", &w, FECHA)
             .expect_err("W no cabe");
         assert_eq!(error_w.code, INSUFFICIENT_FUNDS);
-        assert_invariante(&cliente_a, 20);
+        assert_invariant(&cliente_a, 20);
         let libro = cliente_a.current_state().expect("libro");
         assert_eq!(libro.committed_amount(), 16);
         assert_eq!(libro.operations.len(), 3);
     }
 
     #[test]
-    fn rechazo_previo_del_doble_deja_la_reserva_reintentable() {
-        let dir = directorio("rechazo-previo");
-        let almacen = abrir(&dir, 20);
+    fn prior_double_rejection_leaves_the_reservation_retryable() {
+        let dir = directory("rechazo-previo");
+        let almacen = open_cmd(&dir, 20);
         let reserva = almacen
-            .authorize("cliente-a", &intencion("trabajo-x", 12), FECHA)
+            .authorize("cliente-a", &intention("trabajo-x", 12), FECHA)
             .expect("reservar");
         let mut provider = super::authorization::FakeProvider::new();
         provider.schedule(ProgrammedResponse::RejectionBeforeAcceptance);
@@ -7029,15 +6820,15 @@ mod autorizacion_tests {
         assert!(matches!(segundo, SendOutcome::Confirmed(_)));
         assert_eq!(provider.calls(), 2);
         assert_eq!(provider.sends().len(), 1);
-        assert_invariante(&almacen, 20);
+        assert_invariant(&almacen, 20);
     }
 
     #[test]
-    fn conciliar_sin_envio_o_respuesta_ajena_se_rechaza() {
-        let dir = directorio("conciliar-rechazos");
-        let almacen = abrir(&dir, 20);
+    fn reconciling_without_send_or_foreign_response_is_rejected() {
+        let dir = directory("conciliar-rechazos");
+        let almacen = open_cmd(&dir, 20);
         let reserva = almacen
-            .authorize("cliente-a", &intencion("trabajo-x", 12), FECHA)
+            .authorize("cliente-a", &intention("trabajo-x", 12), FECHA)
             .expect("reservar");
         let op = reserva.operation.operation_id.clone();
         let ajena = ProviderResponse {
@@ -7068,15 +6859,15 @@ mod autorizacion_tests {
     }
 
     #[test]
-    fn operacion_id_es_determinista_y_el_cambio_de_trabajo_confirmado_no_duplica() {
-        let base = intencion("trabajo-x", 12);
+    fn operation_id_is_deterministic_and_confirmed_job_change_does_not_duplicate() {
+        let base = intention("trabajo-x", 12);
         assert_eq!(operation_id_for(&base), operation_id_for(&base.clone()));
         let mut sin_permiso = base.clone();
         sin_permiso.send_permission = false;
         assert_eq!(operation_id_for(&sin_permiso), operation_id_for(&base));
 
-        let dir = directorio("confirmado-no-duplica");
-        let almacen = abrir(&dir, 20);
+        let dir = directory("confirmado-no-duplica");
+        let almacen = open_cmd(&dir, 20);
         let mut provider = super::authorization::FakeProvider::new();
         provider.schedule(ProgrammedResponse::Success);
         let reserva = almacen
@@ -7090,7 +6881,7 @@ mod autorizacion_tests {
                 &mut provider,
             )
             .expect("confirmar");
-        let variante = intencion("trabajo-x", 5);
+        let variante = intention("trabajo-x", 5);
         let error = almacen
             .authorize("cliente-b", &variante, FECHA)
             .expect_err("no duplica lo confirmado");
@@ -7098,18 +6889,13 @@ mod autorizacion_tests {
         assert_eq!(almacen.committed().expect("comprometido"), amount(12));
     }
 
-    // Cableado CLI (SAI-033): el split de banderas, el tope textual,
-    // la clasificación resultado/error y el flujo completo por los
-    // helpers del despacho, sin spawnear el binario (patrón
-    // presupuesto_tests). La demo por proceso real va en la entrega.
-
-    fn args_cableado(valores: &[&str]) -> Vec<String> {
+    fn wired_args(valores: &[&str]) -> Vec<String> {
         valores.iter().map(|v| v.to_string()).collect()
     }
 
     #[test]
-    fn cableado_split_separa_suboperacion_banderas_y_rechaza_desconocidas() {
-        let flags = super::split_authorization(&args_cableado(&[
+    fn wiring_split_separates_suboperation_flags_and_rejects_unknown_ones() {
+        let flags = super::split_authorization(&wired_args(&[
             "autorizar",
             "dir-estado",
             "intencion.json",
@@ -7128,17 +6914,17 @@ mod autorizacion_tests {
         assert_eq!(flags.client, "ana");
         assert!(flags.provider.is_none() && flags.reason.is_none());
 
-        let por_defecto = super::split_authorization(&args_cableado(&["estado", "dir-estado"]))
+        let por_defecto = super::split_authorization(&wired_args(&["estado", "dir-estado"]))
             .expect("minimum split");
         assert_eq!(por_defecto.client, "cli");
         assert!(por_defecto.limit.is_none() && por_defecto.date.is_none());
 
         assert!(
-            super::split_authorization(&args_cableado(&["estado", "dir", "--inventada"])).is_err()
+            super::split_authorization(&wired_args(&["estado", "dir", "--inventada"])).is_err()
         );
-        assert!(super::split_authorization(&args_cableado(&["estado", "dir", "--fecha"])).is_err());
+        assert!(super::split_authorization(&wired_args(&["estado", "dir", "--fecha"])).is_err());
         assert!(
-            super::split_authorization(&args_cableado(&[
+            super::split_authorization(&wired_args(&[
                 "estado",
                 "dir",
                 "--fecha=2026-12-18",
@@ -7149,7 +6935,7 @@ mod autorizacion_tests {
     }
 
     #[test]
-    fn cableado_tope_texto_exige_cantidad_dos_puntos_unidad() {
+    fn wiring_textual_limit_requires_quantity_colon_unit() {
         assert_eq!(
             super::parse_authorization_limit("20:creditos").expect("valid limit"),
             amount(20)
@@ -7162,7 +6948,7 @@ mod autorizacion_tests {
     }
 
     #[test]
-    fn cableado_clasifica_resultados_del_simulador_frente_a_errores() {
+    fn wiring_classifies_simulator_results_versus_errors() {
         for codigo in [
             super::authorization::INSUFFICIENT_FUNDS,
             super::authorization::PERMISSION_DENIED,
@@ -7186,18 +6972,16 @@ mod autorizacion_tests {
     }
 
     #[test]
-    fn cableado_abrir_sin_tope_lee_el_libro_y_sin_libro_lo_exige() {
-        let dir = directorio("cableado-abrir");
+    fn wiring_open_without_limit_reads_the_ledger_and_without_ledger_requires_it() {
+        let dir = directory("cableado-abrir");
         let limit = amount(20);
         let almacen = super::open_authorization(&dir, Some(&limit)).expect("abrir con tope");
         assert_eq!(almacen.committed().expect("comprometido"), amount(0));
 
-        // Sin --tope, el proceso siguiente lee el tope del libro.
         let reabierto = super::open_authorization(&dir, None).expect("reabrir sin tope");
         assert_eq!(reabierto.public_report().expect("informe").cap, amount(20));
 
-        // Sin libro ni tope declarado: uso inválido estructurado.
-        let error = super::open_authorization(&directorio("cableado-sin-libro"), None)
+        let error = super::open_authorization(&directory("cableado-sin-libro"), None)
             .expect_err("sin libro ni tope");
         let error = error
             .downcast_ref::<super::authorization::AuthorizationError>()
@@ -7206,17 +6990,15 @@ mod autorizacion_tests {
     }
 
     #[test]
-    fn cableado_flujo_timeout_y_conciliacion_derivada_sin_secretos() {
-        let dir = directorio("cableado-flujo");
+    fn wiring_timeout_flow_and_derived_reconciliation_without_secrets() {
+        let dir = directory("cableado-flujo");
         let limit = amount(20);
         let almacen = super::open_authorization(&dir, Some(&limit)).expect("abrir");
         let reserva = almacen
-            .authorize("cli", &intencion("trabajo-x", 12), FECHA)
+            .authorize("cli", &intention("trabajo-x", 12), FECHA)
             .expect("reservar X");
         let operacion_id = reserva.operation.operation_id.clone();
 
-        // El despacho programa el doble desde la bandera y envía: el
-        // timeout deja la operación incierta persistida.
         assert_eq!(
             super::programmed_provider("timeout").expect("valid timeout"),
             ProgrammedResponse::TimeoutAfterSend
@@ -7230,13 +7012,10 @@ mod autorizacion_tests {
         assert!(matches!(envio, SendOutcome::Uncertain(_)));
         assert_eq!(provider.calls(), 1);
 
-        // Otro proceso (sin --tope): el estado incierto se conserva.
         let almacen = super::open_authorization(&dir, None).expect("reabrir");
         let libro = almacen.current_state().expect("libro");
         assert_eq!(libro.operations[0].state, OperationState::SentUncertain);
 
-        // Conciliar re-deriva la late response del doble y aplica
-        // una sola vez; repetirla es no-op declarado.
         let tardia = super::authorization_response_cli(&operacion_id, None, None)
             .expect("respuesta derivada");
         assert_eq!(tardia.response_id, format!("fake-{operacion_id}-1"));
@@ -7259,8 +7038,6 @@ mod autorizacion_tests {
         assert!(!duplicada.applied);
         assert_eq!(duplicada.reason, "respuesta_duplicada");
 
-        // El JSON que sale por stdout (informe público) no contiene la
-        // cuenta en claro; solo su huella opaca.
         let text =
             serde_json::to_string(&almacen.public_report().expect("informe")).expect("serializar");
         assert!(
@@ -7273,13 +7050,6 @@ mod autorizacion_tests {
 
 #[cfg(test)]
 mod tramite_wiring_tests {
-    // SAI-036: cableado CLI del trámite (split de banderas,
-    // --proveedor, declaración saiakera.tramite-declaracion.v1 y
-    // flujo con los helpers del despacho), con el mismo arnés que
-    // `autorizacion_tests`: funciones del despacho y la API, sin
-    // spawnear el binario. Las fechas se inyectan siempre
-    // (2026-12-18 dentro de la vigencia declarada) y el estado
-    // vive en target/test-state-sai036/… del worktree.
     use super::authorization::Validity;
     use super::budget::{Amount, ComparisonRequest, Concept, Scenario};
     use super::processing::{DeclaredMaterial, ProgrammedTransportResponse};
@@ -7293,12 +7063,11 @@ mod tramite_wiring_tests {
 
     const FECHA: &str = "2026-12-18";
 
-    fn args_cableado(valores: &[&str]) -> Vec<String> {
+    fn wired_args(valores: &[&str]) -> Vec<String> {
         valores.iter().map(|v| v.to_string()).collect()
     }
 
-    /// Directorio de estado propio de cada test, bajo el worktree.
-    fn directorio(name: &str) -> PathBuf {
+    fn directory(name: &str) -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target/test-state-sai036")
             .join(format!("{name}-{}", std::process::id()));
@@ -7307,7 +7076,7 @@ mod tramite_wiring_tests {
         dir
     }
 
-    fn hash_de(semilla: &str) -> String {
+    fn hash_of(semilla: &str) -> String {
         blake3::hash(semilla.as_bytes()).to_hex().to_string()
     }
 
@@ -7354,7 +7123,7 @@ mod tramite_wiring_tests {
         dest
     }
 
-    fn solicitud_referencia() -> super::request::Request {
+    fn reference_request() -> super::request::Request {
         super::request::Request {
             mode: Mode::Reference,
             source: DeclaredDuration {
@@ -7389,7 +7158,7 @@ mod tramite_wiring_tests {
         }
     }
 
-    fn declaracion() -> super::ProcessingDeclaration {
+    fn declaration() -> super::ProcessingDeclaration {
         let offer = super::budget::simulated_offer().unwrap();
         let amount = offer
             .lines
@@ -7401,7 +7170,7 @@ mod tramite_wiring_tests {
             schema: super::PROCESSING_DECLARATION_SCHEMA.to_string(),
             client_id: None,
             catalog: super::request::reference_catalog().unwrap(),
-            request: solicitud_referencia(),
+            request: reference_request(),
             offer: offer.clone(),
             comparison: ComparisonRequest {
                 job_id: offer.job_id.clone(),
@@ -7424,13 +7193,13 @@ mod tramite_wiring_tests {
             materials: vec![
                 DeclaredMaterial {
                     identifier: "guia-movimiento-paso".to_string(),
-                    blake3_hex: hash_de("material-guia-movimiento-paso"),
+                    blake3_hex: hash_of("material-guia-movimiento-paso"),
                     size_bytes: 2048,
                     classification: Classification::NonRevealing,
                 },
                 DeclaredMaterial {
                     identifier: "aspecto-puerto-escena".to_string(),
-                    blake3_hex: hash_de("material-aspecto-puerto-escena"),
+                    blake3_hex: hash_of("material-aspecto-puerto-escena"),
                     size_bytes: 1024,
                     classification: Classification::Unclassified,
                 },
@@ -7455,21 +7224,21 @@ mod tramite_wiring_tests {
         }
     }
 
-    fn escribir_declaracion(dir: &Path, declaracion: &super::ProcessingDeclaration) -> PathBuf {
+    fn write_declaration(dir: &Path, declaration: &super::ProcessingDeclaration) -> PathBuf {
         let ruta = dir.join("declaracion.json");
-        std::fs::write(&ruta, serde_json::to_string_pretty(declaracion).unwrap()).unwrap();
+        std::fs::write(&ruta, serde_json::to_string_pretty(declaration).unwrap()).unwrap();
         ruta
     }
 
-    fn entradas_desde(
+    fn inputs_from(
         dir: &Path,
-        declaracion: super::ProcessingDeclaration,
+        declaration: super::ProcessingDeclaration,
     ) -> super::processing::ProcessingInputs {
-        super::processing_inputs(declaracion, dir, FECHA)
+        super::processing_inputs(declaration, dir, FECHA)
     }
     #[test]
-    fn cableado_split_separa_banderas_y_rechaza_desconocidas() {
-        let flags = super::split_processing(&args_cableado(&[
+    fn wiring_split_separates_flags_and_rejects_unknown_ones() {
+        let flags = super::split_processing(&wired_args(&[
             "ejecutar",
             "dir-tramite",
             "dir-libro",
@@ -7495,11 +7264,9 @@ mod tramite_wiring_tests {
         );
         assert_eq!(flags.date.as_deref(), Some(FECHA));
 
+        assert!(super::split_processing(&wired_args(&["estado", "dir", "--inventada"])).is_err());
         assert!(
-            super::split_processing(&args_cableado(&["estado", "dir", "--inventada"])).is_err()
-        );
-        assert!(
-            super::split_processing(&args_cableado(&[
+            super::split_processing(&wired_args(&[
                 "ejecutar",
                 "dir",
                 "--conciliar",
@@ -7507,24 +7274,22 @@ mod tramite_wiring_tests {
             ]))
             .is_err()
         );
+        assert!(super::split_processing(&wired_args(&["estado", "dir", "--proveedor"])).is_err());
         assert!(
-            super::split_processing(&args_cableado(&["estado", "dir", "--proveedor"])).is_err()
-        );
-        assert!(
-            super::split_processing(&args_cableado(&["ejecutar", "dir", "--resultado="])).is_err()
+            super::split_processing(&wired_args(&["ejecutar", "dir", "--resultado="])).is_err()
         );
 
-        let sin_flags = super::split_processing(&args_cableado(&["estado", "dir-tramite"]))
+        let sin_flags = super::split_processing(&wired_args(&["estado", "dir-tramite"]))
             .expect("estado sin banderas");
         assert!(super::validate_processing_flags("estado", &sin_flags).is_ok());
         let con_conciliar =
-            super::split_processing(&args_cableado(&["estado", "dir-tramite", "--conciliar"]))
+            super::split_processing(&wired_args(&["estado", "dir-tramite", "--conciliar"]))
                 .expect("split admite la bandera");
         assert!(super::validate_processing_flags("estado", &con_conciliar).is_err());
     }
 
     #[test]
-    fn cableado_proveedor_programa_el_simulador_por_proceso() {
+    fn wiring_provider_programs_the_simulator_per_process() {
         assert_eq!(
             super::programmed_processing_provider("ok").unwrap(),
             ProgrammedTransportResponse::ImmediateSuccess
@@ -7554,11 +7319,11 @@ mod tramite_wiring_tests {
     }
 
     #[test]
-    fn cableado_declaracion_resuelve_rutas_y_exige_esquema() {
-        let dir = directorio("declaracion");
-        let ruta = escribir_declaracion(&dir, &declaracion());
+    fn wiring_declaration_resolves_paths_and_requires_schema() {
+        let dir = directory("declaracion");
+        let ruta = write_declaration(&dir, &declaration());
         let leida = super::read_processing_declaration(&ruta).expect("valid declaration");
-        let entradas = entradas_desde(&dir, leida);
+        let entradas = inputs_from(&dir, leida);
         assert_eq!(entradas.client_id, "cli");
         assert_eq!(entradas.date, FECHA);
         assert_eq!(entradas.reference_date, FECHA);
@@ -7567,15 +7332,15 @@ mod tramite_wiring_tests {
         assert_eq!(entradas.received_destination, dir.join("registro-recibida"));
         assert_eq!(entradas.materials.len(), 2);
 
-        let mut mala = declaracion();
+        let mut mala = declaration();
         mala.schema = "saiakera.otra-declaracion.v9".to_string();
-        let ruta_mala = escribir_declaracion(&dir, &mala);
+        let ruta_mala = write_declaration(&dir, &mala);
         let error =
             super::read_processing_declaration(&ruta_mala).expect_err("esquema ajeno rechazado");
         assert_eq!(error.code, super::processing::INVALID_ARGUMENT);
     }
 
-    fn almacen_cableado(dir: &Path) -> super::authorization::AuthorizationStore {
+    fn wired_store(dir: &Path) -> super::authorization::AuthorizationStore {
         let limit = Amount {
             amount_value: 1000,
             unit: "creditos".to_string(),
@@ -7583,10 +7348,7 @@ mod tramite_wiring_tests {
         super::open_authorization(&dir.join("libro"), Some(&limit)).expect("abrir el libro")
     }
 
-    fn simulador_cableado(
-        name: &str,
-        result: Option<&Path>,
-    ) -> super::processing::TransportSimulator {
+    fn wired_simulator(name: &str, result: Option<&Path>) -> super::processing::TransportSimulator {
         let mut simulador = super::processing::TransportSimulator::new();
         simulador.schedule(super::programmed_processing_provider(name).unwrap());
         if let Some(ruta) = result {
@@ -7595,20 +7357,20 @@ mod tramite_wiring_tests {
         simulador
     }
     #[test]
-    fn cableado_flujo_ok_hasta_comparada_sin_secretos() {
+    fn wiring_ok_flow_until_compared_without_secrets() {
         if !ffmpeg_present() {
             return;
         }
-        let dir = directorio("feliz");
+        let dir = directory("feliz");
         let guide = make_clip(&dir, "guia.mp4");
         let result = dir.join("resultado.mp4");
         std::fs::copy(&guide, &result).unwrap();
-        let ruta = escribir_declaracion(&dir, &declaracion());
+        let ruta = write_declaration(&dir, &declaration());
         let leida = super::read_processing_declaration(&ruta).unwrap();
-        let almacen = almacen_cableado(&dir);
-        let mut simulador = simulador_cableado("ok", Some(&result));
+        let almacen = wired_store(&dir);
+        let mut simulador = wired_simulator("ok", Some(&result));
         let mut tramite =
-            super::processing::Processing::new(dir.join("tramite"), entradas_desde(&dir, leida))
+            super::processing::Processing::new(dir.join("tramite"), inputs_from(&dir, leida))
                 .unwrap();
         let informe = tramite
             .run_full(&almacen, &mut simulador, super::TRAMITE_MAX_CONSULTAS)
@@ -7653,16 +7415,16 @@ mod tramite_wiring_tests {
     }
 
     #[test]
-    fn cableado_sin_permiso_detiene_el_envio_sin_cargas() {
-        let dir = directorio("sin-permiso");
-        let mut decl = declaracion();
+    fn wiring_without_permission_stops_sending_without_charges() {
+        let dir = directory("sin-permiso");
+        let mut decl = declaration();
         decl.send_permission = false;
-        let ruta = escribir_declaracion(&dir, &decl);
+        let ruta = write_declaration(&dir, &decl);
         let leida = super::read_processing_declaration(&ruta).unwrap();
-        let almacen = almacen_cableado(&dir);
-        let mut simulador = simulador_cableado("ok", None);
+        let almacen = wired_store(&dir);
+        let mut simulador = wired_simulator("ok", None);
         let mut tramite =
-            super::processing::Processing::new(dir.join("tramite"), entradas_desde(&dir, leida))
+            super::processing::Processing::new(dir.join("tramite"), inputs_from(&dir, leida))
                 .unwrap();
         let informe = tramite
             .run_full(&almacen, &mut simulador, super::TRAMITE_MAX_CONSULTAS)
@@ -7684,20 +7446,20 @@ mod tramite_wiring_tests {
     }
 
     #[test]
-    fn cableado_timeout_exige_conciliacion_sin_reenviar() {
+    fn wiring_timeout_requires_reconciliation_without_resending() {
         if !ffmpeg_present() {
             return;
         }
-        let dir = directorio("timeout");
+        let dir = directory("timeout");
         let guide = make_clip(&dir, "guia.mp4");
         let result = dir.join("resultado.mp4");
         std::fs::copy(&guide, &result).unwrap();
-        let ruta = escribir_declaracion(&dir, &declaracion());
+        let ruta = write_declaration(&dir, &declaration());
         let leida = super::read_processing_declaration(&ruta).unwrap();
-        let almacen = almacen_cableado(&dir);
-        let mut simulador = simulador_cableado("timeout", Some(&result));
+        let almacen = wired_store(&dir);
+        let mut simulador = wired_simulator("timeout", Some(&result));
         let mut tramite =
-            super::processing::Processing::new(dir.join("tramite"), entradas_desde(&dir, leida))
+            super::processing::Processing::new(dir.join("tramite"), inputs_from(&dir, leida))
                 .unwrap();
         let informe = tramite
             .run_full(&almacen, &mut simulador, super::TRAMITE_MAX_CONSULTAS)
@@ -7733,12 +7495,12 @@ mod tramite_wiring_tests {
     }
 
     #[test]
-    fn cableado_estado_reabre_el_informe_persistido() {
-        let dir = directorio("estado");
-        let ruta = escribir_declaracion(&dir, &declaracion());
+    fn wiring_state_reopens_the_persisted_report() {
+        let dir = directory("estado");
+        let ruta = write_declaration(&dir, &declaration());
         let leida = super::read_processing_declaration(&ruta).unwrap();
         let dir_tramite = dir.join("tramite");
-        super::processing::Processing::new(&dir_tramite, entradas_desde(&dir, leida)).unwrap();
+        super::processing::Processing::new(&dir_tramite, inputs_from(&dir, leida)).unwrap();
         let reabierto = super::processing::Processing::open(&dir_tramite).unwrap();
         let informe = reabierto.report();
         assert_eq!(informe.phase, super::processing::PHASE_INITIAL);
@@ -7768,14 +7530,12 @@ mod entorno_wiring_tests {
         "background": "fondo.mp4"
     }"#;
 
-    fn declaracion(json: &str) -> EnvironmentDeclaration {
+    fn declaration(json: &str) -> EnvironmentDeclaration {
         serde_json::from_str(json).unwrap()
     }
 
-    /// SAI-030: `--fps` se separa en ambas formas y lo ajeno,
-    /// duplicado, vacío, sin valor o mal formado se rechaza.
     #[test]
-    fn split_entorno_separa_fps_y_posicionales() {
+    fn split_environment_separates_fps_and_positionals() {
         let flags = split_environment(&args(&["componer", "d.json", "salida.mp4"])).unwrap();
         assert_eq!(
             flags.positional,
@@ -7815,9 +7575,8 @@ mod entorno_wiring_tests {
     }
 
     /// SAI-030: solo `componer` admite `--fps`; `exportar` lo
-    /// rechaza y una suboperación inventada también.
     #[test]
-    fn validar_banderas_entorno_por_suboperacion() {
+    fn validate_environment_flags_per_suboperation() {
         let flags =
             split_environment(&args(&["componer", "d.json", "s.mp4", "--fps=24/1"])).unwrap();
         assert!(validate_environment_flags("componer", &flags).is_ok());
@@ -7831,12 +7590,9 @@ mod entorno_wiring_tests {
         assert!(validate_environment_flags("inventada", &flags).is_err());
     }
 
-    /// SAI-030: la tasa manda por precedencia --fps > declaración >
-    /// medida de la fuente; medio par declarado o tasa nula se
-    /// rechazan, nunca se completan en silencio.
     #[test]
-    fn fps_salida_respeta_la_precedencia_declarada() {
-        let decl = declaracion(SIN_TASA);
+    fn output_fps_respects_the_declared_precedence() {
+        let decl = declaration(SIN_TASA);
         assert_eq!(
             environment_output_fps(&decl, Some((30, 1)), (24, 1)).unwrap(),
             (30, 1)
@@ -7847,7 +7603,7 @@ mod entorno_wiring_tests {
         );
         assert!(environment_output_fps(&decl, None, (0, 0)).is_err());
 
-        let decl = declaracion(
+        let decl = declaration(
             r#"{"schema": "saiakera.entorno-declaracion.v1",
                 "source": {"path": "f.mp4", "origin": "o", "declared_by": "yo"},
                 "mask": "m.mp4", "background": "b.mp4",
@@ -7862,7 +7618,7 @@ mod entorno_wiring_tests {
             (30, 1)
         );
 
-        let decl = declaracion(
+        let decl = declaration(
             r#"{"schema": "saiakera.entorno-declaracion.v1",
                 "source": {"path": "f.mp4", "origin": "o", "declared_by": "yo"},
                 "mask": "m.mp4", "background": "b.mp4",
@@ -7870,7 +7626,7 @@ mod entorno_wiring_tests {
         );
         assert!(environment_output_fps(&decl, None, (24, 1)).is_err());
 
-        let decl = declaracion(
+        let decl = declaration(
             r#"{"schema": "saiakera.entorno-declaracion.v1",
                 "source": {"path": "f.mp4", "origin": "o", "declared_by": "yo"},
                 "mask": "m.mp4", "background": "b.mp4",
@@ -7879,11 +7635,8 @@ mod entorno_wiring_tests {
         assert!(environment_output_fps(&decl, None, (24, 1)).is_err());
     }
 
-    /// SAI-030: la declaración se lee con su esquema y su contrato
-    /// (licencia explícita incluida); esquema distinto, field
-    /// desconocido o JSON roto se rechazan antes de medir nada.
     #[test]
-    fn leer_declaracion_exige_esquema_y_contrato() {
+    fn read_declaration_requires_schema_and_contract() {
         let dir = std::env::temp_dir().join(format!("saiakera-sai030-decl-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -7950,11 +7703,9 @@ mod entorno_wiring_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// SAI-030: tabla declarada y propuesta nearest son formas
-    /// excluyentes; la declarada pasa tal cual con su declarante.
     #[test]
-    fn correspondencia_declara_una_sola_forma() {
-        let decl = declaracion(
+    fn correspondence_declares_a_single_form() {
+        let decl = declaration(
             r#"{"schema": "saiakera.entorno-declaracion.v1",
                 "source": {"path": "f.mp4", "origin": "o", "declared_by": "yo"},
                 "mask": "m.mp4", "background": "b.mp4",
@@ -7976,7 +7727,7 @@ mod entorno_wiring_tests {
             .is_err()
         );
 
-        let decl = declaracion(
+        let decl = declaration(
             r#"{"schema": "saiakera.entorno-declaracion.v1",
                 "source": {"path": "f.mp4", "origin": "o", "declared_by": "yo"},
                 "mask": "m.mp4", "background": "b.mp4",
@@ -7997,7 +7748,7 @@ mod entorno_wiring_tests {
         assert_eq!(tabla.declared_by, "yo");
         assert_eq!(tabla.entries.len(), 1);
 
-        let decl = declaracion(SIN_TASA);
+        let decl = declaration(SIN_TASA);
         assert!(
             environment_correspondence(
                 &decl,
@@ -8012,14 +7763,11 @@ mod entorno_wiring_tests {
     }
 }
 
-/// SAI-039: límites de entrada de la CLI cableados en `main`.
 #[cfg(test)]
 mod limites_tests {
     use super::*;
 
     fn temporal(name: &str, contenido: &str) -> PathBuf {
-        // Bajo el directorio de compilación, no en el temporal del
-        // sistema: esta suite se ejecuta con `/tmp` al 100 %.
         let base = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
@@ -8030,25 +7778,20 @@ mod limites_tests {
         ruta
     }
 
-    fn puerto() -> Brief {
+    fn port() -> Brief {
         serde_json::from_str(include_str!("../examples/puerto.json"))
             .expect("leer el ejemplo de Puerto")
     }
 
-    // El `Box` es la forma de los errores que devuelve `load_brief`.
     #[allow(clippy::borrowed_box)]
-    fn codigo_de(err: &Box<dyn Error>) -> &'static str {
+    fn code_of(err: &Box<dyn Error>) -> &'static str {
         err.downcast_ref::<InputError>()
             .expect("error de entrada estructurado")
             .code
     }
 
     #[test]
-    fn sobredimensionado_se_rechaza_antes_de_parsear() {
-        // El contenido no es JSON válido: si se parseara antes de
-        // acotar, el código sería `invalid_input`. El tope de prueba
-        // es minúsculo para no fabricar 16 MiB en la suite; la ruta
-        // de producción pasa por el mismo `read_bytes_bounded`.
+    fn oversized_is_rejected_before_parsing() {
         let ruta = temporal(
             "grande",
             "this is not JSON and is larger than the test limit",
@@ -8061,14 +7804,12 @@ mod limites_tests {
     }
 
     #[test]
-    fn presupuesto_de_muestras_explicito_en_el_limite_y_encima() {
-        let mut b = puerto();
+    fn explicit_sample_budget_at_and_above_the_limit() {
+        let mut b = port();
         b.frames = 240;
         b.candidate_ends_cm = vec![550; 24];
-        // 240 × 24 = 5760 = MAX_SAMPLES: dentro del presupuesto.
         assert!(budget_samples_check(&b).is_ok());
         b.candidate_ends_cm = vec![550; 25];
-        // 240 × 25 = 6000 > 5760: fuera, con su código estable.
         let err = budget_samples_check(&b).unwrap_err();
         assert_eq!(err.code, SAMPLE_BUDGET_EXCEEDED);
         assert!(err.message.contains("6000"), "{err}");
@@ -8076,34 +7817,32 @@ mod limites_tests {
     }
 
     #[test]
-    fn entrada_presupuesto_y_restricciones_se_distinguen() {
+    fn budget_input_and_constraints_are_distinguished() {
         // Entrada: JSON roto (ni siquiera deserializa).
         let rota = temporal("rota", "{\"version\":");
         let err_entrada = load_brief(&rota).unwrap_err();
-        assert_eq!(codigo_de(&err_entrada), INVALID_INPUT);
+        assert_eq!(code_of(&err_entrada), INVALID_INPUT);
 
         // Presupuesto: deserializa, pero exige 6000 samples > 5760.
-        let mut b = puerto();
+        let mut b = port();
         b.frames = 240;
         b.candidate_ends_cm = vec![550; 25];
         let sobre = temporal("sobre", &serde_json::to_string(&b).unwrap());
         let err_presupuesto = load_brief(&sobre).unwrap_err();
-        assert_eq!(codigo_de(&err_presupuesto), SAMPLE_BUDGET_EXCEEDED);
+        assert_eq!(code_of(&err_presupuesto), SAMPLE_BUDGET_EXCEEDED);
 
-        // Restricciones: cabe en el presupuesto (120 × 11) pero la
         // frecuencia declarada no vale.
-        let mut b = puerto();
+        let mut b = port();
         b.fps = 0;
         let restringida = temporal("restringida", &serde_json::to_string(&b).unwrap());
         let err_restricciones = load_brief(&restringida).unwrap_err();
-        assert_eq!(codigo_de(&err_restricciones), CONSTRAINT_VIOLATION);
+        assert_eq!(code_of(&err_restricciones), CONSTRAINT_VIOLATION);
 
-        // Los tres códigos son distintos y viajan en la forma
         // estructurada habitual: {"error": {"code", ...}}.
-        let codigos = [INVALID_INPUT, SAMPLE_BUDGET_EXCEEDED, CONSTRAINT_VIOLATION];
-        assert_ne!(codigos[0], codigos[1]);
-        assert_ne!(codigos[1], codigos[2]);
-        assert_ne!(codigos[0], codigos[2]);
+        let codes = [INVALID_INPUT, SAMPLE_BUDGET_EXCEEDED, CONSTRAINT_VIOLATION];
+        assert_ne!(codes[0], codes[1]);
+        assert_ne!(codes[1], codes[2]);
+        assert_ne!(codes[0], codes[2]);
         for (err, esperado) in [
             (&err_entrada, INVALID_INPUT),
             (&err_presupuesto, SAMPLE_BUDGET_EXCEEDED),
@@ -8123,19 +7862,12 @@ mod limites_tests {
     }
 }
 
-/// Cableado de `--cache` (SAI-044): este test vivía en `src/tests.rs`,
-/// que pasó a la biblioteca con el núcleo único; `split_cache` es
-/// cableado del binario y el test queda junto a su función, con el
-/// mismo name y las mismas aserciones.
 #[cfg(test)]
 mod cache_wiring_tests {
     use super::split_cache;
 
-    /// La superficie CLI separa `--cache`/`--cache=DIR` de los posicionales
-    /// sin tocar su orden; sin la opción no hay caché y un directorio vacío
-    /// o una opción repetida son error, nunca una caché silenciosa.
     #[test]
-    fn la_cli_separa_la_opcion_de_cache_de_los_posicionales() {
+    fn the_cli_separates_the_cache_option_from_the_positionals() {
         fn args(v: &[&str]) -> Vec<String> {
             v.iter().map(|s| (*s).to_string()).collect()
         }
