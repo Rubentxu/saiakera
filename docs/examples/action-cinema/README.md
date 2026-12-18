@@ -1,6 +1,6 @@
 # Saiakera Film Academy — Action Cinema
 
-Cinco ejercicios originales inspirados en técnicas de Matrix, sin recursos de la película. Empieza por Puerto, luego tiempo, continuidad, tensión y persecución abstracta. Cada carpeta tiene guía, entrada editable y solución candidata. Requiere Saiakera instalado y FFmpeg/FFprobe para vídeo. Ejecuta desde la raíz; usa destinos nuevos. No se incluyen vídeos generados ni se acredita ejecución: NOT_RUN. Los ejercicios 02–05 usan el contrato de rehearsal observado en examples/el-paso-ensayo.json; no son recreaciones fotorrealistas ni certifican percepción humana. No requieren IA ni servicios externos.
+Nueve lecciones con ejercicios originales inspirados en técnicas de Matrix, sin recursos de la película. Empieza por Puerto, luego tiempo, continuidad, tensión y persecución abstracta. Cada carpeta tiene guía, entrada editable y solución candidata. Requiere Saiakera instalado y FFmpeg/FFprobe para vídeo. Ejecuta desde la raíz; usa destinos nuevos. No se incluyen vídeos generados ni se acredita ejecución: NOT_RUN. Los ejercicios 02–05 usan el contrato de rehearsal observado en examples/el-paso-ensayo.json; no son recreaciones fotorrealistas ni certifican percepción humana. No requieren IA ni servicios externos.
 
 1. [01-pillar-reveal](01-pillar-reveal/README.md)
 2. [02-time-study](02-time-study/README.md)
@@ -12,7 +12,7 @@ Tutor: explica intención, deja probar, ofrece una pista, compara solución solo
 
 ## Guía docente
 
-**Nivel:** inicial, sin conocimientos de cine ni Rust. **Duración:** aproximadamente 3 horas, más instalación. **Resultados:** interpretar JSON, distinguir mundo y montaje, evaluar visibilidad, comparar encuadres y justificar cambios con evidencia.
+**Nivel:** inicial, sin conocimientos de cine ni Rust. **Duración:** aproximadamente 5 horas y 15 minutos, más instalación. **Resultados:** interpretar JSON, distinguir mundo y montaje, evaluar visibilidad, comparar encuadres y justificar cambios con evidencia.
 
 ### Preparación (15 minutos)
 Instala Saiakera siguiendo [el manual](../../MANUAL.es.md). Comprueba `saiakera help`, `saiakera schema`, `ffmpeg -version` y `ffprobe -version`. Trabaja desde la raíz del checkout. Copia las escenas antes de modificarlas. Usa un directorio de trabajo propio y destinos nuevos; no sobrescribas originales. JSON usa comillas dobles, números y listas; no admite comentarios.
@@ -61,3 +61,7 @@ A null definition means unresolved, not permission to invent it. The projection 
 [07 — Propuestas creativas reversibles](07-creative-proposals/README.md) (30 minutos adicionales). Compare variants without changing originals.
 
 [08 — Dirige mediante lenguaje natural](08-director-workflow/README.md) (35 minutos adicionales). Integrates contextual skill, composition, narrative continuity and reversible proposals in a capstone exercise. Pilot NOT_RUN.
+
+## Proyecto final — El último enlace
+
+[09 — Proyecto final](09-final-production/README.md) (45 minutos). Sigue el [guion](production/story.md), la [dirección artística](production/visual-bible.md), el [índice de recursos](production/resource-index.md) y el timeline declarado. El [manifiesto del curso](course.json) es un índice educativo, no un contrato del motor. Las lecciones 01–03 son ensayos técnicos; 04–05 aportan escenas de producción y 06–08 herramientas de dirección. Entrega la [plantilla de evidencias](production/evidence-template.md). Piloto y render NOT_RUN.
