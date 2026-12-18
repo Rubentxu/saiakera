@@ -3,7 +3,7 @@
 #
 # Uso:
 #   ./scripts/gates.sh g0              Desarrollo: fmt --check, clippy -D warnings,
-#                                      suite completa en debug (rápida).
+#                                      tests puros/rápidos --lib en debug.
 #   ./scripts/gates.sh g1 [FILTRO...]  Tarea: suite release filtrada por los
 #                                      nombres dados (sin filtro, completa).
 #   ./scripts/gates.sh g2              Integración CPU: suite completa release
@@ -136,9 +136,16 @@ g0() {
         run_step g0 debug cargo clippy --locked --all-targets -- -D warnings || true
     fi
     if [ "$gate_fallo" -eq 0 ]; then
-        # Debug salta por diseño 24 tests release-only (cfg_attr ignore en
-        # film/planner): g0 es el bucle rápido, g2 release es la suite plena.
-        run_step g0 debug cargo test --locked || true
+        # Tests puros/rápidos por selección, sin mover ninguno: subconjunto
+        # --lib medido el 2026-12-18 (scene/film/estilo/sonido/render/
+        # tramite/tomas: ~13 s de ejecución en caliente). Quedan fuera, a
+        # propósito: guide/package/modulos/recibida (generan media; en
+        # debug suman >190 s: van a g2/g3), los tests del binario y el
+        # barrido de planner en src/tests.rs (van a g1/g2 en release), y
+        # los 24 release-only ignorados en debug (cfg_attr en film/planner).
+        # La suite debug completa NO es rápida: medida en frío, 339.65 s.
+        run_step g0 debug cargo test --locked --lib -- \
+            scene:: film:: estilo:: sonido:: render:: tramite:: tomas:: || true
     fi
     t1=$(ahora_ns)
     local resultado=PASS
