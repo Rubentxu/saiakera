@@ -1,5 +1,5 @@
 {
-  "base_revision": "cd43cb8a621f2b2bc477c0f60a88ec1c4b46ae9958b4c781c7388bb4cc9afad2",
+  "base_revision": "6aa0220a40bde1a460c118cfcbe6c71102dd6f997f479878142aa7fa199aa846",
   "status": "proposed",
   "preference": null,
   "candidates": [
@@ -364,7 +364,7 @@
   "patch": {
     "op": "set_camera_end",
     "shot": "puerto-01",
-    "base_revision": "cd43cb8a621f2b2bc477c0f60a88ec1c4b46ae9958b4c781c7388bb4cc9afad2",
+    "base_revision": "6aa0220a40bde1a460c118cfcbe6c71102dd6f997f479878142aa7fa199aa846",
     "end_cm": 506
   },
   "failure": null

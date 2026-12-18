@@ -345,6 +345,26 @@
           }
         ]
       },
+      "ContinuityRule": {
+        "additionalProperties": false,
+        "description": "Conservación de la dirección del movimiento a través de los cortes.\n\nEl sentido se comprueba comparando los desplazamientos internos de\nlos planos vecinos: el salto de encuadre del corte no cuenta. Solo\nse exige si `preserve_direction` es verdadero; en caso contrario el\ninforme mide el sentido pero permite el mismo corte, sin juzgar si\nun salto intencional es artístico.",
+        "properties": {
+          "min_displacement_px": {
+            "default": 0.25,
+            "description": "Desplazamiento mínimo comprobable, en píxeles del fotograma.",
+            "format": "float",
+            "type": "number"
+          },
+          "preserve_direction": {
+            "description": "Si se pide conservar el sentido del movimiento en los cortes.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "preserve_direction"
+        ],
+        "type": "object"
+      },
       "FilmEvent": {
         "additionalProperties": false,
         "description": "Acontecimiento vinculado a un reloj identificado y a un sujeto estable.",
@@ -499,6 +519,17 @@
     "additionalProperties": false,
     "description": "Una película: planos en orden sobre un mundo compartido.",
     "properties": {
+      "continuity": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ContinuityRule"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Conservación del sentido del movimiento en los cortes, si se pide."
+      },
       "events": {
         "description": "Acontecimientos anclados a un reloj identificado, si se declaran.",
         "items": {
