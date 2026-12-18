@@ -1,0 +1,68 @@
+{
+  "schema": "saiakera.catalogo-proveedor.v1",
+  "id": "happywan-ref-2026-12",
+  "version": 1,
+  "nombre": "Catálogo de referencia sintético para preparar peticiones (datos de prueba fechados, no condiciones reales de ningún proveedor)",
+  "fecha": "2026-12-18",
+  "vigente_desde": "2026-12-01",
+  "vigente_hasta": "2026-12-31",
+  "duraciones_en_segundos_enteros": true,
+  "modos": [
+    {
+      "modo": "texto_a_video",
+      "duracion_maxima_s": 10,
+      "duracion_maxima_referencia_s": 0,
+      "max_referencias_movimiento": 0,
+      "max_referencias_aspecto": 0,
+      "admite_fotograma_inicial": false,
+      "admite_fotograma_final": false,
+      "resoluciones": [
+        { "ancho": 1280, "alto": 720 },
+        { "ancho": 1920, "alto": 1080 }
+      ],
+      "controles_soportados": []
+    },
+    {
+      "modo": "imagen_a_video",
+      "duracion_maxima_s": 10,
+      "duracion_maxima_referencia_s": 0,
+      "max_referencias_movimiento": 0,
+      "max_referencias_aspecto": 2,
+      "admite_fotograma_inicial": true,
+      "admite_fotograma_final": false,
+      "resoluciones": [
+        { "ancho": 1280, "alto": 720 },
+        { "ancho": 1920, "alto": 1080 }
+      ],
+      "controles_soportados": ["aspecto"]
+    },
+    {
+      "modo": "referencia",
+      "duracion_maxima_s": 60,
+      "duracion_maxima_referencia_s": 60,
+      "max_referencias_movimiento": 3,
+      "max_referencias_aspecto": 4,
+      "admite_fotograma_inicial": true,
+      "admite_fotograma_final": true,
+      "resoluciones": [
+        { "ancho": 1280, "alto": 720 },
+        { "ancho": 1920, "alto": 1080 }
+      ],
+      "controles_soportados": ["camara", "movimiento"]
+    },
+    {
+      "modo": "edicion",
+      "duracion_maxima_s": 120,
+      "duracion_maxima_referencia_s": 120,
+      "max_referencias_movimiento": 0,
+      "max_referencias_aspecto": 2,
+      "admite_fotograma_inicial": false,
+      "admite_fotograma_final": false,
+      "resoluciones": [
+        { "ancho": 1280, "alto": 720 },
+        { "ancho": 1920, "alto": 1080 }
+      ],
+      "controles_soportados": ["duracion_fuente", "aspecto"]
+    }
+  ]
+}
