@@ -4174,6 +4174,855 @@
     "title": "Solicitud",
     "type": "object"
   },
+  "presupuesto_informe": {
+    "$defs": {
+      "AlternativaLocal": {
+        "additionalProperties": false,
+        "description": "Alternativa local construida solo con líneas ya cotizadas o con\ngasto previo y reservado ya declarados: jamás inventa un precio\nnuevo. Su total va desglosado igual que el de un escenario.",
+        "properties": {
+          "calidad_final": {
+            "description": "Calidad con la que termina la alternativa, si se conoce.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dentro_del_limite": {
+            "description": "`true` si el total de la alternativa no supera el límite.",
+            "type": "boolean"
+          },
+          "descripcion": {
+            "description": "Explicación legible de por qué es local y qué incluye.",
+            "type": "string"
+          },
+          "gasto_previo": {
+            "$ref": "#/$defs/Importe",
+            "description": "Gasto previo ya incurrido, declarado en la solicitud."
+          },
+          "maximo_adicional": {
+            "$ref": "#/$defs/Importe",
+            "description": "Máximo adicional de la alternativa. En «quedarse en el\nborrador» es cero de verdad (no se añade trabajo nuevo), no\nuna línea sin cotizar."
+          },
+          "reservado": {
+            "$ref": "#/$defs/Importe",
+            "description": "Importe ya reservado o comprometido sin gastar."
+          },
+          "tipo": {
+            "$ref": "#/$defs/TipoAlternativa",
+            "description": "Qué alternativa se ofrece."
+          },
+          "total": {
+            "$ref": "#/$defs/Importe",
+            "description": "Total desglosado de la alternativa."
+          }
+        },
+        "required": [
+          "tipo",
+          "descripcion",
+          "gasto_previo",
+          "reservado",
+          "maximo_adicional",
+          "total",
+          "dentro_del_limite"
+        ],
+        "type": "object"
+      },
+      "AvisoCalidades": {
+        "additionalProperties": false,
+        "description": "Aviso de que las calidades finales de ambos escenarios difieren:\nel escenario más barato no se presenta como equivalente sin este\naviso, con ambas calidades nombradas.",
+        "properties": {
+          "calidad_final_borrador_parcial": {
+            "description": "Calidad final del escenario «borrador + parcial», si se\ndeclara; su ausencia también se avisa.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "calidad_final_pasada_completa": {
+            "description": "Calidad final del escenario «pasada completa», si se declara.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mensaje": {
+            "description": "Explicación legible con ambas calidades nombradas.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mensaje"
+        ],
+        "type": "object"
+      },
+      "AvisoLimite": {
+        "additionalProperties": false,
+        "description": "Aviso de que el escenario elegido supera el límite dado, con el\nexceso exacto en la unidad del límite.",
+        "properties": {
+          "escenario_elegido": {
+            "$ref": "#/$defs/Escenario",
+            "description": "Escenario elegido que supera el límite."
+          },
+          "exceso": {
+            "$ref": "#/$defs/Importe",
+            "description": "Exceso exacto: total del escenario menos el límite."
+          },
+          "limite": {
+            "$ref": "#/$defs/Importe",
+            "description": "Límite total declarado."
+          },
+          "mensaje": {
+            "description": "Explicación legible con los tres importes y sus unidades.",
+            "type": "string"
+          },
+          "total_escenario_elegido": {
+            "$ref": "#/$defs/Importe",
+            "description": "Total cotizado del escenario elegido."
+          }
+        },
+        "required": [
+          "escenario_elegido",
+          "total_escenario_elegido",
+          "limite",
+          "exceso",
+          "mensaje"
+        ],
+        "type": "object"
+      },
+      "DiferenciaAdicionales": {
+        "additionalProperties": false,
+        "description": "Diferencia entre los máximos adicionales de ambos escenarios.",
+        "properties": {
+          "borrador_parcial": {
+            "$ref": "#/$defs/Importe",
+            "description": "Máximo adicional del escenario «borrador + parcial»."
+          },
+          "diferencia_completa_menos_parcial": {
+            "description": "Pasada completa menos parcial, con signo, en la unidad común.",
+            "format": "int128",
+            "type": "integer"
+          },
+          "pasada_completa": {
+            "$ref": "#/$defs/Importe",
+            "description": "Máximo adicional del escenario «pasada completa»."
+          },
+          "unidad": {
+            "description": "Unidad exacta de la diferencia.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "borrador_parcial",
+          "pasada_completa",
+          "diferencia_completa_menos_parcial",
+          "unidad"
+        ],
+        "type": "object"
+      },
+      "Escenario": {
+        "description": "Escenario de comparación.",
+        "oneOf": [
+          {
+            "const": "borrador_parcial",
+            "description": "Borrador ya realizado más la sustitución parcial del tramo.",
+            "type": "string"
+          },
+          {
+            "const": "pasada_completa",
+            "description": "Nueva pasada completa de la secuencia.",
+            "type": "string"
+          }
+        ]
+      },
+      "EscenarioInforme": {
+        "additionalProperties": false,
+        "description": "Informe de un escenario: desglose siempre en gasto previo,\nreservado y máximo adicional, con unidades exactas. Sin\ncotización el máximo adicional y el total quedan ausentes y el\nescenario se declara no comparable, con la línea nombrada.",
+        "properties": {
+          "calidad_final": {
+            "description": "Calidad con la que termina este escenario, si la línea la\ndeclara.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "comparable": {
+            "description": "`true` si el escenario puede compararse: oferta válida y\nlínea cotizada con su unidad.",
+            "type": "boolean"
+          },
+          "descripcion": {
+            "description": "Aritmética legible del escenario, con importes y unidades.",
+            "type": "string"
+          },
+          "escenario": {
+            "$ref": "#/$defs/Escenario",
+            "description": "Escenario descrito."
+          },
+          "gasto_previo": {
+            "$ref": "#/$defs/Importe",
+            "description": "Gasto previo ya incurrido, declarado en la solicitud."
+          },
+          "lineas_sin_cotizar": {
+            "description": "Líneas sin cotizar que impiden cerrar el total, nombradas.",
+            "items": {
+              "$ref": "#/$defs/LineaSinCotizar"
+            },
+            "type": "array"
+          },
+          "maximo_adicional": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Importe"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Máximo adicional que este escenario añadiría: la línea\ncotizada correspondiente. Ausente si falta su cotización."
+          },
+          "reservado": {
+            "$ref": "#/$defs/Importe",
+            "description": "Importe ya reservado o comprometido sin gastar."
+          },
+          "total": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Importe"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Total del escenario (previo + reservado + máximo adicional).\nAusente si alguna línea falta por cotizar."
+          },
+          "total_minimo_conocido": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Importe"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Suelo conocido del total cuando falta cotización: previo más\nreservado. El total real es al menos esta cantidad."
+          }
+        },
+        "required": [
+          "escenario",
+          "descripcion",
+          "gasto_previo",
+          "reservado",
+          "comparable"
+        ],
+        "type": "object"
+      },
+      "Importe": {
+        "additionalProperties": false,
+        "description": "Importe exacto con su unidad declarada: nunca un número pelado.\nLa cantidad es un entero de la unidad (`creditos`, la unidad que\ndeclare la oferta); sin unidad no hay importe utilizable.",
+        "properties": {
+          "cantidad": {
+            "description": "Cantidad entera en la unidad declarada.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unidad": {
+            "description": "Unidad exacta del importe (p. ej. `creditos`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cantidad",
+          "unidad"
+        ],
+        "type": "object"
+      },
+      "LineaSinCotizar": {
+        "additionalProperties": false,
+        "description": "Una línea necesaria sin cotizar, nombrada. Su importe jamás se\npresenta como cero.",
+        "properties": {
+          "concepto": {
+            "description": "Concepto sin cotizar (`sustitucion_parcial`, …).",
+            "type": "string"
+          },
+          "motivo": {
+            "description": "Por qué falta: línea ausente o línea sin importe declarado.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "concepto",
+          "motivo"
+        ],
+        "type": "object"
+      },
+      "MotivoInvalidacion": {
+        "additionalProperties": false,
+        "description": "Motivo por el que la oferta ya no sirve para este trabajo: qué\ncambió, con los valores de ambos lados nombrados.",
+        "properties": {
+          "codigo": {
+            "description": "Código estable del motivo (`resolucion_distinta`, …).",
+            "type": "string"
+          },
+          "mensaje": {
+            "description": "Explicación con los valores cotejados.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "codigo",
+          "mensaje"
+        ],
+        "type": "object"
+      },
+      "NaturalezaDocumento": {
+        "description": "Naturaleza documental de los importes del informe: siempre una\ncotización. Ningún campo del informe nombra un importe cotizado\ncomo gasto incurrido por la oferta.",
+        "oneOf": [
+          {
+            "const": "cotizacion",
+            "description": "Los importes son una cotización: un techo declarado, no un\ngasto realizado.",
+            "type": "string"
+          }
+        ]
+      },
+      "OrigenOferta": {
+        "description": "Origen declarado de la oferta. Lo simulado se etiqueta como tal\nen el informe, siempre.",
+        "oneOf": [
+          {
+            "const": "simulado",
+            "description": "Valores simulados localmente (fixture), sin proveedor.",
+            "type": "string"
+          },
+          {
+            "const": "importado",
+            "description": "Documento importado desde un fichero local, tal cual.",
+            "type": "string"
+          }
+        ]
+      },
+      "TipoAlternativa": {
+        "description": "Tipo de alternativa local ofrecida cuando el límite no alcanza.",
+        "oneOf": [
+          {
+            "const": "sustitucion_parcial",
+            "description": "Sustituir solo el tramo sobre el borrador ya realizado.",
+            "type": "string"
+          },
+          {
+            "const": "quedarse_en_el_borrador",
+            "description": "No añadir gasto nuevo: quedarse con el borrador actual.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Informe completo de la comparación. La oferta puede quedar\ninválida con sus motivos exactos: en ese caso ningún importe\ncotizado se reutiliza y el informe exige una oferta nueva.",
+    "properties": {
+      "alternativa_local": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/AlternativaLocal"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Alternativa local cuando el límite no alcanza, si la hay."
+      },
+      "aviso_calidades": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/AvisoCalidades"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Aviso de calidades finales distintas, si las hay y difieren."
+      },
+      "aviso_limite": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/AvisoLimite"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Aviso de límite superado con el exceso exacto, si lo hay."
+      },
+      "diferencia_entre_maximos_adicionales": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/DiferenciaAdicionales"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Diferencia entre máximos adicionales, si ambos se cierran."
+      },
+      "es_simulado": {
+        "description": "`true` si la oferta es simulada: sus importes son valores de\nprueba etiquetados, nunca tarifas reales.",
+        "type": "boolean"
+      },
+      "escenario_borrador_parcial": {
+        "$ref": "#/$defs/EscenarioInforme",
+        "description": "Escenario «borrador + sustitución parcial»."
+      },
+      "escenario_pasada_completa": {
+        "$ref": "#/$defs/EscenarioInforme",
+        "description": "Escenario «nueva pasada completa»."
+      },
+      "fecha_evaluacion": {
+        "description": "Fecha de evaluación declarada (`AAAA-MM-DD`), inyectada por\nquien llama: la lógica nunca lee el reloj del sistema.",
+        "type": "string"
+      },
+      "motivos_invalidacion": {
+        "description": "Motivos exactos de invalidez, si los hay.",
+        "items": {
+          "$ref": "#/$defs/MotivoInvalidacion"
+        },
+        "type": "array"
+      },
+      "naturaleza": {
+        "$ref": "#/$defs/NaturalezaDocumento",
+        "description": "Naturaleza de los importes: siempre «cotizacion»."
+      },
+      "oferta_id": {
+        "description": "Identificador de la oferta cotejada.",
+        "type": "string"
+      },
+      "oferta_valida": {
+        "description": "`true` si la oferta sigue sirviendo para el trabajo actual:\nmisma identidad cotizada y dentro de su vigencia.",
+        "type": "boolean"
+      },
+      "oferta_version": {
+        "description": "Versión de la oferta cotejada.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "origen_oferta": {
+        "$ref": "#/$defs/OrigenOferta",
+        "description": "Origen declarado de la oferta."
+      },
+      "plano_id": {
+        "description": "Identificador del plano a sustituir.",
+        "type": "string"
+      },
+      "requiere_oferta_nueva": {
+        "description": "`true` si hace falta una oferta nueva: la anterior está\ninvalidada y sus importes no se reutilizan.",
+        "type": "boolean"
+      },
+      "schema": {
+        "description": "Esquema del informe.",
+        "type": "string"
+      },
+      "secuencia_id": {
+        "description": "Identificador de la secuencia.",
+        "type": "string"
+      },
+      "sustitucion_segundos": {
+        "description": "Segundos del tramo a sustituir.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "trabajo_id": {
+        "description": "Identificador del trabajo comparado.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "schema",
+      "trabajo_id",
+      "secuencia_id",
+      "plano_id",
+      "sustitucion_segundos",
+      "fecha_evaluacion",
+      "oferta_id",
+      "oferta_version",
+      "origen_oferta",
+      "es_simulado",
+      "naturaleza",
+      "oferta_valida",
+      "requiere_oferta_nueva",
+      "escenario_borrador_parcial",
+      "escenario_pasada_completa"
+    ],
+    "title": "InformeComparacion",
+    "type": "object"
+  },
+  "presupuesto_oferta": {
+    "$defs": {
+      "Concepto": {
+        "description": "Concepto de una línea de la oferta.",
+        "oneOf": [
+          {
+            "const": "borrador",
+            "description": "La pasada de borrador, ya realizada en el caso ilustrativo.",
+            "type": "string"
+          },
+          {
+            "const": "sustitucion_parcial",
+            "description": "Sustituir solo el tramo del plano sobre el borrador.",
+            "type": "string"
+          },
+          {
+            "const": "pasada_completa",
+            "description": "Regenerar la secuencia completa con una pasada nueva.",
+            "type": "string"
+          }
+        ]
+      },
+      "IdentidadCotizada": {
+        "additionalProperties": false,
+        "description": "Identidad de lo cotizado: aquello a lo que la oferta quedó ligada.\nCambiar cualquiera de estos datos invalida la oferta anterior\n(otra resolución, edición del prompt, cambio de referencia o de\ncalidad) y exige una oferta nueva, nunca reutilizar importes.",
+        "properties": {
+          "calidad_final": {
+            "description": "Calidad final cotizada, como etiqueta declarada (`1080p`).",
+            "type": "string"
+          },
+          "prompt_id": {
+            "description": "Identidad declarada del prompt cotizado (identificador u\nopaco; nunca el texto del prompt, que no sube a ningún sitio).",
+            "type": "string"
+          },
+          "referencias": {
+            "description": "Identificadores de las referencias usadas, en el orden\ndeclarado: la comparación es sensible al conjunto y al orden.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resolucion": {
+            "$ref": "#/$defs/ResolucionCotizada",
+            "description": "Resolución cotizada."
+          }
+        },
+        "required": [
+          "resolucion",
+          "prompt_id",
+          "referencias",
+          "calidad_final"
+        ],
+        "type": "object"
+      },
+      "Importe": {
+        "additionalProperties": false,
+        "description": "Importe exacto con su unidad declarada: nunca un número pelado.\nLa cantidad es un entero de la unidad (`creditos`, la unidad que\ndeclare la oferta); sin unidad no hay importe utilizable.",
+        "properties": {
+          "cantidad": {
+            "description": "Cantidad entera en la unidad declarada.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unidad": {
+            "description": "Unidad exacta del importe (p. ej. `creditos`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cantidad",
+          "unidad"
+        ],
+        "type": "object"
+      },
+      "LineaOferta": {
+        "additionalProperties": false,
+        "description": "Una línea de la oferta. Sin importe (`None`) la línea queda\n«sin cotizar»: jamás se valora en cero ni se suma como cero.",
+        "properties": {
+          "calidad_final": {
+            "description": "Calidad con la que termina el escenario que usa esta línea.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "concepto": {
+            "$ref": "#/$defs/Concepto",
+            "description": "Concepto cotizado en esta línea."
+          },
+          "descripcion": {
+            "default": "",
+            "description": "Descripción declarada de la línea.",
+            "type": "string"
+          },
+          "importe": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Importe"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Importe cotizado, o ausencia de cotización declarada."
+          }
+        },
+        "required": [
+          "concepto"
+        ],
+        "type": "object"
+      },
+      "OrigenOferta": {
+        "description": "Origen declarado de la oferta. Lo simulado se etiqueta como tal\nen el informe, siempre.",
+        "oneOf": [
+          {
+            "const": "simulado",
+            "description": "Valores simulados localmente (fixture), sin proveedor.",
+            "type": "string"
+          },
+          {
+            "const": "importado",
+            "description": "Documento importado desde un fichero local, tal cual.",
+            "type": "string"
+          }
+        ]
+      },
+      "ResolucionCotizada": {
+        "additionalProperties": false,
+        "description": "Resolución declarada, en píxeles: el mismo par que\n`peticion::Resolucion`, repetido porque este incremento no cablea\nmódulos entre sí (ver cabecera).",
+        "properties": {
+          "alto": {
+            "description": "Alto en píxeles.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ancho": {
+            "description": "Ancho en píxeles.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ancho",
+          "alto"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Documento de oferta o presupuesto de un trabajo: identificador y\nversión de la oferta, vigencia declarada, la identidad cotizada\ny las líneas con importe y unidad exacta. Es un dato importado o\nsimulado; el comparador no lo produce ni lo contrasta con ningún\nproveedor.",
+    "properties": {
+      "identidad": {
+        "$ref": "#/$defs/IdentidadCotizada",
+        "description": "Identidad de lo cotizado, a la que la oferta queda ligada."
+      },
+      "lineas": {
+        "description": "Líneas cotizadas, sin conceptos repetidos.",
+        "items": {
+          "$ref": "#/$defs/LineaOferta"
+        },
+        "type": "array"
+      },
+      "oferta_id": {
+        "description": "Identificador de la oferta.",
+        "type": "string"
+      },
+      "oferta_version": {
+        "description": "Versión de la oferta.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "origen": {
+        "$ref": "#/$defs/OrigenOferta",
+        "description": "Origen declarado del documento (simulado o importado)."
+      },
+      "schema": {
+        "description": "Esquema del documento de oferta.",
+        "type": "string"
+      },
+      "trabajo_id": {
+        "description": "Identificador del trabajo al que cotiza.",
+        "type": "string"
+      },
+      "vigente_desde": {
+        "description": "Primer día de vigencia, inclusive (`AAAA-MM-DD`).",
+        "type": "string"
+      },
+      "vigente_hasta": {
+        "description": "Último día de vigencia, inclusive (`AAAA-MM-DD`).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "schema",
+      "oferta_id",
+      "oferta_version",
+      "trabajo_id",
+      "origen",
+      "vigente_desde",
+      "vigente_hasta",
+      "identidad",
+      "lineas"
+    ],
+    "title": "OfertaPresupuesto",
+    "type": "object"
+  },
+  "presupuesto_solicitud": {
+    "$defs": {
+      "Escenario": {
+        "description": "Escenario de comparación.",
+        "oneOf": [
+          {
+            "const": "borrador_parcial",
+            "description": "Borrador ya realizado más la sustitución parcial del tramo.",
+            "type": "string"
+          },
+          {
+            "const": "pasada_completa",
+            "description": "Nueva pasada completa de la secuencia.",
+            "type": "string"
+          }
+        ]
+      },
+      "IdentidadCotizada": {
+        "additionalProperties": false,
+        "description": "Identidad de lo cotizado: aquello a lo que la oferta quedó ligada.\nCambiar cualquiera de estos datos invalida la oferta anterior\n(otra resolución, edición del prompt, cambio de referencia o de\ncalidad) y exige una oferta nueva, nunca reutilizar importes.",
+        "properties": {
+          "calidad_final": {
+            "description": "Calidad final cotizada, como etiqueta declarada (`1080p`).",
+            "type": "string"
+          },
+          "prompt_id": {
+            "description": "Identidad declarada del prompt cotizado (identificador u\nopaco; nunca el texto del prompt, que no sube a ningún sitio).",
+            "type": "string"
+          },
+          "referencias": {
+            "description": "Identificadores de las referencias usadas, en el orden\ndeclarado: la comparación es sensible al conjunto y al orden.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resolucion": {
+            "$ref": "#/$defs/ResolucionCotizada",
+            "description": "Resolución cotizada."
+          }
+        },
+        "required": [
+          "resolucion",
+          "prompt_id",
+          "referencias",
+          "calidad_final"
+        ],
+        "type": "object"
+      },
+      "Importe": {
+        "additionalProperties": false,
+        "description": "Importe exacto con su unidad declarada: nunca un número pelado.\nLa cantidad es un entero de la unidad (`creditos`, la unidad que\ndeclare la oferta); sin unidad no hay importe utilizable.",
+        "properties": {
+          "cantidad": {
+            "description": "Cantidad entera en la unidad declarada.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unidad": {
+            "description": "Unidad exacta del importe (p. ej. `creditos`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cantidad",
+          "unidad"
+        ],
+        "type": "object"
+      },
+      "ResolucionCotizada": {
+        "additionalProperties": false,
+        "description": "Resolución declarada, en píxeles: el mismo par que\n`peticion::Resolucion`, repetido porque este incremento no cablea\nmódulos entre sí (ver cabecera).",
+        "properties": {
+          "alto": {
+            "description": "Alto en píxeles.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ancho": {
+            "description": "Ancho en píxeles.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ancho",
+          "alto"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Solicitud de comparación: el trabajo declarado (secuencia y\nplano a sustituir), la identidad actual a cotejar con la\ncotizada, el gasto previo y lo reservado declarados por el\noperador, el límite total opcional y el escenario elegido.\nTodos los campos son datos declarados; ninguno se infiere.",
+    "properties": {
+      "escenario_elegido": {
+        "$ref": "#/$defs/Escenario",
+        "description": "Escenario que el operador ha elegido."
+      },
+      "gasto_previo": {
+        "$ref": "#/$defs/Importe",
+        "description": "Gasto ya incurrido y declarado (p. ej. el borrador), con su\nunidad exacta. No procede de ninguna cotización."
+      },
+      "identidad_actual": {
+        "$ref": "#/$defs/IdentidadCotizada",
+        "description": "Identidad actual del trabajo, a cotejar con la cotizada."
+      },
+      "limite_total": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Importe"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Límite total opcional para el escenario elegido, con su\nunidad: el informe muestra el exceso exacto si lo supera."
+      },
+      "plano_id": {
+        "description": "Identificador del plano a sustituir.",
+        "type": "string"
+      },
+      "reservado": {
+        "$ref": "#/$defs/Importe",
+        "description": "Importe reservado o comprometido sin gastar, con su unidad."
+      },
+      "secuencia_id": {
+        "description": "Identificador de la secuencia del trabajo.",
+        "type": "string"
+      },
+      "sustitucion_segundos": {
+        "description": "Segundos del tramo a sustituir (p. ej. 3).",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "trabajo_id": {
+        "description": "Identificador del trabajo a comparar.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "trabajo_id",
+      "secuencia_id",
+      "plano_id",
+      "sustitucion_segundos",
+      "identidad_actual",
+      "gasto_previo",
+      "reservado",
+      "escenario_elegido"
+    ],
+    "title": "SolicitudComparacion",
+    "type": "object"
+  },
   "recorded_proposals": {
     "$defs": {
       "RecordedProposal": {
