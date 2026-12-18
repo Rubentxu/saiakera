@@ -30,13 +30,16 @@ fn run() -> Result<bool, Box<dyn Error>> {
             "diagnose": schemars::schema_for!(diagnose::Report),
             "diagnose_error": schemars::schema_for!(diagnose::ErrorResponse),
             "film": schemars::schema_for!(film::Film),
+            "film_patch": schemars::schema_for!(film::FilmPatch),
+            "repair_report": schemars::schema_for!(film::RepairReport),
+            "check_report": schemars::schema_for!(film::CheckReport),
             "modulos": schemars::schema_for!(modulos::Ensamblaje),
         }))?;
         return Ok(true);
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | inspect ESCENA | plan ESCENA | check ESCENA PARCHE | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | guide ESCENA DESTINO.mp4 [PARCHE] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad]"
+            "saiakera schema | inspect ESCENA | plan ESCENA | check ESCENA PARCHE | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | guide ESCENA DESTINO.mp4 [PARCHE] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad]"
         );
         return Ok(true);
     }
@@ -70,6 +73,27 @@ fn run() -> Result<bool, Box<dyn Error>> {
         let f = film::load(&args[1])?;
         emit(&f.query(frame)?)?;
         return Ok(true);
+    }
+    if command == "repair" {
+        if args.len() != 4 {
+            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+        }
+        let f = film::load(&args[1])?;
+        let ends = film::parse_candidate_ends(&args[3])?;
+        let report = f.repair(&args[2], &ends)?;
+        emit(&report)?;
+        return Ok(report.status != "conflict");
+    }
+    if command == "check-film" {
+        if args.len() != 5 {
+            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+        }
+        let f = film::load(&args[1])?;
+        let patch = film::load_patch(&args[2])?;
+        let ends = film::parse_candidate_ends(&args[4])?;
+        let report = f.check_film_patch(&patch, &args[3], &ends)?;
+        emit(&report)?;
+        return Ok(report.passed);
     }
     if command == "diagnose" {
         let opts = diagnose::parse(&args[1..])?;

@@ -5,8 +5,8 @@
 //! cámara puede cambiar al cortar; el mundo no se reinicia: el sujeto sigue
 //! el reloj del mundo y solo la cámara cambia de plano.
 use crate::planner::{
-    CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, Diagnostic, Measurement, Occlusion,
-    assess_cut, failure_at, measure_view,
+    CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, CutVerdict, Diagnostic, Displacement,
+    Measurement, Occlusion, assess_cut, failure_at, measure_view,
 };
 use crate::scene::{Layout, View};
 use glam::Vec3;
@@ -42,6 +42,18 @@ pub const EVENT_OUT_OF_RANGE: &str = "event_out_of_range";
 pub const DUPLICATE_EVENT_ID: &str = "duplicate_event_id";
 /// Sujeto estable de Puerto: la sonda.
 pub const PROBE_SUBJECT: &str = "probe";
+/// El parche de reparación pertenece a otra revisión de la película.
+pub const STALE_REVISION: &str = "stale_revision";
+/// El parche apunta a un plano distinto del autorizado para reparar.
+pub const UNAUTHORIZED_SHOT: &str = "unauthorized_shot";
+/// El final de cámara del parche no está en la lista autorizada.
+pub const END_NOT_ALLOWED: &str = "end_not_allowed";
+/// El parche no es un parche de reparación legible o toca campos ajenos.
+pub const INVALID_PATCH: &str = "invalid_patch";
+/// Única propiedad reparable de un plano: su cámara. Ni el plano anterior,
+/// ni el reloj (intervalo u origen en el mundo), ni las reglas, los
+/// acontecimientos o la regla de continuidad se pueden tocar por un parche.
+pub const AUTHORIZED_PROPERTY: &str = "camera_end_cm";
 
 fn default_subject() -> String {
     PROBE_SUBJECT.to_string()
@@ -327,7 +339,7 @@ pub struct Cut {
 }
 
 /// Primer incumplimiento de las reglas, con sus tres coordenadas.
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct FailurePoint {
     /// Fotograma del montaje.
     pub montage_frame: u32,
@@ -984,6 +996,675 @@ impl Film {
     }
 }
 
+/// Medidas que una candidata reparada debe reproducir al comprobarla.
+///
+/// Las fija la búsqueda y la comprobación independiente las contrasta con
+/// las que salen de aplicar el parche sobre la base: si difieren, el
+/// parche no vale aunque el documento sea legible.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedMeasures {
+    /// Si el montaje reparado cumple las reglas declaradas.
+    pub visibility_passed: bool,
+    /// Fotogramas del montaje que incumplen las reglas.
+    pub failed_frames: u32,
+    /// Visibilidad mínima en la ventana de revelación, en porcentaje.
+    pub reveal_min_pct: f64,
+    /// Visibilidad máxima en la ventana oculta, en porcentaje.
+    pub hidden_max_pct: f64,
+    /// Veredicto de continuidad del corte de entrada: `preserved`,
+    /// `inverted` o `indeterminate`.
+    pub continuity_verdict: String,
+    /// Si el corte se certifica bajo la regla aplicada.
+    pub continuity_certified: bool,
+}
+
+/// Parche de reparación de un plano: solo su cámara.
+///
+/// No hay variantes para tocar otro plano, el reloj, las reglas o la
+/// continuidad, y los campos desconocidos se rechazan. El documento JSON
+/// puede ser válido como texto y aun así no ser un parche autorizado.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FilmPatch {
+    /// Fija el recorrido final de la cámara del plano autorizado.
+    SetCameraEnd {
+        /// Plano autorizado que se repara.
+        shot: String,
+        /// Revisión de la película sobre la que se propone el cambio.
+        base_revision: String,
+        /// Nuevo recorrido final de la cámara, en centímetros.
+        end_cm: u16,
+        /// Medidas que la comprobación independiente debe reproducir.
+        expected: ExpectedMeasures,
+    },
+}
+
+/// Medidas recomputadas al aplicar un parche, para contrastarlas con las
+/// esperadas. Sin reglas declaradas no hay evidencia de visibilidad y los
+/// campos quedan a `None`: eso nunca cuenta como válido.
+#[derive(Clone, Debug, Serialize, JsonSchema, PartialEq)]
+pub struct ActualMeasures {
+    /// Si el montaje cumple las reglas, si las hay.
+    pub visibility_passed: Option<bool>,
+    /// Fotogramas que incumplen las reglas, si las hay.
+    pub failed_frames: Option<u32>,
+    /// Visibilidad mínima en la revelación, si hay reglas.
+    pub reveal_min_pct: Option<f64>,
+    /// Visibilidad máxima en la ventana oculta, si hay reglas.
+    pub hidden_max_pct: Option<f64>,
+    /// Veredicto de continuidad del corte de entrada.
+    pub continuity_verdict: String,
+    /// Si el corte se certifica bajo la regla aplicada.
+    pub continuity_certified: bool,
+}
+
+/// Desplazamiento interno de un plano junto al corte, reproducido en el
+/// informe de búsqueda sin las muestras completas.
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+pub struct RepairDisplacement {
+    pub from_frame: u32,
+    pub to_frame: u32,
+    pub dx_px: f32,
+    pub dy_px: f32,
+    pub magnitude_px: f32,
+}
+impl From<Displacement> for RepairDisplacement {
+    fn from(d: Displacement) -> Self {
+        Self {
+            from_frame: d.from_frame,
+            to_frame: d.to_frame,
+            dx_px: d.dx_px,
+            dy_px: d.dy_px,
+            magnitude_px: d.magnitude_px,
+        }
+    }
+}
+
+/// Una candidata de cámara del plano reparado, con su descarte si lo hay.
+///
+/// `eligible` solo es verdadero con evidencia suficiente: reglas
+/// declaradas y cumplidas y corte certificado. Un veredicto indeterminado
+/// de continuidad no es válido, aunque los desplazamientos brutos
+/// conserven el sentido.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct RepairCandidate {
+    /// Recorrido final de la cámara probado, en centímetros.
+    pub end_cm: u16,
+    /// Si es el final ya declarado por el plano en la base.
+    pub is_current: bool,
+    /// Si el montaje con esta cámara cumple las reglas (`None` sin reglas).
+    pub visibility_passed: Option<bool>,
+    /// Fotogramas que incumplen las reglas con esta cámara, si las hay.
+    pub failed_frames: Option<u32>,
+    /// Primer incumplimiento, con instante global y local.
+    pub first_failure: Option<FailurePoint>,
+    /// Visibilidad mínima en la revelación, si hay reglas.
+    pub reveal_min_pct: Option<f64>,
+    /// Visibilidad máxima en la ventana oculta, si hay reglas.
+    pub hidden_max_pct: Option<f64>,
+    /// Veredicto de continuidad del corte de entrada.
+    pub continuity_verdict: String,
+    /// Motivo del veredicto indeterminado, si lo hay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuity_reason: Option<&'static str>,
+    /// Si el corte se certifica bajo la regla aplicada.
+    pub continuity_certified: bool,
+    /// Desplazamiento interno del plano anterior.
+    pub displacement_before: Option<RepairDisplacement>,
+    /// Desplazamiento interno del plano reparado junto al corte.
+    pub displacement_after: Option<RepairDisplacement>,
+    /// Producto escalar bruto de ambos desplazamientos: su signo dice si
+    /// los sentidos internos se oponen, aunque sin evidencia suficiente
+    /// el veredicto siga indeterminado.
+    pub raw_dot_px2: Option<f64>,
+    /// Si la candidata satisface visibilidad y unión con evidencia.
+    pub eligible: bool,
+    /// `selected`, `eligible` (válida pero no elegida) o `discarded`.
+    pub disposition: &'static str,
+    /// Código estable del descarte, si la candidata no es válida.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discard_code: Option<&'static str>,
+    /// Detalle legible del descarte, si lo hay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discard_detail: Option<String>,
+}
+
+/// Coordinadas de un fotograma: montaje, plano, local y mundo.
+#[derive(Clone, Debug, Serialize, JsonSchema, PartialEq)]
+pub struct FrameCoords {
+    pub montage_frame: u32,
+    pub shot: String,
+    pub local_frame: u16,
+    pub world_frame: u32,
+}
+
+/// Diagnóstico compacto de la base para el plano reparado: distingue
+/// plano, revisión e instante global y local del primer fallo, sin
+/// muestras ni imágenes. Los dos lados del corte se recuperan con `frame`.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct RepairDiagnosis {
+    /// Plano al que pertenece el primer fallo (o el reparado, si no hay).
+    pub shot: String,
+    /// Revisión de la película diagnosticada.
+    pub base_revision: String,
+    /// Final de cámara declarado por el plano reparado en la base.
+    pub end_cm: u16,
+    /// Fotograma del montaje del primer fallo, si existe.
+    pub montage_frame: Option<u32>,
+    /// Fotograma dentro del plano del primer fallo, si existe.
+    pub local_frame: Option<u16>,
+    /// Fotograma del mundo del primer fallo, si existe.
+    pub world_frame: Option<u32>,
+    /// Motivo del primer fallo, si existe.
+    pub reason: Option<&'static str>,
+    /// Último fotograma del plano anterior al corte.
+    pub cut_before: FrameCoords,
+    /// Primer fotograma del plano reparado tras el corte.
+    pub cut_after: FrameCoords,
+}
+
+/// Conflicto localizado cuando ninguna candidata es válida: ambos planos
+/// se conservan intactos y no se propone parche.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct RepairConflict {
+    /// Plano que se buscó reparar.
+    pub target_shot: String,
+    /// Planos bloqueados, conservados tal cual.
+    pub locked_shots: Vec<String>,
+    /// Todos los planos de la película, sin tocar.
+    pub preserved_shots: Vec<String>,
+    /// Candidatas consideradas y descartadas con su causa.
+    pub candidates_considered: usize,
+}
+
+/// Informe de la búsqueda de reparación del segundo plano.
+///
+/// La búsqueda no escribe la película: trabaja sobre copias y devuelve un
+/// parche tipado o un conflicto localizado. La única propiedad autorizada
+/// del plano destino es `camera_end_cm`.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct RepairReport {
+    /// Identificador del esquema de la búsqueda.
+    pub schema: &'static str,
+    /// Identificador de la película.
+    pub film: String,
+    /// Revisión de la película buscada, sobre la que vale el parche.
+    pub base_revision: String,
+    /// Plano autorizado para reparar.
+    pub target_shot: String,
+    /// Planos bloqueados: no se proponen cambios en ellos.
+    pub locked_shots: Vec<String>,
+    /// Propiedades autorizadas del plano destino.
+    pub authorized_properties: Vec<&'static str>,
+    /// Candidatas probadas, con la causa del descarte de cada una.
+    pub candidates: Vec<RepairCandidate>,
+    /// `proposed`, `already_valid` o `conflict`.
+    pub status: &'static str,
+    /// Parche propuesto, si la búsqueda encontró candidata válida.
+    pub patch: Option<FilmPatch>,
+    /// Diagnóstico compacto de la base en el plano reparado.
+    pub diagnosis: RepairDiagnosis,
+    /// Conflicto localizado, si ninguna candidata es válida.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<RepairConflict>,
+}
+
+/// Resultado de comprobar un parche sobre la base por la vía del informe.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct CheckReport {
+    /// Identificador del esquema de la comprobación.
+    pub schema: &'static str,
+    /// Identificador de la película.
+    pub film: String,
+    /// Revisión de la base comprobada.
+    pub base_revision: String,
+    /// Plano reparado por el parche.
+    pub shot: String,
+    /// Final de cámara aplicado, en centímetros.
+    pub end_cm: u16,
+    /// Si las medidas recomputadas reproducen las esperadas del parche.
+    pub measures_match: bool,
+    /// Si la candidata satisface visibilidad y unión con evidencia.
+    pub selectable: bool,
+    /// Si la comprobación pasa: mismas medidas y candidata válida.
+    pub passed: bool,
+    /// Medidas fijadas por el parche.
+    pub expected: ExpectedMeasures,
+    /// Medidas recomputadas sobre la película parcheada.
+    pub actual: ActualMeasures,
+    /// Primer incumplimiento de la película parcheada, si existe.
+    pub first_failure: Option<FailurePoint>,
+}
+
+/// Nombre estable del veredicto de continuidad.
+fn verdict_name(verdict: CutVerdict) -> &'static str {
+    match verdict {
+        CutVerdict::Preserved => "preserved",
+        CutVerdict::Inverted => "inverted",
+        CutVerdict::Indeterminate => "indeterminate",
+    }
+}
+
+impl Film {
+    /// Revisión de la película completa: código de medición y documento
+    /// serializado, reglas incluidas. Tocar un plano bloqueado, un reloj o
+    /// una regla produce otra revisión y invalida los parches.
+    pub fn revision(&self) -> String {
+        let mut h = blake3::Hasher::new();
+        h.update(b"saiakera:film:v1");
+        h.update(include_bytes!("scene.rs"));
+        h.update(include_bytes!("planner.rs"));
+        h.update(include_bytes!("film.rs"));
+        h.update(&serde_json::to_vec(self).expect("Serialización de película"));
+        h.finalize().to_hex().to_string()
+    }
+
+    /// Regla de continuidad aplicada al buscar: la declarada o, en su
+    /// defecto, conservar la dirección con el umbral por defecto. El
+    /// informe de la película sigue mostrando solo la regla declarada.
+    fn effective_continuity_rule(&self) -> ContinuityRule {
+        self.continuity.unwrap_or(ContinuityRule {
+            preserve_direction: true,
+            min_displacement_px: CUT_DISPLACEMENT_THRESHOLD_PX,
+        })
+    }
+
+    /// Continuidad del corte de entrada al plano `target_idx`.
+    fn continuity_assessment(&self, target_idx: usize) -> Result<CutContinuity, FilmError> {
+        let rule = self.effective_continuity_rule();
+        self.continuity_of(&rule, &self.shots[target_idx - 1], &self.shots[target_idx])
+    }
+
+    /// Evalúa una candidata de cámara del plano destino sobre una copia:
+    /// la película completa no se escribe nunca en la búsqueda.
+    fn repair_candidate(
+        &self,
+        target_idx: usize,
+        end_cm: u16,
+    ) -> Result<RepairCandidate, FilmError> {
+        let mut candidate_film = self.clone();
+        candidate_film.shots[target_idx].camera_end_cm = end_cm;
+        let verdict = match &candidate_film.rules {
+            Some(rules) => Some(candidate_film.evaluate_rules(rules)?),
+            None => None,
+        };
+        let continuity = candidate_film.continuity_assessment(target_idx)?;
+        let raw_dot_px2 = match (
+            &continuity.displacement_before,
+            &continuity.displacement_after,
+        ) {
+            (Some(a), Some(b)) => Some(
+                f64::from(a.dx_px) * f64::from(b.dx_px) + f64::from(a.dy_px) * f64::from(b.dy_px),
+            ),
+            _ => None,
+        };
+        let visibility_passed = verdict.as_ref().map(|v| v.passed);
+        let eligible = visibility_passed == Some(true) && continuity.certified;
+        let (discard_code, discard_detail) = if eligible {
+            (None, None)
+        } else if self.rules.is_none() {
+            (
+                Some("missing_rules"),
+                Some("sin reglas declaradas: no hay evidencia de visibilidad".to_string()),
+            )
+        } else if visibility_passed != Some(true) {
+            let detail = match verdict.as_ref().and_then(|v| v.first_failure.as_ref()) {
+                Some(f) => format!(
+                    "F{} en {} (local {}, mundo {}): {}",
+                    f.montage_frame, f.shot, f.local_frame, f.world_frame, f.reason
+                ),
+                None => "las reglas no se cumplen".to_string(),
+            };
+            (Some("visibility_failed"), Some(detail))
+        } else if continuity.verdict == CutVerdict::Inverted {
+            (
+                Some("direction_inverted"),
+                Some("el desplazamiento interno posterior invierte al anterior".to_string()),
+            )
+        } else {
+            let reason = continuity.reason.unwrap_or("no_certified");
+            let raw = match raw_dot_px2 {
+                Some(dot) if dot < 0.0 => " con desplazamientos internos opuestos (dot<0)",
+                Some(_) => " con desplazamientos internos del mismo signo",
+                None => "",
+            };
+            (
+                Some("direction_not_certified"),
+                Some(format!(
+                    "continuidad {}: el corte no se certifica{raw}",
+                    reason
+                )),
+            )
+        };
+        let failed_frames = verdict.as_ref().map(|v| v.failed_frames);
+        let reveal_min_pct = verdict.as_ref().map(|v| v.reveal_min_pct);
+        let hidden_max_pct = verdict.as_ref().map(|v| v.hidden_max_pct);
+        let first_failure = verdict.and_then(|v| v.first_failure);
+        Ok(RepairCandidate {
+            end_cm,
+            is_current: end_cm == self.shots[target_idx].camera_end_cm,
+            visibility_passed,
+            failed_frames,
+            first_failure,
+            reveal_min_pct,
+            hidden_max_pct,
+            continuity_verdict: verdict_name(continuity.verdict).to_string(),
+            continuity_reason: continuity.reason,
+            continuity_certified: continuity.certified,
+            displacement_before: continuity.displacement_before.map(RepairDisplacement::from),
+            displacement_after: continuity.displacement_after.map(RepairDisplacement::from),
+            raw_dot_px2,
+            eligible,
+            disposition: if eligible { "eligible" } else { "discarded" },
+            discard_code,
+            discard_detail,
+        })
+    }
+
+    /// Busca una cámara para el plano destino sin tocar ningún otro
+    /// campo: ni el plano anterior, ni el reloj del destino (su intervalo
+    /// y su origen en el mundo), ni las reglas. Las candidatas autorizadas
+    /// son los finales declarados más el actual, como en el planificador.
+    pub fn repair(
+        &self,
+        target_shot: &str,
+        candidate_ends_cm: &[u16],
+    ) -> Result<RepairReport, FilmError> {
+        self.validate()?;
+        if candidate_ends_cm.is_empty() || candidate_ends_cm.len() > 24 {
+            return Err(FilmError::new(
+                INVALID_ARGUMENT,
+                "Entre 1 y 24 finales de cámara autorizados",
+            ));
+        }
+        if candidate_ends_cm.iter().any(|&v| v > 900) {
+            return Err(FilmError::new(
+                INVALID_ARGUMENT,
+                "Los finales autorizados están en un carril de 0 a 900 cm",
+            ));
+        }
+        let target_idx = self
+            .shots
+            .iter()
+            .position(|s| s.id == target_shot)
+            .ok_or_else(|| {
+                FilmError::new(
+                    UNKNOWN_REFERENCE,
+                    format!("$.target_shot: el plano {target_shot} no existe en la película"),
+                )
+            })?;
+        if target_idx == 0 {
+            return Err(FilmError::new(
+                INVALID_ARGUMENT,
+                format!("El plano {target_shot} no tiene un corte anterior que reparar"),
+            ));
+        }
+        let current = self.shots[target_idx].camera_end_cm;
+        let ends: BTreeSet<u16> = candidate_ends_cm.iter().copied().chain([current]).collect();
+        let mut candidates = ends
+            .into_iter()
+            .map(|end| self.repair_candidate(target_idx, end))
+            .collect::<Result<Vec<_>, _>>()?;
+        let chosen = candidates
+            .iter()
+            .filter(|c| c.eligible)
+            .min_by_key(|c| (c.end_cm.abs_diff(current), c.end_cm))
+            .map(|c| c.end_cm);
+        let base_revision = self.revision();
+        let (status, patch) = match chosen {
+            None => ("conflict", None),
+            Some(end) if end == current => ("already_valid", None),
+            Some(end) => {
+                let c = candidates
+                    .iter()
+                    .find(|c| c.end_cm == end)
+                    .expect("elegida");
+                let patch = FilmPatch::SetCameraEnd {
+                    shot: target_shot.to_string(),
+                    base_revision: base_revision.clone(),
+                    end_cm: end,
+                    expected: ExpectedMeasures {
+                        visibility_passed: true,
+                        failed_frames: c.failed_frames.expect("elegida con reglas"),
+                        reveal_min_pct: c.reveal_min_pct.expect("elegida con reglas"),
+                        hidden_max_pct: c.hidden_max_pct.expect("elegida con reglas"),
+                        continuity_verdict: c.continuity_verdict.clone(),
+                        continuity_certified: c.continuity_certified,
+                    },
+                };
+                ("proposed", Some(patch))
+            }
+        };
+        if let Some(end) = chosen {
+            for c in &mut candidates {
+                if c.end_cm == end {
+                    c.disposition = "selected";
+                }
+            }
+        }
+        let current_candidate = candidates
+            .iter()
+            .find(|c| c.is_current)
+            .expect("la candidata actual siempre se evalúa");
+        let failure = current_candidate.first_failure.clone();
+        let (shot, montage_frame, local_frame, world_frame, reason) = match &failure {
+            Some(f) => (
+                f.shot.clone(),
+                Some(f.montage_frame),
+                Some(f.local_frame),
+                Some(f.world_frame),
+                Some(f.reason),
+            ),
+            None => (target_shot.to_string(), None, None, None, None),
+        };
+        let before = self.locate(u32::from(self.shots[target_idx - 1].end - 1))?;
+        let after = self.locate(u32::from(self.shots[target_idx].start))?;
+        let coords = |p: &Placement| FrameCoords {
+            montage_frame: p.shot.start as u32 + u32::from(p.local_frame),
+            shot: p.shot.id.clone(),
+            local_frame: p.local_frame,
+            world_frame: p.world_frame,
+        };
+        let locked_shots: Vec<String> = self
+            .shots
+            .iter()
+            .filter(|s| s.id != target_shot)
+            .map(|s| s.id.clone())
+            .collect();
+        let preserved_shots: Vec<String> = self.shots.iter().map(|s| s.id.clone()).collect();
+        let considered = candidates.len();
+        let conflict = (status == "conflict").then(|| RepairConflict {
+            target_shot: target_shot.to_string(),
+            locked_shots: locked_shots.clone(),
+            preserved_shots,
+            candidates_considered: considered,
+        });
+        Ok(RepairReport {
+            schema: "saiakera.repair.v1",
+            film: self.film.clone(),
+            base_revision: base_revision.clone(),
+            target_shot: target_shot.to_string(),
+            locked_shots,
+            authorized_properties: vec![AUTHORIZED_PROPERTY],
+            candidates,
+            status,
+            patch,
+            diagnosis: RepairDiagnosis {
+                shot,
+                base_revision,
+                end_cm: current,
+                montage_frame,
+                local_frame,
+                world_frame,
+                reason,
+                cut_before: coords(&before),
+                cut_after: coords(&after),
+            },
+            conflict,
+        })
+    }
+
+    /// Aplica un parche de reparación tras comprobar que apunta al plano
+    /// autorizado, sobre la revisión vigente y con un final autorizado.
+    /// Cualquier otra cosa se rechaza aunque el documento sea válido.
+    pub fn apply_film_patch(
+        &self,
+        patch: &FilmPatch,
+        authorized_shot: &str,
+        authorized_ends_cm: &[u16],
+    ) -> Result<Film, FilmError> {
+        let FilmPatch::SetCameraEnd {
+            shot,
+            base_revision,
+            end_cm,
+            ..
+        } = patch;
+        if shot != authorized_shot {
+            return Err(FilmError::new(
+                UNAUTHORIZED_SHOT,
+                format!(
+                    "El parche apunta al plano {shot}; solo se puede reparar {authorized_shot}"
+                ),
+            ));
+        }
+        if *base_revision != self.revision() {
+            return Err(FilmError::new(
+                STALE_REVISION,
+                "El parche pertenece a otra revisión de la película",
+            ));
+        }
+        if !authorized_ends_cm.contains(end_cm) {
+            return Err(FilmError::new(
+                END_NOT_ALLOWED,
+                format!("El final {end_cm} cm no está autorizado para {authorized_shot}"),
+            ));
+        }
+        let mut patched = self.clone();
+        let target = patched
+            .shots
+            .iter_mut()
+            .find(|s| &s.id == shot)
+            .ok_or_else(|| {
+                FilmError::new(
+                    UNKNOWN_REFERENCE,
+                    format!("El plano {shot} no existe en la película"),
+                )
+            })?;
+        // Única escritura posible del parche: la cámara del destino.
+        target.camera_end_cm = *end_cm;
+        patched.validate()?;
+        Ok(patched)
+    }
+
+    /// Comprueba un parche por la vía independiente del informe completo:
+    /// aplica sobre la base, revalida y recalcula el veredicto y el corte.
+    pub fn check_film_patch(
+        &self,
+        patch: &FilmPatch,
+        authorized_shot: &str,
+        authorized_ends_cm: &[u16],
+    ) -> Result<CheckReport, FilmError> {
+        let FilmPatch::SetCameraEnd {
+            shot,
+            end_cm,
+            expected,
+            ..
+        } = patch;
+        let patched = self.apply_film_patch(patch, authorized_shot, authorized_ends_cm)?;
+        let target_idx = patched
+            .shots
+            .iter()
+            .position(|s| &s.id == shot)
+            .expect("el parche aplicado nombra un plano existente");
+        if target_idx == 0 {
+            return Err(FilmError::new(
+                INVALID_ARGUMENT,
+                format!("El plano {shot} no tiene un corte anterior que comprobar"),
+            ));
+        }
+        let report = patched.report()?;
+        let continuity = patched.continuity_assessment(target_idx)?;
+        let actual = ActualMeasures {
+            visibility_passed: report.verdict.as_ref().map(|v| v.passed),
+            failed_frames: report.verdict.as_ref().map(|v| v.failed_frames),
+            reveal_min_pct: report.verdict.as_ref().map(|v| v.reveal_min_pct),
+            hidden_max_pct: report.verdict.as_ref().map(|v| v.hidden_max_pct),
+            continuity_verdict: verdict_name(continuity.verdict).to_string(),
+            continuity_certified: continuity.certified,
+        };
+        let recomputed = report.verdict.as_ref().map(|v| ExpectedMeasures {
+            visibility_passed: v.passed,
+            failed_frames: v.failed_frames,
+            reveal_min_pct: v.reveal_min_pct,
+            hidden_max_pct: v.hidden_max_pct,
+            continuity_verdict: actual.continuity_verdict.clone(),
+            continuity_certified: actual.continuity_certified,
+        });
+        let measures_match = recomputed.as_ref() == Some(expected);
+        let selectable = actual.visibility_passed == Some(true) && actual.continuity_certified;
+        Ok(CheckReport {
+            schema: "saiakera.check-film.v1",
+            film: self.film.clone(),
+            base_revision: self.revision(),
+            shot: shot.clone(),
+            end_cm: *end_cm,
+            measures_match,
+            selectable,
+            passed: measures_match && selectable,
+            expected: expected.clone(),
+            actual,
+            first_failure: report.verdict.and_then(|v| v.first_failure),
+        })
+    }
+}
+
+/// Lee los finales autorizados de un argumento `550,506,900`.
+pub fn parse_candidate_ends(text: &str) -> Result<Vec<u16>, FilmError> {
+    if text.trim().is_empty() {
+        return Err(FilmError::new(
+            INVALID_ARGUMENT,
+            "Faltan los finales autorizados",
+        ));
+    }
+    let ends: Result<Vec<u16>, _> = text
+        .split(',')
+        .map(|part| part.trim().parse::<u16>())
+        .collect();
+    let ends = ends.map_err(|_| {
+        FilmError::new(
+            INVALID_ARGUMENT,
+            format!("Los finales {text} no son una lista de centímetros"),
+        )
+    })?;
+    if ends.len() > 24 {
+        return Err(FilmError::new(
+            INVALID_ARGUMENT,
+            "Se permiten hasta 24 finales autorizados",
+        ));
+    }
+    if ends.iter().any(|&v| v > 900) {
+        return Err(FilmError::new(
+            INVALID_ARGUMENT,
+            "Los finales autorizados están en un carril de 0 a 900 cm",
+        ));
+    }
+    Ok(ends)
+}
+
+/// Lee un parche de reparación de un fichero. Un JSON válido que toca un
+/// plano bloqueado, el reloj o una regla no es un parche y se rechaza.
+pub fn load_patch(path: &str) -> Result<FilmPatch, FilmError> {
+    let raw = fs::read(path)
+        .map_err(|e| FilmError::new(INVALID_PATCH, format!("No se puede leer {path}: {e}")))?;
+    serde_json::from_slice(&raw).map_err(|e| {
+        FilmError::new(
+            INVALID_PATCH,
+            format!("El parche no es un parche de reparación: {e}"),
+        )
+    })
+}
+
 /// Lee el número de fotograma de un argumento.
 pub fn parse_frame(text: &str) -> Result<u32, FilmError> {
     text.parse::<u32>().map_err(|_| {
@@ -1468,5 +2149,366 @@ mod tests {
             min_displacement_px: -1.0,
         });
         assert_eq!(f.validate().unwrap_err().code, INVALID_SCENE);
+    }
+
+    /// Ejemplo de reparación: dos planos con reglas y continuidad exigida.
+    fn repara() -> Film {
+        serde_json::from_str(include_str!("../examples/film-repara.json")).unwrap()
+    }
+
+    fn candidata(report: &RepairReport, end_cm: u16) -> &RepairCandidate {
+        report
+            .candidates
+            .iter()
+            .find(|c| c.end_cm == end_cm)
+            .unwrap_or_else(|| panic!("no hay candidata para {end_cm}"))
+    }
+
+    /// SAI-007 AC1: en `film-repara.json` la candidata de 550 cm cumple la
+    /// visibilidad de toda la película (F72 de mundo en B42) pero sus
+    /// desplazamientos internos se oponen a los de A y el corte no se
+    /// certifica: se descarta con esa causa. La de 400 cm ni siquiera
+    /// cumple la visibilidad y falla en F102 (mundo 72, local 42). El
+    /// informe identifica ambas. En la geometría de Puerto ningún final
+    /// de cámara cambia el signo (lo fija el reloj de B, bloqueado) ni
+    /// certifica el corte (la entrada de B queda tapada), así que sin una
+    /// candidata seleccionable la búsqueda devuelve conflicto.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "evalúa candidatas completas en release")]
+    fn ac1_la_visible_que_invierte_se_descarta_con_causa_y_se_identifica() {
+        let f = repara();
+        f.validate().unwrap();
+        let report = f.repair("B", &[400, 550, 900]).unwrap();
+        assert_eq!(report.target_shot, "B");
+        assert_eq!(report.locked_shots, vec!["A".to_string()]);
+        assert_eq!(report.authorized_properties, vec![AUTHORIZED_PROPERTY]);
+        assert_eq!(report.base_revision, f.revision());
+        let visible = candidata(&report, 550);
+        assert_eq!(visible.visibility_passed, Some(true));
+        assert_eq!(visible.continuity_verdict, "indeterminate");
+        assert_eq!(visible.continuity_reason, Some("subject_covered"));
+        assert!(!visible.continuity_certified);
+        assert!(!visible.eligible);
+        assert_eq!(visible.disposition, "discarded");
+        assert_eq!(visible.discard_code, Some("direction_not_certified"));
+        assert!(visible.raw_dot_px2.is_some_and(|d| d < 0.0));
+        assert!(
+            visible
+                .discard_detail
+                .as_deref()
+                .is_some_and(|d| d.contains("opuestos")),
+            "{:?}",
+            visible.discard_detail
+        );
+        let corta = candidata(&report, 400);
+        assert_eq!(corta.visibility_passed, Some(false));
+        assert_eq!(corta.discard_code, Some("visibility_failed"));
+        let fallo = corta.first_failure.as_ref().expect("fallo localizado");
+        assert_eq!(
+            (
+                fallo.montage_frame,
+                fallo.shot.as_str(),
+                fallo.local_frame,
+                fallo.world_frame,
+                fallo.reason
+            ),
+            (102, "B", 42, 72, "occluded")
+        );
+        // Sin candidata con evidencia suficiente no hay parche: conflicto.
+        assert_eq!(report.status, "conflict");
+        assert!(report.patch.is_none());
+        assert!(report.candidates.iter().all(|c| !c.eligible));
+        let conflicto = report.conflict.as_ref().expect("conflicto localizado");
+        assert_eq!(
+            conflicto.preserved_shots,
+            vec!["A".to_string(), "B".to_string()]
+        );
+        assert_eq!(conflicto.locked_shots, vec!["A".to_string()]);
+        assert_eq!(conflicto.candidates_considered, 3);
+        // La base no se ha escrito ni tocado en memoria.
+        assert_eq!(f.shots[0].camera_end_cm, 200);
+        assert_eq!(f.shots[1].camera_end_cm, 400);
+        assert_eq!(f.shots[1].world_origin, 30);
+    }
+
+    /// SAI-007 AC2: con la dirección libre declarada por la dirección, la
+    /// búsqueda propone 550 cm y la comprobación independiente sobre la
+    /// base reproduce las mismas medidas por el informe completo.
+    /// Tocar A, el reloj o la regla se rechaza aunque el documento sea
+    /// válido como JSON.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "evalúa candidatas completas en release")]
+    fn ac2_la_comprobacion_reproduce_las_medidas_y_rechaza_intrusiones() {
+        let mut f = repara();
+        f.continuity.as_mut().unwrap().preserve_direction = false;
+        let antes = serde_json::to_vec(&f).unwrap();
+        let report = f.repair("B", &[400, 550, 900]).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&f).unwrap(),
+            antes,
+            "la búsqueda no escribe"
+        );
+        assert_eq!(report.status, "proposed");
+        let patch = report.patch.clone().expect("parche propuesto");
+        let FilmPatch::SetCameraEnd {
+            shot,
+            base_revision,
+            end_cm,
+            expected,
+        } = &patch;
+        assert_eq!(shot, "B");
+        assert_eq!(base_revision, &f.revision());
+        assert_eq!(*end_cm, 550);
+        assert!(expected.visibility_passed);
+        assert_eq!(expected.failed_frames, 0);
+        assert_eq!(expected.continuity_verdict, "indeterminate");
+        assert!(expected.continuity_certified);
+        let elegida = candidata(&report, 550);
+        assert_eq!(elegida.disposition, "selected");
+        assert_eq!(
+            candidata(&report, 900).disposition,
+            "eligible",
+            "válida pero no elegida"
+        );
+        // Vía independiente: aplicar sobre la base y recalcular con report().
+        let check = f.check_film_patch(&patch, "B", &[400, 550, 900]).unwrap();
+        assert!(check.measures_match, "{check:?}");
+        assert!(check.selectable);
+        assert!(check.passed);
+        assert_eq!(check.actual.visibility_passed, Some(true));
+        assert_eq!(check.actual.reveal_min_pct, Some(expected.reveal_min_pct));
+        let aplicada = f.apply_film_patch(&patch, "B", &[400, 550, 900]).unwrap();
+        assert_eq!(
+            serde_json::to_value(&aplicada.shots[0]).unwrap(),
+            serde_json::to_value(&f.shots[0]).unwrap(),
+            "A intacto"
+        );
+        assert_eq!(aplicada.shots[1].world_origin, f.shots[1].world_origin);
+        assert_eq!(
+            serde_json::to_value(&aplicada.rules).unwrap(),
+            serde_json::to_value(&f.rules).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(aplicada.continuity).unwrap(),
+            serde_json::to_value(f.continuity).unwrap()
+        );
+        assert_eq!(aplicada.shots[1].camera_end_cm, 550);
+        let veredicto = aplicada.report().unwrap().verdict.expect("hay reglas");
+        assert!(veredicto.passed);
+        assert_eq!(veredicto.reveal_min_pct, expected.reveal_min_pct);
+        // Tocar A: el parche apunta a otro plano y se rechaza.
+        let mut sobre_a = patch.clone();
+        let FilmPatch::SetCameraEnd { shot, .. } = &mut sobre_a;
+        *shot = "A".to_string();
+        assert_eq!(
+            f.apply_film_patch(&sobre_a, "B", &[400, 550, 900])
+                .unwrap_err()
+                .code,
+            UNAUTHORIZED_SHOT
+        );
+        // Tocar el reloj o la regla en el documento: otra revisión, parche viejo fuera.
+        let mut reloj = f.clone();
+        reloj.shots[1].world_origin = 31;
+        assert_eq!(
+            reloj
+                .check_film_patch(&patch, "B", &[400, 550, 900])
+                .unwrap_err()
+                .code,
+            STALE_REVISION
+        );
+        let mut regla = f.clone();
+        regla.rules.as_mut().unwrap().min_visible_pct = 91;
+        assert_eq!(
+            regla
+                .check_film_patch(&patch, "B", &[400, 550, 900])
+                .unwrap_err()
+                .code,
+            STALE_REVISION
+        );
+        let mut plano_a = f.clone();
+        plano_a.shots[0].camera_end_cm = 300;
+        assert_eq!(
+            plano_a
+                .check_film_patch(&patch, "B", &[400, 550, 900])
+                .unwrap_err()
+                .code,
+            STALE_REVISION
+        );
+        // Un JSON válido con campos ajenos no es un parche de reparación.
+        let mut json = serde_json::to_value(&patch).unwrap();
+        json["world_origin"] = serde_json::json!(60);
+        assert!(serde_json::from_value::<FilmPatch>(json).is_err());
+        let mut json = serde_json::to_value(&patch).unwrap();
+        json["expected"]["min_visible_pct"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<FilmPatch>(json).is_err());
+        // Final no autorizado, aunque la revisión sea la vigente.
+        let no_autorizado = FilmPatch::SetCameraEnd {
+            shot: "B".to_string(),
+            base_revision: f.revision(),
+            end_cm: 500,
+            expected: expected.clone(),
+        };
+        assert_eq!(
+            f.apply_film_patch(&no_autorizado, "B", &[400, 550, 900])
+                .unwrap_err()
+                .code,
+            END_NOT_ALLOWED
+        );
+    }
+
+    /// SAI-007 AC2: la candidata actual ya válida se conserva sin parche.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "evalúa candidatas completas en release")]
+    fn ac2_una_base_ya_valida_no_recibe_parche() {
+        let mut f = repara();
+        f.continuity.as_mut().unwrap().preserve_direction = false;
+        f.shots[1].camera_end_cm = 550;
+        let report = f.repair("B", &[550, 900]).unwrap();
+        assert_eq!(report.status, "already_valid");
+        assert!(report.patch.is_none());
+        assert!(report.conflict.is_none());
+        assert_eq!(candidata(&report, 550).disposition, "selected");
+    }
+
+    /// SAI-007 AC3: si todas las opciones están bloqueadas (en el corte
+    /// F60 de Puerto ninguna cumple F72) se conservan ambos planos y se
+    /// devuelve un conflicto localizado sin parche. Sin reglas ni
+    /// evidencia tampoco se etiqueta nada como válido.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "evalúa candidatas completas en release")]
+    fn ac3_conflicto_sin_parche_y_sin_evidencia_no_es_valido() {
+        let mut f: Film =
+            serde_json::from_str(include_str!("../examples/film-corte-60.json")).unwrap();
+        f.continuity = Some(ContinuityRule {
+            preserve_direction: true,
+            min_displacement_px: 0.25,
+        });
+        let antes = serde_json::to_vec(&f).unwrap();
+        let report = f.repair("B", &[400, 550, 900]).unwrap();
+        assert_eq!(report.status, "conflict");
+        assert!(report.patch.is_none());
+        assert_eq!(serde_json::to_vec(&f).unwrap(), antes);
+        for c in &report.candidates {
+            assert_eq!(c.discard_code, Some("visibility_failed"), "{c:?}");
+            let fallo = c.first_failure.as_ref().expect("fallo en F72");
+            assert_eq!(
+                (
+                    fallo.montage_frame,
+                    fallo.shot.as_str(),
+                    fallo.local_frame,
+                    fallo.world_frame
+                ),
+                (72, "B", 12, 72)
+            );
+        }
+        let conflicto = report.conflict.as_ref().expect("conflicto localizado");
+        assert_eq!(
+            conflicto.preserved_shots,
+            vec!["A".to_string(), "B".to_string()]
+        );
+        assert_eq!(conflicto.candidates_considered, 3);
+        // Sin reglas declaradas no hay evidencia de visibilidad: conflicto.
+        let sin_reglas = film();
+        let report = sin_reglas.repair("B", &[400, 550]).unwrap();
+        assert_eq!(report.status, "conflict");
+        assert!(report.patch.is_none());
+        for c in &report.candidates {
+            assert_eq!(c.visibility_passed, None);
+            assert!(!c.eligible);
+            assert_eq!(c.discard_code, Some("missing_rules"));
+        }
+    }
+
+    /// SAI-007 AC4: el diagnóstico distingue plano, revisión e instante
+    /// global y local, y el cliente recupera los dos lados del corte con
+    /// consultas `frame` sobre la película parcheada, sin vídeo.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "evalúa candidatas completas en release")]
+    fn ac4_el_diagnostico_localiza_y_el_corte_se_recupera_por_frames() {
+        let mut f = repara();
+        f.continuity.as_mut().unwrap().preserve_direction = false;
+        let report = f.repair("B", &[400, 550, 900]).unwrap();
+        let d = &report.diagnosis;
+        assert_eq!(d.shot, "B");
+        assert_eq!(d.base_revision, f.revision());
+        assert_eq!(d.end_cm, 400);
+        assert_eq!(
+            (d.montage_frame, d.local_frame, d.world_frame, d.reason),
+            (Some(102), Some(42), Some(72), Some("occluded"))
+        );
+        assert_eq!(
+            (
+                d.cut_before.montage_frame,
+                d.cut_before.shot.as_str(),
+                d.cut_before.local_frame,
+                d.cut_before.world_frame
+            ),
+            (59, "A", 59, 59)
+        );
+        assert_eq!(
+            (
+                d.cut_after.montage_frame,
+                d.cut_after.shot.as_str(),
+                d.cut_after.local_frame,
+                d.cut_after.world_frame
+            ),
+            (60, "B", 0, 30)
+        );
+        let bytes = serde_json::to_string(d).unwrap();
+        assert!(bytes.len() < 768, "diagnóstico de {} bytes", bytes.len());
+        assert!(!bytes.contains("samples"), "sin muestras completas");
+        // Los dos lados de la unión, recuperados por frame tras el parche.
+        let patch = report.patch.clone().expect("parche propuesto");
+        let aplicada = f.apply_film_patch(&patch, "B", &[400, 550, 900]).unwrap();
+        let antes = aplicada.query(59).unwrap();
+        let despues = aplicada.query(60).unwrap();
+        assert_eq!((antes.shot.as_str(), antes.local_frame), ("A", 59));
+        assert_eq!((despues.shot.as_str(), despues.local_frame), ("B", 0));
+        assert_eq!(despues.world_frame, 30);
+        let continuity = aplicada
+            .continuity_of(
+                &ContinuityRule {
+                    preserve_direction: false,
+                    min_displacement_px: 0.25,
+                },
+                &aplicada.shots[0],
+                &aplicada.shots[1],
+            )
+            .unwrap();
+        assert_eq!(continuity.samples.len(), 4);
+        // Cada muestra coincide con la consulta frame de su instante.
+        for (sample, montage) in continuity.samples.iter().zip([58u32, 59, 60, 61]) {
+            let frame = aplicada.query(montage).unwrap();
+            assert_eq!(sample.montage_frame, montage);
+            assert_eq!(sample.shot, frame.shot);
+            assert_eq!(sample.local_frame, frame.local_frame);
+            assert_eq!(sample.world_frame, frame.world_frame);
+            assert_eq!(sample.isolated_px, frame.measurement.isolated_px);
+            assert_eq!(sample.visible_px, frame.measurement.visible_px);
+        }
+        assert_eq!(continuity.samples[2].shot, "B");
+        assert_eq!(continuity.samples[2].camera_end_cm, 550);
+        assert_eq!(continuity.samples[1].camera_end_cm, 200);
+    }
+
+    /// Destino desconocido, sin corte anterior o lista imposible: error
+    /// identificable, nunca un conflicto disfrazado de válido.
+    #[test]
+    fn un_destino_o_una_lista_no_autorizados_se_rechazan() {
+        let f = repara();
+        assert_eq!(f.repair("Z", &[550]).unwrap_err().code, UNKNOWN_REFERENCE);
+        assert_eq!(f.repair("A", &[550]).unwrap_err().code, INVALID_ARGUMENT);
+        assert_eq!(f.repair("B", &[]).unwrap_err().code, INVALID_ARGUMENT);
+        assert_eq!(f.repair("B", &[901]).unwrap_err().code, INVALID_ARGUMENT);
+        assert_eq!(
+            f.repair("B", &[400; 25]).unwrap_err().code,
+            INVALID_ARGUMENT
+        );
+        assert_eq!(parse_candidate_ends("550,900").unwrap(), vec![550, 900]);
+        assert_eq!(parse_candidate_ends("").unwrap_err().code, INVALID_ARGUMENT);
+        assert_eq!(
+            parse_candidate_ends("550,").unwrap_err().code,
+            INVALID_ARGUMENT
+        );
     }
 }
