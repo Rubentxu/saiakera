@@ -46,6 +46,14 @@ export CARGO_TARGET_DIR="$PWD/target"
 export TMPDIR="$CARGO_TARGET_DIR/.tmp"
 mkdir -p "$TMPDIR"
 
+# build.rs embeds the git HEAD as the build revision. Cargo may
+# reuse a cached binary built at an older HEAD when only
+# non-package files (scripts, docs) changed since, which would
+# mislabel the candidate. Touching build.rs (mtime only, content
+# unchanged) forces the build script — and thus the revision —
+# to refresh on every packaging run.
+touch build.rs
+
 TARGET_ARG=""
 OUT_DIR="dist"
 while [ $# -gt 0 ]; do
