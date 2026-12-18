@@ -1,0 +1,14 @@
+# Cinematic project framework — staged delivery
+
+Status: candidate, runtime NOT_RUN. The project is the authority; the skill interprets; the engine verifies; the director approves.
+
+1. Local composition: versioned project manifest, typed references, bounded reads, deterministic compilation to existing rehearsal JSON. No new dependencies.
+2. Context: expose selected scene, referenced definitions, revision and unknowns. Keep identity separate from instance state.
+3. Continuity: structural checks first; narrative state transitions, protected takes, impact and explicit proposals are follow-up work. Do not equate geometry with narrative.
+4. Skill: progressive discovery, infer reversible choices, ask on material ambiguity, preserve approved work.
+5. Academy: migrate one vertical slice then remaining lessons, verify actual render and user pilot.
+6. Distribution: package native command after API review, reuse existing release workflow.
+
+Acceptance: missing references and duplicate actor IDs fail; no silent overrides; same input produces same output; legacy examples unchanged; compiled rehearsal validated by existing engine. Future work: typed assets, environments, props, actions, styles, state transitions and package licensing. No registry or database required.
+
+Planning authority remains saiakera-home. This document describes architecture, not a second tracker. Reconcile tasks through official Backlog.md CLI before execution; no task IDs invented.
