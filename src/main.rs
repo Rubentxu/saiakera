@@ -1,6 +1,7 @@
 mod diagnose;
 mod film;
 mod lab;
+mod modulos;
 mod planner;
 mod render;
 mod scene;
@@ -28,12 +29,13 @@ fn run() -> Result<bool, Box<dyn Error>> {
             "diagnose": schemars::schema_for!(diagnose::Report),
             "diagnose_error": schemars::schema_for!(diagnose::ErrorResponse),
             "film": schemars::schema_for!(film::Film),
+            "modulos": schemars::schema_for!(modulos::Ensamblaje),
         }))?;
         return Ok(true);
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | inspect ESCENA | plan ESCENA | check ESCENA PARCHE | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F"
+            "saiakera schema | inspect ESCENA | plan ESCENA | check ESCENA PARCHE | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ]"
         );
         return Ok(true);
     }
@@ -44,6 +46,12 @@ fn run() -> Result<bool, Box<dyn Error>> {
         let f = film::load(&args[1])?;
         emit(&f.report()?)?;
         return Ok(true);
+    }
+    if command == "modulos" {
+        let opts = modulos::parse(&args[1..])?;
+        let report = modulos::run(&opts)?;
+        emit(&report)?;
+        return Ok(report.measurement.passed);
     }
     if command == "frame" {
         if args.len() != 3 {
@@ -126,7 +134,10 @@ fn main() -> std::process::ExitCode {
                 Some(d) => json!(d),
                 None => match e.downcast_ref::<film::FilmError>() {
                     Some(f) => json!(f),
-                    None => json!({"error": e.to_string()}),
+                    None => match e.downcast_ref::<modulos::MontajeError>() {
+                        Some(m) => json!(m),
+                        None => json!({"error": e.to_string()}),
+                    },
                 },
             };
             eprintln!("{}", value);
