@@ -55,6 +55,879 @@
     "title": "AcceptReport",
     "type": "object"
   },
+  "autorizacion_informe": {
+    "$defs": {
+      "DenegacionPublica": {
+        "additionalProperties": false,
+        "description": "Denegación tal como sale en el informe público (solo códigos).",
+        "properties": {
+          "cliente_id": {
+            "description": "Cliente declarado.",
+            "type": "string"
+          },
+          "fecha": {
+            "description": "Fecha inyectada del intento.",
+            "type": "string"
+          },
+          "motivo": {
+            "description": "Código estable del motivo.",
+            "type": "string"
+          },
+          "operacion_id": {
+            "description": "Operación afectada, si la había.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "fecha",
+          "cliente_id",
+          "motivo"
+        ],
+        "type": "object"
+      },
+      "Importe": {
+        "additionalProperties": false,
+        "description": "Importe exacto con su unidad declarada: nunca un número pelado.\nLa cantidad es un entero de la unidad (`creditos`, la unidad que\ndeclare la oferta); sin unidad no hay importe utilizable.",
+        "properties": {
+          "cantidad": {
+            "description": "Cantidad entera en la unidad declarada.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unidad": {
+            "description": "Unidad exacta del importe (p. ej. `creditos`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cantidad",
+          "unidad"
+        ],
+        "type": "object"
+      },
+      "MaterialAutorizado": {
+        "additionalProperties": false,
+        "description": "Un material autorizado: identificador declarado, su hash Blake3\nen hex minúsculas y su tamaño en bytes. Los bytes en sí nunca\nsuben a ningún sitio; lo autorizado es exactamente este hash.",
+        "properties": {
+          "blake3_hex": {
+            "description": "Hash Blake3 del material autorizado (64 hex minúsculas).",
+            "type": "string"
+          },
+          "identificador": {
+            "description": "Identificador declarado del material.",
+            "type": "string"
+          },
+          "tamano_bytes": {
+            "description": "Tamaño del material en bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "identificador",
+          "blake3_hex",
+          "tamano_bytes"
+        ],
+        "type": "object"
+      },
+      "OperacionPublica": {
+        "additionalProperties": false,
+        "description": "Operación tal como sale en el informe público: sin la cuenta\nen claro (solo su huella opaca) y sin textos libres.",
+        "properties": {
+          "base_revision": {
+            "description": "Revisión base declarada.",
+            "type": "string"
+          },
+          "calidad_final": {
+            "description": "Calidad final cotizada.",
+            "type": "string"
+          },
+          "cuenta_destino_ref": {
+            "description": "Huella opaca de la cuenta de destino (nunca el valor).",
+            "type": "string"
+          },
+          "estado": {
+            "description": "Estado actual como nombre estable.",
+            "type": "string"
+          },
+          "importe_reservado": {
+            "$ref": "#/$defs/Importe",
+            "description": "Importe reservado, con unidad."
+          },
+          "materiales": {
+            "description": "Materiales autorizados (identificador, hash y tamaño).",
+            "items": {
+              "$ref": "#/$defs/MaterialAutorizado"
+            },
+            "type": "array"
+          },
+          "operacion_id": {
+            "description": "Id de la operación.",
+            "type": "string"
+          },
+          "permiso_envio": {
+            "description": "Si el perfil tenía permiso de envío.",
+            "type": "boolean"
+          },
+          "prompt_id": {
+            "description": "Identidad del prompt cotizado (identificador, no texto).",
+            "type": "string"
+          },
+          "referencias": {
+            "description": "Referencias cotizadas, en su orden declarado.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resolucion": {
+            "description": "Resolución cotizada como texto (`1920x1080`).",
+            "type": "string"
+          },
+          "trabajo_id": {
+            "description": "Trabajo declarado.",
+            "type": "string"
+          },
+          "vigencia": {
+            "$ref": "#/$defs/Vigencia",
+            "description": "Ventana de vigencia."
+          }
+        },
+        "required": [
+          "operacion_id",
+          "trabajo_id",
+          "base_revision",
+          "prompt_id",
+          "referencias",
+          "resolucion",
+          "calidad_final",
+          "materiales",
+          "importe_reservado",
+          "estado",
+          "vigencia",
+          "permiso_envio",
+          "cuenta_destino_ref"
+        ],
+        "type": "object"
+      },
+      "Vigencia": {
+        "additionalProperties": false,
+        "description": "Ventana de vigencia declarada, ambos extremos inclusive.",
+        "properties": {
+          "desde": {
+            "description": "Primer día de vigencia (`AAAA-MM-DD`).",
+            "type": "string"
+          },
+          "hasta": {
+            "description": "Último día de vigencia (`AAAA-MM-DD`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "desde",
+          "hasta"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Informe público del almacén: qué campos son públicos (todo lo\nanterior) y cuáles opacos (la cuenta, solo su huella; los\ntextos libres de cancelación no salen). Sin secretos.",
+    "properties": {
+      "comprometido": {
+        "$ref": "#/$defs/Importe",
+        "description": "Comprometido ahora."
+      },
+      "denegaciones": {
+        "description": "Denegaciones públicas.",
+        "items": {
+          "$ref": "#/$defs/DenegacionPublica"
+        },
+        "type": "array"
+      },
+      "disponible": {
+        "$ref": "#/$defs/Importe",
+        "description": "Tope menos comprometido."
+      },
+      "operaciones": {
+        "description": "Operaciones públicas enmascaradas.",
+        "items": {
+          "$ref": "#/$defs/OperacionPublica"
+        },
+        "type": "array"
+      },
+      "schema": {
+        "description": "Esquema del informe.",
+        "type": "string"
+      },
+      "tope": {
+        "$ref": "#/$defs/Importe",
+        "description": "Tope declarado."
+      }
+    },
+    "required": [
+      "schema",
+      "tope",
+      "comprometido",
+      "disponible",
+      "operaciones",
+      "denegaciones"
+    ],
+    "title": "InformePublico",
+    "type": "object"
+  },
+  "autorizacion_intencion": {
+    "$defs": {
+      "IdentidadCotizada": {
+        "additionalProperties": false,
+        "description": "Identidad de lo cotizado: aquello a lo que la oferta quedó ligada.\nCambiar cualquiera de estos datos invalida la oferta anterior\n(otra resolución, edición del prompt, cambio de referencia o de\ncalidad) y exige una oferta nueva, nunca reutilizar importes.",
+        "properties": {
+          "calidad_final": {
+            "description": "Calidad final cotizada, como etiqueta declarada (`1080p`).",
+            "type": "string"
+          },
+          "prompt_id": {
+            "description": "Identidad declarada del prompt cotizado (identificador u\nopaco; nunca el texto del prompt, que no sube a ningún sitio).",
+            "type": "string"
+          },
+          "referencias": {
+            "description": "Identificadores de las referencias usadas, en el orden\ndeclarado: la comparación es sensible al conjunto y al orden.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resolucion": {
+            "$ref": "#/$defs/ResolucionCotizada",
+            "description": "Resolución cotizada."
+          }
+        },
+        "required": [
+          "resolucion",
+          "prompt_id",
+          "referencias",
+          "calidad_final"
+        ],
+        "type": "object"
+      },
+      "Importe": {
+        "additionalProperties": false,
+        "description": "Importe exacto con su unidad declarada: nunca un número pelado.\nLa cantidad es un entero de la unidad (`creditos`, la unidad que\ndeclare la oferta); sin unidad no hay importe utilizable.",
+        "properties": {
+          "cantidad": {
+            "description": "Cantidad entera en la unidad declarada.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unidad": {
+            "description": "Unidad exacta del importe (p. ej. `creditos`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cantidad",
+          "unidad"
+        ],
+        "type": "object"
+      },
+      "MaterialAutorizado": {
+        "additionalProperties": false,
+        "description": "Un material autorizado: identificador declarado, su hash Blake3\nen hex minúsculas y su tamaño en bytes. Los bytes en sí nunca\nsuben a ningún sitio; lo autorizado es exactamente este hash.",
+        "properties": {
+          "blake3_hex": {
+            "description": "Hash Blake3 del material autorizado (64 hex minúsculas).",
+            "type": "string"
+          },
+          "identificador": {
+            "description": "Identificador declarado del material.",
+            "type": "string"
+          },
+          "tamano_bytes": {
+            "description": "Tamaño del material en bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "identificador",
+          "blake3_hex",
+          "tamano_bytes"
+        ],
+        "type": "object"
+      },
+      "ResolucionCotizada": {
+        "additionalProperties": false,
+        "description": "Resolución declarada, en píxeles: el mismo par que\n`peticion::Resolucion`, repetido porque este incremento no cablea\nmódulos entre sí (ver cabecera).",
+        "properties": {
+          "alto": {
+            "description": "Alto en píxeles.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ancho": {
+            "description": "Ancho en píxeles.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ancho",
+          "alto"
+        ],
+        "type": "object"
+      },
+      "Vigencia": {
+        "additionalProperties": false,
+        "description": "Ventana de vigencia declarada, ambos extremos inclusive.",
+        "properties": {
+          "desde": {
+            "description": "Primer día de vigencia (`AAAA-MM-DD`).",
+            "type": "string"
+          },
+          "hasta": {
+            "description": "Último día de vigencia (`AAAA-MM-DD`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "desde",
+          "hasta"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "La intención exacta de trabajo a la que queda ligada una\nautorización. Cualquier cambio en cualquier campo (revisión,\nidentidad cotizada, hashes de material, importe, cuenta de\ndestino o vigencia) deriva otra intención y exige autorización\nnueva: la anterior no se reutiliza ni se actualiza en silencio.\n`permiso_envio` es del perfil, no de la identidad: no entra en\nla derivación del `operacion_id`.",
+    "properties": {
+      "base_revision": {
+        "description": "Revisión base declarada (como dato: `Plan::base_revision`\nde `planner`, volcada por quien tenga el plan).",
+        "type": "string"
+      },
+      "cuenta_destino_id": {
+        "description": "Cuenta de destino como identificador opaco declarado.\nNunca una credencial; en informes viaja solo su huella.",
+        "type": "string"
+      },
+      "identidad_cotizada": {
+        "$ref": "#/$defs/IdentidadCotizada",
+        "description": "Identidad cotizada de `presupuesto` (SAI-032), reutilizada."
+      },
+      "importe": {
+        "$ref": "#/$defs/Importe",
+        "description": "Coste exacto con unidad declarada: lo que se reserva."
+      },
+      "materiales": {
+        "description": "Materiales autorizados; se normalizan por identificador\nantes de derivar el id y de guardarse.",
+        "items": {
+          "$ref": "#/$defs/MaterialAutorizado"
+        },
+        "type": "array"
+      },
+      "permiso_envio": {
+        "description": "Permiso de envío del perfil que autoriza. Sin permiso se\npuede reservar, pero el envío se deniega sin transmitir.",
+        "type": "boolean"
+      },
+      "trabajo_id": {
+        "description": "Identificador del trabajo (un trabajo, una reserva activa).",
+        "type": "string"
+      },
+      "vigencia": {
+        "$ref": "#/$defs/Vigencia",
+        "description": "Ventana de vigencia de esta intención."
+      }
+    },
+    "required": [
+      "trabajo_id",
+      "base_revision",
+      "identidad_cotizada",
+      "materiales",
+      "importe",
+      "cuenta_destino_id",
+      "vigencia",
+      "permiso_envio"
+    ],
+    "title": "IdentidadIntencion",
+    "type": "object"
+  },
+  "autorizacion_libro": {
+    "$defs": {
+      "AsientoLibro": {
+        "additionalProperties": false,
+        "description": "Asiento del libro: prueba auditable de cada movimiento.",
+        "properties": {
+          "cliente_id": {
+            "description": "Cliente declarado que lo ejecutó.",
+            "type": "string"
+          },
+          "fecha": {
+            "description": "Fecha inyectada del movimiento.",
+            "type": "string"
+          },
+          "importe": {
+            "$ref": "#/$defs/Importe",
+            "description": "Importe del movimiento, con unidad."
+          },
+          "operacion_id": {
+            "description": "Operación afectada.",
+            "type": "string"
+          },
+          "secuencia": {
+            "description": "Secuencia creciente en el libro.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tipo": {
+            "$ref": "#/$defs/TipoAsiento",
+            "description": "Tipo del movimiento."
+          }
+        },
+        "required": [
+          "secuencia",
+          "tipo",
+          "operacion_id",
+          "importe",
+          "fecha",
+          "cliente_id"
+        ],
+        "type": "object"
+      },
+      "Denegacion": {
+        "additionalProperties": false,
+        "description": "Denegación registrada: intentos que no transmitieron ni\nreservaron nada nuevo (saldo, permiso, vigencia, cancelación\nsobre estado no cancelable). Solo códigos, nunca secretos.",
+        "properties": {
+          "cliente_id": {
+            "description": "Cliente declarado que lo intentó.",
+            "type": "string"
+          },
+          "fecha": {
+            "description": "Fecha inyectada del intento denegado.",
+            "type": "string"
+          },
+          "motivo": {
+            "description": "Código estable del motivo (`sin_permiso_envio`, …).",
+            "type": "string"
+          },
+          "operacion_id": {
+            "description": "Operación afectada, si la había.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "fecha",
+          "cliente_id",
+          "motivo"
+        ],
+        "type": "object"
+      },
+      "EstadoOperacion": {
+        "description": "Estado de una operación en la máquina declarada en la cabecera.",
+        "oneOf": [
+          {
+            "const": "reservada",
+            "description": "Reservada contra el tope, aún no enviada (o reintentable).",
+            "type": "string"
+          },
+          {
+            "const": "enviada_incierta",
+            "description": "Enviada y aceptada por el doble, sin respuesta recibida:\nincierta, sigue contando contra el tope (AC2).",
+            "type": "string"
+          },
+          {
+            "const": "confirmada",
+            "description": "Confirmada por el doble o conciliada: cargo único aplicado.",
+            "type": "string"
+          },
+          {
+            "const": "rechazada_proveedor",
+            "description": "El doble la rechazó al conciliar: terminal, ya liberada.",
+            "type": "string"
+          },
+          {
+            "const": "cancelada",
+            "description": "Cancelada explícitamente desde `Reservada`: liberada.",
+            "type": "string"
+          },
+          {
+            "const": "invalidada",
+            "description": "Sustituida por una intención nueva del mismo trabajo: liberada.",
+            "type": "string"
+          }
+        ]
+      },
+      "EventoOperacion": {
+        "additionalProperties": false,
+        "description": "Un evento del historial de una operación (codes, sin textos libres).",
+        "properties": {
+          "cliente_id": {
+            "description": "Cliente declarado que ejecutó la operación.",
+            "type": "string"
+          },
+          "fecha": {
+            "description": "Fecha inyectada del evento.",
+            "type": "string"
+          },
+          "motivo": {
+            "description": "Motivo declarado (solo lo lleva la cancelación explícita;\nel informe público omite los textos libres, ver cabecera).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tipo": {
+            "description": "Código estable del evento (`autorizada`, `envio_timeout`, …).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tipo",
+          "fecha",
+          "cliente_id"
+        ],
+        "type": "object"
+      },
+      "IdentidadCotizada": {
+        "additionalProperties": false,
+        "description": "Identidad de lo cotizado: aquello a lo que la oferta quedó ligada.\nCambiar cualquiera de estos datos invalida la oferta anterior\n(otra resolución, edición del prompt, cambio de referencia o de\ncalidad) y exige una oferta nueva, nunca reutilizar importes.",
+        "properties": {
+          "calidad_final": {
+            "description": "Calidad final cotizada, como etiqueta declarada (`1080p`).",
+            "type": "string"
+          },
+          "prompt_id": {
+            "description": "Identidad declarada del prompt cotizado (identificador u\nopaco; nunca el texto del prompt, que no sube a ningún sitio).",
+            "type": "string"
+          },
+          "referencias": {
+            "description": "Identificadores de las referencias usadas, en el orden\ndeclarado: la comparación es sensible al conjunto y al orden.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resolucion": {
+            "$ref": "#/$defs/ResolucionCotizada",
+            "description": "Resolución cotizada."
+          }
+        },
+        "required": [
+          "resolucion",
+          "prompt_id",
+          "referencias",
+          "calidad_final"
+        ],
+        "type": "object"
+      },
+      "IdentidadIntencion": {
+        "additionalProperties": false,
+        "description": "La intención exacta de trabajo a la que queda ligada una\nautorización. Cualquier cambio en cualquier campo (revisión,\nidentidad cotizada, hashes de material, importe, cuenta de\ndestino o vigencia) deriva otra intención y exige autorización\nnueva: la anterior no se reutiliza ni se actualiza en silencio.\n`permiso_envio` es del perfil, no de la identidad: no entra en\nla derivación del `operacion_id`.",
+        "properties": {
+          "base_revision": {
+            "description": "Revisión base declarada (como dato: `Plan::base_revision`\nde `planner`, volcada por quien tenga el plan).",
+            "type": "string"
+          },
+          "cuenta_destino_id": {
+            "description": "Cuenta de destino como identificador opaco declarado.\nNunca una credencial; en informes viaja solo su huella.",
+            "type": "string"
+          },
+          "identidad_cotizada": {
+            "$ref": "#/$defs/IdentidadCotizada",
+            "description": "Identidad cotizada de `presupuesto` (SAI-032), reutilizada."
+          },
+          "importe": {
+            "$ref": "#/$defs/Importe",
+            "description": "Coste exacto con unidad declarada: lo que se reserva."
+          },
+          "materiales": {
+            "description": "Materiales autorizados; se normalizan por identificador\nantes de derivar el id y de guardarse.",
+            "items": {
+              "$ref": "#/$defs/MaterialAutorizado"
+            },
+            "type": "array"
+          },
+          "permiso_envio": {
+            "description": "Permiso de envío del perfil que autoriza. Sin permiso se\npuede reservar, pero el envío se deniega sin transmitir.",
+            "type": "boolean"
+          },
+          "trabajo_id": {
+            "description": "Identificador del trabajo (un trabajo, una reserva activa).",
+            "type": "string"
+          },
+          "vigencia": {
+            "$ref": "#/$defs/Vigencia",
+            "description": "Ventana de vigencia de esta intención."
+          }
+        },
+        "required": [
+          "trabajo_id",
+          "base_revision",
+          "identidad_cotizada",
+          "materiales",
+          "importe",
+          "cuenta_destino_id",
+          "vigencia",
+          "permiso_envio"
+        ],
+        "type": "object"
+      },
+      "Importe": {
+        "additionalProperties": false,
+        "description": "Importe exacto con su unidad declarada: nunca un número pelado.\nLa cantidad es un entero de la unidad (`creditos`, la unidad que\ndeclare la oferta); sin unidad no hay importe utilizable.",
+        "properties": {
+          "cantidad": {
+            "description": "Cantidad entera en la unidad declarada.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unidad": {
+            "description": "Unidad exacta del importe (p. ej. `creditos`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cantidad",
+          "unidad"
+        ],
+        "type": "object"
+      },
+      "MaterialAutorizado": {
+        "additionalProperties": false,
+        "description": "Un material autorizado: identificador declarado, su hash Blake3\nen hex minúsculas y su tamaño en bytes. Los bytes en sí nunca\nsuben a ningún sitio; lo autorizado es exactamente este hash.",
+        "properties": {
+          "blake3_hex": {
+            "description": "Hash Blake3 del material autorizado (64 hex minúsculas).",
+            "type": "string"
+          },
+          "identificador": {
+            "description": "Identificador declarado del material.",
+            "type": "string"
+          },
+          "tamano_bytes": {
+            "description": "Tamaño del material en bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "identificador",
+          "blake3_hex",
+          "tamano_bytes"
+        ],
+        "type": "object"
+      },
+      "Operacion": {
+        "additionalProperties": false,
+        "description": "Registro persistente de una operación autorizada: identidad\ncompleta de la intención, importe reservado y estado.",
+        "properties": {
+          "base_id": {
+            "description": "Id base determinista del que deriva toda generación.",
+            "type": "string"
+          },
+          "estado": {
+            "$ref": "#/$defs/EstadoOperacion",
+            "description": "Estado actual en la máquina declarada."
+          },
+          "historial": {
+            "description": "Historial de eventos de la operación.",
+            "items": {
+              "$ref": "#/$defs/EventoOperacion"
+            },
+            "type": "array"
+          },
+          "identidad": {
+            "$ref": "#/$defs/IdentidadIntencion",
+            "description": "Identidad completa de la intención autorizada."
+          },
+          "importe_reservado": {
+            "$ref": "#/$defs/Importe",
+            "description": "Importe reservado contra el tope (igual a `identidad.importe`)."
+          },
+          "operacion_id": {
+            "description": "Id de la generación (`op-…` o `op-…-g2` tras una terminal).",
+            "type": "string"
+          },
+          "respuesta_aplicada": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RespuestaProveedor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Respuesta ya aplicada, si la confirmación/rechazo se aplicó."
+          }
+        },
+        "required": [
+          "operacion_id",
+          "base_id",
+          "identidad",
+          "importe_reservado",
+          "estado",
+          "historial"
+        ],
+        "type": "object"
+      },
+      "ResolucionCotizada": {
+        "additionalProperties": false,
+        "description": "Resolución declarada, en píxeles: el mismo par que\n`peticion::Resolucion`, repetido porque este incremento no cablea\nmódulos entre sí (ver cabecera).",
+        "properties": {
+          "alto": {
+            "description": "Alto en píxeles.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ancho": {
+            "description": "Ancho en píxeles.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ancho",
+          "alto"
+        ],
+        "type": "object"
+      },
+      "RespuestaProveedor": {
+        "additionalProperties": false,
+        "description": "Respuesta del proveedor falso sobre una operación. Su\n`respuesta_id` es lo que hace la conciliación idempotente:\naplicar la misma respuesta dos veces es un no-op declarado.",
+        "properties": {
+          "operacion_id": {
+            "description": "Operación sobre la que responde.",
+            "type": "string"
+          },
+          "respuesta_id": {
+            "description": "Identificador de esta respuesta (único por envío aceptado).",
+            "type": "string"
+          },
+          "resultado": {
+            "$ref": "#/$defs/ResultadoProveedor",
+            "description": "Resultado declarado de la respuesta."
+          }
+        },
+        "required": [
+          "respuesta_id",
+          "operacion_id",
+          "resultado"
+        ],
+        "type": "object"
+      },
+      "ResultadoProveedor": {
+        "description": "Resultado que el doble puede devolver sobre una operación.",
+        "oneOf": [
+          {
+            "const": "confirmada",
+            "description": "La operación quedó confirmada una sola vez.",
+            "type": "string"
+          },
+          {
+            "const": "rechazada",
+            "description": "La operación fue rechazada; su reserva se libera al conciliar.",
+            "type": "string"
+          }
+        ]
+      },
+      "TipoAsiento": {
+        "description": "Tipo de asiento del libro: solo dinero (reserva/liberación/confirmación).",
+        "oneOf": [
+          {
+            "const": "reserva",
+            "description": "Se reservó el importe contra el tope.",
+            "type": "string"
+          },
+          {
+            "const": "liberacion",
+            "description": "Se liberó el importe (cancelar, invalidar o rechazo conciliado).",
+            "type": "string"
+          },
+          {
+            "const": "confirmacion",
+            "description": "La reserva se convirtió en cargo confirmado (una sola vez).",
+            "type": "string"
+          }
+        ]
+      },
+      "Vigencia": {
+        "additionalProperties": false,
+        "description": "Ventana de vigencia declarada, ambos extremos inclusive.",
+        "properties": {
+          "desde": {
+            "description": "Primer día de vigencia (`AAAA-MM-DD`).",
+            "type": "string"
+          },
+          "hasta": {
+            "description": "Último día de vigencia (`AAAA-MM-DD`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "desde",
+          "hasta"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "El libro completo persistido: tope declarado, operaciones,\ndenegaciones y asientos. Es lo que sobrevive a un reinicio.",
+    "properties": {
+      "asientos": {
+        "description": "Movimientos de dinero, en secuencia.",
+        "items": {
+          "$ref": "#/$defs/AsientoLibro"
+        },
+        "type": "array"
+      },
+      "denegaciones": {
+        "description": "Intentos denegados registrados.",
+        "items": {
+          "$ref": "#/$defs/Denegacion"
+        },
+        "type": "array"
+      },
+      "operaciones": {
+        "description": "Operaciones autorizadas, en orden de creación.",
+        "items": {
+          "$ref": "#/$defs/Operacion"
+        },
+        "type": "array"
+      },
+      "schema": {
+        "description": "Esquema del libro.",
+        "type": "string"
+      },
+      "tope": {
+        "$ref": "#/$defs/Importe",
+        "description": "Tope (saldo autorizado) declarado al abrir el almacén."
+      }
+    },
+    "required": [
+      "schema",
+      "tope",
+      "operaciones",
+      "denegaciones",
+      "asientos"
+    ],
+    "title": "LibroSimulado",
+    "type": "object"
+  },
   "brief": {
     "$defs": {
       "Preference": {
