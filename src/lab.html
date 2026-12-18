@@ -21,6 +21,10 @@ button,summary{font:inherit;cursor:pointer}button{background:#1b292f;color:var(-
 #choices button{padding:9px 5px}#choices button[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:700}
 #outcome{font-size:18px;font-weight:600;margin-top:15px}#verdict{color:var(--ink);font-weight:600;font-size:18px;border-left:3px solid var(--line);padding-left:12px}#choices button small{display:block;padding:3px 0 0;font-size:11px;line-height:1.2;color:var(--muted)}pre{padding:16px;background:#1a2930;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:6px;font-size:14px;color:var(--pass)}
 summary{font-weight:600;margin-bottom:14px}strong{color:var(--ink)}footer{display:flex;justify-content:space-between;gap:20px}
+#compare h3{font-size:17px;margin:18px 0 6px}#affected-shots{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.chip{border:1px solid var(--line);border-radius:999px;padding:4px 10px;font:12px ui-monospace,monospace;color:var(--muted)}.chip.hit{border-color:var(--base);color:var(--base)}
+#unions{width:100%;border-collapse:collapse;font-size:14px;margin-top:6px}#unions th,#unions td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left}#unions td.hit{color:var(--base);font-weight:600}
+#samples{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:10px;margin-top:10px}#samples button{padding:6px;text-align:left}#samples button[aria-pressed=true]{outline:2px solid var(--pass)}#samples img{border-radius:3px;margin-bottom:6px}
+#sample-detail{border-left:3px solid var(--pass);padding:10px 12px;margin-top:14px;background:#16232a;white-space:pre-line;font-variant-numeric:tabular-nums}#reuse{margin-top:14px}
 @media(max-width:670px){.pair{gap:10px}figcaption{flex-wrap:wrap;font-size:13px}figcaption b{font-size:18px}small{font-size:11px}.test{grid-template-columns:1fr;gap:12px}#time{margin-left:0}nav{gap:8px}button{font-size:13px;padding:8px}header{font-size:10px;letter-spacing:1px}footer{flex-wrap:wrap}#play{min-width:100px}}
 </style>
 <main>
@@ -48,6 +52,16 @@ summary{font-weight:600;margin-bottom:14px}strong{color:var(--ink)}footer{displa
 <figure><img id="probe" alt="Alternativa en el primer fotograma de la revelación"><figcaption id="cap"></figcaption></figure>
 </div>
 </section>
+<section id="compare" hidden>
+<h2>Comparación entre tomas</h2>
+<p id="compare-summary"></p>
+<h3>Planos afectados</h3><div id="affected-shots"></div>
+<h3>Uniones</h3><table id="unions"><thead><tr><th>Corte</th><th>Antes</th><th>Después</th><th>Estado</th></tr></thead><tbody></tbody></table>
+<h3>Muestras</h3><p>Pulsa una muestra para ver su revisión, plano, instante y diferencia de medida frente a la otra toma.</p>
+<div id="samples"></div>
+<div id="sample-detail" aria-live="polite"></div>
+<p id="reuse"></p>
+</section>
 <details open><summary>El parche que recibe el agente</summary>
 <p>El único cambio permitido aquí es el extremo del carril. El verificador comprueba la revisión de partida y vuelve a medir cada fotograma antes de aceptar la propuesta.</p>
 <pre id="patch"></pre>
@@ -61,7 +75,64 @@ summary{font-weight:600;margin-bottom:14px}strong{color:var(--ink)}footer{displa
 </main>
 <script>
 const data=/*PAYLOAD*/;
-const {b,before,after,plan}=data, $=id=>document.getElementById(id);
+const $=id=>document.getElementById(id);
+function renderCompare(c){
+ const fmt=(n,d=1)=>n.toFixed(d).replace('.',','), pct=n=>fmt(n)+' %';
+ const show=(id,s)=>$(id).textContent=s, src=v=>'data:image/jpeg;base64,'+v;
+ const kinds={first_failure:'Primer fallo',valid_neighbor:'Vecino válido',cut:'Unión'};
+ const verdicts={preserved:'conservado',inverted:'invertido',indeterminate:'indeterminado'};
+ const revLabel=r=>r==='before'?'antes':'después';
+ $('compare').hidden=false;
+ document.querySelector('h1').textContent='¿Qué cambia entre las dos tomas?';
+ ['goal','verdict'].forEach(id=>$(id).style.display='none');
+ document.querySelector('.pair').style.display='none';
+ document.querySelector('nav[aria-label="Reproducción"]').style.display='none';
+ $('graph').style.display='none';$('frame').style.display='none';
+ document.querySelector('.legend').style.display='none';
+ document.querySelectorAll('section:not(#compare),details').forEach(el=>el.style.display='none');
+ show('meta',c.film+' · comparación de tomas');
+ show('hash','Antes '+c.before_revision.slice(0,12)+' · Después '+c.after_revision.slice(0,12));
+ const resumen=v=>v?(v.passed?'cumple las reglas':'falla en '+v.failed_frames+' fotogramas'+(v.first_failure?' (primero en F'+v.first_failure.montage_frame+', '+v.first_failure.shot+': '+v.first_failure.reason+')':'') ):'sin reglas declaradas';
+ show('compare-summary','La revisión anterior '+resumen(c.verdict_before)+'; la posterior '+resumen(c.verdict_after)+'.');
+ const fmtDelta=n=>(n>0?'+':n<0?'−':'')+fmt(Math.abs(n))+' %';
+ const chip=(texto,hit)=>{const el=document.createElement('span');el.className=hit?'chip hit':'chip';el.textContent=texto;$('affected-shots').append(el);};
+ const huella=f=>f?f.slice(0,12):'—';
+ const afectados=c.shots.filter(s=>c.affected_shots.includes(s.id)), intactos=c.shots.filter(s=>!c.affected_shots.includes(s.id));
+ if(afectados.length)afectados.forEach(s=>chip(s.id+' · cámara '+(s.camera_before??'—')+' → '+(s.camera_after??'—')+' cm · huella '+huella(s.fingerprint_before)+' → '+huella(s.fingerprint_after),true));
+ else chip('Ningún plano afectado',false);
+ intactos.forEach(s=>chip(s.id+' · sin cambios · huella '+huella(s.fingerprint_before),false));
+ const estado=(v,r,cert)=>v?verdicts[v]+(r?' ('+r+')':'')+' · '+(cert?'certificado':'no certificado'):'no evaluada';
+ const tbody=document.querySelector('#unions tbody');
+ for(const u of c.cuts){
+   const tr=document.createElement('tr'), celdas=[u.from+' → '+u.to,estado(u.verdict_before,u.reason_before,u.certified_before),estado(u.verdict_after,u.reason_after,u.certified_after),u.affected?'afectada':'sin cambios'];
+   celdas.forEach((texto,i)=>{const td=document.createElement('td');td.textContent=texto;if(i===3&&u.affected)td.className='hit';tr.append(td);});
+   tbody.append(tr);
+ }
+ const box=$('samples');
+ function detalle(s){
+   show('sample-detail',
+     kinds[s.kind]+' · revisión '+revLabel(s.revision)+' ('+s.revision_hash.slice(0,12)+')\n'+
+     'Plano '+s.shot+' · instante F'+s.montage_frame+' de montaje (local '+s.local_frame+', mundo '+s.world_frame+') · '+fmt(s.montage_seconds,2)+' s\n'+
+     'Medida: '+s.measurement.visible_px+' / '+s.measurement.isolated_px+' px ('+pct(s.visible_pct)+')'+(s.reason?' · incumple: '+s.reason:' · válido en su revisión')+'\n'+
+     'Diferencia después − antes en este instante: '+(s.delta_visible_px>0?'+':'')+s.delta_visible_px+' px visibles, '+fmtDelta(s.delta_visible_pct)+' de silueta.');
+ }
+ c.samples.forEach(s=>{
+   const btn=document.createElement('button');
+   btn.dataset.revision=s.revision;btn.dataset.revisionHash=s.revision_hash;btn.dataset.shot=s.shot;
+   btn.dataset.montageFrame=s.montage_frame;btn.dataset.localFrame=s.local_frame;btn.dataset.worldFrame=s.world_frame;
+   btn.dataset.deltaVisiblePct=s.delta_visible_pct;btn.dataset.deltaVisiblePx=s.delta_visible_px;
+   btn.setAttribute('aria-pressed','false');
+   const img=document.createElement('img');img.src=src(s.image);img.alt=kinds[s.kind]+' en '+s.shot+' F'+s.montage_frame;btn.append(img);
+   const cap=document.createElement('small');cap.textContent=kinds[s.kind]+' · '+revLabel(s.revision)+' · '+s.shot+' · F'+s.montage_frame;btn.append(cap);
+   btn.onclick=()=>{[...box.children].forEach(el=>el.setAttribute('aria-pressed','false'));btn.setAttribute('aria-pressed','true');detalle(s);};
+   box.append(btn);
+ });
+ const inicial=c.samples.findIndex(s=>s.kind==='first_failure');
+ if(box.children.length)box.children[inicial>=0?inicial:0].click();
+ show('reuse','Reutilización: '+c.reused_frames+' fotogramas conservan su medida e imagen sin recalcular; '+c.computed_frames+' se calculan de nuevo en la revisión posterior.');
+}
+if(data.compare){renderCompare(data.compare);}else{
+const {b,before,after,plan}=data;
 const fmt=(n,d=1)=>n.toFixed(d).replace('.',','), pct=n=>fmt(n)+' %', m=x=>fmt(x/100,2)+' m';
 const show=(id,s)=>$(id).textContent=s, src=v=>'data:image/jpeg;base64,'+v;
 const reasons={early_reveal:'Se ve demasiado pronto',occluded:'El pilar tapa la sonda',too_small:'La sonda ocupa muy poco espacio',out_of_view:'Fuera de campo',clipped:'Silueta recortada'};
@@ -137,5 +208,6 @@ function test(i){
 list.forEach((v,i)=>{const el=document.createElement('button');el.textContent=m(v.end_cm);if(!v.passed&&v.first_failure){const s=document.createElement('small');s.textContent='F '+v.first_failure[0];el.append(s)}el.onclick=()=>test(i);$('choices').append(el)});
 const losers=list.filter(c=>!c.passed).sort((a,b)=>a.failed_frames-b.failed_frames);
 test(list.indexOf(losers[0]??list[0]));seek(firstFrame);
+}
 </script>
 </html>
