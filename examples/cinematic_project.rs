@@ -8,16 +8,30 @@ const MAX_BYTES: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Project { version: u32, characters: BTreeMap<String, Character> }
+struct Project {
+    version: u32,
+    characters: BTreeMap<String, Character>,
+    #[serde(default)]
+    props: BTreeMap<String, Character>,
+    #[serde(default)]
+    cameras: BTreeMap<String, saiakera::modules::Camera>,
+}
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Character { size: [f64; 3], description: String }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Composition { rehearsal: Value, actors: Vec<Actor> }
+struct Composition {
+    rehearsal: Value,
+    actors: Vec<Actor>,
+    #[serde(default)]
+    props: Vec<Actor>,
+    #[serde(default)]
+    camera_refs: BTreeMap<String, String>,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Actor { id: String, character: String, position: [f64; 3], trajectory: Option<Value> }
+struct Actor { id: String, #[serde(alias = "prop")] character: String, position: [f64; 3], trajectory: Option<Value> }
 
 fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let mut bytes = Vec::new();
@@ -36,15 +50,28 @@ fn compose(project: &Project, composition: Composition) -> Result<Value> {
         let id = instance.get("id").and_then(Value::as_str).ok_or("missing instance id")?;
         if !ids.insert(id.to_owned()) { return Err(format!("duplicate instance: {id}").into()); }
     }
-    for actor in composition.actors {
+    for (actor, catalog) in composition.actors.into_iter().map(|a| (a, &project.characters))
+        .chain(composition.props.into_iter().map(|a| (a, &project.props))) {
         if actor.id.is_empty() || !ids.insert(actor.id.clone()) { return Err(format!("invalid or duplicate actor: {}", actor.id).into()); }
-        let character = project.characters.get(&actor.character)
+        let character = catalog.get(&actor.character)
             .ok_or_else(|| format!("unknown character: {}", actor.character))?;
         if character.size.iter().any(|v| !v.is_finite() || *v <= 0.0) ||
             actor.position.iter().any(|v| !v.is_finite()) { return Err("invalid actor geometry".into()); }
         let mut instance = serde_json::json!({"id": actor.id, "form":"box", "size":character.size, "position":actor.position});
         if let Some(trajectory) = actor.trajectory { instance["trajectory"] = trajectory; }
         instances.push(instance);
+    }
+    if !composition.camera_refs.is_empty() {
+        let cameras = rehearsal.get_mut("cameras").and_then(Value::as_array_mut)
+            .ok_or("missing rehearsal cameras")?;
+        for (shot, reference) in composition.camera_refs {
+            let camera = project.cameras.get(&reference)
+                .ok_or_else(|| format!("unknown camera: {reference}"))?;
+            let entry = cameras.iter_mut().find(|entry| entry.get("id").and_then(Value::as_str) == Some(shot.as_str()))
+                .ok_or_else(|| format!("unknown camera shot: {shot}"))?;
+            if entry.get("camera").is_some() { return Err(format!("camera override is ambiguous: {shot}").into()); }
+            entry["camera"] = serde_json::to_value(camera)?;
+        }
     }
     // Existing engine remains the authority for rehearsal semantics.
     let typed: saiakera::modules::rehearsal::Rehearsal = serde_json::from_value(rehearsal.clone())?;
@@ -54,6 +81,23 @@ fn compose(project: &Project, composition: Composition) -> Result<Value> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 3 && args[0] == "--context" {
+        let project = read::<Project>(&PathBuf::from(&args[1]))?;
+        let composition = read::<Composition>(&PathBuf::from(&args[2]))?;
+        let characters: BTreeMap<_, _> = composition.actors.iter().map(|a| {
+            (a.character.clone(), project.characters.get(&a.character))
+        }).collect();
+        let props: BTreeMap<_, _> = composition.props.iter().map(|a| {
+            (a.character.clone(), project.props.get(&a.character))
+        }).collect();
+        let cameras: BTreeMap<_, _> = composition.camera_refs.iter().map(|(shot, id)| {
+            (shot.clone(), serde_json::json!({"reference":id,"definition":project.cameras.get(id)}))
+        }).collect();
+        let report = serde_json::json!({"status":"declared","characters":characters,"props":props,"cameras":cameras,
+            "narrative_state":"unknown","validation":"not_run"});
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if args.len() != 3 { return Err("usage: cinematic_project PROJECT.json COMPOSITION.json OUTPUT.json".into()); }
     let project = read::<Project>(&PathBuf::from(&args[0]))?;
     let composition = read::<Composition>(&PathBuf::from(&args[1]))?;
@@ -70,16 +114,16 @@ mod tests {
     use super::*;
     #[test]
     fn rejects_unknown_character() {
-        let project = Project { version: 1, characters: BTreeMap::new() };
+        let project = Project { version: 1, characters: BTreeMap::new(), props: BTreeMap::new(), cameras: BTreeMap::new() };
         let composition = Composition { rehearsal: serde_json::json!({"scene":{"instances":[]}}),
-            actors: vec![Actor { id:"actor".into(), character:"missing".into(), position:[0.0;3], trajectory:None }] };
+            actors: vec![Actor { id:"actor".into(), character:"missing".into(), position:[0.0;3], trajectory:None }], props:vec![], camera_refs:BTreeMap::new() };
         assert!(compose(&project, composition).unwrap_err().to_string().contains("unknown character"));
     }
     #[test]
     fn rejects_duplicate_actor() {
-        let project = Project { version: 1, characters: BTreeMap::new() };
+        let project = Project { version: 1, characters: BTreeMap::new(), props: BTreeMap::new(), cameras: BTreeMap::new() };
         let composition = Composition { rehearsal: serde_json::json!({"scene":{"instances":[{"id":"actor"}]}}),
-            actors: vec![Actor { id:"actor".into(), character:"missing".into(), position:[0.0;3], trajectory:None }] };
+            actors: vec![Actor { id:"actor".into(), character:"missing".into(), position:[0.0;3], trajectory:None }], props:vec![], camera_refs:BTreeMap::new() };
         assert!(compose(&project, composition).unwrap_err().to_string().contains("duplicate actor"));
     }
 }
