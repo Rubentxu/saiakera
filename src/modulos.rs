@@ -25,6 +25,10 @@ use std::error::Error;
 use std::fmt;
 use std::fs;
 
+/// Ensayo completo en 3D editable (SAI-014): escena con trayectorias,
+/// montaje de intervalos y cámara por plano hasta MP4 con manifiesto.
+pub mod ensayo;
+
 /// Identificador del esquema de la escena editable.
 pub const SCHEMA: &str = "saiakera.modulos.v1";
 
@@ -1730,6 +1734,14 @@ pub struct Report {
     pub appearance: AppearanceReport,
     /// Legibilidad de las lentes en esta vista previa.
     pub legibility: Legibilidad,
+    /// Ensayo generado cuando se pidió `--ensayo` (SAI-014); ausente en la
+    /// vista previa de siempre. En ese modo `measurement` sigue siendo la
+    /// medida geométrica de la vista previa, pero su `passed` integra el
+    /// veredicto de continuidad del ensayo: es la única señal de salida que
+    /// consume `main`, que no se toca en esta ola; el detalle va en
+    /// `ensayo.cortes` y `ensayo.avisos`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ensayo: Option<ensayo::EnsayoReport>,
 }
 
 /// Argumentos del comando `modulos`.
@@ -1750,17 +1762,24 @@ pub struct Options {
     /// Fotograma del reloj del mundo a muestrear (SAI-012); sin él se
     /// usa la pose estática v1.
     pub fotograma: Option<u32>,
+    /// Destino del MP4 del ensayo completo (SAI-014); con él la escena es
+    /// un documento de ensayo y no se combina con `--preview`, `--move` ni
+    /// `--fotograma`.
+    pub ensayo: Option<String>,
 }
 
 /// Lee los argumentos del comando `modulos`.
 ///
 /// `ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista neutra|noche-azul]
 /// [--niebla 0..1] [--ambar R,G,B] [--semilla N] [--instante S]
-/// [--agua-simple] [--legibilidad] [--fotograma N]`. Sin opciones de apariencia la vista es
+/// [--agua-simple] [--legibilidad] [--fotograma N] [--ensayo DESTINO.mp4]`. Sin opciones de apariencia la vista es
 /// la neutra sin efectos de siempre. La vista de noche prepone niebla 0.35 y
 /// agua simplificada salvo que se pidan otras explícitamente. `--fotograma`
 /// (SAI-012) muestrea las trayectorias en ese fotograma del reloj del mundo
-/// y no se combina con `--move`, que desplaza la pose estática.
+/// y no se combina con `--move`, que desplaza la pose estática. `--ensayo`
+/// (SAI-014) lee un documento de ensayo en lugar de una escena, codifica el
+/// MP4 completo con su manifiesto y no se combina con `--preview`, `--move`
+/// ni `--fotograma`.
 pub fn parse(args: &[String]) -> Result<Options, MontajeError> {
     let mut scene: Option<String> = None;
     let mut preview: Option<String> = None;
@@ -1771,6 +1790,7 @@ pub fn parse(args: &[String]) -> Result<Options, MontajeError> {
     let mut agua_explicita = false;
     let mut legibilidad = false;
     let mut fotograma: Option<u32> = None;
+    let mut ensayo: Option<String> = None;
     let mut rest = args.iter();
     // Valor de una opción `--nombre VALOR` o `--nombre=VALOR`.
     macro_rules! valor_de {
@@ -1858,6 +1878,9 @@ pub fn parse(args: &[String]) -> Result<Options, MontajeError> {
                     format!("El fotograma {valor} no es un entero mayor o igual que 0"),
                 )
             })?);
+        } else if arg == "--ensayo" || arg.starts_with("--ensayo=") {
+            let inline = arg.strip_prefix("--ensayo=");
+            ensayo = Some(valor_de!("--ensayo", inline));
         } else if scene.is_none() {
             scene = Some(arg.clone());
         } else {
@@ -1884,6 +1907,13 @@ pub fn parse(args: &[String]) -> Result<Options, MontajeError> {
             "--fotograma y --move no se combinan: el fotograma ya fija la pose",
         ));
     }
+    if ensayo.is_some() && (preview.is_some() || move_id.is_some() || fotograma.is_some()) {
+        return Err(MontajeError::sin_ruta(
+            INVALID_ARGUMENT,
+            "--ensayo no se combina con --preview, --move ni --fotograma: \
+             el ensayo ya fija destino, poses y recorrido completo",
+        ));
+    }
     let scene = scene.ok_or_else(|| MontajeError::sin_ruta(INVALID_ARGUMENT, "Falta la escena"))?;
     Ok(Options {
         scene,
@@ -1893,6 +1923,7 @@ pub fn parse(args: &[String]) -> Result<Options, MontajeError> {
         appearance,
         legibilidad,
         fotograma,
+        ensayo,
     })
 }
 
@@ -1965,19 +1996,44 @@ fn parse_desplazamiento(texto: &str) -> Result<(String, [f32; 3]), MontajeError>
 }
 
 /// Lee la escena, la resuelve, escribe la vista previa y devuelve el informe.
+///
+/// Con `--ensayo` (SAI-014) la ruta es un documento de ensayo: se codifica
+/// el MP4 completo con su manifiesto y el resto del informe describe la
+/// escena embebida en su pose estática, como siempre.
 pub fn run(opts: &Options) -> Result<Report, MontajeError> {
-    let raw = fs::read(&opts.scene).map_err(|e| {
-        MontajeError::sin_ruta(
-            INVALID_SCENE,
-            format!("No se puede leer {}: {e}", opts.scene),
-        )
-    })?;
-    let mut escena: Ensamblaje = serde_json::from_slice(&raw).map_err(|e| {
-        MontajeError::sin_ruta(
-            INVALID_SCENE,
-            format!("La escena no cumple el contrato: {e}"),
-        )
-    })?;
+    let (mut escena, ensayo_report) = match &opts.ensayo {
+        Some(destino) => {
+            let raw = fs::read(&opts.scene).map_err(|e| {
+                MontajeError::sin_ruta(
+                    INVALID_SCENE,
+                    format!("No se puede leer {}: {e}", opts.scene),
+                )
+            })?;
+            let doc: ensayo::Ensayo = serde_json::from_slice(&raw).map_err(|e| {
+                MontajeError::sin_ruta(
+                    INVALID_SCENE,
+                    format!("El documento de ensayo no cumple el contrato: {e}"),
+                )
+            })?;
+            let informe = ensayo::generar(&doc, destino, &opts.appearance)?;
+            (doc.escena, Some(informe))
+        }
+        None => {
+            let raw = fs::read(&opts.scene).map_err(|e| {
+                MontajeError::sin_ruta(
+                    INVALID_SCENE,
+                    format!("No se puede leer {}: {e}", opts.scene),
+                )
+            })?;
+            let escena: Ensamblaje = serde_json::from_slice(&raw).map_err(|e| {
+                MontajeError::sin_ruta(
+                    INVALID_SCENE,
+                    format!("La escena no cumple el contrato: {e}"),
+                )
+            })?;
+            (escena, None)
+        }
+    };
     escena.validate()?;
     let move_applied = match &opts.move_id {
         None => None,
@@ -2011,7 +2067,7 @@ pub fn run(opts: &Options) -> Result<Report, MontajeError> {
     // La vista previa se muestrea en u = 0, como siempre: para una cámara
     // fija es su única posición y viajando es el extremo inicial declarado.
     let camara = camara_en(&escena.camera, &resueltas, 0.0)?;
-    let (imagen, measurement, legibility) = dibujar_con(
+    let (imagen, mut measurement, legibility) = dibujar_con(
         &resueltas,
         &camara,
         &escena.road,
@@ -2019,6 +2075,12 @@ pub fn run(opts: &Options) -> Result<Report, MontajeError> {
         &opts.appearance,
         opts.legibilidad,
     );
+    // En modo ensayo, `passed` integra el veredicto de continuidad: es la
+    // única señal de salida que consume `main` (solo lectura en esta ola).
+    // El detalle reproducible va en `ensayo.cortes` y `ensayo.avisos`.
+    if let Some(informe) = &ensayo_report {
+        measurement.passed = measurement.passed && informe.passed;
+    }
     let preview = match &opts.preview {
         None => None,
         Some(path) => {
@@ -2095,6 +2157,7 @@ pub fn run(opts: &Options) -> Result<Report, MontajeError> {
             legibilidad_marcada: opts.legibilidad,
         },
         legibility,
+        ensayo: ensayo_report,
     })
 }
 
