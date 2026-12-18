@@ -1,39 +1,39 @@
-//! Pista guía PCM de pulsos en las uniones del montaje (SAI-015).
+//! PCM guide track of pulses at the montage joins (SAI-015).
 //!
-//! Formato elegido: WAV PCM `s16le`, 48 kHz, estéreo, escrito por este
-//! módulo sin invocar FFmpeg, red ni créditos. Es la opción que conserva
-//! la muestra exacta: un códec como AAC añade retardo de codificación y
-//! desplazaría el onset, así que la pista nunca se muxa dentro del MP4;
-//! `guide --sonido` la publica como fichero hermano `<guía>.sound.wav`.
-//! Ambos canales llevan el mismo pulso (compatible con mono al mezclar).
+//! Chosen format: WAV PCM `s16le`, 48 kHz, stereo, written by this
+//! module without invoking FFmpeg, network or credits. It is the option that keeps
+//! the exact sample: a codec such as AAC adds coding delay and
+//! would shift the onset, so the track is never muxed inside the MP4;
+//! `guide --sound` publishes it as a sibling file `<guide>.sound.wav`.
+//! Both channels carry the same pulse (mono-compatible when mixed).
 //!
-//! Las marcas son fotogramas del reloj de montaje, ancladas al fotograma
-//! global y no al índice de ningún evento: editar un corte no las mueve.
-//! Sin fichero de marcas se toman los inicios de plano salvo el primero
-//! (los cortes del montaje). Con `--marcas` mandan las del fichero JSON:
-//! una lista `[576, 720]` o un objeto `{"marks": [576, 720]}`. Editar ese
-//! fichero (mover o borrar una entrada) regenera la pista completa y solo
-//! cambia la ventana del pulso editado; el resto queda muestra a muestra.
+//! Marks are frames of the montage clock, anchored to the global
+//! frame and not to any event index: editing a cut does not move them.
+//! Without a marks file, the starts of each shot except the first are used
+//! (the montage cuts). With `--marks`, the JSON file's marks rule:
+//! a list `[576, 720]` or an object `{"marks": [576, 720]}`. Editing that
+//! file (moving or deleting an entry) regenerates the full track and only
+//! changes the edited pulse window; the rest stays sample by sample.
 //!
-//! Política de redondeo fotograma → muestra (decisión central de
-//! SAI-015): `round_half_even(frame * 48000 * denominador / numerador)`
-//! calculado en `u128` con la fracción exacta de `film::FrameRate`, de
-//! forma independiente por marca y sin flotantes ni acumulación entre
-//! eventos. El empate exacto en `.5` cae en la muestra par más cercana
-//! (mitad-par): es insesgado sobre muchas marcas y determinista. Como
-//! cada marca se calcula desde su fotograma global, el error de redondeo
-//! de una nunca se arrastra a las siguientes (sin deriva); a `30000/1001`
-//! el fotograma 99999 cae en 160158398 aunque sumar el incremento
-//! redondeado (1602 por fotograma) daría 160198398. La duración total en
-//! muestras aplica la misma política al número total de fotogramas. Con
-//! una tasa entera el resultado es exacto: a 24 fps, F576 → 1152000 y
+//! Frame → sample rounding policy (central decision of
+//! SAI-015): `round_half_even(frame * 48000 * denominator / numerator)`
+//! computed in `u128` with the exact `film::FrameRate` fraction,
+//! independently per mark and with no floats or accumulation between
+//! events. An exact tie at `.5` falls to the nearest even sample
+//! (half-even): unbiased over many marks and deterministic. Because
+//! each mark is computed from its global frame, its rounding error
+//! never carries over to the next ones (no drift); at `30000/1001`
+//! frame 99999 lands on 160158398 although adding the rounded
+//! increment (1602 per frame) would give 160198398. The total duration in
+//! samples applies the same policy to the total frame count. With
+//! an integer rate the result is exact: at 24 fps, F576 → 1152000 and
 //! F720 → 1440000.
 //!
-//! Cada pulso dura 960 muestras (20 ms): portadora cuadrada de 1 kHz con
-//! decaimiento lineal en aritmética entera, cuyo primer valor es la
-//! amplitud máxima (24000). El inicio es por tanto inequívoco en la
-//! muestra declarada, sin buscar un umbral. Si dos pulsos se solapan
-//! suman y se saturan a `i16`; un pulso que asoma al final se trunca.
+//! Each pulse lasts 960 samples (20 ms): a 1 kHz square carrier with
+//! linear decay in integer arithmetic, whose first value is the
+//! maximum amplitude (24000). The start is therefore unambiguous at
+//! the declared sample, with no threshold search. If two pulses overlap
+//! they add and saturate to `i16`; a pulse reaching past the end is truncated.
 use crate::film::{self, Film, FrameRate, TimeFraction};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -43,37 +43,37 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// Identificador del esquema del informe de sonido.
+/// Identifier of the sound report schema.
 pub const SCHEMA: &str = "saiakera.sound.v1";
-/// Muestras por segundo de la pista PCM.
+/// Samples per second of the PCM track.
 pub const SAMPLE_RATE: u32 = 48_000;
-/// Canales de la pista PCM (ambos idénticos).
+/// Channels of the PCM track (both identical).
 pub const CHANNELS: u16 = 2;
-/// Bits por muestra (PCM con signo `s16le`).
+/// Bits per sample (signed PCM `s16le`).
 pub const BITS_PER_SAMPLE: u16 = 16;
-/// Duración de cada pulso en muestras (20 ms a 48 kHz).
+/// Duration of each pulse in samples (20 ms at 48 kHz).
 pub const PULSE_LEN_SAMPLES: u64 = 960;
-/// Declaración machine-readable de la política de redondeo.
+/// Machine-readable declaration of the rounding policy.
 pub const ROUNDING_POLICY: &str = "round_half_even_exact_rational";
-/// El destino ya existe y no se toca.
+/// The destination already exists and is not touched.
 pub const DESTINATION_EXISTS: &str = "destination_exists";
-/// El fichero de marcas no cumple el formato o trae repetidas.
+/// The marks file does not match the format or contains duplicates.
 pub const INVALID_MARKS: &str = "invalid_marks";
-/// Una marca cae fuera del montaje (`[0, frames)` en fotogramas).
+/// A mark falls outside the montage (`[0, frames)` in frames).
 pub const MARK_OUT_OF_RANGE: &str = "mark_out_of_range";
-/// Fallo de entrada/salida al publicar la pista.
+/// I/O failure when publishing the track.
 pub const IO_ERROR: &str = "io_error";
 
 const PULSE_AMPLITUDE: i32 = 24_000;
-/// Medio periodo de la portadora de 1 kHz a 48 kHz, en muestras.
+/// Half period of the 1 kHz carrier at 48 kHz, in samples.
 const PULSE_HALF_PERIOD: u64 = 24;
 
-/// Error de sonido con código estable para el cliente.
+/// Sound error with a stable code for the client.
 #[derive(Debug, Clone)]
 pub struct SoundError {
-    /// Código estable, legible sin interpretar texto humano.
+    /// Stable code, readable without interpreting human text.
     pub code: &'static str,
-    /// Explicación para la persona que lee el error.
+    /// Explanation for the person reading the error.
     pub message: String,
 }
 impl SoundError {
@@ -115,65 +115,65 @@ fn film_err(e: film::FilmError) -> SoundError {
     SoundError::new(e.code, e.message)
 }
 
-/// Marca ya resuelta: fotograma de montaje y su muestra exacta de inicio.
+/// Mark already resolved: montage frame and its exact start sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct ResolvedMark {
-    /// Fotograma del montaje declarado.
+    /// Declared montage frame.
     pub frame: u32,
-    /// Muestra por canal en la que empieza el pulso.
+    /// Per-channel sample where the pulse starts.
     pub sample: u64,
 }
 
-/// Informe del comando `sonido`: la pista publicada y su listado de eventos.
+/// Report of the `sound` command: the published track and its event listing.
 #[derive(Clone, Debug, Serialize)]
 pub struct SoundReport {
-    /// Identificador del esquema de sonido.
+    /// Sound schema identifier.
     pub schema: &'static str,
-    /// Identificador de la película.
+    /// Film identifier.
     pub film: String,
-    /// Ruta de la pista WAV publicada.
+    /// Path of the published WAV track.
     pub track: String,
-    /// Tasa de fotogramas racional efectiva del montaje.
+    /// Effective rational frame rate of the montage.
     pub frame_rate: FrameRate,
-    /// Muestras por segundo de la pista.
+    /// Samples per second of the track.
     pub sample_rate: u32,
-    /// Canales de la pista.
+    /// Channels of the track.
     pub channels: u16,
-    /// Bits por muestra.
+    /// Bits per sample.
     pub bits_per_sample: u16,
-    /// Fotogramas del montaje.
+    /// Frames of the montage.
     pub frames: u32,
-    /// Muestras por canal de la pista completa (duración redondeada).
+    /// Samples per channel of the full track (rounded duration).
     pub samples_per_channel: u64,
-    /// Duración exacta del montaje en segundos fraccionarios.
+    /// Exact duration of the montage in fractional seconds.
     pub duration: TimeFraction,
-    /// Procedencia de las marcas: `cuts` o `file:<ruta>`.
+    /// Provenance of the marks: `cuts` or `file:<path>`.
     pub marks_source: String,
-    /// Política de redondeo fotograma → muestra aplicada.
+    /// Frame → sample rounding policy applied.
     pub rounding_policy: &'static str,
-    /// Duración de cada pulso en muestras.
+    /// Duration of each pulse in samples.
     pub pulse_length_samples: u64,
-    /// Listado de eventos, en orden de fotograma.
+    /// Event listing, in frame order.
     pub events: Vec<SoundEvent>,
 }
 
-/// Evento del listado: una marca con su muestra y su plano.
+/// Listing event: a mark with its sample and its shot.
 #[derive(Clone, Debug, Serialize)]
 pub struct SoundEvent {
-    /// Fotograma del montaje declarado.
+    /// Declared montage frame.
     pub frame: u32,
-    /// Muestra por canal en la que empieza el pulso.
+    /// Per-channel sample where the pulse starts.
     pub sample: u64,
-    /// Plano del montaje al que pertenece el fotograma.
+    /// Montage shot the frame belongs to.
     pub shot: String,
 }
 
-/// Muestra por canal en la que empieza el fotograma `frame`.
+/// Per-channel sample where frame `frame` starts.
 ///
-/// Aritmética exacta en `u128`: `frame * 48000 * denominador /
-/// numerador`, redondeada al entero más próximo con empate a la muestra
-/// par (`round_half_even`). Sin flotantes y sin estado entre llamadas:
-/// dos marcas con el mismo fotograma siempre caen en la misma muestra.
+/// Exact arithmetic in `u128`: `frame * 48000 * denominator /
+/// numerator`, rounded to the nearest integer with ties to the even
+/// sample (`round_half_even`). No floats and no state between calls:
+/// two marks with the same frame always land on the same sample.
 pub fn sample_at_frame(rate: FrameRate, frame: u64) -> u64 {
     let numerator =
         u128::from(frame) * u128::from(SAMPLE_RATE) * u128::from(rate.denominator.max(1));
@@ -189,13 +189,13 @@ pub fn sample_at_frame(rate: FrameRate, frame: u64) -> u64 {
     u64::try_from(rounded).unwrap_or(u64::MAX)
 }
 
-/// Muestras por canal de una pista de `frames` fotogramas a esta tasa:
-/// la misma política aplicada al total, nunca la suma de incrementos.
+/// Samples per channel of a track of `frames` frames at this rate:
+/// the same policy applied to the total, never the sum of increments.
 pub fn total_samples_per_channel(rate: FrameRate, frames: u32) -> u64 {
     sample_at_frame(rate, u64::from(frames))
 }
 
-/// Ordena las marcas y rechaza duplicadas y las que salen del montaje.
+/// Sorts the marks and rejects duplicates and those outside the montage.
 pub fn resolve_marks(marks: &[u32], frames: u32) -> Result<Vec<u32>, SoundError> {
     let mut sorted: Vec<u32> = marks.to_vec();
     sorted.sort_unstable();
@@ -203,7 +203,7 @@ pub fn resolve_marks(marks: &[u32], frames: u32) -> Result<Vec<u32>, SoundError>
         if pair[0] == pair[1] {
             return Err(SoundError::new(
                 INVALID_MARKS,
-                format!("$.marks: la marca {} está repetida", pair[0]),
+                format!("$.marks: mark {} is duplicated", pair[0]),
             ));
         }
     }
@@ -212,7 +212,7 @@ pub fn resolve_marks(marks: &[u32], frames: u32) -> Result<Vec<u32>, SoundError>
             return Err(SoundError::new(
                 MARK_OUT_OF_RANGE,
                 format!(
-                    "$.marks: el fotograma {mark} está fuera del montaje de {frames} fotogramas [0, {frames})"
+                    "$.marks: frame {mark} is outside the montage of {frames} frames [0, {frames})"
                 ),
             ));
         }
@@ -220,18 +220,18 @@ pub fn resolve_marks(marks: &[u32], frames: u32) -> Result<Vec<u32>, SoundError>
     Ok(sorted)
 }
 
-/// Marcas por defecto: los cortes, es decir el inicio de cada plano
-/// salvo el primero, en el reloj de montaje.
+/// Default marks: the cuts, i.e. the start of each shot
+/// except the first, in the montage clock.
 pub fn cuts_marks(film: &Film) -> Vec<u32> {
     film.shots.iter().skip(1).map(|shot| shot.start).collect()
 }
 
-/// Lee las marcas de un texto JSON y las valida contra el montaje.
+/// Reads the marks from a JSON text and validates them against the montage.
 pub fn parse_marks(text: &str, frames: u32) -> Result<Vec<u32>, SoundError> {
     let value: serde_json::Value = serde_json::from_str(text).map_err(|e| {
         SoundError::new(
             INVALID_MARKS,
-            format!("El fichero de marcas no es JSON válido: {e}"),
+            format!("The marks file is not valid JSON: {e}"),
         )
     })?;
     let items = match &value {
@@ -241,14 +241,14 @@ pub fn parse_marks(text: &str, frames: u32) -> Result<Vec<u32>, SoundError> {
             _ => {
                 return Err(SoundError::new(
                     INVALID_MARKS,
-                    "$: se esperaba una lista de fotogramas o un objeto {\"marks\":[...]}",
+                    "$: expected a list of frames or an object {\"marks\":[...]}",
                 ));
             }
         },
         _ => {
             return Err(SoundError::new(
                 INVALID_MARKS,
-                "$: se esperaba una lista de fotogramas o un objeto {\"marks\":[...]}",
+                "$: expected a list of frames or an object {\"marks\":[...]}",
             ));
         }
     };
@@ -258,27 +258,27 @@ pub fn parse_marks(text: &str, frames: u32) -> Result<Vec<u32>, SoundError> {
         let Some(frame) = item.as_i64() else {
             return Err(SoundError::new(
                 INVALID_MARKS,
-                format!("$.marks[{index}]: se esperaba un entero de fotograma, llegó {item}"),
+                format!("$.marks[{index}]: expected an integer frame, got {item}"),
             ));
         };
         if frame < 0 {
             return Err(SoundError::new(
                 MARK_OUT_OF_RANGE,
-                format!("$.marks[{index}]: el fotograma {frame} es negativo"),
+                format!("$.marks[{index}]: frame {frame} is negative"),
             ));
         }
         if frame >= i64::from(frames) {
             return Err(SoundError::new(
                 MARK_OUT_OF_RANGE,
                 format!(
-                    "$.marks[{index}]: el fotograma {frame} está fuera del montaje de {frames} fotogramas [0, {frames})"
+                    "$.marks[{index}]: frame {frame} is outside the montage of {frames} frames [0, {frames})"
                 ),
             ));
         }
         if !seen.insert(frame) {
             return Err(SoundError::new(
                 INVALID_MARKS,
-                format!("$.marks[{index}]: la marca {frame} está repetida"),
+                format!("$.marks[{index}]: mark {frame} is duplicated"),
             ));
         }
         marks.push(frame as u32);
@@ -287,19 +287,19 @@ pub fn parse_marks(text: &str, frames: u32) -> Result<Vec<u32>, SoundError> {
     Ok(marks)
 }
 
-/// Lee y valida el fichero de marcas; la ruta preside cada causa.
+/// Reads and validates the marks file; the path heads every cause.
 pub fn parse_marks_file(path: &Path, frames: u32) -> Result<Vec<u32>, SoundError> {
     let text = fs::read_to_string(path).map_err(|e| {
         SoundError::new(
             INVALID_MARKS,
-            format!("No se puede leer {}: {e}", path.display()),
+            format!("Cannot read {}: {e}", path.display()),
         )
     })?;
     parse_marks(&text, frames)
         .map_err(|e| SoundError::new(e.code, format!("{}: {}", path.display(), e.message)))
 }
 
-/// Valor entero del pulso en su muestra `index` (`0` en el onset).
+/// Integer pulse value at its sample `index` (`0` at the onset).
 fn pulse_value(index: u64) -> i32 {
     let envelope = PULSE_LEN_SAMPLES - index;
     let magnitude = PULSE_AMPLITUDE * envelope as i32 / PULSE_LEN_SAMPLES as i32;
@@ -310,10 +310,10 @@ fn pulse_value(index: u64) -> i32 {
     }
 }
 
-/// Escribe la cabecera RIFF/WAVE de 44 bytes para `total` muestras.
+/// Writes the 44-byte RIFF/WAVE header for `total` samples.
 fn write_header<W: Write>(out: &mut W, total: u64) -> Result<(), SoundError> {
     let data_bytes = u32::try_from(total * u64::from(CHANNELS) * 2)
-        .map_err(|_| SoundError::new(IO_ERROR, "La pista supera el tamaño máximo de un WAV"))?;
+        .map_err(|_| SoundError::new(IO_ERROR, "The track exceeds the maximum WAV size"))?;
     let mut header = [0u8; 44];
     header[0..4].copy_from_slice(b"RIFF");
     header[4..8].copy_from_slice(&(36 + data_bytes).to_le_bytes());
@@ -328,18 +328,14 @@ fn write_header<W: Write>(out: &mut W, total: u64) -> Result<(), SoundError> {
     header[34..36].copy_from_slice(&BITS_PER_SAMPLE.to_le_bytes());
     header[36..40].copy_from_slice(b"data");
     header[40..44].copy_from_slice(&data_bytes.to_le_bytes());
-    out.write_all(&header).map_err(|e| {
-        SoundError::new(
-            IO_ERROR,
-            format!("No se puede escribir la cabecera WAV: {e}"),
-        )
-    })
+    out.write_all(&header)
+        .map_err(|e| SoundError::new(IO_ERROR, format!("Cannot write the WAV header: {e}")))
 }
 
-/// Vuelca `total` muestras estéreo mezclando los pulsos activos.
+/// Dumps `total` stereo samples mixing the active pulses.
 ///
-/// Recorre las muestras una sola vez, en bloques: no materializa la
-/// pista entera en memoria sea cual sea su duración.
+/// Walks the samples once, in blocks: it does not materialize the
+/// whole track in memory whatever its duration.
 fn write_pcm<W: Write>(out: &mut W, total: u64, starts: &[u64]) -> Result<(), SoundError> {
     const CHUNK_SAMPLES: u64 = 8192;
     let mut buffer: Vec<u8> = Vec::with_capacity((CHUNK_SAMPLES * 4) as usize);
@@ -360,27 +356,20 @@ fn write_pcm<W: Write>(out: &mut W, total: u64, starts: &[u64]) -> Result<(), So
         buffer.extend_from_slice(&value.to_le_bytes());
         if buffer.len() as u64 >= CHUNK_SAMPLES * 4 {
             out.write_all(&buffer).map_err(|e| {
-                SoundError::new(
-                    IO_ERROR,
-                    format!("No se puede escribir la pista de sonido: {e}"),
-                )
+                SoundError::new(IO_ERROR, format!("Cannot write the sound track: {e}"))
             })?;
             buffer.clear();
         }
     }
     if !buffer.is_empty() {
-        out.write_all(&buffer).map_err(|e| {
-            SoundError::new(
-                IO_ERROR,
-                format!("No se puede escribir la pista de sonido: {e}"),
-            )
-        })?;
+        out.write_all(&buffer)
+            .map_err(|e| SoundError::new(IO_ERROR, format!("Cannot write the sound track: {e}")))?;
     }
     Ok(())
 }
 
-/// Escribe el WAV completo y devuelve el total por canal y las marcas
-/// resueltas a su muestra exacta, en orden de fotograma.
+/// Writes the full WAV and returns the per-channel total and the marks
+/// resolved to their exact sample, in frame order.
 pub fn write_wav<W: Write>(
     out: &mut W,
     rate: FrameRate,
@@ -402,8 +391,8 @@ pub fn write_wav<W: Write>(
     Ok((total, resolved))
 }
 
-/// Reserva un nombre temporal junto al destino, sin pisar nada
-/// existente (mismo precedente que `guide::reserve_temp`).
+/// Reserve a temporary name next to the destination, clobbering nothing
+/// existing (same precedent as `guide::reserve_temp`).
 fn reserve_temp(dest: &Path, suffix: &str) -> Result<PathBuf, SoundError> {
     let dir = dest.parent().map_or_else(|| Path::new("."), Path::new);
     for i in 0..1000u32 {
@@ -415,7 +404,7 @@ fn reserve_temp(dest: &Path, suffix: &str) -> Result<PathBuf, SoundError> {
                 return Err(SoundError::new(
                     IO_ERROR,
                     format!(
-                        "No se puede crear el temporal junto a {}: {e}",
+                        "Cannot create the temporary file next to {}: {e}",
                         dest.display()
                     ),
                 ));
@@ -424,10 +413,7 @@ fn reserve_temp(dest: &Path, suffix: &str) -> Result<PathBuf, SoundError> {
     }
     Err(SoundError::new(
         IO_ERROR,
-        format!(
-            "No queda un nombre temporal libre junto a {}",
-            dest.display()
-        ),
+        format!("No free temporary name remains next to {}", dest.display()),
     ))
 }
 
@@ -435,8 +421,8 @@ fn remove_quiet(path: &Path) {
     let _ = fs::remove_file(path);
 }
 
-/// Publica un temporal en su destino sin sobrescribir: el enlace duro
-/// falla si el destino apareció entretanto (precedente `guide::publish`).
+/// Publish a temporary file to its destination without overwriting: the hard link
+/// fails if the destination appeared meanwhile (precedent `guide::publish`).
 fn publish(temp: &Path, dest: &Path) -> Result<(), SoundError> {
     match fs::hard_link(temp, dest) {
         Ok(()) => {
@@ -445,18 +431,18 @@ fn publish(temp: &Path, dest: &Path) -> Result<(), SoundError> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(SoundError::new(
             DESTINATION_EXISTS,
-            format!("El destino ya existe: {}", dest.display()),
+            format!("The destination already exists: {}", dest.display()),
         )),
         Err(e) => Err(SoundError::new(
             IO_ERROR,
-            format!("No se puede publicar {}: {e}", dest.display()),
+            format!("Cannot publish {}: {e}", dest.display()),
         )),
     }
 }
 
-/// Genera la pista guía de `film_path` en `dest` (WAV PCM s16le a
-/// 48 kHz). Sin `marks_path` las marcas son los cortes del montaje; con
-/// él, las del fichero JSON validado. Nunca sobrescribe el destino.
+/// Generate the guide track of `film_path` into `dest` (WAV PCM s16le at
+/// 48 kHz). Without `marks_path` the marks are the montage cuts; with
+/// it, those of the validated JSON file. Never overwrites the destination.
 pub fn run(
     film_path: &str,
     dest: &str,
@@ -466,7 +452,7 @@ pub fn run(
     if dest_path.exists() {
         return Err(SoundError::new(
             DESTINATION_EXISTS,
-            format!("El destino ya existe: {dest}"),
+            format!("The destination already exists: {dest}"),
         ));
     }
     let film = film::load(film_path).map_err(film_err)?;
@@ -481,20 +467,17 @@ pub fn run(
     };
     let temp = reserve_temp(dest_path, ".wav.part")?;
     let written = (|| -> Result<(u64, Vec<ResolvedMark>), SoundError> {
-        // El temporal ya quedó reservado por `reserve_temp`; truncar es seguro.
+        // The temporary file was already reserved by `reserve_temp`; truncating is safe.
         let mut file = fs::File::create(&temp).map_err(|e| {
             SoundError::new(
                 IO_ERROR,
-                format!("No se puede crear el temporal de sonido: {e}"),
+                format!("Cannot create the sound temporary file: {e}"),
             )
         })?;
         let outcome = write_wav(&mut file, rate, frames, &marks);
-        let synced = file.sync_all().map_err(|e| {
-            SoundError::new(
-                IO_ERROR,
-                format!("No se puede cerrar la pista de sonido: {e}"),
-            )
-        });
+        let synced = file
+            .sync_all()
+            .map_err(|e| SoundError::new(IO_ERROR, format!("Cannot close the sound track: {e}")));
         match (outcome, synced) {
             (Ok(pair), Ok(())) => Ok(pair),
             (Err(e), _) => Err(e),
@@ -554,7 +537,7 @@ mod tests {
     fn tmpdir(name: &str) -> PathBuf {
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
         let dir =
-            std::env::temp_dir().join(format!("sai015-sonido-{name}-{}-{n}", std::process::id()));
+            std::env::temp_dir().join(format!("sai015-sound-{name}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -566,8 +549,8 @@ mod tests {
             .join(name)
     }
 
-    /// Parser WAV mínimo e independiente del escritor: lee la cabecera
-    /// por desplazamiento y decodifica `s16le` entrelazado.
+    /// Minimal WAV parser independent of the writer: reads the header
+    /// by offset and decodes interleaved `s16le`.
     fn parse_wav(bytes: &[u8]) -> (u16, u32, u16, Vec<i16>) {
         assert_eq!(&bytes[0..4], b"RIFF");
         assert_eq!(
@@ -607,10 +590,10 @@ mod tests {
         denominator: 1,
     };
 
-    /// AC1: 960 fotogramas a 24 fps = 40 s → 1920000 muestras/canal,
-    /// con el pulso de F576 en 1152000 y el de F720 en 1440000.
+    /// AC1: 960 frames at 24 fps = 40 s → 1920000 samples/channel,
+    /// with the F576 pulse at 1152000 and the F720 pulse at 1440000.
     #[test]
-    fn ac1_paso_40s_tiene_1920000_muestras_y_marcas_exactas() {
+    fn ac1_step_40s_has_1920000_samples_and_exact_marks() {
         let film = film::load(example("paso.json").to_str().unwrap()).unwrap();
         assert_eq!(film.frames(), 960);
         let marks = cuts_marks(&film);
@@ -623,35 +606,31 @@ mod tests {
         assert_eq!((channels, rate, bits), (2, 48_000, 16));
         assert_eq!(samples.len() as u64 / u64::from(channels), 1_920_000);
         for (index, pair) in samples.as_chunks::<2>().0.iter().enumerate() {
-            assert_eq!(pair[0], pair[1], "canales idénticos en {index}");
+            assert_eq!(pair[0], pair[1], "identical channels at {index}");
         }
         for &frame in &marks {
             let onset = u64::from(frame) * 2000;
             assert_eq!(channel0(&samples, onset), 24_000, "onset F{frame}");
-            assert_eq!(
-                channel0(&samples, onset - 1),
-                0,
-                "silencio antes de F{frame}"
-            );
-            assert_eq!(channel0(&samples, onset + 960), 0, "fin del pulso F{frame}");
+            assert_eq!(channel0(&samples, onset - 1), 0, "silence before F{frame}");
+            assert_eq!(channel0(&samples, onset + 960), 0, "end of pulse F{frame}");
         }
         assert_eq!(channel0(&samples, 1_152_000), 24_000);
         assert_eq!(channel0(&samples, 1_440_000), 24_000);
-        // Nada suena fuera de las ventanas de pulso declaradas.
+        // Nothing sounds outside the declared pulse windows.
         let windows: Vec<(u64, u64)> = marks
             .iter()
             .map(|&f| (u64::from(f) * 2000, u64::from(f) * 2000 + 960))
             .collect();
         for index in 0..1_920_000u64 {
             let inside = windows.iter().any(|&(a, b)| a <= index && index < b);
-            assert_eq!(channel0(&samples, index) != 0, inside, "muestra {index}");
+            assert_eq!(channel0(&samples, index) != 0, inside, "sample {index}");
         }
     }
 
-    /// AC2: mover o borrar una marca solo altera su ventana; el resto
-    /// de la pista queda idéntico muestra a muestra.
+    /// AC2: moving or deleting a mark only alters its window; the rest
+    /// of the track stays identical sample by sample.
     #[test]
-    fn ac2_editar_una_marca_solo_mueve_su_pulso() {
+    fn ac2_editing_one_mark_moves_only_its_pulse() {
         let base = render_bytes(RATE_24, 960, &[576, 720]);
         let moved = render_bytes(RATE_24, 960, &[576, 721]);
         let removed = render_bytes(RATE_24, 960, &[576]);
@@ -665,35 +644,35 @@ mod tests {
                 .iter()
                 .any(|&start| start <= index && index < start + PULSE_LEN_SAMPLES)
         };
-        // F720 → F721: el diff vive en la unión de ambas ventanas.
+        // F720 → F721: the diff lives in the join of both windows.
         let old_start = 720 * 2000u64;
         let new_start = 721 * 2000u64;
         for index in 0..1_920_000u64 {
             let changed = channel0(&base_pcm, index) != channel0(&moved_pcm, index);
             let allowed = in_window(index, &[old_start, new_start]);
-            assert_eq!(changed, allowed, "muestra {index}");
+            assert_eq!(changed, allowed, "sample {index}");
         }
         assert_eq!(channel0(&moved_pcm, new_start), 24_000);
         assert_eq!(channel0(&moved_pcm, old_start), 0);
         assert_eq!(channel0(&moved_pcm, 1_152_000), 24_000);
-        // Borrar F720: el diff vive solo en su ventana antigua.
+        // Deleting F720: the diff lives only in its old window.
         for index in 0..1_920_000u64 {
             let changed = channel0(&base_pcm, index) != channel0(&removed_pcm, index);
             let allowed = in_window(index, &[old_start]);
-            assert_eq!(changed, allowed, "muestra {index}");
+            assert_eq!(changed, allowed, "sample {index}");
         }
         assert_eq!(channel0(&removed_pcm, old_start), 0);
         assert_eq!(channel0(&removed_pcm, 1_152_000), 24_000);
     }
 
-    /// AC2: la política mitad-par exacta no deriva con tasas
-    /// fraccionarias, ni siquiera en marcas lejanas.
+    /// AC2: the exact half-even policy does not drift with fractional
+    /// rates, not even at distant marks.
     #[test]
-    fn ac2_redondeo_fraccionario_sin_deriva() {
-        // 30000/1001: 1601.6 muestras/fotograma exactas. Acumular el
-        // incremento redondeado (1602) en F99999 daría 160198398: la
-        // deriva sería de 40000 muestras (0,83 s). La política calcula
-        // cada marca desde su fotograma: 99999*48000*1001/30000 =
+    fn ac2_fractional_rounding_without_drift() {
+        // 30000/1001: 1601.6 exact samples/frame. Accumulating the
+        // rounded increment (1602) at F99999 would give 160198398: the
+        // drift would be 40000 samples (0.83 s). The policy computes
+        // each mark from its frame: 99999*48000*1001/30000 =
         // 800791992/5 = 160158398.4 → 160158398.
         let rate = FrameRate {
             numerator: 30_000,
@@ -706,8 +685,8 @@ mod tests {
         assert_eq!(sample_at_frame(rate, 99_999), 160_158_398);
         assert_eq!(sample_at_frame(rate, 100_000), 160_160_000);
         assert_eq!(total_samples_per_channel(rate, 300), 480_480);
-        // Empates exactos en .5 con 32000/1001 (1501.5 muestras/fotograma):
-        // mitad-par baja en F3 (4504.5 → 4504) donde mitad-arriba daría 4505.
+        // Exact ties at .5 with 32000/1001 (1501.5 samples/frame):
+        // half-even rounds down at F3 (4504.5 → 4504) where half-up would give 4505.
         let tie = FrameRate {
             numerator: 32_000,
             denominator: 1001,
@@ -716,16 +695,16 @@ mod tests {
         assert_eq!(sample_at_frame(tie, 2), 3003);
         assert_eq!(sample_at_frame(tie, 3), 4504);
         assert_eq!(sample_at_frame(tie, 5), 7508);
-        // Con tasa entera no hay redondeo: múltiplos exactos.
+        // With an integer rate there is no rounding: exact multiples.
         assert_eq!(sample_at_frame(RATE_24, 576), 1_152_000);
         assert_eq!(sample_at_frame(RATE_24, 720), 1_440_000);
         assert_eq!(total_samples_per_channel(RATE_24, 960), 1_920_000);
     }
 
-    /// AC2 en la pista renderizada: una marca tardía a 30000/1001 suena
-    /// en la muestra que dicta la fracción exacta (299*8008/5 = 478878.4).
+    /// AC2 on the rendered track: a late mark at 30000/1001 sounds
+    /// at the sample dictated by the exact fraction (299*8008/5 = 478878.4).
     #[test]
-    fn ac2_pulso_lejano_cae_en_su_muestra_exacta() {
+    fn ac2_distant_pulse_lands_on_its_exact_sample() {
         let rate = FrameRate {
             numerator: 30_000,
             denominator: 1001,
@@ -737,10 +716,10 @@ mod tests {
         assert_eq!(channel0(&samples, 478_877), 0);
     }
 
-    /// AC3: negativa, igual a la duración, inexistente o repetida: la
-    /// marca se rechaza con código, ruta JSON y causa.
+    /// AC3: negative, equal to the duration, nonexistent or repeated: the
+    /// mark is rejected with code, JSON path and cause.
     #[test]
-    fn ac3_marcas_fuera_de_rango_se_rechazan() {
+    fn ac3_out_of_range_marks_are_rejected() {
         let err = parse_marks("[-1]", 960).unwrap_err();
         assert_eq!(err.code, MARK_OUT_OF_RANGE);
         assert!(err.message.contains("$.marks[0]"), "{}", err.message);
@@ -755,14 +734,14 @@ mod tests {
         let err = parse_marks("[576, 576]", 960).unwrap_err();
         assert_eq!(err.code, INVALID_MARKS, "{}", err.message);
         assert!(err.message.contains("$.marks[1]"), "{}", err.message);
-        // El orden del fichero no importa: la salida va ordenada.
+        // File order does not matter: the output is sorted.
         assert_eq!(parse_marks("[720, 576]", 960).unwrap(), [576, 720]);
         assert_eq!(
             parse_marks("{\"marks\": [720, 576]}", 960).unwrap(),
             [576, 720]
         );
         assert_eq!(parse_marks("[]", 960).unwrap(), Vec::<u32>::new());
-        // La misma guarda cubre la síntesis directa.
+        // The same guard covers direct synthesis.
         let mut sink: Vec<u8> = Vec::new();
         let err = write_wav(&mut sink, RATE_24, 960, &[960]).unwrap_err();
         assert_eq!(err.code, MARK_OUT_OF_RANGE);
@@ -770,11 +749,11 @@ mod tests {
         assert_eq!(err.code, INVALID_MARKS);
     }
 
-    /// AC3: un destino ocupado no se toca y no quedan temporales.
+    /// AC3: an occupied destination is not touched and no temporaries remain.
     #[test]
-    fn ac3_destino_ocupado_queda_intacto() {
-        let dir = tmpdir("ocupado");
-        let dest = dir.join("pista.wav");
+    fn ac3_occupied_destination_stays_intact() {
+        let dir = tmpdir("occupied");
+        let dest = dir.join("track.wav");
         fs::write(&dest, b"original").unwrap();
         let err = run(
             example("paso.json").to_str().unwrap(),
@@ -788,16 +767,16 @@ mod tests {
             .unwrap()
             .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
             .collect();
-        assert_eq!(names, ["pista.wav"]);
+        assert_eq!(names, ["track.wav"]);
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// El comando completo publica la pista y lista los eventos con su
-    /// plano; la duración declarada es la fracción exacta del montaje.
+    /// The full command publishes the track and lists the events with their
+    /// shot; the declared duration is the exact fraction of the montage.
     #[test]
-    fn comando_publica_pista_y_listado() {
-        let dir = tmpdir("comando");
-        let dest = dir.join("paso.wav");
+    fn command_publishes_track_and_listing() {
+        let dir = tmpdir("command");
+        let dest = dir.join("step.wav");
         let report = run(
             example("paso.json").to_str().unwrap(),
             dest.to_str().unwrap(),

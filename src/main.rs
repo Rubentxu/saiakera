@@ -20,7 +20,7 @@ use saiakera::presupuesto;
 use saiakera::recibida;
 use saiakera::render;
 use saiakera::scene;
-use saiakera::sonido;
+use saiakera::sound;
 use saiakera::tomas;
 use saiakera::tramite;
 use schemars::JsonSchema;
@@ -3420,7 +3420,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         if pos.len() != 2 {
             return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
         }
-        let report = sonido::run(&pos[0], &pos[1], marks.as_deref())?;
+        let report = sound::run(&pos[0], &pos[1], marks.as_deref())?;
         emit(&report)?;
         return Ok(true);
     }
@@ -4590,7 +4590,7 @@ fn main() -> std::process::ExitCode {
                         Some(m) => json!(m),
                         None => match e.downcast_ref::<guide::GuideError>() {
                             Some(g) => json!(g),
-                            None => match e.downcast_ref::<sonido::SoundError>() {
+                            None => match e.downcast_ref::<sound::SoundError>() {
                                 Some(s) => json!(s),
                                 None => match e.downcast_ref::<tomas::TomasError>() {
                                     Some(t) => json!(t),

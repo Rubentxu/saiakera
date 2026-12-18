@@ -51,7 +51,7 @@
 
 use crate::film::FrameRate;
 use crate::recibida;
-use crate::sonido;
+use crate::sound;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
@@ -826,9 +826,9 @@ pub fn sound_ref(
         ));
     }
     let info = read_wav_info(path)?;
-    if info.sample_rate != sonido::SAMPLE_RATE
-        || info.channels != sonido::CHANNELS
-        || info.bits_per_sample != sonido::BITS_PER_SAMPLE
+    if info.sample_rate != sound::SAMPLE_RATE
+        || info.channels != sound::CHANNELS
+        || info.bits_per_sample != sound::BITS_PER_SAMPLE
     {
         return Err(MontajeError::new(
             INVALID_SOUND,
@@ -837,13 +837,13 @@ pub fn sound_ref(
                 info.sample_rate,
                 info.channels,
                 info.bits_per_sample,
-                sonido::SAMPLE_RATE,
-                sonido::CHANNELS,
-                sonido::BITS_PER_SAMPLE
+                sound::SAMPLE_RATE,
+                sound::CHANNELS,
+                sound::BITS_PER_SAMPLE
             ),
         ));
     }
-    let resolved = sonido::resolve_marks(marks, total_frames)
+    let resolved = sound::resolve_marks(marks, total_frames)
         .map_err(|e| MontajeError::new(e.code, e.message))?;
     let rate = FrameRate {
         numerator: fps_num.max(1),
@@ -862,7 +862,7 @@ pub fn sound_ref(
             .iter()
             .map(|&frame| SoundMark {
                 frame,
-                sample: sonido::sample_at_frame(rate, u64::from(frame)),
+                sample: sound::sample_at_frame(rate, u64::from(frame)),
             })
             .collect(),
     })
@@ -2141,7 +2141,7 @@ mod tests {
         let sound_path = if with_sound {
             let path = dir.join("paso.sound.wav");
             let mut file = fs::File::create_new(&path).unwrap();
-            sonido::write_wav(
+            sound::write_wav(
                 &mut file,
                 FrameRate {
                     numerator: 24,

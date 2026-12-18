@@ -10,7 +10,7 @@ use crate::film::{Film, FrameRate, Placement};
 use crate::planner::{Brief, Patch};
 use crate::render;
 use crate::scene::{H, Layout, View, W};
-use crate::sonido;
+use crate::sound;
 use serde::Serialize;
 use std::error::Error;
 use std::fmt;
@@ -337,16 +337,16 @@ impl Source {
             Source::Film(film) => {
                 let marks = match marks_path {
                     Some(path) => {
-                        sonido::parse_marks_file(path, film.frames()).map_err(sound_err)?
+                        sound::parse_marks_file(path, film.frames()).map_err(sound_err)?
                     }
-                    None => sonido::cuts_marks(film),
+                    None => sound::cuts_marks(film),
                 };
                 Ok((film.rate(), film.frames(), marks))
             }
             Source::Brief { brief, .. } => {
                 let frames = u32::from(brief.frames);
                 let marks = match marks_path {
-                    Some(path) => sonido::parse_marks_file(path, frames).map_err(sound_err)?,
+                    Some(path) => sound::parse_marks_file(path, frames).map_err(sound_err)?,
                     None => Vec::new(),
                 };
                 Ok((
@@ -366,7 +366,7 @@ fn film_err(e: crate::film::FilmError) -> GuideError {
     GuideError::new(e.code, e.message)
 }
 
-fn sound_err(e: sonido::SoundError) -> GuideError {
+fn sound_err(e: sound::SoundError) -> GuideError {
     GuideError::new(e.code, e.message)
 }
 
@@ -772,7 +772,7 @@ fn run_impl(
     if let Some(request) = sound {
         let (rate, sound_frames, marks) = source.sound_source(request.marks.as_deref())?;
         let temp = reserve_temp(dest_path, ".sound.wav.part")?;
-        let written = (|| -> Result<(u64, Vec<sonido::ResolvedMark>), GuideError> {
+        let written = (|| -> Result<(u64, Vec<sound::ResolvedMark>), GuideError> {
             let mut file = fs::File::create(&temp).map_err(|e| {
                 GuideError::new(
                     IO_ERROR,
@@ -780,7 +780,7 @@ fn run_impl(
                 )
             })?;
             let outcome =
-                sonido::write_wav(&mut file, rate, sound_frames, &marks).map_err(sound_err);
+                sound::write_wav(&mut file, rate, sound_frames, &marks).map_err(sound_err);
             let synced = file.sync_all().map_err(|e| {
                 GuideError::new(
                     IO_ERROR,
@@ -800,11 +800,11 @@ fn run_impl(
                     track: sound_path_for(dest_path)
                         .file_name()
                         .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-                    sample_rate: sonido::SAMPLE_RATE,
-                    channels: sonido::CHANNELS,
-                    bits_per_sample: sonido::BITS_PER_SAMPLE,
+                    sample_rate: sound::SAMPLE_RATE,
+                    channels: sound::CHANNELS,
+                    bits_per_sample: sound::BITS_PER_SAMPLE,
                     samples_per_channel: total,
-                    rounding_policy: sonido::ROUNDING_POLICY,
+                    rounding_policy: sound::ROUNDING_POLICY,
                     events: resolved
                         .iter()
                         .map(|mark| ManifestSoundEvent {
@@ -1188,7 +1188,7 @@ mod tests {
             &stub,
         )
         .unwrap_err();
-        assert_eq!(err.code, sonido::MARK_OUT_OF_RANGE, "{err}");
+        assert_eq!(err.code, sound::MARK_OUT_OF_RANGE, "{err}");
         assert!(!dest.exists());
         assert!(!dir.join("fuera.sound.wav").exists());
         assert!(!dir.join("fuera.manifest.json").exists());

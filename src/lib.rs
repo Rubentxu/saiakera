@@ -60,7 +60,7 @@ pub mod publish;
 pub mod recibida;
 pub mod render;
 pub mod scene;
-pub mod sonido;
+pub mod sound;
 pub mod tomas;
 pub mod tramite;
 
