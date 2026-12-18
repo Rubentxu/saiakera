@@ -29,3 +29,17 @@ Entrega una escena editable, dos variantes, comandos reproducibles, revisión de
 
 ### Glosario
 Actor: entidad de escena. Cámara: punto de vista. Plano: intervalo de montaje. Toma: variante de un plano. Fotograma: muestra temporal. Oclusión: objeto que tapa a otro. Travelling: desplazamiento de cámara. FOV: campo visual. Restricción: intención verificable. Evidencia: resultado observado, no una suposición.
+
+## Framework lab — shared characters
+
+Lessons 02–05 now also have starter.composition.json and solution.composition.json. project.json is the shared character catalog. The actor defines its position and trajectory; the character defines size and identity. The first Puerto lesson remains a legacy compatibility exercise.
+
+From the repository root, with Rust installed:
+
+```sh
+cargo run --release --locked --example cinematic_project -- docs/examples/action-cinema/project.json docs/examples/action-cinema/03-dojo-continuity/starter.composition.json dojo-compiled.json
+saiakera modules dojo-compiled.json --rehearsal dojo-compiled.mp4
+cargo test --locked --example cinematic_project
+```
+
+Ask the tutor: “Make the runner taller in the dojo, but preserve the other scenes.” Discover that changing the shared definition affects other lessons; propose an explicit variant instead of silently editing the catalog. Compare compiled JSON and the original. Ask before changing shared identity or approved takes. This adapter is experimental and requires source compilation; runtime tests and renders are NOT_RUN. It is not yet a distributed CLI feature.
