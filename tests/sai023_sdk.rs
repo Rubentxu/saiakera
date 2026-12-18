@@ -1,8 +1,3 @@
-//! Consumidor externo (SAI-023): la biblioteca pública construye la
-//! escena y la película, la CLI ya compilada las abre sin recompilar el
-//! motor, las poses y los IDs coinciden entre la vía Rust y la JSON
-//! declarada a mano, y el mismo error (escala o actor ausente) se
-//! detecta desde ambos puntos de entrada con el mismo código estable.
 use saiakera::film::{Clock, Film, FilmEvent, FilmRules, FrameRate, Shot};
 use saiakera::modules::{Assembly, Camera, CameraMode, Form, Instance, Road, resolve};
 use serde_json::Value;
@@ -14,7 +9,7 @@ const IDS_PLATAFORMA: [&str; 3] = ["puente-a", "puente-b", "puente-c"];
 const IDS_BALIZA: [&str; 3] = ["baliza-a", "baliza-b", "baliza-c"];
 const IDS_CAMARA: [&str; 3] = ["camara-puente-a", "camara-puente-b", "camara-puente-c"];
 
-fn instancia(
+fn instance(
     id: &str,
     form: Form,
     size: Option<[f32; 3]>,
@@ -33,8 +28,7 @@ fn instancia(
     }
 }
 
-/// El módulo puente del consumidor, en tres posiciones con tamaño explícito.
-fn ensamblaje() -> Assembly {
+fn assembly_setup() -> Assembly {
     let mut instances = Vec::new();
     for (size, radio, pos) in [
         ([6.0, 0.6, 3.0], 0.11, [-6.0, -0.3, 0.0]),
@@ -42,7 +36,7 @@ fn ensamblaje() -> Assembly {
         ([8.0, 0.8, 4.0], 0.09, [6.0, -0.4, -0.5]),
     ] {
         let i = instances.len() / 2;
-        instances.push(instancia(
+        instances.push(instance(
             IDS_PLATAFORMA[i],
             Form::Box,
             Some(size),
@@ -50,7 +44,7 @@ fn ensamblaje() -> Assembly {
             pos,
             None,
         ));
-        instances.push(instancia(
+        instances.push(instance(
             IDS_BALIZA[i],
             Form::Sphere,
             None,
@@ -80,8 +74,7 @@ fn ensamblaje() -> Assembly {
     }
 }
 
-/// La película gemela: un plano por instancia, relojes explícitos.
-fn pelicula() -> Film {
+fn film_setup() -> Film {
     Film {
         version: 1,
         film: "puente-sai023".into(),
@@ -145,8 +138,8 @@ fn pelicula() -> Film {
     }
 }
 
-fn dir_temporal(nombre: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("saiakera-sai023-{nombre}-{}", std::process::id()));
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("saiakera-sai023-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("crear el directorio temporal");
     dir
@@ -159,23 +152,23 @@ fn cli(args: &[&str]) -> Output {
         .expect("ejecutar la CLI ya compilada")
 }
 
-fn json_de(salida: &Output) -> Value {
-    let texto = String::from_utf8_lossy(&salida.stdout);
+fn json_of(output: &Output) -> Value {
+    let texto = String::from_utf8_lossy(&output.stdout);
     serde_json::from_str(&texto).unwrap_or_else(|e| panic!("stdout no es JSON ({e}): {texto}"))
 }
 
-fn error_de(salida: &Output) -> Value {
-    let texto = String::from_utf8_lossy(&salida.stderr);
+fn error_of(output: &Output) -> Value {
+    let texto = String::from_utf8_lossy(&output.stderr);
     serde_json::from_str(&texto).unwrap_or_else(|e| panic!("stderr no es JSON ({e}): {texto}"))
 }
 
-fn cercano(a: f64, b: f64) -> bool {
+fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6
 }
 
 #[test]
-fn rust_construye_tres_instancias_y_la_pelicula_con_identidades_persistentes() {
-    let escena = ensamblaje();
+fn rust_builds_three_instances_and_the_film_with_persistent_identities() {
+    let escena = assembly_setup();
     escena.validate().expect("la escena del consumidor valida");
     assert_eq!(escena.instances.len(), 6);
     let resueltas = resolve(&escena);
@@ -191,7 +184,6 @@ fn rust_construye_tres_instancias_y_la_pelicula_con_identidades_persistentes() {
             .find(|r| r.id == IDS_BALIZA[i])
             .expect("baliza");
         assert_eq!(b.parent.as_deref(), Some(*plataforma));
-        // La baliza conserva su desplazamiento relativo sobre la plataforma.
         let local = escena.instances[2 * i + 1].position;
         let esperado = [
             p.world.x + local[0],
@@ -200,23 +192,21 @@ fn rust_construye_tres_instancias_y_la_pelicula_con_identidades_persistentes() {
         ];
         assert_eq!(b.world.to_array(), esperado);
     }
-    let pelicula = pelicula();
-    pelicula
+    let film_setup = film_setup();
+    film_setup
         .validate()
         .expect("la película del consumidor valida");
-    let ids: Vec<&str> = pelicula.shots.iter().map(|s| s.id.as_str()).collect();
+    let ids: Vec<&str> = film_setup.shots.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, IDS_CAMARA);
-    // Round-trip serializar→parsear: misma revisión e IDs de cámara.
-    let texto = serde_json::to_string(&pelicula).expect("serializar");
+    let texto = serde_json::to_string(&film_setup).expect("serializar");
     let releida: Film = serde_json::from_str(&texto).expect("reparsear");
-    assert_eq!(releida.revision(), pelicula.revision());
-    // Consultas en Rust en dos instantes del plano central.
-    let inicio = pelicula.query(60).expect("inicio del plano B");
+    assert_eq!(releida.revision(), film_setup.revision());
+    let inicio = film_setup.query(60).expect("inicio del plano B");
     assert_eq!(
         (inicio.shot.as_str(), inicio.local_frame, inicio.world_frame),
         ("camara-puente-b", 0, 30)
     );
-    let mitad = pelicula.query(90).expect("mitad del plano B");
+    let mitad = film_setup.query(90).expect("mitad del plano B");
     assert_eq!(
         (mitad.shot.as_str(), mitad.local_frame, mitad.world_frame),
         ("camara-puente-b", 30, 60)
@@ -224,25 +214,24 @@ fn rust_construye_tres_instancias_y_la_pelicula_con_identidades_persistentes() {
 }
 
 #[test]
-fn la_cli_ya_compilada_abre_lo_emitido_y_la_version_declarada_a_mano() {
-    let dir = dir_temporal("apertura");
+fn the_compiled_cli_opens_what_rust_emitted_and_the_hand_declared_version() {
+    let dir = temp_dir("apertura");
     let escena_txt = dir.join("escena.json");
     let pelicula_txt = dir.join("pelicula.json");
     fs::write(
         &escena_txt,
-        serde_json::to_string_pretty(&ensamblaje()).unwrap(),
+        serde_json::to_string_pretty(&assembly_setup()).unwrap(),
     )
     .unwrap();
     fs::write(
         &pelicula_txt,
-        serde_json::to_string_pretty(&pelicula()).unwrap(),
+        serde_json::to_string_pretty(&film_setup()).unwrap(),
     )
     .unwrap();
-    let pelicula = pelicula();
-    // `film` sobre lo emitido desde Rust: mismos IDs de cámara.
-    let salida = cli(&["film", pelicula_txt.to_str().unwrap()]);
-    assert!(salida.status.success(), "film debe abrir lo emitido");
-    let informe = json_de(&salida);
+    let film_setup = film_setup();
+    let output = cli(&["film", pelicula_txt.to_str().unwrap()]);
+    assert!(output.status.success(), "film debe abrir lo emitido");
+    let informe = json_of(&output);
     let ids: Vec<&str> = informe["shots"]
         .as_array()
         .expect("shots")
@@ -250,42 +239,39 @@ fn la_cli_ya_compilada_abre_lo_emitido_y_la_version_declarada_a_mano() {
         .filter_map(|s| s["id"].as_str())
         .collect();
     assert_eq!(ids, IDS_CAMARA);
-    // `frame` en inicio y mitad del plano instanciado B: misma pose,
-    // mismo fotograma local/mundo y misma medida que la vía Rust y que
-    // la versión JSON equivalente declarada a mano.
     let mano = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sai023-puente-film.json");
     for (fotograma, local, mundo) in [(60_u32, 0_u32, 30_u32), (90, 30, 60)] {
         let texto_f = fotograma.to_string();
-        let rust = pelicula.query(fotograma).unwrap();
+        let rust = film_setup.query(fotograma).unwrap();
         for ruta in [&pelicula_txt, &mano] {
-            let salida = cli(&["frame", ruta.to_str().unwrap(), &texto_f]);
-            assert!(salida.status.success(), "frame debe abrir {ruta:?}");
-            let marco = json_de(&salida);
+            let output = cli(&["frame", ruta.to_str().unwrap(), &texto_f]);
+            assert!(output.status.success(), "frame debe abrir {ruta:?}");
+            let marco = json_of(&output);
             assert_eq!(marco["shot"], "camara-puente-b");
             assert_eq!(marco["local_frame"], local);
             assert_eq!(marco["world_frame"], mundo);
             assert_eq!(marco["camera_end_cm"], 400);
-            assert!(cercano(
+            assert!(near(
                 marco["eye"]["x"].as_f64().unwrap(),
                 f64::from(rust.eye.x)
             ));
-            assert!(cercano(
+            assert!(near(
                 marco["eye"]["y"].as_f64().unwrap(),
                 f64::from(rust.eye.y)
             ));
-            assert!(cercano(
+            assert!(near(
                 marco["eye"]["z"].as_f64().unwrap(),
                 f64::from(rust.eye.z)
             ));
-            assert!(cercano(
+            assert!(near(
                 marco["probe"]["x"].as_f64().unwrap(),
                 f64::from(rust.probe.x)
             ));
-            assert!(cercano(
+            assert!(near(
                 marco["probe"]["y"].as_f64().unwrap(),
                 f64::from(rust.probe.y)
             ));
-            assert!(cercano(
+            assert!(near(
                 marco["probe"]["z"].as_f64().unwrap(),
                 f64::from(rust.probe.z)
             ));
@@ -299,11 +285,10 @@ fn la_cli_ya_compilada_abre_lo_emitido_y_la_version_declarada_a_mano() {
             );
         }
     }
-    // `modulos` sobre la escena emitida: mismos IDs y poses en el mundo.
-    let salida = cli(&["modulos", escena_txt.to_str().unwrap()]);
-    let informe = json_de(&salida);
+    let output = cli(&["modulos", escena_txt.to_str().unwrap()]);
+    let informe = json_of(&output);
     assert_eq!(informe["camera"]["target_actor"], "baliza-b");
-    let resueltas = resolve(&ensamblaje());
+    let resueltas = resolve(&assembly_setup());
     let en_informe = informe["instances"].as_array().expect("instances");
     assert_eq!(en_informe.len(), resueltas.len());
     for r in &resueltas {
@@ -311,52 +296,39 @@ fn la_cli_ya_compilada_abre_lo_emitido_y_la_version_declarada_a_mano() {
             .iter()
             .find(|v| v["id"] == r.id)
             .unwrap_or_else(|| panic!("sin instancia {} en el informe", r.id));
-        assert!(cercano(
-            m["world"][0].as_f64().unwrap(),
-            f64::from(r.world.x)
-        ));
-        assert!(cercano(
-            m["world"][1].as_f64().unwrap(),
-            f64::from(r.world.y)
-        ));
-        assert!(cercano(
-            m["world"][2].as_f64().unwrap(),
-            f64::from(r.world.z)
-        ));
+        assert!(near(m["world"][0].as_f64().unwrap(), f64::from(r.world.x)));
+        assert!(near(m["world"][1].as_f64().unwrap(), f64::from(r.world.y)));
+        assert!(near(m["world"][2].as_f64().unwrap(), f64::from(r.world.z)));
     }
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn errores_gemelos_de_escala_y_actor_ausente_en_rust_y_en_cli() {
-    let dir = dir_temporal("errores");
-    // Escala inválida: el puente central declara un lado a cero.
-    let mut escena_escala = ensamblaje();
+fn twin_errors_of_scale_and_missing_actor_in_rust_and_in_cli() {
+    let dir = temp_dir("errores");
+    let mut escena_escala = assembly_setup();
     escena_escala.instances[2].size = Some([4.0, 0.0, 2.0]);
     let error_rust = escena_escala.validate().expect_err("escala a cero en Rust");
     assert_eq!(error_rust.code, saiakera::modules::INVALID_DIMENSION);
     let ruta = dir.join("error-escala.json");
     fs::write(&ruta, serde_json::to_string(&escena_escala).unwrap()).unwrap();
-    let salida = cli(&["modulos", ruta.to_str().unwrap()]);
-    assert_eq!(salida.status.code(), Some(1));
-    assert_eq!(error_de(&salida)["error"]["code"], error_rust.code);
+    let output = cli(&["modulos", ruta.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(error_of(&output)["error"]["code"], error_rust.code);
     assert_eq!(
-        error_de(&salida)["error"]["path"],
+        error_of(&output)["error"]["path"],
         error_rust.path.as_deref().unwrap_or_default()
     );
-    // Actor ausente: la cámara sigue a una baliza inexistente.
-    let mut escena_actor = ensamblaje();
+    let mut escena_actor = assembly_setup();
     escena_actor.camera.target_actor = Some("baliza-inexistente".to_string());
     let error_rust = escena_actor.validate().expect_err("actor ausente en Rust");
     assert_eq!(error_rust.code, saiakera::modules::UNKNOWN_INSTANCE);
     let ruta = dir.join("error-actor.json");
     fs::write(&ruta, serde_json::to_string(&escena_actor).unwrap()).unwrap();
-    let salida = cli(&["modulos", ruta.to_str().unwrap()]);
-    assert_eq!(salida.status.code(), Some(1));
-    assert_eq!(error_de(&salida)["error"]["code"], error_rust.code);
-    // Actor ausente en la película: el acontecimiento acota un plano
-    // inexistente; el código estable es el de referencia desconocida.
-    let mut pelicula_error = pelicula();
+    let output = cli(&["modulos", ruta.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(error_of(&output)["error"]["code"], error_rust.code);
+    let mut pelicula_error = film_setup();
     pelicula_error.events[1].shot = Some("camara-inexistente".into());
     let error_rust = pelicula_error
         .validate()
@@ -364,8 +336,8 @@ fn errores_gemelos_de_escala_y_actor_ausente_en_rust_y_en_cli() {
     assert_eq!(error_rust.code, saiakera::film::UNKNOWN_REFERENCE);
     let ruta = dir.join("error-film.json");
     fs::write(&ruta, serde_json::to_string(&pelicula_error).unwrap()).unwrap();
-    let salida = cli(&["film", ruta.to_str().unwrap()]);
-    assert_eq!(salida.status.code(), Some(1));
-    assert_eq!(error_de(&salida)["error"]["code"], error_rust.code);
+    let output = cli(&["film", ruta.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(error_of(&output)["error"]["code"], error_rust.code);
     let _ = fs::remove_dir_all(&dir);
 }

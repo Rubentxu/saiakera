@@ -1,8 +1,3 @@
-//! Cliente real por stdio contra el binario (SAI-021): negocia MCP, pide
-//! el primer fallo, ejerce errores estructurados y la cancelación entre
-//! mensajes, todo escribiendo stdout crudo que debe ser solo JSON-RPC.
-//! Compila vacío sin la feature `mcp` (el binario por defecto no expone
-//! la superficie y su CLI no cambia).
 #![cfg(feature = "mcp")]
 
 use serde_json::{Value, json};
