@@ -1,4 +1,4 @@
-//! Ensayo de la sorpresa con un espectador que desconoce el desenlace
+//! Rehearsal de la sorpresa con un espectador que desconoce el desenlace
 //! (SAI-017): paquete ciego, captura de respuesta y entrega del resto.
 //!
 //! Este módulo NO ejerce de espectador: quien lo opera conoce los
@@ -59,7 +59,7 @@
 //! siguiente tras integrar aquella (criterio SAI-019). La API es la
 //! que ese cableado consumirá tal cual.
 use super::MontajeError;
-use super::ensayo::{self, Ensayo};
+use super::rehearsal::{self, Rehearsal};
 use crate::film::FilmError;
 use crate::package::DurationSeconds;
 use crate::render::Apariencia;
@@ -612,8 +612,8 @@ fn reserve_workdir(parent: &Path) -> Result<PathBuf, CiegoError> {
 /// entre la primera proyección y el resto, y debe coincidir con el
 /// fin de un plano y el inicio del siguiente. Devuelve el último
 /// fotograma de la primera proyección (`corte - 1`).
-fn comprobar_corte(doc: &Ensayo, corte: u32) -> Result<u32, CiegoError> {
-    let film = &doc.pelicula;
+fn comprobar_corte(doc: &Rehearsal, corte: u32) -> Result<u32, CiegoError> {
+    let film = &doc.film;
     let frames = film.frames();
     if corte == 0 || corte >= frames {
         return Err(CiegoError::new(
@@ -646,47 +646,47 @@ fn comprobar_corte(doc: &Ensayo, corte: u32) -> Result<u32, CiegoError> {
 /// en el directorio temporal y nunca entra en el paquete. Se retiran
 /// las notas de cámara y las reglas/acontecimientos, que describen
 /// el montaje completo y no hacen falta para codificar el tramo.
-fn subdoc_hasta(doc: &Ensayo, corte: u32) -> Ensayo {
+fn subdoc_hasta(doc: &Rehearsal, corte: u32) -> Rehearsal {
     let mut sub = doc.clone();
     sub.name = "proyeccion-a".to_string();
-    sub.pelicula.film = "proyeccion-a".into();
-    sub.pelicula.shots.retain(|s| s.end <= corte);
-    let ids: BTreeSet<&str> = sub.pelicula.shots.iter().map(|s| s.id.as_str()).collect();
-    sub.camaras.retain(|c| ids.contains(c.id.as_str()));
-    for plano in &mut sub.camaras {
-        plano.nota = None;
+    sub.film.film = "proyeccion-a".into();
+    sub.film.shots.retain(|s| s.end <= corte);
+    let ids: BTreeSet<&str> = sub.film.shots.iter().map(|s| s.id.as_str()).collect();
+    sub.cameras.retain(|c| ids.contains(c.id.as_str()));
+    for plano in &mut sub.cameras {
+        plano.note = None;
     }
-    sub.muestras.retain(|m| *m < corte);
-    sub.pelicula.rules = None;
-    sub.pelicula.events.clear();
+    sub.samples.retain(|m| *m < corte);
+    sub.film.rules = None;
+    sub.film.events.clear();
     sub
 }
 
 /// Documento de ensayo recortado a los planos `[corte, total)`, con
 /// el montaje rebased a 0 y el reloj del mundo intacto en cada
 /// plano, para codificar solo el resto reutilizando `ensayo`.
-fn subdoc_desde(doc: &Ensayo, corte: u32) -> Ensayo {
+fn subdoc_desde(doc: &Rehearsal, corte: u32) -> Rehearsal {
     let mut sub = doc.clone();
     sub.name = "proyeccion-b".to_string();
-    sub.pelicula.film = "proyeccion-b".into();
-    sub.pelicula.shots.retain(|s| s.start >= corte);
-    for shot in &mut sub.pelicula.shots {
+    sub.film.film = "proyeccion-b".into();
+    sub.film.shots.retain(|s| s.start >= corte);
+    for shot in &mut sub.film.shots {
         shot.start -= corte;
         shot.end -= corte;
     }
-    let ids: BTreeSet<&str> = sub.pelicula.shots.iter().map(|s| s.id.as_str()).collect();
-    sub.camaras.retain(|c| ids.contains(c.id.as_str()));
-    for plano in &mut sub.camaras {
-        plano.nota = None;
+    let ids: BTreeSet<&str> = sub.film.shots.iter().map(|s| s.id.as_str()).collect();
+    sub.cameras.retain(|c| ids.contains(c.id.as_str()));
+    for plano in &mut sub.cameras {
+        plano.note = None;
     }
-    sub.muestras = sub
-        .muestras
+    sub.samples = sub
+        .samples
         .iter()
         .filter(|m| **m >= corte)
         .map(|m| m - corte)
         .collect();
-    sub.pelicula.rules = None;
-    sub.pelicula.events.clear();
+    sub.film.rules = None;
+    sub.film.events.clear();
     sub
 }
 
@@ -755,14 +755,14 @@ fn contar_fotogramas(path: &Path) -> Option<u32> {
     texto.trim().parse::<u32>().ok()
 }
 
-/// Codifica un documento recortado reutilizando `ensayo::generar`
+/// Codifica un documento recortado reutilizando `rehearsal::generate`
 /// hacia el directorio de trabajo, limpia los metadatos del
 /// resultado y comprueba el recuento de fotogramas de tres maneras:
 /// el informe de ensayo, ffprobe si está, y el recuento esperado.
 /// Devuelve la ruta del MP4 limpio dentro del directorio de trabajo;
 /// el manifiesto de ensayo intermedio queda allí y se retira fuera.
 fn codificar_tramo(
-    subdoc: &Ensayo,
+    subdoc: &Rehearsal,
     trabajo: &Path,
     nombre: &str,
     esperados: u32,
@@ -770,7 +770,7 @@ fn codificar_tramo(
 ) -> Result<PathBuf, CiegoError> {
     let origen = trabajo.join(format!("{nombre}.origen.mp4"));
     let limpio = trabajo.join(format!("{nombre}.mp4"));
-    let report = ensayo::generar(
+    let report = rehearsal::generate(
         subdoc,
         origen
             .to_str()
@@ -808,12 +808,12 @@ fn codificar_tramo(
 /// [`generar_revelacion`] y solo entra con [`entregar_revelacion`]
 /// tras la respuesta. Ante cualquier fallo no queda paquete parcial.
 pub fn construir(
-    doc: &Ensayo,
+    doc: &Rehearsal,
     destino: &Path,
     corte: u32,
     apariencia: &Apariencia,
 ) -> Result<ConstruirReport, CiegoError> {
-    doc.validar().map_err(CiegoError::from_montaje)?;
+    doc.validate().map_err(CiegoError::from_montaje)?;
     if destino.exists() {
         return Err(CiegoError::new(
             DESTINATION_EXISTS,
@@ -856,10 +856,8 @@ pub fn construir(
                 video: FIRST_VIDEO_NAME.to_string(),
                 fotogramas: corte,
                 ultimo_fotograma: ultimo,
-                fps: doc.pelicula.fps,
-                duracion_segundos: DurationSeconds::from(
-                    doc.pelicula.time_at_frame(u64::from(corte)),
-                ),
+                fps: doc.film.fps,
+                duracion_segundos: DurationSeconds::from(doc.film.time_at_frame(u64::from(corte))),
                 preguntas: QUESTIONS_NAME.to_string(),
                 archivos,
             };
@@ -872,7 +870,7 @@ pub fn construir(
                 video: FIRST_VIDEO_NAME,
                 fotogramas: corte,
                 ultimo_fotograma: ultimo,
-                fps: doc.pelicula.fps,
+                fps: doc.film.fps,
                 archivos: total,
             })
         })();
@@ -890,12 +888,12 @@ pub fn construir(
 /// con los metadatos limpiados igual que la primera proyección.
 /// No entrega nada al espectador: eso es [`entregar_revelacion`].
 pub fn generar_revelacion(
-    doc: &Ensayo,
+    doc: &Rehearsal,
     destino_video: &Path,
     corte: u32,
     apariencia: &Apariencia,
 ) -> Result<GenerarRestoReport, CiegoError> {
-    doc.validar().map_err(CiegoError::from_montaje)?;
+    doc.validate().map_err(CiegoError::from_montaje)?;
     if destino_video.exists() {
         return Err(CiegoError::new(
             DESTINATION_EXISTS,
@@ -903,7 +901,7 @@ pub fn generar_revelacion(
         ));
     }
     comprobar_corte(doc, corte)?;
-    let total = doc.pelicula.frames();
+    let total = doc.film.frames();
     let esperados = total - corte;
     let parent = destino_video.parent().unwrap_or_else(|| Path::new(""));
     if !parent.as_os_str().is_empty() {
@@ -1442,9 +1440,9 @@ mod tests {
             .unwrap_or(false)
     }
 
-    /// Ensayo mínimo: dos planos de 4 fotogramas; el corte natural
+    /// Rehearsal mínimo: dos planos de 4 fotogramas; el corte natural
     /// separa A de B en F4.
-    fn mini() -> Ensayo {
+    fn mini() -> Rehearsal {
         serde_json::from_value(serde_json::json!({
             "version": 1,
             "name": "mini",
@@ -1760,9 +1758,9 @@ mod tests {
             eprintln!("ffmpeg ausente: ejercicio omitido");
             return;
         }
-        let doc: Ensayo =
+        let doc: Rehearsal =
             serde_json::from_str(include_str!("../../examples/el-paso-ensayo.json")).unwrap();
-        doc.validar().unwrap();
+        doc.validate().unwrap();
         let base = std::env::var_os("SAI017_DEMO_DIR").map_or_else(
             || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/ciego-ejercicio"),
             PathBuf::from,

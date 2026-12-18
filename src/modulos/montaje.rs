@@ -3,7 +3,7 @@
 //!
 //! El nombre sigue el vocabulario del proyecto: *montaje* es la
 //! película ordenada por planos (así hablan el ensayo de
-//! `modulos::ensayo` —«montaje de intervalos»— y la guía), no un
+//! `modulos::rehearsal` —«montaje de intervalos»— y la guía), no un
 //! editor nuevo. Este módulo se declara desde `modulos.rs`, como
 //! `ciego`, porque `main.rs` está reservado a la ola paralela de
 //! presupuesto (SAI-032): no se crea un `lib.rs` provisional (sería
@@ -2085,7 +2085,7 @@ mod tests {
                 &fps,
                 dest.to_str().unwrap(),
             ],
-            "generar segmento sintético",
+            "generate segmento sintético",
         );
         dest
     }

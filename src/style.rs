@@ -27,7 +27,7 @@
 //! comparing two manifests marks for re-review only the takes
 //! whose hash changed and their pertinent joins.
 use crate::film::{Film, Shot};
-use crate::modulos::ensayo::Ensayo;
+use crate::modulos::rehearsal::Rehearsal;
 use crate::modulos::{Camera, MontajeError, camara_en, dibujar_con, resolver_en};
 use crate::render::Apariencia;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -848,12 +848,12 @@ fn take_hash(shot: &Shot, resolved_camera: &str, references: &[AttachedReference
 
 /// Manifest of an already resolved and guarded declaration: one take
 /// per shot, with the references whose scope overlaps that shot.
-fn manifest_from(doc: &Ensayo, ctx: &Context, cut: u32, revelation_shot: &str) -> StyleManifest {
-    let film = &doc.pelicula;
+fn manifest_from(doc: &Rehearsal, ctx: &Context, cut: u32, revelation_shot: &str) -> StyleManifest {
+    let film = &doc.film;
     let mut takes = Vec::with_capacity(film.shots.len());
     for shot in &film.shots {
         let camera = &doc
-            .camaras
+            .cameras
             .iter()
             .find(|p| p.id == shot.id)
             .expect("validate guarantees the camera")
@@ -957,14 +957,14 @@ pub fn load_declaration(path: &Path) -> Result<(Declaration, PathBuf), StyleErro
 /// Validates the rehearsal, resolves the declaration and the cut, and returns
 /// the context next to the identifier of the revelation shot.
 fn prepare(
-    doc: &Ensayo,
+    doc: &Rehearsal,
     declaration: &Declaration,
     dir: &Path,
     cut: u32,
 ) -> Result<(Context, String), StyleError> {
-    doc.validar().map_err(|e| StyleError::from_assembly(&e))?;
-    let revelation_shot = check_cut(&doc.pelicula, cut)?;
-    let ctx = resolve(declaration, dir, &doc.pelicula, cut)?;
+    doc.validate().map_err(|e| StyleError::from_assembly(&e))?;
+    let revelation_shot = check_cut(&doc.film, cut)?;
+    let ctx = resolve(declaration, dir, &doc.film, cut)?;
     Ok((ctx, revelation_shot))
 }
 
@@ -975,7 +975,7 @@ fn prepare(
 /// attached marked `para_revision`, never as clean. The rehearsal, the
 /// declaration and the images are not written.
 pub fn attach(
-    doc: &Ensayo,
+    doc: &Rehearsal,
     declaration: &Declaration,
     dir: &Path,
     cut: u32,
@@ -1268,10 +1268,10 @@ pub struct PreviewReport {
 /// Real sample of a shot: the central frame of the shot drawn
 /// with the declared camera of the rehearsal, as in the rehearsal
 /// encoding (same `u` sampling, same world-clock pose).
-fn guide_sample(doc: &Ensayo, shot: &Shot) -> Result<(u32, Vec<u8>), StyleError> {
+fn guide_sample(doc: &Rehearsal, shot: &Shot) -> Result<(u32, Vec<u8>), StyleError> {
     let len = shot.end - shot.start;
     let frame = shot.start + len / 2;
-    let p = doc.pelicula.locate(frame).map_err(|e| {
+    let p = doc.film.locate(frame).map_err(|e| {
         StyleError::new(
             INVALID_DECLARATION,
             format!("The montage cannot be located at F{frame}: {e}"),
@@ -1282,9 +1282,9 @@ fn guide_sample(doc: &Ensayo, shot: &Shot) -> Result<(u32, Vec<u8>), StyleError>
     } else {
         p.local_frame as f32 / (len - 1) as f32
     };
-    let resolved = resolver_en(&doc.escena, p.world_frame);
+    let resolved = resolver_en(&doc.scene, p.world_frame);
     let camera = &doc
-        .camaras
+        .cameras
         .iter()
         .find(|candidate| candidate.id == shot.id)
         .expect("validate guarantees the camera")
@@ -1294,8 +1294,8 @@ fn guide_sample(doc: &Ensayo, shot: &Shot) -> Result<(u32, Vec<u8>), StyleError>
     let (image, _, _) = dibujar_con(
         &resolved,
         &resolved_camera,
-        &doc.escena.road,
-        &doc.escena.subject,
+        &doc.scene.road,
+        &doc.scene.subject,
         &Apariencia::sin_efectos(),
         false,
     );
@@ -1391,7 +1391,7 @@ fn reference_block_html(attached: &AttachedReference, image_b64: &str) -> String
 /// post-revelation reference is marked on the sheet before any
 /// attachment; the preview attaches nothing.
 pub fn write_preview(
-    doc: &Ensayo,
+    doc: &Rehearsal,
     declaration: &Declaration,
     dir: &Path,
     cut: u32,
@@ -1421,7 +1421,7 @@ pub fn write_preview(
         .collect::<Result<BTreeMap<_, _>, StyleError>>()?;
     let mut rows = Vec::new();
     let mut sections = String::new();
-    for shot in &doc.pelicula.shots {
+    for shot in &doc.film.shots {
         let (sample_frame, guide_jpeg) = guide_sample(doc, shot)?;
         let references: Vec<AttachedReference> = ctx
             .assignments
@@ -1490,7 +1490,7 @@ pub fn write_preview(
          elements it must preserve. The preview attaches nothing.</p>\
          {sections}</main></html>\n",
         rehearsal = escape_html(&doc.name),
-        film = escape_html(&doc.pelicula.film),
+        film = escape_html(&doc.film.film),
         cut = cut,
         rev = escape_html(&revelation_shot),
         sections = sections,
@@ -1499,7 +1499,7 @@ pub fn write_preview(
     Ok(PreviewReport {
         schema: "saiakera.estilo-preview.v1",
         rehearsal: doc.name.clone(),
-        film: doc.pelicula.film.to_string(),
+        film: doc.film.film.to_string(),
         cut,
         revelation_shot,
         rows,
@@ -1525,7 +1525,7 @@ mod tests {
 
     /// Minimal three-shot rehearsal: cut F8 separates S02 from S03,
     /// as F576 separates S08 from S09 in El paso.
-    fn mini() -> Ensayo {
+    fn mini() -> Rehearsal {
         serde_json::from_value(serde_json::json!({
             "version": 1,
             "name": "mini-estilo",

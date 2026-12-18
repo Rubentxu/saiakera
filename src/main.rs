@@ -1103,9 +1103,9 @@ fn ciego_apariencia(flags: &CiegoFlags) -> Result<render::Apariencia, Box<dyn Er
 
 /// Lee el documento de ensayo de `construir`/`resto`; su contrato
 /// lo valida la API al construir (`invalid_scene` y afines).
-fn cargar_ensayo(ruta: &str) -> Result<modulos::ensayo::Ensayo, Box<dyn Error>> {
+fn cargar_ensayo(ruta: &str) -> Result<modulos::rehearsal::Rehearsal, Box<dyn Error>> {
     let bytes = leer_bytes(Path::new(ruta))?;
-    let ensayo: modulos::ensayo::Ensayo = serde_json::from_slice(&bytes).map_err(|e| {
+    let ensayo: modulos::rehearsal::Rehearsal = serde_json::from_slice(&bytes).map_err(|e| {
         EntradaError::en(
             INVALID_INPUT,
             format!("El ensayo {ruta} no cumple el contrato: {e}"),
@@ -4527,7 +4527,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if command == "lab" && args.get(1).map(String::as_str) == Some("--compare") {
         // SAI-022: compare dos revisiones y escribir la hoja; el
-        // informe JSON va a stdout y generar la hoja es éxito (0)
+        // informe JSON va a stdout y generate la hoja es éxito (0)
         // aunque las revisiones comparadas tengan fallos.
         let opts = lab::parse_compare(&args[1..])?;
         let report = lab::run_compare(&opts)?;

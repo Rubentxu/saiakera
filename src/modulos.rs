@@ -25,9 +25,9 @@ use std::error::Error;
 use std::fmt;
 use std::fs;
 
-/// Ensayo completo en 3D editable (SAI-014): escena con trayectorias,
+/// Rehearsal completo en 3D editable (SAI-014): escena con trayectorias,
 /// montaje de intervalos y cámara por plano hasta MP4 con manifiesto.
-pub mod ensayo;
+pub mod rehearsal;
 
 /// Paquete ciego y respuesta del espectador (SAI-017): primera
 /// proyección acotada, captura previa a entregar el resto y
@@ -1763,14 +1763,14 @@ pub struct Report {
     pub appearance: AppearanceReport,
     /// Legibilidad de las lentes en esta vista previa.
     pub legibility: Legibilidad,
-    /// Ensayo generado cuando se pidió `--ensayo` (SAI-014); ausente en la
+    /// Rehearsal generado cuando se pidió `--ensayo` (SAI-014); ausente en la
     /// vista previa de siempre. En ese modo `measurement` sigue siendo la
     /// medida geométrica de la vista previa, pero su `passed` integra el
     /// veredicto de continuidad del ensayo: es la única señal de salida que
     /// consume `main`, que no se toca en esta ola; el detalle va en
     /// `ensayo.cortes` y `ensayo.avisos`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub ensayo: Option<ensayo::EnsayoReport>,
+    pub ensayo: Option<rehearsal::RehearsalReport>,
 }
 
 /// Argumentos del comando `modulos`.
@@ -2038,14 +2038,14 @@ pub fn run(opts: &Options) -> Result<Report, MontajeError> {
                     format!("No se puede leer {}: {e}", opts.scene),
                 )
             })?;
-            let doc: ensayo::Ensayo = serde_json::from_slice(&raw).map_err(|e| {
+            let doc: rehearsal::Rehearsal = serde_json::from_slice(&raw).map_err(|e| {
                 MontajeError::sin_ruta(
                     INVALID_SCENE,
                     format!("El documento de ensayo no cumple el contrato: {e}"),
                 )
             })?;
-            let informe = ensayo::generar(&doc, destino, &opts.appearance)?;
-            (doc.escena, Some(informe))
+            let informe = rehearsal::generate(&doc, destino, &opts.appearance)?;
+            (doc.scene, Some(informe))
         }
         None => {
             let raw = fs::read(&opts.scene).map_err(|e| {
