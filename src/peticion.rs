@@ -22,13 +22,11 @@
 //! (identificador o versión no reconocidos) o fuera de su vigencia
 //! declarada nunca produce un veredicto de compatible.
 //!
-//! Los roles de aspecto reutilizan el vocabulario de SAI-029
-//! (`estilo`, `escena`, `sujeto`, nombres de cable idénticos a
-//! `crate::estilo::Rol`); el tipo local existe solo porque en este
-//! incremento `src/main.rs` no se toca y el cableado CLI queda
-//! pendiente tras integrar SAI-027 (criterio SAI-019): al cablear,
-//! los roles declarados en estilo se convertirán a estos nombres
-//! sin cambiar el JSON del plan.
+//! Los roles de aspecto son el tipo único de SAI-029,
+//! `crate::estilo::Rol` (`estilo`, `escena`, `sujeto`): no hay
+//! una segunda taxonomía local y el JSON del plan lleva esos
+//! mismos nombres de cable.
+use crate::estilo::Rol;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -43,6 +41,7 @@ pub const CATALOGO_REFERENCIA_ID: &str = "happywan-ref-2026-12";
 /// Versión reconocida del catálogo de referencia.
 pub const CATALOGO_VERSION_RECONOCIDA: u32 = 1;
 /// Catálogo de referencia sintético, como dato fechado sustituible.
+#[allow(dead_code)]
 pub const CATALOGO_REFERENCIA_JSON: &str =
     include_str!("../tests/fixtures/catalogo-happywan-ref-2026-12.json");
 
@@ -301,40 +300,6 @@ impl Control {
     ];
 }
 
-/// Rol de una referencia de aspecto. Los nombres de cable son los
-/// de `crate::estilo::Rol` (SAI-029): esta enumeración no introduce
-/// una segunda taxonomía, es el mismo vocabulario esperado en el
-/// cableado posterior (ver la cabecera del módulo).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RolAspecto {
-    /// Aspecto visual general del plano o rango.
-    Estilo,
-    /// La escena en la que transcurre la acción.
-    Escena,
-    /// El sujeto de la acción.
-    Sujeto,
-}
-impl RolAspecto {
-    /// Nombre estable del rol, idéntico a `estilo::Rol::nombre`.
-    pub fn nombre(self) -> &'static str {
-        match self {
-            RolAspecto::Estilo => "estilo",
-            RolAspecto::Escena => "escena",
-            RolAspecto::Sujeto => "sujeto",
-        }
-    }
-    /// Rol desde su nombre de cable (`estilo`, `escena`, `sujeto`).
-    pub fn desde_nombre(nombre: &str) -> Option<Self> {
-        match nombre {
-            "estilo" => Some(RolAspecto::Estilo),
-            "escena" => Some(RolAspecto::Escena),
-            "sujeto" => Some(RolAspecto::Sujeto),
-            _ => None,
-        }
-    }
-}
-
 /// Política explícita ante una duración no entera en segundos,
 /// cuando el catálogo exige segundos enteros. El plan declara
 /// siempre la política aplicada y sus números; sin política
@@ -389,7 +354,7 @@ pub struct RefAspecto {
     /// Identificador declarado de la referencia.
     pub id: String,
     /// Rol declarado de la imagen.
-    pub rol: RolAspecto,
+    pub rol: Rol,
 }
 
 /// Solicitud de preparación: el material declarado del que se
@@ -547,6 +512,7 @@ impl CatalogoProveedor {
 /// El catálogo de referencia sintético fechado, parseado desde su
 /// fixture declarada. Es un dato sustituible: quien prepare otra
 /// petición puede pasar otro `CatalogoProveedor` sin tocar código.
+#[allow(dead_code)]
 pub fn catalogo_referencia() -> Result<CatalogoProveedor, PeticionError> {
     let catalogo: CatalogoProveedor = serde_json::from_str(CATALOGO_REFERENCIA_JSON)
         .map_err(|e| PeticionError::new(INVALID_CATALOG, e.to_string()))?;
@@ -571,6 +537,7 @@ pub enum Veredicto {
 }
 impl Veredicto {
     /// Nombre estable del veredicto.
+    #[allow(dead_code)]
     pub fn nombre(self) -> &'static str {
         match self {
             Veredicto::Compatible => "compatible",

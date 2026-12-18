@@ -11,6 +11,7 @@ mod lab;
 mod mcp;
 mod modulos;
 mod package;
+mod peticion;
 mod planner;
 mod render;
 mod scene;
@@ -1367,6 +1368,49 @@ fn split_estilo(args: &[String]) -> Result<(Option<u32>, Vec<String>), Box<dyn E
     Ok((corte, positional))
 }
 
+/// Separa `--fecha` / `--fecha=AAAA-MM-DD` de los posicionales de
+/// `peticion` (SAI-031). Sin la opción manda la fecha UTC real de
+/// la CLI; la API de preparación nunca lee el reloj del sistema.
+fn split_peticion(args: &[String]) -> Result<(Option<String>, Vec<String>), Box<dyn Error>> {
+    let mut fecha: Option<String> = None;
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--fecha" || arg.starts_with("--fecha=") {
+            if fecha.is_some() {
+                return Err("La opción --fecha solo puede aparecer una vez".into());
+            }
+            let valor: String = if arg == "--fecha" {
+                i += 1;
+                args.get(i)
+                    .ok_or("Falta el valor en --fecha=AAAA-MM-DD")?
+                    .clone()
+            } else {
+                let valor = arg.strip_prefix("--fecha=").unwrap_or("");
+                if valor.is_empty() {
+                    return Err("Falta el valor en --fecha=AAAA-MM-DD".into());
+                }
+                valor.to_string()
+            };
+            fecha = Some(valor);
+        } else if arg.starts_with("--") {
+            return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+        } else {
+            positional.push(arg.clone());
+        }
+        i += 1;
+    }
+    Ok((fecha, positional))
+}
+
+/// Fecha UTC de hoy en forma `AAAA-MM-DD`, para la vigencia del
+/// catálogo cuando `peticion` va sin `--fecha`: la CLI inyecta la
+/// pared una sola vez, como el reloj del paquete ciego.
+fn hoy_utc_aaaa_mm_dd() -> String {
+    ahora_utc_iso8601()[..10].to_string()
+}
+
 fn run() -> Result<bool, Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let command = args.first().map_or("help", String::as_str);
@@ -1389,6 +1433,9 @@ fn run() -> Result<bool, Box<dyn Error>> {
             "modulos": schemars::schema_for!(modulos::Ensamblaje),
             "estilo_declaracion": schemars::schema_for!(estilo::Declaracion),
             "estilo_manifest": schemars::schema_for!(estilo::ManifiestoEstilo),
+            "peticion_catalogo": schemars::schema_for!(peticion::CatalogoProveedor),
+            "peticion_solicitud": schemars::schema_for!(peticion::Solicitud),
+            "peticion_plan": schemars::schema_for!(peticion::PlanPeticion),
             "director_note": schemars::schema_for!(DirectorNote),
             "recorded_proposals": schemars::schema_for!(RecordedProposals),
             "note_report": schemars::schema_for!(NoteReport),
@@ -1414,7 +1461,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] | ciego construir ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego comparar PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE | estilo preview ENSAYO DECLARACION INFORME.html [--corte=N] | estilo adjuntar ENSAYO DECLARACION MANIFIESTO.json [--corte=N] | estilo comparar ANTES.json DESPUES.json\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. Con --at=SEGUNDOS (o --at SEGUNDOS) el comando muestrea la pose articulada de un sujeto GLB y publica por stdout la medida posada como JSON con campos measure, clip, time, marker y joint_positions (0 si se emite; 1 con el GlbError estructurado y stdout vacío si el muestreo se rechaza, sin medida parcial): subconjunto LINEAR y STEP sobre translation/rotation/scale, tolerancia declarada 1e-4 m; CUBICSPLINE, la ruta weights, un canal duplicado o un nodo Matrix animado fallan al muestrear ese clip nombrando recurso y canal. Sin --clip, --at=0 certifica la pose de reposo (clip nulo) y --at mayor que 0 muestrea el primer clip declarado (índice 0), con error si el recurso no declara clips; --clip=N pide ese índice y falla si no existe. --vista=simplificada no admite --at y --clip sin --at también se rechaza; sin --at el comportamiento es el habitual de SAI-026. La silueta rasterizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modulos::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). construir ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; comparar PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador.\nestilo asigna aspecto visual declarado sin adelantar la revelación (SAI-029) y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, declaración inválida o guardia anti-spoiler —con su código estable en el JSON de error—). La declaración (saiakera.estilo.v1) lleva un catálogo de imágenes locales con ruta relativa, procedencia declarada, rol (estilo|escena|sujeto), instante declarado en el reloj del montaje si se declara, clasificación (reveladora|no_reveladora; sin declarar queda sin clasificar y marcada para revisión, nunca inferida del nombre de fichero), elementos que debe conservar, y asignaciones a plano, rango de planos o intervalo de fotogramas. El corte por defecto es 576, la frontera F576 de El paso (la misma regla que ciego: frontera exacta de plano; otro ensayo pide --corte alineado). preview ENSAYO DECLARACION INFORME.html escribe en destino nuevo una hoja autónoma lado a lado —guía, muestra real del fotograma central del plano dibujada con su cámara, a la izquierda e imagen de estilo elegida a la derecha, con ID, huella de contenido, procedencia, rol, alcance temporal resuelto y elementos a conservar— marcando POSTERIOR A LA REVELACIÓN toda referencia cuyo instante declarado cae en o tras el corte o declarada reveladora, y REQUIERE REVISIÓN toda sin clasificar; preview no adjunta nada. adjuntar ENSAYO DECLARACION MANIFIESTO.json materializa el manifiesto de estilo (saiakera.estilo-manifest.v1, destino nuevo, sin rutas absolutas) con una toma por plano: huella de cámara intacta al sustituir y huella de toma que incluye las referencias (contenido, rol, clasificación, estado y conservar); si una referencia posterior a la revelación se asigna a un destino que empieza antes del corte, la adjunta se rechaza con spoiler_attachment nombrando referencia y destino y no se publica manifiesto. comparar ANTES.json DESPUES.json marca para re-revisión solo las tomas cuya huella cambió y sus uniones pertinentes (como lab --compare), declarando qué cámaras permanecen intactas; sustituir es publicar otra declaración y otro manifiesto sin tocar ensayo, imágenes ni mediciones originales."
+            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] | ciego construir ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego comparar PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE | estilo preview ENSAYO DECLARACION INFORME.html [--corte=N] | estilo adjuntar ENSAYO DECLARACION MANIFIESTO.json [--corte=N] | estilo comparar ANTES.json DESPUES.json | peticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. Con --at=SEGUNDOS (o --at SEGUNDOS) el comando muestrea la pose articulada de un sujeto GLB y publica por stdout la medida posada como JSON con campos measure, clip, time, marker y joint_positions (0 si se emite; 1 con el GlbError estructurado y stdout vacío si el muestreo se rechaza, sin medida parcial): subconjunto LINEAR y STEP sobre translation/rotation/scale, tolerancia declarada 1e-4 m; CUBICSPLINE, la ruta weights, un canal duplicado o un nodo Matrix animado fallan al muestrear ese clip nombrando recurso y canal. Sin --clip, --at=0 certifica la pose de reposo (clip nulo) y --at mayor que 0 muestrea el primer clip declarado (índice 0), con error si el recurso no declara clips; --clip=N pide ese índice y falla si no existe. --vista=simplificada no admite --at y --clip sin --at también se rechaza; sin --at el comportamiento es el habitual de SAI-026. La silueta rasterizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modulos::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). construir ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; comparar PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador.\nestilo asigna aspecto visual declarado sin adelantar la revelación (SAI-029) y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, declaración inválida o guardia anti-spoiler —con su código estable en el JSON de error—). La declaración (saiakera.estilo.v1) lleva un catálogo de imágenes locales con ruta relativa, procedencia declarada, rol (estilo|escena|sujeto), instante declarado en el reloj del montaje si se declara, clasificación (reveladora|no_reveladora; sin declarar queda sin clasificar y marcada para revisión, nunca inferida del nombre de fichero), elementos que debe conservar, y asignaciones a plano, rango de planos o intervalo de fotogramas. El corte por defecto es 576, la frontera F576 de El paso (la misma regla que ciego: frontera exacta de plano; otro ensayo pide --corte alineado). preview ENSAYO DECLARACION INFORME.html escribe en destino nuevo una hoja autónoma lado a lado —guía, muestra real del fotograma central del plano dibujada con su cámara, a la izquierda e imagen de estilo elegida a la derecha, con ID, huella de contenido, procedencia, rol, alcance temporal resuelto y elementos a conservar— marcando POSTERIOR A LA REVELACIÓN toda referencia cuyo instante declarado cae en o tras el corte o declarada reveladora, y REQUIERE REVISIÓN toda sin clasificar; preview no adjunta nada. adjuntar ENSAYO DECLARACION MANIFIESTO.json materializa el manifiesto de estilo (saiakera.estilo-manifest.v1, destino nuevo, sin rutas absolutas) con una toma por plano: huella de cámara intacta al sustituir y huella de toma que incluye las referencias (contenido, rol, clasificación, estado y conservar); si una referencia posterior a la revelación se asigna a un destino que empieza antes del corte, la adjunta se rechaza con spoiler_attachment nombrando referencia y destino y no se publica manifiesto. comparar ANTES.json DESPUES.json marca para re-revisión solo las tomas cuya huella cambió y sus uniones pertinentes (como lab --compare), declarando qué cámaras permanecen intactas; sustituir es publicar otra declaración y otro manifiesto sin tocar ensayo, imágenes ni mediciones originales.\npeticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] prepara localmente (SAI-031) el plan de una petición contra el catálogo declarado y publica el PlanPeticion JSON por stdout: 0 si el plan se emite, incluidos los veredictos incompatible y sin_verificar como resultado —son datos del plan, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, catálogo o solicitud que no cumplen su contrato, fecha mal formada); nunca 2. La solicitud lleva modo (texto_a_video, imagen_a_video, referencia o edicion), fuente declarada por fotogramas y ritmo racional, resolución objetivo, referencias de movimiento y de aspecto con rol (estilo, escena o sujeto) en campos separados, fotogramas inicial y final pedidos, controles exigidos y política fraccionaria; el catálogo es un documento fechable y sustituible con límites por modo. El plan declara veredicto con motivos, pérdidas de control nombradas, ajuste fraccionario con números antes y después, división ofrecida si la combinación única no cabe y presupuesto en unidades de la operación. --fecha fija la fecha de evaluación de la vigencia del catálogo en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. La preparación es local y sin red: el plan declara siempre efectos con cero cargas y cero generaciones. NOT_RUN: la compatibilidad real con HappyWan no se verifica —el único catálogo ejercitado es el sintético fechado happywan-ref-2026-12— y un catálogo desconocido o fuera de vigencia nunca se anuncia compatible."
         );
         return Ok(true);
     }
@@ -1796,6 +1843,30 @@ fn run() -> Result<bool, Box<dyn Error>> {
             }
         }
     }
+    if command == "peticion" {
+        // SAI-031: preparación local de una petición contra un
+        // catálogo declarado. El plan va a stdout y emitirlo es
+        // éxito (0), incluidos los veredictos incompatible y
+        // sin_verificar, que son datos del plan; 1 solo si el uso
+        // o la entrada no son válidos. Nunca hay red: el plan
+        // declara cero cargas y cero generaciones.
+        let (fecha, pos) = split_peticion(&args[1..])?;
+        if pos.len() != 2 {
+            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+        }
+        let catalogo_bytes = fs::read(&pos[0])
+            .map_err(|e| format!("No se puede leer el catálogo {}: {e}", pos[0]))?;
+        let catalogo: peticion::CatalogoProveedor = serde_json::from_slice(&catalogo_bytes)
+            .map_err(|e| format!("El catálogo {} no cumple el contrato: {e}", pos[0]))?;
+        let solicitud_bytes = fs::read(&pos[1])
+            .map_err(|e| format!("No se puede leer la solicitud {}: {e}", pos[1]))?;
+        let solicitud: peticion::Solicitud = serde_json::from_slice(&solicitud_bytes)
+            .map_err(|e| format!("La solicitud {} no cumple el contrato: {e}", pos[1]))?;
+        let fecha_referencia = fecha.unwrap_or_else(hoy_utc_aaaa_mm_dd);
+        let plan = peticion::preparar(&catalogo, &solicitud, &fecha_referencia)?;
+        emit(&plan)?;
+        return Ok(true);
+    }
     if matches!(command, "inspect" | "plan" | "check") {
         let (cache_dir, pos) = split_cache(&args[1..])?;
         let b: Brief = serde_json::from_slice(&fs::read(pos.first().ok_or("Falta la escena")?)?)?;
@@ -1915,7 +1986,14 @@ fn main() -> std::process::ExitCode {
                                                             .downcast_ref::<estilo::EstiloError>()
                                                         {
                                                             Some(s) => json!(s),
-                                                            None => json!({"error": e.to_string()}),
+                                                            None => match e
+                                                                .downcast_ref::<peticion::PeticionError>()
+                                                            {
+                                                                Some(p) => json!(p),
+                                                                None => {
+                                                                    json!({"error": e.to_string()})
+                                                                }
+                                                            },
                                                         },
                                                     }
                                                 }
@@ -2586,5 +2664,532 @@ mod estilo_wiring_tests {
         assert!(split_estilo(&args(&["--corte", "x"])).is_err());
         assert!(split_estilo(&args(&["--corte=4", "--corte=8"])).is_err());
         assert!(split_estilo(&args(&["--otra"])).is_err());
+    }
+}
+
+#[cfg(test)]
+mod peticion_tests {
+    // SAI-031: preparación local de peticiones contra el catálogo
+    // de referencia sintético fechado, sobre la API cableada en
+    // `crate::peticion` con el rol único de `crate::estilo` (la
+    // conversión de rol sustituye al tipo local duplicado; el JSON
+    // del plan no cambia). Estos tests vivían en
+    // `tests/peticion_local.rs` incluidos por ruta mientras
+    // `main.rs` estaba reservado: ese arnés no puede resolver
+    // `crate::estilo` sin arrastrar el resto del crate, así que al
+    // cablear pasan aquí contra el tipo real, con las mismas
+    // aserciones. Datos sintéticos, sin red: a este módulo no se
+    // puede llegar desde fuera de la preparación local.
+    use super::estilo::Rol;
+    use super::peticion::{
+        self, Control, DuracionDeclarada, Modo, PoliticaFraccionario, RefAspecto, RefMovimiento,
+        Resolucion, Ritmo, Solicitud, Veredicto, catalogo_referencia, preparar,
+    };
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn ritmo25() -> Ritmo {
+        Ritmo {
+            numerador: 25,
+            denominador: 1,
+        }
+    }
+
+    fn duracion(fotogramas: u64, ritmo: Ritmo) -> DuracionDeclarada {
+        DuracionDeclarada { fotogramas, ritmo }
+    }
+
+    fn ref_mov(id: &str, fotogramas: u64) -> RefMovimiento {
+        RefMovimiento {
+            id: id.to_string(),
+            duracion: duracion(fotogramas, ritmo25()),
+        }
+    }
+
+    fn base(modo: Modo, fotogramas: u64) -> Solicitud {
+        Solicitud {
+            modo,
+            fuente: duracion(fotogramas, ritmo25()),
+            resolucion_objetivo: Resolucion {
+                ancho: 1280,
+                alto: 720,
+            },
+            referencias_movimiento: Vec::new(),
+            referencias_aspecto: Vec::new(),
+            fotograma_inicial: None,
+            fotograma_final: None,
+            controles_exigidos: Vec::new(),
+            politica_fraccionario: PoliticaFraccionario::Conservar,
+        }
+    }
+
+    fn nombres_perdidas(plan: &peticion::PlanPeticion) -> Vec<&str> {
+        plan.perdidas_control
+            .iter()
+            .map(|p| p.nombre.as_str())
+            .collect()
+    }
+
+    /// SAI-031: `--fecha` se separa en ambas formas y lo ajeno,
+    /// duplicado o vacío se rechaza como en `estilo`.
+    #[test]
+    fn split_peticion_separa_fecha_y_posicionales() {
+        let (fecha, pos) = super::split_peticion(&args(&["c.json", "s.json"])).unwrap();
+        assert_eq!(fecha, None);
+        assert_eq!(pos, args(&["c.json", "s.json"]));
+
+        let (fecha, pos) =
+            super::split_peticion(&args(&["c.json", "--fecha=2026-12-18", "s.json"])).unwrap();
+        assert_eq!(fecha.as_deref(), Some("2026-12-18"));
+        assert_eq!(pos, args(&["c.json", "s.json"]));
+
+        let (fecha, _) =
+            super::split_peticion(&args(&["--fecha", "2026-12-18", "c.json", "s.json"])).unwrap();
+        assert_eq!(fecha.as_deref(), Some("2026-12-18"));
+        assert!(super::split_peticion(&args(&["--fecha="])).is_err());
+        assert!(
+            super::split_peticion(&args(&["--fecha=2026-01-01", "--fecha=2026-01-02"])).is_err()
+        );
+        assert!(super::split_peticion(&args(&["--otra"])).is_err());
+    }
+
+    /// (a) Plan feliz multi-referencia: roles separados y pérdidas declaradas.
+    #[test]
+    fn plan_feliz_roles_separados_y_perdidas_declaradas() {
+        let catalogo = catalogo_referencia().expect("catálogo de referencia válido");
+        let mut solicitud = base(Modo::Referencia, 200);
+        solicitud.referencias_movimiento = vec![ref_mov("guia-plano-1", 200)];
+        solicitud.referencias_aspecto = vec![
+            RefAspecto {
+                id: "atmósfera".to_string(),
+                rol: Rol::Estilo,
+            },
+            RefAspecto {
+                id: "sujeto-1".to_string(),
+                rol: Rol::Sujeto,
+            },
+        ];
+        solicitud.fotograma_inicial = Some("F0000".to_string());
+        solicitud.controles_exigidos = vec![Control::Camara];
+
+        let plan = preparar(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        assert_eq!(plan.veredicto, Veredicto::Compatible);
+        assert_eq!(plan.veredicto.nombre(), "compatible");
+        assert_eq!(plan.schema, peticion::SCHEMA);
+        assert_eq!(plan.catalogo_id, "happywan-ref-2026-12");
+        assert_eq!(plan.catalogo_fecha, "2026-12-18");
+        assert_eq!(plan.modo, Modo::Referencia);
+        assert_eq!(plan.fotogramas_resultantes, 200);
+        assert_eq!(plan.segundos_resultantes.numerador, 8);
+        assert_eq!(plan.segundos_resultantes.denominador, 1);
+        assert_eq!(plan.resolucion_objetivo.ancho, 1280);
+
+        // Roles en campos separados: movimiento ≠ aspecto ≠ fotogramas.
+        assert_eq!(plan.referencias_movimiento.len(), 1);
+        assert_eq!(plan.referencias_movimiento[0].id, "guia-plano-1");
+        assert_eq!(plan.referencias_aspecto.len(), 2);
+        assert_eq!(plan.referencias_aspecto[0].rol, Rol::Estilo);
+        assert_eq!(plan.referencias_aspecto[1].rol, Rol::Sujeto);
+        assert_eq!(plan.fotograma_inicial.as_deref(), Some("F0000"));
+        assert_eq!(plan.fotograma_final, None);
+
+        // Pérdidas explícitas: en referencia no se garantizan aspecto ni
+        // duración de fuente; cámara exigida sí está soportada.
+        let perdidas = nombres_perdidas(&plan);
+        assert!(perdidas.contains(&"aspecto"), "{perdidas:?}");
+        assert!(perdidas.contains(&"duracion_fuente"), "{perdidas:?}");
+        assert!(!perdidas.contains(&"camara"), "{perdidas:?}");
+
+        // Presupuesto en unidades declaradas, sin proveedor concreto.
+        assert_eq!(plan.presupuesto.referencias_movimiento, 1);
+        assert_eq!(plan.presupuesto.referencias_aspecto, 2);
+        assert_eq!(plan.presupuesto.peticiones_en_la_division, 1);
+        assert_eq!(plan.efectos.cargas, 0);
+        assert_eq!(plan.efectos.generaciones, 0);
+
+        // El plan es un documento JSON local serializable.
+        let json = serde_json::to_string(&plan).expect("serializar el plan");
+        assert!(json.contains("\"compatible\""), "{json}");
+        assert!(json.contains("\"estilo\""), "{json}");
+        let relectura: peticion::PlanPeticion =
+            serde_json::from_str(&json).expect("releer el plan");
+        assert_eq!(relectura.veredicto, Veredicto::Compatible);
+    }
+
+    /// (b) 13 referencias de movimiento independientes: la combinación
+    /// única se rechaza y el plan ofrece la división por separado.
+    #[test]
+    fn trece_referencias_se_rechazan_y_se_ofrece_division() {
+        let catalogo = catalogo_referencia().expect("catálogo de referencia válido");
+        let mut solicitud = base(Modo::Referencia, 100);
+        solicitud.referencias_movimiento = (1..=13)
+            .map(|i| ref_mov(&format!("guia-{i:02}"), 100))
+            .collect();
+
+        let plan = preparar(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        assert_eq!(plan.veredicto, Veredicto::Incompatible);
+        assert!(
+            plan.motivos
+                .iter()
+                .any(|m| m.contains("13 referencias de movimiento")
+                    && m.contains("máximo del modo referencia es 3")),
+            "{:?}",
+            plan.motivos
+        );
+        let division = plan.division.as_ref().expect("división ofrecida");
+        let tamanos: Vec<usize> = division
+            .peticiones
+            .iter()
+            .map(|g| g.referencias_movimiento.len())
+            .collect();
+        assert_eq!(tamanos, vec![3, 3, 3, 3, 1]);
+        assert_eq!(plan.presupuesto.peticiones_en_la_division, 5);
+        // La división conserva el orden declarado, sin perder ninguna.
+        let todas: Vec<&str> = division
+            .peticiones
+            .iter()
+            .flat_map(|g| g.referencias_movimiento.iter().map(String::as_str))
+            .collect();
+        assert_eq!(todas.len(), 13);
+        assert_eq!(todas[0], "guia-01");
+        assert_eq!(todas[12], "guia-13");
+    }
+
+    /// (c) Una única guía de 40 s como referencia de movimiento cabe si
+    /// el resto de restricciones se cumplen; una de 61 s no.
+    #[test]
+    fn guia_unica_de_40s_cabe_y_la_de_61s_no() {
+        let catalogo = catalogo_referencia().expect("catálogo de referencia válido");
+        let mut solicitud = base(Modo::Referencia, 1000);
+        solicitud.referencias_movimiento = vec![ref_mov("guia-40s", 1000)];
+        solicitud.controles_exigidos = vec![Control::Camara, Control::Movimiento];
+
+        let plan = preparar(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        assert_eq!(plan.veredicto, Veredicto::Compatible, "{:?}", plan.motivos);
+        assert_eq!(plan.segundos_resultantes.numerador, 40);
+        assert_eq!(plan.referencias_movimiento.len(), 1);
+
+        let mut larga = solicitud.clone();
+        larga.referencias_movimiento = vec![ref_mov("guia-61s", 1525)];
+        let plan_larga = preparar(&catalogo, &larga, "2026-12-18").expect("preparación local");
+        assert_eq!(plan_larga.veredicto, Veredicto::Incompatible);
+        assert!(
+            plan_larga
+                .motivos
+                .iter()
+                .any(|m| m.contains("guia-61s") && m.contains("supera el máximo por referencia")),
+            "{:?}",
+            plan_larga.motivos
+        );
+    }
+
+    /// (d) Plano fraccionario (24000/1001): política explícita de margen
+    /// y recorte con números de fotogramas antes y después.
+    #[test]
+    fn fraccionario_declara_recorte_ampliacion_y_rechazo() {
+        let catalogo = catalogo_referencia().expect("catálogo de referencia válido");
+        let ritmo = Ritmo {
+            numerador: 24000,
+            denominador: 1001,
+        };
+        // 240 fotogramas a 24000/1001 fps = 1001/100 s = 10,01 s.
+        let mut solicitud = base(Modo::Referencia, 240);
+        solicitud.fuente = duracion(240, ritmo);
+        solicitud.referencias_movimiento = vec![RefMovimiento {
+            id: "guia-fraccionaria".to_string(),
+            duracion: duracion(240, ritmo),
+        }];
+
+        // Recortar al entero: 10 s -> floor(10 * 24000/1001) = 239 fotogramas.
+        solicitud.politica_fraccionario = PoliticaFraccionario::RecortarAlEntero;
+        let recorte = preparar(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        assert_eq!(
+            recorte.veredicto,
+            Veredicto::Compatible,
+            "{:?}",
+            recorte.motivos
+        );
+        let ajuste = &recorte.ajuste_fraccionario;
+        assert!(!ajuste.ya_era_entera);
+        assert_eq!(ajuste.fotogramas_antes, 240);
+        assert_eq!(ajuste.fotogramas_despues, 239);
+        assert_eq!(ajuste.diferencia_fotogramas, -1);
+        assert_eq!(ajuste.segundos_antes.numerador, 1001);
+        assert_eq!(ajuste.segundos_antes.denominador, 100);
+        assert_eq!(ajuste.segundos_despues.numerador, 239239);
+        assert_eq!(ajuste.segundos_despues.denominador, 24000);
+        assert!(ajuste.descripcion.contains("239"), "{}", ajuste.descripcion);
+
+        // Ampliar con margen de 5: techo 11 s -> ceil(11*24000/1001)=264, +5 = 269.
+        solicitud.politica_fraccionario = PoliticaFraccionario::AmpliarConMargen {
+            margen_fotogramas: 5,
+        };
+        let ampliado = preparar(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        assert_eq!(
+            ampliado.veredicto,
+            Veredicto::Compatible,
+            "{:?}",
+            ampliado.motivos
+        );
+        assert_eq!(ampliado.ajuste_fraccionario.fotogramas_despues, 269);
+        assert_eq!(ampliado.ajuste_fraccionario.diferencia_fotogramas, 29);
+
+        // Rechazar si fraccionario: incompatible con el motivo nombrado.
+        solicitud.politica_fraccionario = PoliticaFraccionario::RechazarSiFraccionario;
+        let rechazado = preparar(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        assert_eq!(rechazado.veredicto, Veredicto::Incompatible);
+        assert!(
+            rechazado
+                .motivos
+                .iter()
+                .any(|m| m.contains("rechazar_si_fraccionario")),
+            "{:?}",
+            rechazado.motivos
+        );
+
+        // Conservar sin política ante segundos enteros exigidos: también
+        // se rechaza, nunca se ajusta en silencio.
+        solicitud.politica_fraccionario = PoliticaFraccionario::Conservar;
+        let conservado = preparar(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        assert_eq!(conservado.veredicto, Veredicto::Incompatible);
+        assert!(
+            conservado
+                .motivos
+                .iter()
+                .any(|m| m.contains("sin ajuste silencioso")),
+            "{:?}",
+            conservado.motivos
+        );
+    }
+
+    /// (e) El modo edición conserva la duración exacta de la fuente,
+    /// mismo intervalo del reloj, aunque la fuente sea fraccionaria y
+    /// se declare una política de recorte.
+    #[test]
+    fn edicion_conserva_la_duracion_exacta() {
+        let catalogo = catalogo_referencia().expect("catálogo de referencia válido");
+        let ritmo = Ritmo {
+            numerador: 24000,
+            denominador: 1001,
+        };
+        let mut solicitud = base(Modo::Edicion, 240);
+        solicitud.fuente = duracion(240, ritmo);
+        solicitud.politica_fraccionario = PoliticaFraccionario::RecortarAlEntero;
+        solicitud.controles_exigidos = vec![Control::DuracionFuente];
+
+        let plan = preparar(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        assert_eq!(plan.veredicto, Veredicto::Compatible, "{:?}", plan.motivos);
+        assert_eq!(plan.ajuste_fraccionario.fotogramas_antes, 240);
+        assert_eq!(plan.ajuste_fraccionario.fotogramas_despues, 240);
+        assert_eq!(plan.ajuste_fraccionario.diferencia_fotogramas, 0);
+        assert_eq!(plan.segundos_resultantes, plan.segundos_fuente);
+        assert_eq!(plan.segundos_resultantes.numerador, 1001);
+        assert_eq!(plan.segundos_resultantes.denominador, 100);
+        assert_eq!(
+            plan.ajuste_fraccionario.politica,
+            PoliticaFraccionario::Conservar
+        );
+        assert!(
+            nombres_perdidas(&plan).contains(&"politica_fraccionario"),
+            "{:?}",
+            nombres_perdidas(&plan)
+        );
+    }
+
+    /// (f) Catálogo desconocido o fuera de vigencia y control exigido
+    /// sin soporte: nunca compatible, siempre con el motivo nombrado.
+    #[test]
+    fn catalogo_desconocido_y_control_sin_soporte_no_anuncian_compatibilidad() {
+        let catalogo = catalogo_referencia().expect("catálogo de referencia válido");
+        let mut solicitud = base(Modo::Referencia, 200);
+        solicitud.referencias_movimiento = vec![ref_mov("guia-1", 200)];
+
+        // Identificador desconocido: los límites del dato se aplican para
+        // diagnosticar, pero el veredicto nunca es compatible.
+        let mut desconocido = catalogo.clone();
+        desconocido.id = "catalogo-inventado-2099".to_string();
+        let plan = preparar(&desconocido, &solicitud, "2026-12-18").expect("preparación local");
+        assert_eq!(plan.veredicto, Veredicto::SinVerificar);
+        assert_eq!(plan.estado_catalogo, peticion::EstadoCatalogo::Desconocido);
+        assert!(
+            plan.motivos.iter().any(|m| m.contains("desconocido")),
+            "{:?}",
+            plan.motivos
+        );
+
+        // Fecha de referencia fuera de la ventana de vigencia declarada.
+        let plan_fuera = preparar(&catalogo, &solicitud, "2027-01-15").expect("preparación local");
+        assert_eq!(plan_fuera.veredicto, Veredicto::SinVerificar);
+        assert_eq!(
+            plan_fuera.estado_catalogo,
+            peticion::EstadoCatalogo::FueraDeVigencia
+        );
+        assert!(
+            plan_fuera
+                .motivos
+                .iter()
+                .any(|m| m.contains("fuera de vigencia")),
+            "{:?}",
+            plan_fuera.motivos
+        );
+
+        // Control exigido sin soporte en el modo: incompatible y la
+        // pérdida queda nombrada entre las pérdidas de control.
+        let mut texto = base(Modo::TextoAVideo, 125);
+        texto.controles_exigidos = vec![Control::Camara];
+        let plan_texto = preparar(&catalogo, &texto, "2026-12-18").expect("preparación local");
+        assert_eq!(plan_texto.veredicto, Veredicto::Incompatible);
+        assert!(
+            plan_texto
+                .motivos
+                .iter()
+                .any(|m| m.contains("«camara»") && m.contains("no tiene soporte")),
+            "{:?}",
+            plan_texto.motivos
+        );
+        assert!(nombres_perdidas(&plan_texto).contains(&"camara"));
+
+        // Fotograma final pedido en un modo que no lo admite: incompatible.
+        let mut imagen = base(Modo::ImagenAVideo, 125);
+        imagen.fotograma_inicial = Some("F0000".to_string());
+        imagen.fotograma_final = Some("F0124".to_string());
+        let plan_imagen = preparar(&catalogo, &imagen, "2026-12-18").expect("preparación local");
+        assert_eq!(plan_imagen.veredicto, Veredicto::Incompatible);
+        assert!(
+            plan_imagen
+                .motivos
+                .iter()
+                .any(|m| m.contains("fotograma final")),
+            "{:?}",
+            plan_imagen.motivos
+        );
+        assert!(nombres_perdidas(&plan_imagen).contains(&"fotograma_final"));
+    }
+
+    /// El catálogo es un dato sustituible: con el mismo identificador
+    /// reconocido pero un límite mayor declarado en los datos, las 13
+    /// referencias dejan de rechazarse sin tocar código.
+    #[test]
+    fn el_catalogo_es_un_dato_sustituible_sin_tocar_codigo() {
+        let mut catalogo = catalogo_referencia().expect("catálogo de referencia válido");
+        for limite in catalogo.modos.iter_mut() {
+            if limite.modo == Modo::Referencia {
+                limite.max_referencias_movimiento = 13;
+            }
+        }
+        let mut solicitud = base(Modo::Referencia, 100);
+        solicitud.referencias_movimiento = (1..=13)
+            .map(|i| ref_mov(&format!("guia-{i:02}"), 100))
+            .collect();
+        let plan = preparar(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        assert_eq!(plan.veredicto, Veredicto::Compatible, "{:?}", plan.motivos);
+        assert!(plan.division.is_none());
+    }
+
+    fn arbol(base_dir: &Path, actual: &Path, salida: &mut BTreeSet<PathBuf>) {
+        if let Ok(entradas) = std::fs::read_dir(actual) {
+            for entrada in entradas.flatten() {
+                let ruta = entrada.path();
+                salida.insert(ruta.strip_prefix(base_dir).unwrap_or(&ruta).to_path_buf());
+                if ruta.is_dir() {
+                    arbol(base_dir, &ruta, salida);
+                }
+            }
+        }
+    }
+
+    /// (g) Cero cargas y cero generaciones, verificado por construcción:
+    /// el módulo no referencia red ni proceso ni escritura, el manifiesto
+    /// de dependencias no declara crate de red, y preparar un plan no
+    /// crea ningún fichero.
+    #[test]
+    fn cero_cargas_cero_generaciones_por_construccion() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let fuente = std::fs::read_to_string(manifest_dir.join("src/peticion.rs"))
+            .expect("leer el módulo bajo prueba");
+        for prohibido in [
+            "std::net",
+            "TcpStream",
+            "UdpSocket",
+            "reqwest",
+            "ureq",
+            "std::process",
+            "process::Command",
+            "fs::write",
+            "File::create",
+            "OpenOptions",
+        ] {
+            assert!(
+                !fuente.contains(prohibido),
+                "el módulo no debe referenciar {prohibido}"
+            );
+        }
+        let manifiesto = std::fs::read_to_string(manifest_dir.join("Cargo.toml"))
+            .expect("leer el manifiesto del paquete");
+        for prohibido in ["reqwest", "ureq", "hyper", "tokio"] {
+            assert!(
+                !manifiesto.contains(prohibido),
+                "sin dependencia de red: {prohibido}"
+            );
+        }
+
+        let intercambio =
+            std::env::temp_dir().join(format!("sai031-sin-efectos-{}", std::process::id()));
+        std::fs::create_dir_all(&intercambio).expect("crear el directorio de observación");
+        let antes: BTreeSet<PathBuf> = {
+            let mut conjunto = BTreeSet::new();
+            arbol(&intercambio, &intercambio, &mut conjunto);
+            conjunto
+        };
+
+        let catalogo = catalogo_referencia().expect("catálogo de referencia válido");
+        let mut solicitud = base(Modo::Referencia, 200);
+        solicitud.referencias_movimiento = vec![ref_mov("guia-1", 200)];
+        let plan = preparar(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        let _json = serde_json::to_string(&plan).expect("serializar sin escribir");
+        assert_eq!(plan.efectos.cargas, 0);
+        assert_eq!(plan.efectos.generaciones, 0);
+
+        let despues: BTreeSet<PathBuf> = {
+            let mut conjunto = BTreeSet::new();
+            arbol(&intercambio, &intercambio, &mut conjunto);
+            conjunto
+        };
+        assert_eq!(antes, despues, "preparar no debe crear ningún fichero");
+        let _ = std::fs::remove_dir(&intercambio);
+    }
+
+    /// Los errores estructurales son `Err` con código estable; los
+    /// conflictos de compatibilidad son planes con veredicto.
+    #[test]
+    fn errores_estructurales_distintos_de_incompatibilidades() {
+        let catalogo = catalogo_referencia().expect("catálogo de referencia válido");
+        let mut solicitud = base(Modo::Referencia, 200);
+        solicitud.referencias_movimiento = vec![ref_mov("repetida", 100), ref_mov("repetida", 100)];
+        let error = preparar(&catalogo, &solicitud, "2026-12-18").expect_err("duplicada");
+        assert_eq!(error.code, peticion::DUPLICATE_ID);
+
+        let error_fecha = preparar(&catalogo, &base(Modo::Referencia, 200), "18/12/2026")
+            .expect_err("fecha mal formada");
+        assert_eq!(error_fecha.code, peticion::INVALID_ARGUMENT);
+
+        // Rol es el tipo único de SAI-029: los nombres de cable son
+        // los mismos en el plan y «movimiento» no es un rol de aspecto.
+        assert_eq!(Rol::Estilo.nombre(), "estilo");
+        assert_eq!(Rol::Escena.nombre(), "escena");
+        assert_eq!(Rol::Sujeto.nombre(), "sujeto");
+        assert_eq!(
+            serde_json::from_str::<Rol>("\"estilo\"").unwrap(),
+            Rol::Estilo
+        );
+        assert_eq!(
+            serde_json::from_str::<Rol>("\"sujeto\"").unwrap(),
+            Rol::Sujeto
+        );
+        assert!(serde_json::from_str::<Rol>("\"movimiento\"").is_err());
     }
 }
