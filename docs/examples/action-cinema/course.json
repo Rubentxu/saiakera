@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "id": "action-cinema",
+  "language": "es",
+  "title": "Saiakera Film Academy — Action Cinema",
+  "catalog": "project.json",
+  "story": "production/story.md",
+  "timeline": "production/timeline.json",
+  "lessons": [
+    {
+      "id": "01-pillar-reveal",
+      "minutes": 25,
+      "guide": "01-pillar-reveal/README.md"
+    },
+    {
+      "id": "02-time-study",
+      "minutes": 30,
+      "guide": "02-time-study/README.md"
+    },
+    {
+      "id": "03-dojo-continuity",
+      "minutes": 35,
+      "guide": "03-dojo-continuity/README.md"
+    },
+    {
+      "id": "04-station-duel",
+      "minutes": 35,
+      "guide": "04-station-duel/README.md"
+    },
+    {
+      "id": "05-road-chase",
+      "minutes": 40,
+      "guide": "05-road-chase/README.md"
+    },
+    {
+      "id": "06-narrative-continuity",
+      "minutes": 25,
+      "guide": "06-narrative-continuity/README.md"
+    },
+    {
+      "id": "07-creative-proposals",
+      "minutes": 30,
+      "guide": "07-creative-proposals/README.md"
+    },
+    {
+      "id": "08-director-workflow",
+      "minutes": 35,
+      "guide": "08-director-workflow/README.md"
+    },
+    {
+      "id": "09-final-production",
+      "minutes": 45,
+      "guide": "09-final-production/README.md"
+    }
+  ],
+  "status": "candidate",
+  "runtime_validation": "not_run"
+}
