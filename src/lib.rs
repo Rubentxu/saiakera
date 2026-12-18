@@ -20,6 +20,12 @@
 //! `recibida`). Sin la feature `mcp` el resto del motor no forma parte
 //! del contrato.
 //!
+//! SAI-036 añade mecánicamente `autorizacion`, `estilo`,
+//! `peticion`, `presupuesto` y `tramite`: el trámite compone esos
+//! cuatro módulos y necesita sus tipos públicos en la misma
+//! superficie; el binario y su `main.rs` quedan intactos (el
+//! cableado CLI del trámite espera a integrar SAI-030).
+//!
 //! Superficie mínima ejercitada por el ejemplo:
 //!
 //! - [`film`]: la película editable (`Film`, `Shot`, `FrameRate`,
@@ -32,14 +38,19 @@
 //!   ([`modulos::resolver`]).
 //! - [`planner`]: el encargo de un plano (`Brief`) y su revisión.
 //! - [`scene`]: la geometría de Puerto y el sujeto medible.
+pub mod autorizacion;
+pub mod estilo;
 pub mod film;
 #[allow(clippy::useless_conversion)]
 pub mod guide;
 pub mod modulos;
 pub mod package;
+pub mod peticion;
 pub mod planner;
+pub mod presupuesto;
 pub mod recibida;
 pub mod render;
 pub mod scene;
 pub mod sonido;
 pub mod tomas;
+pub mod tramite;
