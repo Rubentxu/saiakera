@@ -1,4 +1,5 @@
 mod diagnose;
+mod film;
 mod lab;
 mod planner;
 mod render;
@@ -26,13 +27,31 @@ fn run() -> Result<bool, Box<dyn Error>> {
             "patch": schemars::schema_for!(Patch),
             "diagnose": schemars::schema_for!(diagnose::Report),
             "diagnose_error": schemars::schema_for!(diagnose::ErrorResponse),
+            "film": schemars::schema_for!(film::Film),
         }))?;
         return Ok(true);
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | inspect ESCENA | plan ESCENA | check ESCENA PARCHE | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html"
+            "saiakera schema | inspect ESCENA | plan ESCENA | check ESCENA PARCHE | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F"
         );
+        return Ok(true);
+    }
+    if command == "film" {
+        if args.len() != 2 {
+            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+        }
+        let f = film::load(&args[1])?;
+        emit(&f.report()?)?;
+        return Ok(true);
+    }
+    if command == "frame" {
+        if args.len() != 3 {
+            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+        }
+        let frame = film::parse_frame(&args[2])?;
+        let f = film::load(&args[1])?;
+        emit(&f.query(frame)?)?;
         return Ok(true);
     }
     if command == "diagnose" {
@@ -105,7 +124,10 @@ fn main() -> std::process::ExitCode {
         Err(e) => {
             let value = match e.downcast_ref::<diagnose::DiagnoseError>() {
                 Some(d) => json!(d),
-                None => json!({"error": e.to_string()}),
+                None => match e.downcast_ref::<film::FilmError>() {
+                    Some(f) => json!(f),
+                    None => json!({"error": e.to_string()}),
+                },
             };
             eprintln!("{}", value);
             std::process::ExitCode::FAILURE
