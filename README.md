@@ -120,6 +120,11 @@ instructions to start services automatically. Remote operations
 and automatic board commits are disabled in the home
 configuration.
 
+## License
+
+Licensed under MIT OR Apache-2.0, at your option. See
+[LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
+
 ## Learn with Action Cinema
 
 [Five editable cinematic exercises](docs/examples/action-cinema/README.md) introduce visibility, time, continuity, framing and tracking. Candidate examples; runtime validation pending.
