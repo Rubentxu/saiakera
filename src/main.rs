@@ -36,7 +36,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | inspect ESCENA | plan ESCENA | check ESCENA PARCHE | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | guide ESCENA DESTINO.mp4 [PARCHE] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ]"
+            "saiakera schema | inspect ESCENA | plan ESCENA | check ESCENA PARCHE | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | guide ESCENA DESTINO.mp4 [PARCHE] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad]"
         );
         return Ok(true);
     }
