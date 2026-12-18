@@ -12,6 +12,7 @@ mod render;
 mod scene;
 #[cfg(test)]
 mod tests;
+mod tomas;
 use planner::{Brief, MeasureCache, Patch};
 use serde_json::json;
 use std::error::Error;
@@ -27,6 +28,9 @@ fn emit(value: impl serde::Serialize) -> Result<(), Box<dyn Error>> {
 
 /// Directorio de la caché de medidas cuando `--cache` va sin valor.
 const DEFAULT_CACHE_DIR: &str = ".saiakera-cache";
+
+/// Directorio del almacén de tomas cuando `--store` va sin valor.
+const DEFAULT_STORE_DIR: &str = ".saiakera-takes";
 
 /// Separa `--cache` / `--cache=DIR` de los posicionales de `inspect`,
 /// `plan` y `check`. Sin la opción no hay caché (`None`) y la salida es
@@ -55,6 +59,36 @@ fn split_cache(args: &[String]) -> Result<(Option<PathBuf>, Vec<String>), Box<dy
     Ok((cache, positional))
 }
 
+/// Separa `--store` / `--store=DIR` de los posicionales de `accept`,
+/// `takes`, `open-take` y `select`. Sin la opción el almacén es
+/// `.saiakera-takes` en el directorio actual; el original nunca se
+/// escribe, la aceptación vive solo en ese almacén local.
+fn split_store(args: &[String]) -> Result<(PathBuf, Vec<String>), Box<dyn Error>> {
+    let mut store: Option<PathBuf> = None;
+    let mut positional: Vec<String> = Vec::new();
+    for arg in args {
+        let dir = if arg == "--store" {
+            Some(PathBuf::from(DEFAULT_STORE_DIR))
+        } else if let Some(value) = arg.strip_prefix("--store=") {
+            if value.is_empty() {
+                return Err("Falta el directorio en --store=DIR".into());
+            }
+            Some(PathBuf::from(value))
+        } else {
+            positional.push(arg.clone());
+            continue;
+        };
+        if store.is_some() {
+            return Err("La opción --store solo puede aparecer una vez".into());
+        }
+        store = dir;
+    }
+    Ok((
+        store.unwrap_or_else(|| PathBuf::from(DEFAULT_STORE_DIR)),
+        positional,
+    ))
+}
+
 fn run() -> Result<bool, Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let command = args.first().map_or("help", String::as_str);
@@ -68,13 +102,18 @@ fn run() -> Result<bool, Box<dyn Error>> {
             "film_patch": schemars::schema_for!(film::FilmPatch),
             "repair_report": schemars::schema_for!(film::RepairReport),
             "check_report": schemars::schema_for!(film::CheckReport),
+            "take": schemars::schema_for!(tomas::TakeRecord),
+            "selection": schemars::schema_for!(tomas::Selection),
+            "accept_report": schemars::schema_for!(tomas::AcceptReport),
+            "takes_report": schemars::schema_for!(tomas::TakesReport),
+            "selection_report": schemars::schema_for!(tomas::SelectionReport),
             "modulos": schemars::schema_for!(modulos::Ensamblaje),
         }))?;
         return Ok(true);
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | guide ESCENA DESTINO.mp4 [PARCHE] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento."
+            "saiakera schema | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no."
         );
         return Ok(true);
     }
@@ -129,6 +168,50 @@ fn run() -> Result<bool, Box<dyn Error>> {
         let report = f.check_film_patch(&patch, &args[3], &ends)?;
         emit(&report)?;
         return Ok(report.passed);
+    }
+    if matches!(command, "accept" | "takes" | "open-take" | "select") {
+        let (store, pos) = split_store(&args[1..])?;
+        let (pelicula, resto) = pos
+            .split_first()
+            .ok_or("Comando o número de argumentos incorrecto. Prueba saiakera help")?;
+        let f = film::load(pelicula)?;
+        match (command, resto.len()) {
+            ("accept", 3) => {
+                let patch = film::load_patch(&resto[0])?;
+                let ends = film::parse_candidate_ends(&resto[2])?;
+                let report = tomas::accept(&f, &patch, &resto[1], &ends, &store)?;
+                emit(&report)?;
+                return Ok(report.selected);
+            }
+            ("takes", 0) => {
+                emit(&tomas::list(&f, &store)?)?;
+                return Ok(true);
+            }
+            ("open-take", 1) => {
+                let report = tomas::open_take(&f, &resto[0], &store)?;
+                let reproduced = report.check_matches
+                    && report
+                        .check_recomputed
+                        .as_ref()
+                        .is_some_and(|c| c.get("passed").and_then(|p| p.as_bool()) == Some(true));
+                emit(&report)?;
+                return Ok(reproduced);
+            }
+            ("select", 1) => {
+                let target = if resto[0] == "--original" {
+                    None
+                } else {
+                    Some(resto[0].as_str())
+                };
+                emit(&tomas::select(&f, target, &store)?)?;
+                return Ok(true);
+            }
+            _ => {
+                return Err(
+                    "Comando o número de argumentos incorrecto. Prueba saiakera help".into(),
+                );
+            }
+        }
     }
     if command == "diagnose" {
         // `diagnose` queda en frío en este incremento (su informe no
@@ -239,7 +322,10 @@ fn main() -> std::process::ExitCode {
                         Some(m) => json!(m),
                         None => match e.downcast_ref::<guide::GuideError>() {
                             Some(g) => json!(g),
-                            None => json!({"error": e.to_string()}),
+                            None => match e.downcast_ref::<tomas::TomasError>() {
+                                Some(t) => json!(t),
+                                None => json!({"error": e.to_string()}),
+                            },
                         },
                     },
                 },
