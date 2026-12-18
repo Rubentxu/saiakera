@@ -43,7 +43,8 @@ with Node and npm is `npx --yes backlog.md@1.57.4 task list --ready --plain`. Th
 ## User documentation
 
 - [Manual de usuario (ES)](docs/MANUAL.es.md)
-- [Distribution proposal](docs/DISTRIBUTION.md)
+- [Quickstart (prebuilt archive)](docs/QUICKSTART.md)
+- [Distribution and release candidate](docs/DISTRIBUTION.md)
 
 ## What to try first
 

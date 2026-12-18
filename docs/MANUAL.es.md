@@ -15,6 +15,8 @@ saiakera help
 
 Conserva el checkout para los ejemplos. Añade el directorio bin de Cargo al PATH si hace falta. Desinstala con cargo uninstall saiakera; conserva tus proyectos. Compatibilidad de plataformas pendiente de prueba.
 
+Alternativa sin Rust: cuando una release esté publicada, descarga su archivo precompilado, verifica `SHA256SUMS` e instálalo en un directorio de usuario (también en sistemas inmutables como Bazzite); el paso a paso está en `docs/QUICKSTART.md` del propio archivo. El estado por plataforma (probado / no probado / no soportado) y si hay algo publicado lo declara `docs/DISTRIBUTION.md`; no presupongas plataformas sin esa prueba.
+
 ## Primer ensayo
 ```sh
 saiakera inspect examples/puerto.json
