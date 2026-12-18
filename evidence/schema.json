@@ -330,6 +330,125 @@
   },
   "film": {
     "$defs": {
+      "Clock": {
+        "description": "Reloj al que pertenece una regla o un acontecimiento.",
+        "oneOf": [
+          {
+            "const": "world",
+            "description": "Tiempo de la acción en el mundo. Mover un corte no desplaza el instante.",
+            "type": "string"
+          },
+          {
+            "const": "montage",
+            "description": "Fotograma del montaje de salida. Mover un corte sí lo desplaza en el mundo.",
+            "type": "string"
+          }
+        ]
+      },
+      "FilmEvent": {
+        "additionalProperties": false,
+        "description": "Acontecimiento vinculado a un reloj identificado y a un sujeto estable.",
+        "properties": {
+          "at": {
+            "description": "Instante en el reloj declarado: fotograma de mundo o de montaje.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "clock": {
+            "$ref": "#/$defs/Clock",
+            "description": "Reloj al que pertenece el instante."
+          },
+          "id": {
+            "description": "Identificador único del acontecimiento.",
+            "type": "string"
+          },
+          "note": {
+            "description": "Nota estética libre: no cambia el veredicto geométrico.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shot": {
+            "description": "Plano al que se acota el acontecimiento, si se declara.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "description": "Sujeto estable al que se refiere; debe ser el de la película.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "clock",
+          "at",
+          "subject"
+        ],
+        "type": "object"
+      },
+      "FilmRules": {
+        "additionalProperties": false,
+        "description": "Reglas de visibilidad de Puerto sobre el montaje completo.\n\nLa ventana oculta es `[0, keep_hidden_until)` y la de revelación,\n`[show_from, ...)`, ambas en el reloj declarado. La nota estética, si\nexiste, se conserva en el informe y no altera el veredicto geométrico.",
+        "properties": {
+          "clock": {
+            "$ref": "#/$defs/Clock",
+            "description": "Reloj en el que se expresan las ventanas."
+          },
+          "keep_hidden_until": {
+            "description": "Fin exclusivo de la ventana oculta, en el reloj declarado.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_visible_before_pct": {
+            "description": "Visibilidad máxima tolerada en la ventana oculta, en porcentaje.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "min_screen_pct": {
+            "description": "Ocupación mínima de pantalla en la revelación, en porcentaje.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "min_visible_pct": {
+            "description": "Visibilidad mínima exigida en la revelación, en porcentaje.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "note": {
+            "description": "Nota estética libre: no cambia el veredicto geométrico.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "show_from": {
+            "description": "Primer fotograma de la revelación, en el reloj declarado.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "clock",
+          "keep_hidden_until",
+          "max_visible_before_pct",
+          "show_from",
+          "min_visible_pct",
+          "min_screen_pct"
+        ],
+        "type": "object"
+      },
       "Shot": {
         "additionalProperties": false,
         "description": "Un plano del montaje.",
@@ -380,6 +499,13 @@
     "additionalProperties": false,
     "description": "Una película: planos en orden sobre un mundo compartido.",
     "properties": {
+      "events": {
+        "description": "Acontecimientos anclados a un reloj identificado, si se declaran.",
+        "items": {
+          "$ref": "#/$defs/FilmEvent"
+        },
+        "type": "array"
+      },
       "film": {
         "description": "Identificador de la película.",
         "type": "string"
@@ -391,12 +517,28 @@
         "minimum": 0,
         "type": "integer"
       },
+      "rules": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/FilmRules"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Reglas de visibilidad de Puerto sobre el montaje, si se declaran."
+      },
       "shots": {
         "description": "Planos del montaje, en orden de salida.",
         "items": {
           "$ref": "#/$defs/Shot"
         },
         "type": "array"
+      },
+      "subject": {
+        "default": "probe",
+        "description": "Sujeto estable de las reglas y los eventos. En Puerto, la sonda.",
+        "type": "string"
       },
       "version": {
         "format": "uint8",
@@ -412,6 +554,209 @@
       "shots"
     ],
     "title": "Film",
+    "type": "object"
+  },
+  "modulos": {
+    "$defs": {
+      "Camera": {
+        "additionalProperties": false,
+        "description": "Cámara de la vista previa.",
+        "properties": {
+          "eye": {
+            "description": "Posición de la cámara en metros.",
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "fov_deg": {
+            "default": 38.0,
+            "description": "Campo de visión vertical en grados.",
+            "format": "float",
+            "type": "number"
+          },
+          "target": {
+            "description": "Punto que mira la cámara, en metros.",
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "up": {
+            "description": "Eje vertical de la cámara; por defecto, el eje Y del mundo.",
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "eye",
+          "target"
+        ],
+        "type": "object"
+      },
+      "Form": {
+        "description": "Forma de una pieza opaca.",
+        "oneOf": [
+          {
+            "const": "box",
+            "description": "Caja opaca con lados en metros.",
+            "type": "string"
+          },
+          {
+            "const": "sphere",
+            "description": "Esfera opaca con radio en metros.",
+            "type": "string"
+          }
+        ]
+      },
+      "Instance": {
+        "additionalProperties": false,
+        "description": "Instancia de una pieza en la escena.",
+        "properties": {
+          "form": {
+            "$ref": "#/$defs/Form",
+            "description": "Forma de la pieza."
+          },
+          "id": {
+            "description": "Identificador único de la instancia.",
+            "type": "string"
+          },
+          "parent": {
+            "description": "Padre de la unión.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "position": {
+            "description": "Posición local en metros: sobre el padre si lo declara, en el mundo si no.",
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "radius": {
+            "description": "Radio de la esfera en metros.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "size": {
+            "description": "Lados de la caja en metros, en [x, y, z].",
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "form",
+          "position"
+        ],
+        "type": "object"
+      },
+      "Road": {
+        "additionalProperties": false,
+        "description": "Calzada unida entre las dos costas.",
+        "properties": {
+          "x_limits": {
+            "description": "Extremos de la calzada en metros sobre X.",
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "z_limits": {
+            "description": "Extremos de la calzada en metros sobre Z.",
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          }
+        },
+        "required": [
+          "x_limits",
+          "z_limits"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Escena editable de módulos y sus balizas.",
+    "properties": {
+      "camera": {
+        "$ref": "#/$defs/Camera",
+        "description": "Cámara de la vista previa."
+      },
+      "instances": {
+        "description": "Instancias de la escena, en el orden en que se declaran.",
+        "items": {
+          "$ref": "#/$defs/Instance"
+        },
+        "type": "array"
+      },
+      "name": {
+        "description": "Identificador de la escena.",
+        "type": "string"
+      },
+      "road": {
+        "$ref": "#/$defs/Road",
+        "description": "Calzada unida de la escena."
+      },
+      "subject": {
+        "description": "Instancia que mide la vista previa.",
+        "type": "string"
+      },
+      "version": {
+        "description": "Versión del esquema de la escena.",
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "version",
+      "name",
+      "road",
+      "camera",
+      "subject",
+      "instances"
+    ],
+    "title": "Ensamblaje",
     "type": "object"
   },
   "patch": {
