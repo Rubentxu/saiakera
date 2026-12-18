@@ -5,6 +5,12 @@ edition = "2024"
 publish = false
 description = "Ensayo local de cámara con restricciones de visibilidad"
 
+[features]
+# SAI-021: superficie MCP local por stdio implementada como JSON-RPC mínimo
+# sobre serde_json (ya presente), sin crate nuevo; optativa para que el
+# binario por defecto no cambie. Se activa con --features mcp.
+mcp = []
+
 [dependencies]
 blake3 = "1"
 glam = "0.30"
