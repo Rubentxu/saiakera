@@ -1,4 +1,5 @@
 mod diagnose;
+mod estilo;
 mod film;
 // `guide` conserva las conversiones `u32::from(...)` de la superficie
 // u16 anterior; con los índices del montaje en u32 son identidad, pero
@@ -1159,6 +1160,45 @@ fn run_note(
     Ok(report)
 }
 
+/// Separa `--corte` / `--corte=N` de los posicionales de `estilo`
+/// (SAI-029). Sin la opción manda el corte por defecto de la
+/// revelación en El paso (F576, el mismo que `ciego`); otro ensayo
+/// pide su corte alineado explícito y la API lo comprueba.
+fn split_estilo(args: &[String]) -> Result<(Option<u32>, Vec<String>), Box<dyn Error>> {
+    let mut corte: Option<u32> = None;
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--corte" || arg.starts_with("--corte=") {
+            if corte.is_some() {
+                return Err("La opción --corte solo puede aparecer una vez".into());
+            }
+            let valor: String = if arg == "--corte" {
+                i += 1;
+                args.get(i).ok_or("Falta el valor en --corte=N")?.clone()
+            } else {
+                let valor = arg.strip_prefix("--corte=").unwrap_or("");
+                if valor.is_empty() {
+                    return Err("Falta el valor en --corte=N".into());
+                }
+                valor.to_string()
+            };
+            corte = Some(
+                valor
+                    .parse::<u32>()
+                    .map_err(|_| format!("--corte debe ser un fotograma entero, no `{valor}`"))?,
+            );
+        } else if arg.starts_with("--") {
+            return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+        } else {
+            positional.push(arg.clone());
+        }
+        i += 1;
+    }
+    Ok((corte, positional))
+}
+
 fn run() -> Result<bool, Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let command = args.first().map_or("help", String::as_str);
@@ -1179,6 +1219,8 @@ fn run() -> Result<bool, Box<dyn Error>> {
             "takes_report": schemars::schema_for!(tomas::TakesReport),
             "selection_report": schemars::schema_for!(tomas::SelectionReport),
             "modulos": schemars::schema_for!(modulos::Ensamblaje),
+            "estilo_declaracion": schemars::schema_for!(estilo::Declaracion),
+            "estilo_manifest": schemars::schema_for!(estilo::ManifiestoEstilo),
             "director_note": schemars::schema_for!(DirectorNote),
             "recorded_proposals": schemars::schema_for!(RecordedProposals),
             "note_report": schemars::schema_for!(NoteReport),
@@ -1204,7 +1246,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] | ciego construir ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego comparar PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. La silueta renderizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modulos::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). construir ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; comparar PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador."
+            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] | ciego construir ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego comparar PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE | estilo preview ENSAYO DECLARACION INFORME.html [--corte=N] | estilo adjuntar ENSAYO DECLARACION MANIFIESTO.json [--corte=N] | estilo comparar ANTES.json DESPUES.json\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. La silueta renderizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modulos::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). construir ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; comparar PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador.\nestilo asigna aspecto visual declarado sin adelantar la revelación (SAI-029) y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, declaración inválida o guardia anti-spoiler —con su código estable en el JSON de error—). La declaración (saiakera.estilo.v1) lleva un catálogo de imágenes locales con ruta relativa, procedencia declarada, rol (estilo|escena|sujeto), instante declarado en el reloj del montaje si se declara, clasificación (reveladora|no_reveladora; sin declarar queda sin clasificar y marcada para revisión, nunca inferida del nombre de fichero), elementos que debe conservar, y asignaciones a plano, rango de planos o intervalo de fotogramas. El corte por defecto es 576, la frontera F576 de El paso (la misma regla que ciego: frontera exacta de plano; otro ensayo pide --corte alineado). preview ENSAYO DECLARACION INFORME.html escribe en destino nuevo una hoja autónoma lado a lado —guía, muestra real del fotograma central del plano dibujada con su cámara, a la izquierda e imagen de estilo elegida a la derecha, con ID, huella de contenido, procedencia, rol, alcance temporal resuelto y elementos a conservar— marcando POSTERIOR A LA REVELACIÓN toda referencia cuyo instante declarado cae en o tras el corte o declarada reveladora, y REQUIERE REVISIÓN toda sin clasificar; preview no adjunta nada. adjuntar ENSAYO DECLARACION MANIFIESTO.json materializa el manifiesto de estilo (saiakera.estilo-manifest.v1, destino nuevo, sin rutas absolutas) con una toma por plano: huella de cámara intacta al sustituir y huella de toma que incluye las referencias (contenido, rol, clasificación, estado y conservar); si una referencia posterior a la revelación se asigna a un destino que empieza antes del corte, la adjunta se rechaza con spoiler_attachment nombrando referencia y destino y no se publica manifiesto. comparar ANTES.json DESPUES.json marca para re-revisión solo las tomas cuya huella cambió y sus uniones pertinentes (como lab --compare), declarando qué cámaras permanecen intactas; sustituir es publicar otra declaración y otro manifiesto sin tocar ensayo, imágenes ni mediciones originales."
         );
         return Ok(true);
     }
@@ -1540,6 +1582,45 @@ fn run() -> Result<bool, Box<dyn Error>> {
             }
         }
     }
+    if command == "estilo" {
+        // SAI-029: aspecto visual declarado sin adelantar la
+        // revelación. `preview` escribe la hoja lado a lado sin
+        // adjuntar nada; `adjuntar` materializa el manifiesto (la
+        // guardia rechaza sin publicar); `comparar` marca solo las
+        // tomas y uniones afectadas al sustituir. El informe JSON
+        // va a stdout (0 éxito; 1 uso, contrato o guardia).
+        let (corte, pos) = split_estilo(&args[1..])?;
+        let corte = corte.unwrap_or(CIEGO_CORTE_DEFECTO);
+        match pos.first().map(String::as_str) {
+            Some("preview") if pos.len() == 4 => {
+                let doc = cargar_ensayo(&pos[1])?;
+                let (decl, dir) = estilo::cargar_declaracion(Path::new(&pos[2]))?;
+                let report =
+                    estilo::escribir_preview(&doc, &decl, &dir, corte, Path::new(&pos[3]))?;
+                emit(&report)?;
+                return Ok(true);
+            }
+            Some("adjuntar") if pos.len() == 4 => {
+                let doc = cargar_ensayo(&pos[1])?;
+                let (decl, dir) = estilo::cargar_declaracion(Path::new(&pos[2]))?;
+                let manifiesto = estilo::adjuntar(&doc, &decl, &dir, corte, Path::new(&pos[3]))?;
+                emit(&manifiesto)?;
+                return Ok(true);
+            }
+            Some("comparar") if pos.len() == 3 => {
+                let antes = estilo::cargar_manifiesto(Path::new(&pos[1]))?;
+                let despues = estilo::cargar_manifiesto(Path::new(&pos[2]))?;
+                emit(&estilo::comparar(&antes, &despues)?)?;
+                return Ok(true);
+            }
+            _ => {
+                return Err("Uso de estilo: preview ENSAYO DECLARACION INFORME.html | \
+                     adjuntar ENSAYO DECLARACION MANIFIESTO.json | \
+                     comparar ANTES.json DESPUES.json [--corte=N]. Prueba saiakera help"
+                    .into());
+            }
+        }
+    }
     if matches!(command, "inspect" | "plan" | "check") {
         let (cache_dir, pos) = split_cache(&args[1..])?;
         let b: Brief = serde_json::from_slice(&fs::read(pos.first().ok_or("Falta la escena")?)?)?;
@@ -1655,7 +1736,12 @@ fn main() -> std::process::ExitCode {
                                                         Some(g) => {
                                                             json!({"error": {"subject": g.subject, "code": g.code, "message": g.message}})
                                                         }
-                                                        None => json!({"error": e.to_string()}),
+                                                        None => match e
+                                                            .downcast_ref::<estilo::EstiloError>()
+                                                        {
+                                                            Some(s) => json!(s),
+                                                            None => json!({"error": e.to_string()}),
+                                                        },
                                                     }
                                                 }
                                             }
@@ -2064,5 +2150,35 @@ mod ciego_wiring_tests {
         assert!(split_ciego(&args(&["--vista=otra"])).is_err());
         assert!(split_ciego(&args(&["--corte=4", "--corte=8"])).is_err());
         assert!(split_ciego(&args(&["--otra"])).is_err());
+    }
+}
+
+#[cfg(test)]
+mod estilo_wiring_tests {
+    use super::split_estilo;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// SAI-029: `--corte` se separa en ambas formas y lo ajeno,
+    /// duplicado o vacío se rechaza como en `ciego`.
+    #[test]
+    fn split_estilo_separa_corte_y_posicionales() {
+        let (corte, pos) = split_estilo(&args(&["preview", "e.json", "d.json", "p.html"])).unwrap();
+        assert_eq!(corte, None);
+        assert_eq!(pos, args(&["preview", "e.json", "d.json", "p.html"]));
+
+        let (corte, pos) =
+            split_estilo(&args(&["preview", "e.json", "--corte=576", "d.json"])).unwrap();
+        assert_eq!(corte, Some(576));
+        assert_eq!(pos, args(&["preview", "e.json", "d.json"]));
+
+        let (corte, _) = split_estilo(&args(&["--corte", "8", "comparar", "a", "b"])).unwrap();
+        assert_eq!(corte, Some(8));
+        assert!(split_estilo(&args(&["--corte="])).is_err());
+        assert!(split_estilo(&args(&["--corte", "x"])).is_err());
+        assert!(split_estilo(&args(&["--corte=4", "--corte=8"])).is_err());
+        assert!(split_estilo(&args(&["--otra"])).is_err());
     }
 }
