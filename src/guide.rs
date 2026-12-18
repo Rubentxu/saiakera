@@ -1,11 +1,10 @@
-//! Guía MP4 con manifiesto de correspondencia fotograma a plano.
+//! MP4 guide with frame-to-shot correspondence manifest.
 //!
-//! La secuencia solicitada se codifica con FFmpeg (libx264) escribiendo en
-//! un fichero temporal del mismo directorio; solo al cerrar el codificador
-//! sin error se renombra al destino, sin sobrescribir nunca un destino ni
-//! un manifiesto existentes. Las medidas del manifiesto (cortes) proceden
-//! de la geometría previa al códec (`film::query`); nunca del vídeo
-//! decodificado, que solo sirve para compare píxeles con tolerancia.
+//! The requested sequence is encoded with FFmpeg (libx264) writing to a
+//! temporary file in the same directory; only when the encoder closes without
+//! error is it renamed to the destination, never overwriting an existing destination
+//! nor manifest. Manifest measures (cuts) come from pre-codec geometry
+//! (`film::query`); never from decoded video, which only serves to compare pixels with tolerance.
 use crate::film::{Film, FrameRate, Placement};
 use crate::planner::{Brief, Patch};
 use crate::render;
@@ -19,33 +18,33 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Identificador del esquema de la guía y su manifiesto.
+/// Identifier of the guide and its manifest schema.
 pub const SCHEMA: &str = "saiakera.guide.v1";
-/// El destino o el manifiesto ya existen y no se tocan.
+/// The destination or the manifest already exist and are not touched.
 pub const DESTINATION_EXISTS: &str = "destination_exists";
-/// No se puede lanzar el codificador (herramienta ausente o sin permiso).
+/// The encoder cannot be launched (missing tool or no permission).
 pub const ENCODER_UNAVAILABLE: &str = "encoder_unavailable";
-/// El codificador cerró su entrada antes de recibir toda la secuencia.
+/// The encoder closed its input before receiving the whole sequence.
 pub const ENCODER_CLOSED_EARLY: &str = "encoder_closed_early";
-/// El codificador terminó con error.
+/// The encoder finished with error.
 pub const ENCODER_FAILED: &str = "encoder_failed";
-/// Los argumentos del comando no son utilizables.
+/// The command arguments are not usable.
 pub const INVALID_ARGUMENT: &str = "invalid_argument";
-/// La escena o película no cumple el contrato.
+/// The scene or film does not meet the contract.
 pub const INVALID_SCENE: &str = "invalid_scene";
-/// El fotograma pedido está fuera de la secuencia.
+/// The requested frame is outside the sequence.
 pub const FRAME_OUT_OF_RANGE: &str = "frame_out_of_range";
-/// El parche no supera las comprobaciones de la escena v1.
+/// The patch does not pass the v1 scene checks.
 pub const PATCH_REJECTED: &str = "patch_rejected";
-/// Fallo de entrada/salida al publicar la guía o el manifiesto.
+/// Input/output failure publishing the guide or manifest.
 pub const IO_ERROR: &str = "io_error";
 
-/// Error de la guía con código estable para el cliente.
+/// Guide error with stable client code.
 #[derive(Debug, Clone)]
 pub struct GuideError {
-    /// Código estable, legible sin interpretar texto humano.
+    /// Stable code, readable without interpreting human text.
     pub code: &'static str,
-    /// Explicación para la persona que lee el error.
+    /// Explanation for the person reading the error.
     pub message: String,
 }
 impl GuideError {
@@ -83,103 +82,103 @@ impl Serialize for GuideError {
     }
 }
 
-/// Tolerancia declarada para compare el vídeo decodificado con los píxeles
-/// RGB previos al códec: error medio absoluto por canal, sobre `rgb24`.
+/// Declared tolerance for comparing decoded video with pre-codec RGB pixels: mean
+/// absolute error per channel, over `rgb24`.
 pub const TOLERANCE_MAX_MEAN_ABS_ERROR: f64 = 8.0;
-/// Mínimo de PSNR (dB) declarado para esa misma comparación.
+/// Declared minimum PSNR (dB) for that same comparison.
 pub const TOLERANCE_MIN_PSNR_DB: f64 = 30.0;
 
-/// Origen, identificador y destino de una guía terminada.
+/// Origin, identifier and destination of a finished guide.
 #[derive(Clone, Debug, Serialize)]
 pub struct GuideReport {
-    /// Identificador del esquema de la guía.
+    /// Identifier of the guide schema.
     pub schema: &'static str,
-    /// Ruta de la guía MP4 publicada.
+    /// Path of the published MP4 guide.
     pub guide: String,
-    /// Ruta del manifiesto publicado.
+    /// Path of the published manifest.
     pub manifest: String,
-    /// Clase del documento de origen: `film` o `brief`.
+    /// Kind of the origin document: `film` or `brief`.
     pub source_kind: &'static str,
-    /// Identificador de la película o del plano de origen.
+    /// Identifier of the origin film or shot.
     pub source_id: String,
-    /// Fotogramas por segundo de la guía.
+    /// Frames per second of the guide.
     pub fps: u16,
-    /// Fotogramas de la guía.
+    /// Frames of the guide.
     pub frames: u32,
-    /// Ancho en píxeles.
+    /// Width in pixels.
     pub width: usize,
-    /// Alto en píxeles.
+    /// Height in pixels.
     pub height: usize,
-    /// Duración en segundos (`frames / fps`).
+    /// Duration in seconds (`frames / fps`).
     pub duration_seconds: f64,
-    /// Planos de la secuencia, en orden de salida.
+    /// Shots of the sequence, in output order.
     pub shots: Vec<ManifestShot>,
-    /// Ruta de la pista guía publicada; ausente sin `--sonido`.
+    /// Path of the published guide track; absent without `--sonido` (published v1 flag).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound: Option<String>,
 }
 
-/// Un plano de la secuencia en el manifiesto.
+/// A shot of the sequence in the manifest.
 #[derive(Clone, Debug, Serialize)]
 pub struct ManifestShot {
-    /// Identificador del plano.
+    /// Identifier of the shot.
     pub id: String,
-    /// Primer fotograma del plano en la salida.
+    /// First frame of the shot in the output.
     pub start: u32,
-    /// Último fotograma del plano en la salida, exclusivo.
+    /// Last frame of the shot in the output, exclusive.
     pub end: u32,
-    /// Fotogramas del plano.
+    /// Frames of the shot.
     pub frames: u32,
-    /// Fotograma del mundo en el que arranca el plano.
+    /// World frame where the shot starts.
     pub world_origin: u32,
-    /// Fotograma del mundo en el que termina el plano, exclusivo.
+    /// World frame where the shot ends, exclusive.
     pub world_end: u32,
-    /// Recorrido final de la cámara del plano, en centímetros.
+    /// Final travel of the shot's camera, in centimeters.
     pub camera_end_cm: u16,
 }
 
-/// Correspondencia de un fotograma de salida con su plano y relojes.
+/// Correspondence of an output frame with its shot and clocks.
 #[derive(Clone, Debug, Serialize)]
 pub struct FrameAttribution {
-    /// Fotograma de salida (empezando en 0; F59 es el índice 59).
+    /// Output frame (starting at 0; F59 is index 59).
     pub frame: u32,
-    /// Plano al que pertenece.
+    /// Shot it belongs to.
     pub shot: String,
-    /// Fotograma dentro del plano.
+    /// Frame inside the shot.
     pub local_frame: u32,
-    /// Fotograma del mundo.
+    /// World frame.
     pub world_frame: u32,
-    /// Tiempo de salida, en segundos.
+    /// Output time, in seconds.
     pub output_time: f64,
-    /// Tiempo del mundo, en segundos.
+    /// World time, in seconds.
     pub world_time: f64,
 }
 
-/// Lado de un corte en el manifiesto, con su medida previa al códec.
+/// Side of a cut in the manifest, with its pre-codec measure.
 #[derive(Clone, Debug, Serialize)]
 pub struct CutSide {
-    /// Fotograma de salida.
+    /// Output frame.
     pub frame: u32,
-    /// Plano al que pertenece.
+    /// Shot it belongs to.
     pub shot: String,
-    /// Medida geométrica del sujeto, calculada antes del códec.
+    /// Geometric measure of the subject, computed before the codec.
     pub measurement: crate::film::ShotMeasurement,
 }
 
-/// Corte entre dos planos en el manifiesto.
+/// Cut between two shots in the manifest.
 #[derive(Clone, Debug, Serialize)]
 pub struct ManifestCut {
-    /// Identificador del plano anterior.
+    /// Identifier of the previous shot.
     pub from: String,
-    /// Identificador del plano siguiente.
+    /// Identifier of the next shot.
     pub to: String,
-    /// Último fotograma del plano anterior, con su medida.
+    /// Last frame of the previous shot, with its measure.
     pub before: CutSide,
-    /// Primer fotograma del plano siguiente, con su medida.
+    /// First frame of the next shot, with its measure.
     pub after: CutSide,
 }
 
-/// Manifiesto de correspondencia publicado junto a la guía.
+/// Correspondence manifest published next to the guide.
 #[derive(Clone, Debug, Serialize)]
 struct Manifest {
     schema: &'static str,
@@ -195,27 +194,27 @@ struct Manifest {
     frame_attribution: Vec<FrameAttribution>,
     cuts: Vec<ManifestCut>,
     measurement_note: &'static str,
-    /// Pista guía hermana; ausente sin `--sonido` (manifiesto v1 intacto).
+    /// Sister guide track; absent without `--sonido` (v1 manifest intact).
     #[serde(skip_serializing_if = "Option::is_none")]
     sound: Option<ManifestSound>,
 }
 
-/// Pista guía PCM publicada junto al MP4 (SAI-015, `--sonido`).
+/// Guide PCM track published next to the MP4 (SAI-015, `--sonido`).
 #[derive(Clone, Debug, Serialize)]
 struct ManifestSound {
-    /// Nombre del fichero WAV hermano.
+    /// Name of the sibling WAV file.
     track: String,
-    /// Muestras por segundo.
+    /// Samples per second.
     sample_rate: u32,
-    /// Canales.
+    /// Channels.
     channels: u16,
-    /// Bits por muestra.
+    /// Bits per sample.
     bits_per_sample: u16,
-    /// Muestras por canal de la pista completa.
+    /// Samples per channel of the full track.
     samples_per_channel: u64,
-    /// Política de redondeo fotograma → muestra.
+    /// Frame → sample rounding policy.
     rounding_policy: &'static str,
-    /// Eventos: marca en fotograma de montaje y su muestra de onset.
+    /// Events: mark at assembly frame and its onset sample.
     events: Vec<ManifestSoundEvent>,
 }
 
@@ -242,7 +241,7 @@ struct Tolerance {
     note: &'static str,
 }
 
-/// Documento de origen: película de dos o más planos, o escena v1 de un plano.
+/// Origin document: two-or-more-shot film, or single-shot v1 scene.
 enum Source {
     Film(Film),
     Brief { brief: Brief, end_cm: u16 },
@@ -326,9 +325,9 @@ impl Source {
         }
         Ok(cuts)
     }
-    /// Tasa, fotogramas y marcas para la pista guía (SAI-015). Una
-    /// película usa su tasa racional exacta y, sin fichero, sus cortes;
-    /// una escena v1 usa su `fps` entero y sin fichero no trae marcas.
+    /// Rate, frames and marks for the guide track (SAI-015). A film uses its exact
+    /// rational rate and, with no file, its cuts; a v1 scene uses its whole `fps` and
+    /// with no file brings no marks.
     fn sound_source(
         &self,
         marks_path: Option<&Path>,
@@ -370,7 +369,7 @@ fn sound_err(e: sound::SoundError) -> GuideError {
     GuideError::new(e.code, e.message)
 }
 
-/// Pista hermana de la guía: `guia.mp4` → `guia.sound.wav`.
+/// Sister track of the guide: `guia.mp4` → `guia.sound.wav`.
 fn sound_path_for(dest: &Path) -> PathBuf {
     match dest.file_stem().and_then(|s| s.to_str()) {
         Some(stem) => dest.with_file_name(format!("{stem}.sound.wav")),
@@ -378,9 +377,9 @@ fn sound_path_for(dest: &Path) -> PathBuf {
     }
 }
 
-/// Vista de un fotograma del montaje. Replica `Film::view_of` con la API
-/// pública: la cámara avanza con el fotograma local y el sujeto con el
-/// reloj del mundo, para que el corte no reinicie el mundo.
+/// View of an assembly frame. Replicates `Film::view_of` with the public API: the
+/// camera advances with the local frame and the subject with the world clock, so the
+/// cut does not restart the world.
 fn film_view(film: &Film, p: &Placement) -> View {
     let frames = p.shot.end - p.shot.start;
     let layout = Layout::puerto();
@@ -403,7 +402,7 @@ fn film_view(film: &Film, p: &Placement) -> View {
     view
 }
 
-/// Fotograma planificado: vista y correspondencia ya resueltas.
+/// Planned frame: view and correspondence already resolved.
 struct Planned {
     attribution: FrameAttribution,
     view: View,
@@ -432,7 +431,7 @@ fn planned_at(source: &Source, frame: u32) -> Result<Planned, GuideError> {
                 return Err(GuideError::new(
                     FRAME_OUT_OF_RANGE,
                     format!(
-                        "El fotograma {frame} está fuera de la secuencia de {} fotogramas",
+                        "Frame {frame} is outside the sequence of {} frames",
                         brief.frames
                     ),
                 ));
@@ -453,29 +452,29 @@ fn planned_at(source: &Source, frame: u32) -> Result<Planned, GuideError> {
     }
 }
 
-/// Lee el documento de origen. Una película se reconoce por su clave
-/// `shots`; cualquier otro documento se lee como escena v1 de un plano,
-/// con la misma semántica de parche que `rgb` (debe superar las reglas).
+/// Reads the origin document. A film is recognized by its `shots` key; any other
+/// document is read as a single-shot v1 scene, with the same patch semantics as `rgb`
+/// (must pass the rules).
 fn load_source(path: &str, patch: Option<&str>) -> Result<Source, GuideError> {
     let raw = fs::read(path)
         .map_err(|e| GuideError::new(INVALID_SCENE, format!("No se puede leer {path}: {e}")))?;
     let value: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| {
         GuideError::new(
             INVALID_SCENE,
-            format!("El documento no cumple el contrato: {e}"),
+            format!("The document does not meet the contract: {e}"),
         )
     })?;
     if value.get("shots").is_some() {
         if patch.is_some() {
             return Err(GuideError::new(
                 INVALID_ARGUMENT,
-                "El parche solo aplica a una escena v1; una película ya declara la cámara de cada plano",
+                "The patch only applies to a v1 scene; a film already declares each shot's camera",
             ));
         }
         let film: Film = serde_json::from_value(value).map_err(|e| {
             GuideError::new(
                 INVALID_SCENE,
-                format!("La película no cumple el contrato: {e}"),
+                format!("The film does not meet the contract: {e}"),
             )
         })?;
         film.validate().map_err(film_err)?;
@@ -484,7 +483,7 @@ fn load_source(path: &str, patch: Option<&str>) -> Result<Source, GuideError> {
     let brief: Brief = serde_json::from_value(value).map_err(|e| {
         GuideError::new(
             INVALID_SCENE,
-            format!("La escena no cumple el contrato: {e}"),
+            format!("The scene does not meet the contract: {e}"),
         )
     })?;
     brief
@@ -502,7 +501,7 @@ fn load_source(path: &str, patch: Option<&str>) -> Result<Source, GuideError> {
             let patch: Patch = serde_json::from_slice(&raw).map_err(|e| {
                 GuideError::new(
                     INVALID_SCENE,
-                    format!("El parche no cumple el contrato: {e}"),
+                    format!("The patch does not meet the contract: {e}"),
                 )
             })?;
             let evaluation = brief
@@ -511,7 +510,7 @@ fn load_source(path: &str, patch: Option<&str>) -> Result<Source, GuideError> {
             if !evaluation.passed {
                 return Err(GuideError::new(
                     PATCH_REJECTED,
-                    "El parche incumple las reglas",
+                    "The patch breaks the rules",
                 ));
             }
             evaluation.end_cm
@@ -520,7 +519,7 @@ fn load_source(path: &str, patch: Option<&str>) -> Result<Source, GuideError> {
     Ok(Source::Brief { brief, end_cm })
 }
 
-/// Manifiesto junto a la guía: `guia.mp4` publica `guia.manifest.json`.
+/// Manifest next to the guide: `guia.mp4` publishes `guia.manifest.json`.
 fn manifest_path_for(dest: &Path) -> PathBuf {
     match dest.file_stem().and_then(|s| s.to_str()) {
         Some(stem) => dest.with_file_name(format!("{stem}.manifest.json")),
@@ -528,7 +527,7 @@ fn manifest_path_for(dest: &Path) -> PathBuf {
     }
 }
 
-/// Reserva un nombre temporal junto al destino, sin pisar nada existente.
+/// Reserves a temporary name next to the destination, stepping on nothing existing.
 fn reserve_temp(dest: &Path, suffix: &str) -> Result<PathBuf, GuideError> {
     let dir = dest.parent().map_or_else(|| Path::new("."), Path::new);
     for i in 0..1000u32 {
@@ -566,8 +565,8 @@ fn remove_quiet_opt(path: &Option<PathBuf>) {
     }
 }
 
-/// Codifica la secuencia en el temporal. Devuelve la correspondencia solo
-/// si el codificador cierra sin error tras recibir todos los fotogramas.
+/// Encodes the sequence to the temporary. Returns the correspondence only if the encoder
+/// closes without error after receiving all frames.
 fn encode(
     source: &Source,
     temp: &Path,
@@ -611,8 +610,8 @@ fn encode(
             GuideError::new(
                 ENCODER_UNAVAILABLE,
                 format!(
-                    "No se puede lanzar el codificador {}: {e}. Instala FFmpeg \
-                     (libx264) o ajusta PATH; la salida RGB sigue disponible con `rgb`",
+                    "Cannot launch encoder {}: {e}. Install FFmpeg \
+                     (libx264) or adjust PATH; RGB output stays available with `rgb`",
                     program.display()
                 ),
             )
@@ -633,8 +632,8 @@ fn encode(
             return Err(GuideError::new(
                 code,
                 format!(
-                    "El codificador se cerró al escribir el fotograma {frame}: {e}. \
-                     No se publica ninguna guía parcial"
+                    "The encoder closed while writing frame {frame}: {e}. \
+                     No partial guide is published"
                 ),
             ));
         }
@@ -651,8 +650,8 @@ fn encode(
         return Err(GuideError::new(
             ENCODER_FAILED,
             format!(
-                "El codificador terminó con {} tras {} fotogramas. \
-                 No se publica ninguna guía parcial",
+                "The encoder finished with {} after {} frames. \
+                 No partial guide is published",
                 status,
                 attribution.len()
             ),
@@ -661,8 +660,8 @@ fn encode(
     Ok(attribution)
 }
 
-/// Publica un temporal en su destino sin sobrescribir: el enlace duro
-/// falla si el destino apareció entretanto. Mismo directorio, mismo volumen.
+/// Publishes a temporary at its destination without overwriting: the hard link fails if the
+/// destination appeared meanwhile. Same directory, same volume.
 fn publish(temp: &Path, dest: &Path) -> Result<(), GuideError> {
     match fs::hard_link(temp, dest) {
         Ok(()) => {
@@ -671,7 +670,7 @@ fn publish(temp: &Path, dest: &Path) -> Result<(), GuideError> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(GuideError::new(
             DESTINATION_EXISTS,
-            format!("El destino ya existe: {}", dest.display()),
+            format!("The destination already exists: {}", dest.display()),
         )),
         Err(e) => Err(GuideError::new(
             IO_ERROR,
@@ -690,31 +689,28 @@ fn codec_info() -> CodecInfo {
             metric: "mean_absolute_error_rgb24",
             max_mean_abs_error: TOLERANCE_MAX_MEAN_ABS_ERROR,
             min_psnr_db: TOLERANCE_MIN_PSNR_DB,
-            note: "Comparar cada fotograma decodificado (rgb24) con el RGB \
-                   previo al códec (`render::rgb` / salida `rgb`); las \
-                   medidas geométricas se conservan antes del códec y \
-                   nunca se toman del vídeo",
+            note: "Compare each decoded frame (rgb24) with pre-codec RGB \
+                   (`render::rgb` / `rgb` output); geometric measures are kept before the codec and \
+                   never taken from the video",
         },
     }
 }
 
-/// Petición opcional de pista guía hermana (SAI-015, `--sonido`).
+/// Optional sister guide track request (SAI-015, `--sonido`).
 pub struct SoundRequest {
-    /// Fichero JSON de marcas; sin él mandan los cortes del montaje.
+    /// JSON marks file; without it the assembly cuts rule.
     pub marks: Option<PathBuf>,
 }
 
-/// Genera la guía MP4 de `source` en `dest` y su manifiesto
-/// (`<dest sin .mp4>.manifest.json`). Nunca sobrescribe destinos ni
-/// manifiestos existentes; ante cualquier fallo no publica nada.
+/// Generates the MP4 guide of `source` at `dest` and its manifest (`<dest without .mp4>.manifest.json`).
+/// Never overwrites existing destinations nor manifests; on any failure it publishes nothing.
 pub fn run(source_path: &str, dest: &str, patch: Option<&str>) -> Result<GuideReport, GuideError> {
     run_with_program(source_path, dest, patch, Path::new("ffmpeg"))
 }
 
-/// Como [`run`], con la petición opcional de sonido. Sin petición la
-/// guía es la de siempre: MP4 sin audio (la pista `-an` no cambia) y
-/// manifiesto sin campo de sonido. Con petición se publica además la
-/// pista WAV hermana `<guía>.sound.wav`, nunca muxada en el MP4.
+/// Like [`run`], with the optional sound request. With no request the guide is the usual one:
+/// MP4 with no audio (the `-an` track does not change) and manifest with no sound field. With a request the
+/// sister WAV track `<guide>.sound.wav` is also published, never muxed into the MP4.
 pub fn run_with_sound(
     source_path: &str,
     dest: &str,
@@ -742,17 +738,17 @@ fn run_impl(
 ) -> Result<GuideReport, GuideError> {
     let dest_path = Path::new(dest);
     let manifest_path = manifest_path_for(dest_path);
-    // Un destino ocupado no se toca, como en el informe `lab`.
+    // An occupied destination is not touched, as in the `lab` report.
     if dest_path.exists() {
         return Err(GuideError::new(
             DESTINATION_EXISTS,
-            format!("El destino ya existe: {dest}"),
+            format!("The destination already exists: {dest}"),
         ));
     }
     if manifest_path.exists() {
         return Err(GuideError::new(
             DESTINATION_EXISTS,
-            format!("El manifiesto ya existe: {}", manifest_path.display()),
+            format!("The manifest already exists: {}", manifest_path.display()),
         ));
     }
     let sound_path = sound.map(|_| sound_path_for(dest_path));
@@ -761,12 +757,12 @@ fn run_impl(
     {
         return Err(GuideError::new(
             DESTINATION_EXISTS,
-            format!("La pista de sonido ya existe: {}", path.display()),
+            format!("The sound track already exists: {}", path.display()),
         ));
     }
     let source = load_source(source_path, patch)?;
-    // La pista hermana se escribe y valida antes de codificar: una marca
-    // fuera de rango aborta sin gastar la codificación ni publicar nada.
+    // The sister track is written and validated before encoding: an out-of-range mark
+    // aborts without spending the encoding nor publishing anything.
     let mut temp_sound: Option<PathBuf> = None;
     let mut manifest_sound: Option<ManifestSound> = None;
     if let Some(request) = sound {
@@ -850,8 +846,7 @@ fn run_impl(
         shots: source.shots(),
         frame_attribution: attribution,
         cuts: Vec::new(),
-        measurement_note: "Las medidas de los cortes proceden de la geometría \
-            previa al códec; el vídeo decodificado no se usa para medir",
+        measurement_note: "Cut measures come from pre-codec geometry; decoded video is not used to measure",
         sound: manifest_sound.clone(),
     };
     let manifest = match source.cuts() {
@@ -871,7 +866,7 @@ fn run_impl(
         }
     };
     let written = (|| -> Result<(), GuideError> {
-        // El temporal ya quedó reservado por `reserve_temp`; truncar es seguro.
+        // The temporary was already reserved by `reserve_temp`; truncating is safe.
         let mut file = fs::File::create(&temp_manifest).map_err(|e| {
             GuideError::new(
                 IO_ERROR,
@@ -901,8 +896,8 @@ fn run_impl(
         return Err(e);
     }
     if let Err(e) = publish(&temp_manifest, &manifest_path) {
-        // La guía ya está publicada pero el manifiesto no: retirar la guía
-        // para no anunciar un resultado a medias.
+        // The guide is already published but the manifest is not: remove the guide so as not
+        // to announce a half-done result.
         remove_quiet(dest_path);
         remove_quiet(&temp_video);
         remove_quiet(&temp_manifest);
@@ -912,8 +907,8 @@ fn run_impl(
     if let (Some(temp), Some(dest_sound)) = (&temp_sound, &sound_path)
         && let Err(e) = publish(temp, dest_sound)
     {
-        // Guía y manifiesto ya están publicados pero la pista no:
-        // retirar ambos para no anunciar un resultado a medias.
+        // Guide and manifest already published but the track is not: remove both so as not
+        // to announce a half-done result.
         remove_quiet(dest_path);
         remove_quiet(&manifest_path);
         remove_quiet(&temp_video);
@@ -1056,7 +1051,7 @@ mod tests {
             .unwrap_or(false)
     }
 
-    /// Decodifica un fotograma de la guía a rgb24 con FFmpeg.
+    /// Decodes a guide frame to rgb24 with FFmpeg.
     fn decode_frame(guide: &Path, frame: u32) -> Vec<u8> {
         let out = Command::new("ffmpeg")
             .args([
@@ -1147,10 +1142,9 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// SAI-015: sin petición no hay pista ni campo de sonido; con
-    /// `SoundRequest` se publica el WAV hermano; una marca fuera de
-    /// rango aborta sin publicar nada. Codificador stub que traga la
-    /// entrada y sale bien, para no depender de FFmpeg aquí.
+    /// SAI-015: with no request there is no track nor sound field; with `SoundRequest` the sibling WAV is
+    /// published; an out-of-range mark aborts publishing nothing. Stub encoder swallowing the input and exiting well,
+    /// so as not to depend on FFmpeg here.
     #[cfg(unix)]
     #[test]
     fn sonido_opcional_solo_con_peticion() {
@@ -1215,8 +1209,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// Volcado opcional (SAI009_DUMP_DIR) de los RGB previos al códec de
-    /// F59/F60/F72 para verificación externa con FFmpeg/python.
+    /// Optional dump (SAI009_DUMP_DIR) of pre-codec RGBs of F59/F60/F72 for external verification with FFmpeg/python.
     #[test]
     fn volcar_rgb_previos_al_codec() {
         let Ok(dir) = std::env::var("SAI009_DUMP_DIR") else {
