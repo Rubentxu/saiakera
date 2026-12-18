@@ -19,7 +19,7 @@ button,summary{font:inherit;cursor:pointer}button{background:#1b292f;color:var(-
 .legend{font-size:13px;color:var(--muted);flex-wrap:wrap}section,details,footer{margin-top:30px;border-top:1px solid var(--line);padding-top:24px}
 .test{display:grid;grid-template-columns:1.08fr 1fr;gap:30px;margin-top:20px;align-items:center}#choices{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}
 #choices button{padding:9px 5px}#choices button[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:700}
-#outcome{font-size:18px;font-weight:600;margin-top:15px}pre{padding:16px;background:#1a2930;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:6px;font-size:14px;color:var(--pass)}
+#outcome{font-size:18px;font-weight:600;margin-top:15px}#verdict{color:var(--ink);font-weight:600;font-size:18px;border-left:3px solid var(--line);padding-left:12px}#choices button small{display:block;padding:3px 0 0;font-size:11px;line-height:1.2;color:var(--muted)}pre{padding:16px;background:#1a2930;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:6px;font-size:14px;color:var(--pass)}
 summary{font-weight:600;margin-bottom:14px}strong{color:var(--ink)}footer{display:flex;justify-content:space-between;gap:20px}
 @media(max-width:670px){.pair{gap:10px}figcaption{flex-wrap:wrap;font-size:13px}figcaption b{font-size:18px}small{font-size:11px}.test{grid-template-columns:1fr;gap:12px}#time{margin-left:0}nav{gap:8px}button{font-size:13px;padding:8px}header{font-size:10px;letter-spacing:1px}footer{flex-wrap:wrap}#play{min-width:100px}}
 </style>
@@ -27,16 +27,17 @@ summary{font-weight:600;margin-bottom:14px}strong{color:var(--ink)}footer{displa
 <header><span><mark>◈</mark> &nbsp; Saiakera &nbsp; / &nbsp; 01</span><span id="meta"></span></header>
 <h1>¿Cuándo se ve la sonda?</h1>
 <p id="goal"></p>
+<p id="verdict"></p>
 <div class="pair">
 <figure><figcaption><span id="label0"></span><b id="val0" class="a"></b></figcaption><img id="im0" alt="Vista de la cámara original"><small id="m0"></small></figure>
-<figure><figcaption><span id="label1"></span><b id="val1" class="b"></b></figcaption><img id="im1" alt="Vista de la cámara propuesta"><small id="m1"></small></figure>
+<figure id="fig1"><figcaption><span id="label1"></span><b id="val1" class="b"></b></figcaption><img id="im1" alt="Vista de la cámara propuesta"><small id="m1"></small></figure>
 </div>
 <nav aria-label="Reproducción">
 <button id="play">Reproducir</button><button id="focus">Ir a la revelación</button><button id="prev" aria-label="Fotograma anterior">−1</button><button id="next" aria-label="Fotograma siguiente">+1</button><output id="time"></output>
 </nav>
 <canvas id="graph" aria-label="Porcentaje de la silueta visible según el fotograma, en naranja la cámara original y en verde la propuesta"></canvas>
 <input type="range" id="frame" aria-label="Fotograma" min="0">
-<div class="legend"><span>0 % a 100 % de silueta visible</span><span class="a">― Original</span><span class="b">― Propuesta</span><span id="rule"></span></div>
+<div class="legend"><span>0 % a 100 % de silueta visible</span><span class="a">― Original</span><span class="b" id="legend1">― Propuesta</span><span id="rule"></span></div>
 <section>
 <h2>El coste de mover la cámara</h2>
 <p id="decision"></p>
@@ -63,13 +64,31 @@ const data=/*PAYLOAD*/;
 const {b,before,after,plan}=data, $=id=>document.getElementById(id);
 const fmt=(n,d=1)=>n.toFixed(d).replace('.',','), pct=n=>fmt(n)+' %', m=x=>fmt(x/100,2)+' m';
 const show=(id,s)=>$(id).textContent=s, src=v=>'data:image/jpeg;base64,'+v;
+const reasons={early_reveal:'Se ve demasiado pronto',occluded:'El pilar tapa la sonda',too_small:'La sonda ocupa muy poco espacio',out_of_view:'Fuera de campo',clipped:'Silueta recortada'};
 const slider=$('frame'),limit=b.frames-1, r=b.show_from, list=plan.candidates;
+// Una toma que ya cumple o una búsqueda agotada se revisan con la cámara original: no hay segunda toma.
+const columns=after?[before,after]:[before];
+// El primer fallo real manda: si la toma falla antes de la revelación, se señala ese instante.
+const first=before.first_failure, firstFrame=first?first[0]:r, firstWhy=first?reasons[first[1]]:'ninguna regla';
 slider.max=limit;
 show('meta',b.shot+'  /  '+b.frames+' F  /  '+b.fps+' FPS');
 show('goal','Hasta el fotograma '+(b.keep_hidden_until-1)+' se admite como máximo un '+b.max_visible_before_pct+' % de silueta visible. Desde el '+r+' debe verse al menos el '+b.min_visible_pct+' % y la sonda debe ocupar un '+b.min_screen_pct+' % o más de la imagen.');
-show('label0','Original · '+m(before.end_cm)); show('label1','Propuesta · '+m(after.end_cm));
-show('decision','De '+list.length+' recorridos evaluados, '+list.filter(v=>v.passed).length+' cumplen las reglas. Rust elige el que menos se aleja del original. Selecciona la posición final para ver el resultado en el fotograma '+r+'.');
-show('rule','┄ Umbrales de visibilidad'); show('patch',JSON.stringify(plan.patch,null,2));show('hash','Revisión '+plan.base_revision.slice(0,12));
+show('label0','Original · '+m(before.end_cm));
+if(after)show('label1','Propuesta · '+m(after.end_cm));else{$('fig1').style.display='none';$('legend1').style.display='none'}
+$('graph').setAttribute('aria-label','Porcentaje de la silueta visible según el fotograma'+(after?', en naranja la cámara original y en verde la propuesta':', en naranja la cámara original'));
+if(plan.status==='proposed')show('verdict','La toma original falla en F '+firstFrame+' ('+firstWhy+'). La propuesta a '+m(after.end_cm)+' cumple todas las reglas.');
+else if(plan.status==='already_valid')show('verdict','La toma original ya cumple todas las reglas. Se conserva tal cual: no hace falta una segunda cámara ni un parche.');
+else show('verdict','Se agotó la lista: ninguna de las '+list.length+' alternativas cumple las reglas a la vez. La toma original falla en F '+firstFrame+' ('+firstWhy+'). Ninguna regla se relaja.');
+show('focus',first?'Ir al primer fallo':'Ir a la revelación');
+const passed=list.filter(v=>v.passed).length;
+if(plan.status==='proposed')show('decision','De '+list.length+' recorridos evaluados, '+passed+' cumplen las reglas. Rust elige el que menos se aleja del original. Selecciona la posición final para ver el resultado en el fotograma '+firstFrame+'.');
+else if(plan.status==='already_valid')show('decision','De '+list.length+' recorridos evaluados, '+passed+' cumplen las reglas. La cámara original es una de ellas y se conserva sin cambios.');
+else show('decision','De '+list.length+' recorridos evaluados, ninguno cumple las reglas. La lista se agotó: hace falta otra cámara, otro umbral o rehacer el plano.');
+show('rule','┄ Umbrales de visibilidad');
+if(plan.patch)show('patch',JSON.stringify(plan.patch,null,2));
+else if(plan.status==='already_valid')show('patch','No hay parche: la toma original ya cumple las reglas.');
+else show('patch','No hay parche: la búsqueda se agotó sin una alternativa válida.');
+show('hash','Revisión '+plan.base_revision.slice(0,12));
 const visible=p=>p.isolated_px===0?0:100*p.visible_px/p.isolated_px;
 function paint(){
  const canvas=$('graph'), w=canvas.clientWidth,h=canvas.clientHeight,scale=window.devicePixelRatio||1;
@@ -81,14 +100,14 @@ function paint(){
  line([[0,h/2],[w,h/2]],'#344348');
  ctx.setLineDash([5,4]);line([[0,y(b.max_visible_before_pct)],[x(b.keep_hidden_until-1),y(b.max_visible_before_pct)]],'#d2dee0');
  line([[x(r),y(b.min_visible_pct)],[w,y(b.min_visible_pct)]],'#d2dee0');ctx.setLineDash([]);
- for(const [e,color] of [[before,'#ffad6e'],[after,'#72e0c3']]){
+ for(const [e,color] of columns.map((row,i)=>[row,i?'#72e0c3':'#ffad6e'])){
    line(e.samples.map(p=>[x(p.frame),y(visible(p))]),color,2.4);
  }
  let pos=x(+slider.value);line([[pos,0],[pos,h]],'#fff',1.5);
 }
 function seek(f){
  f=Math.max(0,Math.min(limit,f));slider.value=f;
- [before,after].forEach((row,i)=>{
+ columns.forEach((row,i)=>{
   const p=row.samples[f];
   $('im'+i).src=src(data.images[i][f]);show('val'+i,p.isolated_px?pct(visible(p)):'Fuera de campo');
   show('m'+i,p.visible_px+' / '+p.isolated_px+' px de silueta · '+pct(100*p.visible_px/(576*324))+' en pantalla');
@@ -104,19 +123,19 @@ $('play').onclick=()=>{
  function tick(t){const f=Math.max(0,Math.floor((t-start)/1000*b.fps));if(f>limit){go(limit);return}if(+slider.value!==f)seek(f);anim=requestAnimationFrame(tick)}
  anim=requestAnimationFrame(tick)
 };
-$('focus').onclick=()=>go(r);$('prev').onclick=()=>go(+slider.value-1);$('next').onclick=()=>go(+slider.value+1);
+$('focus').onclick=()=>go(firstFrame);$('prev').onclick=()=>go(+slider.value-1);$('next').onclick=()=>go(+slider.value+1);
 slider.oninput=()=>go(+slider.value);$('graph').onclick=e=>go(Math.round(limit*e.offsetX/e.currentTarget.clientWidth));window.addEventListener('resize',paint);
-const reasons={early_reveal:'Se ve demasiado pronto',occluded:'El pilar tapa la sonda',too_small:'La sonda ocupa muy poco espacio',out_of_view:'Fuera de campo',clipped:'Silueta recortada'};
 function test(i){
- const c=list[i], why=c.first_failure,won=c.end_cm===after.end_cm;
+ const c=list[i], why=c.first_failure,won=!!after&&c.end_cm===after.end_cm;
  [...$('choices').children].forEach((el,j)=>el.setAttribute('aria-pressed',j===i));
- $('probe').src=src(data.options[i]);$('outcome').className=c.passed?'b':'a';
- show('outcome',c.passed?(won?'Cumple · recorrido elegido':'Cumple · cambio mayor'):(c.failed_frames===1?'Falla en 1 fotograma':'Falla en '+c.failed_frames+' fotogramas'));
- show('reason',(why?reasons[why[1]]+' en F '+why[0]+'. ':'')+'Desde F '+r+' el mínimo visible es '+pct(c.reveal_min_pct)+' y la ocupación mínima es '+pct(c.reveal_min_screen_pct)+'.');
- show('cap','F '+r+'   /   '+m(c.end_cm)+' de recorrido');
+ $('probe').src=src(data.options[i].image);$('outcome').className=c.passed?'b':'a';
+ show('outcome',c.passed?(after?(won?'Cumple · recorrido elegido':'Cumple · cambio mayor'):'Cumple'):(c.failed_frames===1?'Falla en 1 fotograma':'Falla en '+c.failed_frames+' fotogramas'));
+ show('reason',(why?(why[0]<r?'Falla antes de la revelación. ':'')+reasons[why[1]]+' en F '+why[0]+'. ':'')+'Desde F '+r+' el mínimo visible es '+pct(c.reveal_min_pct)+' y la ocupación mínima es '+pct(c.reveal_min_screen_pct)+'.');
+ show('cap','F '+data.options[i].frame+'   /   '+m(c.end_cm)+' de recorrido');
+ $('probe').alt='Alternativa de '+m(c.end_cm)+' en el fotograma '+data.options[i].frame;
 }
-list.forEach((v,i)=>{const el=document.createElement('button');el.textContent=m(v.end_cm);el.onclick=()=>test(i);$('choices').append(el)});
+list.forEach((v,i)=>{const el=document.createElement('button');el.textContent=m(v.end_cm);if(!v.passed&&v.first_failure){const s=document.createElement('small');s.textContent='F '+v.first_failure[0];el.append(s)}el.onclick=()=>test(i);$('choices').append(el)});
 const losers=list.filter(c=>!c.passed).sort((a,b)=>a.failed_frames-b.failed_frames);
-test(list.indexOf(losers[0]));seek(r);
+test(list.indexOf(losers[0]??list[0]));seek(firstFrame);
 </script>
 </html>
