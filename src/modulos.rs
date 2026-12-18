@@ -47,6 +47,18 @@ pub mod ciego;
 #[allow(dead_code)]
 pub mod montaje;
 
+/// Reemplazo del entorno conservando el interior (SAI-030):
+/// material registrado con procedencia y licencia, composición
+/// local con máscara proporcionada y fondo nuevo (interior exacto
+/// antes de compresión y tras decodificar una salida sin pérdida),
+/// correspondencia temporal explícita ante tasas distintas y
+/// exportación externa deshabilitada sin autorización del material.
+/// Se declara aquí —no en `main.rs`, reservado a la ola paralela de
+/// SAI-023—, mismo precedente que `montaje`; el cableado CLI queda
+/// como paso siguiente tras esa integración (criterio SAI-019).
+#[allow(dead_code)]
+pub mod entorno;
+
 /// Identificador del esquema de la escena editable.
 pub const SCHEMA: &str = "saiakera.modulos.v1";
 
