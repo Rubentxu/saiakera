@@ -864,18 +864,11 @@ fn is_forbidden_tool(name: &str) -> bool {
     VERBS.iter().any(|verb| name.contains(verb))
 }
 
-/// Names of served tools, in `tools/list` order.
-fn tool_names() -> Vec<&'static str> {
-    vec![
-        "saiakera_discover",
-        "saiakera_diagnose",
-        "saiakera_film_report",
-        "saiakera_repair",
-        "saiakera_check_film",
-        "saiakera_list_takes",
-        "saiakera_open_take",
-        "saiakera_read_frame",
-    ]
+/// Names of served tools, in `tools/list` order. Derived from the
+/// shared discovery registry (SAI-052), the single source the CLI
+/// `capabilities` report also derives from.
+pub fn tool_names() -> Vec<&'static str> {
+    crate::discovery::mcp_tool_names()
 }
 
 fn tool_def(name: &str, description: &str, input_schema: Value) -> Value {
@@ -888,6 +881,10 @@ fn tool_def(name: &str, description: &str, input_schema: Value) -> Value {
 }
 
 /// The list the client sees when negotiating: read-only, proposal, verification and the authorized frame; nothing that writes or sends.
+/// Names and descriptions are derived from the shared discovery
+/// registry (SAI-052); only the input schemas live here, keyed by
+/// tool name, so `tools/list`, `tool_names` and the CLI
+/// `capabilities` report cannot drift apart.
 fn tools_list() -> Value {
     let object = |properties: Value, required: &[&str]| {
         json!({
@@ -898,78 +895,56 @@ fn tools_list() -> Value {
         })
     };
     let u16_array = json!({"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 65535}, "maxItems": 24});
-    json!([
-        tool_def(
-            "saiakera_discover",
-            "Discover the project fixed by the host: scene and film, their revisions, the selected take and the saiakera schema schemas. Read-only.",
-            object(json!({}), &[])
-        ),
-        tool_def(
-            "saiakera_diagnose",
-            "Compact diagnosis of the fixed scene (mirror of diagnose): verdict, first failure and queried frame. With end_cm and base_revision it evaluates the proposal like the CLI patch.",
-            object(
-                json!({
-                    "shot": {"type": "string"},
-                    "end_cm": {"type": "integer", "minimum": 0, "maximum": 900},
-                    "base_revision": {"type": "string"},
-                    "frame": {"type": "integer", "minimum": 0, "maximum": 65535},
-                }),
-                &[]
-            )
-        ),
-        tool_def(
-            "saiakera_film_report",
-            "Report of the effectively selected assembly (mirror of film): shots, cuts and verdict with its first failure. Read-only.",
-            object(json!({}), &[])
-        ),
-        tool_def(
-            "saiakera_repair",
-            "Proposes a camera repair for a shot (mirror of repair): returns candidates and proposed patch without writing the film.",
-            object(
-                json!({
-                    "shot": {"type": "string"},
-                    "candidate_ends_cm": u16_array,
-                    "base_revision": {"type": "string"},
-                }),
-                &["shot", "candidate_ends_cm"]
-            )
-        ),
-        tool_def(
-            "saiakera_check_film",
-            "Verifies a repair patch (mirror of check-film) via the independent route, writing nothing. The patch travels as data.",
-            object(
-                json!({
-                    "patch": {"type": "object"},
-                    "shot": {"type": "string"},
-                    "candidate_ends_cm": u16_array,
-                }),
-                &["patch", "shot", "candidate_ends_cm"]
-            )
-        ),
-        tool_def(
-            "saiakera_list_takes",
-            "Lists the fixed store's takes and which is selected (mirror of takes). Read-only.",
-            object(json!({}), &[])
-        ),
-        tool_def(
-            "saiakera_open_take",
-            "Reopens a take by its identifier (mirror of open-take): rebuilds the assembly and rechecks what was saved on acceptance. Read-only.",
-            object(json!({"take_id": {"type": "string"}}), &["take_id"])
-        ),
-        tool_def(
-            "saiakera_read_frame",
-            "Reads the authorized frame as a JPEG image: in scene, the CLI still; in film, a frame of the selected assembly (original or take), requiring its current revision. Never accepts paths.",
-            object(
-                json!({
-                    "surface": {"type": "string", "enum": ["scene", "film"]},
-                    "frame": {"type": "integer", "minimum": 0},
-                    "end_cm": {"type": "integer", "minimum": 0, "maximum": 900},
-                    "base_revision": {"type": "string"},
-                }),
-                &["frame"]
-            )
-        ),
-    ])
+    let tools: Vec<Value> = crate::discovery::MCP_TOOLS
+        .iter()
+        .map(|tool| {
+            let schema = match tool.name {
+                "saiakera_discover" | "saiakera_film_report" | "saiakera_list_takes" => {
+                    object(json!({}), &[])
+                }
+                "saiakera_diagnose" => object(
+                    json!({
+                        "shot": {"type": "string"},
+                        "end_cm": {"type": "integer", "minimum": 0, "maximum": 900},
+                        "base_revision": {"type": "string"},
+                        "frame": {"type": "integer", "minimum": 0, "maximum": 65535},
+                    }),
+                    &[],
+                ),
+                "saiakera_repair" => object(
+                    json!({
+                        "shot": {"type": "string"},
+                        "candidate_ends_cm": u16_array,
+                        "base_revision": {"type": "string"},
+                    }),
+                    &["shot", "candidate_ends_cm"],
+                ),
+                "saiakera_check_film" => object(
+                    json!({
+                        "patch": {"type": "object"},
+                        "shot": {"type": "string"},
+                        "candidate_ends_cm": u16_array,
+                    }),
+                    &["patch", "shot", "candidate_ends_cm"],
+                ),
+                "saiakera_open_take" => {
+                    object(json!({"take_id": {"type": "string"}}), &["take_id"])
+                }
+                "saiakera_read_frame" => object(
+                    json!({
+                        "surface": {"type": "string", "enum": ["scene", "film"]},
+                        "frame": {"type": "integer", "minimum": 0},
+                        "end_cm": {"type": "integer", "minimum": 0, "maximum": 900},
+                        "base_revision": {"type": "string"},
+                    }),
+                    &["frame"],
+                ),
+                _ => object(json!({}), &[]),
+            };
+            tool_def(tool.name, tool.description, schema)
+        })
+        .collect();
+    json!(tools)
 }
 
 /// Dispatches `tools/call`: our tools, explicit rejection of forbidden ones and structured error for any other name.
@@ -1405,6 +1380,31 @@ mod tests {
     fn call(id: i64, tool: &str, arguments: Value) -> Value {
         json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
                "params": {"name": tool, "arguments": arguments}})
+    }
+
+    #[test]
+    fn tool_list_matches_the_discovery_registry() {
+        // SAI-052: tools/list, tool_names and the shared registry
+        // are one surface — same names, same order, descriptions
+        // from the registry.
+        let listed = tools_list();
+        let names: Vec<&str> = listed
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(names, crate::discovery::mcp_tool_names());
+        assert_eq!(names, tool_names());
+        for (entry, spec) in listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(crate::discovery::MCP_TOOLS.iter())
+        {
+            assert_eq!(entry["name"], spec.name);
+            assert_eq!(entry["description"], spec.description);
+        }
     }
 
     #[test]

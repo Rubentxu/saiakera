@@ -50,6 +50,7 @@
 pub mod authorization;
 pub mod budget;
 pub mod diagnose;
+pub mod discovery;
 pub mod film;
 #[allow(clippy::useless_conversion)]
 pub mod guide;
