@@ -20,3 +20,7 @@ The shared core narrative_continuity compares declared actor state in explicitly
 ## Phase 4 initial slice
 
 creative_proposal provides revision-bound JSON snapshots, read-only candidate preview and inverse proposals. The experimental adapter exposes --propose, --preview-proposal and --reverse-proposal. No publication or take acceptance occurs. Protection is a caller-supplied policy in the core, not integrated with the take store. Cross-scene impact analysis, durable approval and atomic publication remain pending. Runtime NOT_RUN.
+
+## Phase 5 skill consolidation
+
+The authoring skill now separates director workflow from capability routing and uses the existing runtime discovery registry when available. The academy capstone exercises partial prompts, shared resources, narrative conflict and stale proposals. Native CLI/MCP exposure of experimental composition, automatic impact analysis and real agent evaluation remain pending. No new memory store or capability registry introduced.
