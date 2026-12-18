@@ -1958,6 +1958,440 @@
     "title": "NoteReport",
     "type": "object"
   },
+  "package_manifest": {
+    "$defs": {
+      "DurationSeconds": {
+        "additionalProperties": false,
+        "description": "Duración exacta en segundos, como fracción reducida; la copia\nserializable del manifiesto, porque `TimeFraction` no se lee.",
+        "properties": {
+          "denominator": {
+            "description": "Denominador de los segundos.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "numerator": {
+            "description": "Numerador de los segundos.",
+            "format": "uint128",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "numerator",
+          "denominator"
+        ],
+        "type": "object"
+      },
+      "FrameRate": {
+        "additionalProperties": false,
+        "description": "Tasa de fotogramas racional exacta, en fotogramas por segundo.\n\nEs la superficie nueva de reloj: `24000/1001` se guarda y se lee sin\npasar por un entero ni por un flotante. El `fps` entero de v1 sigue\ndeclarando la aproximación entera para las superficies que aún lo\nconsumen (`guide`, la vista de escena); cuando `frame_rate` está\npresente, manda en todos los tiempos del montaje.",
+        "properties": {
+          "denominator": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "numerator": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "numerator",
+          "denominator"
+        ],
+        "type": "object"
+      },
+      "PackageCamera": {
+        "additionalProperties": false,
+        "description": "Cámara del plano: la efectiva en el paquete y la de la base.",
+        "properties": {
+          "base_end_cm": {
+            "description": "Recorrido final en la película base, en centímetros.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "end_cm": {
+            "description": "Recorrido final efectivo, en centímetros.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "end_cm",
+          "base_end_cm"
+        ],
+        "type": "object"
+      },
+      "PackageChannel": {
+        "additionalProperties": false,
+        "description": "Un canal opcional: presente con huella, o ausente con motivo.",
+        "properties": {
+          "blake3": {
+            "description": "Huella Blake3 del contenido, si está presente.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Ruta relativa al paquete, si está presente.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "presence": {
+            "description": "`present` o `absent`; nunca se omite el canal en silencio.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Motivo de la ausencia, si no está presente.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "presence"
+        ],
+        "type": "object"
+      },
+      "PackageChannels": {
+        "additionalProperties": false,
+        "description": "Canales opcionales del paquete y su declaración explícita.",
+        "properties": {
+          "audio": {
+            "$ref": "#/$defs/PackageChannel",
+            "description": "Pista de sonido lateral de la guía."
+          },
+          "maps": {
+            "$ref": "#/$defs/PackageChannel",
+            "description": "Mapas: esta versión no genera ninguno y lo dice."
+          }
+        },
+        "required": [
+          "audio",
+          "maps"
+        ],
+        "type": "object"
+      },
+      "PackageFile": {
+        "additionalProperties": false,
+        "description": "Un fichero del paquete con su huella. El manifiesto no se lista a\nsí mismo: se sella después de calcular todas las demás huellas.",
+        "properties": {
+          "blake3": {
+            "description": "Huella Blake3 del contenido.",
+            "type": "string"
+          },
+          "bytes": {
+            "description": "Tamaño en bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "description": "Ruta relativa al paquete.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "blake3",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "PackageInterval": {
+        "additionalProperties": false,
+        "description": "Intervalo del plano empaquetado, en los tres relojes conocidos.",
+        "properties": {
+          "duration_seconds": {
+            "$ref": "#/$defs/DurationSeconds",
+            "description": "Duración exacta del plano a la tasa declarada."
+          },
+          "end": {
+            "description": "Último fotograma del plano en el montaje, exclusivo.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "frames": {
+            "description": "Fotogramas del plano (`end - start`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start": {
+            "description": "Primer fotograma del plano en el montaje.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "world_end": {
+            "description": "Fotograma del mundo en el que termina el plano, exclusivo.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "world_origin": {
+            "description": "Fotograma del mundo en el que arranca el plano.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "frames",
+          "world_origin",
+          "world_end",
+          "duration_seconds"
+        ],
+        "type": "object"
+      },
+      "PackageKeyframe": {
+        "additionalProperties": false,
+        "description": "Una imagen clave del paquete, siempre dentro del intervalo.",
+        "properties": {
+          "frame": {
+            "description": "Fotograma del montaje del que sale la muestra.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "local_frame": {
+            "description": "Fotograma dentro del plano.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "description": "Ruta relativa al paquete.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Por qué ese fotograma: primer fallo en el plano o punto medio.",
+            "type": "string"
+          },
+          "role": {
+            "description": "Papel de la imagen: `first`, `critical` o `last`.",
+            "type": "string"
+          },
+          "world_frame": {
+            "description": "Fotograma del mundo.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "role",
+          "frame",
+          "local_frame",
+          "world_frame",
+          "path",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "PackagePermissions": {
+        "additionalProperties": false,
+        "description": "Permisos de uso declarados del paquete: ensayo local, sin envío\nexterno ni credenciales. Es una declaración del contenido, no un\ncontrol de acceso: el paquete es un directorio local copiable.",
+        "properties": {
+          "contains_credentials": {
+            "description": "Si el paquete incluye credenciales. Nunca aquí.",
+            "type": "boolean"
+          },
+          "external_delivery": {
+            "description": "Si el paquete está pensado para enviarse fuera. Nunca aquí.",
+            "type": "boolean"
+          },
+          "note": {
+            "description": "Nota legible del alcance local del paquete.",
+            "type": "string"
+          },
+          "usage": {
+            "description": "Uso permitido al que se destina el paquete.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "usage",
+          "external_delivery",
+          "contains_credentials",
+          "note"
+        ],
+        "type": "object"
+      },
+      "PackageProvenance": {
+        "additionalProperties": false,
+        "description": "Procedencia sin rutas de máquina: solo el nombre del fichero de\norigen, nunca su ruta absoluta ni relativa completa.",
+        "properties": {
+          "generated_by": {
+            "description": "Herramienta que generó el paquete.",
+            "type": "string"
+          },
+          "source_file_name": {
+            "description": "Nombre del fichero de película del operador, sin directorios.",
+            "type": "string"
+          },
+          "source_kind": {
+            "description": "Origen del montaje: `take`, `original` o `patch`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generated_by",
+          "source_kind",
+          "source_file_name"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Manifiesto versionado del paquete (`package.json`).",
+    "properties": {
+      "base_revision": {
+        "description": "Revisión de la película base sobre la que valen los parches.",
+        "type": "string"
+      },
+      "camera": {
+        "$ref": "#/$defs/PackageCamera",
+        "description": "Cámara del plano en la base y en el montaje efectivo."
+      },
+      "channels": {
+        "$ref": "#/$defs/PackageChannels",
+        "description": "Canales opcionales con presencia o motivo de ausencia."
+      },
+      "files": {
+        "description": "Huella de cada fichero del paquete salvo el manifiesto.",
+        "items": {
+          "$ref": "#/$defs/PackageFile"
+        },
+        "type": "array"
+      },
+      "film": {
+        "description": "Identificador de la película.",
+        "type": "string"
+      },
+      "fps": {
+        "description": "Fotogramas por segundo de la superficie v1.",
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "frame_rate": {
+        "$ref": "#/$defs/FrameRate",
+        "description": "Tasa racional efectiva del montaje."
+      },
+      "interval": {
+        "$ref": "#/$defs/PackageInterval",
+        "description": "Intervalo del plano en montaje y mundo."
+      },
+      "keyframes": {
+        "description": "Imágenes clave reales, dentro del intervalo.",
+        "items": {
+          "$ref": "#/$defs/PackageKeyframe"
+        },
+        "type": "array"
+      },
+      "measurements_path": {
+        "description": "Mediciones del plano, relativas al paquete.",
+        "type": "string"
+      },
+      "parent_take_id": {
+        "description": "Toma padre de la cadena, si la hay.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "patch": {
+        "description": "Parche efectivo (toma o propuesta), o `null` para el original."
+      },
+      "permissions": {
+        "$ref": "#/$defs/PackagePermissions",
+        "description": "Permisos de uso declarados del paquete."
+      },
+      "provenance": {
+        "$ref": "#/$defs/PackageProvenance",
+        "description": "Procedencia sin rutas de máquina."
+      },
+      "revision": {
+        "description": "Revisión del montaje efectivo empaquetado: la que contrasta\n`--expected-revision` al validar.",
+        "type": "string"
+      },
+      "schema": {
+        "description": "Identificador del esquema del manifiesto.",
+        "type": "string"
+      },
+      "shot": {
+        "description": "Plano empaquetado.",
+        "type": "string"
+      },
+      "status": {
+        "description": "`aprobada` solo con toma aceptada del almacén; `ensayo` en\ncualquier otro caso. Nunca una propuesta como aprobada.",
+        "type": "string"
+      },
+      "take_file_blake3": {
+        "description": "Huella Blake3 del fichero de la toma en el almacén, si aplica.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "take_id": {
+        "description": "Toma aceptada empaquetada, o `null` en un ensayo.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "version": {
+        "description": "Versión del formato del manifiesto.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "video_path": {
+        "description": "Guía del montaje efectivo, relativa al paquete.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "schema",
+      "version",
+      "status",
+      "film",
+      "revision",
+      "base_revision",
+      "shot",
+      "fps",
+      "frame_rate",
+      "interval",
+      "camera",
+      "permissions",
+      "provenance",
+      "video_path",
+      "keyframes",
+      "channels",
+      "measurements_path",
+      "files"
+    ],
+    "title": "PackageManifest",
+    "type": "object"
+  },
   "patch": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "oneOf": [
