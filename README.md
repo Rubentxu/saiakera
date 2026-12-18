@@ -40,6 +40,11 @@ backlog task view SAI-001 --plain
 If the executable is not yet available, the one-off alternative
 with Node and npm is `npx --yes backlog.md@1.57.4 task list --ready --plain`. The first use downloads the tool. To open the local web board use `backlog browser` and the address it prints. The rehearsal program works without Backlog.md.
 
+## User documentation
+
+- [Manual de usuario (ES)](docs/MANUAL.es.md)
+- [Distribution proposal](docs/DISTRIBUTION.md)
+
 ## What to try first
 
 With Rust and Cargo, from the root and with the default build
