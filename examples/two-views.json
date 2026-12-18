@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "film": "puerto-corte",
+  "fps": 24,
+  "shots": [
+    {
+      "id": "A",
+      "start": 0,
+      "end": 60,
+      "world_origin": 0,
+      "camera_end_cm": 200
+    },
+    {
+      "id": "B",
+      "start": 60,
+      "end": 120,
+      "world_origin": 60,
+      "camera_end_cm": 400
+    }
+  ]
+}

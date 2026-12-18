@@ -31,6 +31,8 @@ Abre el informe local con JavaScript activado. El visor se genera en una ruta nu
 | `still ESCENA F [PARCHE]` | JPEG por salida estándar. Admite alternativas autorizadas que fallan la regla para poder ver la causa |
 | `rgb ESCENA [PARCHE]` | Flujo RGB24 a 576 × 324. Con parche exige que haya superado todas las comprobaciones |
 | `lab ESCENA DESTINO.html` | Informe interactivo local, sin dependencias externas |
+| `film ESCENA` | Montaje: planos, intervalos, orígenes en el mundo y consulta de los dos lados de cada corte |
+| `frame ESCENA F` | Consulta de un fotograma del montaje: plano, fotograma local, tiempo de mundo y medida del sujeto |
 
 Códigos de salida. **0** indica éxito. **2** conserva el informe JSON de una evaluación fallida o de una búsqueda sin solución en el conjunto permitido. **1** indica entrada inválida, revisión desfasada, destino prohibido u otro error de ejecución. El error va a stderr. El fallo de la toma original es intencionado.
 
@@ -39,6 +41,39 @@ El error de `diagnose` lleva dentro de `error` un código estable (`stale_revisi
 `diagnose` responde con una sola línea JSON y sin incrustar imágenes ni la lista completa de muestras: la revisión, el sujeto, el primer fotograma que incumple con su motivo, el umbral, los píxeles visibles sobre los aislados y una referencia recuperable (`still ESCENA F [PARCHE]`) para obtener la imagen. El código de salida es el de la toma, **2** si la toma incumple y **0** si cumple. Con `F` se diagnostica un fotograma suelto y el orden entre el parche y el fotograma no importa. El sujeto es el identificador de plano de la escena, o el nombre recibido con `--subject`.
 
 El parche permite una sola operación, `set_camera_end`. La revisión vincula el documento deserializado y el código de geometría y planificación. Si modificas la escena o esos módulos, extrae el nuevo parche de `plan`. Es una ayuda de concurrencia, no una firma ni un mecanismo de aislamiento. Si se usa como herramienta de un agente, el anfitrión debe mantener la especificación original y los permisos fuera del control del agente.
+
+## Montaje de dos vistas
+
+Un cambio de cámara no reinicia el mundo. Una película declara sus planos en orden y cada plano lleva su intervalo de salida `[inicio, fin)`, su origen en el reloj del mundo y su cámara. La cámara puede cambiar al cortar; el sujeto sigue el reloj del mundo, así que el último fotograma de A y el primero de B se consultan con el mismo reloj.
+
+La entrada de una película es un documento propio, distinto del de v1:
+
+```json
+{
+  "version": 1,
+  "film": "puerto-corte",
+  "fps": 24,
+  "shots": [
+    { "id": "A", "start": 0, "end": 60, "world_origin": 0, "camera_end_cm": 200 },
+    { "id": "B", "start": 60, "end": 120, "world_origin": 60, "camera_end_cm": 400 }
+  ]
+}
+```
+
+`examples/two-views.json` es ese ejemplo, editable a mano. Desde la raíz del repositorio:
+
+```bash
+bin=./target/release/saiakera
+"$bin" film examples/two-views.json      # estructura y los dos lados del corte
+"$bin" frame examples/two-views.json 59   # A59, mundo 59
+"$bin" frame examples/two-views.json 60   # B0, mundo 60
+```
+
+`film` informa del montaje y consulta las dos caras de cada corte: el último fotograma del plano anterior y el primero del siguiente, con su plano, su fotograma local, su tiempo de mundo, la posición de la cámara y de la sonda y la medida del sujeto. `frame` consulta un solo fotograma del montaje con los mismos datos. Consultar los mismos fotogramas en distinto orden devuelve las mismas posiciones: el mundo avanza con el montaje, no con la consulta.
+
+Los planos del montaje se siguen sin huecos ni solapes y cada uno tiene su identificador. El origen en el mundo es libre: puede desplazar una acción sin mover el corte. El error va a stderr con un código estable: `invalid_scene`, `invalid_argument`, `frame_out_of_range`, `gap_in_timeline`, `overlapping_shots` y `duplicate_shot_id`. El código de salida es 1.
+
+La película no altera la lectura de v1 ni la revisión vigente, porque no toca la geometría ni el planificador. `schema` publica las dos entradas por separado.
 
 ## Reproducir la investigación
 
@@ -81,4 +116,4 @@ scene=examples/puerto.json
 
 La geometría está definida en Rust para esta escena. El JSON modifica duración, frecuencia, límites y candidatos. No admite todavía actores arbitrarios, edición multipista, interpretación directa de texto, GPU, gestión de créditos, MCP o generación externa. El análisis compara rayos contra una esfera y un pilar opaco; en cada rayo manda el objeto más cercano bajo una convención de empate explícita, y el informe nombra el obstáculo y su profundidad. No evalúa oclusiones de geometría genérica, reflejos ni intención artística.
 
-Se han probado veintidós casos con `cargo test --release --locked` y se ha ejecutado Clippy con advertencias tratadas como errores. El test de barrido completo se omite en modo debug. La reproducibilidad bit a bit entre arquitecturas distintas queda fuera del alcance.
+Se han probado veintinueve casos con `cargo test --release --locked` y se ha ejecutado Clippy con advertencias tratadas como errores. El test de barrido completo se omite en modo debug. La reproducibilidad bit a bit entre arquitecturas distintas queda fuera del alcance.
