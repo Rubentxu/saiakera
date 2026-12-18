@@ -119,3 +119,7 @@ This repository contains no credentials, compiled tools nor
 instructions to start services automatically. Remote operations
 and automatic board commits are disabled in the home
 configuration.
+
+## Learn with Action Cinema
+
+[Five editable cinematic exercises](docs/examples/action-cinema/README.md) introduce visibility, time, continuity, framing and tracking. Candidate examples; runtime validation pending.
