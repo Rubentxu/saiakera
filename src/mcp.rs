@@ -28,7 +28,7 @@ use crate::film::{self, Film, FilmError, FilmPatch, Placement};
 use crate::planner::{Brief, Patch};
 use crate::render;
 use crate::scene::{H, Layout, View, W};
-use crate::tomas::{self, TomasError};
+use crate::takes::{self, TakesError};
 use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -119,8 +119,8 @@ impl From<DiagnoseError> for DomainError {
         Self::new(e.code, e.message)
     }
 }
-impl From<TomasError> for DomainError {
-    fn from(e: TomasError) -> Self {
+impl From<TakesError> for DomainError {
+    fn from(e: TakesError) -> Self {
         Self::new(e.code, e.message)
     }
 }
@@ -293,11 +293,11 @@ impl Config {
     /// únicos campos que un parche puede mover son los finales de cámara,
     /// así que la copia coincide con el montaje reaplicado).
     fn effective_film(&self, film: &Film) -> Result<(Film, Option<String>), DomainError> {
-        let list = tomas::list(film, &self.store)?;
+        let list = takes::list(film, &self.store)?;
         let Some(take_id) = list.selected_take_id else {
             return Ok((film.clone(), None));
         };
-        let open = tomas::open_take(film, &take_id, &self.store)?;
+        let open = takes::open_take(film, &take_id, &self.store)?;
         let mut patched = film.clone();
         for shot in &mut patched.shots {
             if let Some(info) = open.report.shots.iter().find(|s| s.id == shot.id) {
@@ -306,7 +306,7 @@ impl Config {
         }
         if patched.revision() != open.patched_revision {
             return Err(DomainError::new(
-                tomas::TAKE_CORRUPT,
+                takes::TAKE_CORRUPT,
                 format!("La toma seleccionada {take_id} no reproduce su revisión"),
             ));
         }
@@ -426,10 +426,10 @@ fn schemas() -> Value {
         "film_patch": schemars::schema_for!(FilmPatch),
         "repair_report": schemars::schema_for!(film::RepairReport),
         "check_report": schemars::schema_for!(film::CheckReport),
-        "take": schemars::schema_for!(tomas::TakeRecord),
-        "selection": schemars::schema_for!(tomas::Selection),
-        "takes_report": schemars::schema_for!(tomas::TakesReport),
-        "selection_report": schemars::schema_for!(tomas::SelectionReport),
+        "take": schemars::schema_for!(takes::TakeRecord),
+        "selection": schemars::schema_for!(takes::Selection),
+        "takes_report": schemars::schema_for!(takes::TakesReport),
+        "selection_report": schemars::schema_for!(takes::SelectionReport),
     })
 }
 
@@ -515,7 +515,7 @@ impl Config {
         if self.film.is_some() {
             let film = self.load_film()?;
             let (effective, selected) = self.effective_film(&film)?;
-            let takes = tomas::list(&film, &self.store)?;
+            let takes = takes::list(&film, &self.store)?;
             out["film"] = json!({
                 "name": self.film_label,
                 "film": film.film,
@@ -626,7 +626,7 @@ impl Config {
     /// por su nombre visible, sin la ruta del anfitrión.
     fn list_takes(&self) -> Result<Value, DomainError> {
         let film = self.load_film()?;
-        let mut value = serde_json::to_value(tomas::list(&film, &self.store)?).map_err(|e| {
+        let mut value = serde_json::to_value(takes::list(&film, &self.store)?).map_err(|e| {
             DomainError::new(
                 INTERNAL_ERROR,
                 format!("No se pudo serializar el almacén: {e}"),
@@ -642,7 +642,7 @@ impl Config {
     fn open_take(&self, arguments: &Value) -> Result<Value, DomainError> {
         let args: OpenTakeArgs = args_of(arguments)?;
         let film = self.load_film()?;
-        let open = tomas::open_take(&film, &args.take_id, &self.store)?;
+        let open = takes::open_take(&film, &args.take_id, &self.store)?;
         value_of(&open, "el informe")
     }
 
@@ -1384,7 +1384,7 @@ mod tests {
         assert_eq!(code(11), "stale_revision");
         assert_eq!(code(12), film::UNKNOWN_REFERENCE);
         assert_eq!(code(13), OPERATION_NOT_ALLOWED);
-        assert_eq!(code(14), tomas::TAKE_NOT_FOUND);
+        assert_eq!(code(14), takes::TAKE_NOT_FOUND);
         assert_eq!(code(15), "stale_revision");
         assert_eq!(code(16), UNKNOWN_TOOL);
         assert_eq!(code(17), INVALID_ARGUMENTS);
@@ -1449,7 +1449,7 @@ mod tests {
         let repair = film.repair("B", &[400, 500, 550, 900]).expect("repair");
         assert_eq!(repair.status, "proposed");
         let patch = repair.patch.expect("parche propuesto");
-        let accept = tomas::accept(&film, &patch, "B", &[400, 500, 550, 900], &store)
+        let accept = takes::accept(&film, &patch, "B", &[400, 500, 550, 900], &store)
             .expect("aceptar en el almacén temporal");
         assert!(accept.selected);
         let config = test_config(store.clone());

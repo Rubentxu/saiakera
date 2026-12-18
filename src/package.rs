@@ -30,7 +30,7 @@ use crate::film::{self, Film, FilmPatch, FrameRate, Placement, TimeFraction};
 use crate::guide;
 use crate::render;
 use crate::scene::{Layout, View};
-use crate::tomas;
+use crate::takes;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::error::Error;
@@ -105,7 +105,7 @@ impl PackageError {
             message: e.message,
         }
     }
-    fn from_tomas(e: tomas::TomasError) -> Self {
+    fn from_takes(e: takes::TakesError) -> Self {
         Self {
             code: e.code,
             message: e.message,
@@ -519,15 +519,15 @@ fn resolve_take(film: &Film, store: &Path, take_id: &str) -> Result<Resolved, Pa
     let mut patches: Vec<FilmPatch> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut current = Some(take_id.to_string());
-    let mut newest: Option<tomas::OpenReport> = None;
+    let mut newest: Option<takes::OpenReport> = None;
     while let Some(id) = current {
         if patches.len() >= 64 || !seen.insert(id.clone()) {
             return Err(PackageError::new(
-                tomas::TAKE_CORRUPT,
+                takes::TAKE_CORRUPT,
                 format!("La cadena de la toma {take_id} es demasiado larga o circular"),
             ));
         }
-        let report = tomas::open_take(film, &id, store).map_err(PackageError::from_tomas)?;
+        let report = takes::open_take(film, &id, store).map_err(PackageError::from_takes)?;
         if newest.is_none() {
             let reproduced = report.check_matches
                 && report
@@ -536,7 +536,7 @@ fn resolve_take(film: &Film, store: &Path, take_id: &str) -> Result<Resolved, Pa
                     .is_some_and(|c| c.get("passed").and_then(|p| p.as_bool()) == Some(true));
             if !reproduced {
                 return Err(PackageError::new(
-                    tomas::CHECK_FAILED,
+                    takes::CHECK_FAILED,
                     format!(
                         "La toma {id} ya no se reproduce sobre su base; \
                          no se empaqueta como aprobada"
@@ -668,7 +668,7 @@ fn resolve_source(
             authorized_ends_cm,
         } => resolve_patch(film, shot, patch_path, authorized_ends_cm),
         SourceKind::Auto => {
-            let list = tomas::list(film, store).map_err(PackageError::from_tomas)?;
+            let list = takes::list(film, store).map_err(PackageError::from_takes)?;
             match list.selected_take_id {
                 Some(id) => resolve_take(film, store, &id),
                 None => resolve_original(film),
@@ -1329,7 +1329,7 @@ mod tests {
         let store = dir.join("store");
         let film = film::load(&film_path()).unwrap();
         let accept =
-            tomas::accept(&film, &parche_500(), "B", &[400, 500, 550, 900], &store).unwrap();
+            takes::accept(&film, &parche_500(), "B", &[400, 500, 550, 900], &store).unwrap();
         let dest = dir.join("paquete");
         let report = run_create(&opciones(
             dest.clone(),

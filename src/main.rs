@@ -21,7 +21,7 @@ use saiakera::recibida;
 use saiakera::render;
 use saiakera::scene;
 use saiakera::sound;
-use saiakera::tomas;
+use saiakera::takes;
 use saiakera::tramite;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -3335,11 +3335,11 @@ fn run() -> Result<bool, Box<dyn Error>> {
             "repair_report": schemars::schema_for!(film::RepairReport),
             "check_report": schemars::schema_for!(film::CheckReport),
             "package_manifest": schemars::schema_for!(package::PackageManifest),
-            "take": schemars::schema_for!(tomas::TakeRecord),
-            "selection": schemars::schema_for!(tomas::Selection),
-            "accept_report": schemars::schema_for!(tomas::AcceptReport),
-            "takes_report": schemars::schema_for!(tomas::TakesReport),
-            "selection_report": schemars::schema_for!(tomas::SelectionReport),
+            "take": schemars::schema_for!(takes::TakeRecord),
+            "selection": schemars::schema_for!(takes::Selection),
+            "accept_report": schemars::schema_for!(takes::AcceptReport),
+            "takes_report": schemars::schema_for!(takes::TakesReport),
+            "selection_report": schemars::schema_for!(takes::SelectionReport),
             "modulos": schemars::schema_for!(modulos::Ensamblaje),
             "estilo_declaracion": schemars::schema_for!(estilo::Declaracion),
             "estilo_manifest": schemars::schema_for!(estilo::ManifiestoEstilo),
@@ -3470,16 +3470,16 @@ fn run() -> Result<bool, Box<dyn Error>> {
             ("accept", 3) => {
                 let patch = film::load_patch(&resto[0])?;
                 let ends = film::parse_candidate_ends(&resto[2])?;
-                let report = tomas::accept(&f, &patch, &resto[1], &ends, &store)?;
+                let report = takes::accept(&f, &patch, &resto[1], &ends, &store)?;
                 emit(&report)?;
                 return Ok(report.selected);
             }
             ("takes", 0) => {
-                emit(&tomas::list(&f, &store)?)?;
+                emit(&takes::list(&f, &store)?)?;
                 return Ok(true);
             }
             ("open-take", 1) => {
-                let report = tomas::open_take(&f, &resto[0], &store)?;
+                let report = takes::open_take(&f, &resto[0], &store)?;
                 let reproduced = report.check_matches
                     && report
                         .check_recomputed
@@ -3494,7 +3494,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 } else {
                     Some(resto[0].as_str())
                 };
-                emit(&tomas::select(&f, target, &store)?)?;
+                emit(&takes::select(&f, target, &store)?)?;
                 return Ok(true);
             }
             _ => {
@@ -4592,7 +4592,7 @@ fn main() -> std::process::ExitCode {
                             Some(g) => json!(g),
                             None => match e.downcast_ref::<sound::SoundError>() {
                                 Some(s) => json!(s),
-                                None => match e.downcast_ref::<tomas::TomasError>() {
+                                None => match e.downcast_ref::<takes::TakesError>() {
                                     Some(t) => json!(t),
                                     None => match e.downcast_ref::<package::PackageError>() {
                                         Some(p) => json!(p),

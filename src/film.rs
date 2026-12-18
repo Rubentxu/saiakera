@@ -98,7 +98,7 @@ fn gcd(mut a: u128, mut b: u128) -> u128 {
 /// JSON (delega en el esquema de `String` en línea), así que los
 /// documentos v1 se leen y se escriben byte a byte igual. La
 /// validación de forma sigue en [`Film::validate`] /
-/// `tomas::valid_take_id`: envolver no valida, distingue.
+/// `takes::valid_take_id`: envolver no valida, distingue.
 macro_rules! id_newtype {
     ($name:ident, $doc:literal) => {
         #[doc = $doc]

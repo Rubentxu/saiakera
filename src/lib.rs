@@ -61,7 +61,7 @@ pub mod recibida;
 pub mod render;
 pub mod scene;
 pub mod sound;
-pub mod tomas;
+pub mod takes;
 pub mod tramite;
 
 #[cfg(test)]

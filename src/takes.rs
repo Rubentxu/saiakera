@@ -1,51 +1,51 @@
-//! Almacén local de tomas: guardar y revertir una propuesta aceptada
-//! sin perder la anterior (SAI-008).
+//! Local take store: saving and reverting an accepted proposal
+//! without losing the previous one (SAI-008).
 //!
-//! Una toma es la aceptación explícita y local de una propuesta ya
-//! comprobada con la superficie de SAI-007 (`repair`/`check-film`): el
-//! documento de la película original nunca se escribe. El almacén es un
-//! directorio aparte con esta forma:
+//! A take is the explicit, local acceptance of a proposal already
+//! checked with the SAI-007 surface (`repair`/`check-film`): the
+//! original film document is never written. The store is a separate
+//! directory with this shape:
 //!
 //! ```text
 //! <store>/
-//!   selection.json        selección vigente: {"schema","film","take_id"}
-//!   selection.lock        cerrojo de escritor, solo mientras se escribe
-//!   takes/<take_id>.json  tomas inmutables, una por fichero
+//!   selection.json        current selection: {"schema","film","take_id"}
+//!   selection.lock        writer lock, only while writing
+//!   takes/<take_id>.json  immutable takes, one per file
 //! ```
 //!
-//! Identidad e idempotencia: el identificador de una toma es el Blake3
-//! de la toma padre, la revisión de origen y el parche serializado. La
-//! misma operación reconocida produce el mismo identificador, así que
-//! repetirla reutiliza el fichero ya publicado y no crea duplicados.
-//! La caché de medidas de SAI-019 no entra en la identidad: es un
-//! detalle de ejecución detrás de `Film::revision`, no procedencia.
+//! Identity and idempotence: a take's identifier is the Blake3
+//! of the parent take, the base revision and the serialized patch. The
+//! same recognized operation produces the same identifier, so
+//! repeating it reuses the already published file and creates no duplicates.
+//! The SAI-019 measure cache does not enter the identity: it is an
+//! execution detail behind `Film::revision`, not provenance.
 //!
-//! Concurrencia: aceptar exige que la revisión del parche sea la del
-//! montaje efectivamente seleccionado. Si otro escritor ya movió la
-//! selección, el segundo recibe `selection_conflict` y no escribe nada.
-//! La zona crítica (releer la selección, publicar la toma y mover el
-//! puntero) va bajo un cerrojo de fichero creado con `create_new`;
-//! quien lo encuentra ocupado con un pid vivo también falla, y quien
-//! lo encuentra con un pid muerto lo roba (un proceso cortado a mitad
-//! de escritura no debe bloquear el almacén para siempre).
+//! Concurrency: accepting requires the patch revision to be that of
+//! the effectively selected montage. If another writer already moved the
+//! selection, the second one gets `selection_conflict` and writes nothing.
+//! The critical section (re-reading the selection, publishing the take and moving the
+//! pointer) runs under a file lock created with `create_new`;
+//! whoever finds it occupied by a live pid also fails, and whoever
+//! finds it with a dead pid steals it (a process cut midway
+//! through writing must not block the store forever).
 //!
-//! Atomicidad: el orden de escritura es toma primero, selección
-//! después. La toma se escribe en un temporal del mismo directorio, se
-//! sincroniza y se publica con enlace duro sin sobrescribir (el
-//! criterio de `guide`); solo entonces se escribe la selección en otro
-//! temporal sincronizado y se renombra sobre `selection.json` (el de
-//! la caché de medidas). Un corte entre ambos pasos deja la selección
-//! anterior íntegra y, a lo sumo, una toma huérfana no seleccionada o
-//! un temporal `.part-*` que el listado ignora. El renombrado de la
-//! selección es el punto de compromiso: antes manda la toma anterior,
-//! después la nueva completa, nunca una parcial.
+//! Atomicity: the write order is take first, selection
+//! second. The take is written to a temporary file in the same directory,
+//! synced and published with a hard link without overwriting (the
+//! `guide` criterion); only then is the selection written to another
+//! synced temporary file and renamed over `selection.json` (the measure
+//! cache's pattern). A cut between both steps leaves the previous
+//! selection intact and, at most, an unselected orphan take or
+//! a `.part-*` temporary file that listings ignore. Renaming the
+//! selection is the commit point: before it the previous take rules,
+//! after it the new complete one, never a partial one.
 //!
-//! Procedencia: cada toma guarda la revisión de origen, la toma padre
-//! (cadena hasta el original), el parche completo y el resultado de la
-//! comprobación con que fue aceptada. Reabrir una toma reconstruye el
-//! montaje recorriendo la cadena y reaplica la comprobación sobre la
-//! base: si las medidas ya no se reproducen, la reapertura lo dice en
-//! vez de fingir que la toma sigue valiendo.
+//! Provenance: each take stores the base revision, the parent take
+//! (chain up to the original), the full patch and the result of the
+//! check it was accepted with. Reopening a take rebuilds the
+//! montage by walking the chain and reapplies the check on the
+//! base: if the measures no longer reproduce, the reopening says so
+//! instead of pretending the take still holds.
 
 use crate::film::{Film, FilmError, FilmId, FilmPatch, FilmReport, ShotId, TakeId};
 use schemars::JsonSchema;
@@ -59,47 +59,47 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// Esquema del fichero de cada toma.
+/// Schema of each take file.
 pub const TAKE_SCHEMA: &str = "saiakera.take.v1";
-/// Esquema del fichero de selección.
+/// Schema of the selection file.
 pub const SELECTION_SCHEMA: &str = "saiakera.selection.v1";
-/// La selección ya no corresponde a la revisión que el escritor creía:
-/// otro escritor se le ha adelantado y no se sustituye en silencio.
+/// The selection no longer matches the revision the writer believed in:
+/// another writer got ahead and nothing is substituted silently.
 pub const SELECTION_CONFLICT: &str = "selection_conflict";
-/// La comprobación independiente de la propuesta no pasa: no se acepta.
+/// The independent check of the proposal does not pass: it is not accepted.
 pub const CHECK_FAILED: &str = "check_failed";
-/// La toma pedida no existe en el almacén.
+/// The requested take does not exist in the store.
 pub const TAKE_NOT_FOUND: &str = "take_not_found";
-/// La toma pedida está alterada o su cadena no reconstruye el montaje.
+/// The requested take is altered or its chain does not rebuild the montage.
 pub const TAKE_CORRUPT: &str = "take_corrupt";
-/// El almacén pertenece a otra película.
+/// The store belongs to another film.
 pub const STORE_MISMATCH: &str = "store_mismatch";
-/// Error de lectura o escritura del almacén.
+/// Read or write failure of the store.
 pub const STORE_ERROR: &str = "take_store_error";
-/// Fallo inyectado por las pruebas del módulo en un punto de corte.
+/// Failure injected by the module tests at a cut point.
 pub const INJECTED_FAILURE: &str = "injected_failure";
 
-/// Longitud máxima de la cadena de tomas al reconstruir un montaje.
+/// Maximum length of the take chain when rebuilding a montage.
 const MAX_CHAIN: usize = 64;
-/// Espera máxima por el cerrojo de escritor, en milisegundos.
+/// Maximum wait for the writer lock, in milliseconds.
 const LOCK_TIMEOUT_MS: u64 = 2_000;
 
-/// Error del almacén de tomas, con código estable para el cliente.
+/// Take store error, with a stable code for the client.
 #[derive(Debug, Clone)]
-pub struct TomasError {
-    /// Código estable, legible sin interpretar texto humano.
+pub struct TakesError {
+    /// Stable code, readable without interpreting human text.
     pub code: &'static str,
-    /// Explicación para la persona que lee el error.
+    /// Explanation for the person reading the error.
     pub message: String,
 }
-impl TomasError {
+impl TakesError {
     fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
         }
     }
-    /// Traduce un error de la película conservando su código estable
+    /// Translates a film error keeping its stable code
     /// (`stale_revision`, `unauthorized_shot`, `end_not_allowed`, ...).
     fn from_film(e: FilmError) -> Self {
         Self {
@@ -108,16 +108,16 @@ impl TomasError {
         }
     }
     fn injected() -> Self {
-        Self::new(INJECTED_FAILURE, "fallo inyectado en el guardado (prueba)")
+        Self::new(INJECTED_FAILURE, "injected failure during saving (test)")
     }
 }
-impl fmt::Display for TomasError {
+impl fmt::Display for TakesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.code, self.message)
     }
 }
-impl Error for TomasError {}
-impl Serialize for TomasError {
+impl Error for TakesError {}
+impl Serialize for TakesError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct Body<'a> {
@@ -138,154 +138,154 @@ impl Serialize for TomasError {
     }
 }
 
-/// Una toma guardada: procedencia completa de una aceptación.
+/// A stored take: full provenance of an acceptance.
 ///
-/// Inmutable una vez publicada: el fichero se crea sin sobrescribir y
-/// su identificador se recomputa desde el contenido al leerlo.
+/// Immutable once published: the file is created without overwriting and
+/// its identifier is recomputed from the content when read.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TakeRecord {
-    /// Identificador del esquema de la toma.
+    /// Identifier of the take schema.
     pub schema: String,
-    /// Identificador de la película de origen.
+    /// Identifier of the source film.
     pub film: FilmId,
-    /// Identificador de esta toma (deriva del contenido, ver el módulo).
+    /// Identifier of this take (derived from the content, see the module).
     pub take_id: TakeId,
-    /// Toma seleccionada al aceptar esta, o `null` si partía del original.
+    /// Take selected when this one was accepted, or `null` if it started from the original.
     pub parent_take_id: Option<TakeId>,
-    /// Revisión de la película sobre la que se aplicó el parche.
+    /// Revision of the film the patch was applied on.
     pub base_revision: String,
-    /// Parche aceptado, tal como lo comprobó `check-film`.
+    /// Accepted patch, exactly as `check-film` checked it.
     pub patch: FilmPatch,
-    /// Resultado de la comprobación con que se aceptó.
+    /// Result of the check it was accepted with.
     pub check: serde_json::Value,
 }
 
-/// Selección vigente del almacén: a qué toma apunta, si alguna.
+/// Current selection of the store: which take it points to, if any.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
-    /// Identificador del esquema de la selección.
+    /// Identifier of the selection schema.
     pub schema: String,
-    /// Identificador de la película dueña del almacén.
+    /// Identifier of the film owning the store.
     pub film: FilmId,
-    /// Toma seleccionada, o `null` para el montaje original.
+    /// Selected take, or `null` for the original montage.
     pub take_id: Option<TakeId>,
 }
 
-/// Informe de una aceptación (`accept`).
+/// Report of an acceptance (`accept`).
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct AcceptReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Identificador de la película.
+    /// Identifier of the film.
     pub film: FilmId,
-    /// Identificador de la toma aceptada.
+    /// Identifier of the accepted take.
     pub take_id: TakeId,
-    /// Toma que estaba seleccionada, o `null` si era el original.
+    /// Take that was selected, or `null` if it was the original.
     pub parent_take_id: Option<TakeId>,
-    /// Revisión de origen de la propuesta.
+    /// Base revision of the proposal.
     pub base_revision: String,
-    /// Revisión del montaje tras aplicar el parche.
+    /// Revision of the montage after applying the patch.
     pub patched_revision: String,
-    /// Si la toma quedó seleccionada.
+    /// Whether the take ended up selected.
     pub selected: bool,
-    /// Si esta llamada repitió una operación ya reconocida.
+    /// Whether this call replayed an already recognized operation.
     pub idempotent_replay: bool,
-    /// Resultado de la comprobación con que se aceptó.
+    /// Result of the check it was accepted with.
     pub check: serde_json::Value,
 }
 
-/// Resumen de una toma para el listado (`takes`).
+/// Summary of a take for the listing (`takes`).
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct TakeSummary {
-    /// Identificador de la toma.
+    /// Identifier of the take.
     pub take_id: TakeId,
-    /// Toma padre, si la hay.
+    /// Parent take, if any.
     pub parent_take_id: Option<TakeId>,
-    /// Revisión de origen.
+    /// Base revision.
     pub base_revision: String,
-    /// Plano reparado por el parche.
+    /// Shot repaired by the patch.
     pub shot: ShotId,
-    /// Final de cámara aplicado, en centímetros.
+    /// Camera end applied, in centimeters.
     pub end_cm: u16,
 }
 
-/// Informe del listado de tomas (`takes`).
+/// Report of the take listing (`takes`).
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct TakesReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Identificador de la película.
+    /// Identifier of the film.
     pub film: FilmId,
-    /// Ruta del almacén consultado.
+    /// Path of the consulted store.
     pub store: String,
-    /// Toma seleccionada, o `null` si manda el original.
+    /// Selected take, or `null` if the original rules.
     pub selected_take_id: Option<TakeId>,
-    /// Tomas guardadas, por identificador.
+    /// Stored takes, by identifier.
     pub takes: Vec<TakeSummary>,
 }
 
-/// Informe de selección (`select`): qué mandaba y qué manda ahora.
+/// Report of a selection (`select`): what ruled and what rules now.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct SelectionReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Identificador de la película.
+    /// Identifier of the film.
     pub film: FilmId,
-    /// Toma seleccionada antes del cambio, si la había.
+    /// Take selected before the change, if there was one.
     pub previous_take_id: Option<TakeId>,
-    /// Toma seleccionada ahora, o `null` para el original.
+    /// Take selected now, or `null` for the original.
     pub selected_take_id: Option<TakeId>,
-    /// Revisión del montaje que queda seleccionado.
+    /// Revision of the montage that stays selected.
     pub selected_revision: String,
 }
 
-/// Informe de reapertura de una toma (`open-take`).
+/// Report of reopening a take (`open-take`).
 #[derive(Clone, Debug, Serialize)]
 pub struct OpenReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Identificador de la toma.
+    /// Identifier of the take.
     pub take_id: TakeId,
-    /// Identificador de la película.
+    /// Identifier of the film.
     pub film: FilmId,
-    /// Toma padre, si la hay.
+    /// Parent take, if any.
     pub parent_take_id: Option<TakeId>,
-    /// Revisión de origen guardada en la toma.
+    /// Base revision stored in the take.
     pub base_revision: String,
-    /// Parche guardado en la toma.
+    /// Patch stored in the take.
     pub patch: FilmPatch,
-    /// Revisión del montaje reconstruido desde la toma.
+    /// Revision of the montage rebuilt from the take.
     pub patched_revision: String,
-    /// Comprobación guardada al aceptar.
+    /// Check stored at acceptance.
     pub check: serde_json::Value,
-    /// Comprobación recomputada sobre la base reconstruida, si aplica.
+    /// Check recomputed on the rebuilt base, if applicable.
     pub check_recomputed: Option<serde_json::Value>,
-    /// Código del error al recomprobar, si no se pudo aplicar el parche.
+    /// Code of the error when rechecking, if the patch could not be applied.
     pub check_error: Option<String>,
-    /// Si lo recomputado reproduce lo guardado al aceptar.
+    /// Whether the recomputed check reproduces the stored one.
     pub check_matches: bool,
-    /// Informe del montaje reconstruido.
+    /// Report of the rebuilt montage.
     pub report: FilmReport,
 }
 
-/// Punto de interrupción simulada durante el guardado. Lo construyen
-/// solo las pruebas del módulo; la CLI nunca lo activa.
+/// Simulated interruption point during saving. Only the module
+/// tests build it; the CLI never activates it.
 #[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FailPoint {
-    /// Corte tras publicar la toma y antes de mover la selección.
+    /// Cut after publishing the take and before moving the selection.
     AfterTakePublished,
-    /// Corte con el temporal de la toma a medio escribir.
+    /// Cut with the take temporary file half-written.
     DuringTakeWrite,
 }
 
-fn store_err(message: impl Into<String>) -> TomasError {
-    TomasError::new(STORE_ERROR, message)
+fn store_err(message: impl Into<String>) -> TakesError {
+    TakesError::new(STORE_ERROR, message)
 }
 
-/// Partes útiles de un parche: plano, revisión de origen y final.
+/// Useful parts of a patch: shot, base revision and end.
 fn patch_parts(patch: &FilmPatch) -> (&str, &str, u16) {
     let FilmPatch::SetCameraEnd {
         shot,
@@ -296,9 +296,9 @@ fn patch_parts(patch: &FilmPatch) -> (&str, &str, u16) {
     (shot.as_str(), base_revision, *end_cm)
 }
 
-/// Identificador de una toma: Blake3 de la toma padre (o de su
-/// ausencia), la revisión de origen y el parche serializado. Es lo
-/// que hace reconocible una operación repetida.
+/// Identifier of a take: Blake3 of the parent take (or of its
+/// absence), the base revision and the serialized patch. It is what
+/// makes a repeated operation recognizable.
 pub fn take_id_for(parent_take_id: Option<&str>, base_revision: &str, patch: &FilmPatch) -> TakeId {
     let mut h = blake3::Hasher::new();
     h.update(b"saiakera:take:v1");
@@ -306,11 +306,11 @@ pub fn take_id_for(parent_take_id: Option<&str>, base_revision: &str, patch: &Fi
     h.update(&[0]);
     h.update(base_revision.as_bytes());
     h.update(&[0]);
-    h.update(&serde_json::to_vec(patch).expect("Serialización de parche"));
+    h.update(&serde_json::to_vec(patch).expect("Patch serialization"));
     TakeId::new(h.finalize().to_hex().to_string())
 }
 
-/// Un identificador de toma con forma válida puede nombrar un fichero.
+/// A take identifier with valid shape can name a file.
 fn valid_take_id(id: &str) -> bool {
     id.len() == 64
         && id
@@ -330,38 +330,38 @@ fn take_path(store: &Path, take_id: &str) -> PathBuf {
     takes_dir(store).join(format!("{take_id}.json"))
 }
 
-/// Lee la selección sin crear nada: un almacén ausente es "el original".
-fn read_selection(store: &Path, film_id: &str) -> Result<Option<Selection>, TomasError> {
+/// Reads the selection without creating anything: a missing store is "the original".
+fn read_selection(store: &Path, film_id: &str) -> Result<Option<Selection>, TakesError> {
     let raw = match fs::read(selection_path(store)) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
             return Err(store_err(format!(
-                "No se puede leer la selección en {}: {e}",
+                "Cannot read the selection in {}: {e}",
                 store.display()
             )));
         }
     };
     let sel: Selection = serde_json::from_slice(&raw).map_err(|e| {
-        TomasError::new(
+        TakesError::new(
             TAKE_CORRUPT,
-            format!("La selección del almacén no es legible: {e}"),
+            format!("The store selection is not readable: {e}"),
         )
     })?;
     if sel.schema != SELECTION_SCHEMA {
-        return Err(TomasError::new(
+        return Err(TakesError::new(
             TAKE_CORRUPT,
             format!(
-                "La selección declara el esquema {} y no {SELECTION_SCHEMA}",
+                "The selection declares schema {} and not {SELECTION_SCHEMA}",
                 sel.schema
             ),
         ));
     }
     if sel.film != film_id {
-        return Err(TomasError::new(
+        return Err(TakesError::new(
             STORE_MISMATCH,
             format!(
-                "El almacén es de la película {} y no de {film_id}",
+                "The store belongs to film {} and not to {film_id}",
                 sel.film
             ),
         ));
@@ -369,19 +369,19 @@ fn read_selection(store: &Path, film_id: &str) -> Result<Option<Selection>, Toma
     Ok(Some(sel))
 }
 
-/// Parsea y verifica una toma ya leída: esquema, identidad derivada y
-/// coherencia entre la revisión guardada y la del parche.
-fn parse_take(raw: &[u8], file_take_id: &str) -> Result<TakeRecord, TomasError> {
+/// Parses and verifies an already read take: schema, derived identity and
+/// coherence between the stored revision and the patch's.
+fn parse_take(raw: &[u8], file_take_id: &str) -> Result<TakeRecord, TakesError> {
     let rec: TakeRecord = serde_json::from_slice(raw).map_err(|e| {
-        TomasError::new(
+        TakesError::new(
             TAKE_CORRUPT,
-            format!("La toma {file_take_id} no es legible: {e}"),
+            format!("Take {file_take_id} is not readable: {e}"),
         )
     })?;
     if rec.schema != TAKE_SCHEMA || rec.take_id != file_take_id {
-        return Err(TomasError::new(
+        return Err(TakesError::new(
             TAKE_CORRUPT,
-            format!("La toma {file_take_id} no coincide con su contenido"),
+            format!("Take {file_take_id} does not match its content"),
         ));
     }
     let (_, patch_base, _) = patch_parts(&rec.patch);
@@ -393,58 +393,58 @@ fn parse_take(raw: &[u8], file_take_id: &str) -> Result<TakeRecord, TomasError> 
                 &rec.patch,
             )
     {
-        return Err(TomasError::new(
+        return Err(TakesError::new(
             TAKE_CORRUPT,
-            format!("La toma {file_take_id} no coincide con su contenido"),
+            format!("Take {file_take_id} does not match its content"),
         ));
     }
     Ok(rec)
 }
 
-fn load_take(store: &Path, take_id: &str) -> Result<TakeRecord, TomasError> {
+fn load_take(store: &Path, take_id: &str) -> Result<TakeRecord, TakesError> {
     if !valid_take_id(take_id) {
-        return Err(TomasError::new(
+        return Err(TakesError::new(
             TAKE_NOT_FOUND,
-            format!("No hay ninguna toma {take_id} en el almacén"),
+            format!("There is no take {take_id} in the store"),
         ));
     }
     let raw = fs::read(take_path(store, take_id)).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            TomasError::new(
+            TakesError::new(
                 TAKE_NOT_FOUND,
-                format!("No hay ninguna toma {take_id} en el almacén"),
+                format!("There is no take {take_id} in the store"),
             )
         } else {
-            store_err(format!("No se puede leer la toma {take_id}: {e}"))
+            store_err(format!("Cannot read take {take_id}: {e}"))
         }
     })?;
     parse_take(&raw, take_id)
 }
 
-/// Reconstruye el montaje de una toma recorriendo su cadena hasta el
-/// original y aplicando cada parche sobre la base que le corresponde.
-/// Devuelve la película reconstruida y el registro de la toma pedida.
+/// Rebuilds the montage of a take by walking its chain up to the
+/// original and applying each patch on its corresponding base.
+/// Returns the rebuilt film and the record of the requested take.
 fn resolve_take(
     film: &Film,
     store: &Path,
     take_id: &str,
-) -> Result<(Film, TakeRecord), TomasError> {
+) -> Result<(Film, TakeRecord), TakesError> {
     let mut chain: Vec<TakeRecord> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut current = take_id.to_string();
     loop {
         if chain.len() >= MAX_CHAIN || !seen.insert(current.clone()) {
-            return Err(TomasError::new(
+            return Err(TakesError::new(
                 TAKE_CORRUPT,
-                format!("La cadena de la toma {take_id} es demasiado larga o circular"),
+                format!("The chain of take {take_id} is too long or circular"),
             ));
         }
         let rec = load_take(store, &current)?;
         if rec.film != film.film {
-            return Err(TomasError::new(
+            return Err(TakesError::new(
                 TAKE_CORRUPT,
                 format!(
-                    "La toma {} es de la película {} y no de {}",
+                    "Take {} belongs to film {} and not to {}",
                     rec.take_id, rec.film, film.film
                 ),
             ));
@@ -462,26 +462,26 @@ fn resolve_take(
         rebuilt = rebuilt
             .apply_film_patch(&rec.patch, shot, &[end_cm])
             .map_err(|e| {
-                TomasError::new(
+                TakesError::new(
                     TAKE_CORRUPT,
                     format!(
-                        "La cadena de la toma {take_id} no reconstruye: {} ({})",
+                        "The chain of take {take_id} does not rebuild: {} ({})",
                         e.message, e.code
                     ),
                 )
             })?;
     }
-    let newest = chain.into_iter().next().expect("cadena no vacía");
+    let newest = chain.into_iter().next().expect("non-empty chain");
     Ok((rebuilt, newest))
 }
 
-/// Montaje efectivamente seleccionado y la toma padre para una nueva
-/// aceptación: el original si no hay selección o apunta a `null`.
+/// Effectively selected montage and the parent take for a new
+/// acceptance: the original if there is no selection or it points to `null`.
 fn resolve_effective(
     film: &Film,
     store: &Path,
     selection: Option<&Selection>,
-) -> Result<(Film, Option<TakeId>), TomasError> {
+) -> Result<(Film, Option<TakeId>), TakesError> {
     match selection.and_then(|s| s.take_id.clone()) {
         None => Ok((film.clone(), None)),
         Some(id) => {
@@ -491,8 +491,8 @@ fn resolve_effective(
     }
 }
 
-/// Cerrojo de escritor del almacén. Al soltarlo lo retira solo si
-/// sigue siendo el suyo.
+/// Writer lock of the store. On drop it removes itself only if
+/// it is still its own.
 #[derive(Debug)]
 struct LockGuard {
     path: PathBuf,
@@ -508,8 +508,8 @@ impl Drop for LockGuard {
     }
 }
 
-/// ¿Sigue vivo ese pid? En un sistema sin `/proc` se presume vivo:
-/// robar un cerrojo en duda sería peor que esperar.
+/// Is that pid still alive? On a system without `/proc` it is presumed alive:
+/// stealing a lock in doubt would be worse than waiting.
 fn pid_alive(pid: u32) -> bool {
     if !Path::new("/proc").exists() {
         return true;
@@ -517,13 +517,9 @@ fn pid_alive(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
 }
 
-fn acquire_lock(store: &Path, timeout: Duration) -> Result<LockGuard, TomasError> {
-    fs::create_dir_all(store).map_err(|e| {
-        store_err(format!(
-            "No se puede crear el almacén {}: {e}",
-            store.display()
-        ))
-    })?;
+fn acquire_lock(store: &Path, timeout: Duration) -> Result<LockGuard, TakesError> {
+    fs::create_dir_all(store)
+        .map_err(|e| store_err(format!("Cannot create the store {}: {e}", store.display())))?;
     let path = store.join("selection.lock");
     let pid = std::process::id();
     let deadline = Instant::now() + timeout;
@@ -536,7 +532,7 @@ fn acquire_lock(store: &Path, timeout: Duration) -> Result<LockGuard, TomasError
             Ok(mut file) => {
                 file.write_all(pid.to_string().as_bytes())
                     .and_then(|()| file.sync_all())
-                    .map_err(|e| store_err(format!("No se puede escribir el cerrojo: {e}")))?;
+                    .map_err(|e| store_err(format!("Cannot write the lock: {e}")))?;
                 return Ok(LockGuard { path, pid });
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -547,51 +543,49 @@ fn acquire_lock(store: &Path, timeout: Duration) -> Result<LockGuard, TomasError
                     && owner_pid != pid
                     && !pid_alive(owner_pid)
                 {
-                    // El dueño murió a mitad de escritura: se roba
-                    // el cerrojo en vez de bloquear el almacén.
+                    // The owner died midway through writing: the lock is stolen
+                    // instead of blocking the store.
                     let _ = fs::remove_file(&path);
                     continue;
                 }
                 if Instant::now() >= deadline {
-                    return Err(TomasError::new(
+                    return Err(TakesError::new(
                         SELECTION_CONFLICT,
-                        "Otro escritor mantiene el almacén ocupado; inténtalo de nuevo",
+                        "Another writer keeps the store busy; try again",
                     ));
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(e) => {
-                return Err(store_err(format!(
-                    "No se puede tomar el cerrojo del almacén: {e}"
-                )));
+                return Err(store_err(format!("Cannot take the store lock: {e}")));
             }
         }
     }
 }
 
-/// Nombre temporal único en el mismo directorio que su destino.
+/// Unique temporary name in the same directory as its destination.
 fn temp_path(dir: &Path, stem: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     dir.join(format!(".{stem}.part-{}-{n}", std::process::id()))
 }
 
-/// Sincroniza un directorio para que el renombrado sea durable. Es un
-/// refuerzo: si el sistema no lo admite, el renombrado ya es atómico.
+/// Syncs a directory so the rename is durable. It is a
+/// reinforcement: if the system does not allow it, the rename is already atomic.
 fn sync_dir(dir: &Path) {
     if let Ok(file) = fs::File::open(dir) {
         let _ = file.sync_all();
     }
 }
 
-/// Publica una toma sin sobrescribir: temporal sincronizado en el
-/// mismo directorio y enlace duro al destino. Si el destino ya existe
-/// con el mismo contenido, la operación es una repetición reconocida.
+/// Publishes a take without overwriting: synced temporary file in the
+/// same directory and hard link to the destination. If the destination already exists
+/// with the same content, the operation is a recognized replay.
 fn publish_take(
     store: &Path,
     record: &TakeRecord,
     failpoint: Option<FailPoint>,
-) -> Result<(), TomasError> {
+) -> Result<(), TakesError> {
     let dir = takes_dir(store);
     let dest = take_path(store, &record.take_id);
     if dest.exists() {
@@ -601,48 +595,47 @@ fn publish_take(
         if same_patch && existing.check == record.check {
             return Ok(());
         }
-        return Err(TomasError::new(
+        return Err(TakesError::new(
             TAKE_CORRUPT,
-            format!("La toma {} ya existe con otro contenido", record.take_id),
+            format!(
+                "Take {} already exists with different content",
+                record.take_id
+            ),
         ));
     }
     fs::create_dir_all(&dir).map_err(|e| {
         store_err(format!(
-            "No se puede crear el directorio de tomas {}: {e}",
+            "Cannot create the takes directory {}: {e}",
             dir.display()
         ))
     })?;
-    let bytes = serde_json::to_vec_pretty(record).map_err(|e| {
-        store_err(format!(
-            "No se puede serializar la toma {}: {e}",
-            record.take_id
-        ))
-    })?;
+    let bytes = serde_json::to_vec_pretty(record)
+        .map_err(|e| store_err(format!("Cannot serialize take {}: {e}", record.take_id)))?;
     let temp = temp_path(&dir, &record.take_id);
     {
         let mut file = fs::File::create_new(&temp)
-            .map_err(|e| store_err(format!("No se puede crear el temporal de la toma: {e}")))?;
+            .map_err(|e| store_err(format!("Cannot create the take temporary file: {e}")))?;
         file.write_all(&bytes)
-            .map_err(|e| store_err(format!("No se puede escribir la toma: {e}")))?;
+            .map_err(|e| store_err(format!("Cannot write the take: {e}")))?;
         if failpoint == Some(FailPoint::DuringTakeWrite) {
-            // Corte simulado: el temporal queda a medio publicar.
-            return Err(TomasError::injected());
+            // Simulated cut: the temporary file stays half-published.
+            return Err(TakesError::injected());
         }
         file.sync_all()
-            .map_err(|e| store_err(format!("No se puede sincronizar la toma: {e}")))?;
+            .map_err(|e| store_err(format!("Cannot sync the take: {e}")))?;
     }
     match fs::hard_link(&temp, &dest) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            // Otro escritor publicó la misma toma mientras tanto; el
-            // contenido es el mismo por identidad, no un duplicado.
+            // Another writer published the same take meanwhile; the
+            // content is the same by identity, not a duplicate.
             let _ = fs::remove_file(&temp);
             return Ok(());
         }
         Err(e) => {
             let _ = fs::remove_file(&temp);
             return Err(store_err(format!(
-                "No se puede publicar la toma {}: {e}",
+                "Cannot publish take {}: {e}",
                 record.take_id
             )));
         }
@@ -652,60 +645,57 @@ fn publish_take(
     Ok(())
 }
 
-/// Mueve el puntero de selección: temporal sincronizado y renombrado
-/// atómico sobre `selection.json`. Es el punto de compromiso.
+/// Moves the selection pointer: synced temporary file and atomic rename
+/// over `selection.json`. It is the commit point.
 fn write_selection(
     store: &Path,
     film_id: &str,
     take_id: Option<&str>,
     failpoint: Option<FailPoint>,
-) -> Result<(), TomasError> {
+) -> Result<(), TakesError> {
     let selection = Selection {
         schema: SELECTION_SCHEMA.to_string(),
         film: FilmId::from(film_id),
         take_id: take_id.map(TakeId::from),
     };
     let bytes = serde_json::to_vec_pretty(&selection)
-        .map_err(|e| store_err(format!("No se puede serializar la selección: {e}")))?;
+        .map_err(|e| store_err(format!("Cannot serialize the selection: {e}")))?;
     let temp = temp_path(store, "selection");
     {
-        let mut file = fs::File::create_new(&temp).map_err(|e| {
-            store_err(format!(
-                "No se puede crear el temporal de la selección: {e}"
-            ))
-        })?;
+        let mut file = fs::File::create_new(&temp)
+            .map_err(|e| store_err(format!("Cannot create the selection temporary file: {e}")))?;
         file.write_all(&bytes)
-            .map_err(|e| store_err(format!("No se puede escribir la selección: {e}")))?;
+            .map_err(|e| store_err(format!("Cannot write the selection: {e}")))?;
         file.sync_all()
-            .map_err(|e| store_err(format!("No se puede sincronizar la selección: {e}")))?;
+            .map_err(|e| store_err(format!("Cannot sync the selection: {e}")))?;
     }
     if failpoint == Some(FailPoint::AfterTakePublished) {
-        // Corte simulado tras publicar la toma: manda la selección vieja.
-        return Err(TomasError::injected());
+        // Simulated cut after publishing the take: the old selection rules.
+        return Err(TakesError::injected());
     }
     fs::rename(&temp, selection_path(store)).map_err(|e| {
         let _ = fs::remove_file(&temp);
-        store_err(format!("No se puede publicar la selección: {e}"))
+        store_err(format!("Cannot publish the selection: {e}"))
     })?;
     sync_dir(store);
     Ok(())
 }
 
-/// Acepta una propuesta vigente y la vuelve durable como toma
-/// seleccionada, sin tocar el documento original.
+/// Accepts a current proposal and makes it durable as the selected take,
+/// without touching the original document.
 ///
-/// La propuesta se comprueba contra el montaje efectivamente
-/// seleccionado con la misma vía independiente de `check-film`; solo
-/// una comprobación en verde se guarda. Cualquier rechazo (parche
-/// desfasado, plano o final no autorizados, medidas que no cuadran o
-/// selección movida por otro escritor) deja el almacén intacto.
+/// The proposal is checked against the effectively selected montage
+/// with the same independent `check-film` path; only a passing check
+/// is stored. Any rejection (stale patch, unauthorized shot or end,
+/// measures that do not square, or a selection moved by another writer)
+/// leaves the store intact.
 pub fn accept(
     film: &Film,
     patch: &FilmPatch,
     authorized_shot: &str,
     authorized_ends_cm: &[u16],
     store: &Path,
-) -> Result<AcceptReport, TomasError> {
+) -> Result<AcceptReport, TakesError> {
     accept_inner(
         film,
         patch,
@@ -723,16 +713,16 @@ fn accept_inner(
     authorized_ends_cm: &[u16],
     store: &Path,
     failpoint: Option<FailPoint>,
-) -> Result<AcceptReport, TomasError> {
+) -> Result<AcceptReport, TakesError> {
     let (_, patch_base, end_cm) = patch_parts(patch);
-    // Foto inicial sin crear nada: si la propuesta no vale sobre el
-    // montaje seleccionado, se rechaza antes de tocar el almacén.
+    // Initial snapshot without creating anything: if the proposal does not hold on the
+    // selected montage, it is rejected before touching the store.
     let before = read_selection(store, &film.film)?;
-    // Repetición reconocida: si la toma seleccionada ya es exactamente
-    // esta operación, no hay nada que comprobar contra el montaje
-    // seleccionado (su revisión ya es la del parche aplicado) ni que
-    // escribir. Se verifica contra su propia base y bajo el cerrojo:
-    // si la selección se movió mientras tanto, es un conflicto normal.
+    // Recognized replay: if the selected take is already exactly this
+    // operation, there is nothing to check against the selected montage
+    // (its revision already is that of the applied patch) nor to
+    // write. It is verified against its own base and under the lock:
+    // if the selection moved meanwhile, it is a normal conflict.
     if let Some(selected_id) = before.as_ref().and_then(|s| s.take_id.clone())
         && let Ok(record) = load_take(store, &selected_id)
     {
@@ -745,13 +735,13 @@ fn accept_inner(
             };
             let check = base
                 .check_film_patch(patch, authorized_shot, authorized_ends_cm)
-                .map_err(TomasError::from_film)?;
+                .map_err(TakesError::from_film)?;
             if !check.passed {
-                return Err(TomasError::new(
+                return Err(TakesError::new(
                     CHECK_FAILED,
                     format!(
-                        "La comprobación del parche para {authorized_shot} no pasa \
-                             (medidas reproducidas: {}, candidata válida: {}); no se acepta",
+                        "The check of the patch for {authorized_shot} does not pass \
+                             (measures reproduced: {}, valid candidate: {}); it is not accepted",
                         check.measures_match, check.selectable
                     ),
                 ));
@@ -776,22 +766,22 @@ fn accept_inner(
                     check: record.check.clone(),
                 });
             }
-            return Err(TomasError::new(
+            return Err(TakesError::new(
                 SELECTION_CONFLICT,
-                "La selección cambió mientras se repetía la aceptación; no se toca nada",
+                "The selection changed while replaying the acceptance; nothing is touched",
             ));
         }
     }
     let (effective, parent_id) = resolve_effective(film, store, before.as_ref())?;
     let check = effective
         .check_film_patch(patch, authorized_shot, authorized_ends_cm)
-        .map_err(TomasError::from_film)?;
+        .map_err(TakesError::from_film)?;
     if !check.passed {
-        return Err(TomasError::new(
+        return Err(TakesError::new(
             CHECK_FAILED,
             format!(
-                "La comprobación del parche para {authorized_shot} no pasa \
-                 (medidas reproducidas: {}, candidata válida: {}); no se acepta",
+                "The check of the patch for {authorized_shot} does not pass \
+                 (measures reproduced: {}, valid candidate: {}); it is not accepted",
                 check.measures_match, check.selectable
             ),
         ));
@@ -799,14 +789,13 @@ fn accept_inner(
     let take_id = take_id_for(parent_id.as_ref().map(|t| t.as_str()), patch_base, patch);
     let patched = effective
         .apply_film_patch(patch, authorized_shot, &[end_cm])
-        .map_err(TomasError::from_film)?;
+        .map_err(TakesError::from_film)?;
     let patched_revision = patched.revision();
-    let check_value =
-        serde_json::to_value(&check).map_err(|e| store_err(format!("Comprobación: {e}")))?;
+    let check_value = serde_json::to_value(&check).map_err(|e| store_err(format!("Check: {e}")))?;
 
-    // Zona crítica: releer la selección por si otro escritor se movió
-    // mientras se comprobaba. Sin este segundo vistazo, dos escritores
-    // podrían sustituirse el uno al otro en silencio.
+    // Critical section: re-reading the selection in case another writer moved
+    // while checking. Without this second look, two writers
+    // could substitute each other silently.
     let _lock = acquire_lock(store, Duration::from_millis(LOCK_TIMEOUT_MS))?;
     let now = read_selection(store, &film.film)?;
     if now
@@ -814,8 +803,8 @@ fn accept_inner(
         .and_then(|s| s.take_id.as_ref().map(|t| t.as_str()))
         == Some(take_id.as_str())
     {
-        // La misma operación ya está aceptada y seleccionada: repetirla
-        // no crea otra toma ni mueve nada.
+        // The same operation is already accepted and selected: repeating it
+        // creates no other take and moves nothing.
         load_take(store, &take_id)?;
         return Ok(AcceptReport {
             schema: "saiakera.take-accept.v1",
@@ -831,16 +820,16 @@ fn accept_inner(
     }
     let (effective_now, parent_now) = resolve_effective(film, store, now.as_ref())?;
     if effective_now.revision() != patch_base {
-        return Err(TomasError::new(
+        return Err(TakesError::new(
             SELECTION_CONFLICT,
             format!(
-                "La selección ya no está en la revisión {}; otro escritor la movió \
-                 (seleccionada: {}); esta aceptación no sustituye en silencio",
+                "The selection is no longer at revision {}; another writer moved it \
+                 (selected: {}); this acceptance does not substitute silently",
                 patch_base,
                 parent_now
                     .as_ref()
                     .map(|t| t.as_str())
-                    .unwrap_or("el original")
+                    .unwrap_or("the original")
             ),
         ));
     }
@@ -868,8 +857,8 @@ fn accept_inner(
     })
 }
 
-/// Lista las tomas del almacén y cuál está seleccionada.
-pub fn list(film: &Film, store: &Path) -> Result<TakesReport, TomasError> {
+/// Lists the takes of the store and which one is selected.
+pub fn list(film: &Film, store: &Path) -> Result<TakesReport, TakesError> {
     let selection = read_selection(store, &film.film)?;
     let mut summaries = Vec::new();
     let dir = takes_dir(store);
@@ -877,13 +866,12 @@ pub fn list(film: &Film, store: &Path) -> Result<TakesReport, TomasError> {
         let mut paths: Vec<PathBuf> = Vec::new();
         let entries = fs::read_dir(&dir).map_err(|e| {
             store_err(format!(
-                "No se puede leer el directorio de tomas {}: {e}",
+                "Cannot read the takes directory {}: {e}",
                 dir.display()
             ))
         })?;
         for entry in entries {
-            let entry =
-                entry.map_err(|e| store_err(format!("No se puede leer el almacén: {e}")))?;
+            let entry = entry.map_err(|e| store_err(format!("Cannot read the store: {e}")))?;
             let path = entry.path();
             let is_take = path.extension().is_some_and(|ext| ext == "json")
                 && path
@@ -899,16 +887,16 @@ pub fn list(film: &Film, store: &Path) -> Result<TakesReport, TomasError> {
             let stem = path
                 .file_stem()
                 .and_then(|s| s.to_str())
-                .expect("stem ya validado")
+                .expect("stem already validated")
                 .to_string();
-            let raw = fs::read(&path)
-                .map_err(|e| store_err(format!("No se puede leer la toma {stem}: {e}")))?;
+            let raw =
+                fs::read(&path).map_err(|e| store_err(format!("Cannot read take {stem}: {e}")))?;
             let rec = parse_take(&raw, &stem)?;
             if rec.film != film.film {
-                return Err(TomasError::new(
+                return Err(TakesError::new(
                     STORE_MISMATCH,
                     format!(
-                        "La toma {stem} es de la película {} y no de {}",
+                        "Take {stem} belongs to film {} and not to {}",
                         rec.film, film.film
                     ),
                 ));
@@ -932,9 +920,9 @@ pub fn list(film: &Film, store: &Path) -> Result<TakesReport, TomasError> {
     })
 }
 
-/// Reabre una toma: reconstruye su montaje, reaplica la comprobación
-/// guardada sobre la base reconstruida y adjunta el informe completo.
-pub fn open_take(film: &Film, take_id: &str, store: &Path) -> Result<OpenReport, TomasError> {
+/// Reopens a take: rebuilds its montage, reapplies the stored check
+/// on the rebuilt base and attaches the full report.
+pub fn open_take(film: &Film, take_id: &str, store: &Path) -> Result<OpenReport, TakesError> {
     let (patched, record) = resolve_take(film, store, take_id)?;
     let (shot, _, end_cm) = patch_parts(&record.patch);
     let base = match &record.parent_take_id {
@@ -944,16 +932,13 @@ pub fn open_take(film: &Film, take_id: &str, store: &Path) -> Result<OpenReport,
     let (check_recomputed, check_error) =
         match base.check_film_patch(&record.patch, shot, &[end_cm]) {
             Ok(check) => (
-                Some(
-                    serde_json::to_value(&check)
-                        .map_err(|e| store_err(format!("Comprobación: {e}")))?,
-                ),
+                Some(serde_json::to_value(&check).map_err(|e| store_err(format!("Check: {e}")))?),
                 None,
             ),
             Err(e) => (None, Some(format!("{}: {}", e.code, e.message))),
         };
     let check_matches = check_recomputed.as_ref() == Some(&record.check);
-    let report = patched.report().map_err(TomasError::from_film)?;
+    let report = patched.report().map_err(TakesError::from_film)?;
     Ok(OpenReport {
         schema: "saiakera.take-open.v1",
         take_id: record.take_id.clone(),
@@ -970,24 +955,24 @@ pub fn open_take(film: &Film, take_id: &str, store: &Path) -> Result<OpenReport,
     })
 }
 
-/// Selecciona una toma (o el original con `None`) como montaje vigente.
+/// Selects a take (or the original with `None`) as the current montage.
 ///
-/// Es una operación explícita del operador sobre una toma ya guardada:
-/// antes de mover el puntero se comprueba que la toma existe y que su
-/// cadena reconstruye el montaje. Serializa con `accept` por el mismo
-/// cerrojo, así que nunca deja una selección a medias.
+/// It is an explicit operator operation on an already stored take:
+/// before moving the pointer it checks that the take exists and that its
+/// chain rebuilds the montage. It serializes with `accept` through the same
+/// lock, so it never leaves a half-done selection.
 pub fn select(
     film: &Film,
     target: Option<&str>,
     store: &Path,
-) -> Result<SelectionReport, TomasError> {
+) -> Result<SelectionReport, TakesError> {
     let target_id = match target {
         Some("original") => None,
         Some(id) => Some(id),
         None => None,
     };
     if let Some(id) = target_id {
-        // Falla antes de crear o tocar nada si la toma no reconstruye.
+        // Fails before creating or touching anything if the take does not rebuild.
         resolve_take(film, store, id)?;
     }
     let _lock = acquire_lock(store, Duration::from_millis(LOCK_TIMEOUT_MS))?;
@@ -1013,36 +998,36 @@ mod tests {
     use super::*;
     use crate::film::ExpectedMeasures;
 
-    /// Directorio de almacén temporal y único por prueba.
+    /// Temporary store directory, unique per test.
     fn store_dir(name: &str) -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir =
-            std::env::temp_dir().join(format!("sai008-tomas-{name}-{}-{n}", std::process::id()));
+            std::env::temp_dir().join(format!("sai008-takes-{name}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
     }
 
-    /// La película de SAI-007 con la dirección declarada libre, que es
-    /// donde `repair` propone un parche en vez de un conflicto.
-    fn film_libre() -> Film {
+    /// The SAI-007 film with the declared free direction, which is
+    /// where `repair` proposes a patch instead of a conflict.
+    fn free_film() -> Film {
         let mut f: Film =
             serde_json::from_str(include_str!("../examples/film-repara.json")).unwrap();
         f.continuity.as_mut().unwrap().preserve_direction = false;
         f
     }
 
-    /// Parche verificable para un final elegible, construido desde la
-    /// candidata de `repair` igual que hace la búsqueda.
-    fn parche_para(f: &Film, shot: &str, ends: &[u16], end_cm: u16) -> FilmPatch {
+    /// Verifiable patch for an eligible end, built from the
+    /// `repair` candidate exactly as the search does.
+    fn patch_for(f: &Film, shot: &str, ends: &[u16], end_cm: u16) -> FilmPatch {
         let report = f.repair(shot, ends).unwrap();
         let cand = report
             .candidates
             .iter()
             .find(|c| c.end_cm == end_cm)
-            .expect("candidata evaluada");
-        assert!(cand.eligible, "la candidata {end_cm} debe ser elegible");
+            .expect("evaluated candidate");
+        assert!(cand.eligible, "candidate {end_cm} must be eligible");
         FilmPatch::SetCameraEnd {
             shot: ShotId::from(shot),
             base_revision: f.revision(),
@@ -1058,7 +1043,7 @@ mod tests {
         }
     }
 
-    /// Fotografía byte a byte del almacén: selección y ficheros de tomas.
+    /// Byte-by-byte snapshot of the store: selection and take files.
     fn snapshot(store: &Path) -> Vec<(String, Vec<u8>)> {
         let mut out = Vec::new();
         let mut paths = Vec::new();
@@ -1090,150 +1075,154 @@ mod tests {
         out
     }
 
-    fn camara_b(f: &Film) -> u16 {
+    fn camera_b(f: &Film) -> u16 {
         f.shots.iter().find(|s| s.id == "B").unwrap().camera_end_cm
     }
 
-    /// AC1: aceptar una propuesta vigente crea una toma reabrible con
-    /// revisión de origen, parche y comprobación; seleccionar la
-    /// anterior (o el original) restaura su montaje exacto. El
-    /// original en memoria no se toca nunca.
+    /// AC1: accepting a current proposal creates a reopenable take with
+    /// base revision, patch and check; selecting the previous one
+    /// (or the original) restores its exact montage. The in-memory
+    /// original is never touched.
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "evalúa montajes completos en release")]
-    fn ac1_aceptar_reabrir_y_seleccionar_la_anterior() {
-        let f = film_libre();
+    #[cfg_attr(debug_assertions, ignore = "evaluates full montages in release")]
+    fn ac1_accept_reopen_and_select_the_previous_one() {
+        let f = free_film();
         let original = serde_json::to_vec(&f).unwrap();
         let store = store_dir("ac1");
-        let patch550 = parche_para(&f, "B", &[400, 550, 900], 550);
+        let patch550 = patch_for(&f, "B", &[400, 550, 900], 550);
 
-        let aceptada = accept(&f, &patch550, "B", &[400, 550, 900], &store).unwrap();
-        assert!(aceptada.selected && !aceptada.idempotent_replay);
-        assert_eq!(aceptada.base_revision, f.revision());
-        assert_eq!(aceptada.check["passed"], true);
+        let accepted = accept(&f, &patch550, "B", &[400, 550, 900], &store).unwrap();
+        assert!(accepted.selected && !accepted.idempotent_replay);
+        assert_eq!(accepted.base_revision, f.revision());
+        assert_eq!(accepted.check["passed"], true);
         assert_eq!(
             serde_json::to_vec(&f).unwrap(),
             original,
-            "el original no se toca"
+            "the original is not touched"
         );
 
-        // Reapertura: misma comprobación reproducida y veredicto en verde.
-        let abierta = open_take(&f, &aceptada.take_id, &store).unwrap();
-        assert!(abierta.check_matches, "{abierta:?}");
-        assert_eq!(abierta.patched_revision, aceptada.patched_revision);
+        // Reopening: same check reproduced and verdict passing.
+        let opened = open_take(&f, &accepted.take_id, &store).unwrap();
+        assert!(opened.check_matches, "{opened:?}");
+        assert_eq!(opened.patched_revision, accepted.patched_revision);
         assert!(
-            abierta.report.verdict.as_ref().unwrap().passed,
-            "el montaje de la toma cumple"
+            opened.report.verdict.as_ref().unwrap().passed,
+            "the take montage passes"
         );
-        let valor_toma1 = serde_json::to_value(&abierta.report).unwrap();
+        let take1_value = serde_json::to_value(&opened.report).unwrap();
 
-        // Segunda toma encadenada sobre la primera (550 -> 900).
-        let montaje1 = resolve_take(&f, &store, &aceptada.take_id).unwrap().0;
-        let patch900 = parche_para(&montaje1, "B", &[550, 900], 900);
-        let segunda = accept(&f, &patch900, "B", &[550, 900], &store).unwrap();
+        // Second take chained on the first (550 -> 900).
+        let film1 = resolve_take(&f, &store, &accepted.take_id).unwrap().0;
+        let patch900 = patch_for(&film1, "B", &[550, 900], 900);
+        let second_take = accept(&f, &patch900, "B", &[550, 900], &store).unwrap();
         assert_eq!(
-            segunda.parent_take_id.as_ref().map(|t| t.as_str()),
-            Some(aceptada.take_id.as_str())
+            second_take.parent_take_id.as_ref().map(|t| t.as_str()),
+            Some(accepted.take_id.as_str())
         );
-        assert_ne!(segunda.take_id, aceptada.take_id);
+        assert_ne!(second_take.take_id, accepted.take_id);
         assert_eq!(
-            camara_b(&resolve_take(&f, &store, &segunda.take_id).unwrap().0),
+            camera_b(&resolve_take(&f, &store, &second_take.take_id).unwrap().0),
             900
         );
 
-        // Seleccionar la anterior restaura el montaje previo exacto.
-        let sel = select(&f, Some(&aceptada.take_id), &store).unwrap();
+        // Selecting the previous one restores the exact previous montage.
+        let sel = select(&f, Some(&accepted.take_id), &store).unwrap();
         assert_eq!(
             sel.previous_take_id.as_ref().map(|t| t.as_str()),
-            Some(segunda.take_id.as_str())
+            Some(second_take.take_id.as_str())
         );
-        assert_eq!(sel.selected_revision, aceptada.patched_revision);
-        let restaurada = open_take(&f, &aceptada.take_id, &store).unwrap();
+        assert_eq!(sel.selected_revision, accepted.patched_revision);
+        let restored_film = open_take(&f, &accepted.take_id, &store).unwrap();
         assert_eq!(
-            serde_json::to_value(&restaurada.report).unwrap(),
-            valor_toma1
+            serde_json::to_value(&restored_film.report).unwrap(),
+            take1_value
         );
 
-        // Y el original sigue siendo seleccionable, sin perder las tomas.
+        // And the original stays selectable, without losing the takes.
         let sel = select(&f, None, &store).unwrap();
         assert_eq!(sel.selected_revision, f.revision());
         assert_eq!(list(&f, &store).unwrap().takes.len(), 2);
         let _ = fs::remove_dir_all(&store);
     }
 
-    /// AC2: un segundo escritor desde la misma revisión no sustituye
-    /// en silencio; un parche desfasado, no autorizado o con medidas
-    /// que no cuadran deja el almacén byte a byte intacto.
+    /// AC2: a second writer from the same revision does not substitute
+    /// silently; a stale, unauthorized patch or one whose measures
+    /// do not square leaves the store byte-by-byte intact.
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "evalúa montajes completos en release")]
-    fn ac2_conflicto_y_rechazos_dejan_el_almacen_intacto() {
-        let f = film_libre();
+    #[cfg_attr(debug_assertions, ignore = "evaluates full montages in release")]
+    fn ac2_conflict_and_rejections_leave_the_store_intact() {
+        let f = free_film();
         let store = store_dir("ac2");
-        let patch550 = parche_para(&f, "B", &[400, 550, 900], 550);
-        let patch900 = parche_para(&f, "B", &[400, 550, 900], 900);
-        let primera = accept(&f, &patch550, "B", &[400, 550, 900], &store).unwrap();
-        let antes = snapshot(&store);
+        let patch550 = patch_for(&f, "B", &[400, 550, 900], 550);
+        let patch900 = patch_for(&f, "B", &[400, 550, 900], 900);
+        let first_take = accept(&f, &patch550, "B", &[400, 550, 900], &store).unwrap();
+        let before_snapshot = snapshot(&store);
 
-        // Segundo escritor desde la revisión original: conflicto explícito.
+        // Second writer from the original revision: explicit conflict.
         let err = accept(&f, &patch900, "B", &[400, 550, 900], &store).unwrap_err();
         assert_eq!(err.code, crate::film::STALE_REVISION, "{err:?}");
-        assert_eq!(snapshot(&store), antes, "sin sustitución silenciosa");
+        assert_eq!(
+            snapshot(&store),
+            before_snapshot,
+            "without silent substitution"
+        );
 
-        // Parche desfasado a secas, sobre un almacén vacío.
+        // Plain stale patch, on an empty store.
         let store2 = store_dir("ac2b");
-        let mut desfasado = patch550.clone();
-        let FilmPatch::SetCameraEnd { base_revision, .. } = &mut desfasado;
+        let mut stale_patch = patch550.clone();
+        let FilmPatch::SetCameraEnd { base_revision, .. } = &mut stale_patch;
         *base_revision = "0".repeat(64);
-        let err = accept(&f, &desfasado, "B", &[550], &store2).unwrap_err();
+        let err = accept(&f, &stale_patch, "B", &[550], &store2).unwrap_err();
         assert_eq!(err.code, crate::film::STALE_REVISION);
         assert!(
             snapshot(&store2).is_empty(),
-            "ni el directorio de tomas se crea"
+            "nor is the takes directory created"
         );
 
-        // Plano no autorizado (el anterior está bloqueado en SAI-007).
-        let mut intruso = patch550.clone();
-        let FilmPatch::SetCameraEnd { shot, .. } = &mut intruso;
+        // Unauthorized shot (the previous one is locked in SAI-007).
+        let mut intruder_patch = patch550.clone();
+        let FilmPatch::SetCameraEnd { shot, .. } = &mut intruder_patch;
         *shot = "A".into();
-        let err = accept(&f, &intruso, "B", &[550], &store2).unwrap_err();
+        let err = accept(&f, &intruder_patch, "B", &[550], &store2).unwrap_err();
         assert_eq!(err.code, crate::film::UNAUTHORIZED_SHOT);
         assert!(snapshot(&store2).is_empty());
 
-        // Final no autorizado para el plano.
+        // Unauthorized end for the shot.
         let err = accept(&f, &patch550, "B", &[900], &store2).unwrap_err();
         assert_eq!(err.code, crate::film::END_NOT_ALLOWED);
         assert!(snapshot(&store2).is_empty());
 
-        // Medidas que no cuadran: la comprobación no pasa y no se guarda.
-        let mut miente = patch550.clone();
-        let FilmPatch::SetCameraEnd { expected, .. } = &mut miente;
+        // Measures that do not square: the check does not pass and nothing is stored.
+        let mut lying_patch = patch550.clone();
+        let FilmPatch::SetCameraEnd { expected, .. } = &mut lying_patch;
         expected.failed_frames = 7;
-        let err = accept(&f, &miente, "B", &[550], &store2).unwrap_err();
+        let err = accept(&f, &lying_patch, "B", &[550], &store2).unwrap_err();
         assert_eq!(err.code, CHECK_FAILED);
         assert!(snapshot(&store2).is_empty());
 
-        // La selección ganadora sigue siendo la primera.
+        // The winning selection is still the first one.
         assert_eq!(
             list(&f, &store).unwrap().selected_take_id,
-            Some(primera.take_id)
+            Some(first_take.take_id)
         );
         let _ = fs::remove_dir_all(&store);
         let _ = fs::remove_dir_all(&store2);
     }
 
-    /// AC3: un corte durante el guardado deja la selección íntegra y
-    /// repetir la misma operación no duplica tomas.
+    /// AC3: a cut during saving leaves the selection intact and
+    /// repeating the same operation does not duplicate takes.
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "evalúa montajes completos en release")]
-    fn ac3_corte_durante_el_guardado_y_repeticion_sin_duplicar() {
-        let f = film_libre();
+    #[cfg_attr(debug_assertions, ignore = "evaluates full montages in release")]
+    fn ac3_cut_during_save_and_replay_without_duplicating() {
+        let f = free_film();
         let store = store_dir("ac3");
-        let patch550 = parche_para(&f, "B", &[400, 550, 900], 550);
-        let primera = accept(&f, &patch550, "B", &[400, 550, 900], &store).unwrap();
-        let montaje1 = resolve_take(&f, &store, &primera.take_id).unwrap().0;
-        let patch900 = parche_para(&montaje1, "B", &[550, 900], 900);
-        let seleccion_previa = fs::read(selection_path(&store)).unwrap();
+        let patch550 = patch_for(&f, "B", &[400, 550, 900], 550);
+        let first_take = accept(&f, &patch550, "B", &[400, 550, 900], &store).unwrap();
+        let film1 = resolve_take(&f, &store, &first_take.take_id).unwrap().0;
+        let patch900 = patch_for(&film1, "B", &[550, 900], 900);
+        let previous_selection = fs::read(selection_path(&store)).unwrap();
 
-        // Corte tras publicar la toma y antes de mover la selección.
+        // Cut after publishing the take and before moving the selection.
         let err = accept_inner(
             &f,
             &patch900,
@@ -1246,38 +1235,38 @@ mod tests {
         assert_eq!(err.code, INJECTED_FAILURE);
         assert_eq!(
             fs::read(selection_path(&store)).unwrap(),
-            seleccion_previa,
-            "la selección queda íntegra"
+            previous_selection,
+            "the selection stays intact"
         );
         assert_eq!(
             list(&f, &store).unwrap().selected_take_id,
-            Some(primera.take_id.clone())
+            Some(first_take.take_id.clone())
         );
 
-        // Repetir la operación cortada: misma toma, sin duplicar.
-        let ids_tras_corte: Vec<String> = list(&f, &store)
+        // Repeating the cut operation: same take, no duplication.
+        let ids_after_cut: Vec<String> = list(&f, &store)
             .unwrap()
             .takes
             .iter()
             .map(|t| t.take_id.to_string())
             .collect();
-        let segunda = accept(&f, &patch900, "B", &[550, 900], &store).unwrap();
-        assert!(ids_tras_corte.contains(&segunda.take_id));
+        let second_take = accept(&f, &patch900, "B", &[550, 900], &store).unwrap();
+        assert!(ids_after_cut.contains(&second_take.take_id));
         assert_eq!(list(&f, &store).unwrap().takes.len(), 2);
         assert_eq!(
             list(&f, &store).unwrap().selected_take_id,
-            Some(segunda.take_id.clone())
+            Some(second_take.take_id.clone())
         );
 
-        // Repetir la ya aceptada y seleccionada: replay idempotente.
-        let antes = snapshot(&store);
-        let repetida = accept(&f, &patch900, "B", &[550, 900], &store).unwrap();
-        assert!(repetida.idempotent_replay);
-        assert_eq!(repetida.take_id, segunda.take_id);
-        assert_eq!(snapshot(&store), antes);
+        // Repeating the already accepted and selected one: idempotent replay.
+        let before_snapshot = snapshot(&store);
+        let repeated = accept(&f, &patch900, "B", &[550, 900], &store).unwrap();
+        assert!(repeated.idempotent_replay);
+        assert_eq!(repeated.take_id, second_take.take_id);
+        assert_eq!(snapshot(&store), before_snapshot);
         assert_eq!(list(&f, &store).unwrap().takes.len(), 2);
 
-        // Corte con el temporal a medio escribir en un almacén nuevo.
+        // Cut with the temporary file half-written in a new store.
         let store2 = store_dir("ac3b");
         let err = accept_inner(
             &f,
@@ -1289,55 +1278,58 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, INJECTED_FAILURE);
-        assert!(!selection_path(&store2).exists(), "sin selección parcial");
+        assert!(
+            !selection_path(&store2).exists(),
+            "without partial selection"
+        );
         assert!(list(&f, &store2).unwrap().takes.is_empty());
-        let aceptada = accept(&f, &patch550, "B", &[550], &store2).unwrap();
+        let accepted = accept(&f, &patch550, "B", &[550], &store2).unwrap();
         assert_eq!(list(&f, &store2).unwrap().takes.len(), 1);
-        assert_eq!(aceptada.take_id, primera.take_id);
+        assert_eq!(accepted.take_id, first_take.take_id);
         let _ = fs::remove_dir_all(&store);
         let _ = fs::remove_dir_all(&store2);
     }
 
-    /// El cerrojo de escritor: un dueño vivo bloquea con conflicto y
-    /// uno muerto (proceso cortado) se roba para no bloquear siempre.
+    /// The writer lock: a live owner blocks with conflict and a dead one
+    /// (cut process) is stolen so it does not block forever.
     #[test]
-    fn cerrojo_roba_el_de_un_pid_muerto_y_respeta_el_vivo() {
+    fn lock_steals_a_dead_pids_and_respects_a_live_one() {
         let store = store_dir("lock");
-        let camino = store.join("selection.lock");
-        fs::write(&camino, std::process::id().to_string()).unwrap();
+        let lock_path = store.join("selection.lock");
+        fs::write(&lock_path, std::process::id().to_string()).unwrap();
         let err = acquire_lock(&store, Duration::from_millis(60)).unwrap_err();
         assert_eq!(err.code, SELECTION_CONFLICT);
 
-        let muerto = 4_194_303u32;
-        if !Path::new(&format!("/proc/{muerto}")).exists() {
-            fs::write(&camino, muerto.to_string()).unwrap();
+        let dead = 4_194_303u32;
+        if !Path::new(&format!("/proc/{dead}")).exists() {
+            fs::write(&lock_path, dead.to_string()).unwrap();
             let guard = acquire_lock(&store, Duration::from_millis(60)).unwrap();
             assert_eq!(
-                fs::read_to_string(&camino).unwrap().trim(),
+                fs::read_to_string(&lock_path).unwrap().trim(),
                 std::process::id().to_string()
             );
             drop(guard);
-            assert!(!camino.exists(), "al soltarlo retira solo el suyo");
+            assert!(!lock_path.exists(), "on drop it removes only its own");
         }
         let _ = fs::remove_dir_all(&store);
     }
 
-    /// Una toma alterada (contenido que no deriva su identificador) se
-    /// detecta al reabrir y al listar, sin fingir que vale.
+    /// An altered take (content not deriving its identifier) is
+    /// detected on reopening and listing, without pretending it holds.
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "evalúa montajes completos en release")]
-    fn toma_alterada_se_detecta() {
-        let f = film_libre();
+    #[cfg_attr(debug_assertions, ignore = "evaluates full montages in release")]
+    fn altered_take_is_detected() {
+        let f = free_film();
         let store = store_dir("corrupt");
-        let patch = parche_para(&f, "B", &[400, 550, 900], 550);
-        let aceptada = accept(&f, &patch, "B", &[550], &store).unwrap();
-        let path = take_path(&store, &aceptada.take_id);
+        let patch = patch_for(&f, "B", &[400, 550, 900], 550);
+        let accepted = accept(&f, &patch, "B", &[550], &store).unwrap();
+        let path = take_path(&store, &accepted.take_id);
         let mut rec: TakeRecord = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let FilmPatch::SetCameraEnd { end_cm, .. } = &mut rec.patch;
         *end_cm = 900;
         fs::write(&path, serde_json::to_vec_pretty(&rec).unwrap()).unwrap();
         assert_eq!(
-            open_take(&f, &aceptada.take_id, &store).unwrap_err().code,
+            open_take(&f, &accepted.take_id, &store).unwrap_err().code,
             TAKE_CORRUPT
         );
         assert_eq!(list(&f, &store).unwrap_err().code, TAKE_CORRUPT);
