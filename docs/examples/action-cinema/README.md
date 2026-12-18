@@ -59,3 +59,5 @@ A null definition means unresolved, not permission to invent it. The projection 
 [06 — Continuidad narrativa](06-narrative-continuity/README.md) (25 minutos adicionales). Compare declared identity, wardrobe and inventory across scenes. This is separate from visual validation.
 
 [07 — Propuestas creativas reversibles](07-creative-proposals/README.md) (30 minutos adicionales). Compare variants without changing originals.
+
+[08 — Dirige mediante lenguaje natural](08-director-workflow/README.md) (35 minutos adicionales). Integrates contextual skill, composition, narrative continuity and reversible proposals in a capstone exercise. Pilot NOT_RUN.
