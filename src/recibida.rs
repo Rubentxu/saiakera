@@ -3,10 +3,10 @@
 //!
 //! El nombre sigue el vocabulario del proyecto: una *toma* es la pieza
 //! de `tomas`, y *recibida* la distingue de la guía y del almacén sin
-//! inventar un término nuevo. Este módulo es la superficie API de este
-//! incremento; el cableado CLI llegará al integrar main.rs con
-//! SAI-031, por lo que el módulo se declara desde `guide` con
-//! `#[path]` y no se toca `main.rs` aquí.
+//! inventar un término nuevo. El cableado CLI vive en `main.rs`
+//! (comando `recibida`): importar, comparar, clasificar,
+//! rechazar, visor y previo despachan a esta API sin cambiar
+//! su superficie.
 //!
 //! Importar registra el clip con identidad y huella propias (distintas
 //! de la guía) y metadatos medidos contando fotogramas decodificados,

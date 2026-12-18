@@ -13,6 +13,7 @@ mod modulos;
 mod package;
 mod peticion;
 mod planner;
+mod recibida;
 mod render;
 mod scene;
 mod sonido;
@@ -1404,6 +1405,261 @@ fn split_peticion(args: &[String]) -> Result<(Option<String>, Vec<String>), Box<
     Ok((fecha, positional))
 }
 
+/// Banderas del comando `recibida` (SAI-034), ya separadas de los
+/// posicionales. Cada suboperación admite solo las suyas
+/// ([`validar_banderas_recibida`]), como `--validate` en `ciego`.
+struct RecibidaFlags {
+    procedencia_origen: Option<String>,
+    procedencia_declara: Option<String>,
+    guia_manifiesto: Option<PathBuf>,
+    anotacion: Option<PathBuf>,
+    clase: Option<String>,
+    texto: Option<String>,
+    motivo: Option<String>,
+    positional: Vec<String>,
+}
+
+fn split_recibida(args: &[String]) -> Result<RecibidaFlags, Box<dyn Error>> {
+    let mut flags = RecibidaFlags {
+        procedencia_origen: None,
+        procedencia_declara: None,
+        guia_manifiesto: None,
+        anotacion: None,
+        clase: None,
+        texto: None,
+        motivo: None,
+        positional: Vec::new(),
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        let mut take_value = |name: &str| -> Result<String, Box<dyn Error>> {
+            if let Some(value) = arg.strip_prefix(&format!("{name}=")) {
+                if value.is_empty() {
+                    return Err(format!("Falta el valor en {name}=VALOR").into());
+                }
+                return Ok(value.to_string());
+            }
+            i += 1;
+            args.get(i)
+                .cloned()
+                .ok_or_else(|| format!("Falta el valor de {name}").into())
+        };
+        match arg.as_str() {
+            _ if arg == "--procedencia-origen" || arg.starts_with("--procedencia-origen=") => {
+                if flags.procedencia_origen.is_some() {
+                    return Err("La opción --procedencia-origen solo puede aparecer una vez".into());
+                }
+                flags.procedencia_origen = Some(take_value("--procedencia-origen")?);
+            }
+            _ if arg == "--procedencia-declara" || arg.starts_with("--procedencia-declara=") => {
+                if flags.procedencia_declara.is_some() {
+                    return Err(
+                        "La opción --procedencia-declara solo puede aparecer una vez".into(),
+                    );
+                }
+                flags.procedencia_declara = Some(take_value("--procedencia-declara")?);
+            }
+            _ if arg == "--guia-manifiesto" || arg.starts_with("--guia-manifiesto=") => {
+                if flags.guia_manifiesto.is_some() {
+                    return Err("La opción --guia-manifiesto solo puede aparecer una vez".into());
+                }
+                flags.guia_manifiesto = Some(PathBuf::from(take_value("--guia-manifiesto")?));
+            }
+            _ if arg == "--anotacion" || arg.starts_with("--anotacion=") => {
+                if flags.anotacion.is_some() {
+                    return Err("La opción --anotacion solo puede aparecer una vez".into());
+                }
+                flags.anotacion = Some(PathBuf::from(take_value("--anotacion")?));
+            }
+            _ if arg == "--clase" || arg.starts_with("--clase=") => {
+                if flags.clase.is_some() {
+                    return Err("La opción --clase solo puede aparecer una vez".into());
+                }
+                flags.clase = Some(take_value("--clase")?);
+            }
+            _ if arg == "--texto" || arg.starts_with("--texto=") => {
+                if flags.texto.is_some() {
+                    return Err("La opción --texto solo puede aparecer una vez".into());
+                }
+                flags.texto = Some(take_value("--texto")?);
+            }
+            _ if arg == "--motivo" || arg.starts_with("--motivo=") => {
+                if flags.motivo.is_some() {
+                    return Err("La opción --motivo solo puede aparecer una vez".into());
+                }
+                flags.motivo = Some(take_value("--motivo")?);
+            }
+            _ if arg.starts_with("--") => {
+                return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+            }
+            _ => flags.positional.push(arg.clone()),
+        }
+        i += 1;
+    }
+    Ok(flags)
+}
+
+/// Procedencia declarada de una toma importada por la CLI. Por
+/// defecto nadie declara un origen concreto en silencio: el
+/// origen dice que la CLI no lo conoce y quien declara es el
+/// operador; `--procedencia-origen` y `--procedencia-declara`
+/// sustituyen ambos valores. La API valida que no sean vacíos.
+fn recibida_procedencia(flags: &RecibidaFlags) -> recibida::DeclaredProvenance {
+    recibida::DeclaredProvenance {
+        origin: flags
+            .procedencia_origen
+            .clone()
+            .unwrap_or_else(|| "sin-origen-declarado (defecto de la CLI recibida)".to_string()),
+        declared_by: flags
+            .procedencia_declara
+            .clone()
+            .unwrap_or_else(|| "operador via CLI recibida".to_string()),
+    }
+}
+
+/// Referencia a la guía de `recibida`: el MP4 pedido y su
+/// manifiesto público, explícito con `--guia-manifiesto` o el
+/// hermano `<guia>.manifest.json` que publica `guide` si existe.
+fn recibida_guia(clip: &str, manifiesto: Option<&PathBuf>) -> recibida::GuideRef {
+    let clip = PathBuf::from(clip);
+    let manifest = manifiesto.cloned().or_else(|| {
+        let sibling = match clip.file_stem() {
+            Some(stem) => clip.with_file_name(format!("{}.manifest.json", stem.to_string_lossy())),
+            None => clip.with_extension("manifest.json"),
+        };
+        sibling.exists().then_some(sibling)
+    });
+    recibida::GuideRef { clip, manifest }
+}
+
+/// Banderas admitidas por suboperación de `recibida`: las ajenas
+/// se rechazan como en `ciego --validate`, y `clasificar` exige
+/// `--clase` (la taxonomía la valida el módulo). El resto de
+/// valores por defecto se resuelven al despachar.
+fn validar_banderas_recibida(sub: &str, flags: &RecibidaFlags) -> Result<(), Box<dyn Error>> {
+    let sobra = |nombre: &str| -> Box<dyn Error> {
+        format!("La opción {nombre} no aplica a recibida {sub}. Prueba saiakera help").into()
+    };
+    match sub {
+        "importar" => {
+            if flags.anotacion.is_some() {
+                return Err(sobra("--anotacion"));
+            }
+            if flags.clase.is_some() {
+                return Err(sobra("--clase"));
+            }
+            if flags.texto.is_some() {
+                return Err(sobra("--texto"));
+            }
+            if flags.motivo.is_some() {
+                return Err(sobra("--motivo"));
+            }
+        }
+        "comparar" => {
+            if flags.procedencia_origen.is_some() {
+                return Err(sobra("--procedencia-origen"));
+            }
+            if flags.procedencia_declara.is_some() {
+                return Err(sobra("--procedencia-declara"));
+            }
+            if flags.clase.is_some() {
+                return Err(sobra("--clase"));
+            }
+            if flags.texto.is_some() {
+                return Err(sobra("--texto"));
+            }
+            if flags.motivo.is_some() {
+                return Err(sobra("--motivo"));
+            }
+        }
+        "clasificar" => {
+            if flags.procedencia_origen.is_some() {
+                return Err(sobra("--procedencia-origen"));
+            }
+            if flags.procedencia_declara.is_some() {
+                return Err(sobra("--procedencia-declara"));
+            }
+            if flags.anotacion.is_some() {
+                return Err(sobra("--anotacion"));
+            }
+            if flags.motivo.is_some() {
+                return Err(sobra("--motivo"));
+            }
+            if flags.clase.is_none() {
+                return Err("recibida clasificar exige --clase=CLASE. Prueba saiakera help".into());
+            }
+        }
+        "rechazar" => {
+            if flags.procedencia_origen.is_some() {
+                return Err(sobra("--procedencia-origen"));
+            }
+            if flags.procedencia_declara.is_some() {
+                return Err(sobra("--procedencia-declara"));
+            }
+            if flags.anotacion.is_some() {
+                return Err(sobra("--anotacion"));
+            }
+            if flags.clase.is_some() {
+                return Err(sobra("--clase"));
+            }
+            if flags.texto.is_some() {
+                return Err(sobra("--texto"));
+            }
+        }
+        "visor" => {
+            if flags.procedencia_origen.is_some() {
+                return Err(sobra("--procedencia-origen"));
+            }
+            if flags.procedencia_declara.is_some() {
+                return Err(sobra("--procedencia-declara"));
+            }
+            if flags.anotacion.is_some() {
+                return Err(sobra("--anotacion"));
+            }
+            if flags.clase.is_some() {
+                return Err(sobra("--clase"));
+            }
+            if flags.texto.is_some() {
+                return Err(sobra("--texto"));
+            }
+            if flags.motivo.is_some() {
+                return Err(sobra("--motivo"));
+            }
+        }
+        "previo" => {
+            if flags.procedencia_origen.is_some() {
+                return Err(sobra("--procedencia-origen"));
+            }
+            if flags.procedencia_declara.is_some() {
+                return Err(sobra("--procedencia-declara"));
+            }
+            if flags.guia_manifiesto.is_some() {
+                return Err(sobra("--guia-manifiesto"));
+            }
+            if flags.anotacion.is_some() {
+                return Err(sobra("--anotacion"));
+            }
+            if flags.clase.is_some() {
+                return Err(sobra("--clase"));
+            }
+            if flags.texto.is_some() {
+                return Err(sobra("--texto"));
+            }
+            if flags.motivo.is_some() {
+                return Err(sobra("--motivo"));
+            }
+        }
+        _ => {
+            return Err(format!(
+                "Suboperación de recibida desconocida: {sub}. Prueba saiakera help"
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 /// Fecha UTC de hoy en forma `AAAA-MM-DD`, para la vigencia del
 /// catálogo cuando `peticion` va sin `--fecha`: la CLI inyecta la
 /// pared una sola vez, como el reloj del paquete ciego.
@@ -1461,7 +1717,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] | ciego construir ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego comparar PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE | estilo preview ENSAYO DECLARACION INFORME.html [--corte=N] | estilo adjuntar ENSAYO DECLARACION MANIFIESTO.json [--corte=N] | estilo comparar ANTES.json DESPUES.json | peticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. Con --at=SEGUNDOS (o --at SEGUNDOS) el comando muestrea la pose articulada de un sujeto GLB y publica por stdout la medida posada como JSON con campos measure, clip, time, marker y joint_positions (0 si se emite; 1 con el GlbError estructurado y stdout vacío si el muestreo se rechaza, sin medida parcial): subconjunto LINEAR y STEP sobre translation/rotation/scale, tolerancia declarada 1e-4 m; CUBICSPLINE, la ruta weights, un canal duplicado o un nodo Matrix animado fallan al muestrear ese clip nombrando recurso y canal. Sin --clip, --at=0 certifica la pose de reposo (clip nulo) y --at mayor que 0 muestrea el primer clip declarado (índice 0), con error si el recurso no declara clips; --clip=N pide ese índice y falla si no existe. --vista=simplificada no admite --at y --clip sin --at también se rechaza; sin --at el comportamiento es el habitual de SAI-026. La silueta rasterizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modulos::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). construir ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; comparar PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador.\nestilo asigna aspecto visual declarado sin adelantar la revelación (SAI-029) y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, declaración inválida o guardia anti-spoiler —con su código estable en el JSON de error—). La declaración (saiakera.estilo.v1) lleva un catálogo de imágenes locales con ruta relativa, procedencia declarada, rol (estilo|escena|sujeto), instante declarado en el reloj del montaje si se declara, clasificación (reveladora|no_reveladora; sin declarar queda sin clasificar y marcada para revisión, nunca inferida del nombre de fichero), elementos que debe conservar, y asignaciones a plano, rango de planos o intervalo de fotogramas. El corte por defecto es 576, la frontera F576 de El paso (la misma regla que ciego: frontera exacta de plano; otro ensayo pide --corte alineado). preview ENSAYO DECLARACION INFORME.html escribe en destino nuevo una hoja autónoma lado a lado —guía, muestra real del fotograma central del plano dibujada con su cámara, a la izquierda e imagen de estilo elegida a la derecha, con ID, huella de contenido, procedencia, rol, alcance temporal resuelto y elementos a conservar— marcando POSTERIOR A LA REVELACIÓN toda referencia cuyo instante declarado cae en o tras el corte o declarada reveladora, y REQUIERE REVISIÓN toda sin clasificar; preview no adjunta nada. adjuntar ENSAYO DECLARACION MANIFIESTO.json materializa el manifiesto de estilo (saiakera.estilo-manifest.v1, destino nuevo, sin rutas absolutas) con una toma por plano: huella de cámara intacta al sustituir y huella de toma que incluye las referencias (contenido, rol, clasificación, estado y conservar); si una referencia posterior a la revelación se asigna a un destino que empieza antes del corte, la adjunta se rechaza con spoiler_attachment nombrando referencia y destino y no se publica manifiesto. comparar ANTES.json DESPUES.json marca para re-revisión solo las tomas cuya huella cambió y sus uniones pertinentes (como lab --compare), declarando qué cámaras permanecen intactas; sustituir es publicar otra declaración y otro manifiesto sin tocar ensayo, imágenes ni mediciones originales.\npeticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] prepara localmente (SAI-031) el plan de una petición contra el catálogo declarado y publica el PlanPeticion JSON por stdout: 0 si el plan se emite, incluidos los veredictos incompatible y sin_verificar como resultado —son datos del plan, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, catálogo o solicitud que no cumplen su contrato, fecha mal formada); nunca 2. La solicitud lleva modo (texto_a_video, imagen_a_video, referencia o edicion), fuente declarada por fotogramas y ritmo racional, resolución objetivo, referencias de movimiento y de aspecto con rol (estilo, escena o sujeto) en campos separados, fotogramas inicial y final pedidos, controles exigidos y política fraccionaria; el catálogo es un documento fechable y sustituible con límites por modo. El plan declara veredicto con motivos, pérdidas de control nombradas, ajuste fraccionario con números antes y después, división ofrecida si la combinación única no cabe y presupuesto en unidades de la operación. --fecha fija la fecha de evaluación de la vigencia del catálogo en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. La preparación es local y sin red: el plan declara siempre efectos con cero cargas y cero generaciones. NOT_RUN: la compatibilidad real con HappyWan no se verifica —el único catálogo ejercitado es el sintético fechado happywan-ref-2026-12— y un catálogo desconocido o fuera de vigencia nunca se anuncia compatible."
+            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] | ciego construir ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego comparar PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE | estilo preview ENSAYO DECLARACION INFORME.html [--corte=N] | estilo adjuntar ENSAYO DECLARACION MANIFIESTO.json [--corte=N] | estilo comparar ANTES.json DESPUES.json | peticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] | recibida importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR [--procedencia-origen=TEXTO] [--procedencia-declara=TEXTO] [--guia-manifiesto=RUTA] | recibida comparar GUIA.mp4 REGISTRO_DIR|RECIBIDA.mp4 [--anotacion=FICHERO] [--guia-manifiesto=RUTA] | recibida clasificar REGISTRO_DIR GUIA.mp4 --clase=CLASE [--texto=TEXTO] [--guia-manifiesto=RUTA] | recibida rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] [--guia-manifiesto=RUTA] | recibida visor REGISTRO_DIR GUIA.mp4 INFORME.html [--guia-manifiesto=RUTA] | recibida previo REGISTRO_DIR\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. Con --at=SEGUNDOS (o --at SEGUNDOS) el comando muestrea la pose articulada de un sujeto GLB y publica por stdout la medida posada como JSON con campos measure, clip, time, marker y joint_positions (0 si se emite; 1 con el GlbError estructurado y stdout vacío si el muestreo se rechaza, sin medida parcial): subconjunto LINEAR y STEP sobre translation/rotation/scale, tolerancia declarada 1e-4 m; CUBICSPLINE, la ruta weights, un canal duplicado o un nodo Matrix animado fallan al muestrear ese clip nombrando recurso y canal. Sin --clip, --at=0 certifica la pose de reposo (clip nulo) y --at mayor que 0 muestrea el primer clip declarado (índice 0), con error si el recurso no declara clips; --clip=N pide ese índice y falla si no existe. --vista=simplificada no admite --at y --clip sin --at también se rechaza; sin --at el comportamiento es el habitual de SAI-026. La silueta rasterizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modulos::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). construir ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; comparar PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador.\nestilo asigna aspecto visual declarado sin adelantar la revelación (SAI-029) y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, declaración inválida o guardia anti-spoiler —con su código estable en el JSON de error—). La declaración (saiakera.estilo.v1) lleva un catálogo de imágenes locales con ruta relativa, procedencia declarada, rol (estilo|escena|sujeto), instante declarado en el reloj del montaje si se declara, clasificación (reveladora|no_reveladora; sin declarar queda sin clasificar y marcada para revisión, nunca inferida del nombre de fichero), elementos que debe conservar, y asignaciones a plano, rango de planos o intervalo de fotogramas. El corte por defecto es 576, la frontera F576 de El paso (la misma regla que ciego: frontera exacta de plano; otro ensayo pide --corte alineado). preview ENSAYO DECLARACION INFORME.html escribe en destino nuevo una hoja autónoma lado a lado —guía, muestra real del fotograma central del plano dibujada con su cámara, a la izquierda e imagen de estilo elegida a la derecha, con ID, huella de contenido, procedencia, rol, alcance temporal resuelto y elementos a conservar— marcando POSTERIOR A LA REVELACIÓN toda referencia cuyo instante declarado cae en o tras el corte o declarada reveladora, y REQUIERE REVISIÓN toda sin clasificar; preview no adjunta nada. adjuntar ENSAYO DECLARACION MANIFIESTO.json materializa el manifiesto de estilo (saiakera.estilo-manifest.v1, destino nuevo, sin rutas absolutas) con una toma por plano: huella de cámara intacta al sustituir y huella de toma que incluye las referencias (contenido, rol, clasificación, estado y conservar); si una referencia posterior a la revelación se asigna a un destino que empieza antes del corte, la adjunta se rechaza con spoiler_attachment nombrando referencia y destino y no se publica manifiesto. comparar ANTES.json DESPUES.json marca para re-revisión solo las tomas cuya huella cambió y sus uniones pertinentes (como lab --compare), declarando qué cámaras permanecen intactas; sustituir es publicar otra declaración y otro manifiesto sin tocar ensayo, imágenes ni mediciones originales.\npeticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] prepara localmente (SAI-031) el plan de una petición contra el catálogo declarado y publica el PlanPeticion JSON por stdout: 0 si el plan se emite, incluidos los veredictos incompatible y sin_verificar como resultado —son datos del plan, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, catálogo o solicitud que no cumplen su contrato, fecha mal formada); nunca 2. La solicitud lleva modo (texto_a_video, imagen_a_video, referencia o edicion), fuente declarada por fotogramas y ritmo racional, resolución objetivo, referencias de movimiento y de aspecto con rol (estilo, escena o sujeto) en campos separados, fotogramas inicial y final pedidos, controles exigidos y política fraccionaria; el catálogo es un documento fechable y sustituible con límites por modo. El plan declara veredicto con motivos, pérdidas de control nombradas, ajuste fraccionario con números antes y después, división ofrecida si la combinación única no cabe y presupuesto en unidades de la operación. --fecha fija la fecha de evaluación de la vigencia del catálogo en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. La preparación es local y sin red: el plan declara siempre efectos con cero cargas y cero generaciones. NOT_RUN: la compatibilidad real con HappyWan no se verifica —el único catálogo ejercitado es el sintético fechado happywan-ref-2026-12— y un catálogo desconocido o fuera de vigencia nunca se anuncia compatible.\nrecibida importa, compara, clasifica y rechaza una toma recibida (SAI-034) y publica el informe JSON por stdout: 0 si la operación se ejecuta —en comparar, un primer desvío localizado o el estado pendiente_inspeccion sin anotación son resultados del informe, no errores de ejecución, y jamás un aprobado heredado—; 1 si el uso o la entrada no son válidos, con el código estable del módulo en el JSON de error; nunca 2. importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR copia el clip a un registro nuevo (nunca sobrescribe un destino existente) con identidad y huella propias, la guía enlazada y la procedencia declarada (--procedencia-origen/--procedencia-declara; por defecto la CLI declara «sin-origen-declarado (defecto de la CLI recibida)» y «operador via CLI recibida»: nadie declara un origen concreto en silencio), y medidas contadas decodificando, nunca del nb_frames declarado. comparar GUIA.mp4 REGISTRO_DIR [--anotacion=FICHERO] verifica ambas huellas y localiza el primer desvío en ambas escalas (huella gris 48x27, umbral 1.0 y margen de resincronización 0.20 declarados en cada informe); con un fichero .mp4 suelto en lugar del registro compara sin procedencia declarada. clasificar REGISTRO_DIR GUIA.mp4 --clase=desfase_temporal|sujeto_ausente|sujeto_duplicado|camara_distinta|otro [--texto=TEXTO] y rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] (por defecto «rechazo registrado via CLI recibida») recomputan la comparación del registro y escriben solo el registro local (clasificacion.json o rechazo.json con efecto sin_generacion): ningún camino genera una toma nueva. visor REGISTRO_DIR GUIA.mp4 INFORME.html escribe en destino nuevo el visor autónomo lado a lado en el primer desvío, con los instantes adyacentes y la vuelta a la toma anterior; previo REGISTRO_DIR devuelve la guía enlazada por identidad sin mutar nada. La guía se identifica por su MP4 y, si existe junto a él, su manifiesto público <guia>.manifest.json, o el pedido con --guia-manifiesto. NOT_RUN: la pulsación real del visor no la ejerce este comando y no hay detector universal más allá del material sintético demostrado."
         );
         return Ok(true);
     }
@@ -1867,6 +2123,118 @@ fn run() -> Result<bool, Box<dyn Error>> {
         emit(&plan)?;
         return Ok(true);
     }
+    if command == "recibida" {
+        // SAI-034: toma recibida comparada con la guía. El informe
+        // JSON va a stdout y emitirlo es éxito (0), incluidos un
+        // primer desvío localizado o el estado
+        // `pendiente_inspeccion` sin anotación, que son resultados
+        // del informe y jamás un aprobado heredado; 1 si el uso o
+        // la entrada no son válidos, con el código estable del
+        // módulo en el JSON de error; nunca 2. Clasificar,
+        // rechazar y el visor recomputan la comparación del
+        // registro antes de escribir su registro local: ningún
+        // camino genera una toma nueva.
+        let flags = split_recibida(&args[1..])?;
+        let pos = &flags.positional;
+        let usage = "Uso de recibida: importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR \
+             [--procedencia-origen=TEXTO] [--procedencia-declara=TEXTO] \
+             [--guia-manifiesto=RUTA] | comparar GUIA.mp4 REGISTRO_DIR|RECIBIDA.mp4 \
+             [--anotacion=FICHERO] [--guia-manifiesto=RUTA] | \
+             clasificar REGISTRO_DIR GUIA.mp4 --clase=CLASE [--texto=TEXTO] \
+             [--guia-manifiesto=RUTA] | rechazar REGISTRO_DIR GUIA.mp4 \
+             [--motivo=TEXTO] [--guia-manifiesto=RUTA] | \
+             visor REGISTRO_DIR GUIA.mp4 INFORME.html [--guia-manifiesto=RUTA] | \
+             previo REGISTRO_DIR. Prueba saiakera help";
+        let Some(sub) = pos.first().map(String::as_str) else {
+            return Err(usage.into());
+        };
+        if !matches!(
+            sub,
+            "importar" | "comparar" | "clasificar" | "rechazar" | "visor" | "previo"
+        ) {
+            return Err(usage.into());
+        }
+        validar_banderas_recibida(sub, &flags)?;
+        match (sub, pos.len()) {
+            ("importar", 4) => {
+                let guia = recibida_guia(&pos[1], flags.guia_manifiesto.as_ref());
+                let procedencia = recibida_procedencia(&flags);
+                let report = recibida::import_received(
+                    Path::new(&pos[2]),
+                    Path::new(&pos[3]),
+                    &procedencia,
+                    &guia,
+                )?;
+                emit(&report)?;
+                return Ok(true);
+            }
+            ("comparar", 3) => {
+                let guia = recibida_guia(&pos[1], flags.guia_manifiesto.as_ref());
+                let annotation = match &flags.anotacion {
+                    Some(ruta) => Some(recibida::load_annotation(ruta)?),
+                    None => None,
+                };
+                let destino = Path::new(&pos[2]);
+                let report = if destino.is_dir() {
+                    recibida::compare_record(destino, &guia, annotation.as_ref())?
+                } else {
+                    recibida::compare_clips(&guia, destino, annotation.as_ref())?
+                };
+                emit(&report)?;
+                return Ok(true);
+            }
+            ("clasificar", 3) => {
+                let guia = recibida_guia(&pos[2], flags.guia_manifiesto.as_ref());
+                let clase = flags
+                    .clase
+                    .as_deref()
+                    .ok_or("recibida clasificar exige --clase=CLASE")?;
+                let kind = recibida::DeviationKind::parse(clase)?;
+                let record = Path::new(&pos[1]);
+                let report = recibida::compare_record(record, &guia, None)?;
+                let out = recibida::classify(
+                    record,
+                    &report,
+                    kind,
+                    flags.texto.as_deref().unwrap_or(""),
+                )?;
+                emit(&out)?;
+                return Ok(true);
+            }
+            ("rechazar", 3) => {
+                let guia = recibida_guia(&pos[2], flags.guia_manifiesto.as_ref());
+                let motivo = flags
+                    .motivo
+                    .as_deref()
+                    .unwrap_or("rechazo registrado via CLI recibida");
+                let record = Path::new(&pos[1]);
+                let report = recibida::compare_record(record, &guia, None)?;
+                let out = recibida::reject(record, &report, motivo)?;
+                emit(&out)?;
+                return Ok(true);
+            }
+            ("visor", 4) => {
+                let guia = recibida_guia(&pos[2], flags.guia_manifiesto.as_ref());
+                let record = Path::new(&pos[1]);
+                let report = recibida::compare_record(record, &guia, None)?;
+                let previous = recibida::previous_take(record)?;
+                let out = recibida::write_viewer(
+                    Path::new(&pos[3]),
+                    &guia.clip,
+                    &record.join(recibida::CLIP_NAME),
+                    &report,
+                    &previous,
+                )?;
+                emit(&out)?;
+                return Ok(true);
+            }
+            ("previo", 2) => {
+                emit(&recibida::previous_take(Path::new(&pos[1]))?)?;
+                return Ok(true);
+            }
+            _ => return Err(usage.into()),
+        }
+    }
     if matches!(command, "inspect" | "plan" | "check") {
         let (cache_dir, pos) = split_cache(&args[1..])?;
         let b: Brief = serde_json::from_slice(&fs::read(pos.first().ok_or("Falta la escena")?)?)?;
@@ -1990,9 +2358,14 @@ fn main() -> std::process::ExitCode {
                                                                 .downcast_ref::<peticion::PeticionError>()
                                                             {
                                                                 Some(p) => json!(p),
-                                                                None => {
-                                                                    json!({"error": e.to_string()})
-                                                                }
+                                                                None => match e
+                                                                    .downcast_ref::<recibida::RecibidaError>()
+                                                                {
+                                                                    Some(r) => json!(r),
+                                                                    None => {
+                                                                        json!({"error": e.to_string()})
+                                                                    }
+                                                                },
                                                             },
                                                         },
                                                     }
@@ -3191,5 +3564,134 @@ mod peticion_tests {
             Rol::Sujeto
         );
         assert!(serde_json::from_str::<Rol>("\"movimiento\"").is_err());
+    }
+}
+
+#[cfg(test)]
+mod recibida_wiring_tests {
+    use super::{recibida_guia, recibida_procedencia, split_recibida, validar_banderas_recibida};
+    use std::path::PathBuf;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// SAI-034: las banderas se separan en ambas formas y lo ajeno,
+    /// duplicado, vacío o sin valor se rechaza como en `ciego`.
+    #[test]
+    fn split_recibida_separa_banderas_y_posicionales() {
+        let flags = split_recibida(&args(&["comparar", "g.mp4", "reg"])).unwrap();
+        assert_eq!(flags.positional, args(&["comparar", "g.mp4", "reg"]));
+        assert!(flags.anotacion.is_none());
+        assert!(flags.guia_manifiesto.is_none());
+
+        let flags = split_recibida(&args(&[
+            "comparar",
+            "g.mp4",
+            "--anotacion=a.json",
+            "reg",
+            "--guia-manifiesto",
+            "g.manifest.json",
+        ]))
+        .unwrap();
+        assert_eq!(flags.anotacion, Some(PathBuf::from("a.json")));
+        assert_eq!(
+            flags.guia_manifiesto,
+            Some(PathBuf::from("g.manifest.json"))
+        );
+        assert_eq!(flags.positional, args(&["comparar", "g.mp4", "reg"]));
+
+        let flags = split_recibida(&args(&[
+            "importar",
+            "g.mp4",
+            "r.mp4",
+            "reg",
+            "--procedencia-origen=generador-x",
+            "--procedencia-declara",
+            "operadora",
+        ]))
+        .unwrap();
+        assert_eq!(flags.procedencia_origen.as_deref(), Some("generador-x"));
+        assert_eq!(flags.procedencia_declara.as_deref(), Some("operadora"));
+
+        assert!(split_recibida(&args(&["--clase="])).is_err());
+        assert!(split_recibida(&args(&["--motivo"])).is_err());
+        assert!(split_recibida(&args(&["--texto=a", "--texto=b"])).is_err());
+        assert!(split_recibida(&args(&["--otra"])).is_err());
+    }
+
+    /// SAI-034: cada suboperación admite solo sus banderas y
+    /// `clasificar` exige `--clase`, como `ciego --validate`.
+    #[test]
+    fn validar_banderas_rechaza_las_ajenas_por_suboperacion() {
+        let flags = split_recibida(&args(&["importar", "g", "r", "reg"])).unwrap();
+        assert!(validar_banderas_recibida("importar", &flags).is_ok());
+        let flags = split_recibida(&args(&["importar", "g", "r", "reg", "--clase=otro"])).unwrap();
+        assert!(validar_banderas_recibida("importar", &flags).is_err());
+
+        let flags = split_recibida(&args(&["clasificar", "reg", "g.mp4"])).unwrap();
+        assert!(validar_banderas_recibida("clasificar", &flags).is_err());
+        let flags = split_recibida(&args(&[
+            "clasificar",
+            "reg",
+            "g.mp4",
+            "--clase=otro",
+            "--texto=t",
+        ]))
+        .unwrap();
+        assert!(validar_banderas_recibida("clasificar", &flags).is_ok());
+
+        let flags = split_recibida(&args(&["previo", "reg", "--motivo=m"])).unwrap();
+        assert!(validar_banderas_recibida("previo", &flags).is_err());
+        let flags = split_recibida(&args(&["previo", "reg"])).unwrap();
+        assert!(validar_banderas_recibida("previo", &flags).is_ok());
+        assert!(validar_banderas_recibida("inventada", &flags).is_err());
+    }
+
+    /// SAI-034: sin banderas nadie declara un origen concreto en
+    /// silencio; las banderas sustituyen ambos valores.
+    #[test]
+    fn procedencia_por_defecto_queda_declarada() {
+        let flags = split_recibida(&args(&[])).unwrap();
+        let procedencia = recibida_procedencia(&flags);
+        assert_eq!(
+            procedencia.origin,
+            "sin-origen-declarado (defecto de la CLI recibida)"
+        );
+        assert_eq!(procedencia.declared_by, "operador via CLI recibida");
+
+        let flags = split_recibida(&args(&[
+            "--procedencia-origen=externo",
+            "--procedencia-declara=yo",
+        ]))
+        .unwrap();
+        let procedencia = recibida_procedencia(&flags);
+        assert_eq!(procedencia.origin, "externo");
+        assert_eq!(procedencia.declared_by, "yo");
+    }
+
+    /// SAI-034: la guía resuelve su manifiesto explícito o el
+    /// hermano `<guia>.manifest.json` si existe; si no, ninguno.
+    #[test]
+    fn guia_resuelve_el_manifiesto_hermano_si_existe() {
+        let dir = std::env::temp_dir().join(format!("saiakera-sai034-guia-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("guia.mp4");
+        std::fs::write(&clip, b"").unwrap();
+
+        let guia = recibida_guia(clip.to_str().unwrap(), None);
+        assert_eq!(guia.manifest, None);
+
+        let sibling = dir.join("guia.manifest.json");
+        std::fs::write(&sibling, b"{}").unwrap();
+        let guia = recibida_guia(clip.to_str().unwrap(), None);
+        assert_eq!(guia.manifest, Some(sibling.clone()));
+
+        let explicito = dir.join("otro.json");
+        let guia = recibida_guia(clip.to_str().unwrap(), Some(&explicito));
+        assert_eq!(guia.manifest, Some(explicito));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
