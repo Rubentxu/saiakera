@@ -43,3 +43,13 @@ cargo test --locked --example cinematic_project
 ```
 
 Ask the tutor: “Make the runner taller in the dojo, but preserve the other scenes.” Discover that changing the shared definition affects other lessons; propose an explicit variant instead of silently editing the catalog. Compare compiled JSON and the original. Ask before changing shared identity or approved takes. This adapter is experimental and requires source compilation; runtime tests and renders are NOT_RUN. It is not yet a distributed CLI feature.
+
+### Context and reusable props (experimental)
+
+Lesson 04 also resolves the shared column and camera definitions. Before editing, inspect the declared context:
+
+```sh
+cargo run --release --locked --example cinematic_project -- --context docs/examples/action-cinema/project.json docs/examples/action-cinema/04-station-duel/starter.composition.json
+```
+
+A null definition means unresolved, not permission to invent it. The projection is not a validation result. Compose with the existing three-path command and then rehearse. Try changing a camera reference rather than duplicating its definition. Narrative state remains unknown. Runtime NOT_RUN.
