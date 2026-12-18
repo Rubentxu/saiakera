@@ -592,6 +592,109 @@
     "title": "ErrorResponse",
     "type": "object"
   },
+  "director_note": {
+    "$defs": {
+      "Clock": {
+        "description": "Reloj al que pertenece una regla o un acontecimiento.",
+        "oneOf": [
+          {
+            "const": "world",
+            "description": "Tiempo de la acción en el mundo. Mover un corte no desplaza el instante.",
+            "type": "string"
+          },
+          {
+            "const": "montage",
+            "description": "Fotograma del montaje de salida. Mover un corte sí lo desplaza en el mundo.",
+            "type": "string"
+          }
+        ]
+      },
+      "NoteIntent": {
+        "description": "Intención declarada de una nota del director (SAI-020).\n\nLa nota entra como datos tipados, nunca como instrucciones\nejecutables: el texto libre se conserva solo como procedencia y\nla única intención que la receta interpreta hoy es revelar a más\ntardar en el fotograma declarado, dentro del reloj de las reglas.",
+        "oneOf": [
+          {
+            "const": "reveal_by_frame",
+            "description": "Cumplir la revelación en `required_reveal_frame` o antes, sin\ndesplazar ese fotograma ni tocar los planos bloqueados.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Nota del director transformada a datos de restricción (SAI-020).\n\nTransformar la nota es tiparla y comprobar sus permisos antes de\nbuscar: plano destino existente y distinto de los bloqueados,\nfinales dentro del carril autorizado (1..=24, hasta 900 cm) y, si\nse declara reloj, el mismo que el de las reglas. El texto literal\nnunca se ejecuta ni compila código de escena.",
+    "properties": {
+      "candidate_ends_cm": {
+        "description": "Finales de cámara autorizados para las propuestas.",
+        "items": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "array"
+      },
+      "clock": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Clock"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Reloj declarado por la nota; si no es el de las reglas, la nota\nse rechaza en vez de convertir el instante en silencio."
+      },
+      "intent": {
+        "$ref": "#/$defs/NoteIntent"
+      },
+      "locked_shots": {
+        "default": [],
+        "description": "Planos que la dirección declara intocables en esta nota.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "max_attempts": {
+        "default": 3,
+        "description": "Presupuesto de intentos del bucle; `--budget` lo sobrescribe.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "required_reveal_frame": {
+        "description": "Fotograma límite de la revelación, en el reloj de las reglas.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "target_shot": {
+        "description": "Plano sobre el que puede proponerse la única propiedad autorizada.",
+        "type": "string"
+      },
+      "text": {
+        "description": "Texto literal de la nota, conservado solo como procedencia.",
+        "type": "string"
+      },
+      "version": {
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "version",
+      "text",
+      "target_shot",
+      "intent",
+      "required_reveal_frame",
+      "candidate_ends_cm"
+    ],
+    "title": "DirectorNote",
+    "type": "object"
+  },
   "film": {
     "$defs": {
       "Clock": {
@@ -1301,6 +1404,560 @@
     "title": "Ensamblaje",
     "type": "object"
   },
+  "note_report": {
+    "$defs": {
+      "ActualMeasures": {
+        "description": "Medidas recomputadas al aplicar un parche, para contrastarlas con las\nesperadas. Sin reglas declaradas no hay evidencia de visibilidad y los\ncampos quedan a `None`: eso nunca cuenta como válido.",
+        "properties": {
+          "continuity_certified": {
+            "description": "Si el corte se certifica bajo la regla aplicada.",
+            "type": "boolean"
+          },
+          "continuity_verdict": {
+            "description": "Veredicto de continuidad del corte de entrada.",
+            "type": "string"
+          },
+          "failed_frames": {
+            "description": "Fotogramas que incumplen las reglas, si las hay.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "hidden_max_pct": {
+            "description": "Visibilidad máxima en la ventana oculta, si hay reglas.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "reveal_min_pct": {
+            "description": "Visibilidad mínima en la revelación, si hay reglas.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "visibility_passed": {
+            "description": "Si el montaje cumple las reglas, si las hay.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "continuity_verdict",
+          "continuity_certified"
+        ],
+        "type": "object"
+      },
+      "CheckReport": {
+        "description": "Resultado de comprobar un parche sobre la base por la vía del informe.",
+        "properties": {
+          "actual": {
+            "$ref": "#/$defs/ActualMeasures",
+            "description": "Medidas recomputadas sobre la película parcheada."
+          },
+          "base_revision": {
+            "description": "Revisión de la base comprobada.",
+            "type": "string"
+          },
+          "end_cm": {
+            "description": "Final de cámara aplicado, en centímetros.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expected": {
+            "$ref": "#/$defs/ExpectedMeasures",
+            "description": "Medidas fijadas por el parche."
+          },
+          "film": {
+            "description": "Identificador de la película.",
+            "type": "string"
+          },
+          "first_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FailurePoint"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Primer incumplimiento de la película parcheada, si existe."
+          },
+          "measures_match": {
+            "description": "Si las medidas recomputadas reproducen las esperadas del parche.",
+            "type": "boolean"
+          },
+          "passed": {
+            "description": "Si la comprobación pasa: mismas medidas y candidata válida.",
+            "type": "boolean"
+          },
+          "schema": {
+            "description": "Identificador del esquema de la comprobación.",
+            "type": "string"
+          },
+          "selectable": {
+            "description": "Si la candidata satisface visibilidad y unión con evidencia.",
+            "type": "boolean"
+          },
+          "shot": {
+            "description": "Plano reparado por el parche.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "film",
+          "base_revision",
+          "shot",
+          "end_cm",
+          "measures_match",
+          "selectable",
+          "passed",
+          "expected",
+          "actual"
+        ],
+        "type": "object"
+      },
+      "Clock": {
+        "description": "Reloj al que pertenece una regla o un acontecimiento.",
+        "oneOf": [
+          {
+            "const": "world",
+            "description": "Tiempo de la acción en el mundo. Mover un corte no desplaza el instante.",
+            "type": "string"
+          },
+          {
+            "const": "montage",
+            "description": "Fotograma del montaje de salida. Mover un corte sí lo desplaza en el mundo.",
+            "type": "string"
+          }
+        ]
+      },
+      "DirectorNote": {
+        "additionalProperties": false,
+        "description": "Nota del director transformada a datos de restricción (SAI-020).\n\nTransformar la nota es tiparla y comprobar sus permisos antes de\nbuscar: plano destino existente y distinto de los bloqueados,\nfinales dentro del carril autorizado (1..=24, hasta 900 cm) y, si\nse declara reloj, el mismo que el de las reglas. El texto literal\nnunca se ejecuta ni compila código de escena.",
+        "properties": {
+          "candidate_ends_cm": {
+            "description": "Finales de cámara autorizados para las propuestas.",
+            "items": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "clock": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Clock"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Reloj declarado por la nota; si no es el de las reglas, la nota\nse rechaza en vez de convertir el instante en silencio."
+          },
+          "intent": {
+            "$ref": "#/$defs/NoteIntent"
+          },
+          "locked_shots": {
+            "default": [],
+            "description": "Planos que la dirección declara intocables en esta nota.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "max_attempts": {
+            "default": 3,
+            "description": "Presupuesto de intentos del bucle; `--budget` lo sobrescribe.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "required_reveal_frame": {
+            "description": "Fotograma límite de la revelación, en el reloj de las reglas.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target_shot": {
+            "description": "Plano sobre el que puede proponerse la única propiedad autorizada.",
+            "type": "string"
+          },
+          "text": {
+            "description": "Texto literal de la nota, conservado solo como procedencia.",
+            "type": "string"
+          },
+          "version": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "text",
+          "target_shot",
+          "intent",
+          "required_reveal_frame",
+          "candidate_ends_cm"
+        ],
+        "type": "object"
+      },
+      "EditorialDecision": {
+        "description": "Solicitud de decisión editorial: la nota pide mover el instante\nbloqueado de la revelación. No se emite parche alguno y la\npelícula queda intacta (la decisión de permisos de decision-004:\nsi falta permiso, devolver opciones y dejar intacto el original).",
+        "properties": {
+          "clock": {
+            "$ref": "#/$defs/Clock"
+          },
+          "held_frame": {
+            "description": "Fotograma bloqueado por las reglas, en el mismo reloj.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "locked_shots": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "requested_frame": {
+            "description": "Fotograma exigido por la nota, en el reloj de las reglas.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target_shot": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "requested_frame",
+          "held_frame",
+          "clock",
+          "target_shot",
+          "locked_shots",
+          "message"
+        ],
+        "type": "object"
+      },
+      "ExpectedMeasures": {
+        "additionalProperties": false,
+        "description": "Medidas que una candidata reparada debe reproducir al comprobarla.\n\nLas fija la búsqueda y la comprobación independiente las contrasta con\nlas que salen de aplicar el parche sobre la base: si difieren, el\nparche no vale aunque el documento sea legible.",
+        "properties": {
+          "continuity_certified": {
+            "description": "Si el corte se certifica bajo la regla aplicada.",
+            "type": "boolean"
+          },
+          "continuity_verdict": {
+            "description": "Veredicto de continuidad del corte de entrada: `preserved`,\n`inverted` o `indeterminate`.",
+            "type": "string"
+          },
+          "failed_frames": {
+            "description": "Fotogramas del montaje que incumplen las reglas.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hidden_max_pct": {
+            "description": "Visibilidad máxima en la ventana oculta, en porcentaje.",
+            "format": "double",
+            "type": "number"
+          },
+          "reveal_min_pct": {
+            "description": "Visibilidad mínima en la ventana de revelación, en porcentaje.",
+            "format": "double",
+            "type": "number"
+          },
+          "visibility_passed": {
+            "description": "Si el montaje reparado cumple las reglas declaradas.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "visibility_passed",
+          "failed_frames",
+          "reveal_min_pct",
+          "hidden_max_pct",
+          "continuity_verdict",
+          "continuity_certified"
+        ],
+        "type": "object"
+      },
+      "FailurePoint": {
+        "description": "Primer incumplimiento de las reglas, con sus tres coordenadas.",
+        "properties": {
+          "local_frame": {
+            "description": "Fotograma dentro del plano.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "montage_frame": {
+            "description": "Fotograma del montaje.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "description": "Motivo del incumplimiento.",
+            "type": "string"
+          },
+          "shot": {
+            "description": "Plano del fotograma.",
+            "type": "string"
+          },
+          "world_frame": {
+            "description": "Fotograma del mundo.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "montage_frame",
+          "shot",
+          "local_frame",
+          "world_frame",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "NoteAttempt": {
+        "description": "Un intento del bucle nota→opciones, con el veredicto del motor.",
+        "properties": {
+          "check_passed": {
+            "description": "Si la comprobación independiente reprodujo la candidata elegible.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "discard_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "discard_detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "eligible": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "end_cm": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "improved": {
+            "description": "Si mejora al mejor intento previo (visibilidad, revelación, fallos).",
+            "type": "boolean"
+          },
+          "n": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rationale": {
+            "type": "string"
+          },
+          "repeated": {
+            "description": "Si este final ya se había probado en un intento anterior.",
+            "type": "boolean"
+          },
+          "reveal_min_pct": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "visibility_passed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "n",
+          "end_cm",
+          "rationale",
+          "repeated",
+          "improved"
+        ],
+        "type": "object"
+      },
+      "NoteIntent": {
+        "description": "Intención declarada de una nota del director (SAI-020).\n\nLa nota entra como datos tipados, nunca como instrucciones\nejecutables: el texto libre se conserva solo como procedencia y\nla única intención que la receta interpreta hoy es revelar a más\ntardar en el fotograma declarado, dentro del reloj de las reglas.",
+        "oneOf": [
+          {
+            "const": "reveal_by_frame",
+            "description": "Cumplir la revelación en `required_reveal_frame` o antes, sin\ndesplazar ese fotograma ni tocar los planos bloqueados.",
+            "type": "string"
+          }
+        ]
+      },
+      "NoteOption": {
+        "description": "Opción presentada, ya verificada por la vía independiente.",
+        "properties": {
+          "check": {
+            "$ref": "#/$defs/CheckReport"
+          },
+          "end_cm": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "role": {
+            "description": "`minimal_change`, `max_visibility_margin` o ambas si coinciden.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "end_cm",
+          "check"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Informe de transformar una nota en alternativas acotadas (SAI-020).",
+    "properties": {
+      "attempts": {
+        "items": {
+          "$ref": "#/$defs/NoteAttempt"
+        },
+        "type": "array"
+      },
+      "authorized_properties": {
+        "description": "Única propiedad que la búsqueda puede proponer, como en `repair`.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "base_revision": {
+        "description": "Revisión real de la película sobre la que valen las propuestas.",
+        "type": "string"
+      },
+      "budget": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "consulted_instants": {
+        "description": "Instantes de montaje consultados del lado del agente: el primer\nfallo, los dos lados del corte de entrada y el instante exigido\ndentro del plano destino. El motor evalúa el montaje completo\nen `repair` y `check-film`; la consulta queda acotada a esto.",
+        "items": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "array"
+      },
+      "editorial_decision": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/EditorialDecision"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "film": {
+        "type": "string"
+      },
+      "locked_shots": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "note": {
+        "$ref": "#/$defs/DirectorNote"
+      },
+      "options": {
+        "items": {
+          "$ref": "#/$defs/NoteOption"
+        },
+        "type": "array"
+      },
+      "outcome": {
+        "description": "`options_ready`, `candidate_verified`, `no_options`,\n`editorial_decision_required`, `repeated_proposal`,\n`budget_exhausted` o `no_eligible_proposal`.",
+        "type": "string"
+      },
+      "outcome_detail": {
+        "description": "Explicación legible del resultado, incluido el motivo cuando no\nhay opciones: qué se probó y por qué se descartó cada cosa.",
+        "type": "string"
+      },
+      "preserved_shots": {
+        "description": "Planos conservados tal cual: la nota nunca escribe la película.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "repair_status": {
+        "description": "Estado de la búsqueda `repair` subyacente, si llegó a ejecutarse.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "schema": {
+        "type": "string"
+      },
+      "target_shot": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "schema",
+      "film",
+      "base_revision",
+      "note",
+      "target_shot",
+      "locked_shots",
+      "authorized_properties",
+      "budget",
+      "outcome",
+      "outcome_detail",
+      "consulted_instants",
+      "attempts",
+      "options",
+      "preserved_shots"
+    ],
+    "title": "NoteReport",
+    "type": "object"
+  },
   "patch": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "oneOf": [
@@ -1334,6 +1991,56 @@
       }
     ],
     "title": "Patch"
+  },
+  "recorded_proposals": {
+    "$defs": {
+      "RecordedProposal": {
+        "additionalProperties": false,
+        "description": "Propuesta registrada de un agente externo, tal como quedó en una\nsesión. En la repetición local de SAI-020 estos ficheros son\nfixtures fabricados por quien implementa la receta: reproducen\nel formato, no la comprensión de ningún modelo.",
+        "properties": {
+          "end_cm": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rationale": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "end_cm"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Respuestas registradas que la repetición local consume sin red.",
+    "properties": {
+      "proposals": {
+        "default": [],
+        "items": {
+          "$ref": "#/$defs/RecordedProposal"
+        },
+        "type": "array"
+      },
+      "source": {
+        "description": "Procedencia declarada de las respuestas (fixture, sesión real…).",
+        "type": "string"
+      },
+      "version": {
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "version"
+    ],
+    "title": "RecordedProposals",
+    "type": "object"
   },
   "repair_report": {
     "$defs": {
