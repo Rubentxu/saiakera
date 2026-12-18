@@ -1,10 +1,9 @@
-//! Diagnóstico compacto de una toma: el primer fallo y el fotograma puntual.
+//! Compact diagnosis of a shot: the first failure and the single frame.
 //!
-//! La respuesta no incrusta imágenes ni la lista completa de muestras. Un
-//! agente recibe el veredicto, la medida observada y una referencia para
-//! recuperar la imagen con `still`. El módulo no modifica la regla del
-//! planificador: la copia local de `classify` se contrasta en las pruebas
-//! contra la evaluación oficial.
+//! The response embeds no images nor the full sample list. An agent receives
+//! the verdict, the observed measure and a reference to recover the image with `still`.
+//! The module does not modify the planner's rule: the local copy of `classify` is contrasted
+//! in tests against the official evaluation.
 use crate::planner::{Brief, Evaluation, Measurement, Patch};
 use crate::scene::{H, W};
 use schemars::JsonSchema;
@@ -13,30 +12,30 @@ use std::error::Error;
 use std::fmt;
 use std::fs;
 
-/// Identificador del esquema de la respuesta de diagnóstico.
+/// Identifier of the diagnosis response schema.
 pub const SCHEMA_ID: &str = "saiakera.diagnose.v1";
 
-/// La escena no se puede leer o no cumple el contrato v1.
+/// The scene cannot be read or does not meet the v1 contract.
 pub const INVALID_SCENE: &str = "invalid_scene";
-/// El parche no se puede leer o no es un parche v1.
+/// The patch cannot be read or is not a v1 patch.
 pub const INVALID_PATCH: &str = "invalid_patch";
-/// El parche pertenece a otra revisión del plano.
+/// The patch belongs to another shot revision.
 pub const STALE_REVISION: &str = "stale_revision";
-/// El final de cámara del parche no está autorizado.
+/// The patch camera end is not authorized.
 pub const END_NOT_ALLOWED: &str = "end_not_allowed";
-/// El fotograma pedido está fuera del plano.
+/// The requested frame is outside the shot.
 pub const FRAME_OUT_OF_RANGE: &str = "frame_out_of_range";
-/// Los argumentos del comando no son utilizables.
+/// The command arguments are not usable.
 pub const INVALID_ARGUMENT: &str = "invalid_argument";
-/// El planificador rechazó la petición por un motivo no catalogado.
+/// The planner rejected the request for an uncatalogued reason.
 pub const INVALID_REQUEST: &str = "invalid_request";
 
-/// Error de diagnóstico con código estable para el cliente.
+/// Diagnosis error with stable client code.
 #[derive(Debug, Clone)]
 pub struct DiagnoseError {
-    /// Código estable, legible sin interpretar texto humano.
+    /// Stable code, readable without interpreting human text.
     pub code: &'static str,
-    /// Explicación para la persona que lee el error.
+    /// Explanation for the person reading the error.
     pub message: String,
 }
 impl DiagnoseError {
@@ -46,7 +45,7 @@ impl DiagnoseError {
             message: message.into(),
         }
     }
-    /// Cuerpo JSON del error, el mismo que se escribe en stderr.
+    /// JSON body of the error, the same written to stderr.
     pub fn response(&self) -> ErrorResponse {
         ErrorResponse {
             error: ErrorDetail {
@@ -68,98 +67,97 @@ impl fmt::Display for DiagnoseError {
 }
 impl Error for DiagnoseError {}
 
-/// Cuerpo del error de diagnóstico.
+/// Body of the diagnosis error.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ErrorResponse {
-    /// Código estable y detalle legible.
+    /// Stable code and readable detail.
     pub error: ErrorDetail,
 }
 
-/// Código estable y detalle legible del error.
+/// Stable code and readable detail of the error.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ErrorDetail {
-    /// Código estable, legible sin interpretar texto humano.
+    /// Stable code, readable without interpreting human text.
     pub code: String,
-    /// Explicación para la persona que lee el error.
+    /// Explanation for the person reading the error.
     pub message: String,
 }
 
-/// Referencia recuperable a la imagen de un fotograma.
+/// Recoverable reference to a frame image.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ImageRef {
-    /// Comando de la CLI que devuelve la imagen.
+    /// CLI command returning the image.
     pub command: &'static str,
-    /// Argumentos del comando, en orden.
+    /// Command arguments, in order.
     pub args: Vec<String>,
-    /// Comando completo, para quien prefiera leerlo.
+    /// Full command, for whoever prefers reading it.
     pub hint: String,
 }
 
-/// Verdict de un fotograma.
+/// Verdict of a frame.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct FrameReport {
-    /// Número de fotograma, contando desde cero.
+    /// Frame number, counting from zero.
     pub frame: u16,
-    /// Motivo del fallo, o null si el fotograma cumple las reglas.
+    /// Failure reason, or null if the frame passes the rules.
     pub reason: Option<&'static str>,
-    /// Píxeles de la sonda dentro del plano.
+    /// Probe pixels inside the frame.
     pub isolated_px: u32,
-    /// Píxeles de la sonda que se ven.
+    /// Probe pixels that are seen.
     pub visible_px: u32,
-    /// Porcentaje visible sobre el área aislada.
+    /// Visible percentage over the isolated area.
     pub visible_pct: Option<f64>,
-    /// Si la sonda toca el borde del encuadre.
+    /// Whether the probe touches the framing edge.
     pub clipped: bool,
-    /// Mínimo de visibilidad exigido para la revelación.
+    /// Minimum visibility required for the reveal.
     pub min_visible_pct: u8,
-    /// Umbral incumplido, si el fotograma falla.
+    /// Breached threshold, if the frame fails.
     pub threshold_pct: Option<f64>,
-    /// Referencia recuperable a la imagen del fotograma.
+    /// Recoverable reference to the frame image.
     pub image_ref: ImageRef,
 }
 
-/// Respuesta compacta del diagnóstico.
+/// Compact diagnosis response.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Report {
-    /// Identificador del esquema de la respuesta.
+    /// Identifier of the response schema.
     pub schema: String,
-    /// Revisión de la escena y del planificador.
+    /// Revision of the scene and planner.
     pub base_revision: String,
-    /// Sujeto del diagnóstico: el plano, o el nombre recibido.
+    /// Subject of the diagnosis: the shot, or the received name.
     pub subject: String,
-    /// Identificador de plano declarado en la escena.
+    /// Shot identifier declared in the scene.
     pub shot: String,
-    /// Final de cámara evaluado, en centímetros.
+    /// Evaluated camera end, in centimeters.
     pub end_cm: u16,
-    /// Origen del final evaluado: `scene` o `patch`.
+    /// Origin of the evaluated end: `scene` or `patch`.
     pub source: &'static str,
-    /// Si la toma cumple todas las reglas.
+    /// Whether the shot passes all rules.
     pub passed: bool,
-    /// Fotogramas que incumplen alguna regla.
+    /// Frames breaching some rule.
     pub failed_frames: u16,
-    /// Primer fotograma que incumple, si existe.
+    /// First frame breaching, if any.
     pub first_failure: Option<FrameReport>,
-    /// Fotograma consultado, si el cliente lo pidió.
+    /// Queried frame, if the client requested it.
     pub frame: Option<FrameReport>,
 }
 
-/// Argumentos del comando `diagnose`.
+/// Arguments of the `diagnose` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
-    /// Ruta de la escena.
+    /// Path of the scene.
     pub scene: String,
-    /// Ruta del parche opcional.
+    /// Path of the optional patch.
     pub patch: Option<String>,
-    /// Fotograma consultado.
+    /// Queried frame.
     pub frame: Option<u16>,
-    /// Sujeto del diagnóstico, por defecto el identificador del plano.
+    /// Subject of the diagnosis, by default the shot identifier.
     pub subject: Option<String>,
 }
 
-/// Lee los argumentos del comando: `ESCENA [PARCHE] [F] [--subject NOMBRE]`.
+/// Reads the command arguments: `SCENE [PATCH] [F] [--subject NAME]`.
 ///
-/// El fotograma y el parche se distinguen por su forma, así que el orden entre
-/// ellos no importa.
+/// The frame and patch are distinguished by shape, so their order does not matter.
 pub fn parse(args: &[String]) -> Result<Options, DiagnoseError> {
     let mut scene: Option<String> = None;
     let mut patch: Option<String> = None;
@@ -178,15 +176,12 @@ pub fn parse(args: &[String]) -> Result<Options, DiagnoseError> {
             scene = Some(arg.clone());
         } else if !arg.is_empty() && arg.bytes().all(|c| c.is_ascii_digit()) {
             let number: u32 = arg.parse().map_err(|_| {
-                DiagnoseError::new(
-                    INVALID_ARGUMENT,
-                    format!("El fotograma {arg} no es un número"),
-                )
+                DiagnoseError::new(INVALID_ARGUMENT, format!("Frame {arg} is not a number"))
             })?;
             if number > u32::from(u16::MAX) {
                 return Err(DiagnoseError::new(
                     INVALID_ARGUMENT,
-                    format!("El fotograma {number} no cabe en un plano"),
+                    format!("Frame {number} does not fit in a shot"),
                 ));
             }
             if frame.is_some() {
@@ -214,7 +209,7 @@ pub fn parse(args: &[String]) -> Result<Options, DiagnoseError> {
     })
 }
 
-/// Lee la escena, la valida y devuelve el diagnóstico.
+/// Reads the scene, validates it and returns the diagnosis.
 pub fn run(opts: &Options) -> Result<Report, DiagnoseError> {
     let raw = fs::read(&opts.scene).map_err(|e| {
         DiagnoseError::new(
@@ -225,7 +220,7 @@ pub fn run(opts: &Options) -> Result<Report, DiagnoseError> {
     let brief: Brief = serde_json::from_slice(&raw).map_err(|e| {
         DiagnoseError::new(
             INVALID_SCENE,
-            format!("La escena no es un Brief legible: {e}"),
+            format!("The scene is not a readable Brief: {e}"),
         )
     })?;
     brief
@@ -234,7 +229,7 @@ pub fn run(opts: &Options) -> Result<Report, DiagnoseError> {
     report(&brief, opts)
 }
 
-/// Diagnostica la toma descrita por la escena y el parche opcional.
+/// Diagnoses the shot described by the scene and optional patch.
 pub fn report(brief: &Brief, opts: &Options) -> Result<Report, DiagnoseError> {
     match &opts.patch {
         Some(path) => {
@@ -247,7 +242,7 @@ pub fn report(brief: &Brief, opts: &Options) -> Result<Report, DiagnoseError> {
             let patch: Patch = serde_json::from_slice(&raw).map_err(|e| {
                 DiagnoseError::new(
                     INVALID_PATCH,
-                    format!("El parche no es un parche legible: {e}"),
+                    format!("The patch is not a readable patch: {e}"),
                 )
             })?;
             report_with(brief, opts, Some(&patch))
@@ -256,7 +251,7 @@ pub fn report(brief: &Brief, opts: &Options) -> Result<Report, DiagnoseError> {
     }
 }
 
-/// Diagnostica la toma con un parche ya leído.
+/// Diagnoses the shot with an already read patch.
 pub fn report_with(
     brief: &Brief,
     opts: &Options,
@@ -265,8 +260,8 @@ pub fn report_with(
     let base_revision = brief.revision();
     let (evaluation, source) = match patch {
         Some(patch) => {
-            // La revisión se contrasta aquí, no con el texto del planificador,
-            // para que el código del error no dependa de ese texto.
+            // Revision is contrasted here, not with the planner's text, so the error code does not
+            // depend on that text.
             let Patch::SetCameraEnd {
                 shot,
                 base_revision: revision,
@@ -275,7 +270,7 @@ pub fn report_with(
             if revision != &base_revision || shot != &brief.shot {
                 return Err(DiagnoseError::new(
                     STALE_REVISION,
-                    "El parche pertenece a otra revisión del plano",
+                    "The patch belongs to another shot revision",
                 ));
             }
             let evaluation = brief.check(patch).map_err(|m| {
@@ -301,14 +296,11 @@ pub fn report_with(
             if f >= brief.frames {
                 return Err(DiagnoseError::new(
                     FRAME_OUT_OF_RANGE,
-                    format!(
-                        "El fotograma {f} está fuera del plano de {} fotogramas",
-                        brief.frames
-                    ),
+                    format!("Frame {f} is outside the shot of {} frames", brief.frames),
                 ));
             }
-            // El primer fallo lo dicta el planificador; el resto se deduce de
-            // la misma regla con la copia local de classify.
+            // The first failure is dictated by the planner; the rest is deduced from the same rule
+            // with the local copy of classify.
             let reason = match evaluation.first_failure {
                 Some((first, reason)) if first == f => Some(reason),
                 _ => classify(brief, &evaluation.samples[f as usize]),
@@ -338,22 +330,22 @@ pub fn report_with(
     })
 }
 
-/// Traduce el texto del planificador a un código estable y un mensaje.
+/// Translates the planner's text to a stable code and message.
 fn translate(message: &str) -> (&'static str, String) {
     match message {
         STALE_REVISION => (
             STALE_REVISION,
-            "El parche pertenece a otra revisión del plano".to_string(),
+            "The patch belongs to another shot revision".to_string(),
         ),
         END_NOT_ALLOWED => (
             END_NOT_ALLOWED,
-            "El final de cámara no está autorizado para este plano".to_string(),
+            "The camera end is not authorized for this shot".to_string(),
         ),
         _ => (INVALID_REQUEST, message.to_string()),
     }
 }
 
-/// Describe un fotograma con su veredicto y su referencia de imagen.
+/// Describes a frame with its verdict and image reference.
 fn frame_report(
     brief: &Brief,
     evaluation: &Evaluation,
@@ -384,7 +376,7 @@ fn frame_report(
     }
 }
 
-/// Umbral que el fotograma incumple, si incumple alguno.
+/// Threshold the frame breaches, if it breaches any.
 fn threshold(brief: &Brief, reason: Option<&'static str>) -> Option<f64> {
     match reason {
         Some("occluded") => Some(f64::from(brief.min_visible_pct)),
@@ -394,11 +386,10 @@ fn threshold(brief: &Brief, reason: Option<&'static str>) -> Option<f64> {
     }
 }
 
-/// Copia local de la regla de fallo del planificador.
+/// Local copy of the planner's failure rule.
 ///
-/// El planificador no expone su regla para un fotograma suelto. La copia se
-/// contrasta en las pruebas contra `Evaluation::first_failure` y contra el
-/// recuento de fotogramas fallidos.
+/// The planner does not expose its rule for a single frame. The copy is contrasted in tests
+/// against `Evaluation::first_failure` and against the failed-frame count.
 fn classify(brief: &Brief, m: &Measurement) -> Option<&'static str> {
     let v = 100 * m.visible_px;
     let area = m.isolated_px;
@@ -441,7 +432,7 @@ mod tests {
             subject: None,
         }
     }
-    /// La copia local debe coincidir con la evaluación del planificador.
+    /// The local copy must coincide with the planner's evaluation.
     fn coincide(b: &Brief, e: &Evaluation) {
         let local: Vec<_> = e
             .samples
@@ -464,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn el_diagnostico_no_trae_la_pelicula() {
+    fn diagnosis_does_not_bring_the_film() {
         let b = puerto();
         let e = b.check(&patch(&b, 500)).unwrap();
         let r = report(
@@ -499,13 +490,13 @@ mod tests {
             e.samples[72].pct()
         );
         let bytes = serde_json::to_string(&r).unwrap();
-        assert!(bytes.len() < 2048, "respuesta de {} bytes", bytes.len());
-        assert!(!bytes.contains("samples"), "no debe traer las muestras");
-        assert!(!bytes.contains("data:image"), "no debe incrustar imágenes");
+        assert!(bytes.len() < 2048, "response of {} bytes", bytes.len());
+        assert!(!bytes.contains("samples"), "must not bring the samples");
+        assert!(!bytes.contains("data:image"), "must not embed images");
     }
 
     #[test]
-    fn cada_fotograma_se_pide_solo() {
+    fn each_frame_requested_alone() {
         let b = puerto();
         for (f, reason) in [(71, None), (72, Some("occluded")), (73, None)] {
             let r = report(
@@ -513,17 +504,17 @@ mod tests {
                 &options("examples/puerto.json", Some("examples/near.json"), Some(f)),
             )
             .unwrap();
-            let frame = r.frame.as_ref().expect("fotograma consultado");
+            let frame = r.frame.as_ref().expect("queried frame");
             assert_eq!(frame.frame, f);
             assert_eq!(frame.reason, reason);
             assert_eq!(frame.image_ref.args[1], f.to_string());
             let bytes = serde_json::to_string(&r).unwrap();
-            assert!(bytes.len() < 2048, "respuesta de {} bytes", bytes.len());
+            assert!(bytes.len() < 2048, "response of {} bytes", bytes.len());
         }
     }
 
     #[test]
-    fn una_toma_valida_no_inventa_fallos() {
+    fn valid_take_invents_no_failures() {
         let b = puerto();
         let e = b.check(&patch(&b, 550)).unwrap();
         assert!(e.passed);
@@ -539,19 +530,19 @@ mod tests {
         assert!(r.passed);
         assert_eq!(r.failed_frames, 0);
         assert!(r.first_failure.is_none());
-        let frame = r.frame.as_ref().expect("fotograma consultado");
+        let frame = r.frame.as_ref().expect("queried frame");
         assert_eq!(frame.reason, None);
         assert_eq!(frame.min_visible_pct, 90);
     }
 
     #[test]
-    fn la_clasificacion_local_coincide_con_el_planificador() {
+    fn local_classification_matches_planner() {
         let b = puerto();
         for end in [200, 300, 500, 550, 700, 900] {
             let e = b.evaluate(end);
             coincide(&b, &e);
         }
-        // El mismo plano con la revelación adelantada y sin margen oculto.
+        // The same shot with reveal moved earlier and no hidden margin.
         let temprano = Brief {
             camera_end_cm: 900,
             candidate_ends_cm: vec![900],
@@ -564,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn un_parche_de_otra_revision_se_rechaza() {
+    fn patch_of_other_revision_rejected() {
         let b = puerto();
         let err = report(
             &b,
@@ -577,7 +568,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, STALE_REVISION);
         assert_eq!(err.response().error.code, STALE_REVISION);
-        // La revisión ajena también se rechaza en memoria.
+        // A foreign revision is also rejected in memory.
         let ajeno = Patch::SetCameraEnd {
             shot: b.shot.clone(),
             base_revision: "0".repeat(64),
@@ -590,7 +581,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, STALE_REVISION);
-        // Un parche de otro plano tampoco se acepta.
+        // A patch of another shot is not accepted either.
         let otro = Patch::SetCameraEnd {
             shot: "otro-plano".into(),
             base_revision: b.revision(),
@@ -606,7 +597,7 @@ mod tests {
     }
 
     #[test]
-    fn un_final_no_autorizado_se_rechaza() {
+    fn unauthorized_end_rejected() {
         let b = puerto();
         let no_autorizado = Patch::SetCameraEnd {
             shot: b.shot.clone(),
@@ -623,7 +614,7 @@ mod tests {
     }
 
     #[test]
-    fn un_fotograma_fuera_del_plano_se_rechaza() {
+    fn frame_outside_shot_rejected() {
         let b = puerto();
         let err = report(
             &b,
@@ -638,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn los_argumentos_se_interpretan() {
+    fn arguments_are_parsed() {
         let p = parse(&["examples/puerto.json".into()]).unwrap();
         assert_eq!(p.scene, "examples/puerto.json");
         assert_eq!(p.patch, None);
@@ -669,13 +660,13 @@ mod tests {
         assert_eq!(p.subject.as_deref(), Some("puerto-01/dron"));
         assert!(parse(&["examples/puerto.json".into(), "72".into(), "73".into()]).is_err());
         assert!(parse(&[]).is_err());
-        // Un fotograma imposible es un error de argumento, no un parche.
+        // An impossible frame is an argument error, not a patch.
         let err = parse(&["examples/puerto.json".into(), "99999".into()]).unwrap_err();
         assert_eq!(err.code, INVALID_ARGUMENT);
     }
 
     #[test]
-    fn el_sujeto_por_defecto_es_el_plano() {
+    fn default_subject_is_the_shot() {
         let b = puerto();
         let r = report(&b, &options("examples/puerto.json", None, None)).unwrap();
         assert_eq!(r.subject, "puerto-01");
@@ -689,7 +680,7 @@ mod tests {
     }
 
     #[test]
-    fn el_plano_original_tambien_se_explica() {
+    fn original_shot_also_explained() {
         let b = puerto();
         let r = report(&b, &options("examples/puerto.json", None, None)).unwrap();
         assert_eq!(r.end_cm, 200);
