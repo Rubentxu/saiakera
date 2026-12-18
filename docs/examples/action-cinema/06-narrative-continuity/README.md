@@ -7,8 +7,8 @@ Distinguir identidad, estado y transición. Un personaje puede cambiar de ropa o
 Desde la raíz, ejecuta:
 
 ```sh
-cargo run --release --locked --example cinematic_project -- --continuity docs/examples/action-cinema/06-narrative-continuity/starter.json
-cargo run --release --locked --example cinematic_project -- --continuity docs/examples/action-cinema/06-narrative-continuity/solution.json
+saiakera cinematic --continuity docs/examples/action-cinema/06-narrative-continuity/starter.json
+saiakera cinematic --continuity docs/examples/action-cinema/06-narrative-continuity/solution.json
 ```
 
 Predice primero: el protagonista entra con abrigo oscuro y tarjeta; sale con abrigo gris y sin tarjeta. El primer documento debe producir dos conflictos y código 2. La solución conserva el abrigo y declara dónde dejó la tarjeta. Un motivo declarado no demuestra que la acción aparezca en pantalla.
