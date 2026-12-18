@@ -1,0 +1,156 @@
+{
+  "rehearsal": {
+    "version": 1,
+    "name": "road",
+    "scene": {
+      "version": 1,
+      "name": "road",
+      "road": {
+        "x_limits": [
+          -9,
+          9
+        ],
+        "z_limits": [
+          -1.5,
+          1.5
+        ]
+      },
+      "camera": {
+        "eye": [
+          0,
+          5,
+          14
+        ],
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "fov_deg": 42
+      },
+      "subject": "lead",
+      "instances": []
+    },
+    "film": {
+      "version": 1,
+      "film": "road",
+      "fps": 24,
+      "shots": [
+        {
+          "id": "A",
+          "start": 0,
+          "end": 48,
+          "world_origin": 0,
+          "camera_end_cm": 0
+        },
+        {
+          "id": "B",
+          "start": 48,
+          "end": 96,
+          "world_origin": 48,
+          "camera_end_cm": 0
+        }
+      ]
+    },
+    "cameras": [
+      {
+        "id": "A",
+        "camera": {
+          "eye": [
+            0,
+            5,
+            14
+          ],
+          "target": [
+            0,
+            0,
+            0
+          ],
+          "fov_deg": 42
+        }
+      },
+      {
+        "id": "B",
+        "camera": {
+          "eye": [
+            0,
+            5,
+            14
+          ],
+          "target": [
+            0,
+            0,
+            0
+          ],
+          "fov_deg": 42
+        }
+      }
+    ],
+    "samples": [
+      0,
+      47,
+      48,
+      95
+    ]
+  },
+  "actors": [
+    {
+      "id": "lead",
+      "character": "lead",
+      "position": [
+        -6,
+        0.5,
+        0
+      ],
+      "trajectory": {
+        "keys": [
+          {
+            "frame": 0,
+            "position": [
+              -6,
+              0.5,
+              0
+            ]
+          },
+          {
+            "frame": 95,
+            "position": [
+              6,
+              0.5,
+              0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "follower",
+      "character": "follower",
+      "position": [
+        -8,
+        0.5,
+        1
+      ],
+      "trajectory": {
+        "keys": [
+          {
+            "frame": 0,
+            "position": [
+              -8,
+              0.5,
+              1
+            ]
+          },
+          {
+            "frame": 95,
+            "position": [
+              4,
+              0.5,
+              1
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
