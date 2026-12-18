@@ -57,3 +57,5 @@ A null definition means unresolved, not permission to invent it. The projection 
 ## Advanced lab: narrative continuity
 
 [06 — Continuidad narrativa](06-narrative-continuity/README.md) (25 minutos adicionales). Compare declared identity, wardrobe and inventory across scenes. This is separate from visual validation.
+
+[07 — Propuestas creativas reversibles](07-creative-proposals/README.md) (30 minutos adicionales). Compare variants without changing originals.
