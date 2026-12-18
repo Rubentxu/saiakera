@@ -23,8 +23,9 @@
 //! SAI-036 añade mecánicamente `autorizacion`, `estilo`,
 //! `peticion`, `presupuesto` y `tramite`: el trámite compone esos
 //! cuatro módulos y necesita sus tipos públicos en la misma
-//! superficie; el binario y su `main.rs` quedan intactos (el
-//! cableado CLI del trámite espera a integrar SAI-030).
+//! superficie. Su cableado CLI (`tramite ejecutar|estado` en el
+//! binario, sobre el mismo fichero fuente) llegó tras integrar
+//! SAI-030, con `SimuladorTransporte` como único adaptador.
 //!
 //! Superficie mínima ejercitada por el ejemplo:
 //!

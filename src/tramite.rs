@@ -19,9 +19,11 @@
 //! incremento y este ticket no concede permiso para subir datos ni
 //! gastar créditos; un adaptador futuro hereda el mismo contrato
 //! (recibir solo el sobre autorizado, responder a consultar) sin
-//! tocar este módulo. El cableado CLI queda pendiente tras
-//! integrar SAI-030 (criterio SAI-019): ni `main.rs` ni la CLI se
-//! tocan aquí; el módulo se declara en `lib.rs` (ver allí).
+//! tocar este módulo. El cableado CLI (`tramite ejecutar|estado`
+//! en `main.rs`, tras integrar SAI-030) declara este módulo en el
+//! binario con la misma convención que sus hermanos y programa
+//! el simulador por proceso; el módulo se declara también en
+//! `lib.rs` (ver allí).
 //!
 //! **El sobre.** Lo único que el adaptador recibe es
 //! [`SobreTransporte`], construido desde la intención ya autorizada
@@ -127,8 +129,10 @@ pub const RESPUESTA_NO_COINCIDE: &str = "respuesta_no_coincide";
 /// El estado persistido no se puede leer o no cumple el contrato.
 pub const ALMACEN_INVALIDO: &str = "almacen_invalido";
 /// La certificación externa carece de comprobante atribuible.
+#[allow(dead_code)]
 pub const SIN_COMPROBANTE: &str = "sin_comprobante_atribuible";
 /// La certificación externa carece de autorización independiente.
+#[allow(dead_code)]
 pub const SIN_AUTORIZACION_INDEPENDIENTE: &str = "sin_autorizacion_independiente";
 
 /// Error del trámite con código estable, mensaje y ruta del dato.
@@ -490,6 +494,7 @@ struct TrabajoSimulado {
 /// y sin idempotencia declarada (por defecto) una caída tras el
 /// envío solo se resuelve conciliando, nunca reenviando.
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
 pub struct SimuladorTransporte {
     programadas: VecDeque<RespuestaProgramadaTransporte>,
     resultado_para_proximo_envio: Option<PathBuf>,
@@ -500,6 +505,7 @@ pub struct SimuladorTransporte {
     consultas: usize,
     idempotencia: bool,
 }
+#[allow(dead_code)]
 impl SimuladorTransporte {
     /// Un simulador sin respuestas programadas, sin resultado y
     /// sin clave de idempotencia declarada.
@@ -771,6 +777,7 @@ impl EntradasTramite {
 /// que lo prueba. Sin los cuatro datos no hay registro posible.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[allow(dead_code)]
 pub struct ComprobanteAtribuible {
     /// Quién ejecutó realmente lo certificado.
     pub quien: String,
@@ -787,6 +794,7 @@ pub struct ComprobanteAtribuible {
 /// que tramitó esta ejecución.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[allow(dead_code)]
 pub struct AutorizacionIndependiente {
     /// Quién autoriza la certificación (distinto del cliente).
     pub quien: String,
@@ -801,6 +809,7 @@ pub struct AutorizacionIndependiente {
 /// rechaza con su código y la capacidad queda sin verificar.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[allow(dead_code)]
 pub struct CertificacionExterna {
     /// Comprobante atribuible, si lo hay.
     pub comprobante: Option<ComprobanteAtribuible>,
@@ -1281,6 +1290,7 @@ impl Tramite {
     }
 
     /// El estado persistido tal como está ahora.
+    #[allow(dead_code)]
     pub fn estado(&self) -> &EstadoPersistido {
         &self.estado
     }
@@ -2003,6 +2013,7 @@ impl Tramite {
     /// tramitó); cualquier ausencia se rechaza con su código y la
     /// capacidad queda `sin_verificar`. Registrarla no cambia la
     /// naturaleza de esta ejecución, que sigue siendo simulada.
+    #[allow(dead_code)]
     pub fn registrar_certificacion_externa(
         &mut self,
         certificacion: CertificacionExterna,
