@@ -4,9 +4,29 @@
 //! [start, end), its origin on the world clock and its camera. The camera
 //! may change at a cut; the world does not restart: the subject follows the
 //! world clock and only the camera changes per shot.
+//!
+//! Responsibilities (SAI-046), also sections of this module:
+//!
+//! - Document: [`Film`], [`Shot`], [`FilmRules`], [`FilmEvent`] — the
+//!   declared v1 JSON surface and its validation. It measures nothing.
+//! - Timeline: typed frame conversion ([`Shot`] conversions,
+//!   [`Placement`], [`ClockValue`], `Film::locate_montage`) — pure clock
+//!   arithmetic returning `None`/errors outside the take, never clamping.
+//!   Primitive `u32` inputs remain only on adapter surfaces (`locate`,
+//!   `query`, `parse_frame`) that delegate to the typed core.
+//! - Observation: [`ShotMeasurement`], [`FrameQuery`], `CutSample` — what
+//!   was measured in a frame, with no rule applied.
+//! - Assessment: [`assess_assembly`] over synthetic
+//!   [`AssemblyFrameObservation`]s, and cut continuity via
+//!   `planner::assess_cut` — declared rules judging observations.
+//! - Repair: [`FilmPatch`], [`ExpectedMeasures`], `Film::repair` — a
+//!   search over evaluated evidence proposing the sole authorized
+//!   property (`camera_end_cm`); eligibility ([`repair_evidence`]) and
+//!   selection ([`select_repair_candidate`]) are pure decisions, and a
+//!   proposal is never an approval (see `planner::Provenance`).
 use crate::planner::{
     CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, CutVerdict, Diagnostic, Displacement,
-    Measurement, Occlusion, assess_cut, failure_at, measure_view,
+    Measurement, Occlusion, Provenance, assess_cut, failure_at, measure_view,
 };
 use crate::scene::{Centimeter, Layout, View};
 use glam::Vec3;
@@ -332,6 +352,16 @@ impl FrameInterval {
     pub fn contains(self, frame: u32) -> bool {
         frame >= self.start && frame < self.end
     }
+    /// Whether a montage frame falls inside: the typed reading of
+    /// [`FrameInterval::contains`] for assembly intervals.
+    pub fn contains_montage(self, frame: MontageFrame) -> bool {
+        self.contains(frame.get())
+    }
+    /// Whether a world frame falls inside: the typed reading of
+    /// [`FrameInterval::contains`] for world intervals.
+    pub fn contains_world(self, frame: WorldFrame) -> bool {
+        self.contains(frame.get())
+    }
 }
 
 /// Exact rational frame rate, in frames per second.
@@ -464,6 +494,59 @@ pub enum Clock {
     /// Frame of the output assembly. Moving a cut does shift it in the world.
     Montage,
 }
+impl Clock {
+    /// The value of this clock at a located frame, still typed by clock:
+    /// the declared clock is not lost by collapsing both into a bare
+    /// `u32` (SAI-046). The primitive reading is
+    /// [`ClockValue::get`], taken only at assessment boundaries.
+    pub fn value(self, montage: MontageFrame, world: WorldFrame) -> ClockValue {
+        match self {
+            Clock::World => ClockValue::World(world),
+            Clock::Montage => ClockValue::Montage(montage),
+        }
+    }
+}
+
+/// A frame position together with the clock it belongs to (SAI-046).
+///
+/// Rules and events declare a [`Clock`]; evaluating them resolves the
+/// position through that clock without erasing which clock it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockValue {
+    Montage(MontageFrame),
+    World(WorldFrame),
+}
+impl ClockValue {
+    /// Clock this value belongs to.
+    pub fn clock(self) -> Clock {
+        match self {
+            ClockValue::Montage(_) => Clock::Montage,
+            ClockValue::World(_) => Clock::World,
+        }
+    }
+    /// Primitive position on its clock, for the leaf rule that compares
+    /// against declared windows on the same clock.
+    pub fn get(self) -> u32 {
+        match self {
+            ClockValue::Montage(frame) => frame.get(),
+            ClockValue::World(frame) => frame.get(),
+        }
+    }
+    /// The same position as a montage frame, if this value is montage.
+    pub fn montage(self) -> Option<MontageFrame> {
+        match self {
+            ClockValue::Montage(frame) => Some(frame),
+            ClockValue::World(_) => None,
+        }
+    }
+    /// The same position as a world frame, if this value is world.
+    pub fn world(self) -> Option<WorldFrame> {
+        match self {
+            ClockValue::World(frame) => Some(frame),
+            ClockValue::Montage(_) => None,
+        }
+    }
+}
 
 /// Puerto visibility rules over the full assembly.
 ///
@@ -488,6 +571,13 @@ pub struct FilmRules {
     /// Free aesthetic note: does not change the geometric verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+impl FilmRules {
+    /// Rules are the declared constraint; the verdict over them is
+    /// [`FilmVerdict`]'s, not the rules'.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Declared
+    }
 }
 
 /// Preservation of movement direction across cuts.
@@ -603,6 +693,13 @@ impl Shot {
             .and_then(|local| self.montage_of_local(local))
     }
 
+    /// World frame of an assembly frame of the shot, if it falls in
+    /// `[start, end)`: composes `local_of_montage` with `world_of_local`.
+    pub fn world_of_montage(&self, frame: MontageFrame) -> Option<WorldFrame> {
+        self.local_of_montage(frame)
+            .and_then(|local| self.world_of_local(local))
+    }
+
     /// Final travel of the camera in world meters: the cm→m conversion of
     /// [`Centimeter::to_meters`] over the field declared in centimeters. Library surface:
     /// the binary still declares and compares v1's whole cm integer.
@@ -643,6 +740,16 @@ pub struct ShotMeasurement {
     pub diagnostic: Diagnostic,
     /// What covers the subject in the frame, if anything covers it.
     pub occlusion: Option<Occlusion>,
+}
+impl ShotMeasurement {
+    /// A shot measurement is observed evidence: no rule has judged it yet.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Measured
+    }
+    /// Visible share of the subject, as in `Measurement::pct`.
+    pub fn pct(&self) -> Option<f64> {
+        (self.isolated_px > 0).then(|| 100.0 * self.visible_px as f64 / self.isolated_px as f64)
+    }
 }
 impl From<Measurement> for ShotMeasurement {
     fn from(m: Measurement) -> Self {
@@ -792,6 +899,12 @@ pub struct FilmVerdict {
     /// Where the reveal starts in each shot reaching it.
     pub reveal_starts: Vec<RevealStart>,
 }
+impl FilmVerdict {
+    /// A verdict is declared rules applied to measured observations.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Evaluated
+    }
+}
 
 /// Event resolved to its assembly, shot and world coordinates.
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -867,8 +980,17 @@ pub struct Placement {
 /// Typed accessors are library surface for external consumers (SAI-023); the
 /// binary still reads v1's whole fields.
 /// campos enteros de v1.
-#[allow(dead_code)]
 impl Placement {
+    /// Builds a placement from typed frames: the core constructor, so
+    /// the three clocks meet already distinguished (SAI-046). The
+    /// primitive fields remain the published reading of the same frame.
+    pub fn new(shot: Shot, local: LocalFrame, world: WorldFrame) -> Self {
+        Self {
+            shot,
+            local_frame: local.get(),
+            world_frame: world.get(),
+        }
+    }
     /// The same frame on the assembly (output) clock, typed: the shot's `start`
     /// plus the local one.
     pub fn montage(&self) -> MontageFrame {
@@ -884,13 +1006,15 @@ impl Placement {
     }
 }
 
-/// Instant located in its three coordinates.
+/// Instant located in its three coordinates, typed by clock (SAI-046):
+/// timeline resolution never collapses the clocks into bare integers;
+/// the published primitive fields are read at the report boundary.
 #[derive(Clone, Debug)]
 struct Instant {
-    montage_frame: u32,
+    montage_frame: MontageFrame,
     shot: ShotId,
-    local_frame: u32,
-    world_frame: u32,
+    local_frame: LocalFrame,
+    world_frame: WorldFrame,
 }
 
 /// Shot and film identifiers: the same limits as in v1.
@@ -900,6 +1024,106 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+/// One observed assembly frame for assessment (SAI-046): its typed
+/// position on the three clocks plus what was measured there. This is
+/// the observation the assembly assessment consumes, so tests can
+/// build it synthetically — no view, no rendering — and judge decisions
+/// exactly as a measured sweep is judged.
+#[derive(Clone, Debug)]
+pub struct AssemblyFrameObservation {
+    pub montage: MontageFrame,
+    pub shot: ShotId,
+    pub local: LocalFrame,
+    pub world: WorldFrame,
+    pub measurement: ShotMeasurement,
+}
+impl AssemblyFrameObservation {
+    /// An assembly observation is measured evidence at a located frame.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Measured
+    }
+}
+
+/// Geometric verdict of an assembly under declared rules (SAI-046):
+/// the pure assessment seam behind `Film::report`. Each observation is
+/// classified with the value of the clock declared in `rules` (SAI-046
+/// typed [`ClockValue`]); aesthetic notes are not consulted. Pure over
+/// its observations: it measures nothing.
+pub fn assess_assembly(
+    observations: &[AssemblyFrameObservation],
+    rules: &FilmRules,
+    subject: &ActorId,
+) -> FilmVerdict {
+    let mut verdict = FilmVerdict {
+        clock: rules.clock,
+        subject: subject.clone(),
+        passed: true,
+        failed_frames: 0,
+        first_failure: None,
+        hidden_max_pct: 0.,
+        reveal_min_pct: 100.,
+        reveal_starts: Vec::new(),
+    };
+    for observation in observations {
+        let at = rules
+            .clock
+            .value(observation.montage, observation.world)
+            .get();
+        if at >= rules.show_from
+            && !verdict
+                .reveal_starts
+                .iter()
+                .any(|r| r.shot == observation.shot)
+        {
+            verdict.reveal_starts.push(RevealStart {
+                montage_frame: observation.montage.get(),
+                shot: observation.shot.clone(),
+                local_frame: observation.local.get(),
+                world_frame: observation.world.get(),
+            });
+        }
+        let pct = observation.measurement.pct().unwrap_or(0.);
+        if at < rules.keep_hidden_until {
+            verdict.hidden_max_pct = verdict.hidden_max_pct.max(pct);
+        }
+        if at >= rules.show_from {
+            verdict.reveal_min_pct = verdict.reveal_min_pct.min(pct);
+        }
+        // The leaf rule judges counts only; the frame label carried by
+        // the temp measurement is unused (`at` rules).
+        let measured = Measurement {
+            frame: 0,
+            isolated_px: observation.measurement.isolated_px,
+            visible_px: observation.measurement.visible_px,
+            clipped: observation.measurement.clipped,
+            diagnostic: observation.measurement.diagnostic,
+            occlusion: observation.measurement.occlusion,
+        };
+        if let Some(reason) = failure_at(
+            &measured,
+            at,
+            rules.keep_hidden_until,
+            rules.max_visible_before_pct,
+            rules.show_from,
+            rules.min_visible_pct,
+            rules.min_screen_pct,
+        ) {
+            verdict.passed = false;
+            verdict.failed_frames += 1;
+            if verdict.first_failure.is_none() {
+                verdict.first_failure = Some(FailurePoint {
+                    montage_frame: observation.montage.get(),
+                    shot: observation.shot.clone(),
+                    local_frame: observation.local.get(),
+                    world_frame: observation.world.get(),
+                    reason,
+                });
+            }
+        }
+    }
+    verdict
 }
 
 impl Film {
@@ -1204,10 +1428,10 @@ impl Film {
             Clock::Montage => self.shots.iter().find_map(|shot| {
                 shot.local_of_montage(MontageFrame(at)).and_then(|local| {
                     shot.world_of_local(local).map(|world| Instant {
-                        montage_frame: at,
+                        montage_frame: MontageFrame(at),
                         shot: shot.id.clone(),
-                        local_frame: local.get(),
-                        world_frame: world.get(),
+                        local_frame: local,
+                        world_frame: world,
                     })
                 })
             }),
@@ -1215,10 +1439,10 @@ impl Film {
                 shot.local_of_world(WorldFrame(at)).and_then(|local| {
                     shot.montage_of_world(WorldFrame(at))
                         .map(|montage| Instant {
-                            montage_frame: montage.get(),
+                            montage_frame: montage,
                             shot: shot.id.clone(),
-                            local_frame: local.get(),
-                            world_frame: at,
+                            local_frame: local,
+                            world_frame: WorldFrame(at),
                         })
                 })
             }),
@@ -1269,34 +1493,33 @@ impl Film {
             clock: event.clock,
             subject: event.subject.clone(),
             declared_at: event.at,
-            montage_frame: instant.montage_frame,
+            montage_frame: instant.montage_frame.get(),
             shot: instant.shot,
-            local_frame: instant.local_frame,
-            world_frame: instant.world_frame,
+            local_frame: instant.local_frame.get(),
+            world_frame: instant.world_frame.get(),
             declared_shot: event.shot.clone(),
             note: event.note.clone(),
         })
     }
 
-    /// Value of the rules clock at an assembly frame.
-    fn rule_clock(&self, clock: Clock, montage_frame: u32, world_frame: u32) -> u32 {
-        match clock {
-            Clock::World => world_frame,
-            Clock::Montage => montage_frame,
-        }
+    /// Value of the rules clock at a located frame, typed by clock
+    /// (SAI-046): the core never sees a bare integer whose clock is lost.
+    fn rule_clock(&self, clock: Clock, placement: &Placement) -> ClockValue {
+        clock.value(placement.montage(), placement.world())
     }
 
-    /// Failure reason of a frame under the rules, if it breaches.
+    /// Failure reason of a frame under the rules, if it breaches. The
+    /// declared-clock value crosses into the leaf rule as a primitive
+    /// position on that same clock — the single assessment boundary.
     fn failure_of(
         &self,
         rules: &FilmRules,
-        montage_frame: u32,
         placement: &Placement,
         m: &Measurement,
     ) -> Option<&'static str> {
         failure_at(
             m,
-            self.rule_clock(rules.clock, montage_frame, placement.world_frame),
+            self.rule_clock(rules.clock, placement).get(),
             rules.keep_hidden_until,
             rules.max_visible_before_pct,
             rules.show_from,
@@ -1310,17 +1533,19 @@ impl Film {
         self.shots.last().map_or(0, |s| s.end)
     }
 
-    /// Locates the assembly frame: shot, local frame and world.
-    pub fn locate(&self, frame: u32) -> Result<Placement, FilmError> {
+    /// The film document is the declared side of the pipeline.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Declared
+    }
+
+    /// Locates an assembly frame by its typed montage position: shot,
+    /// local frame and world frame (SAI-046 core timeline API).
+    pub fn locate_montage(&self, frame: MontageFrame) -> Result<Placement, FilmError> {
         for shot in &self.shots {
-            if let Some(local) = shot.local_of_montage(MontageFrame(frame))
+            if let Some(local) = shot.local_of_montage(frame)
                 && let Some(world) = shot.world_of_local(local)
             {
-                return Ok(Placement {
-                    shot: shot.clone(),
-                    local_frame: local.get(),
-                    world_frame: world.get(),
-                });
+                return Ok(Placement::new(shot.clone(), local, world));
             }
         }
         Err(FilmError::new(
@@ -1332,17 +1557,24 @@ impl Film {
         ))
     }
 
+    /// Locates the assembly frame: shot, local frame and world.
+    ///
+    /// Adapter surface for CLI/guide/lab callers that carry the v1
+    /// primitive position; the conversion to [`MontageFrame`] happens
+    /// here, once, and the typed core is [`Film::locate_montage`].
+    pub fn locate(&self, frame: u32) -> Result<Placement, FilmError> {
+        self.locate_montage(MontageFrame(frame))
+    }
+
     /// World view at an assembly frame. The camera advances with the shot's local
     /// frame; the subject and background follow the world clock, so the cut does not
     /// restart the world.
     fn view_of(&self, p: &Placement) -> View {
-        let frames = p.shot.end - p.shot.start;
+        let frames = p.shot.frame_count();
         let layout = Layout::puerto();
-        let montage_seconds = self
-            .time_at_frame(u64::from(p.shot.start + p.local_frame))
-            .to_f64() as f32;
+        let montage_seconds = self.time_at_frame(u64::from(p.montage().get())).to_f64() as f32;
         let mut view = View::with_layout_clock(
-            p.local_frame,
+            p.local().get(),
             frames,
             montage_seconds,
             p.shot.camera_end_cm,
@@ -1351,9 +1583,11 @@ impl Film {
         // The world clock belongs to the scene: the probe and background of that instant
         // are asked of it and the shot keeps them. The instant arrives from the exact
         // fraction; with no rational rate it coincides with the v1 calculation.
-        let world_seconds = self.time_at_world_frame(u64::from(p.world_frame)).to_f64() as f32;
+        let world_seconds = self
+            .time_at_world_frame(u64::from(p.world().get()))
+            .to_f64() as f32;
         let world = View::with_layout_clock(
-            p.world_frame,
+            p.world().get(),
             frames,
             world_seconds,
             p.shot.camera_end_cm,
@@ -1364,25 +1598,30 @@ impl Film {
         view
     }
 
-    /// Queries an assembly frame.
-    pub fn query(&self, frame: u32) -> Result<FrameQuery, FilmError> {
-        let p = self.locate(frame)?;
+    /// Queries an assembly frame by its typed montage position
+    /// (SAI-046 core API): locates, builds the view, measures and
+    /// judges that single frame under the declared rules, if any.
+    pub fn query_montage(&self, frame: MontageFrame) -> Result<FrameQuery, FilmError> {
+        let p = self.locate_montage(frame)?;
         let view = self.view_of(&p);
-        let m = measure_view(&view, p.world_frame as u16);
+        // `measure_view` labels the measurement on the v1 `u16` surface;
+        // the world position crosses as the label only, judging uses
+        // the typed placement above.
+        let m = measure_view(&view, p.world().get() as u16);
         let failure = match &self.rules {
-            Some(rules) => self.failure_of(rules, frame, &p, &m),
+            Some(rules) => self.failure_of(rules, &p, &m),
             None => None,
         };
-        let world_time_fraction = self.time_at_world_frame(u64::from(p.world_frame));
+        let world_time_fraction = self.time_at_world_frame(u64::from(p.world().get()));
         Ok(FrameQuery {
             schema: "saiakera.film.frame.v1",
             film: self.film.clone(),
             fps: self.fps,
             frame_rate: self.rate(),
             shot: p.shot.id.clone(),
-            local_frame: p.local_frame,
-            world_frame: p.world_frame,
-            montage_time: self.time_at_frame(u64::from(frame)),
+            local_frame: p.local().get(),
+            world_frame: p.world().get(),
+            montage_time: self.time_at_frame(u64::from(frame.get())),
             world_time_fraction,
             world_time: world_time_fraction.to_f64(),
             camera_end_cm: p.shot.camera_end_cm,
@@ -1393,69 +1632,50 @@ impl Film {
         })
     }
 
+    /// Queries an assembly frame.
+    ///
+    /// Adapter surface for CLI/guide/lab callers carrying the v1
+    /// primitive position; the typed core is [`Film::query_montage`].
+    pub fn query(&self, frame: u32) -> Result<FrameQuery, FilmError> {
+        self.query_montage(MontageFrame(frame))
+    }
+
     /// Geometric verdict of the assembly under declared rules.
     ///
     /// Each output frame is classified with the value of the clock declared in the
     /// rules: moving a cut does not shift a world window, but does an assembly one.
     /// Aesthetic notes are not consulted.
     fn evaluate_rules(&self, rules: &FilmRules) -> Result<FilmVerdict, FilmError> {
-        let mut verdict = FilmVerdict {
-            clock: rules.clock,
-            subject: self.subject.clone(),
-            passed: true,
-            failed_frames: 0,
-            first_failure: None,
-            hidden_max_pct: 0.,
-            reveal_min_pct: 100.,
-            reveal_starts: Vec::new(),
-        };
+        // Observation and assessment are distinct steps (SAI-046): this
+        // sweep only measures located frames; `assess_assembly` judges.
+        let mut observations = Vec::new();
         for montage_frame in 0..self.frames() {
-            let p = self.locate(montage_frame)?;
+            let p = self.locate_montage(MontageFrame(montage_frame))?;
             let view = self.view_of(&p);
-            let m = measure_view(&view, p.world_frame as u16);
-            let at = self.rule_clock(rules.clock, montage_frame, p.world_frame);
-            if at >= rules.show_from && !verdict.reveal_starts.iter().any(|r| r.shot == p.shot.id) {
-                verdict.reveal_starts.push(RevealStart {
-                    montage_frame,
-                    shot: p.shot.id.clone(),
-                    local_frame: p.local_frame,
-                    world_frame: p.world_frame,
-                });
-            }
-            let pct = m.pct().unwrap_or(0.);
-            if at < rules.keep_hidden_until {
-                verdict.hidden_max_pct = verdict.hidden_max_pct.max(pct);
-            }
-            if at >= rules.show_from {
-                verdict.reveal_min_pct = verdict.reveal_min_pct.min(pct);
-            }
-            if let Some(reason) = self.failure_of(rules, montage_frame, &p, &m) {
-                verdict.passed = false;
-                verdict.failed_frames += 1;
-                if verdict.first_failure.is_none() {
-                    verdict.first_failure = Some(FailurePoint {
-                        montage_frame,
-                        shot: p.shot.id.clone(),
-                        local_frame: p.local_frame,
-                        world_frame: p.world_frame,
-                        reason,
-                    });
-                }
-            }
+            let m = measure_view(&view, p.world().get() as u16);
+            observations.push(AssemblyFrameObservation {
+                montage: p.montage(),
+                shot: p.shot.id.clone(),
+                local: p.local(),
+                world: p.world(),
+                measurement: ShotMeasurement::from(m),
+            });
         }
-        Ok(verdict)
+        Ok(assess_assembly(&observations, rules, &self.subject))
     }
 
     /// Sample of the subject in an assembly frame, for continuity.
-    fn cut_sample(&self, montage_frame: u32) -> Result<CutSample, FilmError> {
-        let p = self.locate(montage_frame)?;
+    fn cut_sample(&self, montage_frame: MontageFrame) -> Result<CutSample, FilmError> {
+        let p = self.locate_montage(montage_frame)?;
         let view = self.view_of(&p);
-        let m = measure_view(&view, p.world_frame as u16);
+        let m = measure_view(&view, p.world().get() as u16);
+        // `CutSample::from_view` is the observation adapter: typed
+        // placement ends here, at its published primitive fields.
         Ok(CutSample::from_view(
-            montage_frame,
+            p.montage().get(),
             &p.shot.id,
-            p.local_frame as u16,
-            p.world_frame,
+            p.local().get() as u16,
+            p.world().get(),
             p.shot.camera_end_cm,
             &view,
             &m,
@@ -1470,12 +1690,12 @@ impl Film {
         to: &Shot,
     ) -> Result<CutContinuity, FilmError> {
         let before_prev = (from.end - from.start >= 2)
-            .then(|| self.cut_sample(from.end - 2))
+            .then(|| self.cut_sample(MontageFrame(from.end - 2)))
             .transpose()?;
-        let before_last = self.cut_sample(from.end - 1)?;
-        let after_first = self.cut_sample(to.start)?;
+        let before_last = self.cut_sample(MontageFrame(from.end - 1))?;
+        let after_first = self.cut_sample(MontageFrame(to.start))?;
         let after_next = (to.end - to.start >= 2)
-            .then(|| self.cut_sample(to.start + 1))
+            .then(|| self.cut_sample(MontageFrame(to.start + 1)))
             .transpose()?;
         Ok(assess_cut(
             before_prev,
@@ -1581,6 +1801,14 @@ pub enum FilmPatch {
         /// Measures independent checking must reproduce.
         expected: ExpectedMeasures,
     },
+}
+impl FilmPatch {
+    /// A patch document declares a repair proposal over evaluated
+    /// evidence; applying it additionally requires the caller's
+    /// approval inputs (see `Film::apply_film_patch`).
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Declared
+    }
 }
 
 /// Measures recomputed when applying a patch, to contrast them with the expected ones.
@@ -1779,6 +2007,77 @@ pub struct CheckReport {
     pub first_failure: Option<FailurePoint>,
 }
 
+/// Evaluated evidence of a repair candidate (SAI-046): why a camera
+/// candidate may or may not be proposed as a patch. Pure decision over
+/// evaluated inputs only — a declared visibility verdict and the
+/// assessed cut continuity. Raw displacements (their scalar product's
+/// sign) are inference over the samples: they explain a discard but
+/// are deliberately not an input here, so no inference can certify a
+/// candidate that the evaluated verdicts did not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepairEvidence {
+    /// Declared rules passed and the cut certifies: patchable.
+    Eligible,
+    /// No rules declared: there is no visibility evidence at all.
+    MissingRules,
+    /// Declared visibility rules were breached.
+    VisibilityFailed,
+    /// The assessed internal movement reverses across the cut.
+    DirectionInverted,
+    /// Continuity is indeterminate or otherwise not certified (missing
+    /// or covered samples, movement under threshold), even if the raw
+    /// displacements happen to keep their sense.
+    DirectionNotCertified,
+}
+impl RepairEvidence {
+    /// Only fully eligible evaluated evidence allows a patch proposal.
+    pub fn allows_patch(self) -> bool {
+        matches!(self, RepairEvidence::Eligible)
+    }
+}
+
+/// Eligibility of a repair candidate from evaluated evidence (SAI-046):
+/// visibility passed under declared rules (`None` when no rules are
+/// declared) and a certified cut. See [`RepairEvidence`].
+pub fn repair_evidence(
+    visibility_passed: Option<bool>,
+    continuity: &CutContinuity,
+) -> RepairEvidence {
+    match visibility_passed {
+        None => RepairEvidence::MissingRules,
+        Some(false) => RepairEvidence::VisibilityFailed,
+        Some(true) if !continuity.certified => {
+            if continuity.verdict == CutVerdict::Inverted {
+                RepairEvidence::DirectionInverted
+            } else {
+                RepairEvidence::DirectionNotCertified
+            }
+        }
+        Some(true) => RepairEvidence::Eligible,
+    }
+}
+
+/// Observation of a repair candidate for selection (SAI-046): the
+/// candidate's declared end plus its evaluated evidence. Buildable
+/// synthetically, so selection is testable without measuring anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RepairObservation {
+    pub end_cm: u16,
+    pub evidence: RepairEvidence,
+}
+
+/// Index of the eligible candidate closest to the current end (tie:
+/// smallest end), or `None` if no candidate is eligible. Pure
+/// decision over observations, like the planner's `select_candidate`.
+pub fn select_repair_candidate(current_cm: u16, candidates: &[RepairObservation]) -> Option<usize> {
+    candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.evidence.allows_patch())
+        .min_by_key(|(_, c)| (c.end_cm.abs_diff(current_cm), c.end_cm))
+        .map(|(i, _)| i)
+}
+
 /// Stable name of the continuity verdict.
 fn verdict_name(verdict: CutVerdict) -> &'static str {
     match verdict {
@@ -1804,6 +2103,9 @@ impl Film {
 
     /// Continuity rule applied when searching: the declared one or, failing that, keeping
     /// direction with the default threshold. The film report still shows only the declared rule.
+    /// Provenance note (SAI-046): the fallback is a search-local default,
+    /// not a declared rule — it can only make repair eligibility
+    /// stricter, and the report never presents it as declared.
     fn effective_continuity_rule(&self) -> ContinuityRule {
         self.continuity.unwrap_or(ContinuityRule {
             preserve_direction: true,
@@ -1823,7 +2125,7 @@ impl Film {
         &self,
         target_idx: usize,
         end_cm: u16,
-    ) -> Result<RepairCandidate, FilmError> {
+    ) -> Result<(RepairCandidate, RepairEvidence), FilmError> {
         let mut candidate_film = self.clone();
         candidate_film.shots[target_idx].camera_end_cm = end_cm;
         let verdict = match &candidate_film.rules {
@@ -1841,66 +2143,72 @@ impl Film {
             _ => None,
         };
         let visibility_passed = verdict.as_ref().map(|v| v.passed);
-        let eligible = visibility_passed == Some(true) && continuity.certified;
-        let (discard_code, discard_detail) = if eligible {
-            (None, None)
-        } else if self.rules.is_none() {
-            (
+        // Eligibility is the pure evaluated-evidence decision (SAI-046);
+        // the raw dot product below only explains the discard in prose.
+        let evidence = repair_evidence(visibility_passed, &continuity);
+        let eligible = evidence.allows_patch();
+        let (discard_code, discard_detail) = match evidence {
+            RepairEvidence::Eligible => (None, None),
+            RepairEvidence::MissingRules => (
                 Some("missing_rules"),
                 Some("sin reglas declaradas: no hay evidencia de visibilidad".to_string()),
-            )
-        } else if visibility_passed != Some(true) {
-            let detail = match verdict.as_ref().and_then(|v| v.first_failure.as_ref()) {
-                Some(f) => format!(
-                    "F{} en {} (local {}, mundo {}): {}",
-                    f.montage_frame, f.shot, f.local_frame, f.world_frame, f.reason
-                ),
-                None => "las reglas no se cumplen".to_string(),
-            };
-            (Some("visibility_failed"), Some(detail))
-        } else if continuity.verdict == CutVerdict::Inverted {
-            (
+            ),
+            RepairEvidence::VisibilityFailed => {
+                let detail = match verdict.as_ref().and_then(|v| v.first_failure.as_ref()) {
+                    Some(f) => format!(
+                        "F{} en {} (local {}, mundo {}): {}",
+                        f.montage_frame, f.shot, f.local_frame, f.world_frame, f.reason
+                    ),
+                    None => "las reglas no se cumplen".to_string(),
+                };
+                (Some("visibility_failed"), Some(detail))
+            }
+            RepairEvidence::DirectionInverted => (
                 Some("direction_inverted"),
                 Some("el desplazamiento interno posterior invierte al anterior".to_string()),
-            )
-        } else {
-            let reason = continuity.reason.unwrap_or("no_certified");
-            let raw = match raw_dot_px2 {
-                Some(dot) if dot < 0.0 => " con desplazamientos internos opuestos (dot<0)",
-                Some(_) => " con desplazamientos internos del mismo signo",
-                None => "",
-            };
-            (
-                Some("direction_not_certified"),
-                Some(format!(
-                    "continuidad {}: el corte no se certifica{raw}",
-                    reason
-                )),
-            )
+            ),
+            RepairEvidence::DirectionNotCertified => {
+                let reason = continuity.reason.unwrap_or("no_certified");
+                let raw = match raw_dot_px2 {
+                    Some(dot) if dot < 0.0 => " con desplazamientos internos opuestos (dot<0)",
+                    Some(_) => " con desplazamientos internos del mismo signo",
+                    None => "",
+                };
+                (
+                    Some("direction_not_certified"),
+                    Some(format!(
+                        "continuidad {}: el corte no se certifica{raw}",
+                        reason
+                    )),
+                )
+            }
         };
         let failed_frames = verdict.as_ref().map(|v| v.failed_frames);
         let reveal_min_pct = verdict.as_ref().map(|v| v.reveal_min_pct);
         let hidden_max_pct = verdict.as_ref().map(|v| v.hidden_max_pct);
         let first_failure = verdict.and_then(|v| v.first_failure);
-        Ok(RepairCandidate {
-            end_cm,
-            is_current: end_cm == self.shots[target_idx].camera_end_cm,
-            visibility_passed,
-            failed_frames,
-            first_failure,
-            reveal_min_pct,
-            hidden_max_pct,
-            continuity_verdict: verdict_name(continuity.verdict).to_string(),
-            continuity_reason: continuity.reason,
-            continuity_certified: continuity.certified,
-            displacement_before: continuity.displacement_before.map(RepairDisplacement::from),
-            displacement_after: continuity.displacement_after.map(RepairDisplacement::from),
-            raw_dot_px2,
-            eligible,
-            disposition: if eligible { "eligible" } else { "discarded" },
-            discard_code,
-            discard_detail,
-        })
+        Ok((
+            RepairCandidate {
+                end_cm,
+                is_current: end_cm == self.shots[target_idx].camera_end_cm,
+                visibility_passed,
+                failed_frames,
+                first_failure,
+                reveal_min_pct,
+                hidden_max_pct,
+                continuity_verdict: verdict_name(continuity.verdict).to_string(),
+                continuity_reason: continuity.reason,
+                continuity_certified: continuity.certified,
+                displacement_before: continuity.displacement_before.map(RepairDisplacement::from),
+                displacement_after: continuity.displacement_after.map(RepairDisplacement::from),
+                raw_dot_px2,
+                eligible,
+                disposition: if eligible { "eligible" } else { "discarded" },
+                discard_code,
+                discard_detail,
+            },
+            evidence,
+        ))
     }
 
     /// Searches a camera for the target shot without touching any other field: neither the
@@ -1943,15 +2251,23 @@ impl Film {
         }
         let current = self.shots[target_idx].camera_end_cm;
         let ends: BTreeSet<u16> = candidate_ends_cm.iter().copied().chain([current]).collect();
-        let mut candidates = ends
+        let evaluated = ends
             .into_iter()
             .map(|end| self.repair_candidate(target_idx, end))
             .collect::<Result<Vec<_>, _>>()?;
-        let chosen = candidates
+        let (mut candidates, evidences): (Vec<_>, Vec<_>) = evaluated.into_iter().unzip();
+        // Selection is the pure decision over observations (SAI-046):
+        // measuring/judging above produced candidates and evidence;
+        // choosing among them looks at nothing else.
+        let observations: Vec<RepairObservation> = candidates
             .iter()
-            .filter(|c| c.eligible)
-            .min_by_key(|c| (c.end_cm.abs_diff(current), c.end_cm))
-            .map(|c| c.end_cm);
+            .zip(&evidences)
+            .map(|(c, evidence)| RepairObservation {
+                end_cm: c.end_cm,
+                evidence: *evidence,
+            })
+            .collect();
+        let chosen = select_repair_candidate(current, &observations).map(|i| candidates[i].end_cm);
         let base_revision = self.revision();
         let (status, patch) = match chosen {
             None => ("conflict", None),
@@ -1999,10 +2315,10 @@ impl Film {
         let before = self.locate(self.shots[target_idx - 1].end - 1)?;
         let after = self.locate(self.shots[target_idx].start)?;
         let coords = |p: &Placement| FrameCoords {
-            montage_frame: p.shot.start + p.local_frame,
+            montage_frame: p.montage().get(),
             shot: p.shot.id.clone(),
-            local_frame: p.local_frame,
-            world_frame: p.world_frame,
+            local_frame: p.local().get(),
+            world_frame: p.world().get(),
         };
         let locked_shots: Vec<ShotId> = self
             .shots
@@ -3459,5 +3775,247 @@ mod tests {
         assert_eq!(f.shots[0].camera_end_m(), 2.0);
         assert_eq!(f.shots[1].camera_end_cm, 400);
         assert_eq!(f.shots[1].camera_end_m(), 4.0);
+    }
+
+    // --- SAI-046 seams: synthetic observation/assessment/repair, no rendering ---
+
+    fn synthetic_observation(
+        montage: u32,
+        shot: &str,
+        local: u32,
+        world: u32,
+        visible_px: u32,
+    ) -> AssemblyFrameObservation {
+        AssemblyFrameObservation {
+            montage: MontageFrame(montage),
+            shot: ShotId::from(shot),
+            local: LocalFrame(local),
+            world: WorldFrame(world),
+            measurement: ShotMeasurement {
+                isolated_px: 200_000,
+                visible_px,
+                clipped: false,
+                diagnostic: Diagnostic::Clear,
+                occlusion: None,
+            },
+        }
+    }
+
+    fn synthetic_rules() -> FilmRules {
+        FilmRules {
+            clock: Clock::World,
+            keep_hidden_until: 24,
+            max_visible_before_pct: 0,
+            show_from: 72,
+            min_visible_pct: 90,
+            min_screen_pct: 1,
+            note: None,
+        }
+    }
+
+    #[test]
+    fn synthetic_assembly_assessment_without_rendering() {
+        // A(0..60, world 0..) then B(montage 60.., world 20..): the world
+        // reveal at 72 falls on B local 52 / montage 112.
+        let subject = ActorId::from(PROBE_SUBJECT);
+        let clean = vec![
+            synthetic_observation(0, "A", 0, 0, 0),
+            synthetic_observation(1, "A", 1, 1, 0),
+            synthetic_observation(60, "B", 0, 20, 0),
+            synthetic_observation(112, "B", 52, 72, 200_000),
+        ];
+        let verdict = assess_assembly(&clean, &synthetic_rules(), &subject);
+        assert!(verdict.passed);
+        assert_eq!(verdict.failed_frames, 0);
+        assert_eq!(verdict.hidden_max_pct, 0.0);
+        assert_eq!(verdict.reveal_min_pct, 100.0);
+        assert_eq!(
+            verdict.reveal_starts,
+            vec![RevealStart {
+                montage_frame: 112,
+                shot: "B".into(),
+                local_frame: 52,
+                world_frame: 72,
+            }]
+        );
+        assert_eq!(verdict.provenance(), Provenance::Evaluated);
+        assert_eq!(clean[0].provenance(), Provenance::Measured);
+        assert_eq!(clean[0].measurement.provenance(), Provenance::Measured);
+        assert_eq!(synthetic_rules().provenance(), Provenance::Declared);
+
+        // Same positions, one early-revealed hidden frame: the failure
+        // is located on all three clocks without measuring anything.
+        let early = vec![
+            synthetic_observation(0, "A", 0, 0, 0),
+            synthetic_observation(1, "A", 1, 1, 100_000),
+            synthetic_observation(112, "B", 52, 72, 200_000),
+        ];
+        let verdict = assess_assembly(&early, &synthetic_rules(), &subject);
+        assert!(!verdict.passed);
+        assert_eq!(verdict.failed_frames, 1);
+        assert_eq!(verdict.hidden_max_pct, 50.0);
+        assert_eq!(
+            verdict.first_failure,
+            Some(FailurePoint {
+                montage_frame: 1,
+                shot: "A".into(),
+                local_frame: 1,
+                world_frame: 1,
+                reason: "early_reveal",
+            })
+        );
+    }
+
+    fn synthetic_continuity(
+        verdict: CutVerdict,
+        certified: bool,
+        reason: Option<&'static str>,
+    ) -> CutContinuity {
+        CutContinuity {
+            from_shot: "A".into(),
+            to_shot: "B".into(),
+            frame_before_cut: Some(59),
+            frame_after_cut: Some(60),
+            position_before_cut: None,
+            position_after_cut: None,
+            // Both internal displacements keep their sense (raw dot > 0):
+            // an inference that must not certify anything by itself.
+            displacement_before: Some(Displacement {
+                from_frame: 58,
+                to_frame: 59,
+                dx_px: 1.0,
+                dy_px: 0.0,
+                magnitude_px: 1.0,
+            }),
+            displacement_after: Some(Displacement {
+                from_frame: 60,
+                to_frame: 61,
+                dx_px: 1.0,
+                dy_px: 0.0,
+                magnitude_px: 1.0,
+            }),
+            threshold_px: CUT_DISPLACEMENT_THRESHOLD_PX,
+            direction_required: true,
+            verdict,
+            reason,
+            certified,
+            samples: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn repair_evidence_requires_evaluated_verdicts_not_raw_sense() {
+        let preserved = synthetic_continuity(CutVerdict::Preserved, true, None);
+        let inverted = synthetic_continuity(CutVerdict::Inverted, false, None);
+        let indeterminate =
+            synthetic_continuity(CutVerdict::Indeterminate, false, Some("below_threshold"));
+
+        assert_eq!(
+            repair_evidence(Some(true), &preserved),
+            RepairEvidence::Eligible
+        );
+        // Indeterminate with same-sense raw displacements: not eligible.
+        assert_eq!(
+            repair_evidence(Some(true), &indeterminate),
+            RepairEvidence::DirectionNotCertified
+        );
+        assert!(!RepairEvidence::DirectionNotCertified.allows_patch());
+        assert_eq!(
+            repair_evidence(Some(true), &inverted),
+            RepairEvidence::DirectionInverted
+        );
+        // No declared rules: no visibility evidence, whatever the cut says.
+        assert_eq!(
+            repair_evidence(None, &preserved),
+            RepairEvidence::MissingRules
+        );
+        // Failed visibility dominates even a preserved cut.
+        assert_eq!(
+            repair_evidence(Some(false), &preserved),
+            RepairEvidence::VisibilityFailed
+        );
+        assert_eq!(preserved.provenance(), Provenance::Evaluated);
+    }
+
+    #[test]
+    fn synthetic_repair_selection_picks_closest_eligible() {
+        let candidates = [
+            RepairObservation {
+                end_cm: 450,
+                evidence: RepairEvidence::DirectionNotCertified,
+            },
+            RepairObservation {
+                end_cm: 550,
+                evidence: RepairEvidence::Eligible,
+            },
+            RepairObservation {
+                end_cm: 500,
+                evidence: RepairEvidence::Eligible,
+            },
+        ];
+        // The closest end overall (450) is ineligible; 500 wins among eligible.
+        let chosen = select_repair_candidate(400, &candidates).expect("eligible candidate");
+        assert_eq!(candidates[chosen].end_cm, 500);
+        // Tie on distance: the smallest end wins.
+        let tied = [
+            RepairObservation {
+                end_cm: 500,
+                evidence: RepairEvidence::Eligible,
+            },
+            RepairObservation {
+                end_cm: 300,
+                evidence: RepairEvidence::Eligible,
+            },
+        ];
+        assert_eq!(
+            tied[select_repair_candidate(400, &tied).unwrap()].end_cm,
+            300
+        );
+        // Nothing eligible: no selection (a conflict, never a guess).
+        assert_eq!(select_repair_candidate(400, &candidates[..1]), None);
+        assert_eq!(select_repair_candidate(400, &[]), None);
+    }
+
+    #[test]
+    fn typed_timeline_core_and_primitive_adapters_agree() {
+        let f = film();
+        // Typed core and primitive adapter locate the same frame.
+        let typed = f.locate_montage(MontageFrame(60)).unwrap();
+        let adapter = f.locate(60).unwrap();
+        assert_eq!(typed.montage(), MontageFrame(60));
+        assert_eq!(typed.local(), LocalFrame(0));
+        assert_eq!(typed.world(), WorldFrame(60));
+        assert_eq!(adapter.montage(), typed.montage());
+        assert_eq!(adapter.local_frame, typed.local_frame);
+        assert_eq!(adapter.world_frame, typed.world_frame);
+        // Query likewise, F59/F60 across the cut.
+        let a59 = f.query_montage(MontageFrame(59)).unwrap();
+        assert_eq!(
+            (a59.shot.as_str(), a59.local_frame, a59.world_frame),
+            ("A", 59, 59)
+        );
+        assert_eq!(a59.measurement.provenance(), Provenance::Measured);
+
+        // ClockValue keeps the declared clock attached to the position.
+        let world = Clock::World.value(MontageFrame(112), WorldFrame(72));
+        assert_eq!(world.clock(), Clock::World);
+        assert_eq!(world.get(), 72);
+        assert_eq!(world.world(), Some(WorldFrame(72)));
+        assert_eq!(world.montage(), None);
+        let montage = Clock::Montage.value(MontageFrame(112), WorldFrame(72));
+        assert_eq!(montage.clock(), Clock::Montage);
+        assert_eq!(montage.montage(), Some(MontageFrame(112)));
+
+        // Typed interval containment at the cut boundary, both clocks.
+        let b = &f.shots[1];
+        assert!(!b.montage_interval().contains_montage(MontageFrame(59)));
+        assert!(b.montage_interval().contains_montage(MontageFrame(60)));
+        assert!(b.world_interval().contains_world(WorldFrame(60)));
+        assert!(!b.world_interval().contains_world(WorldFrame(59)));
+        assert_eq!(
+            b.world_of_montage(MontageFrame(60)),
+            Some(WorldFrame(b.world_origin))
+        );
+        assert_eq!(f.provenance(), Provenance::Declared);
     }
 }
