@@ -568,6 +568,194 @@ fn run_glb(
     }
 }
 
+/// Corte por defecto del comando `ciego` (SAI-017): la frontera
+/// F576 de El paso (último fotograma incluido, F575). Otro ensayo
+/// exige `--corte` explícito alineado con su montaje; un corte
+/// desalineado lo rechaza la API (`cut_not_aligned`).
+const CIEGO_CORTE_DEFECTO: u32 = 576;
+
+/// Formatea segundos desde la época Unix como instante UTC
+/// ISO-8601 `AAAA-MM-DDTHH:MM:SSZ`, de ancho fijo: la comparación
+/// léxica de estos textos es la comparación cronológica, que es
+/// la que el protocolo ciego necesita (guardada ≤ entregada).
+fn formatear_instante_utc(segundos: u64) -> String {
+    let dias = (segundos / 86_400) as i64;
+    let resto = segundos % 86_400;
+    let (hora, minuto, segundo) = (resto / 3600, (resto % 3600) / 60, resto % 60);
+    // Civil desde días (algoritmo de Hinnant, época 1970-01-01).
+    let z = dias + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let anio_en_era = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let dia = doy - (153 * mp + 2) / 5 + 1;
+    let mes = if mp < 10 { mp + 3 } else { mp - 9 };
+    let anio = if mes <= 2 {
+        anio_en_era + 1
+    } else {
+        anio_en_era
+    };
+    format!("{anio:04}-{mes:02}-{dia:02}T{hora:02}:{minuto:02}:{segundo:02}Z")
+}
+
+/// Hora real UTC para el reloj que la CLI inyecta en la API ciega.
+/// El módulo `ciego` nunca lee el reloj del sistema: este es el
+/// único punto donde la pared pasa a ser un texto comparable.
+fn ahora_utc_iso8601() -> String {
+    let segundos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    formatear_instante_utc(segundos)
+}
+
+/// Banderas del comando `ciego` (SAI-017), ya separadas de los
+/// posicionales. La primera posición es la suboperación
+/// (`construir`, `resto`, `respuesta`, `entregar`, `comparar`);
+/// `--validate` lleva su propio directorio y no admite
+/// suboperación ni las demás banderas, como en `package`.
+struct CiegoFlags {
+    corte: Option<u32>,
+    vista: Option<render::Vista>,
+    instante: Option<String>,
+    procedencia_kind: Option<String>,
+    procedencia_desc: Option<String>,
+    validate: Option<PathBuf>,
+    positional: Vec<String>,
+}
+
+fn split_ciego(args: &[String]) -> Result<CiegoFlags, Box<dyn Error>> {
+    let mut flags = CiegoFlags {
+        corte: None,
+        vista: None,
+        instante: None,
+        procedencia_kind: None,
+        procedencia_desc: None,
+        validate: None,
+        positional: Vec::new(),
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        let mut take_value = |name: &str| -> Result<String, Box<dyn Error>> {
+            if let Some(value) = arg.strip_prefix(&format!("{name}=")) {
+                if value.is_empty() {
+                    return Err(format!("Falta el valor en {name}=VALOR").into());
+                }
+                return Ok(value.to_string());
+            }
+            i += 1;
+            args.get(i)
+                .cloned()
+                .ok_or_else(|| format!("Falta el valor de {name}").into())
+        };
+        match arg.as_str() {
+            _ if arg == "--corte" || arg.starts_with("--corte=") => {
+                if flags.corte.is_some() {
+                    return Err("La opción --corte solo puede aparecer una vez".into());
+                }
+                let valor = take_value("--corte")?;
+                flags.corte =
+                    Some(valor.parse::<u32>().map_err(|_| {
+                        format!("--corte debe ser un fotograma entero, no `{valor}`")
+                    })?);
+            }
+            _ if arg == "--vista" || arg.starts_with("--vista=") => {
+                if flags.vista.is_some() {
+                    return Err("La opción --vista solo puede aparecer una vez".into());
+                }
+                let valor = take_value("--vista")?;
+                flags.vista = Some(match valor.as_str() {
+                    "neutra" => render::Vista::Neutra,
+                    "noche-azul" => render::Vista::NocheAzul,
+                    _ => {
+                        return Err(
+                            format!("--vista debe ser neutra o noche-azul, no `{valor}`").into(),
+                        );
+                    }
+                });
+            }
+            _ if arg == "--instante" || arg.starts_with("--instante=") => {
+                if flags.instante.is_some() {
+                    return Err("La opción --instante solo puede aparecer una vez".into());
+                }
+                flags.instante = Some(take_value("--instante")?);
+            }
+            _ if arg == "--procedencia-kind" || arg.starts_with("--procedencia-kind=") => {
+                if flags.procedencia_kind.is_some() {
+                    return Err("La opción --procedencia-kind solo puede aparecer una vez".into());
+                }
+                flags.procedencia_kind = Some(take_value("--procedencia-kind")?);
+            }
+            _ if arg == "--procedencia-desc" || arg.starts_with("--procedencia-desc=") => {
+                if flags.procedencia_desc.is_some() {
+                    return Err("La opción --procedencia-desc solo puede aparecer una vez".into());
+                }
+                flags.procedencia_desc = Some(take_value("--procedencia-desc")?);
+            }
+            _ if arg == "--validate" || arg.starts_with("--validate=") => {
+                if flags.validate.is_some() {
+                    return Err("La opción --validate solo puede aparecer una vez".into());
+                }
+                flags.validate = Some(PathBuf::from(take_value("--validate")?));
+            }
+            _ if arg.starts_with("--") => {
+                return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+            }
+            _ => flags.positional.push(arg.clone()),
+        }
+        i += 1;
+    }
+    Ok(flags)
+}
+
+/// Procedencia declarada de un registro ciego. Por defecto nadie
+/// se declara humano en silencio: el kind es `sintetico` y la
+/// descripción lo dice; `humano` solo entra si el operador lo
+/// pasa explícito con `--procedencia-kind=humano`. La API valida
+/// clase y etiqueta (`invalid_provenance`).
+fn ciego_procedencia(flags: &CiegoFlags) -> modulos::ciego::Procedencia {
+    let kind = flags
+        .procedencia_kind
+        .clone()
+        .unwrap_or_else(|| "sintetico".to_string());
+    let descripcion = flags.procedencia_desc.clone().unwrap_or_else(|| {
+        if kind == "humano" {
+            "humano declarado por el operador via CLI ciego".to_string()
+        } else {
+            "sintetico por defecto de la CLI ciego (demo)".to_string()
+        }
+    });
+    modulos::ciego::Procedencia { kind, descripcion }
+}
+
+/// Apariencia de codificación del paquete ciego: la neutra sin
+/// efectos de siempre, o la noche azul por defecto de `modulos`
+/// (semilla 0, instante 0, niebla 0.35, agua simplificada).
+fn ciego_apariencia(flags: &CiegoFlags) -> Result<render::Apariencia, Box<dyn Error>> {
+    let apariencia = match flags.vista {
+        Some(render::Vista::NocheAzul) => render::Apariencia::noche(0, 0.0, 0.35),
+        _ => render::Apariencia::sin_efectos(),
+    };
+    apariencia.validar()?;
+    Ok(apariencia)
+}
+
+/// Lee el documento de ensayo de `construir`/`resto`; su contrato
+/// lo valida la API al construir (`invalid_scene` y afines).
+fn cargar_ensayo(ruta: &str) -> Result<modulos::ensayo::Ensayo, Box<dyn Error>> {
+    let bytes = fs::read(ruta).map_err(|e| format!("No se puede leer el ensayo {ruta}: {e}"))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| format!("El ensayo {ruta} no cumple el contrato: {e}").into())
+}
+
+/// Lee el texto libre de `respuesta`/`comparar` desde un fichero.
+fn leer_texto_ciego(ruta: &str, que: &str) -> Result<String, Box<dyn Error>> {
+    fs::read_to_string(ruta).map_err(|e| format!("No se puede leer {que} {ruta}: {e}").into())
+}
+
 fn clock_name(clock: film::Clock) -> &'static str {
     match clock {
         film::Clock::World => "world",
@@ -1016,7 +1204,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. La silueta renderizada del recurso sigue fuera de este comando (NOT_RUN)."
+            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] | ciego construir ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego comparar PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. La silueta renderizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modulos::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). construir ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; comparar PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador."
         );
         return Ok(true);
     }
@@ -1259,6 +1447,99 @@ fn run() -> Result<bool, Box<dyn Error>> {
         emit(&measure)?;
         return Ok(true);
     }
+    if command == "ciego" {
+        // SAI-017: paquete ciego y protocolo de captura. La CLI solo
+        // despacha a la API de `modulos::ciego` inyectando la hora
+        // real UTC como reloj; el informe va a stdout (0 éxito) y
+        // los errores del protocolo conservan su código estable en
+        // el JSON de error (1). `--validate` devuelve 0 si el
+        // paquete es válido y 2 si no (`valid:false`).
+        let flags = split_ciego(&args[1..])?;
+        if let Some(dir) = &flags.validate {
+            if !flags.positional.is_empty()
+                || flags.corte.is_some()
+                || flags.vista.is_some()
+                || flags.instante.is_some()
+                || flags.procedencia_kind.is_some()
+                || flags.procedencia_desc.is_some()
+            {
+                return Err(
+                    "ciego --validate PAQUETE no admite suboperación ni --corte/--vista/--instante/--procedencia-*"
+                        .into(),
+                );
+            }
+            let report = modulos::ciego::validar_paquete(dir)?;
+            let valid = report.valid;
+            emit(&report)?;
+            return Ok(valid);
+        }
+        let corte = flags.corte.unwrap_or(CIEGO_CORTE_DEFECTO);
+        let apariencia = ciego_apariencia(&flags)?;
+        let procedencia = ciego_procedencia(&flags);
+        let reloj = || ahora_utc_iso8601();
+        let pos = &flags.positional;
+        match pos.first().map(String::as_str) {
+            Some("construir") if pos.len() == 3 => {
+                let doc = cargar_ensayo(&pos[1])?;
+                let report =
+                    modulos::ciego::construir(&doc, Path::new(&pos[2]), corte, &apariencia)?;
+                emit(&report)?;
+                return Ok(true);
+            }
+            Some("resto") if pos.len() == 3 => {
+                let doc = cargar_ensayo(&pos[1])?;
+                let report = modulos::ciego::generar_revelacion(
+                    &doc,
+                    Path::new(&pos[2]),
+                    corte,
+                    &apariencia,
+                )?;
+                emit(&report)?;
+                return Ok(true);
+            }
+            Some("respuesta") if pos.len() == 3 => {
+                let texto = leer_texto_ciego(&pos[2], "la respuesta")?;
+                let report = modulos::ciego::guardar_respuesta(
+                    Path::new(&pos[1]),
+                    &texto,
+                    flags.instante.as_deref(),
+                    &procedencia,
+                    &reloj,
+                )?;
+                emit(&report)?;
+                return Ok(true);
+            }
+            Some("entregar") if pos.len() == 3 => {
+                let report = modulos::ciego::entregar_revelacion(
+                    Path::new(&pos[1]),
+                    Path::new(&pos[2]),
+                    &reloj,
+                )?;
+                emit(&report)?;
+                return Ok(true);
+            }
+            Some("comparar") if pos.len() == 3 => {
+                let texto = leer_texto_ciego(&pos[2], "la comparación")?;
+                let report = modulos::ciego::guardar_comparacion(
+                    Path::new(&pos[1]),
+                    &texto,
+                    flags.instante.as_deref(),
+                    &procedencia,
+                    &reloj,
+                )?;
+                emit(&report)?;
+                return Ok(true);
+            }
+            _ => {
+                return Err(
+                    "Uso de ciego: construir ENSAYO DESTINO | resto ENSAYO CUSTODIA.mp4 | \
+                     respuesta PAQUETE TEXTO.txt | entregar PAQUETE CUSTODIA.mp4 | \
+                     comparar PAQUETE TEXTO.txt | --validate PAQUETE. Prueba saiakera help"
+                        .into(),
+                );
+            }
+        }
+    }
     if matches!(command, "inspect" | "plan" | "check") {
         let (cache_dir, pos) = split_cache(&args[1..])?;
         let b: Brief = serde_json::from_slice(&fs::read(pos.first().ok_or("Falta la escena")?)?)?;
@@ -1366,12 +1647,19 @@ fn main() -> std::process::ExitCode {
                                     Some(t) => json!(t),
                                     None => match e.downcast_ref::<package::PackageError>() {
                                         Some(p) => json!(p),
-                                        None => match e.downcast_ref::<scene::glb::GlbError>() {
-                                            Some(g) => {
-                                                json!({"error": {"subject": g.subject, "code": g.code, "message": g.message}})
+                                        None => {
+                                            match e.downcast_ref::<modulos::ciego::CiegoError>() {
+                                                Some(c) => json!(c),
+                                                None => {
+                                                    match e.downcast_ref::<scene::glb::GlbError>() {
+                                                        Some(g) => {
+                                                            json!({"error": {"subject": g.subject, "code": g.code, "message": g.message}})
+                                                        }
+                                                        None => json!({"error": e.to_string()}),
+                                                    }
+                                                }
                                             }
-                                            None => json!({"error": e.to_string()}),
-                                        },
+                                        }
                                     },
                                 },
                             },
@@ -1705,5 +1993,76 @@ mod glb_wiring_tests {
             assert!(m.resource.is_none());
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod ciego_wiring_tests {
+    use super::*;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// SAI-017: el reloj de la CLI formatea UTC ISO-8601 de ancho
+    /// fijo; los instantes conocidos fijan el calendario civil.
+    #[test]
+    fn formatear_instante_utc_conoce_el_calendario() {
+        assert_eq!(formatear_instante_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            formatear_instante_utc(1_704_067_200),
+            "2024-01-01T00:00:00Z"
+        );
+        assert_eq!(
+            formatear_instante_utc(1_709_210_096),
+            "2024-02-29T12:34:56Z"
+        );
+        assert_eq!(
+            formatear_instante_utc(1_893_456_000),
+            "2030-01-01T00:00:00Z"
+        );
+        // El orden guardada ≤ entregada se decide leyendo el texto.
+        assert!(formatear_instante_utc(1_704_067_200) <= formatear_instante_utc(1_704_067_201));
+        assert!(ahora_utc_iso8601().ends_with('Z'));
+    }
+
+    /// SAI-017: las banderas se separan en ambas formas, el
+    /// defecto nunca declara humano y lo ajeno se rechaza.
+    #[test]
+    fn split_ciego_separa_banderas_y_defectos() {
+        let flags = split_ciego(&args(&["construir", "ensayo.json", "paquete"])).unwrap();
+        assert_eq!(
+            flags.positional,
+            args(&["construir", "ensayo.json", "paquete"])
+        );
+        assert_eq!(flags.corte, None);
+        let procedencia = ciego_procedencia(&flags);
+        assert_eq!(procedencia.kind, "sintetico");
+        assert!(procedencia.descripcion.contains("demo"));
+
+        let flags = split_ciego(&args(&[
+            "respuesta",
+            "paquete",
+            "texto.txt",
+            "--instante=minuto 0:12",
+            "--procedencia-kind",
+            "humano",
+        ]))
+        .unwrap();
+        assert_eq!(flags.instante.as_deref(), Some("minuto 0:12"));
+        let procedencia = ciego_procedencia(&flags);
+        assert_eq!(procedencia.kind, "humano");
+
+        let flags = split_ciego(&args(&["--validate", "paquete"])).unwrap();
+        assert_eq!(flags.validate, Some(PathBuf::from("paquete")));
+        assert!(flags.positional.is_empty());
+
+        let flags = split_ciego(&args(&["construir", "e.json", "p", "--corte=4"])).unwrap();
+        assert_eq!(flags.corte, Some(4));
+        assert!(split_ciego(&args(&["--corte="])).is_err());
+        assert!(split_ciego(&args(&["--corte", "x"])).is_err());
+        assert!(split_ciego(&args(&["--vista=otra"])).is_err());
+        assert!(split_ciego(&args(&["--corte=4", "--corte=8"])).is_err());
+        assert!(split_ciego(&args(&["--otra"])).is_err());
     }
 }
