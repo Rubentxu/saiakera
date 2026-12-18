@@ -55,7 +55,7 @@
 //! (NOT_RUN audio; la sincronía ejercitada es la temporal
 //! fotograma a fotograma de la tabla). Todo es local con
 //! FFmpeg/ffprobe externos: sin red, sin subida y sin biometría.
-use crate::recibida;
+use crate::received;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
@@ -171,7 +171,7 @@ fn io_err(message: impl Into<String>) -> EntornoError {
 fn invalid(message: impl Into<String>) -> EntornoError {
     EntornoError::new(INVALID_ARGUMENT, message)
 }
-fn from_recibida(e: recibida::RecibidaError) -> EntornoError {
+fn from_received(e: received::ReceivedError) -> EntornoError {
     EntornoError::new(e.code, e.message)
 }
 
@@ -525,7 +525,7 @@ pub fn measure_material(material: &Material) -> Result<MeasuredMaterial, Entorno
     }
     let (hash, bytes) = hash_file(&material.path)?;
     let probed = probe_clip(&material.path)?;
-    let frames = recibida::frame_fingerprints(&material.path).map_err(from_recibida)?;
+    let frames = received::frame_fingerprints(&material.path).map_err(from_received)?;
     Ok(MeasuredMaterial {
         file_name: file_name(&material.path),
         blake3: hash,
@@ -1921,8 +1921,8 @@ pub fn export_for_external_use(
             "La copia exportada no coincide con la huella del compuesto",
         )));
     }
-    let counted = recibida::frame_fingerprints(dest)
-        .map_err(|e| rollback(from_recibida(e)))?
+    let counted = received::frame_fingerprints(dest)
+        .map_err(|e| rollback(from_received(e)))?
         .len() as u32;
     if counted != report.verification.frames_output_counted {
         return Err(rollback(EntornoError::new(
@@ -2281,7 +2281,7 @@ mod tests {
         // Oráculo independiente: píxeles contra los arrays generados.
         let identity: Vec<usize> = (0..72).collect();
         assert_output_pixels(&dest, &source, &background, &identity);
-        assert_eq!(recibida::frame_fingerprints(&dest).unwrap().len(), 72);
+        assert_eq!(received::frame_fingerprints(&dest).unwrap().len(), 72);
 
         // El informe lateral cita procedencia y licencia.
         let sidecar = composition_path_for(&dest);
@@ -2553,7 +2553,7 @@ mod tests {
             .map(|e| e.source_frame as usize)
             .collect();
         assert_output_pixels(&dest, &source, &background, &mapping);
-        assert_eq!(recibida::frame_fingerprints(&dest).unwrap().len(), 72);
+        assert_eq!(received::frame_fingerprints(&dest).unwrap().len(), 72);
 
         let informe = read_json(&composition_path_for(&dest));
         assert_eq!(informe["correspondence"]["kind"], "declared");

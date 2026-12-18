@@ -50,7 +50,7 @@
 //! referencia red ni ningún proveedor.
 
 use crate::film::FrameRate;
-use crate::recibida;
+use crate::received;
 use crate::sound;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -138,7 +138,7 @@ fn io_err(message: impl Into<String>) -> MontajeError {
 fn invalid(message: impl Into<String>) -> MontajeError {
     MontajeError::new(INVALID_ARGUMENT, message)
 }
-fn from_recibida(e: recibida::RecibidaError) -> MontajeError {
+fn from_received(e: received::ReceivedError) -> MontajeError {
     MontajeError::new(e.code, e.message)
 }
 
@@ -292,11 +292,11 @@ impl ApprovedSource {
     /// huella y copia registrada salen de `recibida`, no de quien
     /// llama. El manifiesto del registro no se modifica.
     pub fn from_received_record(record_dir: &Path) -> Result<Self, MontajeError> {
-        let manifest = recibida::load_record(record_dir).map_err(from_recibida)?;
+        let manifest = received::load_record(record_dir).map_err(from_received)?;
         Ok(Self {
             kind: SourceKind::Recibida,
             identity: Some(manifest.identity),
-            path: record_dir.join(recibida::CLIP_NAME),
+            path: record_dir.join(received::CLIP_NAME),
             expected_blake3: Some(manifest.blake3),
         })
     }
@@ -431,7 +431,7 @@ pub fn measure_approved_source(candidate: &ApprovedSource) -> Result<MeasuredSou
         .clone()
         .unwrap_or_else(|| derived_identity(candidate.kind, &hash));
     let probed = probe_clip(&candidate.path)?;
-    let frames = recibida::frame_fingerprints(&candidate.path).map_err(from_recibida)?;
+    let frames = received::frame_fingerprints(&candidate.path).map_err(from_received)?;
     Ok(MeasuredSource {
         source: SourceRef {
             kind: candidate.kind,
@@ -1348,7 +1348,7 @@ pub fn review_junctions(
     manifest: &MontageManifest,
     shot: &str,
 ) -> Result<Vec<JunctionReport>, MontajeError> {
-    let fingerprints = recibida::frame_fingerprints(exported).map_err(from_recibida)?;
+    let fingerprints = received::frame_fingerprints(exported).map_err(from_received)?;
     if fingerprints.len() as u32 != manifest.total_frames {
         return Err(invalid(format!(
             "La exportación {} tiene {} fotogramas y el manifiesto declara {}; no se revisan uniones sobre otro conteo",
@@ -1366,7 +1366,7 @@ pub fn review_junctions(
     let mut out = Vec::new();
     let mut review = |from: &Segment, to: &Segment| {
         let before = to.start - 1;
-        let mae = recibida::fingerprint_distance(
+        let mae = received::fingerprint_distance(
             &fingerprints[before as usize],
             &fingerprints[to.start as usize],
         );
@@ -1376,19 +1376,19 @@ pub fn review_junctions(
                 "Fotogramas adyacentes idénticos (MAE {mae:.4}): el corte no introduce fotograma nuevo en {}→{}; revísese una posible duplicación",
                 from.shot, to.shot
             )
-        } else if mae >= recibida::DIVERGENCE_THRESHOLD {
+        } else if mae >= received::DIVERGENCE_THRESHOLD {
             format!(
                 "Salto de contenido en el corte {}→{} (MAE {mae:.4} ≥ umbral {}): fotograma nuevo a ambos lados, como corresponde a un corte directo",
                 from.shot,
                 to.shot,
-                recibida::DIVERGENCE_THRESHOLD
+                received::DIVERGENCE_THRESHOLD
             )
         } else {
             format!(
                 "Continuidad bajo el umbral en {}→{} (MAE {mae:.4} < {}): los fotogramas adyacentes se parecen casi como un avance dentro del plano",
                 from.shot,
                 to.shot,
-                recibida::DIVERGENCE_THRESHOLD
+                received::DIVERGENCE_THRESHOLD
             )
         };
         out.push(JunctionReport {
@@ -1397,7 +1397,7 @@ pub fn review_junctions(
             before_frame: before,
             after_frame: to.start,
             mae_adjacent: mae,
-            divergence_threshold: recibida::DIVERGENCE_THRESHOLD,
+            divergence_threshold: received::DIVERGENCE_THRESHOLD,
             identical_both_sides: identical,
             state: "revisada",
             note,
@@ -1800,8 +1800,8 @@ fn export_inner(
         let input_path = if needs_temp {
             let tmp_file = tmp_dir.join(format!("seg{i:02}.mp4"));
             normalize_segment(manifest, seg, &resolved[i], &tmp_file)?;
-            let counted = recibida::frame_fingerprints(&tmp_file)
-                .map_err(from_recibida)?
+            let counted = received::frame_fingerprints(&tmp_file)
+                .map_err(from_received)?
                 .len() as u32;
             if counted != seg.frames {
                 return Err(MontajeError::new(
@@ -1859,8 +1859,8 @@ fn export_inner(
         ],
         "Concatenando la exportación por copia de stream",
     )?;
-    let counted = recibida::frame_fingerprints(&tmp_final)
-        .map_err(from_recibida)?
+    let counted = received::frame_fingerprints(&tmp_final)
+        .map_err(from_received)?
         .len() as u32;
     if counted != manifest.total_frames {
         return Err(MontajeError::new(
@@ -2214,16 +2214,16 @@ mod tests {
         let candidate_file = gen_segment(&dir, "sustituta-s09.mp4", 72, 24, 256, 144, 170);
         let candidate_hash = hash_of(&candidate_file);
         let record_dir = dir.join("registro-s09");
-        let provenance = recibida::DeclaredProvenance {
+        let provenance = received::DeclaredProvenance {
             origin: "resultado local sintético SAI-035".to_string(),
             declared_by: "prueba-sai035".to_string(),
         };
-        let guide = recibida::GuideRef {
+        let guide = received::GuideRef {
             clip: fixture.seg_paths[8].clone(),
             manifest: None,
         };
         let imported =
-            recibida::import_received(&candidate_file, &record_dir, &provenance, &guide).unwrap();
+            received::import_received(&candidate_file, &record_dir, &provenance, &guide).unwrap();
         assert_eq!(imported.frames_counted, 72);
         let candidate = ApprovedSource::from_received_record(&record_dir).unwrap();
 
@@ -2270,7 +2270,7 @@ mod tests {
                 .contains("copiado sin recodificar")
         );
         // Conteo independiente: decodificar la exportación.
-        assert_eq!(recibida::frame_fingerprints(&dest).unwrap().len(), 960);
+        assert_eq!(received::frame_fingerprints(&dest).unwrap().len(), 960);
 
         // AC2: ambas uniones de S09, explícitas en el informe.
         assert_eq!(export.junctions.len(), 2);

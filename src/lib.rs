@@ -57,7 +57,7 @@ pub mod peticion;
 pub mod planner;
 pub mod presupuesto;
 pub mod publish;
-pub mod recibida;
+pub mod received;
 pub mod render;
 pub mod scene;
 pub mod sound;

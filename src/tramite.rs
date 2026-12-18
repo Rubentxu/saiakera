@@ -101,7 +101,7 @@ use crate::peticion::{CatalogoProveedor, PlanPeticion, Ritmo, Solicitud, Veredic
 use crate::presupuesto::{
     Importe, InformeComparacion, OfertaPresupuesto, SolicitudComparacion, comparar,
 };
-use crate::recibida::{DeclaredProvenance, GuideRef};
+use crate::received::{DeclaredProvenance, GuideRef};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -1980,13 +1980,13 @@ impl Tramite {
         };
         let destino = PathBuf::from(&self.estado.destino_recibida);
         let importado =
-            crate::recibida::import_received(Path::new(&fuente), &destino, &procedencia, &guia)
+            crate::received::import_received(Path::new(&fuente), &destino, &procedencia, &guia)
                 .map_err(|e| TramiteError::new(e.code, e.message))?;
         self.estado.recibida_identity = Some(importado.identity.clone());
         self.estado.recibida_blake3 = Some(importado.blake3.clone());
         self.estado.recibida_frames = Some(importado.frames_counted);
         self.estado.guide_identity = Some(importado.guide_identity.clone());
-        let comparado = crate::recibida::compare_record(&destino, &guia, None)
+        let comparado = crate::received::compare_record(&destino, &guia, None)
             .map_err(|e| TramiteError::new(e.code, e.message))?;
         self.estado.estado_comparador = Some(compared_status(&comparado));
         self.estado.primer_desvio =
@@ -2102,7 +2102,7 @@ impl Tramite {
     }
 }
 
-fn compared_status(report: &crate::recibida::CompareReport) -> String {
+fn compared_status(report: &crate::received::CompareReport) -> String {
     report.status.to_string()
 }
 
@@ -2419,7 +2419,7 @@ mod tests {
         );
         let recibida_id = informe.recibida_identity.clone().unwrap();
         assert_eq!(informe.recibida_blake3, Some(hash_de_bytes(&resultado)));
-        let manifest = crate::recibida::load_record(&dir.join("registro-recibida")).unwrap();
+        let manifest = crate::received::load_record(&dir.join("registro-recibida")).unwrap();
         assert_eq!(manifest.identity, recibida_id);
         assert_ne!(manifest.identity, manifest.guide.identity);
         assert_eq!(

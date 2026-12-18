@@ -17,7 +17,7 @@ use saiakera::package;
 use saiakera::peticion;
 use saiakera::planner;
 use saiakera::presupuesto;
-use saiakera::recibida;
+use saiakera::received;
 use saiakera::render;
 use saiakera::scene;
 use saiakera::sound;
@@ -1921,7 +1921,7 @@ const TRAMITE_DECLARACION_SCHEMA: &str = "saiakera.tramite-declaracion.v1";
 const TRAMITE_MAX_CONSULTAS: u32 = 10;
 
 /// Guía declarada del trámite: el clip y, si existe, su manifiesto
-/// público. `recibida::GuideRef` no es un documento JSON (es un
+/// público. `received::GuideRef` no es un documento JSON (es un
 /// par de rutas del módulo), así que la declaración lleva su
 /// propia forma y la CLI la traduce.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1933,7 +1933,7 @@ struct TramiteGuiaDeclarada {
 }
 
 /// Procedencia declarada de la toma recibida, con la misma
-/// salvedad que la guía: `recibida::DeclaredProvenance` no es un
+/// salvedad que la guía: `received::DeclaredProvenance` no es un
 /// documento JSON y la CLI traduce esta forma declarada.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2053,7 +2053,7 @@ fn tramite_entradas(
         vigencia: declaracion.vigencia,
         permiso_envio: declaracion.permiso_envio,
         credenciales_declaradas: declaracion.credenciales_declaradas,
-        guia: recibida::GuideRef {
+        guia: received::GuideRef {
             clip: tramite_ruta_resuelta(base, &declaracion.guia.clip),
             manifest: declaracion
                 .guia
@@ -2062,7 +2062,7 @@ fn tramite_entradas(
                 .map(|ruta| tramite_ruta_resuelta(base, ruta)),
         },
         destino_recibida: tramite_ruta_resuelta(base, &declaracion.destino_recibida),
-        procedencia: recibida::DeclaredProvenance {
+        procedencia: received::DeclaredProvenance {
             origin: declaracion.procedencia.origin,
             declared_by: declaracion.procedencia.declared_by,
         },
@@ -2315,8 +2315,8 @@ fn split_recibida(args: &[String]) -> Result<RecibidaFlags, Box<dyn Error>> {
 /// origen dice que la CLI no lo conoce y quien declara es el
 /// operador; `--procedencia-origen` y `--procedencia-declara`
 /// sustituyen ambos valores. La API valida que no sean vacíos.
-fn recibida_procedencia(flags: &RecibidaFlags) -> recibida::DeclaredProvenance {
-    recibida::DeclaredProvenance {
+fn recibida_procedencia(flags: &RecibidaFlags) -> received::DeclaredProvenance {
+    received::DeclaredProvenance {
         origin: flags
             .procedencia_origen
             .clone()
@@ -2331,7 +2331,7 @@ fn recibida_procedencia(flags: &RecibidaFlags) -> recibida::DeclaredProvenance {
 /// Referencia a la guía de `recibida`: el MP4 pedido y su
 /// manifiesto público, explícito con `--guia-manifiesto` o el
 /// hermano `<guia>.manifest.json` que publica `guide` si existe.
-fn recibida_guia(clip: &str, manifiesto: Option<&PathBuf>) -> recibida::GuideRef {
+fn recibida_guia(clip: &str, manifiesto: Option<&PathBuf>) -> received::GuideRef {
     let clip = PathBuf::from(clip);
     let manifest = manifiesto.cloned().or_else(|| {
         let sibling = match clip.file_stem() {
@@ -2340,7 +2340,7 @@ fn recibida_guia(clip: &str, manifiesto: Option<&PathBuf>) -> recibida::GuideRef
         };
         sibling.exists().then_some(sibling)
     });
-    recibida::GuideRef { clip, manifest }
+    received::GuideRef { clip, manifest }
 }
 
 /// Banderas admitidas por suboperación de `recibida`: las ajenas
@@ -4187,7 +4187,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
             ("importar", 4) => {
                 let guia = recibida_guia(&pos[1], flags.guia_manifiesto.as_ref());
                 let procedencia = recibida_procedencia(&flags);
-                let report = recibida::import_received(
+                let report = received::import_received(
                     Path::new(&pos[2]),
                     Path::new(&pos[3]),
                     &procedencia,
@@ -4199,14 +4199,14 @@ fn run() -> Result<bool, Box<dyn Error>> {
             ("comparar", 3) => {
                 let guia = recibida_guia(&pos[1], flags.guia_manifiesto.as_ref());
                 let annotation = match &flags.anotacion {
-                    Some(ruta) => Some(recibida::load_annotation(ruta)?),
+                    Some(ruta) => Some(received::load_annotation(ruta)?),
                     None => None,
                 };
                 let destino = Path::new(&pos[2]);
                 let report = if destino.is_dir() {
-                    recibida::compare_record(destino, &guia, annotation.as_ref())?
+                    received::compare_record(destino, &guia, annotation.as_ref())?
                 } else {
-                    recibida::compare_clips(&guia, destino, annotation.as_ref())?
+                    received::compare_clips(&guia, destino, annotation.as_ref())?
                 };
                 emit(&report)?;
                 return Ok(true);
@@ -4217,10 +4217,10 @@ fn run() -> Result<bool, Box<dyn Error>> {
                     .clase
                     .as_deref()
                     .ok_or("recibida clasificar exige --clase=CLASE")?;
-                let kind = recibida::DeviationKind::parse(clase)?;
+                let kind = received::DeviationKind::parse(clase)?;
                 let record = Path::new(&pos[1]);
-                let report = recibida::compare_record(record, &guia, None)?;
-                let out = recibida::classify(
+                let report = received::compare_record(record, &guia, None)?;
+                let out = received::classify(
                     record,
                     &report,
                     kind,
@@ -4236,20 +4236,20 @@ fn run() -> Result<bool, Box<dyn Error>> {
                     .as_deref()
                     .unwrap_or("rechazo registrado via CLI recibida");
                 let record = Path::new(&pos[1]);
-                let report = recibida::compare_record(record, &guia, None)?;
-                let out = recibida::reject(record, &report, motivo)?;
+                let report = received::compare_record(record, &guia, None)?;
+                let out = received::reject(record, &report, motivo)?;
                 emit(&out)?;
                 return Ok(true);
             }
             ("visor", 4) => {
                 let guia = recibida_guia(&pos[2], flags.guia_manifiesto.as_ref());
                 let record = Path::new(&pos[1]);
-                let report = recibida::compare_record(record, &guia, None)?;
-                let previous = recibida::previous_take(record)?;
-                let out = recibida::write_viewer(
+                let report = received::compare_record(record, &guia, None)?;
+                let previous = received::previous_take(record)?;
+                let out = received::write_viewer(
                     Path::new(&pos[3]),
                     &guia.clip,
-                    &record.join(recibida::CLIP_NAME),
+                    &record.join(received::CLIP_NAME),
                     &report,
                     &previous,
                 )?;
@@ -4257,7 +4257,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 return Ok(true);
             }
             ("previo", 2) => {
-                emit(&recibida::previous_take(Path::new(&pos[1]))?)?;
+                emit(&received::previous_take(Path::new(&pos[1]))?)?;
                 return Ok(true);
             }
             _ => return Err(usage.into()),
@@ -4613,7 +4613,7 @@ fn main() -> std::process::ExitCode {
                                                             {
                                                                 Some(p) => json!(p),
                                                                 None => match e
-                                                                    .downcast_ref::<recibida::RecibidaError>()
+                                                                    .downcast_ref::<received::ReceivedError>()
                                                                 {
                                                                     Some(r) => json!(r),
                                                                     None => match e

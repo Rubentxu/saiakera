@@ -1,44 +1,44 @@
-//! Toma recibida: importar un clip generado o externo y compararlo con
-//! la guía (SAI-034).
+//! Received take: importing a generated or external clip and comparing it with
+//! the guide (SAI-034).
 //!
-//! El nombre sigue el vocabulario del proyecto: una *toma* es la pieza
-//! de `tomas`, y *recibida* la distingue de la guía y del almacén sin
-//! inventar un término nuevo. El cableado CLI vive en `main.rs`
-//! (comando `recibida`): importar, comparar, clasificar,
-//! rechazar, visor y previo despachan a esta API sin cambiar
-//! su superficie.
+//! The name follows the project vocabulary: a *take* is the piece
+//! of `takes`, and *received* distinguishes it from the guide and the store without
+//! inventing a new term. The CLI wiring lives in `main.rs`
+//! (command `received`): import, compare, classify,
+//! reject, viewer and previous dispatch to this API without changing
+//! its surface.
 //!
-//! Importar registra el clip con identidad y huella propias (distintas
-//! de la guía) y metadatos medidos contando fotogramas decodificados,
-//! nunca copiando el `nb_frames` declarado por el contenedor. Nunca
-//! muta la guía ni el fichero de origen: se copia a un directorio
-//! nuevo y el destino ocupado se rechaza sin tocarlo.
+//! Importing registers the clip with its own identity and hash (distinct
+//! from the guide's) and metadata measured by counting decoded frames,
+//! never copying the container-declared `nb_frames`. It never
+//! mutates the guide nor the source file: it copies to a new directory
+//! and an occupied destination is rejected untouched.
 //!
-//! La comparación es mecánica y acotada: huella por fotograma en
-//! gris 48x27 (media por bloques con `scale=...:flags=area`) y
-//! distancia MAE entre huellas. Umbral declarado
-//! [`DIVERGENCE_THRESHOLD`] con margen de resincronización
-//! [`RESYNC_MARGIN`]. En el material sintético de puerto medido para
-//! fijarlo, un re-encode a crf 28 da MAE máximo 0,78 y a crf 18
-//! máximo 0,28 sobre esa huella, frente a una mediana de 1,44 entre
-//! fotogramas adyacentes de la guía; el orden «el mismo índice está
-//! más cerca que el siguiente» se cumple en los 119 pares del control.
-//! No hay detector universal: el alcance válido es el que demuestran
-//! las pruebas sintéticas. Un re-encode más agresivo, un recorte o un
-//! cambio de encuadre pueden parecer contenido distinto, y dos
-//! fotogramas adyacentes casi iguales pueden no separarse.
+//! The comparison is mechanical and bounded: per-frame fingerprint in
+//! 48x27 gray (block mean with `scale=...:flags=area`) and
+//! MAE distance between fingerprints. Declared threshold
+//! [`DIVERGENCE_THRESHOLD`] with resynchronization margin
+//! [`RESYNC_MARGIN`]. In the synthetic Puerto material measured to
+//! fix it, a crf 28 re-encode gives max MAE 0.78 and crf 18
+//! max 0.28 on that fingerprint, against a median of 1.44 between
+//! adjacent guide frames; the order "the same index is
+//! closer than the next one" holds in all 119 control pairs.
+//! There is no universal detector: the valid scope is what the
+//! synthetic tests demonstrate. A more aggressive re-encode, a crop
+//! or a framing change may look like different content, and two
+//! nearly identical adjacent frames may not separate.
 //!
-//! El veredicto semántico nunca se hereda del ensayo geométrico: el
-//! código de comparación no depende de `diagnose`, `planner`, `scene`
-//! ni del render (solo la generación sintética de las pruebas usa el
-//! render existente para fabricar fotogramas, y la comparación lee
-//! los MP4 resultantes), no tiene campo `passed` y el informe no
-//! copia ningún veredicto de la guía. Sin
-//! anotación el estado es `pendiente_inspeccion`; la anotación es un
-//! registro independiente firmado por quien observa (qué se esperaba
-//! ver frente a qué se ve) y se comprueba si su fotograma coincide
-//! con el primer desvío mecánico. Rechazar una toma recibida escribe
-//! solo un registro local: en este módulo no existe ningún camino
+//! The semantic verdict is never inherited from the geometric rehearsal: the
+//! comparison code does not depend on `diagnose`, `planner`, `scene`
+//! nor the render (only synthetic test generation uses the existing
+//! render to fabricate frames, and the comparison reads the resulting MP4s),
+//! it has no `passed` field and the report copies no verdict from the
+//! guide. Without an annotation the state is `pendiente_inspeccion`; the annotation is an
+//! independent record signed by whoever observes (what was expected
+//! to be seen versus what is seen) and is checked if its frame coincides
+//! with the first mechanical divergence. Rejecting a received take writes
+//! only a local record: in this module there is no path at all
+//! that generates a new take when classifying or rejecting.
 //! que genere una toma nueva al clasificar o rechazar.
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -50,72 +50,72 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Identificador del manifiesto de la toma recibida importada.
+/// Identifier of the imported received-take manifest.
 pub const SCHEMA: &str = "saiakera.recibida.v1";
-/// Versión del manifiesto que este código escribe y acepta.
+/// Version of the manifest this code writes and accepts.
 pub const VERSION: u32 = 1;
-/// Identificador del informe de comparación guía frente a recibida.
+/// Identifier of the guide-versus-received comparison report.
 pub const COMPARE_SCHEMA: &str = "saiakera.recibida-compare.v1";
-/// Identificador de la anotación independiente de observación.
+/// Identifier of the independent observation annotation.
 pub const ANNOTATION_SCHEMA: &str = "saiakera.recibida-annotation.v1";
-/// Identificador del registro local de clasificación de un desvío.
+/// Identifier of the local classification record of a divergence.
 pub const CLASSIFICATION_SCHEMA: &str = "saiakera.recibida-classification.v1";
-/// Identificador del registro local de rechazo de una toma recibida.
+/// Identifier of the local rejection record of a received take.
 pub const REJECTION_SCHEMA: &str = "saiakera.recibida-rejection.v1";
-/// El destino ya existe y no se toca.
+/// The destination already exists and is not touched.
 pub const DESTINATION_EXISTS: &str = "destination_exists";
-/// Los argumentos no son utilizables.
+/// The arguments are not usable.
 pub const INVALID_ARGUMENT: &str = "invalid_argument";
-/// El manifiesto de la toma recibida no se puede leer o no cumple el contrato.
+/// The received-take manifest cannot be read or does not match the contract.
 pub const INVALID_MANIFEST: &str = "invalid_manifest";
-/// La anotación no se puede leer o no cumple el contrato.
+/// The annotation cannot be read or does not match the contract.
 pub const INVALID_ANNOTATION: &str = "invalid_annotation";
-/// Una huella no coincide con la registrada: la pieza cambió.
+/// A fingerprint does not match the registered one: the piece changed.
 pub const HASH_MISMATCH: &str = "hash_mismatch";
-/// No se puede lanzar el decodificador externo.
+/// The external decoder cannot be launched.
 pub const DECODER_UNAVAILABLE: &str = "decoder_unavailable";
-/// No se puede medir el clip con la sonda externa.
+/// The clip cannot be measured with the external probe.
 pub const PROBE_UNAVAILABLE: &str = "probe_unavailable";
-/// Fallo de entrada/salida al importar o registrar.
+/// I/O failure when importing or registering.
 pub const IO_ERROR: &str = "io_error";
 
-/// Ancho de la huella por fotograma, en píxeles de gris.
+/// Width of the per-frame fingerprint, in gray pixels.
 pub const FP_W: usize = 48;
-/// Alto de la huella por fotograma, en píxeles de gris.
+/// Height of the per-frame fingerprint, in gray pixels.
 pub const FP_H: usize = 27;
-/// Bytes de una huella (`FP_W * FP_H`, en gris de 8 bits).
+/// Bytes of a fingerprint (`FP_W * FP_H`, in 8-bit gray).
 pub const FP_BYTES: usize = FP_W * FP_H;
-/// Umbral declarado de MAE (0..255) sobre la huella 48x27 a partir del
-/// cual un fotograma alineado cuenta como divergente.
+/// Declared MAE threshold (0..255) on the 48x27 fingerprint from which
+/// an aligned frame counts as divergent.
 pub const DIVERGENCE_THRESHOLD: f64 = 1.0;
-/// Margen mínimo con el que el mejor fotograma vecino debe ganar al
-/// alineado para contar como resincronización (desfase temporal).
+/// Minimum margin by which the best neighboring frame must beat the
+/// aligned one to count as resynchronization (temporal drift).
 pub const RESYNC_MARGIN: f64 = 0.20;
-/// Fotogramas iniciales que se usan para detectar un inicio desplazado.
+/// Initial frames used to detect a shifted start.
 pub const SHIFT_WINDOW: usize = 20;
-/// Desplazamiento inicial máximo, en fotogramas, que se sabe buscar.
+/// Maximum initial shift, in frames, that is known to be searched.
 pub const SHIFT_MAX: i64 = 12;
-/// Vecinos que se prueban al resincronizar tras un primer desvío.
+/// Neighbors tried when resynchronizing after a first divergence.
 pub const RESYNC_MAX_DELTA: i64 = 3;
 
-/// Nombre del manifiesto dentro del registro importado.
+/// Name of the manifest inside the imported record.
 pub const MANIFEST_NAME: &str = "recibida.json";
-/// Nombre de la copia del clip dentro del registro importado.
+/// Name of the clip copy inside the imported record.
 pub const CLIP_NAME: &str = "recibida.mp4";
-/// Nombre del registro local de clasificación.
+/// Name of the local classification record.
 pub const CLASSIFICATION_NAME: &str = "clasificacion.json";
-/// Nombre del registro local de rechazo.
+/// Name of the local rejection record.
 pub const REJECTION_NAME: &str = "rechazo.json";
 
-/// Error de la toma recibida con código estable para el cliente.
+/// Received-take error with a stable code for the client.
 #[derive(Debug, Clone)]
-pub struct RecibidaError {
-    /// Código estable, legible sin interpretar texto humano.
+pub struct ReceivedError {
+    /// Stable code, readable without interpreting human text.
     pub code: &'static str,
-    /// Explicación para la persona que lee el error.
+    /// Explanation for the person reading the error.
     pub message: String,
 }
-impl RecibidaError {
+impl ReceivedError {
     fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -123,13 +123,13 @@ impl RecibidaError {
         }
     }
 }
-impl fmt::Display for RecibidaError {
+impl fmt::Display for ReceivedError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.code, self.message)
     }
 }
-impl Error for RecibidaError {}
-impl Serialize for RecibidaError {
+impl Error for ReceivedError {}
+impl Serialize for ReceivedError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct Body<'a> {
@@ -150,29 +150,25 @@ impl Serialize for RecibidaError {
     }
 }
 
-fn io_err(message: impl Into<String>) -> RecibidaError {
-    RecibidaError::new(IO_ERROR, message)
+fn io_err(message: impl Into<String>) -> ReceivedError {
+    ReceivedError::new(IO_ERROR, message)
 }
-fn invalid(message: impl Into<String>) -> RecibidaError {
-    RecibidaError::new(INVALID_ARGUMENT, message)
+fn invalid(message: impl Into<String>) -> ReceivedError {
+    ReceivedError::new(INVALID_ARGUMENT, message)
 }
 
-/// Huella Blake3 del contenido completo de un fichero, con su tamaño.
-fn hash_file(path: &Path) -> Result<(String, u64), RecibidaError> {
-    let bytes = fs::read(path).map_err(|e| {
-        io_err(format!(
-            "No se puede leer {} para sellarlo: {e}",
-            path.display()
-        ))
-    })?;
+/// Blake3 hash of the full content of a file, with its size.
+fn hash_file(path: &Path) -> Result<(String, u64), ReceivedError> {
+    let bytes = fs::read(path)
+        .map_err(|e| io_err(format!("Cannot read {} to hash it: {e}", path.display())))?;
     Ok((
         blake3::hash(&bytes).to_hex().to_string(),
         bytes.len() as u64,
     ))
 }
 
-/// Identidad de la guía en este registro: espacio de nombres propio
-/// sobre su huella de contenido, para no confundirla con la recibida.
+/// Identity of the guide in this record: its own namespace
+/// over its content hash, so it is not confused with the received one.
 fn guide_identity(content_hash: &str) -> String {
     let mut h = blake3::Hasher::new();
     h.update(b"saiakera:guide-ref:v1\0");
@@ -180,9 +176,9 @@ fn guide_identity(content_hash: &str) -> String {
     h.finalize().to_hex().to_string()
 }
 
-/// Identidad propia de la toma recibida: su contenido, la guía contra
-/// la que se registró y su procedencia declarada. Distinta de la
-/// identidad de la guía aunque el contenido se pareciera.
+/// Own identity of the received take: its content, the guide it was
+/// registered against and its declared provenance. Distinct from the
+/// guide identity even if the content looked alike.
 fn received_identity(content_hash: &str, guide_hash: &str, origin: &str) -> String {
     let mut h = blake3::Hasher::new();
     h.update(b"saiakera:recibida-identity:v1\0");
@@ -194,136 +190,140 @@ fn received_identity(content_hash: &str, guide_hash: &str, origin: &str) -> Stri
     h.finalize().to_hex().to_string()
 }
 
-/// Solo el nombre del fichero, nunca una ruta de máquina, en los informes.
+/// Only the file name, never a machine path, in reports.
 fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// Procedencia declarada de la toma recibida, aportada por quien importa.
+/// Declared provenance of the received take, supplied by whoever imports.
 #[derive(Clone, Debug)]
 pub struct DeclaredProvenance {
-    /// De dónde dice venir el clip (por ejemplo, un generador externo).
+    /// Where the clip says it comes from (for example, an external generator).
     pub origin: String,
-    /// Quién lo declara; nadie se auto-declara en silencio.
+    /// Who declares it; nobody self-declares silently.
     pub declared_by: String,
 }
 impl DeclaredProvenance {
-    fn validate(&self) -> Result<(), RecibidaError> {
+    fn validate(&self) -> Result<(), ReceivedError> {
         if self.origin.trim().is_empty() {
-            return Err(invalid("La procedencia declarada exige un origen no vacío"));
+            return Err(invalid(
+                "The declared provenance requires a non-empty origin",
+            ));
         }
         if self.declared_by.trim().is_empty() {
-            return Err(invalid("La procedencia declarada exige quién la declara"));
+            return Err(invalid("The declared provenance requires who declares it"));
         }
         Ok(())
     }
 }
 
-/// Referencia a la guía de comparación: su clip y, si existe, su
-/// manifiesto público (`guide.manifest.json`), del que se leen los
-/// tiempos declarados sin depender de la geometría del ensayo.
+/// Reference to the comparison guide: its clip and, if it exists, its
+/// public manifest (`guide.manifest.json`), from which the declared
+/// times are read without depending on the rehearsal geometry.
 #[derive(Clone, Debug)]
 pub struct GuideRef {
-    /// Ruta local del MP4 de la guía.
+    /// Local path of the guide MP4.
     pub clip: PathBuf,
-    /// Ruta local del manifiesto de la guía, si se publica con ella.
+    /// Local path of the guide manifest, if published with it.
     pub manifest: Option<PathBuf>,
 }
 
-/// Metadatos medidos de un clip: contados decodificando, no declarados.
+/// Measured metadata of a clip: counted by decoding, not declared.
 #[derive(Clone, Debug, Serialize)]
 pub struct MeasuredClip {
-    /// Ancho en píxeles según la sonda.
+    /// Width in pixels according to the probe.
     pub width: u32,
-    /// Alto en píxeles según la sonda.
+    /// Height in pixels according to the probe.
     pub height: u32,
-    /// Numerador de los fotogramas por segundo medidos.
+    /// Numerator of the measured frames per second.
     pub fps_num: u32,
-    /// Denominador de los fotogramas por segundo medidos.
+    /// Denominator of the measured frames per second.
     pub fps_den: u32,
-    /// Fotogramas por segundo medidos, como número.
+    /// Measured frames per second, as a number.
     pub fps: f64,
-    /// Fotogramas contados decodificando el clip completo.
+    /// Frames counted by decoding the full clip.
     pub frames_counted: u32,
-    /// Duración en segundos: fotogramas contados entre fps medidos.
+    /// Duration in seconds: counted frames between measured fps.
     pub duration_seconds: f64,
-    /// Huella Blake3 del contenido del fichero.
+    /// Blake3 hash of the file content.
     pub blake3: String,
-    /// Tamaño en bytes del fichero.
+    /// Size of the file in bytes.
     pub bytes: u64,
-    /// Solo el nombre del fichero, sin rutas de máquina.
+    /// Only the file name, without machine paths.
     pub file_name: String,
 }
 
-/// Anotación independiente de observación: qué se espera ver frente a
-/// qué se ve en un fotograma. La firma y la clase (`manual` o
-/// `declarada`) las aporta quien observa; este módulo no la infiere
-/// de ningún nombre de fichero ni de ninguna medida geométrica.
+/// Independent observation annotation: what is expected to be seen versus
+/// what is seen in a frame. The signature and the kind (`manual` or
+/// `declarada`) are supplied by whoever observes; this module infers neither
+/// from any file name nor from any geometric measure.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Annotation {
-    /// Debe ser la constante [`ANNOTATION_SCHEMA`].
+    /// Must be the constant [`ANNOTATION_SCHEMA`].
     pub schema: String,
-    /// Fotograma de la guía al que se refiere la observación.
+    /// Guide frame the observation refers to.
     pub frame: u32,
-    /// Qué se espera ver en ese fotograma.
+    /// What is expected to be seen in that frame.
     pub expected: String,
-    /// Qué se ve realmente en la toma recibida en ese fotograma.
+    /// What is actually seen in the received take in that frame.
     pub observed: String,
-    /// Quién firma la observación.
+    /// Who signs the observation.
     pub signed_by: String,
-    /// Clase de la firma: `manual` o `declarada`.
+    /// Kind of the signature: `manual` or `declarada`.
     pub kind: String,
-    /// Nota libre opcional de quien observa.
+    /// Optional free note of whoever observes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 impl Annotation {
-    fn validate(&self) -> Result<(), RecibidaError> {
-        let bad = |m: &str| RecibidaError::new(INVALID_ANNOTATION, m.to_string());
+    fn validate(&self) -> Result<(), ReceivedError> {
+        let bad = |m: &str| ReceivedError::new(INVALID_ANNOTATION, m.to_string());
         if self.schema != ANNOTATION_SCHEMA {
             return Err(bad(&format!(
-                "La anotación declara el esquema {:?}, no {ANNOTATION_SCHEMA:?}",
+                "The annotation declares schema {:?}, not {ANNOTATION_SCHEMA:?}",
                 self.schema
             )));
         }
-        if self.kind != "manual" && self.kind != "declarada" {
-            return Err(bad("La anotación debe firmarse como manual o declarada"));
+        if self.kind != "manual" && self.kind != "declarada" && self.kind != "declared" {
+            return Err(bad("The annotation must be signed as manual or declarada"));
         }
         if self.expected.trim().is_empty() || self.observed.trim().is_empty() {
-            return Err(bad("La anotación exige qué se espera y qué se ve"));
+            return Err(bad(
+                "The annotation requires what is expected and what is seen",
+            ));
         }
         if self.signed_by.trim().is_empty() {
-            return Err(bad("La anotación debe llevar la firma de quien observa"));
+            return Err(bad("The annotation must carry the observer's signature"));
         }
         Ok(())
     }
 }
 
-/// Lee y valida un fichero de anotación independiente.
-pub fn load_annotation(path: &Path) -> Result<Annotation, RecibidaError> {
+/// Reads and validates an independent annotation file.
+pub fn load_annotation(path: &Path) -> Result<Annotation, ReceivedError> {
     let raw = fs::read(path).map_err(|e| {
-        RecibidaError::new(
+        ReceivedError::new(
             INVALID_ANNOTATION,
-            format!("No se puede leer la anotación {}: {e}", path.display()),
+            format!("Cannot read the annotation {}: {e}", path.display()),
         )
     })?;
     let ann: Annotation = serde_json::from_slice(&raw).map_err(|e| {
-        RecibidaError::new(
+        ReceivedError::new(
             INVALID_ANNOTATION,
-            format!("La anotación no cumple el contrato: {e}"),
+            format!("The annotation does not match the contract: {e}"),
         )
     })?;
     ann.validate()?;
     Ok(ann)
 }
 
-/// Lo que el manifiesto público de la guía declara, leído como JSON
-/// genérico: fps y fotogramas declarados y los intervalos de plano.
-/// La verdad de la comparación son los conteos decodificados; lo
-/// declarado solo se informa y nombra el plano de un fotograma.
+/// What the public guide manifest declares, read as generic JSON:
+/// declared fps and frames and the shot intervals. The truth of the
+/// comparison is the decoded counts; the declared is only reported and names the shot of a frame.
+/// declared values are only reported and name the shot of a frame.
 #[derive(Clone, Debug, Default)]
 struct GuideManifestInfo {
     fps_declared: Option<f64>,
@@ -339,23 +339,20 @@ impl GuideManifestInfo {
     }
 }
 
-fn read_guide_manifest(path: Option<&Path>) -> Result<GuideManifestInfo, RecibidaError> {
+fn read_guide_manifest(path: Option<&Path>) -> Result<GuideManifestInfo, ReceivedError> {
     let Some(path) = path else {
         return Ok(GuideManifestInfo::default());
     };
     let raw = fs::read(path).map_err(|e| {
-        RecibidaError::new(
+        ReceivedError::new(
             INVALID_MANIFEST,
-            format!(
-                "No se puede leer el manifiesto de la guía {}: {e}",
-                path.display()
-            ),
+            format!("Cannot read the guide manifest {}: {e}", path.display()),
         )
     })?;
     let value: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| {
-        RecibidaError::new(
+        ReceivedError::new(
             INVALID_MANIFEST,
-            format!("El manifiesto de la guía no cumple el contrato: {e}"),
+            format!("The guide manifest does not match the contract: {e}"),
         )
     })?;
     let fps_declared = value
@@ -394,7 +391,7 @@ fn read_guide_manifest(path: Option<&Path>) -> Result<GuideManifestInfo, Recibid
     })
 }
 
-/// Racional de fps de la sonda: `24/1`, `24000/1001` y similares.
+/// Rational fps of the probe: `24/1`, `24000/1001` and similar.
 fn parse_rate(raw: &str) -> Option<(u32, u32)> {
     let (num, den) = raw.split_once('/')?;
     let num: u32 = num.trim().parse().ok()?;
@@ -409,7 +406,7 @@ struct Probed {
     fps_den: u32,
 }
 
-fn probe_with_program(path: &Path, ffprobe: &Path) -> Result<Probed, RecibidaError> {
+fn probe_with_program(path: &Path, ffprobe: &Path) -> Result<Probed, ReceivedError> {
     let out = Command::new(ffprobe)
         .args([
             "-v",
@@ -426,21 +423,21 @@ fn probe_with_program(path: &Path, ffprobe: &Path) -> Result<Probed, RecibidaErr
         .stderr(Stdio::null())
         .output()
         .map_err(|e| {
-            RecibidaError::new(
+            ReceivedError::new(
                 PROBE_UNAVAILABLE,
-                format!("No se puede lanzar la sonda externa: {e}"),
+                format!("Cannot launch the external probe: {e}"),
             )
         })?;
     if !out.status.success() {
-        return Err(RecibidaError::new(
+        return Err(ReceivedError::new(
             PROBE_UNAVAILABLE,
-            format!("La sonda no pudo medir {}", path.display()),
+            format!("The probe could not measure {}", path.display()),
         ));
     }
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| {
-        RecibidaError::new(
+        ReceivedError::new(
             PROBE_UNAVAILABLE,
-            format!("La sonda devolvió una medida ilegible: {e}"),
+            format!("The probe returned an unreadable measure: {e}"),
         )
     })?;
     let stream = value
@@ -458,12 +455,9 @@ fn probe_with_program(path: &Path, ffprobe: &Path) -> Result<Probed, RecibidaErr
     let rate = parse_rate(text("avg_frame_rate"))
         .or_else(|| parse_rate(text("r_frame_rate")))
         .ok_or_else(|| {
-            RecibidaError::new(
+            ReceivedError::new(
                 PROBE_UNAVAILABLE,
-                format!(
-                    "{} no declara una tasa de fotogramas utilizable",
-                    path.display()
-                ),
+                format!("{} declares no usable frame rate", path.display()),
             )
         })?;
     Ok(Probed {
@@ -480,9 +474,9 @@ fn probe_with_program(path: &Path, ffprobe: &Path) -> Result<Probed, RecibidaErr
     })
 }
 
-/// Huellas por fotograma: gris 48x27 con media por bloques. Decodificar
-/// entero es también el conteo: cada huella es un fotograma leído.
-fn fingerprints_with_program(path: &Path, ffmpeg: &Path) -> Result<Vec<Vec<u8>>, RecibidaError> {
+/// Per-frame fingerprints: 48x27 gray with block mean. Decoding the
+/// whole is also the counting: each fingerprint is one read frame.
+fn fingerprints_with_program(path: &Path, ffmpeg: &Path) -> Result<Vec<Vec<u8>>, ReceivedError> {
     let filter = format!("scale={FP_W}:{FP_H}:flags=area,format=gray");
     let mut child = Command::new(ffmpeg)
         .args(["-v", "error", "-i"])
@@ -492,12 +486,12 @@ fn fingerprints_with_program(path: &Path, ffmpeg: &Path) -> Result<Vec<Vec<u8>>,
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| {
-            RecibidaError::new(
+            ReceivedError::new(
                 DECODER_UNAVAILABLE,
-                format!("No se puede lanzar el decodificador externo: {e}"),
+                format!("Cannot launch the external decoder: {e}"),
             )
         })?;
-    let mut stdout = child.stdout.take().expect("stdout del decodificador");
+    let mut stdout = child.stdout.take().expect("decoder stdout");
     let mut frames = Vec::new();
     let mut buf = vec![0u8; FP_BYTES];
     loop {
@@ -507,7 +501,7 @@ fn fingerprints_with_program(path: &Path, ffmpeg: &Path) -> Result<Vec<Vec<u8>>,
             Err(e) => {
                 let _ = child.kill();
                 return Err(io_err(format!(
-                    "Leyendo fotogramas de {}: {e}",
+                    "Reading frames from {}: {e}",
                     path.display()
                 )));
             }
@@ -515,14 +509,11 @@ fn fingerprints_with_program(path: &Path, ffmpeg: &Path) -> Result<Vec<Vec<u8>>,
     }
     let status = child
         .wait()
-        .map_err(|e| io_err(format!("Esperando al decodificador: {e}")))?;
+        .map_err(|e| io_err(format!("Waiting for the decoder: {e}")))?;
     if !status.success() || frames.is_empty() {
-        return Err(RecibidaError::new(
+        return Err(ReceivedError::new(
             DECODER_UNAVAILABLE,
-            format!(
-                "El decodificador no pudo leer fotogramas de {}",
-                path.display()
-            ),
+            format!("The decoder could not read frames from {}", path.display()),
         ));
     }
     Ok(frames)
@@ -532,7 +523,7 @@ fn measure_with_programs(
     path: &Path,
     ffprobe: &Path,
     frames: &[Vec<u8>],
-) -> Result<MeasuredClip, RecibidaError> {
+) -> Result<MeasuredClip, ReceivedError> {
     let probed = probe_with_program(path, ffprobe)?;
     let (hash, bytes) = hash_file(path)?;
     let fps = f64::from(probed.fps_num) / f64::from(probed.fps_den.max(1));
@@ -551,14 +542,14 @@ fn measure_with_programs(
     })
 }
 
-/// Huellas por fotograma de un clip, decodificando con FFmpeg.
-/// Superficie para el montaje (SAI-035): reutiliza exactamente este
-/// método (gris 48x27, media por bloques) en vez de comparador nuevo.
-pub fn frame_fingerprints(path: &Path) -> Result<Vec<Vec<u8>>, RecibidaError> {
+/// Per-frame fingerprints of a clip, decoding with FFmpeg.
+/// Surface for the assembly (SAI-035): reuses exactly this
+/// method (48x27 gray, block mean) instead of a new comparator.
+pub fn frame_fingerprints(path: &Path) -> Result<Vec<Vec<u8>>, ReceivedError> {
     fingerprints_with_program(path, Path::new("ffmpeg"))
 }
 
-/// Distancia MAE (0..255) entre dos huellas por fotograma.
+/// MAE distance (0..255) between two per-frame fingerprints.
 pub fn fingerprint_distance(a: &[u8], b: &[u8]) -> f64 {
     debug_assert_eq!(a.len(), b.len());
     let sum: u64 = a
@@ -576,33 +567,33 @@ fn at(frames: &[Vec<u8>], index: i64) -> Option<&[u8]> {
         .map(Vec::as_slice)
 }
 
-/// Procedencia guardada en el manifiesto, sin rutas de máquina.
+/// Provenance stored in the manifest, without machine paths.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordProvenance {
-    /// Origen declarado por quien importa.
+    /// Origin declared by whoever imports.
     pub origin: String,
-    /// Quién lo declara.
+    /// Who declares it.
     pub declared_by: String,
-    /// Nombre del fichero de origen, sin directorios.
+    /// Name of the source file, without directories.
     pub source_file_name: String,
 }
 
-/// Medidas guardadas en el manifiesto de la copia registrada.
+/// Measures stored in the manifest of the registered copy.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoredMeasure {
-    /// Ancho en píxeles medido en la copia.
+    /// Width in pixels measured on the copy.
     pub width: u32,
-    /// Alto en píxeles medido en la copia.
+    /// Height in pixels measured on the copy.
     pub height: u32,
-    /// Numerador de los fotogramas por segundo medidos.
+    /// Numerator of the measured frames per second.
     pub fps_num: u32,
-    /// Denominador de los fotogramas por segundo medidos.
+    /// Denominator of the measured frames per second.
     pub fps_den: u32,
-    /// Fotogramas contados decodificando la copia.
+    /// Frames counted by decoding the copy.
     pub frames_counted: u32,
-    /// Duración en segundos de la copia.
+    /// Duration in seconds of the copy.
     pub duration_seconds: f64,
 }
 impl From<&MeasuredClip> for StoredMeasure {
@@ -618,126 +609,126 @@ impl From<&MeasuredClip> for StoredMeasure {
     }
 }
 
-/// La guía contra la que se registró la toma, enlazada por identidad.
+/// The guide the take was registered against, linked by identity.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordGuide {
-    /// Identidad de la guía en su espacio de nombres propio.
+    /// Identity of the guide in its own namespace.
     pub identity: String,
-    /// Huella Blake3 del contenido de la guía.
+    /// Blake3 hash of the guide content.
     pub blake3: String,
-    /// Nombre del fichero de la guía, sin directorios.
+    /// Name of the guide file, without directories.
     pub file_name: String,
-    /// Nombre del manifiesto público de la guía, si lo hubo.
+    /// Name of the public guide manifest, if there was one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_file_name: Option<String>,
-    /// Fotogramas contados de la guía al registrar.
+    /// Guide frames counted at registration.
     pub frames_counted: u32,
-    /// Numerador de los fps medidos de la guía.
+    /// Numerator of the measured guide fps.
     pub fps_num: u32,
-    /// Denominador de los fps medidos de la guía.
+    /// Denominator of the measured guide fps.
     pub fps_den: u32,
 }
 
-/// Manifiesto del registro importado (`recibida.json`). Se escribe una
-/// sola vez al importar y no se reescribe: clasificar, rechazar o
-/// comparar dejan esta huella intacta.
+/// Manifest of the imported record (`recibida.json`). It is written once
+/// when importing and never rewritten: classifying, rejecting or
+/// comparing leave this hash intact.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordManifest {
-    /// Identificador del esquema del manifiesto.
+    /// Identifier of the manifest schema.
     pub schema: String,
-    /// Versión del formato del manifiesto.
+    /// Version of the manifest format.
     pub version: u32,
-    /// Estado inicial del registro: siempre `pendiente_inspeccion`
-    /// hasta que una anotación independiente lo acompañe en la
-    /// comparación; importar no aprueba nada.
+    /// Initial state of the record: always `pendiente_inspeccion`
+    /// until an independent annotation accompanies it in the
+    /// comparison; importing approves nothing.
     pub status: String,
-    /// Identidad propia de la toma recibida.
+    /// Own identity of the received take.
     pub identity: String,
-    /// Huella Blake3 del clip recibido.
+    /// Blake3 hash of the received clip.
     pub blake3: String,
-    /// Tamaño en bytes del clip recibido.
+    /// Size in bytes of the received clip.
     pub bytes: u64,
-    /// Nombre del clip dentro del registro.
+    /// Name of the clip inside the record.
     pub clip_file_name: String,
-    /// Procedencia declarada al importar.
+    /// Provenance declared at import.
     pub provenance: RecordProvenance,
-    /// Medidas contadas sobre la copia registrada.
+    /// Measures counted on the registered copy.
     pub measured: StoredMeasure,
-    /// Guía enlazada por identidad al registrar.
+    /// Guide linked by identity at registration.
     pub guide: RecordGuide,
 }
 
-/// Informe de importación (`import_received`).
+/// Report of importing (`import_received`).
 #[derive(Clone, Debug, Serialize)]
 pub struct ImportReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Directorio del registro creado, tal como lo pidió quien importa.
+    /// Directory of the created record, as requested by whoever imports.
     pub record: String,
-    /// Manifiesto publicado, tal como lo pidió quien importa.
+    /// Published manifest, as requested by whoever imports.
     pub manifest: String,
-    /// Identidad propia de la toma recibida.
+    /// Own identity of the received take.
     pub identity: String,
-    /// Huella Blake3 del clip recibido.
+    /// Blake3 hash of the received clip.
     pub blake3: String,
-    /// Identidad de la guía enlazada.
+    /// Identity of the linked guide.
     pub guide_identity: String,
-    /// Huella Blake3 de la guía enlazada.
+    /// Blake3 hash of the linked guide.
     pub guide_blake3: String,
-    /// Fotogramas contados de la copia registrada.
+    /// Frames counted of the registered copy.
     pub frames_counted: u32,
-    /// Estado del registro recién creado.
+    /// State of the newly created record.
     pub status: &'static str,
 }
 
-/// La toma anterior enlazada: la guía registrada al importar, por
-/// identidad y huella. Volver a ella no sobrescribe ningún fichero.
+/// The linked previous take: the guide registered at import, by
+/// identity and hash. Returning to it overwrites no file.
 #[derive(Clone, Debug, Serialize)]
 pub struct PreviousTakeRef {
-    /// Identidad de la guía anterior.
+    /// Identity of the previous guide.
     pub guide_identity: String,
-    /// Huella Blake3 de la guía anterior.
+    /// Blake3 hash of the previous guide.
     pub guide_blake3: String,
-    /// Nombre del fichero de la guía anterior.
+    /// Name of the previous guide file.
     pub guide_file_name: String,
-    /// Nombre de su manifiesto público, si lo hubo.
+    /// Name of its public manifest, if there was one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest_file_name: Option<String>,
-    /// Identidad de la toma recibida registrada.
+    /// Identity of the registered received take.
     pub received_identity: String,
 }
 
-/// Lee el manifiesto de un registro importado.
-pub fn load_record(record_dir: &Path) -> Result<RecordManifest, RecibidaError> {
+/// Reads the manifest of an imported record.
+pub fn load_record(record_dir: &Path) -> Result<RecordManifest, ReceivedError> {
     let path = record_dir.join(MANIFEST_NAME);
     let raw = fs::read(&path).map_err(|e| {
-        RecibidaError::new(
+        ReceivedError::new(
             INVALID_MANIFEST,
-            format!("No se puede leer {}: {e}", path.display()),
+            format!("Cannot read {}: {e}", path.display()),
         )
     })?;
     let manifest: RecordManifest = serde_json::from_slice(&raw).map_err(|e| {
-        RecibidaError::new(
+        ReceivedError::new(
             INVALID_MANIFEST,
-            format!("El manifiesto de la toma recibida no cumple el contrato: {e}"),
+            format!("The received-take manifest does not match the contract: {e}"),
         )
     })?;
     if manifest.schema != SCHEMA
         || manifest.version != VERSION
         || manifest.clip_file_name != CLIP_NAME
     {
-        return Err(RecibidaError::new(
+        return Err(ReceivedError::new(
             INVALID_MANIFEST,
-            "El manifiesto no es un registro de toma recibida v1",
+            "The manifest is not a received-take record v1",
         ));
     }
     Ok(manifest)
 }
 
-/// La guía enlazada al importar, sin mutar el registro.
-pub fn previous_take(record_dir: &Path) -> Result<PreviousTakeRef, RecibidaError> {
+/// The guide linked at import, without mutating the record.
+pub fn previous_take(record_dir: &Path) -> Result<PreviousTakeRef, ReceivedError> {
     let manifest = load_record(record_dir)?;
     Ok(PreviousTakeRef {
         guide_identity: manifest.guide.identity,
@@ -748,16 +739,16 @@ pub fn previous_take(record_dir: &Path) -> Result<PreviousTakeRef, RecibidaError
     })
 }
 
-/// Ruta de la copia registrada tras comprobar que su huella sigue
-/// siendo la del manifiesto.
-fn verified_clip(record_dir: &Path, manifest: &RecordManifest) -> Result<PathBuf, RecibidaError> {
+/// Path of the registered copy after checking its hash still matches
+/// the manifest's.
+fn verified_clip(record_dir: &Path, manifest: &RecordManifest) -> Result<PathBuf, ReceivedError> {
     let clip = record_dir.join(CLIP_NAME);
     let (hash, _) = hash_file(&clip)?;
     if hash != manifest.blake3 {
-        return Err(RecibidaError::new(
+        return Err(ReceivedError::new(
             HASH_MISMATCH,
             format!(
-                "La copia registrada {} ya no coincide con su huella del manifiesto",
+                "The registered copy {} no longer matches its manifest hash",
                 clip.display()
             ),
         ));
@@ -772,28 +763,31 @@ fn import_with_programs(
     guide: &GuideRef,
     ffmpeg: &Path,
     ffprobe: &Path,
-) -> Result<ImportReport, RecibidaError> {
+) -> Result<ImportReport, ReceivedError> {
     provenance.validate()?;
     if dest_dir.exists() {
-        return Err(RecibidaError::new(
+        return Err(ReceivedError::new(
             DESTINATION_EXISTS,
-            format!("El destino {} ya existe y no se toca", dest_dir.display()),
+            format!(
+                "The destination {} already exists and is not touched",
+                dest_dir.display()
+            ),
         ));
     }
     if !source.is_file() {
         return Err(invalid(format!(
-            "La toma recibida {} no es un fichero",
+            "The received take {} is not a file",
             source.display()
         )));
     }
     if !guide.clip.is_file() {
         return Err(invalid(format!(
-            "La guía {} no es un fichero",
+            "The guide {} is not a file",
             guide.clip.display()
         )));
     }
-    // Medir antes de crear nada: si el clip no decodifica, no queda
-    // ningún registro a medias. La guía se cuenta igual, sin tocarla.
+    // Measure before creating anything: if the clip does not decode, no
+    // half-done record remains. The guide is counted the same way, untouched.
     let guide_frames = fingerprints_with_program(&guide.clip, ffmpeg)?;
     let guide_measured = measure_with_programs(&guide.clip, ffprobe, &guide_frames)?;
     let _ = read_guide_manifest(guide.manifest.as_deref())?;
@@ -801,23 +795,21 @@ fn import_with_programs(
     let source_measured = measure_with_programs(source, ffprobe, &source_frames)?;
 
     fs::create_dir(dest_dir)
-        .map_err(|e| io_err(format!("Creando el registro {}: {e}", dest_dir.display())))?;
-    let created = (|| -> Result<ImportReport, RecibidaError> {
+        .map_err(|e| io_err(format!("Creating the record {}: {e}", dest_dir.display())))?;
+    let created = (|| -> Result<ImportReport, ReceivedError> {
         let clip_dest = dest_dir.join(CLIP_NAME);
         fs::copy(source, &clip_dest).map_err(|e| {
             io_err(format!(
-                "Copiando la toma recibida a {}: {e}",
+                "Copying the received take to {}: {e}",
                 clip_dest.display()
             ))
         })?;
         let (copy_hash, copy_bytes) = hash_file(&clip_dest)?;
         if copy_hash != source_measured.blake3 {
-            return Err(io_err(
-                "La copia registrada no coincide con el fichero de origen",
-            ));
+            return Err(io_err("The registered copy does not match the source file"));
         }
-        // Las medidas del manifiesto salen de la copia ya registrada,
-        // contando sus fotogramas decodificados.
+        // The manifest measures come from the already registered copy,
+        // counting its decoded frames.
         let copy_frames = fingerprints_with_program(&clip_dest, ffmpeg)?;
         let copy_measured = measure_with_programs(&clip_dest, ffprobe, &copy_frames)?;
         let identity = received_identity(&copy_hash, &guide_measured.blake3, &provenance.origin);
@@ -847,14 +839,14 @@ fn import_with_programs(
         };
         let manifest_path = dest_dir.join(MANIFEST_NAME);
         let mut out = fs::File::create_new(&manifest_path)
-            .map_err(|e| io_err(format!("Creando {}: {e}", manifest_path.display())))?;
+            .map_err(|e| io_err(format!("Creating {}: {e}", manifest_path.display())))?;
         out.write_all(
             serde_json::to_string_pretty(&manifest)
-                .expect("manifiesto serializable")
+                .expect("serializable manifest")
                 .as_bytes(),
         )
         .and_then(|_| out.write_all(b"\n"))
-        .map_err(|e| io_err(format!("Escribiendo {}: {e}", manifest_path.display())))?;
+        .map_err(|e| io_err(format!("Writing {}: {e}", manifest_path.display())))?;
         Ok(ImportReport {
             schema: SCHEMA,
             record: dest_dir.display().to_string(),
@@ -873,15 +865,15 @@ fn import_with_programs(
     created
 }
 
-/// Importa una toma recibida en un directorio nuevo: copia el clip,
-/// lo registra con identidad propia y procedencia declarada, y mide
-/// la copia contando fotogramas. La guía y el origen quedan intactos.
+/// Imports a received take into a new directory: copies the clip,
+/// registers it with its own identity and declared provenance, and measures
+/// the copy by counting frames. Guide and source stay intact.
 pub fn import_received(
     source: &Path,
     dest_dir: &Path,
     provenance: &DeclaredProvenance,
     guide: &GuideRef,
-) -> Result<ImportReport, RecibidaError> {
+) -> Result<ImportReport, ReceivedError> {
     import_with_programs(
         source,
         dest_dir,
@@ -892,218 +884,218 @@ pub fn import_received(
     )
 }
 
-/// La guía en el informe de comparación, con lo medido y lo declarado.
+/// The guide in the comparison report, with the measured and the declared.
 #[derive(Clone, Debug, Serialize)]
 pub struct GuideSide {
-    /// Identidad de la guía en su espacio de nombres propio.
+    /// Identity of the guide in its own namespace.
     pub identity: String,
-    /// Huella Blake3 de la guía.
+    /// Blake3 hash of the guide.
     pub blake3: String,
-    /// Nombre del fichero de la guía, sin rutas.
+    /// Name of the guide file, without paths.
     pub file_name: String,
-    /// Nombre de su manifiesto público, si lo hubo.
+    /// Name of its public manifest, if there was one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest_file_name: Option<String>,
-    /// Fps declarado en el manifiesto, si lo hubo.
+    /// Fps declared in the manifest, if there was one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest_fps: Option<f64>,
-    /// Fotogramas declarados en el manifiesto, si lo hubo.
+    /// Frames declared in the manifest, if there were any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest_frames_declared: Option<u32>,
-    /// Ancho medido en píxeles.
+    /// Width measured in pixels.
     pub width: u32,
-    /// Alto medido en píxeles.
+    /// Height measured in pixels.
     pub height: u32,
-    /// Numerador de los fps medidos.
+    /// Numerator of the measured fps.
     pub fps_num: u32,
-    /// Denominador de los fps medidos.
+    /// Denominator of the measured fps.
     pub fps_den: u32,
-    /// Fps medidos, como número.
+    /// Measured fps, as a number.
     pub fps: f64,
-    /// Fotogramas contados decodificando.
+    /// Frames counted by decoding.
     pub frames_counted: u32,
-    /// Plano del manifiesto en el primer desvío, si se nombra.
+    /// Shot of the manifest at the first divergence, if named.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shot_at_first_divergence: Option<String>,
 }
 
-/// La toma recibida en el informe, con su identidad propia.
+/// The received take in the report, with its own identity.
 #[derive(Clone, Debug, Serialize)]
 pub struct ReceivedSide {
-    /// Identidad propia de la toma recibida.
+    /// Own identity of the received take.
     pub identity: String,
-    /// Huella Blake3 del clip recibido.
+    /// Blake3 hash of the received clip.
     pub blake3: String,
-    /// Nombre del fichero recibido, sin rutas.
+    /// Name of the received file, without paths.
     pub file_name: String,
-    /// Origen declarado al registrar, si vino de un registro.
+    /// Origin declared at registration, if it came from a record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provenance_origin: Option<String>,
-    /// Quién declaró la procedencia, si vino de un registro.
+    /// Who declared the provenance, if it came from a record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provenance_declared_by: Option<String>,
-    /// Ancho medido en píxeles.
+    /// Width measured in pixels.
     pub width: u32,
-    /// Alto medido en píxeles.
+    /// Height measured in pixels.
     pub height: u32,
-    /// Numerador de los fps medidos.
+    /// Numerator of the measured fps.
     pub fps_num: u32,
-    /// Denominador de los fps medidos.
+    /// Denominator of the measured fps.
     pub fps_den: u32,
-    /// Fps medidos, como número.
+    /// Measured fps, as a number.
     pub fps: f64,
-    /// Fotogramas contados decodificando.
+    /// Frames counted by decoding.
     pub frames_counted: u32,
-    /// Duración en segundos desde el conteo.
+    /// Duration in seconds from the count.
     pub duration_seconds: f64,
 }
 
-/// Método de comparación acotado, declarado en cada informe.
+/// Bounded comparison method, declared in every report.
 #[derive(Clone, Debug, Serialize)]
 pub struct MethodInfo {
-    /// Huella y distancia empleadas.
+    /// Fingerprint and distance used.
     pub fingerprint: &'static str,
-    /// Umbral declarado de divergencia.
+    /// Declared divergence threshold.
     pub divergence_threshold: f64,
-    /// Margen declarado de resincronización.
+    /// Declared resynchronization margin.
     pub resync_margin: f64,
-    /// Ventana inicial de búsqueda de desplazamiento.
+    /// Search window of the initial shift.
     pub shift_window: usize,
-    /// Desplazamiento inicial máximo buscado.
+    /// Maximum initial shift searched.
     pub shift_max: i64,
-    /// Vecinos probados al resincronizar.
+    /// Neighbors tried when resynchronizing.
     pub resync_max_delta: i64,
-    /// Alcance honesto del método.
+    /// Honest scope of the method.
     pub note: &'static str,
 }
 
-/// Un cambio de deriva detectado durante el barrido.
+/// A drift change detected during the sweep.
 #[derive(Clone, Debug, Serialize)]
 pub struct DriftChange {
-    /// Fotograma recibido en el que se resincroniza.
+    /// Received frame where resynchronization happens.
     pub received_frame: u32,
-    /// Fotograma de la guía esperado antes del cambio.
+    /// Guide frame expected before the change.
     pub guide_frame_from: i64,
-    /// Fotograma de la guía que casa en su lugar.
+    /// Guide frame that matches in its place.
     pub guide_frame_to: i64,
-    /// Delta de deriva aplicado (`to - from`).
+    /// Drift delta applied (`to - from`).
     pub delta: i64,
 }
 
-/// Alineación entre ambas escalas tras el barrido mecánico.
+/// Alignment between both scales after the mechanical sweep.
 #[derive(Clone, Debug, Serialize)]
 pub struct AlignmentInfo {
-    /// Deriva inicial detectada en la ventana de arranque.
+    /// Initial drift detected in the startup window.
     pub initial_drift_frames: i64,
-    /// Deriva con la que termina el barrido.
+    /// Drift the sweep ends with.
     pub final_drift_frames: i64,
-    /// Fotogramas recibidos menos fotogramas de la guía, contados.
+    /// Received frames minus guide frames, counted.
     pub frame_count_delta_received_minus_guide: i64,
-    /// Cambios de deriva durante el barrido, en orden.
+    /// Drift changes during the sweep, in order.
     pub drift_changes: Vec<DriftChange>,
-    /// Mayor distancia alineada antes del primer desvío, si lo hubo.
+    /// Largest aligned distance before the first divergence, if there was one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_aligned_distance_before_first_divergence: Option<f64>,
-    /// Distancia alineada media antes del primer desvío, si lo hubo.
+    /// Mean aligned distance before the first divergence, if there was one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mean_aligned_distance_before_first_divergence: Option<f64>,
 }
 
-/// El primer instante en que guía y recibida divergen, en ambas
-/// escalas. Sin campo de veredicto: es una localización mecánica.
+/// The first instant guide and received diverge, on both
+/// scales. No verdict field: it is a mechanical location.
 #[derive(Clone, Debug, Serialize)]
 pub struct FirstDivergence {
-    /// `inicio_desplazado`, `desfase_temporal` o `cambio_de_contenido`.
+    /// `inicio_desplazado`, `desfase_temporal` or `cambio_de_contenido`.
     pub kind: &'static str,
-    /// Fotograma de la guía en el que divergen.
+    /// Guide frame where they diverge.
     pub guide_frame: u32,
-    /// Segundo de la guía en ese fotograma.
+    /// Second of the guide in that frame.
     pub guide_seconds: f64,
-    /// Fotograma recibido en el que divergen.
+    /// Received frame where they diverge.
     pub received_frame: u32,
-    /// Segundo recibido en ese fotograma, en su propia escala.
+    /// Received second in that frame, in its own scale.
     pub received_seconds: f64,
-    /// Deriva esperada en ese instante (guía − recibido en contenido).
+    /// Expected drift at that instant (guide − received in content).
     pub drift_frames: i64,
-    /// Distancia al fotograma alineado esperado, si existe.
+    /// Distance to the expected aligned frame, if it exists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub distance_aligned: Option<f64>,
-    /// Distancia al mismo índice sin alineación, si existe.
+    /// Distance to the same index without alignment, if it exists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub distance_same_index: Option<f64>,
-    /// Distancia al mejor fotograma vecino, si se probó.
+    /// Distance to the best neighboring frame, if tried.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub distance_best_match: Option<f64>,
-    /// Fotograma de la guía que mejor casa, si se probó un vecino.
+    /// Guide frame that matches best, if a neighbor was tried.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub best_match_guide_frame: Option<u32>,
 }
 
-/// La anotación independiente tal como entra en el informe, marcada
-/// como independiente: no procede de ninguna medida geométrica.
+/// The independent annotation as it enters the report, marked as
+/// independent: it comes from no geometric measure.
 #[derive(Clone, Debug, Serialize)]
 pub struct AnnotationRecord {
-    /// Esquema de la anotación.
+    /// Schema of the annotation.
     pub schema: String,
-    /// Fotograma de la guía anotado.
+    /// Annotated guide frame.
     pub frame: u32,
-    /// Qué se esperaba ver.
+    /// What was expected to be seen.
     pub expected: String,
-    /// Qué se ve en la recibida.
+    /// What is seen in the received take.
     pub observed: String,
-    /// Quién firma la observación.
+    /// Who signs the observation.
     pub signed_by: String,
-    /// Clase de la firma: `manual` o `declarada`.
+    /// Kind of the signature: `manual` or `declarada`.
     pub kind: String,
-    /// Nota libre, si la hubo.
+    /// Free note, if there was one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// Siempre verdadero: la anotación no se hereda del ensayo.
+    /// Always true: the annotation is not inherited from the rehearsal.
     pub independent: bool,
 }
 
-/// Contraste entre la anotación y el primer desvío mecánico.
+/// Contrast between the annotation and the first mechanical divergence.
 #[derive(Clone, Debug, Serialize)]
 pub struct SemanticCheck {
-    /// Fotograma anotado en la escala de la guía.
+    /// Annotated frame in the guide scale.
     pub annotation_frame: u32,
-    /// Qué se esperaba ver, según la anotación.
+    /// What was expected to be seen, according to the annotation.
     pub expected: String,
-    /// Qué se ve, según la anotación.
+    /// What is seen, according to the annotation.
     pub observed: String,
-    /// Fotograma de la guía del primer desvío mecánico, si lo hubo.
+    /// Guide frame of the first mechanical divergence, if there was one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_divergence_guide_frame: Option<u32>,
-    /// Verdadero solo si ambos coinciden en el mismo fotograma.
+    /// True only if both coincide on the same frame.
     pub coincides_with_first_divergence: bool,
-    /// De dónde sale esta comprobación.
+    /// Where this check comes from.
     pub source: &'static str,
 }
 
-/// Informe de comparar una toma recibida con la guía. Este informe no
-/// tiene ningún campo de veredicto geométrico ni aprobado: el estado
-/// es `pendiente_inspeccion` sin anotación y `con_anotacion` con ella.
+/// Report of comparing a received take with the guide. This report has
+/// no geometric verdict or approval field: the state is
+/// `pendiente_inspeccion` without annotation and `con_anotacion` with one.
 #[derive(Clone, Debug, Serialize)]
 pub struct CompareReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// `pendiente_inspeccion` o `con_anotacion`.
+    /// `pendiente_inspeccion` or `con_anotacion`.
     pub status: &'static str,
-    /// La guía comparada.
+    /// The compared guide.
     pub guide: GuideSide,
-    /// La toma recibida comparada.
+    /// The compared received take.
     pub received: ReceivedSide,
-    /// Método y tolerancia declarados.
+    /// Declared method and tolerance.
     pub method: MethodInfo,
-    /// Alineación resultante en ambas escalas.
+    /// Resulting alignment on both scales.
     pub alignment: AlignmentInfo,
-    /// Primer desvío localizado, si lo hay.
+    /// First located divergence, if there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_divergence: Option<FirstDivergence>,
-    /// Anotación independiente aportada, si la hubo.
+    /// Independent annotation supplied, if there was one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub annotation: Option<AnnotationRecord>,
-    /// Contraste anotación frente a desvío mecánico, si hubo anotación.
+    /// Annotation-versus-mechanical-divergence contrast, if there was an annotation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub semantic: Option<SemanticCheck>,
 }
@@ -1122,14 +1114,14 @@ fn compare_core(
     received_identity_value: String,
     provenance: Option<(&str, &str)>,
     annotation: Option<&Annotation>,
-) -> Result<CompareReport, RecibidaError> {
+) -> Result<CompareReport, ReceivedError> {
     if let Some(ann) = annotation {
         ann.validate()?;
         if ann.frame >= guide_measured.frames_counted {
-            return Err(RecibidaError::new(
+            return Err(ReceivedError::new(
                 INVALID_ANNOTATION,
                 format!(
-                    "La anotación apunta al fotograma {} y la guía solo tiene {} contados",
+                    "The annotation points to frame {} and the guide only has {} counted",
                     ann.frame, guide_measured.frames_counted
                 ),
             ));
@@ -1138,8 +1130,8 @@ fn compare_core(
     let guide_len = guide_frames.len() as i64;
     let received_len = received_frames.len() as i64;
 
-    // Inicio desplazado: en la ventana inicial, el desplazamiento que
-    // mejor casa debe ganar al índice directo con el margen declarado.
+    // Shifted start: in the initial window, the best-matching shift must
+    // beat the direct index by the declared margin.
     let window = (SHIFT_WINDOW as i64).min(received_len).max(0);
     let mean_for_shift = |shift: i64| -> Option<f64> {
         let mut values = Vec::new();
@@ -1252,7 +1244,7 @@ fn compare_core(
                 });
             }
             if resync {
-                let delta = best_delta.expect("resync exige delta");
+                let delta = best_delta.expect("resync requires delta");
                 drift_changes.push(DriftChange {
                     received_frame: i as u32,
                     guide_frame_from: g,
@@ -1330,7 +1322,7 @@ fn compare_core(
             shift_window: SHIFT_WINDOW,
             shift_max: SHIFT_MAX,
             resync_max_delta: RESYNC_MAX_DELTA,
-            note: "Alcance acotado al material sintético de las pruebas: re-encode fiel sin desvío, falta de un fotograma, inicio desplazado y desaparición de sujeto; sin detector universal.",
+            note: "Scope bounded to the synthetic test material: faithful re-encode without divergence, missing frame, shifted start and disappearing subject; no universal detector.",
         },
         alignment: AlignmentInfo {
             initial_drift_frames: initial_drift,
@@ -1355,16 +1347,16 @@ fn compare_clips_with_programs(
     annotation: Option<&Annotation>,
     ffmpeg: &Path,
     ffprobe: &Path,
-) -> Result<CompareReport, RecibidaError> {
+) -> Result<CompareReport, ReceivedError> {
     if !guide.clip.is_file() {
         return Err(invalid(format!(
-            "La guía {} no es un fichero",
+            "The guide {} is not a file",
             guide.clip.display()
         )));
     }
     if !received.is_file() {
         return Err(invalid(format!(
-            "La toma recibida {} no es un fichero",
+            "The received take {} is not a file",
             received.display()
         )));
     }
@@ -1392,13 +1384,13 @@ fn compare_clips_with_programs(
     Ok(report)
 }
 
-/// Compara un clip recibido suelto con la guía. Sin registro previo no
-/// hay procedencia declarada: el informe lo dice con campos ausentes.
+/// Compares a loose received clip with the guide. Without a previous record there is
+/// no declared provenance: the report says so with absent fields.
 pub fn compare_clips(
     guide: &GuideRef,
     received: &Path,
     annotation: Option<&Annotation>,
-) -> Result<CompareReport, RecibidaError> {
+) -> Result<CompareReport, ReceivedError> {
     compare_clips_with_programs(
         guide,
         received,
@@ -1414,16 +1406,16 @@ fn compare_record_with_programs(
     annotation: Option<&Annotation>,
     ffmpeg: &Path,
     ffprobe: &Path,
-) -> Result<CompareReport, RecibidaError> {
+) -> Result<CompareReport, ReceivedError> {
     let manifest = load_record(record_dir)?;
     let clip = verified_clip(record_dir, &manifest)?;
     let info = read_guide_manifest(guide.manifest.as_deref())?;
     let guide_frames = fingerprints_with_program(&guide.clip, ffmpeg)?;
     let guide_measured = measure_with_programs(&guide.clip, ffprobe, &guide_frames)?;
     if guide_measured.blake3 != manifest.guide.blake3 {
-        return Err(RecibidaError::new(
+        return Err(ReceivedError::new(
             HASH_MISMATCH,
-            "La guía aportada no es la guía enlazada al registrar la toma",
+            "The supplied guide is not the guide linked at take registration",
         ));
     }
     let received_frames = fingerprints_with_program(&clip, ffmpeg)?;
@@ -1449,13 +1441,13 @@ fn compare_record_with_programs(
     Ok(report)
 }
 
-/// Compara la copia registrada de una toma importada con la guía
-/// enlazada al registrarla, comprobando ambas huellas.
+/// Compares the registered copy of an imported take with the guide
+/// linked at registration, checking both hashes.
 pub fn compare_record(
     record_dir: &Path,
     guide: &GuideRef,
     annotation: Option<&Annotation>,
-) -> Result<CompareReport, RecibidaError> {
+) -> Result<CompareReport, ReceivedError> {
     compare_record_with_programs(
         record_dir,
         guide,
@@ -1465,161 +1457,164 @@ pub fn compare_record(
     )
 }
 
-/// Clase declarada de un desvío al clasificar una toma recibida.
+/// Declared kind of a divergence when classifying a received take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviationKind {
-    /// El contenido casa desplazado en el tiempo.
-    DesfaseTemporal,
-    /// Falta el sujeto que la guía muestra.
-    SujetoAusente,
-    /// El sujeto aparece duplicado.
-    SujetoDuplicado,
-    /// Otra cámara u otro encuadre.
-    CamaraDistinta,
-    /// Otro desvío descrito en texto libre.
-    Otro,
+    /// The content matches shifted in time.
+    TemporalDrift,
+    /// The subject the guide shows is missing.
+    MissingSubject,
+    /// The subject appears duplicated.
+    DuplicatedSubject,
+    /// Another camera or another framing.
+    DifferentCamera,
+    /// Another divergence described in free text.
+    Other,
 }
 impl DeviationKind {
-    /// Nombre estable de la clase en los registros.
+    /// Stable name of the kind in the records.
     pub fn as_str(&self) -> &'static str {
         match self {
-            Self::DesfaseTemporal => "desfase_temporal",
-            Self::SujetoAusente => "sujeto_ausente",
-            Self::SujetoDuplicado => "sujeto_duplicado",
-            Self::CamaraDistinta => "camara_distinta",
-            Self::Otro => "otro",
+            Self::TemporalDrift => "desfase_temporal",
+            Self::MissingSubject => "sujeto_ausente",
+            Self::DuplicatedSubject => "sujeto_duplicado",
+            Self::DifferentCamera => "camara_distinta",
+            Self::Other => "otro",
         }
     }
-    /// Parsea el nombre estable de una clase.
-    pub fn parse(raw: &str) -> Result<Self, RecibidaError> {
+    /// Parses the stable name of a kind.
+    pub fn parse(raw: &str) -> Result<Self, ReceivedError> {
         match raw {
-            "desfase_temporal" => Ok(Self::DesfaseTemporal),
-            "sujeto_ausente" => Ok(Self::SujetoAusente),
-            "sujeto_duplicado" => Ok(Self::SujetoDuplicado),
-            "camara_distinta" => Ok(Self::CamaraDistinta),
-            "otro" => Ok(Self::Otro),
-            other => Err(invalid(format!("Clase de desvío desconocida {other:?}"))),
+            "desfase_temporal" | "temporal_drift" => Ok(Self::TemporalDrift),
+            "sujeto_ausente" | "missing_subject" => Ok(Self::MissingSubject),
+            "sujeto_duplicado" | "duplicated_subject" => Ok(Self::DuplicatedSubject),
+            "camara_distinta" | "different_camera" => Ok(Self::DifferentCamera),
+            "otro" | "other" => Ok(Self::Other),
+            other => Err(invalid(format!("Unknown divergence kind {other:?}"))),
         }
     }
-    /// Taxonomía mínima declarada, en orden de presentación.
+    /// Declared minimal taxonomy, in presentation order.
     pub fn taxonomy() -> [Self; 5] {
         [
-            Self::DesfaseTemporal,
-            Self::SujetoAusente,
-            Self::SujetoDuplicado,
-            Self::CamaraDistinta,
-            Self::Otro,
+            Self::TemporalDrift,
+            Self::MissingSubject,
+            Self::DuplicatedSubject,
+            Self::DifferentCamera,
+            Self::Other,
         ]
     }
 }
 
-/// Registro local de clasificación de un desvío.
+/// Local classification record of a divergence.
 #[derive(Clone, Debug, Serialize)]
 pub struct ClassificationRecord {
-    /// Identificador del esquema del registro.
+    /// Identifier of the record schema.
     pub schema: &'static str,
-    /// Identidad de la toma recibida registrada.
+    /// Identity of the registered received take.
     pub received_identity: String,
-    /// Huella del clip recibido.
+    /// Hash of the received clip.
     pub received_blake3: String,
-    /// Identidad de la guía enlazada.
+    /// Identity of the linked guide.
     pub guide_identity: String,
-    /// Huella de la guía.
+    /// Hash of the guide.
     pub guide_blake3: String,
-    /// Clase declarada del desvío.
+    /// Declared kind of the divergence.
     pub kind: &'static str,
-    /// Texto libre de quien clasifica.
+    /// Free text of whoever classifies.
     pub free_text: String,
-    /// Primer desvío mecánico del informe clasificado, si lo hubo.
+    /// First mechanical divergence of the classified report, if there was one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_divergence: Option<FirstDivergence>,
-    /// Efecto del registro: solo deja constancia local.
+    /// Effect of the record: it only leaves a local trace.
     pub effect: &'static str,
 }
 
-/// Informe de clasificar (`classify`).
+/// Report of classifying (`classify`).
 #[derive(Clone, Debug, Serialize)]
 pub struct ClassificationReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Directorio del registro, tal como lo pidió quien clasifica.
+    /// Directory of the record, as requested by whoever classifies.
     pub record: String,
-    /// Fichero de clasificación publicado.
+    /// Published classification file.
     pub classification: String,
-    /// Clase declarada.
+    /// Declared kind.
     pub kind: &'static str,
-    /// Identidad de la toma recibida.
+    /// Identity of the received take.
     pub received_identity: String,
-    /// Huella del clip recibido.
+    /// Hash of the received clip.
     pub received_blake3: String,
 }
 
-/// Informe de rechazar (`reject`).
+/// Report of rejecting (`reject`).
 #[derive(Clone, Debug, Serialize)]
 pub struct RejectionReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Directorio del registro, tal como lo pidió quien rechaza.
+    /// Directory of the record, as requested by whoever rejects.
     pub record: String,
-    /// Fichero de rechazo publicado.
+    /// Published rejection file.
     pub rejection: String,
-    /// Identidad de la toma recibida rechazada.
+    /// Identity of the rejected received take.
     pub received_identity: String,
-    /// Huella del clip recibido rechazado.
+    /// Hash of the rejected received clip.
     pub received_blake3: String,
-    /// Efecto declarado: ningún camino genera una toma nueva.
+    /// Declared effect: no path generates a new take.
     pub effect: &'static str,
 }
 
 fn check_report_matches_record(
     manifest: &RecordManifest,
     report: &CompareReport,
-) -> Result<(), RecibidaError> {
+) -> Result<(), ReceivedError> {
     if report.received.blake3 != manifest.blake3 || report.guide.blake3 != manifest.guide.blake3 {
-        return Err(RecibidaError::new(
+        return Err(ReceivedError::new(
             HASH_MISMATCH,
-            "El informe no corresponde a las huellas registradas de guía y recibida",
+            "The report does not match the registered guide and received hashes",
         ));
     }
     Ok(())
 }
 
-fn write_new_json(path: &Path, value: &serde_json::Value) -> Result<(), RecibidaError> {
+fn write_new_json(path: &Path, value: &serde_json::Value) -> Result<(), ReceivedError> {
     if path.exists() {
-        return Err(RecibidaError::new(
+        return Err(ReceivedError::new(
             DESTINATION_EXISTS,
-            format!("El destino {} ya existe y no se toca", path.display()),
+            format!(
+                "The destination {} already exists and is not touched",
+                path.display()
+            ),
         ));
     }
-    // Sin parciales (SAI-040): temporal en el mismo directorio +
-    // enlace, vía `crate::publish`; un fallo a mitad no deja un
-    // registro ocupando el nombre final.
-    let mut contenido = serde_json::to_string_pretty(value)
-        .expect("registro serializable")
+    // No partial results (SAI-040): temporary file in the same directory +
+    // hard link, via `crate::publish`; a midway failure leaves no
+    // record occupying the final name.
+    let mut content = serde_json::to_string_pretty(value)
+        .expect("serializable record")
         .into_bytes();
-    contenido.push(b'\n');
-    crate::publish::publish_bytes(path, &contenido)
-        .map_err(|e| io_err(format!("Escribiendo {}: {e}", path.display())))
+    content.push(b'\n');
+    crate::publish::publish_bytes(path, &content)
+        .map_err(|e| io_err(format!("Writing {}: {e}", path.display())))
 }
 
-/// Clasifica el primer desvío de una toma registrada guardando un
-/// registro local nuevo con la huella de ambas piezas. No genera
-/// ninguna toma: solo escribe `clasificacion.json` en el registro.
-/// La clase `otro` exige texto libre que describa el desvío.
+/// Classifies the first divergence of a registered take by storing a
+/// new local record with the hash of both pieces. It generates no
+/// take: it only writes `clasificacion.json` in the record.
+/// The `otro` kind requires free text describing the divergence.
 pub fn classify(
     record_dir: &Path,
     report: &CompareReport,
     kind: DeviationKind,
     free_text: &str,
-) -> Result<ClassificationReport, RecibidaError> {
-    if kind == DeviationKind::Otro && free_text.trim().is_empty() {
+) -> Result<ClassificationReport, ReceivedError> {
+    if kind == DeviationKind::Other && free_text.trim().is_empty() {
         return Err(invalid(
-            "La clase otro exige un texto que describa el desvío",
+            "The otro kind requires a text describing the divergence",
         ));
     }
     if free_text.chars().count() > 2000 {
         return Err(invalid(
-            "El texto libre de la clasificación supera los 2000 caracteres",
+            "The classification free text exceeds 2000 characters",
         ));
     }
     let manifest = load_record(record_dir)?;
@@ -1639,7 +1634,7 @@ pub fn classify(
     let path = record_dir.join(CLASSIFICATION_NAME);
     write_new_json(
         &path,
-        &serde_json::to_value(&record).expect("clasificación serializable"),
+        &serde_json::to_value(&record).expect("serializable classification"),
     )?;
     Ok(ClassificationReport {
         schema: CLASSIFICATION_SCHEMA,
@@ -1651,16 +1646,16 @@ pub fn classify(
     })
 }
 
-/// Rechaza una toma recibida registrada. El rechazo es solo un
-/// estado local (`rechazo.json` con ambas huellas): este camino no
-/// invoca generación alguna, ni codificador de tomas ni guía nueva.
+/// Rejects a registered received take. The rejection is only a
+/// local state (`rechazo.json` with both hashes): this path invokes no
+/// generation at all, neither take encoder nor new guide.
 pub fn reject(
     record_dir: &Path,
     report: &CompareReport,
     reason: &str,
-) -> Result<RejectionReport, RecibidaError> {
+) -> Result<RejectionReport, ReceivedError> {
     if reason.trim().is_empty() {
-        return Err(invalid("El rechazo exige un motivo"));
+        return Err(invalid("The rejection requires a reason"));
     }
     let manifest = load_record(record_dir)?;
     let _ = verified_clip(record_dir, &manifest)?;
@@ -1674,7 +1669,7 @@ pub fn reject(
         "guide_blake3": manifest.guide.blake3,
         "reason": reason,
         "effect": "sin_generacion",
-        "note": "Rechazo local: no se genera ninguna toma nueva.",
+        "note": "Local rejection: no new take is generated.",
     });
     write_new_json(&path, &value)?;
     Ok(RejectionReport {
@@ -1687,60 +1682,60 @@ pub fn reject(
     })
 }
 
-/// Identificador del visor autónomo de la toma recibida.
+/// Identifier of the autonomous viewer of the received take.
 pub const VIEWER_SCHEMA: &str = "saiakera.recibida-viewer.v1";
 
-/// Un instante adyacente al primer desvío, en ambas escalas, con las
-/// imágenes ya extraídas de cada clip.
+/// An instant adjacent to the first divergence, on both scales, with the
+/// images already extracted from each clip.
 #[derive(Clone, Debug, Serialize)]
 pub struct SampleFrame {
-    /// Desplazamiento desde el primer desvío: -1, 0 o 1.
+    /// Offset from the first divergence: -1, 0 or 1.
     pub offset: i64,
-    /// Fotograma de la guía, si existe en ese instante.
+    /// Guide frame, if it exists at that instant.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guide_frame: Option<u32>,
-    /// Segundo de la guía en ese fotograma.
+    /// Second of the guide in that frame.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guide_seconds: Option<f64>,
-    /// Fotograma recibido, si existe en ese instante.
+    /// Received frame, if it exists at that instant.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub received_frame: Option<u32>,
-    /// Segundo recibido en su propia escala.
+    /// Received second in its own scale.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub received_seconds: Option<f64>,
-    /// Fotograma de la guía en JPEG base64, si se extrajo.
+    /// Guide frame in base64 JPEG, if extracted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guide_image: Option<String>,
-    /// Fotograma recibido en JPEG base64, si se extrajo.
+    /// Received frame in base64 JPEG, if extracted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub received_image: Option<String>,
 }
 
-/// Datos que el visor autónomo reproduce sin generar nada nuevo.
+/// Data the autonomous viewer reproduces without generating anything new.
 #[derive(Clone, Debug, Serialize)]
 pub struct ViewerPayload {
-    /// Informe de comparación completo.
+    /// Full comparison report.
     pub compare: CompareReport,
-    /// Toma anterior enlazada por identidad.
+    /// Previous take linked by identity.
     pub previous: PreviousTakeRef,
-    /// Taxonomía mínima de clasificación.
+    /// Minimal classification taxonomy.
     pub taxonomy: Vec<&'static str>,
-    /// Instantes adyacentes al primer desvío.
+    /// Instants adjacent to the first divergence.
     pub samples: Vec<SampleFrame>,
 }
 
-/// Informe de escribir el visor (`write_viewer`).
+/// Report of writing the viewer (`write_viewer`).
 #[derive(Clone, Debug, Serialize)]
 pub struct ViewerReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Destino del visor, tal como lo pidió quien lo escribe.
+    /// Destination of the viewer, as requested by whoever writes it.
     pub viewer: String,
-    /// Huella del clip recibido en el informe.
+    /// Hash of the received clip in the report.
     pub received_blake3: String,
-    /// Huella de la guía en el informe.
+    /// Hash of the guide in the report.
     pub guide_blake3: String,
-    /// Instantes mostrados en el visor.
+    /// Instants shown in the viewer.
     pub samples: usize,
 }
 
@@ -1748,7 +1743,7 @@ fn extract_jpeg_with_program(
     path: &Path,
     frame: u32,
     ffmpeg: &Path,
-) -> Result<Option<String>, RecibidaError> {
+) -> Result<Option<String>, ReceivedError> {
     let filter = format!("select='eq(n\\,{frame})',scale=288:162");
     let out = Command::new(ffmpeg)
         .args(["-v", "error", "-i"])
@@ -1768,9 +1763,9 @@ fn extract_jpeg_with_program(
         .stderr(Stdio::null())
         .output()
         .map_err(|e| {
-            RecibidaError::new(
+            ReceivedError::new(
                 DECODER_UNAVAILABLE,
-                format!("No se puede lanzar el decodificador externo: {e}"),
+                format!("Cannot launch the external decoder: {e}"),
             )
         })?;
     Ok((out.status.success() && !out.stdout.is_empty()).then(|| STANDARD.encode(&out.stdout)))
@@ -1781,7 +1776,7 @@ fn samples_with_programs(
     received_clip: &Path,
     report: &CompareReport,
     ffmpeg: &Path,
-) -> Result<Vec<SampleFrame>, RecibidaError> {
+) -> Result<Vec<SampleFrame>, ReceivedError> {
     let (guide_center, received_center) =
         report.first_divergence.as_ref().map_or((0i64, 0i64), |f| {
             (i64::from(f.guide_frame), i64::from(f.received_frame))
@@ -1813,21 +1808,24 @@ fn samples_with_programs(
     Ok(samples)
 }
 
-/// Escribe el visor HTML autónomo en un destino nuevo: guía y
-/// recibida lado a lado en el primer desvío y los adyacentes, con
-/// navegación anterior/siguiente, clasificación declarada y vuelta
-/// a la toma anterior enlazada. No sobrescribe un destino existente.
+/// Writes the autonomous HTML viewer to a new destination: guide and
+/// received side by side at the first divergence and its neighbors, with
+/// previous/next navigation, declared classification and a return
+/// to the linked previous take. Never overwrites an existing destination.
 pub fn write_viewer(
     dest: &Path,
     guide_clip: &Path,
     received_clip: &Path,
     report: &CompareReport,
     previous: &PreviousTakeRef,
-) -> Result<ViewerReport, RecibidaError> {
+) -> Result<ViewerReport, ReceivedError> {
     if dest.exists() {
-        return Err(RecibidaError::new(
+        return Err(ReceivedError::new(
             DESTINATION_EXISTS,
-            format!("El destino {} ya existe y no se toca", dest.display()),
+            format!(
+                "The destination {} already exists and is not touched",
+                dest.display()
+            ),
         ));
     }
     let samples = samples_with_programs(guide_clip, received_clip, report, Path::new("ffmpeg"))?;
@@ -1842,17 +1840,17 @@ pub fn write_viewer(
     };
     let (head, tail) = include_str!("recibida.html")
         .split_once("/*PAYLOAD*/")
-        .ok_or_else(|| io_err("La plantilla del visor no trae el marcador de datos"))?;
-    // Sin parciales (SAI-040): el visor se escribe sobre un
-    // temporal del mismo directorio y se publica por enlace
-    // (`crate::publish`); un fallo a mitad no deja un visor roto
-    // ocupando el nombre final.
+        .ok_or_else(|| io_err("The viewer template lacks the data marker"))?;
+    // No partial results (SAI-040): the viewer is written to a temporary file
+    // in the same directory and published by hard link
+    // (`crate::publish`); a midway failure leaves no broken viewer
+    // occupying the final name.
     crate::publish::publish_new(dest, |out| {
         out.write_all(head.as_bytes())?;
         serde_json::to_writer(&mut *out, &payload).map_err(std::io::Error::from)?;
         out.write_all(tail.as_bytes())
     })
-    .map_err(|e| io_err(format!("Escribiendo {}: {e}", dest.display())))?;
+    .map_err(|e| io_err(format!("Writing {}: {e}", dest.display())))?;
     Ok(ViewerReport {
         schema: VIEWER_SCHEMA,
         viewer: dest.display().to_string(),
@@ -1874,7 +1872,7 @@ mod tests {
     fn tmpdir(name: &str) -> PathBuf {
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
         let dir =
-            std::env::temp_dir().join(format!("sai034-recibida-{name}-{}-{n}", std::process::id()));
+            std::env::temp_dir().join(format!("sai034-received-{name}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -2045,13 +2043,13 @@ mod tests {
         );
     }
 
-    /// Par sintético del caso F72: 80 fotogramas de puerto a 550 cm
-    /// (la cámara de la propuesta, con la sonda visible desde F72).
-    /// La recibida usa los mismos renders hasta F71 y renders con la
-    /// sonda retirada (radio 0) desde F72. El recorte a 80 fotogramas
-    /// de la línea de 120 se declara: basta para fijar el adyacente
-    /// F71/F72/F73. La comparación no usa estos renders: solo lee los
-    /// dos MP4 resultantes y el manifiesto público mínimo.
+    /// Synthetic pair of the F72 case: 80 frames of Puerto at 550 cm
+    /// (the proposed camera, with the probe visible from F72).
+    /// The received take uses the same renders up to F71 and renders with the
+    /// probe removed (radius 0) from F72. The crop to 80 frames
+    /// of the 120 line is declared: enough to fix the neighbors
+    /// F71/F72/F73. The comparison does not use these renders: it only reads
+    /// the two resulting MP4s and the minimal public manifest.
     fn build_probe_pair(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
         let guide_frames: Vec<Vec<u8>> = (0..80)
             .map(|f| puerto_frame(f, Layout::puerto().radius))
@@ -2082,15 +2080,15 @@ mod tests {
             schema: ANNOTATION_SCHEMA.to_string(),
             frame: 72,
             expected: "La sonda se ve junto al pilar desde F72".to_string(),
-            observed: "La sonda no aparece desde F72".to_string(),
+            observed: "The probe does not appear from F72".to_string(),
             signed_by: "observacion-manual-sintetica-sai034".to_string(),
             kind: "manual".to_string(),
-            note: Some("Secuencia sintética generada por código para SAI-034; la anotación la firma quien observa, no el ensayo geométrico.".to_string()),
+            note: Some("Synthetic sequence generated by code for SAI-034; the annotation is signed by the observer, not the geometric rehearsal.".to_string()),
         }
     }
 
     #[test]
-    fn importacion_registra_identidad_propia_y_no_muta_la_guia_ni_el_origen() {
+    fn import_registers_own_identity_and_mutates_neither_guide_nor_source() {
         if !ffmpeg_present() {
             return;
         }
@@ -2104,7 +2102,7 @@ mod tests {
 
         let record = dir.join("registro");
         let provenance = DeclaredProvenance {
-            origin: "generador externo sintético de prueba".to_string(),
+            origin: "synthetic external test generator".to_string(),
             declared_by: "supervision-sai034".to_string(),
         };
         let report = import_received(&source, &record, &provenance, &guide).unwrap();
@@ -2114,12 +2112,12 @@ mod tests {
         let manifest = load_record(&record).unwrap();
         assert_ne!(
             manifest.blake3, manifest.guide.blake3,
-            "huellas de guía y recibida distintas"
+            "guide and received hashes differ"
         );
         assert_eq!(manifest.identity, report.identity);
         assert_eq!(
             manifest.measured.frames_counted, 120,
-            "conteo decodificado, no declarado"
+            "decoded count, not declared"
         );
         assert_eq!(
             (manifest.measured.fps_num, manifest.measured.fps_den),
@@ -2134,7 +2132,7 @@ mod tests {
         assert_eq!(hash_file(&source).unwrap(), source_hash_before);
         let manifest_hash_before = hash_file(&record.join(MANIFEST_NAME)).unwrap();
 
-        // Destino ocupado: error sin tocar el registro.
+        // Occupied destination: error without touching the record.
         let again = import_received(&source, &record, &provenance, &guide).unwrap_err();
         assert_eq!(again.code, DESTINATION_EXISTS);
         assert_eq!(
@@ -2142,21 +2140,21 @@ mod tests {
             manifest_hash_before
         );
 
-        // Comparar, clasificar y rechazar no mutan guía, origen ni manifiesto.
+        // Comparing, classifying and rejecting mutate neither guide, source nor manifest.
         let compare = compare_record(&record, &guide, None).unwrap();
         assert!(
             compare.first_divergence.is_none(),
-            "el re-encode fiel es el control sin desvío"
+            "the faithful re-encode is the no-divergence control"
         );
         assert_eq!(compare.status, "pendiente_inspeccion");
-        let bad = classify(&record, &compare, DeviationKind::Otro, "  ").unwrap_err();
+        let bad = classify(&record, &compare, DeviationKind::Other, "  ").unwrap_err();
         assert_eq!(bad.code, INVALID_ARGUMENT);
         assert!(!record.join(CLASSIFICATION_NAME).exists());
         let classified = classify(
             &record,
             &compare,
-            DeviationKind::Otro,
-            "Re-encode fiel de control, sin desvío mecánico.",
+            DeviationKind::Other,
+            "Faithful control re-encode, no mechanical divergence.",
         )
         .unwrap();
         assert_eq!(classified.kind, "otro");
@@ -2167,13 +2165,13 @@ mod tests {
         assert_eq!(record_json["received_identity"], report.identity);
         assert_eq!(record_json["effect"], "solo_registro_local");
         let second =
-            classify(&record, &compare, DeviationKind::DesfaseTemporal, "tarde").unwrap_err();
+            classify(&record, &compare, DeviationKind::TemporalDrift, "tarde").unwrap_err();
         assert_eq!(second.code, DESTINATION_EXISTS);
 
         let rejected = reject(
             &record,
             &compare,
-            "Control sintético sin desvío; se rechaza como ejercicio.",
+            "Synthetic no-divergence control; rejected as an exercise.",
         )
         .unwrap();
         assert_eq!(rejected.effect, "sin_generacion");
@@ -2195,7 +2193,7 @@ mod tests {
                 "recibida.json",
                 "recibida.mp4"
             ],
-            "rechazar no crea ninguna toma nueva"
+            "rejecting creates no new take"
         );
 
         let previous = previous_take(&record).unwrap();
@@ -2212,7 +2210,7 @@ mod tests {
     }
 
     #[test]
-    fn reencode_fiel_no_dispara_primer_desvio() {
+    fn faithful_reencode_triggers_no_first_divergence() {
         if !ffmpeg_present() {
             return;
         }
@@ -2235,7 +2233,7 @@ mod tests {
             assert_eq!(report.received.frames_counted, 120);
             assert!(
                 report.first_divergence.is_none(),
-                "crf {crf} no debe disparar desvío: {:?}",
+                "crf {crf} must not trigger a divergence: {:?}",
                 report.first_divergence
             );
             assert_eq!(report.alignment.initial_drift_frames, 0);
@@ -2251,7 +2249,7 @@ mod tests {
     }
 
     #[test]
-    fn falta_un_fotograma_en_30_se_localiza_en_ambas_escalas() {
+    fn missing_frame_at_30_is_located_on_both_scales() {
         if !ffmpeg_present() {
             return;
         }
@@ -2263,7 +2261,7 @@ mod tests {
         let first = report
             .first_divergence
             .clone()
-            .expect("debe localizar el primer desvío");
+            .expect("must locate the first divergence");
         eprintln!(
             "falta30: {first:?} drift_changes={:?}",
             report.alignment.drift_changes
@@ -2288,7 +2286,7 @@ mod tests {
     }
 
     #[test]
-    fn inicio_desplazado_mas_cinco_se_localiza_en_ambas_escalas() {
+    fn start_shifted_by_plus_five_is_located_on_both_scales() {
         if !ffmpeg_present() {
             return;
         }
@@ -2300,7 +2298,7 @@ mod tests {
         let first = report
             .first_divergence
             .clone()
-            .expect("debe localizar el desfase inicial");
+            .expect("must locate the initial drift");
         eprintln!("desplaza5: {first:?}");
         assert_eq!(report.received.frames_counted, 115);
         assert_eq!(first.kind, "inicio_desplazado");
@@ -2313,7 +2311,7 @@ mod tests {
     }
 
     #[test]
-    fn sonda_que_desaparece_en_f72_se_detecta_con_anotacion_independiente() {
+    fn probe_disappearing_at_f72_is_detected_with_independent_annotation() {
         if !ffmpeg_present() {
             return;
         }
@@ -2328,7 +2326,7 @@ mod tests {
         let first = report
             .first_divergence
             .clone()
-            .expect("la desaparición en F72 debe detectarse");
+            .expect("the disappearance at F72 must be detected");
         eprintln!(
             "f72: {first:?} max_before={:?} mean_before={:?}",
             report
@@ -2347,14 +2345,14 @@ mod tests {
         let semantic = report
             .semantic
             .clone()
-            .expect("con anotación hay contraste semántico");
+            .expect("with annotation there is semantic contrast");
         assert!(semantic.coincides_with_first_divergence);
         assert_eq!(semantic.annotation_frame, 72);
         assert_eq!(semantic.first_divergence_guide_frame, Some(72));
         let ann = report
             .annotation
             .clone()
-            .expect("la anotación entra en el informe");
+            .expect("the annotation enters the report");
         assert!(ann.independent);
         assert_eq!(ann.signed_by, "observacion-manual-sintetica-sai034");
         assert_eq!(
@@ -2363,19 +2361,19 @@ mod tests {
         );
         assert_eq!(report.guide.manifest_frames_declared, Some(80));
         assert_eq!(report.guide.frames_counted, 80);
-        // Sin anotación, el mismo par se detecta igual en lo mecánico
-        // pero queda pendiente: la certeza semántica no se hereda.
+        // Without annotation, the same pair is detected the same way mechanically
+        // but stays pending: semantic certainty is not inherited.
         let bare = compare_clips(&guide, &received_clip, None).unwrap();
         assert_eq!(bare.status, "pendiente_inspeccion");
         assert!(bare.semantic.is_none() && bare.annotation.is_none());
         assert_eq!(
             bare.first_divergence
                 .as_ref()
-                .expect("desvío mecánico")
+                .expect("mechanical divergence")
                 .guide_frame,
             72
         );
-        // Ningún campo del informe copia un veredicto del ensayo.
+        // No report field copies a rehearsal verdict.
         for candidate in [&report, &bare] {
             let json = serde_json::to_string(candidate).unwrap();
             assert!(
@@ -2392,7 +2390,7 @@ mod tests {
     }
 
     #[test]
-    fn video_sin_anotaciones_queda_pendiente_sin_veredicto_heredado() {
+    fn video_without_annotations_stays_pending_without_inherited_verdict() {
         if !ffmpeg_present() {
             return;
         }
@@ -2438,7 +2436,7 @@ mod tests {
         assert!(report.annotation.is_none() && report.semantic.is_none());
         assert!(
             report.first_divergence.is_some(),
-            "lo mecánico sí se compara sin anotación"
+            "the mechanical part does compare without annotation"
         );
         let json = serde_json::to_string(&report).unwrap();
         assert!(
@@ -2450,7 +2448,7 @@ mod tests {
     }
 
     #[test]
-    fn visor_muestra_ambas_escalas_y_no_sobrescribe() {
+    fn viewer_shows_both_scales_and_does_not_overwrite() {
         if !ffmpeg_present() {
             return;
         }
@@ -2472,15 +2470,15 @@ mod tests {
         let html = fs::read_to_string(&dest).unwrap();
         assert!(
             html.contains(&report.guide.blake3),
-            "huella de la guía en el visor"
+            "guide hash in the viewer"
         );
         assert!(
             html.contains(&report.received.blake3),
-            "huella de la recibida en el visor"
+            "received hash in the viewer"
         );
         assert!(
             html.contains("\"guide_frame\":30") && html.contains("\"received_frame\":30"),
-            "primer desvío en ambas escalas en los datos"
+            "first divergence on both scales in the data"
         );
         assert!(
             html.contains("\"offset\":0")
@@ -2496,18 +2494,18 @@ mod tests {
             "sujeto_ausente",
             "sujeto_duplicado",
             "camara_distinta",
-            "Volver a la toma anterior",
+            "Back to the previous take",
             "sin_generacion",
             "id=\"prev\"",
             "id=\"next\"",
             "id=\"classify-btn\"",
             "id=\"reject-btn\"",
         ] {
-            assert!(html.contains(needle), "el visor debe contener {needle}");
+            assert!(html.contains(needle), "the viewer must contain {needle}");
         }
         assert!(
             !html.contains("fetch(") && !html.contains("XMLHttpRequest"),
-            "el visor autónomo no llama a ningún servicio"
+            "the autonomous viewer calls no service"
         );
         let hash_before = hash_file(&dest).unwrap();
         let again = write_viewer(&dest, &guide.clip, &received, &report, &previous).unwrap_err();
@@ -2517,7 +2515,7 @@ mod tests {
     }
 
     #[test]
-    fn anotacion_invalida_y_decodificador_ausente_se_rechazan() {
+    fn invalid_annotation_and_missing_decoder_are_rejected() {
         if !ffmpeg_present() {
             return;
         }
@@ -2542,7 +2540,7 @@ mod tests {
         assert_eq!(err.code, DECODER_UNAVAILABLE);
         assert_eq!(
             DeviationKind::parse("sujeto_ausente").unwrap(),
-            DeviationKind::SujetoAusente
+            DeviationKind::MissingSubject
         );
         assert_eq!(
             DeviationKind::parse("magia").unwrap_err().code,
