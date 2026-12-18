@@ -29,6 +29,14 @@ use std::fs;
 /// montaje de intervalos y cámara por plano hasta MP4 con manifiesto.
 pub mod ensayo;
 
+/// Paquete ciego y respuesta del espectador (SAI-017): primera
+/// proyección acotada, captura previa a entregar el resto y
+/// comparación posterior, sin veredictos geométricos. Se declara
+/// aquí —no en `main.rs`, reservado a la ola paralela de SAI-026—;
+/// el cableado CLI queda como paso siguiente tras esa integración.
+#[allow(dead_code)]
+pub mod ciego;
+
 /// Identificador del esquema de la escena editable.
 pub const SCHEMA: &str = "saiakera.modulos.v1";
 
