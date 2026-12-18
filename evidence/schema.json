@@ -6744,5 +6744,1339 @@
     ],
     "title": "TakesReport",
     "type": "object"
+  },
+  "tramite_estado": {
+    "$defs": {
+      "CertificacionRegistrada": {
+        "additionalProperties": false,
+        "description": "La certificación registrada en el informe: solo los datos\natribuibles (quién/cuándo/huella de ambas partes), nunca\nsecretos, y sin convertir la ejecución simulada en real.",
+        "properties": {
+          "autorizante_fecha": {
+            "description": "Cuándo se autorizó.",
+            "type": "string"
+          },
+          "autorizante_quien": {
+            "description": "Quién autorizó la certificación de forma independiente.",
+            "type": "string"
+          },
+          "comprobante_fecha": {
+            "description": "Cuándo se ejecutó.",
+            "type": "string"
+          },
+          "comprobante_huella_blake3": {
+            "description": "Huella Blake3 del comprobante.",
+            "type": "string"
+          },
+          "comprobante_quien": {
+            "description": "Quién ejecutó lo certificado fuera.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "comprobante_quien",
+          "comprobante_fecha",
+          "comprobante_huella_blake3",
+          "autorizante_quien",
+          "autorizante_fecha"
+        ],
+        "type": "object"
+      },
+      "Importe": {
+        "additionalProperties": false,
+        "description": "Importe exacto con su unidad declarada: nunca un número pelado.\nLa cantidad es un entero de la unidad (`creditos`, la unidad que\ndeclare la oferta); sin unidad no hay importe utilizable.",
+        "properties": {
+          "cantidad": {
+            "description": "Cantidad entera en la unidad declarada.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unidad": {
+            "description": "Unidad exacta del importe (p. ej. `creditos`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cantidad",
+          "unidad"
+        ],
+        "type": "object"
+      },
+      "PrimerDesvioResumen": {
+        "additionalProperties": false,
+        "description": "Resumen del primer desvío mecánico de `recibida`, en ambas\nescalas, tal como entra en el informe del trámite.",
+        "properties": {
+          "drift_frames": {
+            "description": "Deriva esperada en ese instante (guía − recibido).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "guide_frame": {
+            "description": "Fotograma de la guía del primer desvío.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "guide_seconds": {
+            "description": "Segundo de la guía en ese fotograma.",
+            "format": "double",
+            "type": "number"
+          },
+          "kind": {
+            "description": "Clase mecánica (`inicio_desplazado`, `desfase_temporal`, …).",
+            "type": "string"
+          },
+          "received_frame": {
+            "description": "Fotograma recibido en ese instante, en su escala.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "received_seconds": {
+            "description": "Segundo recibido en su propia escala.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "guide_frame",
+          "guide_seconds",
+          "received_frame",
+          "received_seconds",
+          "drift_frames"
+        ],
+        "type": "object"
+      },
+      "RefAspectoSobre": {
+        "additionalProperties": false,
+        "description": "Una referencia de aspecto tal como sale en el sobre, con su rol\nde SAI-029 (`estilo`, `escena`, `sujeto`).",
+        "properties": {
+          "blake3_hex": {
+            "description": "Hash Blake3 del material autorizado (64 hex minúsculas).",
+            "type": "string"
+          },
+          "id": {
+            "description": "Identificador declarado de la referencia.",
+            "type": "string"
+          },
+          "rol": {
+            "$ref": "#/$defs/Rol",
+            "description": "Rol declarado de la referencia de aspecto."
+          },
+          "tamano_bytes": {
+            "description": "Tamaño del material autorizado, en bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "rol",
+          "blake3_hex",
+          "tamano_bytes"
+        ],
+        "type": "object"
+      },
+      "RefMovimientoSobre": {
+        "additionalProperties": false,
+        "description": "Una referencia de movimiento tal como sale en el sobre: el\nidentificador declarado, su hash y tamaño autorizados y su\nduración declarada. Ni los bytes ni rutas: solo la identidad.",
+        "properties": {
+          "blake3_hex": {
+            "description": "Hash Blake3 del material autorizado (64 hex minúsculas).",
+            "type": "string"
+          },
+          "fotogramas": {
+            "description": "Fotogramas declarados de la referencia.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "description": "Identificador declarado de la referencia.",
+            "type": "string"
+          },
+          "ritmo": {
+            "$ref": "#/$defs/Ritmo",
+            "description": "Ritmo declarado de la referencia."
+          },
+          "tamano_bytes": {
+            "description": "Tamaño del material autorizado, en bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "blake3_hex",
+          "tamano_bytes",
+          "fotogramas",
+          "ritmo"
+        ],
+        "type": "object"
+      },
+      "Ritmo": {
+        "additionalProperties": false,
+        "description": "Tasa de fotogramas racional exacta, en fotogramas por segundo:\nla misma superficie de reloj que `film::FrameRate`, repetida aquí\nporque este incremento no cablea módulos entre sí (ver cabecera).\n`24000/1001` se guarda sin pasar por un entero ni por un flotante.",
+        "properties": {
+          "denominador": {
+            "description": "Denominador de la tasa.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "numerador": {
+            "description": "Numerador de la tasa (fotogramas por periodo declarado).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "numerador",
+          "denominador"
+        ],
+        "type": "object"
+      },
+      "Rol": {
+        "description": "Rol declarado de una imagen de referencia.",
+        "oneOf": [
+          {
+            "const": "estilo",
+            "description": "Aspecto visual general del plano o rango.",
+            "type": "string"
+          },
+          {
+            "const": "escena",
+            "description": "La escena en la que transcurre la acción.",
+            "type": "string"
+          },
+          {
+            "const": "sujeto",
+            "description": "El sujeto de la acción.",
+            "type": "string"
+          }
+        ]
+      },
+      "SobreTransporte": {
+        "additionalProperties": false,
+        "description": "El sobre exacto que el adaptador recibe al enviar: todo lo\nautorizado y declarado, nada más. No contiene la cuenta de\ndestino, ni credenciales, ni material fuera del plan. Es el\núnico argumento de [`AdaptadorTransporte::enviar`].",
+        "properties": {
+          "calidad_final": {
+            "description": "Calidad final cotizada, etiqueta declarada.",
+            "type": "string"
+          },
+          "catalogo_id": {
+            "description": "Catálogo aplicado al preparar (identificador y versión).",
+            "type": "string"
+          },
+          "catalogo_version": {
+            "description": "Versión del catálogo aplicado.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fotograma_final": {
+            "description": "Etiqueta del fotograma final pedido, si lo hay.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fotograma_inicial": {
+            "description": "Etiqueta del fotograma inicial pedido, si lo hay.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fotogramas_fuente": {
+            "description": "Fotogramas de la fuente declarada.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fotogramas_resultantes": {
+            "description": "Fotogramas resultantes tras el ajuste del plan.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "importe_reservado": {
+            "$ref": "#/$defs/Importe",
+            "description": "Importe reservado en la autorización, con su unidad exacta."
+          },
+          "modo": {
+            "description": "Modo de la petición preparada, nombre estable.",
+            "type": "string"
+          },
+          "operacion_id": {
+            "description": "Operación de autorización enlazada (`op-…` de SAI-033).",
+            "type": "string"
+          },
+          "prompt_id": {
+            "description": "Identidad declarada del prompt cotizado (nunca su texto).",
+            "type": "string"
+          },
+          "referencias_aspecto": {
+            "description": "Referencias de aspecto declaradas y autorizadas, con su rol.",
+            "items": {
+              "$ref": "#/$defs/RefAspectoSobre"
+            },
+            "type": "array"
+          },
+          "referencias_movimiento": {
+            "description": "Referencias de movimiento declaradas y autorizadas.",
+            "items": {
+              "$ref": "#/$defs/RefMovimientoSobre"
+            },
+            "type": "array"
+          },
+          "resolucion_alto": {
+            "description": "Resolución objetivo (alto en píxeles).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resolucion_ancho": {
+            "description": "Resolución objetivo (ancho en píxeles).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ritmo_fuente": {
+            "$ref": "#/$defs/Ritmo",
+            "description": "Ritmo de la fuente declarada."
+          },
+          "segundos_resultantes_denominador": {
+            "description": "Segundos resultantes (denominador de la fracción exacta).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "segundos_resultantes_numerador": {
+            "description": "Segundos resultantes (numerador de la fracción exacta).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "trabajo_id": {
+            "description": "Trabajo declarado.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operacion_id",
+          "trabajo_id",
+          "modo",
+          "catalogo_id",
+          "catalogo_version",
+          "resolucion_ancho",
+          "resolucion_alto",
+          "fotogramas_fuente",
+          "ritmo_fuente",
+          "fotogramas_resultantes",
+          "segundos_resultantes_numerador",
+          "segundos_resultantes_denominador",
+          "referencias_movimiento",
+          "referencias_aspecto",
+          "prompt_id",
+          "calidad_final",
+          "importe_reservado"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Estado persistido del trámite (`tramite.json`): lo que sobrevive\na un reinicio. Enlaza operación, proveedor, sobre y recepción;\nlas rutas locales de guía/fuente/destino quedan solo aquí (el\ninforme público lleva nombres e identidades, no rutas).",
+    "properties": {
+      "capacidad_remota": {
+        "description": "Capacidad remota (nombre estable).",
+        "type": "string"
+      },
+      "cargas_transporte": {
+        "description": "Cargas registradas en el adaptador por este trámite.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "catalogo_id": {
+        "description": "Catálogo aplicado al preparar (identificador declarado).",
+        "type": "string"
+      },
+      "certificacion": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/CertificacionRegistrada"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Certificación externa registrada, si la hubo."
+      },
+      "cliente_id": {
+        "description": "Cliente que tramita.",
+        "type": "string"
+      },
+      "consultas_transporte": {
+        "description": "Consultas registradas en el adaptador por este trámite.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "cuenta_destino_ref": {
+        "description": "Huella opaca de la cuenta (nunca el valor).",
+        "type": "string"
+      },
+      "destino_recibida": {
+        "description": "Destino local del registro de la recibida.",
+        "type": "string"
+      },
+      "escenario_elegido": {
+        "description": "Escenario elegido en la comparación.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "estado_comparador": {
+        "description": "Estado del comparador (`pendiente_inspeccion`, …).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "fase": {
+        "description": "Fase actual del trámite (constantes `FASE_*`).",
+        "type": "string"
+      },
+      "fecha": {
+        "description": "Fecha inyectada del trámite.",
+        "type": "string"
+      },
+      "fuente_resultado": {
+        "description": "Ruta local del material entregado, si ya está listo (solo\nestado local; el informe no lleva rutas).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "generaciones_transporte": {
+        "description": "Generaciones registradas en el adaptador por este trámite.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "guia_clip": {
+        "description": "Ruta local de la guía (solo estado local de recuperación).",
+        "type": "string"
+      },
+      "guia_manifest": {
+        "description": "Ruta local del manifiesto de la guía, si lo hubo.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "guide_identity": {
+        "description": "Identidad de la guía enlazada al importar.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "idempotencia_proveedor_declarada": {
+        "description": "Si el adaptador declaró clave de idempotencia al enviar.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "importe_reservado": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Importe"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Importe reservado en el libro, si se autorizó."
+      },
+      "llamadas_espejo_libro": {
+        "description": "Llamadas reales al `ProveedorFalso` espejo del libro.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "maximo_adicional_elegido": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Importe"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Máximo adicional cotizado del escenario elegido, si se cerró."
+      },
+      "motivo_detenido": {
+        "description": "Código del motivo de detención, si está detenido.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "motivos_preparacion": {
+        "description": "Motivos de la preparación, si los hubo.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "motivos_presupuesto": {
+        "description": "Códigos de invalidación de la oferta, si los hubo.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "naturaleza": {
+        "description": "Naturaleza de la ejecución (nombre estable).",
+        "type": "string"
+      },
+      "oferta_id": {
+        "description": "Oferta cotejada (identificador y versión).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "oferta_valida": {
+        "description": "Si la oferta siguió vigente al evaluar.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "oferta_version": {
+        "description": "Versión de la oferta cotejada.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "operacion_base_id": {
+        "description": "Id base determinista de la intención (de SAI-033).",
+        "type": "string"
+      },
+      "operacion_id": {
+        "description": "Id de la generación autorizada, si ya se autorizó.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "primer_desvio": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PrimerDesvioResumen"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Primer desvío mecánico, si la comparación lo localizó."
+      },
+      "procedencia_declared_by": {
+        "description": "Quién declaró la procedencia.",
+        "type": "string"
+      },
+      "procedencia_origin": {
+        "description": "Origen declarado de la procedencia.",
+        "type": "string"
+      },
+      "proveedor_id": {
+        "description": "Identificador de trabajo del adaptador, si aceptó un envío.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "recibida_blake3": {
+        "description": "Huella Blake3 de la toma recibida.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "recibida_frames": {
+        "description": "Fotogramas contados de la toma recibida.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "recibida_identity": {
+        "description": "Identidad propia de la toma recibida registrada.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "referencias_sin_clasificar": {
+        "description": "Referencias sin clasificar frente a la revelación.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "respuesta_id": {
+        "description": "Respuesta del proveedor aplicada o pendiente de conciliar.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "schema": {
+        "description": "Esquema del estado.",
+        "type": "string"
+      },
+      "sobre": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SobreTransporte"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "El sobre exacto enviado (o a enviar), si ya se construyó."
+      },
+      "trabajo_id": {
+        "description": "Trabajo declarado.",
+        "type": "string"
+      },
+      "veredicto": {
+        "description": "Veredicto de la preparación, si ya se preparó.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "schema",
+      "operacion_base_id",
+      "fase",
+      "cliente_id",
+      "fecha",
+      "trabajo_id",
+      "catalogo_id",
+      "cuenta_destino_ref",
+      "cargas_transporte",
+      "generaciones_transporte",
+      "consultas_transporte",
+      "llamadas_espejo_libro",
+      "naturaleza",
+      "capacidad_remota",
+      "guia_clip",
+      "destino_recibida",
+      "procedencia_origin",
+      "procedencia_declared_by"
+    ],
+    "title": "EstadoPersistido",
+    "type": "object"
+  },
+  "tramite_informe": {
+    "$defs": {
+      "CapacidadRemota": {
+        "description": "Estado de la capacidad remota declarada en el informe. Por\ndefecto `SinVerificar`: que el simulador pase el contrato no\nverifica ningún proveedor real. Solo una certificación externa\ncon comprobante atribuible y autorización independiente lo mueve.",
+        "oneOf": [
+          {
+            "const": "sin_verificar",
+            "description": "Sin certificación externa registrada: sin verificar.",
+            "type": "string"
+          },
+          {
+            "const": "verificada_externa",
+            "description": "Certificación externa registrada con comprobante y\nautorización independiente (ver [`CertificacionRegistrada`]).",
+            "type": "string"
+          }
+        ]
+      },
+      "CertificacionRegistrada": {
+        "additionalProperties": false,
+        "description": "La certificación registrada en el informe: solo los datos\natribuibles (quién/cuándo/huella de ambas partes), nunca\nsecretos, y sin convertir la ejecución simulada en real.",
+        "properties": {
+          "autorizante_fecha": {
+            "description": "Cuándo se autorizó.",
+            "type": "string"
+          },
+          "autorizante_quien": {
+            "description": "Quién autorizó la certificación de forma independiente.",
+            "type": "string"
+          },
+          "comprobante_fecha": {
+            "description": "Cuándo se ejecutó.",
+            "type": "string"
+          },
+          "comprobante_huella_blake3": {
+            "description": "Huella Blake3 del comprobante.",
+            "type": "string"
+          },
+          "comprobante_quien": {
+            "description": "Quién ejecutó lo certificado fuera.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "comprobante_quien",
+          "comprobante_fecha",
+          "comprobante_huella_blake3",
+          "autorizante_quien",
+          "autorizante_fecha"
+        ],
+        "type": "object"
+      },
+      "Importe": {
+        "additionalProperties": false,
+        "description": "Importe exacto con su unidad declarada: nunca un número pelado.\nLa cantidad es un entero de la unidad (`creditos`, la unidad que\ndeclare la oferta); sin unidad no hay importe utilizable.",
+        "properties": {
+          "cantidad": {
+            "description": "Cantidad entera en la unidad declarada.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unidad": {
+            "description": "Unidad exacta del importe (p. ej. `creditos`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cantidad",
+          "unidad"
+        ],
+        "type": "object"
+      },
+      "NaturalezaEjecucion": {
+        "description": "Naturaleza de la ejecución del trámite. En este incremento solo\nse produce `ContratoSimulado`: no existe adaptador real y ningún\ncamino de este módulo fabrica una ejecución real. `EjecucionReal`\nqueda declarada para que el vocabulario simulado/real sea el\nmismo cuando exista un adaptador real tras el seam; registrar una\ncertificación externa (abajo) no convierte esta ejecución en real.",
+        "oneOf": [
+          {
+            "const": "contrato_simulado",
+            "description": "Contrato ejercitado contra el simulador en proceso.",
+            "type": "string"
+          },
+          {
+            "const": "ejecucion_real",
+            "description": "Ejecución real contra un proveedor (sin adaptador en este\nincremento; declarada solo como vocabulario del informe).",
+            "type": "string"
+          }
+        ]
+      },
+      "PrimerDesvioResumen": {
+        "additionalProperties": false,
+        "description": "Resumen del primer desvío mecánico de `recibida`, en ambas\nescalas, tal como entra en el informe del trámite.",
+        "properties": {
+          "drift_frames": {
+            "description": "Deriva esperada en ese instante (guía − recibido).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "guide_frame": {
+            "description": "Fotograma de la guía del primer desvío.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "guide_seconds": {
+            "description": "Segundo de la guía en ese fotograma.",
+            "format": "double",
+            "type": "number"
+          },
+          "kind": {
+            "description": "Clase mecánica (`inicio_desplazado`, `desfase_temporal`, …).",
+            "type": "string"
+          },
+          "received_frame": {
+            "description": "Fotograma recibido en ese instante, en su escala.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "received_seconds": {
+            "description": "Segundo recibido en su propia escala.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "guide_frame",
+          "guide_seconds",
+          "received_frame",
+          "received_seconds",
+          "drift_frames"
+        ],
+        "type": "object"
+      },
+      "RefAspectoSobre": {
+        "additionalProperties": false,
+        "description": "Una referencia de aspecto tal como sale en el sobre, con su rol\nde SAI-029 (`estilo`, `escena`, `sujeto`).",
+        "properties": {
+          "blake3_hex": {
+            "description": "Hash Blake3 del material autorizado (64 hex minúsculas).",
+            "type": "string"
+          },
+          "id": {
+            "description": "Identificador declarado de la referencia.",
+            "type": "string"
+          },
+          "rol": {
+            "$ref": "#/$defs/Rol",
+            "description": "Rol declarado de la referencia de aspecto."
+          },
+          "tamano_bytes": {
+            "description": "Tamaño del material autorizado, en bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "rol",
+          "blake3_hex",
+          "tamano_bytes"
+        ],
+        "type": "object"
+      },
+      "RefMovimientoSobre": {
+        "additionalProperties": false,
+        "description": "Una referencia de movimiento tal como sale en el sobre: el\nidentificador declarado, su hash y tamaño autorizados y su\nduración declarada. Ni los bytes ni rutas: solo la identidad.",
+        "properties": {
+          "blake3_hex": {
+            "description": "Hash Blake3 del material autorizado (64 hex minúsculas).",
+            "type": "string"
+          },
+          "fotogramas": {
+            "description": "Fotogramas declarados de la referencia.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "description": "Identificador declarado de la referencia.",
+            "type": "string"
+          },
+          "ritmo": {
+            "$ref": "#/$defs/Ritmo",
+            "description": "Ritmo declarado de la referencia."
+          },
+          "tamano_bytes": {
+            "description": "Tamaño del material autorizado, en bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "blake3_hex",
+          "tamano_bytes",
+          "fotogramas",
+          "ritmo"
+        ],
+        "type": "object"
+      },
+      "Ritmo": {
+        "additionalProperties": false,
+        "description": "Tasa de fotogramas racional exacta, en fotogramas por segundo:\nla misma superficie de reloj que `film::FrameRate`, repetida aquí\nporque este incremento no cablea módulos entre sí (ver cabecera).\n`24000/1001` se guarda sin pasar por un entero ni por un flotante.",
+        "properties": {
+          "denominador": {
+            "description": "Denominador de la tasa.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "numerador": {
+            "description": "Numerador de la tasa (fotogramas por periodo declarado).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "numerador",
+          "denominador"
+        ],
+        "type": "object"
+      },
+      "Rol": {
+        "description": "Rol declarado de una imagen de referencia.",
+        "oneOf": [
+          {
+            "const": "estilo",
+            "description": "Aspecto visual general del plano o rango.",
+            "type": "string"
+          },
+          {
+            "const": "escena",
+            "description": "La escena en la que transcurre la acción.",
+            "type": "string"
+          },
+          {
+            "const": "sujeto",
+            "description": "El sujeto de la acción.",
+            "type": "string"
+          }
+        ]
+      },
+      "SobreTransporte": {
+        "additionalProperties": false,
+        "description": "El sobre exacto que el adaptador recibe al enviar: todo lo\nautorizado y declarado, nada más. No contiene la cuenta de\ndestino, ni credenciales, ni material fuera del plan. Es el\núnico argumento de [`AdaptadorTransporte::enviar`].",
+        "properties": {
+          "calidad_final": {
+            "description": "Calidad final cotizada, etiqueta declarada.",
+            "type": "string"
+          },
+          "catalogo_id": {
+            "description": "Catálogo aplicado al preparar (identificador y versión).",
+            "type": "string"
+          },
+          "catalogo_version": {
+            "description": "Versión del catálogo aplicado.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fotograma_final": {
+            "description": "Etiqueta del fotograma final pedido, si lo hay.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fotograma_inicial": {
+            "description": "Etiqueta del fotograma inicial pedido, si lo hay.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fotogramas_fuente": {
+            "description": "Fotogramas de la fuente declarada.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fotogramas_resultantes": {
+            "description": "Fotogramas resultantes tras el ajuste del plan.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "importe_reservado": {
+            "$ref": "#/$defs/Importe",
+            "description": "Importe reservado en la autorización, con su unidad exacta."
+          },
+          "modo": {
+            "description": "Modo de la petición preparada, nombre estable.",
+            "type": "string"
+          },
+          "operacion_id": {
+            "description": "Operación de autorización enlazada (`op-…` de SAI-033).",
+            "type": "string"
+          },
+          "prompt_id": {
+            "description": "Identidad declarada del prompt cotizado (nunca su texto).",
+            "type": "string"
+          },
+          "referencias_aspecto": {
+            "description": "Referencias de aspecto declaradas y autorizadas, con su rol.",
+            "items": {
+              "$ref": "#/$defs/RefAspectoSobre"
+            },
+            "type": "array"
+          },
+          "referencias_movimiento": {
+            "description": "Referencias de movimiento declaradas y autorizadas.",
+            "items": {
+              "$ref": "#/$defs/RefMovimientoSobre"
+            },
+            "type": "array"
+          },
+          "resolucion_alto": {
+            "description": "Resolución objetivo (alto en píxeles).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resolucion_ancho": {
+            "description": "Resolución objetivo (ancho en píxeles).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ritmo_fuente": {
+            "$ref": "#/$defs/Ritmo",
+            "description": "Ritmo de la fuente declarada."
+          },
+          "segundos_resultantes_denominador": {
+            "description": "Segundos resultantes (denominador de la fracción exacta).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "segundos_resultantes_numerador": {
+            "description": "Segundos resultantes (numerador de la fracción exacta).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "trabajo_id": {
+            "description": "Trabajo declarado.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operacion_id",
+          "trabajo_id",
+          "modo",
+          "catalogo_id",
+          "catalogo_version",
+          "resolucion_ancho",
+          "resolucion_alto",
+          "fotogramas_fuente",
+          "ritmo_fuente",
+          "fotogramas_resultantes",
+          "segundos_resultantes_numerador",
+          "segundos_resultantes_denominador",
+          "referencias_movimiento",
+          "referencias_aspecto",
+          "prompt_id",
+          "calidad_final",
+          "importe_reservado"
+        ],
+        "type": "object"
+      },
+      "TramoAutorizacion": {
+        "additionalProperties": false,
+        "description": "Tramo de autorización en el informe (sin la cuenta en claro).",
+        "properties": {
+          "cuenta_destino_ref": {
+            "description": "Huella opaca de la cuenta de destino.",
+            "type": "string"
+          },
+          "importe_reservado": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Importe"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Importe reservado, si se autorizó."
+          },
+          "operacion_base_id": {
+            "description": "Id base de la intención.",
+            "type": "string"
+          },
+          "operacion_id": {
+            "description": "Operación autorizada (`op-…`), si la hubo.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "operacion_base_id",
+          "cuenta_destino_ref"
+        ],
+        "type": "object"
+      },
+      "TramoPreparacion": {
+        "additionalProperties": false,
+        "description": "Tramo de preparación en el informe.",
+        "properties": {
+          "catalogo_id": {
+            "description": "Catálogo aplicado (identificador).",
+            "type": "string"
+          },
+          "efectos_cargas": {
+            "description": "Efectos declarados de la preparación (siempre cero por SAI-031;\nse leen del plan cuando existe y si no se declaran cero aquí\nporque preparar no ha llamado a nada todavía).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "efectos_generaciones": {
+            "description": "Generaciones declaradas por la preparación: siempre cero.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "motivos": {
+            "description": "Motivos nombrados, si los hubo.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "veredicto": {
+            "description": "Veredicto (`compatible`, `incompatible`, `sin_verificar`), si hubo.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "catalogo_id",
+          "efectos_cargas",
+          "efectos_generaciones"
+        ],
+        "type": "object"
+      },
+      "TramoPresupuesto": {
+        "additionalProperties": false,
+        "description": "Tramo de presupuesto en el informe.",
+        "properties": {
+          "escenario_elegido": {
+            "description": "Escenario elegido de la comparación.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maximo_adicional_elegido": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Importe"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Máximo adicional cotizado del escenario elegido (cotización\nsimulada en su unidad declarada, jamás un cargo real)."
+          },
+          "motivos_invalidacion": {
+            "description": "Códigos de invalidación exactos, si los hubo.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "naturaleza_importe": {
+            "description": "El importe se nombra siempre cotización/reserva simulada.",
+            "type": "string"
+          },
+          "oferta_id": {
+            "description": "Oferta cotejada (identificador), si la hubo.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oferta_valida": {
+            "description": "Si la oferta sigue vigente para esta identidad.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "naturaleza_importe"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Informe completo del trámite. Cada tramo deja sus\nidentificadores enlazados; `naturaleza_ejecucion` y\n`capacidad_remota` se declaran siempre y ningún campo convierte\nun pase simulado en certificación de un proveedor real.",
+    "properties": {
+      "adaptador_es_simulador": {
+        "description": "Si el adaptador ejercitado es el simulador en proceso.",
+        "type": "boolean"
+      },
+      "autorizacion": {
+        "$ref": "#/$defs/TramoAutorizacion",
+        "description": "Tramo de autorización."
+      },
+      "capacidad_remota": {
+        "$ref": "#/$defs/CapacidadRemota",
+        "description": "Capacidad remota: `sin_verificar` salvo certificación\nexterna registrada con comprobante y autorización independiente."
+      },
+      "cargas_transporte": {
+        "description": "Cargas registradas en el adaptador por este trámite.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "certificacion": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/CertificacionRegistrada"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "La certificación externa registrada, si la hubo."
+      },
+      "consultas_transporte": {
+        "description": "Consultas registradas en el adaptador por este trámite.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "estado_comparador": {
+        "description": "Estado del comparador, tras comparar.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "exige_conciliacion": {
+        "description": "Si la fase actual exige conciliación antes de cualquier reintento.",
+        "type": "boolean"
+      },
+      "fase": {
+        "description": "Fase actual del trámite.",
+        "type": "string"
+      },
+      "generaciones_transporte": {
+        "description": "Generaciones registradas en el adaptador por este trámite.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "idempotencia_proveedor_declarada": {
+        "description": "Si el proveedor declaró clave de idempotencia al enviar.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "llamadas_espejo_libro": {
+        "description": "Llamadas reales al doble espejo del libro de autorización.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "motivo_detenido": {
+        "description": "Código del motivo de detención, si está detenido.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "naturaleza_ejecucion": {
+        "$ref": "#/$defs/NaturalezaEjecucion",
+        "description": "Naturaleza de esta ejecución: en este incremento, siempre\n`contrato_simulado`."
+      },
+      "preparacion": {
+        "$ref": "#/$defs/TramoPreparacion",
+        "description": "Tramo de preparación."
+      },
+      "presupuesto": {
+        "$ref": "#/$defs/TramoPresupuesto",
+        "description": "Tramo de presupuesto."
+      },
+      "primer_desvio": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PrimerDesvioResumen"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Primer desvío mecánico contra la guía, si lo hubo."
+      },
+      "proveedor_id": {
+        "description": "Identificador de trabajo del adaptador, si aceptó un envío.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "recibida_blake3": {
+        "description": "Huella Blake3 de la toma recibida, tras importar.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "recibida_identity": {
+        "description": "Identidad propia de la toma recibida, tras importar.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "referencias_sin_clasificar": {
+        "description": "Referencias que salieron sin clasificar frente a la revelación.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "respuesta_id": {
+        "description": "Respuesta del proveedor enlazada, si la hubo.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "schema": {
+        "description": "Esquema del informe.",
+        "type": "string"
+      },
+      "sobre_enviado": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SobreTransporte"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "El sobre exacto entregado al adaptador, si se envió."
+      },
+      "trabajo_id": {
+        "description": "Trabajo del trámite.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "schema",
+      "naturaleza_ejecucion",
+      "capacidad_remota",
+      "adaptador_es_simulador",
+      "fase",
+      "trabajo_id",
+      "preparacion",
+      "presupuesto",
+      "autorizacion",
+      "exige_conciliacion",
+      "cargas_transporte",
+      "generaciones_transporte",
+      "consultas_transporte",
+      "llamadas_espejo_libro"
+    ],
+    "title": "InformeTramite",
+    "type": "object"
   }
 }
