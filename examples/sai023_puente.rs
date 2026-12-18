@@ -1,37 +1,10 @@
-//! Consumidor externo de Saiakera (SAI-023): construye una escena
-//! procedural desde Rust y la abre en la CLI sin recompilar el motor.
 //!
-//! Este ejemplo vive fuera del módulo interno del motor y consume solo
-//! el contrato público declarado en `src/lib.rs`:
 //!
-//! - `saiakera::modulos`: `Assembly`/`Instance`/`Camera` para la
-//!   escena editable, `Assembly::validate` (códigos estables
-//!   `invalid_dimension`, `unknown_instance`, …) y `resolve` para las
-//!   poses en el mundo.
-//! - `saiakera::film`: `Film`/`Shot`/`FrameRate`/`Clock` para la
-//!   película (los dos relojes explícitos de decision-001 ya son el
-//!   formato que la CLI abre), `Film::validate`, `Film::revision` y
 //!   `Film::query`.
 //!
-//! El módulo del ejemplo es un puente: una plataforma opaca con su
-//! baliza (esfera hija que conserva posición relativa e identidad al
-//! seguir a la plataforma). Se instancia en tres posiciones con un
-//! tamaño explícito en cada una. De la misma construcción salen dos
-//! documentos que la CLI ya compilada abre sin tocar el motor:
 //!
-//! 1. La escena (`saiakera.modulos.v1`), abierta con
-//!    `saiakera modulos <escena>`: lleva las tres plataformas y las
-//!    tres balizas con su tamaño, su posición y su unión padre e hijo.
-//! 2. La película (`saiakera.film.v1`), abierta con
 //!    `saiakera film <pelicula>` y `saiakera frame <pelicula> <F>`:
-//!    un plano por instancia del puente, en el mismo orden, con la
-//!    identidad de cámara persistente `camara-<plataforma>` y su
-//!    `camera_end_cm` explícito por plano.
 //!
-//! El formato de película v1 no declara instancias ni tamaños (su
-//! geometría medida es la sonda estable de Puerto): la correspondencia
-//! puente→película es por identidad de plano, no por geometría
-//! transferida. La escena es la que conserva los tamaños.
 //!
 //! Uso:
 //!
@@ -42,35 +15,21 @@
 //! cargo run --release --locked --example sai023_puente -- error-film SALIDA.json
 //! ```
 //!
-//! Los modos `error-*` escriben el documento corrupto y publican por
-//! stdout el error de validación de Rust (mismo código estable que
-//! devolverá la CLI al abrir ese fichero); salen con código 1. Sin
-//! feature `mcp`, sin `spike/` ni Bevy, sin GPU y sin red: solo la
-//! biblioteca y `serde_json` de `dev-dependencies` implícitas del crate.
 use saiakera::film::{Clock, Film, FilmError, FilmEvent, FilmRules, FrameRate, Shot};
 use saiakera::modules::{Assembly, Camera, CameraMode, Form, Instance, Road, SceneError, resolve};
 use std::fs;
 use std::process::ExitCode;
 
-/// Parámetros de una instancia del módulo puente.
-struct Puente {
-    /// Sufijo de identidad: plataforma `puente-<sufijo>`, baliza
-    /// `baliza-<sufijo>` y cámara `camara-puente-<sufijo>`.
+struct Bridge {
     sufijo: &'static str,
-    /// Lados de la plataforma en metros, explícitos por instancia.
     size: [f32; 3],
-    /// Radio de la baliza en metros.
     radio: f32,
-    /// Posición de la plataforma en el mundo, en metros.
     position: [f32; 3],
-    /// Final de cámara del plano asociado, en centímetros.
     camera_end_cm: u16,
 }
 
-/// Una instancia del puente y su baliza: misma declaración, parámetros
-/// distintos por posición.
-fn modulo_puente(p: &Puente) -> (Instance, Instance) {
-    let plataforma = Instance {
+fn bridge_module(p: &Bridge) -> (Instance, Instance) {
+    let platform = Instance {
         id: format!("puente-{}", p.sufijo),
         form: Form::Box,
         size: Some(p.size),
@@ -79,38 +38,35 @@ fn modulo_puente(p: &Puente) -> (Instance, Instance) {
         parent: None,
         trajectory: None,
     };
-    // La baliza cuelga de la plataforma: su posición local se suma a la
-    // del padre al resolve, y su identificador no cambia con ellla.
-    let baliza = Instance {
+    let beacon = Instance {
         id: format!("baliza-{}", p.sufijo),
         form: Form::Sphere,
         size: None,
         radius: Some(p.radio),
         position: [0.0, p.size[1] * 0.5 + 0.9, p.size[2] * 0.5 - 0.5],
-        parent: Some(plataforma.id.clone()),
+        parent: Some(platform.id.clone()),
         trajectory: None,
     };
-    (plataforma, baliza)
+    (platform, beacon)
 }
 
-/// Las tres posiciones del módulo puente, con tamaño explícito.
-fn puentes() -> Vec<Puente> {
+fn bridges() -> Vec<Bridge> {
     vec![
-        Puente {
+        Bridge {
             sufijo: "a",
             size: [6.0, 0.6, 3.0],
             radio: 0.11,
             position: [-6.0, -0.3, 0.0],
             camera_end_cm: 200,
         },
-        Puente {
+        Bridge {
             sufijo: "b",
             size: [4.0, 0.5, 2.0],
             radio: 0.14,
             position: [0.0, -0.25, 0.5],
             camera_end_cm: 400,
         },
-        Puente {
+        Bridge {
             sufijo: "c",
             size: [8.0, 0.8, 4.0],
             radio: 0.09,
@@ -120,13 +76,12 @@ fn puentes() -> Vec<Puente> {
     ]
 }
 
-/// La escena editable con las tres instancias y sus balizas.
-fn ensamblaje() -> Assembly {
+fn assembly_setup() -> Assembly {
     let mut instances = Vec::new();
-    for puente in puentes() {
-        let (plataforma, baliza) = modulo_puente(&puente);
-        instances.push(plataforma);
-        instances.push(baliza);
+    for puente in bridges() {
+        let (platform, beacon) = bridge_module(&puente);
+        instances.push(platform);
+        instances.push(beacon);
     }
     Assembly {
         version: 1,
@@ -139,8 +94,6 @@ fn ensamblaje() -> Assembly {
             eye: [0.0, 3.0, 9.0],
             eye_end: Some([5.0, 3.5, 9.0]),
             target: [0.0, 0.5, 0.0],
-            // Referencia persistente a la baliza central: el mismo ID
-            // en Rust, en el JSON emitido y tras abrir en la CLI.
             target_actor: Some("baliza-b".to_string()),
             fov_deg: 38.0,
             up: None,
@@ -151,14 +104,9 @@ fn ensamblaje() -> Assembly {
     }
 }
 
-/// La película: un plano por instancia del puente, con los dos relojes
-/// explícitos (tasa racional del montaje y reglas/eventos declarando
-/// su reloj) que ya abre la CLI.
-fn pelicula() -> Film {
-    // Un plano por instancia del puente, en el mismo orden: la cámara
-    // hereda la identidad de la plataforma y su recorrido explícito.
+fn film_setup() -> Film {
     let intervalos: [(u32, u32, u32); 3] = [(0, 60, 0), (60, 120, 30), (120, 180, 90)];
-    let shots: Vec<Shot> = puentes()
+    let shots: Vec<Shot> = bridges()
         .iter()
         .zip(intervalos)
         .map(|(puente, (start, end, world_origin))| Shot {
@@ -210,11 +158,9 @@ fn pelicula() -> Film {
     }
 }
 
-/// Publica el error de Rust como JSON (el mismo cuerpo que la CLI
-/// imprime por stderr) y deja el documento corrupto en `salida`.
-fn publicar_error_escena(error: &SceneError, salida: &str, escena: &Assembly) -> ExitCode {
-    let texto = serde_json::to_string_pretty(escena).expect("serializar la escena corrupta");
-    fs::write(salida, texto).expect("escribir el documento corrupto");
+fn publish_scene_error(error: &SceneError, output: &str, scene: &Assembly) -> ExitCode {
+    let text = serde_json::to_string_pretty(scene).expect("serializar la escena corrupta");
+    fs::write(output, text).expect("escribir el documento corrupto");
     println!(
         "{}",
         serde_json::to_string(error).expect("serializar el error")
@@ -222,10 +168,9 @@ fn publicar_error_escena(error: &SceneError, salida: &str, escena: &Assembly) ->
     ExitCode::FAILURE
 }
 
-/// Publica el error de película como JSON y deja el fichero corrupto.
-fn publicar_error_pelicula(error: &FilmError, salida: &str, pelicula: &Film) -> ExitCode {
-    let texto = serde_json::to_string_pretty(pelicula).expect("serializar la película corrupta");
-    fs::write(salida, texto).expect("escribir el documento corrupto");
+fn publish_film_error(error: &FilmError, output: &str, film_setup: &Film) -> ExitCode {
+    let text = serde_json::to_string_pretty(film_setup).expect("serializar la película corrupta");
+    fs::write(output, text).expect("escribir el documento corrupto");
     println!(
         "{}",
         serde_json::to_string(error).expect("serializar el error")
@@ -233,48 +178,45 @@ fn publicar_error_pelicula(error: &FilmError, salida: &str, pelicula: &Film) -> 
     ExitCode::FAILURE
 }
 
-fn emitir(args: &[String]) -> ExitCode {
-    let salida_escena = args
+fn emit_example(args: &[String]) -> ExitCode {
+    let scene_output = args
         .first()
         .map(String::as_str)
         .unwrap_or("sai023-puente-escena.json");
-    let salida_pelicula = args
+    let film_output = args
         .get(1)
         .map(String::as_str)
         .unwrap_or("sai023-puente-film.json");
-    let escena = ensamblaje();
-    if let Err(error) = escena.validate() {
+    let scene = assembly_setup();
+    if let Err(error) = scene.validate() {
         eprintln!("la escena construida no valida: {error}");
         return ExitCode::FAILURE;
     }
-    let pelicula = pelicula();
-    if let Err(error) = pelicula.validate() {
+    let film_setup = film_setup();
+    if let Err(error) = film_setup.validate() {
         eprintln!("la película construida no valida: {error}");
         return ExitCode::FAILURE;
     }
-    for resuelta in resolve(&escena) {
-        let tamano = match (resuelta.size, resuelta.radius) {
+    for resolved in resolve(&scene) {
+        let size = match (resolved.size, resolved.radius) {
             (Some(size), _) => format!("size={size:?}"),
             (_, Some(radius)) => format!("radius={radius}"),
             _ => "sin tamaño".to_string(),
         };
         println!(
-            "instancia {} {tamano} mundo=({:.2},{:.2},{:.2}) padre={:?}",
-            resuelta.id, resuelta.world.x, resuelta.world.y, resuelta.world.z, resuelta.parent
+            "instancia {} {size} mundo=({:.2},{:.2},{:.2}) padre={:?}",
+            resolved.id, resolved.world.x, resolved.world.y, resolved.world.z, resolved.parent
         );
     }
-    for shot in &pelicula.shots {
+    for shot in &film_setup.shots {
         println!(
             "plano {} [{} , {}) mundo_desde={} camera_end_cm={}",
             shot.id, shot.start, shot.end, shot.world_origin, shot.camera_end_cm
         );
     }
-    // Round-trip Rust→JSON→Rust: la revisión de la película reparseada
-    // es la misma, así que las identidades de cámara persisten.
-    let texto_pelicula = serde_json::to_string_pretty(&pelicula).expect("serializar la película");
-    let releida: Film =
-        serde_json::from_str(&texto_pelicula).expect("reparsear la película emitida");
-    let revision = pelicula.revision();
+    let film_text = serde_json::to_string_pretty(&film_setup).expect("serializar la película");
+    let releida: Film = serde_json::from_str(&film_text).expect("reparsear la película emitida");
+    let revision = film_setup.revision();
     println!(
         "revision={} round_trip={}",
         revision,
@@ -284,11 +226,11 @@ fn emitir(args: &[String]) -> ExitCode {
             "DISTINTA"
         }
     );
-    let texto_escena = serde_json::to_string_pretty(&escena).expect("serializar la escena");
-    fs::write(salida_escena, texto_escena).expect("escribir la escena");
-    fs::write(salida_pelicula, texto_pelicula).expect("escribir la película");
-    println!("escena={salida_escena}");
-    println!("pelicula={salida_pelicula}");
+    let scene_text = serde_json::to_string_pretty(&scene).expect("serializar la escena");
+    fs::write(scene_output, scene_text).expect("escribir la escena");
+    fs::write(film_output, film_text).expect("escribir la película");
+    println!("escena={scene_output}");
+    println!("pelicula={film_output}");
     ExitCode::SUCCESS
 }
 
@@ -296,15 +238,14 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("error-escala") => {
-            let salida = args
+            let output = args
                 .get(1)
                 .map(String::as_str)
                 .unwrap_or("sai023-error-escala.json");
-            let mut escena = ensamblaje();
-            // Mismo error de escala que ejercerá la CLI: un lado a cero.
-            escena.instances[2].size = Some([4.0, 0.0, 2.0]);
-            match escena.validate() {
-                Err(error) => publicar_error_escena(&error, salida, &escena),
+            let mut scene = assembly_setup();
+            scene.instances[2].size = Some([4.0, 0.0, 2.0]);
+            match scene.validate() {
+                Err(error) => publish_scene_error(&error, output, &scene),
                 Ok(()) => {
                     eprintln!("error-escala: la escena corrupta validó en Rust");
                     ExitCode::FAILURE
@@ -312,15 +253,14 @@ fn main() -> ExitCode {
             }
         }
         Some("error-actor") => {
-            let salida = args
+            let output = args
                 .get(1)
                 .map(String::as_str)
                 .unwrap_or("sai023-error-actor.json");
-            let mut escena = ensamblaje();
-            // Mismo actor ausente: la cámara sigue a una baliza que no existe.
-            escena.camera.target_actor = Some("baliza-inexistente".to_string());
-            match escena.validate() {
-                Err(error) => publicar_error_escena(&error, salida, &escena),
+            let mut scene = assembly_setup();
+            scene.camera.target_actor = Some("baliza-inexistente".to_string());
+            match scene.validate() {
+                Err(error) => publish_scene_error(&error, output, &scene),
                 Ok(()) => {
                     eprintln!("error-actor: la escena corrupta validó en Rust");
                     ExitCode::FAILURE
@@ -328,22 +268,20 @@ fn main() -> ExitCode {
             }
         }
         Some("error-film") => {
-            let salida = args
+            let output = args
                 .get(1)
                 .map(String::as_str)
                 .unwrap_or("sai023-error-film.json");
-            let mut pelicula = pelicula();
-            // Mismo actor ausente en la película: el acontecimiento acota
-            // un plano que no existe en el montaje.
-            pelicula.events[1].shot = Some("camara-inexistente".into());
-            match pelicula.validate() {
-                Err(error) => publicar_error_pelicula(&error, salida, &pelicula),
+            let mut film_setup = film_setup();
+            film_setup.events[1].shot = Some("camara-inexistente".into());
+            match film_setup.validate() {
+                Err(error) => publish_film_error(&error, output, &film_setup),
                 Ok(()) => {
                     eprintln!("error-film: la película corrupta validó en Rust");
                     ExitCode::FAILURE
                 }
             }
         }
-        _ => emitir(&args),
+        _ => emit_example(&args),
     }
 }
