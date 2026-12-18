@@ -1,16 +1,45 @@
-# Trabajar en Saiakera
+# Working in Saiakera
 
-Este repositorio es el producto Rust público `saiakera`. **No tiene backlog propio**: la autoridad de planificación es el tablero único del Home Repo privado hermano, `../saiakera-home/backlog/` (tareas `SAI-*`, etiquetadas `repo:saiakera`).
+This repository is the public Rust product `saiakera`. **It has
+no backlog of its own**: planning authority is the single board
+of the sibling private Home Repo, `../saiakera-home/backlog/`
+(tasks `SAI-*`, tagged `repo:saiakera`).
 
-Antes de trabajar aquí:
+Before working here:
 
-1. Lee `../saiakera-home/AGENTS.md` (autoridad, arranque de sesión y reglas de colaboración) y reconcilia con `../saiakera-home/repos.md`.
-2. Lee las instrucciones vigentes de Backlog.md desde `../saiakera-home/` (`backlog instructions overview`) y consulta `backlog task view <ID> --json` antes de modificar el producto. Las tareas se mantienen mediante la CLI o MCP oficial desde el home; no crees un tablero paralelo ni edites Markdown de backlog en este repositorio.
-3. La coordinación y la delegación se guían por `backlog-agile-workflow` y `delegated-task-loop`: un encargo por tarea con contexto mínimo, alcance, revisión, presupuesto, reserva real y evidencia verificable (guía `doc-003` del tablero del home). Un proceso pendiente conserva su titularidad hasta reconciliarlo.
-4. No hagas `push` ni operaciones remotas sin instrucción expresa del usuario en la sesión. Con agentes paralelos sobre este producto, cada uno usa un `git worktree` independiente.
+1. Read `../saiakera-home/AGENTS.md` (authority, session start
+   and collaboration rules) and reconcile with
+   `../saiakera-home/repos.md`.
+2. Read the current Backlog.md instructions from
+   `../saiakera-home/` (`backlog instructions overview`) and run
+   `backlog task view <ID> --json` before modifying the product.
+   Tasks are maintained through the official CLI or MCP from the
+   home; do not create a parallel board or edit backlog Markdown
+   in this repository.
+3. Coordination and delegation follow `backlog-agile-workflow`
+   and `delegated-task-loop`: one assignment per task with
+   minimal context, scope, review, budget, real reservation and
+   verifiable evidence (guide `doc-003` of the home board). A
+   pending process keeps its ownership until reconciled.
+4. No `push` or remote operations without an explicit user
+   instruction in the session. With parallel agents on this
+   product, each one uses an independent `git worktree`.
 
-El código actual está en `src/`. `examples/` y `evidence/` contienen entradas y resultados de referencia del plano Puerto. El guion en `fixtures/paso/` es material de prueba editorial. Las decisiones propuestas (`decision-001`..`decision-005` en el home) no describen capacidades ya instaladas.
+Current code lives in `src/`. `examples/` and `evidence/`
+contain reference inputs and results for the Puerto shot. The
+script in `fixtures/paso/` is editorial test material. Proposed
+decisions (`decision-001`..`decision-005` in the home) do not
+describe already-installed capabilities.
 
-La prueba de Puerto se completa con `cargo test --release --locked`. Ajusta la verificación al cambio y demuestra los criterios desde la interfaz de uso correspondiente. No sustituyas automáticamente evidencias previas si una regresión altera un recuento. Si cambian las fuentes que participan en la revisión, comprueba los ejemplos de parche frente al binario nuevo.
+The Puerto test completes with `cargo test --release --locked`.
+Fit verification to the change and demonstrate the criteria from
+the corresponding usage interface. Do not automatically replace
+prior evidence if a regression alters a count. If the sources
+participating in the revision change, re-check the patch
+examples against the new binary.
 
-Este repositorio no concede autorización para publicar, enviar medios a terceros ni gastar créditos. Cuando una tarea trate esas operaciones, usa simulaciones locales salvo autorización expresa aplicable al destino real. Registra siempre qué se ejecutó y qué no se pudo comprobar.
+This repository grants no authorization to publish, send media
+to third parties or spend credits. When a task involves those
+operations, use local simulations unless expressly authorized
+for the real destination. Always record what ran and what could
+not be verified.

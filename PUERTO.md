@@ -1,12 +1,25 @@
-# Saiakera · Ensayo de cámara
+# Saiakera · Camera rehearsal
 
-Prototipo independiente en Rust. Un agente externo puede examinar un plano, pedir una propuesta restringida, verificarla y ver el fotograma crítico. El planificador realiza una búsqueda exhaustiva acotada. No hay un modelo de IA embebido ni llamadas a servicios. La construcción inicial con Cargo necesita las dependencias de crates.io o una caché local.
+Independent prototype in Rust. An external agent can examine a
+shot, request a constrained proposal, verify it and see the
+critical frame. The planner performs a bounded exhaustive
+search. There is no embedded AI model nor service calls. The
+initial Cargo build needs crates.io dependencies or a local
+cache.
 
-**Para empezar sin compilar**, abre [la toma propuesta](evidence/guide.mp4) o compara el fotograma 72 en [la toma original](evidence/before.jpg), [la alternativa que falla por un fotograma](evidence/near.jpg) y [la propuesta](evidence/after.jpg). La propuesta de producto y su evidencia completa se leen en el tablero del Home Repo privado del workspace (`saiakera-home`, documento `doc-001`), que separa las funciones implementadas de lo propuesto.
+**To start without compiling**, open [the proposed take](evidence/guide.mp4)
+or compare frame 72 in [the original take](evidence/before.jpg),
+[the alternative that fails by one frame](evidence/near.jpg) and
+[the proposal](evidence/after.jpg). The product proposal and its
+full evidence are read on the private Home Repo board of the
+workspace (`saiakera-home`, document `doc-001`), which separates
+implemented functions from proposed ones.
 
-## Ejecutar
+## Run
 
-Se ha comprobado con Rust 1.99.0 en Linux x86_64. Desde la raíz descomprimida, en un terminal Bash con Cargo instalado y el directorio de compilación por defecto, ejecuta lo siguiente.
+Verified with Rust 1.99.0 on Linux x86_64. From the unzipped
+root, in a Bash terminal with Cargo installed and the default
+build directory, run the following.
 
 ```bash
 cargo test --release --locked
@@ -17,36 +30,73 @@ bin=./target/release/saiakera
 "$bin" lab examples/puerto.json ensayo.html
 ```
 
-Abre el informe local con JavaScript activado. El visor se genera en una ruta nueva e incorpora todas las imágenes. Ya no exige una cámara original que falle ni una propuesta válida: si la toma original cumple, abre una vista de conservación sin inventar una segunda cámara ni un parche; si la búsqueda se agota, muestra las alternativas fallidas y explica que la lista se agotó sin relajar ninguna regla. El ejemplo se ejecuta en CPU y no necesita navegador para calcular las mediciones.
+Open the local report with JavaScript enabled. The viewer is
+generated at a new path and embeds all images. It no longer
+requires a failing original camera nor a valid proposal: if the
+original take complies, it opens a conservation view without
+inventing a second camera nor a patch; if the search is
+exhausted, it shows the failed alternatives and explains that
+the list was exhausted without relaxing any rule. The example
+runs on CPU and needs no browser to compute the measurements.
 
-## Contrato de CLI
+## CLI contract
 
-| Comando tras el nombre del binario | Salida |
+Legacy Spanish spellings remain accepted; English aliases
+delegate to the same implementation (SAI-045).
+
+| Command after the binary name | Output |
 |---|---|
-| `schema` | Esquemas JSON de estructura: escena, parche, diagnóstico y error del diagnóstico. La validación semántica se ejecuta en Rust |
-| `inspect ESCENA` | Revisión y medidas completas de la toma original |
-| `plan ESCENA` | Estado, resumen de candidatas y parche opcional |
-| `check ESCENA PARCHE` | Revisión de procedencia, permisos y nueva medición de la alternativa |
-| `diagnose ESCENA [PARCHE] [F]` | Diagnóstico compacto en una línea: primer fallo o fotograma pedido, con su referencia de imagen. Admite `--subject NOMBRE` |
-| `still ESCENA F [PARCHE]` | JPEG por salida estándar. Admite alternativas autorizadas que fallan la regla para poder ver la causa |
-| `rgb ESCENA [PARCHE]` | Flujo RGB24 a 576 × 324. Con parche exige que haya superado todas las comprobaciones |
-| `lab ESCENA DESTINO.html` | Informe interactivo local, sin dependencias externas |
-| `film ESCENA` | Montaje: planos, intervalos, orígenes en el mundo y consulta de los dos lados de cada corte |
-| `frame ESCENA F` | Consulta de un fotograma del montaje: plano, fotograma local, tiempo de mundo y medida del sujeto |
+| `schema` | JSON schemas of the structure: scene, patch, diagnosis and diagnosis error. Semantic validation runs in Rust |
+| `inspect SCENE` | Revision and full measures of the original take |
+| `plan SCENE` | Status, candidate summary and optional patch |
+| `check SCENE PATCH` | Provenance revision, permissions and re-measurement of the alternative |
+| `diagnose SCENE [PATCH] [F]` | One-line compact diagnosis: first failure or requested frame, with its image reference. Admits `--subject NAME` |
+| `still SCENE F [PATCH]` | JPEG to stdout. Admits authorized alternatives that fail the rule so the cause can be seen |
+| `rgb SCENE [PATCH]` | RGB24 stream at 576 × 324. With patch requires it to have passed all checks |
+| `lab SCENE DESTINATION.html` | Local interactive report, no external dependencies |
+| `film SCENE` | Assembly: shots, intervals, world origins and query of both sides of each cut |
+| `frame SCENE F` | Query of one assembly frame: shot, local frame, world time and subject measure |
 
-Códigos de salida. **0** indica éxito. **2** conserva el informe JSON de una evaluación fallida o de una búsqueda sin solución en el conjunto permitido. **1** indica entrada inválida, revisión desfasada, destino prohibido u otro error de ejecución. El error va a stderr. El fallo de la toma original es intencionado.
+Exit codes. **0** indicates success. **2** keeps the JSON report
+of a failed evaluation or of a search with no solution in the
+allowed set. **1** indicates invalid input, stale revision,
+forbidden destination or another execution error. The error goes
+to stderr. The original take's failure is intentional.
 
-El error de `diagnose` lleva dentro de `error` un código estable (`stale_revision`, `end_not_allowed`, `frame_out_of_range`, `invalid_scene`, `invalid_patch`, `invalid_argument`) y un mensaje legible, para que un cliente no tenga que interpretar el texto.
+The `diagnose` error carries inside `error` a stable code
+(`stale_revision`, `end_not_allowed`, `frame_out_of_range`,
+`invalid_scene`, `invalid_patch`, `invalid_argument`) and a
+readable message, so a client does not have to interpret the
+text.
 
-`diagnose` responde con una sola línea JSON y sin incrustar imágenes ni la lista completa de muestras: la revisión, el sujeto, el primer fotograma que incumple con su motivo, el umbral, los píxeles visibles sobre los aislados y una referencia recuperable (`still ESCENA F [PARCHE]`) para obtener la imagen. El código de salida es el de la toma, **2** si la toma incumple y **0** si cumple. Con `F` se diagnostica un fotograma suelto y el orden entre el parche y el fotograma no importa. El sujeto es el identificador de plano de la escena, o el nombre recibido con `--subject`.
+`diagnose` answers with a single JSON line and without embedding
+images nor the full sample list: the revision, the subject, the
+first frame that breaches with its reason, the threshold, the
+visible pixels over the isolated ones and a recoverable reference
+(`still SCENE F [PATCH]`) to obtain the image. The exit code is
+the take's, **2** if the take breaches and **0** if it complies.
+With `F` a single frame is diagnosed and the order between patch
+and frame does not matter. The subject is the scene's shot
+identifier, or the name received with `--subject`.
 
-El parche permite una sola operación, `set_camera_end`. La revisión vincula el documento deserializado y el código de geometría y planificación. Si modificas la escena o esos módulos, extrae el nuevo parche de `plan`. Es una ayuda de concurrencia, no una firma ni un mecanismo de aislamiento. Si se usa como herramienta de un agente, el anfitrión debe mantener la especificación original y los permisos fuera del control del agente.
+The patch allows a single operation, `set_camera_end`. The
+revision binds the deserialized document and the geometry and
+planning code. If you modify the scene or those modules, extract
+the new patch from `plan`. It is a concurrency aid, not a
+signature nor an isolation mechanism. If used as an agent tool,
+the host must keep the original specification and permissions
+outside the agent's control.
 
-## Montaje de dos vistas
+## Two-view assembly
 
-Un cambio de cámara no reinicia el mundo. Una película declara sus planos en orden y cada plano lleva su intervalo de salida `[inicio, fin)`, su origen en el reloj del mundo y su cámara. La cámara puede cambiar al cortar; el sujeto sigue el reloj del mundo, así que el último fotograma de A y el primero de B se consultan con el mismo reloj.
+A camera change does not restart the world. A film declares its
+shots in order and each shot carries its output interval
+`[start, end)`, its origin in the world clock and its camera.
+The camera may change at the cut; the subject follows the world
+clock, so the last frame of A and the first of B are queried
+with the same clock.
 
-La entrada de una película es un documento propio, distinto del de v1:
+A film's input is its own document, distinct from v1's:
 
 ```json
 {
@@ -60,22 +110,36 @@ La entrada de una película es un documento propio, distinto del de v1:
 }
 ```
 
-`examples/two-views.json` es ese ejemplo, editable a mano. Desde la raíz del repositorio:
+`examples/two-views.json` is that example, editable by hand.
+From the repository root:
 
 ```bash
 bin=./target/release/saiakera
-"$bin" film examples/two-views.json      # estructura y los dos lados del corte
-"$bin" frame examples/two-views.json 59   # A59, mundo 59
-"$bin" frame examples/two-views.json 60   # B0, mundo 60
+"$bin" film examples/two-views.json      # structure and both sides of the cut
+"$bin" frame examples/two-views.json 59   # A59, world 59
+"$bin" frame examples/two-views.json 60   # B0, world 60
 ```
 
-`film` informa del montaje y consulta las dos caras de cada corte: el último fotograma del plano anterior y el primero del siguiente, con su plano, su fotograma local, su tiempo de mundo, la posición de la cámara y de la sonda y la medida del sujeto. `frame` consulta un solo fotograma del montaje con los mismos datos. Consultar los mismos fotogramas en distinto orden devuelve las mismas posiciones: el mundo avanza con el montaje, no con la consulta.
+`film` reports the assembly and queries both faces of each cut:
+the previous shot's last frame and the next one's first, with
+its shot, its local frame, its world time, the camera and probe
+positions and the subject measure. `frame` queries a single
+assembly frame with the same data. Querying the same frames in
+a different order returns the same positions: the world advances
+with the assembly, not with the query.
 
-Los planos del montaje se siguen sin huecos ni solapes y cada uno tiene su identificador. El origen en el mundo es libre: puede desplazar una acción sin mover el corte. El error va a stderr con un código estable: `invalid_scene`, `invalid_argument`, `frame_out_of_range`, `gap_in_timeline`, `overlapping_shots` y `duplicate_shot_id`. El código de salida es 1.
+Assembly shots follow without gaps or overlaps and each has its
+identifier. The world origin is free: it may shift an action
+without moving the cut. The error goes to stderr with a stable
+code: `invalid_scene`, `invalid_argument`, `frame_out_of_range`,
+`gap_in_timeline`, `overlapping_shots` and `duplicate_shot_id`.
+The exit code is 1.
 
-La película no altera la lectura de v1 ni la revisión vigente, porque no toca la geometría ni el planificador. `schema` publica las dos entradas por separado.
+The film does not alter v1 reading nor the current revision,
+because it does not touch the geometry nor the planner.
+`schema` publishes both inputs separately.
 
-## Reproducir la investigación
+## Reproducing the research
 
 ```bash
 bin=./target/release/saiakera
@@ -89,14 +153,36 @@ bin=./target/release/saiakera
 "$bin" plan examples/late.json
 ```
 
-- `puerto.json` contiene la prueba base. Verifica los 120 fotogramas de las doce variantes, incluida la original. Elige el menor desplazamiento absoluto respecto al final original y desempata por el menor valor en centímetros.
-- `fine.json` permite extremos entre 500 y 520 cm en pasos de 1 cm, más el original. Mantiene el plazo. La cámara válida más próxima de este conjunto termina a 506 cm.
-- `late.json` es otra decisión editorial. Permite mostrar la sonda desde F73 en vez de F72. Sirve un recorrido de 500 cm. Las tres revisiones son incompatibles por diseño.
-- `valida.json`, `agotada.json` y `temprana.json` son escenas de ensayo del visor: una toma que ya cumple todas las reglas, una búsqueda agotada por el mínimo de pantalla al 100 % y una toma que falla antes de su plazo de revelación.
-- `margen.json` enfrenta tres finales de cámara (500, 506 y 550 cm) con el plazo en F72. Sin preferencia el planificador elige 506 cm, el cambio mínimo; con `"preference": "one_frame_margin"` en la escena elige 550 cm, que conserva la revelación si el plazo se adelanta un fotograma. La preferencia es un campo opcional del documento de escena y su ausencia conserva el desempate anterior. El plan informa del peor valor de cada candidata, del fotograma donde ocurre y de los fotogramas de margen disponibles, y señala desde qué fotograma sería viable una alternativa que hoy falla.
-- `evidence/` incluye los informes generados, el esquema, mediciones, tres JPEG y un MP4 sin audio. El visor se genera con `lab`.
+- `puerto.json` contains the base test. Verify the 120 frames of
+  the twelve variants, including the original. Choose the least
+  absolute displacement from the original end and break ties by
+  the least value in centimeters.
+- `fine.json` allows ends between 500 and 520 cm in 1 cm steps,
+  plus the original. It keeps the deadline. The nearest valid
+  camera of this set ends at 506 cm.
+- `late.json` is another editorial decision. It allows showing
+  the probe from F73 instead of F72. It serves a 500 cm travel.
+  The three revisions are incompatible by design.
+- `valida.json`, `agotada.json` and `temprana.json` are viewer
+  rehearsal scenes: a take that already complies with all rules,
+  a search exhausted by the 100 % minimum screen and a take that
+  fails before its reveal deadline.
+- `margen.json` faces three camera ends (500, 506 and 550 cm)
+  with the F72 deadline. Without preference the planner chooses
+  506 cm, the minimal change; with `"preference": "one_frame_margin"`
+  in the scene it chooses 550 cm, which keeps the reveal if the
+  deadline moves one frame earlier. Preference is an optional
+  field of the scene document and its absence keeps the previous
+  tie-break. The plan reports the worst value of each candidate,
+  the frame where it occurs and the available margin frames, and
+  points out from which frame an alternative that fails today
+  would be viable.
+- `evidence/` includes the generated reports, the schema,
+  measurements, three JPEGs and a silent MP4. The viewer is
+  generated with `lab`.
 
-Para generar un parche nuevo con jq y exportar la guía de este ejemplo con FFmpeg, usa la frecuencia declarada en la escena.
+To generate a new patch with jq and export this example's guide
+with FFmpeg, use the frequency declared in the scene.
 
 ```bash
 set -eo pipefail
@@ -109,12 +195,36 @@ scene=examples/puerto.json
     -i - -c:v libx264 -preset fast -crf 17 -pix_fmt yuv420p -movflags +faststart -an guia.mp4
 ```
 
-## Instrucción breve para un agente con acceso a la CLI
+## Brief instruction for an agent with CLI access
 
-> Analiza el plano de examples/puerto.json sin modificar el original. Ejecuta plan, identifica el primer fallo y explica qué alternativa cumple con el menor cambio autorizado. Verifica su parche con check. Usa diagnose para pedir el primer fallo en una línea, con su motivo y la referencia de la imagen, en lugar de leer el informe entero. Pide con still el fotograma del fallo antes y después y evalúa si la composición se entiende. Distingue las medidas de tu opinión. Si no hay solución, enumera la restricción que lo impide y qué decisión necesita el director. No cambies los umbrales.
+> Analyze the shot of examples/puerto.json without modifying
+> the original. Run plan, identify the first failure and explain
+> which alternative complies with the least authorized change.
+> Verify its patch with check. Use diagnose to request the first
+> failure in one line, with its reason and the image reference,
+> instead of reading the whole report. Request with still the
+> failure frame before and after and evaluate whether the
+> composition is understood. Distinguish measures from your
+> opinion. If there is no solution, enumerate the preventing
+> constraint and what decision the director needs. Do not change
+> the thresholds.
 
-## Alcance
+## Scope
 
-La geometría está definida en Rust para esta escena. El JSON modifica duración, frecuencia, límites y candidatos. El montaje de dos planos con un reloj de mundo común vive en la entrada `film`, descrita en «Montaje de dos vistas»; todavía no admite actores arbitrarios, más de dos planos, interpretación directa de texto, GPU, gestión de créditos, MCP o generación externa. El análisis compara rayos contra una esfera y un pilar opaco; en cada rayo manda el objeto más cercano bajo una convención de empate explícita, y el informe nombra el obstáculo y su profundidad. No evalúa oclusiones de geometría genérica, reflejos ni intención artística.
+Geometry is defined in Rust for this scene. JSON modifies
+duration, frequency, limits and candidates. The two-shot
+assembly with a common world clock lives in the `film` input,
+described in "Two-view assembly"; it does not yet admit
+arbitrary actors, more than two shots, direct text
+interpretation, GPU, credit management, MCP or external
+generation. Analysis compares rays against a sphere and an
+opaque pillar; in each ray the nearest object rules under an
+explicit tie convention, and the report names the obstacle and
+its depth. It does not evaluate occlusions of generic geometry,
+reflections nor artistic intention.
 
-Se han probado treinta y dos casos con `cargo test --release --locked` y se ha ejecutado Clippy con advertencias tratadas como errores. El test de barrido completo se omite en modo debug. La reproducibilidad bit a bit entre arquitecturas distintas queda fuera del alcance.
+Thirty-two cases have been tested with
+`cargo test --release --locked` and Clippy has been run with
+warnings treated as errors. The full-sweep test is skipped in
+debug mode. Bit-for-bit reproducibility across different
+architectures is out of scope.
