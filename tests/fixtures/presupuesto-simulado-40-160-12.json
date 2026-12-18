@@ -1,0 +1,35 @@
+{
+  "schema": "saiakera.presupuesto-oferta.v1",
+  "oferta_id": "oferta-simulada-paso-2026-12",
+  "oferta_version": 1,
+  "trabajo_id": "paso-sustituir-plano",
+  "origen": "simulado",
+  "vigente_desde": "2026-12-01",
+  "vigente_hasta": "2026-12-31",
+  "identidad": {
+    "resolucion": { "ancho": 1920, "alto": 1080 },
+    "prompt_id": "prompt-paso-v1",
+    "referencias": ["guia-movimiento-paso", "aspecto-puerto-escena"],
+    "calidad_final": "1080p"
+  },
+  "lineas": [
+    {
+      "concepto": "borrador",
+      "importe": { "cantidad": 40, "unidad": "creditos" },
+      "calidad_final": "480p",
+      "descripcion": "Cotización simulada del borrador ya realizado (480p). El gasto previo lo declara la solicitud comparada, no esta línea: una cotización nunca es un gasto incurrido."
+    },
+    {
+      "concepto": "sustitucion_parcial",
+      "importe": { "cantidad": 12, "unidad": "creditos" },
+      "calidad_final": "480p",
+      "descripcion": "Sustitución parcial simulada de 3 s (72 fotogramas a 24 fps) sobre el borrador; conserva su calidad de 480p."
+    },
+    {
+      "concepto": "pasada_completa",
+      "importe": { "cantidad": 160, "unidad": "creditos" },
+      "calidad_final": "1080p",
+      "descripcion": "Nueva pasada completa simulada de la secuencia a 1080p."
+    }
+  ]
+}
