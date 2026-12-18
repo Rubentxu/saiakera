@@ -695,6 +695,628 @@
     "title": "DirectorNote",
     "type": "object"
   },
+  "estilo_declaracion": {
+    "$defs": {
+      "AlcanceDeclarado": {
+        "description": "Alcance temporal declarado de una asignación.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Un solo plano del montaje.",
+            "properties": {
+              "plano": {
+                "description": "Identificador del plano.",
+                "type": "string"
+              },
+              "tipo": {
+                "const": "plano",
+                "type": "string"
+              }
+            },
+            "required": [
+              "tipo",
+              "plano"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Rango de planos, ambos inclusive, en el orden del montaje.",
+            "properties": {
+              "desde": {
+                "description": "Primer plano del rango.",
+                "type": "string"
+              },
+              "hasta": {
+                "description": "Último plano del rango, inclusive.",
+                "type": "string"
+              },
+              "tipo": {
+                "const": "rango_planos",
+                "type": "string"
+              }
+            },
+            "required": [
+              "tipo",
+              "desde",
+              "hasta"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Intervalo de fotogramas del reloj del montaje, `[desde, hasta)`.",
+            "properties": {
+              "desde": {
+                "description": "Primer fotograma, inclusive.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "hasta": {
+                "description": "Fotograma siguiente al último, exclusivo.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tipo": {
+                "const": "fotogramas",
+                "type": "string"
+              }
+            },
+            "required": [
+              "tipo",
+              "desde",
+              "hasta"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "AsignacionDeclarada": {
+        "additionalProperties": false,
+        "description": "Adjuntado declarado: una referencia del catálogo a un alcance.",
+        "properties": {
+          "alcance": {
+            "$ref": "#/$defs/AlcanceDeclarado",
+            "description": "Dónde se aplicará la referencia."
+          },
+          "referencia": {
+            "description": "Identificador de la referencia declarada.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "referencia",
+          "alcance"
+        ],
+        "type": "object"
+      },
+      "Clasificacion": {
+        "description": "Clasificación declarada de una referencia respecto a la revelación.\n\nLa ausencia de declaración es `SinClasificar`: nunca se infiere del\nnombre de fichero ni del plano al que se asigna.",
+        "oneOf": [
+          {
+            "const": "reveladora",
+            "description": "Declarada reveladora: su contenido pertenece a la revelación o\na lo que viene después.",
+            "type": "string"
+          },
+          {
+            "const": "no_reveladora",
+            "description": "Declarada no reveladora: no contiene lo que la revelación esconde.",
+            "type": "string"
+          },
+          {
+            "const": "sin_clasificar",
+            "description": "Sin declarar: se adjunta solo marcada para revisión.",
+            "type": "string"
+          }
+        ]
+      },
+      "ReferenciaDeclarada": {
+        "additionalProperties": false,
+        "description": "Una imagen local declarada como referencia de aspecto.\n\n`imagen` se declara con ruta relativa al directorio de la\ndeclaración; la identidad de contenido es la huella Blake3 de sus\nbytes, calculada al resolverla, nunca declarada a mano ni derivada\ndel nombre.",
+        "properties": {
+          "clasificacion": {
+            "$ref": "#/$defs/Clasificacion",
+            "description": "Clasificación declarada frente a la revelación. Sin declarar:\nsin clasificar, para revisión."
+          },
+          "conservar": {
+            "description": "Elementos que la referencia debe conservar, declarados por el\noperador («la posición de la esfera», «el horizonte»…). La\nvista previa y el manifiesto los muestran siempre: ningún\nadjuntado puede perderlos en silencio.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Identificador único de la referencia en esta declaración.",
+            "type": "string"
+          },
+          "imagen": {
+            "description": "Ruta local relativa de la imagen, junto a la declaración.",
+            "type": "string"
+          },
+          "instante_frame": {
+            "description": "Instante declarado de la imagen en el reloj del montaje, si el\noperador lo conoce. Ausente: se desconoce, no se adivina.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "procedencia": {
+            "description": "Procedencia declarada por el operador: de dónde sale la imagen.",
+            "type": "string"
+          },
+          "rol": {
+            "$ref": "#/$defs/Rol",
+            "description": "Rol de la imagen: estilo, escena o sujeto."
+          }
+        },
+        "required": [
+          "id",
+          "imagen",
+          "procedencia",
+          "rol"
+        ],
+        "type": "object"
+      },
+      "Rol": {
+        "description": "Rol declarado de una imagen de referencia.",
+        "oneOf": [
+          {
+            "const": "estilo",
+            "description": "Aspecto visual general del plano o rango.",
+            "type": "string"
+          },
+          {
+            "const": "escena",
+            "description": "La escena en la que transcurre la acción.",
+            "type": "string"
+          },
+          {
+            "const": "sujeto",
+            "description": "El sujeto de la acción.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Declaración de estilo/aspecto de un proyecto: catálogo de\nreferencias locales y asignaciones a planos o rangos. La declara\nel operador; este módulo solo la resuelve, la marca y la adjunta.",
+    "properties": {
+      "asignaciones": {
+        "default": [],
+        "description": "Asignaciones de referencias a alcances del montaje.",
+        "items": {
+          "$ref": "#/$defs/AsignacionDeclarada"
+        },
+        "type": "array"
+      },
+      "nombre": {
+        "description": "Nombre declarado del proyecto de estilo, si se quiere nombrar.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "referencias": {
+        "default": [],
+        "description": "Catálogo de imágenes de referencia.",
+        "items": {
+          "$ref": "#/$defs/ReferenciaDeclarada"
+        },
+        "type": "array"
+      },
+      "version": {
+        "description": "Versión del esquema de la declaración.",
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "version"
+    ],
+    "title": "Declaracion",
+    "type": "object"
+  },
+  "estilo_manifest": {
+    "$defs": {
+      "AlcanceResuelto": {
+        "additionalProperties": false,
+        "description": "Alcance de una asignación ya resuelto en el reloj del montaje.",
+        "properties": {
+          "descripcion": {
+            "description": "Descripción legible del alcance declarado y resuelto.",
+            "type": "string"
+          },
+          "desde": {
+            "description": "Primer fotograma del alcance, inclusive.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hasta": {
+            "description": "Fotograma siguiente al último, exclusivo.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "desde",
+          "hasta",
+          "descripcion"
+        ],
+        "type": "object"
+      },
+      "Clasificacion": {
+        "description": "Clasificación declarada de una referencia respecto a la revelación.\n\nLa ausencia de declaración es `SinClasificar`: nunca se infiere del\nnombre de fichero ni del plano al que se asigna.",
+        "oneOf": [
+          {
+            "const": "reveladora",
+            "description": "Declarada reveladora: su contenido pertenece a la revelación o\na lo que viene después.",
+            "type": "string"
+          },
+          {
+            "const": "no_reveladora",
+            "description": "Declarada no reveladora: no contiene lo que la revelación esconde.",
+            "type": "string"
+          },
+          {
+            "const": "sin_clasificar",
+            "description": "Sin declarar: se adjunta solo marcada para revisión.",
+            "type": "string"
+          }
+        ]
+      },
+      "ReferenciaAdjunta": {
+        "additionalProperties": false,
+        "description": "Referencia adjunta a un alcance, tal como entra en una toma y en\nel manifiesto. `estado` es `adjunta` o `para_revision` (sin\nclasificar): una referencia para revisión nunca se presenta como\nlimpia.",
+        "properties": {
+          "alcance": {
+            "$ref": "#/$defs/AlcanceResuelto",
+            "description": "Alcance resuelto de esta asignación."
+          },
+          "clasificacion": {
+            "$ref": "#/$defs/Clasificacion",
+            "description": "Clasificación declarada; sin declarar, `sin_clasificar`."
+          },
+          "conservar": {
+            "description": "Elementos que debe conservar, declarados por el operador.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "estado": {
+            "description": "`adjunta` o `para_revision`.",
+            "type": "string"
+          },
+          "hash": {
+            "description": "Huella Blake3 del contenido de la imagen, al resolverla.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Identificador declarado de la referencia.",
+            "type": "string"
+          },
+          "imagen": {
+            "description": "Ruta relativa declarada de la imagen.",
+            "type": "string"
+          },
+          "instante_frame": {
+            "description": "Instante declarado en el reloj del montaje, si se declaró.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "motivo_posterior": {
+            "description": "Motivo legible de la marca posterior, si la hay.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "motivo_revision": {
+            "description": "Motivo legible de la revisión, si la hay.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "posterior_a_revelacion": {
+            "description": "Posterior a la revelación por lo declarado: instante en o tras\nel corte, o clasificación reveladora. Nunca por el nombre.",
+            "type": "boolean"
+          },
+          "procedencia": {
+            "description": "Procedencia declarada por el operador.",
+            "type": "string"
+          },
+          "requiere_revision": {
+            "description": "Sin clasificar: requiere revisión humana antes de fiarse.",
+            "type": "boolean"
+          },
+          "rol": {
+            "$ref": "#/$defs/Rol",
+            "description": "Rol declarado."
+          }
+        },
+        "required": [
+          "id",
+          "imagen",
+          "hash",
+          "procedencia",
+          "rol",
+          "clasificacion",
+          "conservar",
+          "posterior_a_revelacion",
+          "requiere_revision",
+          "alcance",
+          "estado"
+        ],
+        "type": "object"
+      },
+      "ReferenciaResuelta": {
+        "additionalProperties": false,
+        "description": "Referencia resuelta: la declaración más su identidad de contenido\ny las marcas derivadas solo de lo declarado. Es lo que se\nserializa en informes y manifiestos: ruta relativa declarada,\nnunca una ruta absoluta de la máquina.",
+        "properties": {
+          "clasificacion": {
+            "$ref": "#/$defs/Clasificacion",
+            "description": "Clasificación declarada; sin declarar, `sin_clasificar`."
+          },
+          "conservar": {
+            "description": "Elementos que debe conservar, declarados por el operador.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "hash": {
+            "description": "Huella Blake3 del contenido de la imagen, al resolverla.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Identificador declarado de la referencia.",
+            "type": "string"
+          },
+          "imagen": {
+            "description": "Ruta relativa declarada de la imagen.",
+            "type": "string"
+          },
+          "instante_frame": {
+            "description": "Instante declarado en el reloj del montaje, si se declaró.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "motivo_posterior": {
+            "description": "Motivo legible de la marca posterior, si la hay.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "motivo_revision": {
+            "description": "Motivo legible de la revisión, si la hay.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "posterior_a_revelacion": {
+            "description": "Posterior a la revelación por lo declarado: instante en o tras\nel corte, o clasificación reveladora. Nunca por el nombre.",
+            "type": "boolean"
+          },
+          "procedencia": {
+            "description": "Procedencia declarada por el operador.",
+            "type": "string"
+          },
+          "requiere_revision": {
+            "description": "Sin clasificar: requiere revisión humana antes de fiarse.",
+            "type": "boolean"
+          },
+          "rol": {
+            "$ref": "#/$defs/Rol",
+            "description": "Rol declarado."
+          }
+        },
+        "required": [
+          "id",
+          "imagen",
+          "hash",
+          "procedencia",
+          "rol",
+          "clasificacion",
+          "conservar",
+          "posterior_a_revelacion",
+          "requiere_revision"
+        ],
+        "type": "object"
+      },
+      "Rol": {
+        "description": "Rol declarado de una imagen de referencia.",
+        "oneOf": [
+          {
+            "const": "estilo",
+            "description": "Aspecto visual general del plano o rango.",
+            "type": "string"
+          },
+          {
+            "const": "escena",
+            "description": "La escena en la que transcurre la acción.",
+            "type": "string"
+          },
+          {
+            "const": "sujeto",
+            "description": "El sujeto de la acción.",
+            "type": "string"
+          }
+        ]
+      },
+      "TomaEstilo": {
+        "additionalProperties": false,
+        "description": "Toma de estilo de un plano: su cámara intacta y las referencias\nadjuntas a ese plano. La huella de la toma incluye ambas; la de\nla cámara, solo la cámara declarada en el ensayo.",
+        "properties": {
+          "end": {
+            "description": "Último fotograma de salida, exclusivo.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "estado": {
+            "description": "`vigente` o `requiere_revision` si alguna adjunta lo está.",
+            "type": "string"
+          },
+          "frames": {
+            "description": "Fotogramas del plano.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "huella_camara": {
+            "description": "Huella de la cámara del plano (intervalo y declaración de\ncámara en el ensayo). Sustituir referencias no la toca.",
+            "type": "string"
+          },
+          "huella_toma": {
+            "description": "Huella de la toma completa: plano, cámara y referencias\nadjuntas (contenido, rol, clasificación, estado y elementos\na conservar).",
+            "type": "string"
+          },
+          "plano": {
+            "description": "Identificador del plano.",
+            "type": "string"
+          },
+          "referencias": {
+            "description": "Referencias cuyo alcance solapa este plano.",
+            "items": {
+              "$ref": "#/$defs/ReferenciaAdjunta"
+            },
+            "type": "array"
+          },
+          "start": {
+            "description": "Primer fotograma de salida.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "world_origin": {
+            "description": "Fotograma del mundo en que arranca.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plano",
+          "start",
+          "end",
+          "frames",
+          "world_origin",
+          "huella_camara",
+          "huella_toma",
+          "referencias",
+          "estado"
+        ],
+        "type": "object"
+      },
+      "UnionEstilo": {
+        "additionalProperties": false,
+        "description": "Unión entre dos planos consecutivos del montaje.",
+        "properties": {
+          "desde": {
+            "description": "Plano anterior.",
+            "type": "string"
+          },
+          "hasta": {
+            "description": "Plano siguiente.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "desde",
+          "hasta"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Manifiesto de estilo: el adjuntado materializado de una\ndeclaración sobre un ensayo. Se escribe en destino nuevo y no\nsobrescribe nada; sustituir es publicar otro manifiesto.",
+    "properties": {
+      "corte": {
+        "description": "Corte de revelación en el reloj del montaje.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "ensayo": {
+        "description": "Identificador del ensayo de origen.",
+        "type": "string"
+      },
+      "pelicula": {
+        "description": "Identificador de la película del montaje.",
+        "type": "string"
+      },
+      "plano_revelacion": {
+        "description": "Plano que arranca en el corte: el de la revelación.",
+        "type": "string"
+      },
+      "referencias": {
+        "description": "Catálogo de referencias resueltas de la declaración.",
+        "items": {
+          "$ref": "#/$defs/ReferenciaResuelta"
+        },
+        "type": "array"
+      },
+      "schema": {
+        "description": "Esquema del manifiesto.",
+        "type": "string"
+      },
+      "tomas": {
+        "description": "Una toma por plano del montaje, con o sin referencias.",
+        "items": {
+          "$ref": "#/$defs/TomaEstilo"
+        },
+        "type": "array"
+      },
+      "uniones": {
+        "description": "Uniones entre planos consecutivos.",
+        "items": {
+          "$ref": "#/$defs/UnionEstilo"
+        },
+        "type": "array"
+      },
+      "version": {
+        "description": "Versión del manifiesto que este código escribe y acepta.",
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "schema",
+      "version",
+      "ensayo",
+      "pelicula",
+      "corte",
+      "plano_revelacion",
+      "referencias",
+      "tomas",
+      "uniones"
+    ],
+    "title": "ManifiestoEstilo",
+    "type": "object"
+  },
   "film": {
     "$defs": {
       "Clock": {
