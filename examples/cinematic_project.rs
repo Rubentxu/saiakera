@@ -81,6 +81,17 @@ fn compose(project: &Project, composition: Composition) -> Result<Value> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 2 && args[0] == "--continuity" {
+        let timeline = read::<saiakera::narrative_continuity::Timeline>(&PathBuf::from(&args[1]))?;
+        let diagnostics = saiakera::narrative_continuity::evaluate(&timeline)?;
+        let conflict = diagnostics.iter().any(|d| d.status == "conflict");
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+            "scope":"declared_narrative_state", "diagnostics":diagnostics,
+            "conflict":conflict, "visual_validation":"not_run"
+        }))?);
+        if conflict { std::process::exit(2); }
+        return Ok(());
+    }
     if args.len() == 3 && args[0] == "--context" {
         let project = read::<Project>(&PathBuf::from(&args[1]))?;
         let composition = read::<Composition>(&PathBuf::from(&args[2]))?;
