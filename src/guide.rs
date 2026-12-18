@@ -2,8 +2,9 @@
 //!
 //! The requested sequence is encoded with FFmpeg (libx264) writing to a
 //! temporary file in the same directory; only when the encoder closes without
-//! error is it renamed to the destination, never overwriting an existing destination
-//! nor manifest. Manifest measures (cuts) come from pre-codec geometry
+//! error is it published to the destination through the common mechanism
+//! (`crate::publish`, SAI-049: synced hard link, never overwriting an existing
+//! destination nor manifest). Manifest measures (cuts) come from pre-codec geometry
 //! (`film::query`); never from decoded video, which only serves to compare pixels with tolerance.
 use crate::film::{Film, FrameRate, Placement};
 use crate::planner::{Brief, Patch};
@@ -527,32 +528,25 @@ fn manifest_path_for(dest: &Path) -> PathBuf {
     }
 }
 
-/// Reserves a temporary name next to the destination, stepping on nothing existing.
+/// Reserves a temporary name next to the destination, stepping on nothing
+/// existing. Since SAI-049 this delegates to the common mechanism
+/// (`crate::publish::reserve_temp_path`), which also registers the temp
+/// live for stale-temp recovery; only the error mapping stays here.
 fn reserve_temp(dest: &Path, suffix: &str) -> Result<PathBuf, GuideError> {
-    let dir = dest.parent().map_or_else(|| Path::new("."), Path::new);
-    for i in 0..1000u32 {
-        let candidate = dir.join(format!(".guide.tmp-{}-{i}{suffix}", std::process::id()));
-        match fs::File::create_new(&candidate) {
-            Ok(_) => return Ok(candidate),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(GuideError::new(
-                    IO_ERROR,
-                    format!(
-                        "No se puede crear el temporal junto a {}: {e}",
-                        dest.display()
-                    ),
-                ));
-            }
-        }
-    }
-    Err(GuideError::new(
-        IO_ERROR,
-        format!(
-            "No queda un nombre temporal libre junto a {}",
-            dest.display()
-        ),
-    ))
+    let dir = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let prefix = format!(".guide.tmp-{}-", std::process::id());
+    crate::publish::reserve_temp_path(dir, &prefix, suffix).map_err(|e| {
+        GuideError::new(
+            IO_ERROR,
+            format!(
+                "No se puede crear el temporal junto a {}: {e}",
+                dest.display()
+            ),
+        )
+    })
 }
 
 fn remove_quiet(path: &Path) {
@@ -661,22 +655,25 @@ fn encode(
 }
 
 /// Publishes a temporary at its destination without overwriting: the hard link fails if the
-/// destination appeared meanwhile. Same directory, same volume.
+/// destination appeared meanwhile. Same directory, same volume. Since
+/// SAI-049 this delegates to `crate::publish::publish_linked_temp`, which
+/// also syncs the temporary before linking (the encoder-written MP4 was
+/// previously linked unsynced) and consumes the temporary in every
+/// outcome; only the error mapping stays here.
 fn publish(temp: &Path, dest: &Path) -> Result<(), GuideError> {
-    match fs::hard_link(temp, dest) {
-        Ok(()) => {
-            remove_quiet(temp);
-            Ok(())
+    crate::publish::publish_linked_temp(temp, dest).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            GuideError::new(
+                DESTINATION_EXISTS,
+                format!("The destination already exists: {}", dest.display()),
+            )
+        } else {
+            GuideError::new(
+                IO_ERROR,
+                format!("No se puede publicar {}: {e}", dest.display()),
+            )
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(GuideError::new(
-            DESTINATION_EXISTS,
-            format!("The destination already exists: {}", dest.display()),
-        )),
-        Err(e) => Err(GuideError::new(
-            IO_ERROR,
-            format!("No se puede publicar {}: {e}", dest.display()),
-        )),
-    }
+    })
 }
 
 fn codec_info() -> CodecInfo {
@@ -760,6 +757,14 @@ fn run_impl(
             format!("The sound track already exists: {}", path.display()),
         ));
     }
+    // Reclaim `.guide.tmp-*` leftovers from killed guide processes
+    // (SAI-049): only provably stale temps go away — live in-process or
+    // other-process temps are preserved (see `crate::publish`).
+    let dest_dir = dest_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let _ = crate::publish::recover_stale_temps(dest_dir, ".guide.tmp-");
     let source = load_source(source_path, patch)?;
     // The sister track is written and validated before encoding: an out-of-range mark
     // aborts without spending the encoding nor publishing anything.
@@ -769,12 +774,17 @@ fn run_impl(
         let (rate, sound_frames, marks) = source.sound_source(request.marks.as_deref())?;
         let temp = reserve_temp(dest_path, ".sound.wav.part")?;
         let written = (|| -> Result<(u64, Vec<sound::ResolvedMark>), GuideError> {
-            let mut file = fs::File::create(&temp).map_err(|e| {
-                GuideError::new(
-                    IO_ERROR,
-                    format!("No se puede crear el temporal de sonido: {e}"),
-                )
-            })?;
+            // `reserve_temp` already created the file empty; open it
+            // write-only instead of truncating a fresh path (SAI-049).
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .open(&temp)
+                .map_err(|e| {
+                    GuideError::new(
+                        IO_ERROR,
+                        format!("No se puede crear el temporal de sonido: {e}"),
+                    )
+                })?;
             let outcome =
                 sound::write_wav(&mut file, rate, sound_frames, &marks).map_err(sound_err);
             let synced = file.sync_all().map_err(|e| {
@@ -866,13 +876,17 @@ fn run_impl(
         }
     };
     let written = (|| -> Result<(), GuideError> {
-        // The temporary was already reserved by `reserve_temp`; truncating is safe.
-        let mut file = fs::File::create(&temp_manifest).map_err(|e| {
-            GuideError::new(
-                IO_ERROR,
-                format!("No se puede crear el manifiesto temporal: {e}"),
-            )
-        })?;
+        // The temporary was already reserved (created empty) by
+        // `reserve_temp`; open it write-only, without truncating (SAI-049).
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .open(&temp_manifest)
+            .map_err(|e| {
+                GuideError::new(
+                    IO_ERROR,
+                    format!("No se puede crear el manifiesto temporal: {e}"),
+                )
+            })?;
         serde_json::to_writer_pretty(&mut file, &manifest).map_err(|e| {
             GuideError::new(IO_ERROR, format!("No se puede escribir el manifiesto: {e}"))
         })?;

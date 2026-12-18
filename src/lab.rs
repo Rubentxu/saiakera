@@ -20,7 +20,6 @@ use serde::Serialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
-use std::fs::File;
 use std::io::Write;
 
 fn still(brief: &Brief, f: u16, end: u16) -> Result<String, Box<dyn Error>> {
@@ -83,12 +82,24 @@ pub fn write(b: &Brief, path: &str) -> Result<(), Box<dyn Error>> {
     let (a, z) = include_str!("lab.html")
         .split_once("/*PAYLOAD*/")
         .expect("Plantilla de informe");
-    let mut out = File::create_new(path)?;
-    out.write_all(a.as_bytes())?;
-    // The shot identifier only admits ASCII alphanumeric characters, '_' and '-'.
-    serde_json::to_writer(&mut out, &data)?;
-    out.write_all(z.as_bytes())?;
-    Ok(())
+    // Published through the common mechanism (SAI-049): a failure midway
+    // leaves no partial report occupying the destination name. The
+    // pre-check above keeps the existing-destination rejection cheap
+    // (before the measurement pass); a destination appearing meanwhile
+    // maps to the same refusal.
+    crate::publish::publish_new(std::path::Path::new(path), |out| {
+        out.write_all(a.as_bytes())?;
+        // The shot identifier only admits ASCII alphanumeric characters, '_' and '-'.
+        serde_json::to_writer(&mut *out, &data).map_err(std::io::Error::from)?;
+        out.write_all(z.as_bytes())
+    })
+    .map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            Box::<dyn Error>::from("The destination already exists")
+        } else {
+            Box::<dyn Error>::from(e)
+        }
+    })
 }
 
 /// View of an assembly frame, built as in `film` (the camera advances with the local frame
@@ -714,11 +725,20 @@ fn write_report_html(report: &CompareReport, path: &str) -> Result<(), Box<dyn E
     let (a, z) = include_str!("lab.html")
         .split_once("/*PAYLOAD*/")
         .expect("Plantilla de informe");
-    let mut out = File::create_new(path)?;
-    out.write_all(a.as_bytes())?;
-    serde_json::to_writer(&mut out, &data)?;
-    out.write_all(z.as_bytes())?;
-    Ok(())
+    // Same common publication as `write` (SAI-049): no partial sheet
+    // ever occupies the destination name.
+    crate::publish::publish_new(std::path::Path::new(path), |out| {
+        out.write_all(a.as_bytes())?;
+        serde_json::to_writer(&mut *out, &data).map_err(std::io::Error::from)?;
+        out.write_all(z.as_bytes())
+    })
+    .map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            Box::<dyn Error>::from("The destination already exists")
+        } else {
+            Box::<dyn Error>::from(e)
+        }
+    })
 }
 
 /// Compares two revisions of an assembly and writes its sheet to a new destination. Returns the computed report.
@@ -1338,6 +1358,30 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("already exists"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-049: both lab writers publish through the common mechanism —
+    /// an occupied destination is rejected with the previous content
+    /// intact and no temporary left next to it.
+    #[test]
+    fn sai049_occupied_destination_stays_intact_without_temps() {
+        let dir = temp_dir("sai049-occupied");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("informe.html");
+        std::fs::write(&path, b"previous report").unwrap();
+        let report = compare_films(&abc_film(400), &abc_film(500)).unwrap();
+        let err = write_report_html(&report, &path.to_string_lossy())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous report");
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["informe.html"], "no temporaries: {names:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
