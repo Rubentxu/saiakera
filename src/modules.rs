@@ -299,7 +299,7 @@ impl Trajectory {
     /// Before the first key it returns its position and after the last, its own.
     /// An empty trajectory moves nothing: it returns the origin, and the caller
     /// falls back to the static position (validating it is [`Assembly::validate`]'s job).
-    /// [`Ensamblaje::validate`]).
+    /// [`Assembly::validate`]).
     pub fn position_at(&self, frame: u32) -> Vec3 {
         let keys = self.sorted();
         let Some(first) = keys.first() else {
