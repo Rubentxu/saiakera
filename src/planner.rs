@@ -1,3 +1,17 @@
+//! Single-shot planning: declared brief, measurement, assessment,
+//! decision and repair proposal as distinct responsibilities (SAI-046).
+//!
+//! - Document: [`Brief`] and [`Patch`] are the declared v1 JSON surface;
+//!   neither measures nor judges anything.
+//! - Observation: [`Measurement`] (per frame) and [`CandidateObservation`]
+//!   (the decision's only input, buildable synthetically) say what was seen.
+//! - Assessment: [`failure_at`] and [`assess_samples`] judge measurements
+//!   against declared windows; they render nothing.
+//! - Decision: [`select_candidate`], [`decide_plan`] and
+//!   [`best_failure_candidate`] are pure over observations (SAI-037).
+//! - Repair: [`Brief::plan`] turns a decision into the proposed [`Patch`];
+//!   a proposal is not an approval (see [`Provenance`]).
+//!
 //! The contract does not accept threshold changes through a patch.
 use crate::scene::{H, Layout, Surface, View, W};
 use schemars::JsonSchema;
@@ -9,6 +23,66 @@ use std::collections::BTreeSet;
 /// the rule hash.
 pub mod measure_cache;
 pub use measure_cache::{MeasureCache, MeasureStats};
+
+/// Epistemic provenance of a value in the shot/assembly pipeline (SAI-046).
+///
+/// The five kinds answer to different authorities and must not be confused:
+///
+/// - `Declared`: written in a document (`Brief`, `Film`, rules, a patch
+///   document). Declaring something does not make it true.
+/// - `Measured`: produced by measuring a built view ([`Measurement`],
+///   `CutSample`). No rule was applied yet.
+/// - `Evaluated`: a rule judged measurements (`Evaluation`, `FilmVerdict`,
+///   `CutContinuity`, `CandidateObservation`, `Plan`). Only evaluated
+///   evidence can pass or certify an objective constraint.
+/// - `Inferred`: derived from evaluated values without new measurement
+///   (reveal margin, viable-from alternative; see [`Inferred`]). An
+///   inference may order or explain, but never certifies a constraint.
+/// - `Approved`: issued by the authorization surface
+///   (`crate::authorization`), never derived inside `planner`/`film`.
+///   Search proposals (`Patch`, `FilmPatch`) are declared proposals over
+///   evaluated evidence, not approvals; `Film::apply_film_patch` is the
+///   gate that consumes an approval supplied by the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provenance {
+    Declared,
+    Measured,
+    Evaluated,
+    Inferred,
+    Approved,
+}
+impl Provenance {
+    /// Stable lowercase name of the provenance kind.
+    pub fn name(self) -> &'static str {
+        match self {
+            Provenance::Declared => "declared",
+            Provenance::Measured => "measured",
+            Provenance::Evaluated => "evaluated",
+            Provenance::Inferred => "inferred",
+            Provenance::Approved => "approved",
+        }
+    }
+}
+
+/// A value inferred from evaluated evidence, without new measurement
+/// (SAI-046): the reveal margin and the viable-from alternative.
+///
+/// The wrapper is the guard: it exposes only the raw value for reporting
+/// or for ordering among already-evaluated candidates. There is
+/// deliberately no conversion to a pass/certification verdict, so no
+/// inference can certify an objective constraint by construction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Inferred<T>(pub T);
+impl<T> Inferred<T> {
+    /// The inferred value, for reporting as an alternative.
+    pub fn value(self) -> T {
+        self.0
+    }
+    /// Provenance of every `Inferred` value.
+    pub fn provenance(self) -> Provenance {
+        Provenance::Inferred
+    }
+}
 
 /// Preference the direction declares when choosing among valid candidates.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -50,6 +124,13 @@ pub enum Patch {
         end_cm: u16,
     },
 }
+impl Patch {
+    /// A patch document declares a repair proposal over evaluated
+    /// evidence; it is not an approval (see [`Provenance::Approved`]).
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Declared
+    }
+}
 /// Geometric state of the subject in a frame. The order reflects the
 /// gravity of the fact: no subject, covered, clipped, partly covered, free.
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +169,10 @@ pub struct Measurement {
     pub occlusion: Option<Occlusion>,
 }
 impl Measurement {
+    /// A measurement is observed evidence: no rule has judged it yet.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Measured
+    }
     pub fn pct(&self) -> Option<f64> {
         (self.isolated_px > 0).then(|| 100.0 * self.visible_px as f64 / self.isolated_px as f64)
     }
@@ -134,6 +219,94 @@ pub fn failure_at(
         None
     }
 }
+
+/// Aggregate judgment of a sequence of measurements under declared
+/// windows (SAI-046): the assessment seam between observation and
+/// decision. Pure over the measurements it receives — in tests they can
+/// be built synthetically, without measuring any view — and the exact
+/// aggregation `Brief::evaluate` applies to a measured sweep, so a
+/// synthetic sequence and a rendered one are judged identically.
+///
+/// `samples` are expected in frame order on the shot-local clock (the
+/// v1 surface: `Measurement::frame`); the window bounds are positions
+/// on that same clock. This is the one place where the primitive frame
+/// numbers of the v1 document are consumed as assessment input.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SampleAssessment {
+    pub passed: bool,
+    pub first_failure: Option<(u16, &'static str)>,
+    pub failed_frames: u16,
+    pub hidden_max_pct: f64,
+    pub reveal_min_pct: f64,
+    /// Frame where the reveal visibility minimum is reached.
+    pub reveal_min_pct_frame: u16,
+    pub reveal_min_screen_pct: f64,
+    /// Frame where the reveal occupation minimum is reached.
+    pub reveal_min_screen_pct_frame: u16,
+}
+impl SampleAssessment {
+    /// An assessment is evaluated evidence over measurements.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Evaluated
+    }
+}
+
+/// Judges `samples` under the declared windows: see [`SampleAssessment`].
+pub fn assess_samples(
+    samples: &[Measurement],
+    keep_hidden_until: u32,
+    max_visible_before_pct: u8,
+    show_from: u32,
+    min_visible_pct: u8,
+    min_screen_pct: u8,
+) -> SampleAssessment {
+    let reveal_frame = u16::try_from(show_from).unwrap_or(u16::MAX);
+    let mut a = SampleAssessment {
+        passed: true,
+        first_failure: None,
+        failed_frames: 0,
+        hidden_max_pct: 0.,
+        reveal_min_pct: 100.,
+        reveal_min_pct_frame: reveal_frame,
+        reveal_min_screen_pct: 100.,
+        reveal_min_screen_pct_frame: reveal_frame,
+    };
+    for m in samples {
+        let at = u32::from(m.frame);
+        if let Some(reason) = failure_at(
+            m,
+            at,
+            keep_hidden_until,
+            max_visible_before_pct,
+            show_from,
+            min_visible_pct,
+            min_screen_pct,
+        ) {
+            a.passed = false;
+            if a.first_failure.is_none() {
+                a.first_failure = Some((m.frame, reason));
+            }
+            a.failed_frames += 1;
+        }
+        if at < keep_hidden_until {
+            a.hidden_max_pct = a.hidden_max_pct.max(m.pct().unwrap_or(0.));
+        }
+        if at >= show_from {
+            // The worst value and its instant: on tie the first frame wins.
+            let pct = m.pct().unwrap_or(0.);
+            if pct < a.reveal_min_pct {
+                a.reveal_min_pct = pct;
+                a.reveal_min_pct_frame = m.frame;
+            }
+            let screen = 100.0 * m.visible_px as f64 / (W * H) as f64;
+            if screen < a.reveal_min_screen_pct {
+                a.reveal_min_screen_pct = screen;
+                a.reveal_min_screen_pct_frame = m.frame;
+            }
+        }
+    }
+    a
+}
 #[derive(Debug, Serialize)]
 pub struct Evaluation {
     pub end_cm: u16,
@@ -163,6 +336,22 @@ pub struct Evaluation {
     pub cache: MeasureStats,
     pub samples: Vec<Measurement>,
 }
+impl Evaluation {
+    /// An evaluation is declared rules applied to measurements.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Evaluated
+    }
+    /// Reveal margin as inference: it orders already-valid candidates
+    /// (see [`select_candidate`]) but never makes a failing one pass.
+    pub fn inferred_margin(&self) -> Inferred<u16> {
+        Inferred(self.margin_frames)
+    }
+    /// Viable-from alternative as inference: a temporal explanation of a
+    /// failure, never a certification of the declared reveal.
+    pub fn inferred_viable_from(&self) -> Option<Inferred<u16>> {
+        self.viable_from.map(Inferred)
+    }
+}
 #[derive(Serialize)]
 pub struct Plan {
     pub base_revision: String,
@@ -178,6 +367,13 @@ pub struct Plan {
     /// without this field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<MeasureStats>,
+}
+impl Plan {
+    /// A plan reports evaluated candidates and the decision over them;
+    /// its patch, if any, is a declared proposal, not an approval.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Evaluated
+    }
 }
 /// Best failure explanation of a set of candidates with no solution.
 #[derive(Serialize)]
@@ -213,6 +409,17 @@ pub struct Summary {
     /// What covers the subject in the candidate's first failed frame.
     first_failure_occlusion: Option<Occlusion>,
 }
+impl Summary {
+    /// A summary is the evaluated projection of an [`Evaluation`].
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Evaluated
+    }
+    /// Viable-from alternative as inference (see
+    /// [`Evaluation::inferred_viable_from`]).
+    pub fn inferred_viable_from(&self) -> Option<Inferred<u16>> {
+        self.viable_from.map(Inferred)
+    }
+}
 impl From<&Evaluation> for Summary {
     fn from(e: &Evaluation) -> Self {
         Self {
@@ -244,8 +451,17 @@ pub struct CandidateObservation {
     pub passed: bool,
     pub failed_frames: u16,
     pub first_failure: Option<(u16, &'static str)>,
+    /// Inferred margin, projected as observed data: it may only order
+    /// candidates that already passed (see [`select_candidate`]).
     pub margin_frames: u16,
+    /// Inferred temporal alternative; never a certification.
     pub viable_from: Option<u16>,
+}
+impl CandidateObservation {
+    /// An observation is the evaluated projection the decision consumes.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Evaluated
+    }
 }
 impl From<&Evaluation> for CandidateObservation {
     fn from(e: &Evaluation) -> Self {
@@ -500,6 +716,10 @@ fn viable_of(b: &Brief, e: &Evaluation) -> Option<u16> {
     })
 }
 impl Brief {
+    /// The brief is the declared document of the single shot.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Declared
+    }
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1
             || self.shot.is_empty()
@@ -700,32 +920,30 @@ impl Brief {
                 total_px[i] += blocked_px[i];
                 total_depth[i] = total_depth[i].min(blocked_depth[i]);
             }
-            if let Some(reason) = m.failure(self) {
-                e.passed = false;
-                if e.first_failure.is_none() {
-                    e.first_failure = Some((f, reason));
-                    e.first_failure_occlusion = m.occlusion;
-                }
-                e.failed_frames += 1;
-            }
-            if f < self.keep_hidden_until {
-                e.hidden_max_pct = e.hidden_max_pct.max(m.pct().unwrap_or(0.));
-            }
-            if f >= self.show_from {
-                // The worst value and its instant: on tie the first frame wins.
-                let pct = m.pct().unwrap_or(0.);
-                if pct < e.reveal_min_pct {
-                    e.reveal_min_pct = pct;
-                    e.reveal_min_pct_frame = f;
-                }
-                let screen = 100.0 * m.visible_px as f64 / (W * H) as f64;
-                if screen < e.reveal_min_screen_pct {
-                    e.reveal_min_screen_pct = screen;
-                    e.reveal_min_screen_pct_frame = f;
-                }
-            }
             e.samples.push(m);
         }
+        // Assessment over the measured samples (SAI-046): measuring above
+        // only observed; judging is the pure seam shared with synthetic
+        // measurements in tests.
+        let judged = assess_samples(
+            &e.samples,
+            u32::from(self.keep_hidden_until),
+            self.max_visible_before_pct,
+            u32::from(self.show_from),
+            self.min_visible_pct,
+            self.min_screen_pct,
+        );
+        e.passed = judged.passed;
+        e.first_failure = judged.first_failure;
+        if let Some((f, _)) = judged.first_failure {
+            e.first_failure_occlusion = e.samples[f as usize].occlusion;
+        }
+        e.failed_frames = judged.failed_frames;
+        e.hidden_max_pct = judged.hidden_max_pct;
+        e.reveal_min_pct = judged.reveal_min_pct;
+        e.reveal_min_pct_frame = judged.reveal_min_pct_frame;
+        e.reveal_min_screen_pct = judged.reveal_min_screen_pct;
+        e.reveal_min_screen_pct_frame = judged.reveal_min_screen_pct_frame;
         if let Some((surface, px, _)) = dominant(&total_px, &total_depth) {
             e.occluder = Some(surface.id());
             e.occluder_px = px;
@@ -860,6 +1078,11 @@ pub struct CutSample {
     pub visible_px: u32,
 }
 impl CutSample {
+    /// A cut sample is measured observation: the verdict over it is
+    /// [`CutContinuity`]'s, not the sample's.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Measured
+    }
     /// Sample taken from a view already measured with [`measure_view`].
     pub fn from_view(
         montage_frame: u32,
@@ -987,6 +1210,16 @@ pub struct CutContinuity {
     pub certified: bool,
     /// Samples of the four internal frames, to reproduce it.
     pub samples: Vec<CutSample>,
+}
+impl CutContinuity {
+    /// Continuity is evaluated evidence over measured samples. Note
+    /// `certified` also holds when direction was not required: in that
+    /// case it records "nothing was demanded", not a proof of sense —
+    /// the proof is `verdict == CutVerdict::Preserved`. Only an
+    /// evaluated preserved verdict certifies a required direction.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Evaluated
+    }
 }
 
 /// Compares internal displacements on both sides of a cut.
@@ -1290,5 +1523,168 @@ mod continuity_tests {
         assert_eq!(informe.verdict, CutVerdict::Indeterminate);
         assert_eq!(informe.reason, Some("subject_covered"));
         assert!(!informe.certified);
+    }
+}
+
+/// SAI-046 seams: assessment and inference over synthetic measurements,
+/// without building any view (no rendering, no measure sweep).
+#[cfg(test)]
+mod seam_tests {
+    use super::*;
+
+    fn synthetic(frame: u16, isolated_px: u32, visible_px: u32) -> Measurement {
+        Measurement {
+            frame,
+            isolated_px,
+            visible_px,
+            clipped: false,
+            diagnostic: Diagnostic::Clear,
+            occlusion: None,
+        }
+    }
+
+    /// Windows of a small synthetic shot: hidden [0, 2), reveal from 3.
+    fn judge(samples: &[Measurement]) -> SampleAssessment {
+        assess_samples(samples, 2, 0, 3, 90, 1)
+    }
+
+    #[test]
+    fn synthetic_assessment_passes_a_clean_sequence() {
+        // Hidden frames stay hidden (0%), reveal frames fully visible.
+        // Counts are at frame scale so the screen-occupation minimum (1%
+        // of 576x324) is met by the reveal frames.
+        let samples = vec![
+            synthetic(0, 200_000, 0),
+            synthetic(1, 200_000, 0),
+            synthetic(2, 200_000, 0),
+            synthetic(3, 200_000, 200_000),
+            synthetic(4, 200_000, 190_000),
+        ];
+        let a = judge(&samples);
+        assert!(a.passed);
+        assert_eq!(a.failed_frames, 0);
+        assert_eq!(a.first_failure, None);
+        assert_eq!(a.hidden_max_pct, 0.0);
+        assert_eq!(a.reveal_min_pct, 95.0);
+        assert_eq!(a.reveal_min_pct_frame, 4);
+        assert_eq!(a.provenance(), Provenance::Evaluated);
+        assert_eq!(samples[3].provenance(), Provenance::Measured);
+    }
+
+    #[test]
+    fn synthetic_assessment_locates_early_reveal_and_occlusion() {
+        let early = judge(&[
+            synthetic(0, 200_000, 0),
+            synthetic(1, 200_000, 100_000),
+            synthetic(3, 200_000, 200_000),
+        ]);
+        assert!(!early.passed);
+        assert_eq!(early.first_failure, Some((1, "early_reveal")));
+        assert_eq!(early.hidden_max_pct, 50.0);
+
+        let occluded = judge(&[
+            synthetic(0, 200_000, 0),
+            synthetic(3, 200_000, 20_000),
+            synthetic(4, 200_000, 200_000),
+        ]);
+        assert!(!occluded.passed);
+        assert_eq!(occluded.first_failure, Some((3, "occluded")));
+        assert_eq!(occluded.reveal_min_pct, 10.0);
+        assert_eq!(occluded.reveal_min_pct_frame, 3);
+    }
+
+    #[test]
+    fn inferred_margin_never_certifies_a_failing_candidate() {
+        // A failing candidate carrying the largest possible inferred
+        // margin (and a viable-from alternative) is still not selected:
+        // selection filters on the evaluated `passed` first.
+        let failing = CandidateObservation {
+            end_cm: 500,
+            passed: false,
+            failed_frames: 3,
+            first_failure: Some((72, "occluded")),
+            margin_frames: u16::MAX,
+            viable_from: Some(80),
+        };
+        let passing = CandidateObservation {
+            end_cm: 550,
+            passed: true,
+            failed_frames: 0,
+            first_failure: None,
+            margin_frames: 0,
+            viable_from: None,
+        };
+        let candidates = [failing, passing];
+        let chosen = select_candidate(Some(Preference::OneFrameMargin), 500, &candidates)
+            .expect("the passing candidate");
+        assert_eq!(candidates[chosen].end_cm, 550);
+        assert_eq!(
+            decide_plan(Some(Preference::OneFrameMargin), 500, &candidates),
+            PlanDecision::Proposed { end_cm: 550 }
+        );
+        // With only the failing candidate (huge inferred margin), no selection.
+        assert_eq!(
+            select_candidate(Some(Preference::OneFrameMargin), 500, &[failing]),
+            None
+        );
+        assert_eq!(failing.provenance(), Provenance::Evaluated);
+    }
+
+    #[test]
+    fn provenance_distinguishes_declared_measured_evaluated_inferred() {
+        let brief = Brief {
+            version: 1,
+            shot: "sintetica".into(),
+            fps: 24,
+            frames: 5,
+            camera_end_cm: 200,
+            candidate_ends_cm: vec![550],
+            keep_hidden_until: 2,
+            max_visible_before_pct: 0,
+            show_from: 3,
+            min_visible_pct: 90,
+            min_screen_pct: 1,
+            preference: None,
+        };
+        assert_eq!(brief.provenance(), Provenance::Declared);
+        let patch = Patch::SetCameraEnd {
+            shot: "sintetica".into(),
+            base_revision: "rev".into(),
+            end_cm: 550,
+        };
+        assert_eq!(patch.provenance(), Provenance::Declared);
+        assert_ne!(patch.provenance(), Provenance::Approved);
+
+        let mut evaluation = Evaluation {
+            end_cm: 200,
+            passed: false,
+            first_failure: Some((3, "occluded")),
+            failed_frames: 1,
+            hidden_max_pct: 0.,
+            reveal_min_pct: 10.,
+            reveal_min_pct_frame: 3,
+            reveal_min_screen_pct: 10.,
+            reveal_min_screen_pct_frame: 3,
+            margin_frames: 0,
+            viable_from: Some(4),
+            first_failure_occlusion: None,
+            occluder: None,
+            occluder_px: 0,
+            cache: MeasureStats::default(),
+            samples: vec![],
+        };
+        assert_eq!(evaluation.provenance(), Provenance::Evaluated);
+        // The viable-from alternative is inference over the evaluation:
+        // exposed only as a raw value, with inferred provenance.
+        let viable = evaluation.inferred_viable_from().expect("alternative");
+        assert_eq!(viable.value(), 4);
+        assert_eq!(viable.provenance(), Provenance::Inferred);
+        assert_eq!(evaluation.inferred_margin().value(), 0);
+        evaluation.margin_frames = 7;
+        assert_eq!(
+            evaluation.inferred_margin().provenance(),
+            Provenance::Inferred
+        );
+        assert_eq!(Provenance::Approved.name(), "approved");
     }
 }
