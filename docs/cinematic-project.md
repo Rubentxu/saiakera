@@ -32,3 +32,26 @@ The course manifest indexes nine lessons and a final production with a shared ca
 ## Phase 8 verification
 
 At revision 94529096, independent JSON reconstruction of eight academy compositions matched their originals after sorting instance IDs and object keys (8/8). This is structural evidence only; ordering may affect rendering and engine validation was not run. Added a Rust parity regression, output bound, malformed inverse rejection and local gate `bash scripts/verify-cinematic-academy.sh`. Cargo/rustc unavailable in review environment; remote git checkout network unavailable. Build, tests, video and agent pilot NOT_RUN. No release or backlog mutation. Remaining gaps: typed composition SDK, MCP, automatic impact, approved-take integration, full montage and release verification.
+
+## SAI-060 typed composition and folder catalog
+
+The pure domain core moved to `src/cinematic_composition.rs`; the CLI in `src/cinematic_project.rs` only wires arguments to it. Former shared shapes split into distinct concepts, JSON v1 keys unchanged (SAI-045 rename/alias discipline):
+
+| Legacy (private) | Now (public) | Wire |
+|---|---|---|
+| `Project` | `Catalog` | `version`, `characters`, `props`, `cameras` preserved; `vehicles`, `environments`, `actions` optional |
+| `Character` (definitions) | `CharacterDef`, `PropDef`, `VehicleDef` | `{size, description}` each |
+| `Camera` values in `cameras` | `CameraRigDef` (transparent over `Camera`) | identical camera object |
+| `Actor` placements | `ActorPlacement` (`character`), `PropPlacement` (`prop`), `VehiclePlacement` (`vehicle`) | legacy placement keys; optional `action` |
+| untyped trajectory JSON | `modules::Trajectory` | `keys`/`claves` aliases both read; compiled output uses v1 primary keys |
+| — | `EnvironmentDef` + composition `environment` | road must match `scene.road`, else ambiguous |
+| — | `ActionDef` + placement `action` | named trajectory template; inline + action is ambiguous |
+| — | `VisualIntent` + composition `visual_intent` | descriptive only: validated, never written into the rehearsal |
+
+Typed references (`CharacterRef`, `PropRef`, `VehicleRef`, `EnvironmentRef`, `CameraRigRef`, `ActionRef`, `PlacementId`) are transparent string wrappers, so v1 documents read and write with the same keys. JSON Schemas are exposed by the `schema` command as `cinematic_catalog` and `cinematic_composition`.
+
+`src/cinematic_catalog.rs` adds the optional folder layout — `characters/`, `props/`, `vehicles/`, `environments/`, `cameras/`, `actions/`, one `<id>.json` definition per file — with a deterministic resolver (`catalog_file_path` / `FolderCatalogResolver`): valid ids only (no separators or dots), lexical containment plus canonical containment on load (a symlink escaping the root is `path_out_of_scope`), sorted loading, one shared-budget unit per file. `merge_catalogs` rejects any id declared on both sides. The CLI form is `cinematic --catalog-folder DIR COMPOSITION OUTPUT`.
+
+Rejections carry stable codes in `CompositionError` (`duplicate_key`, `duplicate_id`, `unknown_reference`, `ambiguous_override`, `invalid_geometry`, `invalid_catalog`, `invalid_composition`, `unsupported_version`, `path_out_of_scope`, `input_too_large`, `output_too_large`, plus propagated `operation_cancelled` / `operation_budget_exceeded` from SAI-048). Inputs and outputs stay bounded at 1 MiB; composition charges the shared operation context per catalog entry, placement, camera assignment and trajectory key, and the CLI runs it with the default budget. Publication still goes through `publish` (SAI-049); document revision and fingerprints (SAI-047) are untouched because compiled rehearsals keep the same typed semantics.
+
+Declaration order is preserved: pre-existing instances, then actors, props and vehicles in declared order. The eight academy compositions now compare equal to their originals after typed validation with no instance sorting, which is stronger evidence than the Phase 8 sorted comparison: same document, same order, same render inputs.
