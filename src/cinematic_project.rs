@@ -80,6 +80,11 @@ fn compose(project: &Project, composition: Composition) -> Result<Value> {
 }
 
 pub fn run(args: &[std::ffi::OsString]) -> Result<bool> {
+    if args.len() == 2 && args[0] == "--academy" {
+        let count = crate::academy::export(&PathBuf::from(&args[1]))?;
+        println!("{}", serde_json::json!({"files":count,"validation":"not_run"}));
+        return Ok(true);
+    }
     if args.len() == 4 && args[0] == "--propose" {
         let before = read::<Value>(&PathBuf::from(&args[1]))?;
         let after = read::<Value>(&PathBuf::from(&args[2]))?;
