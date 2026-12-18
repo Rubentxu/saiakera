@@ -124,3 +124,7 @@ configuration.
 
 Licensed under MIT OR Apache-2.0, at your option. See
 [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
+
+## Learn with Action Cinema
+
+[Beginner course: five editable cinematic exercises](docs/examples/action-cinema/README.md). Runtime validation pending.
