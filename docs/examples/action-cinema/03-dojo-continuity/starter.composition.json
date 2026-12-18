@@ -1,0 +1,166 @@
+{
+  "rehearsal": {
+    "version": 1,
+    "name": "dojo",
+    "scene": {
+      "version": 1,
+      "name": "dojo",
+      "road": {
+        "x_limits": [
+          -9,
+          9
+        ],
+        "z_limits": [
+          -1.5,
+          1.5
+        ]
+      },
+      "camera": {
+        "eye": [
+          0,
+          3,
+          9
+        ],
+        "target": [
+          0,
+          1,
+          0
+        ],
+        "fov_deg": 42
+      },
+      "subject": "runner",
+      "instances": []
+    },
+    "film": {
+      "version": 1,
+      "film": "dojo",
+      "fps": 24,
+      "shots": [
+        {
+          "id": "A",
+          "start": 0,
+          "end": 48,
+          "world_origin": 0,
+          "camera_end_cm": 0
+        },
+        {
+          "id": "B",
+          "start": 48,
+          "end": 96,
+          "world_origin": 48,
+          "camera_end_cm": 0
+        }
+      ]
+    },
+    "cameras": [
+      {
+        "id": "A",
+        "camera": {
+          "eye": [
+            0,
+            3,
+            9
+          ],
+          "target": [
+            0,
+            1,
+            0
+          ],
+          "fov_deg": 42
+        }
+      },
+      {
+        "id": "B",
+        "camera": {
+          "eye": [
+            0,
+            3,
+            -9
+          ],
+          "target": [
+            0,
+            1,
+            0
+          ],
+          "fov_deg": 42
+        }
+      }
+    ],
+    "samples": [
+      0,
+      46,
+      47,
+      48,
+      49,
+      95
+    ]
+  },
+  "actors": [
+    {
+      "id": "runner",
+      "character": "runner",
+      "position": [
+        -3,
+        0.85,
+        0
+      ],
+      "trajectory": {
+        "keys": [
+          {
+            "frame": 0,
+            "position": [
+              -3,
+              0.85,
+              0
+            ]
+          },
+          {
+            "frame": 48,
+            "position": [
+              0,
+              0.85,
+              0
+            ]
+          },
+          {
+            "frame": 95,
+            "position": [
+              3,
+              0.85,
+              0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "partner",
+      "character": "partner",
+      "position": [
+        3,
+        0.85,
+        0
+      ],
+      "trajectory": {
+        "keys": [
+          {
+            "frame": 0,
+            "position": [
+              3,
+              0.85,
+              0
+            ]
+          },
+          {
+            "frame": 95,
+            "position": [
+              1,
+              0.85,
+              0
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
