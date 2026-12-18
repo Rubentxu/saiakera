@@ -34,6 +34,8 @@ pub const PARENT_CYCLE: &str = "parent_cycle";
 pub const UNKNOWN_INSTANCE: &str = "unknown_instance";
 /// Los argumentos del comando no son utilizables.
 pub const INVALID_ARGUMENT: &str = "invalid_argument";
+/// La cámara está dentro de un volumen sólido de la escena (SAI-013).
+pub const CAMERA_INSIDE_SOLID: &str = "camera_inside_solid";
 
 /// Margen con el que dos impactos se consideran el mismo punto, en metros.
 const EMPATE: f32 = 1.0e-4;
@@ -141,20 +143,61 @@ pub struct Road {
     pub z_limits: [f32; 2],
 }
 
+/// Movimiento de la cámara en el ensayo (SAI-013). Solo estos tres, sobre
+/// cuerpos rígidos: la declaración no anima el mundo, solo elige de dónde
+/// se mira al muestrear el instante `u` con [`camara_en`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModoCamara {
+    /// La cámara no se mueve: `eye` y el objetivo constantes.
+    #[default]
+    Fija,
+    /// El ojo viaja de `eye` a `eye_end` con objetivo constante (punto o actor).
+    Travelling,
+    /// El ojo viaja de `eye` a `eye_end` mirando siempre al actor objetivo.
+    /// Exige `target_actor`.
+    Seguimiento,
+}
+impl ModoCamara {
+    /// Nombre estable del modo, para el informe.
+    pub fn nombre(self) -> &'static str {
+        match self {
+            ModoCamara::Fija => "fija",
+            ModoCamara::Travelling => "travelling",
+            ModoCamara::Seguimiento => "seguimiento",
+        }
+    }
+}
+
 /// Cámara de la vista previa.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Camera {
-    /// Posición de la cámara en metros.
+    /// Posición de la cámara en metros. En travelling y seguimiento es el
+    /// extremo inicial, en `u = 0`.
     pub eye: [f32; 3],
-    /// Punto que mira la cámara, en metros.
+    /// Extremo final del ojo, en `u = 1`. Solo con `modo` travelling o
+    /// seguimiento; en fija sobra y se rechaza.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye_end: Option<[f32; 3]>,
+    /// Punto que mira la cámara, en metros. Objetivo por punto: manda si
+    /// no se declara `target_actor`.
     pub target: [f32; 3],
+    /// Actor objetivo: instancia cuya posición en el mundo es el objetivo.
+    /// Prevalece sobre `target` cuando se declara.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_actor: Option<String>,
     /// Campo de visión vertical en grados.
     #[serde(default = "campo_por_defecto")]
     pub fov_deg: f32,
-    /// Eje vertical de la cámara; por defecto, el eje Y del mundo.
+    /// Eje vertical de la cámara; por defecto, el eje Y del mundo. Si es
+    /// paralelo a la mirada se aplica la reserva documentada de
+    /// [`Camara::nueva`] y el informe la señala.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub up: Option<[f32; 3]>,
+    /// Movimiento de la cámara; por defecto, fija.
+    #[serde(default)]
+    pub modo: ModoCamara,
 }
 fn campo_por_defecto() -> f32 {
     38.0
@@ -242,6 +285,62 @@ impl Ensamblaje {
                 "camera.fov_deg",
             ));
         }
+        if let Some(up) = self.camera.up
+            && !up.iter().all(|v| v.is_finite())
+        {
+            return Err(MontajeError::con_ruta(
+                INVALID_DIMENSION,
+                "El eje vertical de la cámara no es válido",
+                "camera.up",
+            ));
+        }
+        if let Some(fin) = self.camera.eye_end
+            && !fin.iter().all(|v| v.is_finite())
+        {
+            return Err(MontajeError::con_ruta(
+                INVALID_DIMENSION,
+                "El extremo final de la cámara no es válido",
+                "camera.eye_end",
+            ));
+        }
+        // Coherencia del modo declarado (SAI-013): el travelling y el
+        // seguimiento viajan hasta eye_end; el seguimiento mira a un actor.
+        match self.camera.modo {
+            ModoCamara::Fija => {
+                if self.camera.eye_end.is_some() {
+                    return Err(MontajeError::con_ruta(
+                        INVALID_DIMENSION,
+                        "Una cámara fija no declara extremo final",
+                        "camera.eye_end",
+                    ));
+                }
+            }
+            ModoCamara::Travelling => {
+                if self.camera.eye_end.is_none() {
+                    return Err(MontajeError::con_ruta(
+                        INVALID_DIMENSION,
+                        "El travelling necesita un extremo final en eye_end",
+                        "camera.eye_end",
+                    ));
+                }
+            }
+            ModoCamara::Seguimiento => {
+                if self.camera.eye_end.is_none() {
+                    return Err(MontajeError::con_ruta(
+                        INVALID_DIMENSION,
+                        "El seguimiento necesita un extremo final en eye_end",
+                        "camera.eye_end",
+                    ));
+                }
+                if self.camera.target_actor.is_none() {
+                    return Err(MontajeError::con_ruta(
+                        INVALID_DIMENSION,
+                        "El seguimiento necesita un actor objetivo en target_actor",
+                        "camera.target_actor",
+                    ));
+                }
+            }
+        }
         if self.instances.is_empty() || self.instances.len() > 64 {
             return Err(MontajeError::con_ruta(
                 INVALID_SCENE,
@@ -300,6 +399,40 @@ impl Ensamblaje {
                 format!("La escena no declara el sujeto {}", self.subject),
                 "subject",
             ));
+        }
+        // Objetivo por actor (SAI-013): el actor nombrado debe existir.
+        if let Some(actor) = &self.camera.target_actor {
+            if !valid_id(actor) {
+                return Err(MontajeError::con_ruta(
+                    INVALID_DIMENSION,
+                    "El actor objetivo no es un identificador válido",
+                    "camera.target_actor",
+                ));
+            }
+            if !ids.contains_key(actor.as_str()) {
+                return Err(MontajeError::con_ruta(
+                    UNKNOWN_INSTANCE,
+                    format!("La escena no declara el actor objetivo {actor}"),
+                    "camera.target_actor",
+                ));
+            }
+        }
+        // La cámara no puede estar dentro de un volumen sólido: se señala
+        // antes de certificar ningún plano, en ambos extremos declarados.
+        let resueltas = resolver(self);
+        let mut extremos: Vec<(Vec3, &str)> =
+            vec![(Vec3::from_array(self.camera.eye), "camera.eye")];
+        if let Some(fin) = self.camera.eye_end {
+            extremos.push((Vec3::from_array(fin), "camera.eye_end"));
+        }
+        for (ojo, ruta) in extremos {
+            if let Some(id) = camara_en_solido(ojo, &resueltas) {
+                return Err(MontajeError::con_ruta(
+                    CAMERA_INSIDE_SOLID,
+                    format!("La cámara está dentro de {id}"),
+                    ruta,
+                ));
+            }
         }
         Ok(())
     }
@@ -501,6 +634,34 @@ fn mundo(
     valor
 }
 
+/// Vertical efectivamente usada al construir la base (SAI-013).
+///
+/// La declarada manda; si es paralela a la mirada (la orientación singular
+/// de un cenital que coincide con la vertical elegida) se aplica la reserva
+/// documentada, en este orden: `−Z` y después `+X`. Un eje unitario no puede
+/// ser paralelo a dos ejes del mundo, así que la reserva siempre resuelve;
+/// usarla no es un error, pero el informe la señala con [`Self::nombre`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerticalReserva {
+    /// La vertical declarada (o el eje Y por defecto) sirve.
+    Declarada,
+    /// Primera reserva: el eje `−Z` del mundo. Mirando a `−Y` (cenital)
+    /// deja `+X` a la derecha y `−Z` arriba, como pide el guion S09.
+    ReservaNegZ,
+    /// Segunda reserva: el eje `+X` del mundo, cuando la mirada es `Z`.
+    ReservaMasX,
+}
+impl VerticalReserva {
+    /// Nombre estable de la vertical usada, para el informe.
+    pub fn nombre(self) -> &'static str {
+        match self {
+            VerticalReserva::Declarada => "declarada",
+            VerticalReserva::ReservaNegZ => "reserva:-Z",
+            VerticalReserva::ReservaMasX => "reserva:+X",
+        }
+    }
+}
+
 /// Base de la cámara con su campo de visión resuelto.
 #[derive(Clone, Copy, Debug)]
 pub struct Camara {
@@ -514,14 +675,29 @@ pub struct Camara {
     pub up: Vec3,
     /// Tangente de la mitad del campo de visión vertical.
     pub k: f32,
+    /// Vertical usada: la declarada o la reserva aplicada (SAI-013).
+    pub vertical: VerticalReserva,
 }
 impl Camara {
     /// Construye la base de la cámara y comprueba que no sea degenerada.
+    ///
+    /// Objetivo por punto: usa `eye` y `target` declarados. Para objetivo
+    /// por actor y movimiento interpolado, la superficie es [`camara_en`].
+    /// La orientación singular (vertical paralela a la mirada) no se
+    /// rechaza: se aplica la reserva de [`VerticalReserva`] y queda señalada
+    /// en `vertical` y en el informe.
     pub fn nueva(c: &Camera) -> Result<Camara, MontajeError> {
+        if !(1.0..=120.0).contains(&c.fov_deg) {
+            return Err(MontajeError::con_ruta(
+                INVALID_DIMENSION,
+                "El campo de visión no es válido",
+                "camera.fov_deg",
+            ));
+        }
         let eye = Vec3::from_array(c.eye);
         let target = Vec3::from_array(c.target);
         let hacia = target - eye;
-        if hacia.length_squared() < 1.0e-12 {
+        if !hacia.is_finite() || hacia.length_squared() < 1.0e-12 {
             return Err(MontajeError::con_ruta(
                 INVALID_DIMENSION,
                 "La cámara mira a su propio punto de vista",
@@ -529,19 +705,16 @@ impl Camara {
             ));
         }
         let forward = hacia.normalize();
-        let declarada = c.up.map(Vec3::from_array);
-        let mut right = forward.cross(declarada.unwrap_or(Vec3::Y));
-        if right.length_squared() < 1.0e-9 {
-            // Una vista cenital necesita otro eje vertical: se usa el del mundo.
-            right = forward.cross(Vec3::NEG_Z);
-        }
-        if right.length_squared() < 1.0e-9 {
+        let declarada = c.up.map(Vec3::from_array).filter(|u| {
+            u.x.is_finite() && u.y.is_finite() && u.z.is_finite() && u.length_squared() >= 1.0e-12
+        });
+        let Some((right, vertical)) = bases(forward, declarada) else {
             return Err(MontajeError::con_ruta(
                 INVALID_DIMENSION,
                 "El eje vertical de la cámara no sirve para esta vista",
                 "camera.up",
             ));
-        }
+        };
         let right = right.normalize();
         let up = right.cross(forward);
         Ok(Camara {
@@ -550,6 +723,7 @@ impl Camara {
             right,
             up,
             k: (c.fov_deg.to_radians() * 0.5).tan(),
+            vertical,
         })
     }
     /// Dirección del rayo que sale por un píxel.
@@ -571,6 +745,151 @@ impl Camara {
         let sy = v.dot(self.up) / (z * self.k);
         Some(((sx + 1.0) * 0.5 * W as f32, (1.0 - sy) * 0.5 * H as f32))
     }
+}
+
+/// Eje horizontal de la base y vertical usada, o `None` si ningún eje sirve.
+///
+/// Orden documentado: la vertical declarada (el eje Y del mundo si no hay
+/// declarada), la reserva `−Z` y la reserva `+X` ([`VerticalReserva`]).
+fn bases(forward: Vec3, declarada: Option<Vec3>) -> Option<(Vec3, VerticalReserva)> {
+    for (eje, vertical) in [
+        (declarada.unwrap_or(Vec3::Y), VerticalReserva::Declarada),
+        (Vec3::NEG_Z, VerticalReserva::ReservaNegZ),
+        (Vec3::X, VerticalReserva::ReservaMasX),
+    ] {
+        let right = forward.cross(eje);
+        if right.length_squared() >= 1.0e-9 {
+            return Some((right, vertical));
+        }
+    }
+    None
+}
+
+/// Suavizado del recorrido, el mismo del plano v1: `u²(3−2u)`.
+fn suave(u: f32) -> f32 {
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// Objetivo resuelto de la cámara: el actor declarado o el punto (SAI-013).
+///
+/// Un actor ausente se señala antes de certificar, con su ruta.
+pub fn resolver_objetivo(camera: &Camera, resueltas: &[Resuelta]) -> Result<Vec3, MontajeError> {
+    match &camera.target_actor {
+        Some(actor) => resueltas
+            .iter()
+            .find(|r| &r.id == actor)
+            .map(|r| r.world)
+            .ok_or_else(|| {
+                MontajeError::con_ruta(
+                    UNKNOWN_INSTANCE,
+                    format!("La escena no declara el actor objetivo {actor}"),
+                    "camera.target_actor",
+                )
+            }),
+        None => Ok(Vec3::from_array(camera.target)),
+    }
+}
+
+/// Instancia sólida que contiene estrictamente el punto, si alguna (SAI-013).
+///
+/// En una caja manda el interior estricto de sus cotas; en una esfera, la
+/// distancia al centro menor que el radio. Sobre la superficie no se señala:
+/// el ojo apoyado en una cara no está dentro del volumen.
+pub fn camara_en_solido(ojo: Vec3, resueltas: &[Resuelta]) -> Option<String> {
+    resueltas
+        .iter()
+        .find(|r| match r.form {
+            Form::Box => {
+                let b = r.bounds();
+                b.min[0] < ojo.x
+                    && ojo.x < b.max[0]
+                    && b.min[1] < ojo.y
+                    && ojo.y < b.max[1]
+                    && b.min[2] < ojo.z
+                    && ojo.z < b.max[2]
+            }
+            Form::Sphere => (ojo - r.world).length() < r.radius.expect("esfera con radio"),
+        })
+        .map(|r| r.id.clone())
+}
+
+/// Cámara del ensayo en el instante `u` de su recorrido (SAI-013).
+///
+/// Superficie del director: posición (`eye` y, si el modo viaja,
+/// `eye_end`), objetivo por actor (`target_actor`) o por punto (`target`),
+/// referencia de vertical (`up`, con la reserva de [`Camara::nueva`]),
+/// campo de visión (`fov_deg`) y modo (`modo`: fija, travelling o
+/// seguimiento). `u` va de 0 a 1: en fija el ojo no se mueve; en travelling
+/// el ojo interpola con el suavizado v1 y el objetivo no cambia; en
+/// seguimiento el ojo interpola igual y el objetivo es el actor en cada
+/// instante. La función es pura: no toca las instancias resueltas ni la escena,
+/// así que cambiar de cámara nunca cambia el mundo ni otra toma.
+pub fn camara_en(camera: &Camera, resueltas: &[Resuelta], u: f32) -> Result<Camara, MontajeError> {
+    if !u.is_finite() || !(0.0..=1.0).contains(&u) {
+        return Err(MontajeError::sin_ruta(
+            INVALID_ARGUMENT,
+            "El instante de la cámara va de 0 a 1",
+        ));
+    }
+    if camera.modo == ModoCamara::Seguimiento && camera.target_actor.is_none() {
+        return Err(MontajeError::con_ruta(
+            INVALID_DIMENSION,
+            "El seguimiento necesita un actor objetivo en target_actor",
+            "camera.target_actor",
+        ));
+    }
+    let objetivo = resolver_objetivo(camera, resueltas)?;
+    let inicio = Vec3::from_array(camera.eye);
+    let ojo = match camera.modo {
+        ModoCamara::Fija => {
+            if camera.eye_end.is_some() {
+                return Err(MontajeError::con_ruta(
+                    INVALID_DIMENSION,
+                    "Una cámara fija no declara extremo final",
+                    "camera.eye_end",
+                ));
+            }
+            inicio
+        }
+        ModoCamara::Travelling | ModoCamara::Seguimiento => {
+            let Some(fin) = camera.eye_end else {
+                return Err(MontajeError::con_ruta(
+                    INVALID_DIMENSION,
+                    "Este modo necesita un extremo final en eye_end",
+                    "camera.eye_end",
+                ));
+            };
+            inicio.lerp(Vec3::from_array(fin), suave(u))
+        }
+    };
+    if let Some(id) = camara_en_solido(ojo, resueltas) {
+        return Err(MontajeError::con_ruta(
+            CAMERA_INSIDE_SOLID,
+            format!("La cámara está dentro de {id}"),
+            "camera.eye",
+        ));
+    }
+    if (objetivo - ojo).length_squared() < 1.0e-12 {
+        let ruta = if camera.target_actor.is_some() {
+            "camera.target_actor"
+        } else {
+            "camera.target"
+        };
+        return Err(MontajeError::con_ruta(
+            INVALID_DIMENSION,
+            "La cámara mira a su propio punto de vista",
+            ruta,
+        ));
+    }
+    Camara::nueva(&Camera {
+        eye: ojo.to_array(),
+        eye_end: None,
+        target: objetivo.to_array(),
+        target_actor: None,
+        fov_deg: camera.fov_deg,
+        up: camera.up,
+        modo: ModoCamara::Fija,
+    })
 }
 
 /// Impacto de un rayo con una pieza opaca: distancia y normal de la cara.
@@ -1052,14 +1371,26 @@ pub struct RoadReport {
 }
 
 /// Informe de la cámara de la vista previa.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct CameraReport {
-    /// Posición de la cámara.
+    /// Posición de la cámara en u = 0.
     pub eye: [f32; 3],
-    /// Punto que mira la cámara.
+    /// Extremo final del ojo, si el modo viaja.
+    pub eye_end: Option<[f32; 3]>,
+    /// Punto que mira la cámara cuando el objetivo es por punto.
     pub target: [f32; 3],
+    /// Actor objetivo, si el objetivo es por actor.
+    pub target_actor: Option<String>,
+    /// Movimiento declarado: fija, travelling o seguimiento.
+    pub modo: String,
     /// Campo de visión vertical en grados.
     pub fov_deg: f32,
+    /// Vertical declarada de la cámara, si la hay.
+    pub up_declarada: Option<[f32; 3]>,
+    /// Vertical resuelta de la base en u = 0.
+    pub up_resuelta: [f32; 3],
+    /// Vertical usada: declarada o la reserva aplicada (SAI-013).
+    pub vertical_reserva: String,
 }
 
 /// Desplazamiento aplicado a una pieza.
@@ -1370,7 +1701,9 @@ pub fn run(opts: &Options) -> Result<Report, MontajeError> {
         }
     };
     let resueltas = resolver(&escena);
-    let camara = Camara::nueva(&escena.camera)?;
+    // La vista previa se muestrea en u = 0, como siempre: para una cámara
+    // fija es su única posición y viajando es el extremo inicial declarado.
+    let camara = camara_en(&escena.camera, &resueltas, 0.0)?;
     let (imagen, measurement, legibility) = dibujar_con(
         &resueltas,
         &camara,
@@ -1429,8 +1762,14 @@ pub fn run(opts: &Options) -> Result<Report, MontajeError> {
         },
         camera: CameraReport {
             eye: escena.camera.eye,
+            eye_end: escena.camera.eye_end,
             target: escena.camera.target,
+            target_actor: escena.camera.target_actor.clone(),
+            modo: escena.camera.modo.nombre().to_string(),
             fov_deg: escena.camera.fov_deg,
+            up_declarada: escena.camera.up,
+            up_resuelta: camara.up.to_array(),
+            vertical_reserva: camara.vertical.nombre().to_string(),
         },
         counts,
         shapes,
@@ -1624,9 +1963,12 @@ mod tests {
         // Vista a ras del agua: el módulo occidental tapa al central.
         e.camera = Camera {
             eye: [-20.0, -0.2, 0.0],
+            eye_end: None,
             target: [0.0, 0.0, 0.0],
+            target_actor: None,
             fov_deg: 30.0,
             up: None,
+            modo: ModoCamara::Fija,
         };
         e.subject = "M2".into();
         e.validate().unwrap();
@@ -1861,5 +2203,252 @@ mod tests {
         assert_eq!(o.appearance.instante, 1.5);
         assert!(o.appearance.agua_simple);
         assert!(o.legibilidad);
+    }
+
+    /// SAI-013 AC1: en el cenital de referencia (guion S09) −Z está arriba
+    /// y +X a la derecha; el tramo de 18 m con ambas costas cabe dentro de
+    /// un ancho de 30 m, medido sobre la proyección del ejemplo.
+    #[test]
+    fn el_cenital_deja_menos_z_arriba_y_x_a_la_derecha() {
+        let e = escena();
+        let camara = Camara::nueva(&e.camera).unwrap();
+        assert_eq!(camara.vertical, VerticalReserva::Declarada);
+        assert!((camara.forward - Vec3::NEG_Y).length() < 1e-6);
+        assert!((camara.right - Vec3::X).length() < 1e-6);
+        assert!((camara.up - Vec3::NEG_Z).length() < 1e-6);
+        // Las cuatro esquinas de la calzada caen dentro del encuadre.
+        for (x, z) in [(-9.0, -1.5), (9.0, -1.5), (-9.0, 1.5), (9.0, 1.5)] {
+            let (px, py) = camara.proyectar(vec3(x, 0.0, z)).expect("delante");
+            assert!((0.0..W as f32).contains(&px), "x={x}: {px}");
+            assert!((0.0..H as f32).contains(&py), "z={z}: {py}");
+        }
+        let (px_este, _) = camara.proyectar(vec3(9.0, 0.0, 0.0)).unwrap();
+        let (px_oeste, _) = camara.proyectar(vec3(-9.0, 0.0, 0.0)).unwrap();
+        assert!((px_este - 464.4).abs() < 1.0, "{px_este}");
+        assert!((px_oeste - 111.6).abs() < 1.0, "{px_oeste}");
+        let (_, py_norte) = camara.proyectar(vec3(0.0, 0.0, -1.5)).unwrap();
+        let (_, py_sur) = camara.proyectar(vec3(0.0, 0.0, 1.5)).unwrap();
+        assert!((py_norte - 132.6).abs() < 1.0, "{py_norte}");
+        assert!(py_norte < H as f32 * 0.5 && py_sur > H as f32 * 0.5);
+        // Ancho visible a ras de calzada: más que el tramo, menos que 30 m.
+        let ancho = 2.0 * 24.0 * camara.k * W as f32 / H as f32;
+        assert!(ancho > 18.0 && ancho < 30.0, "{ancho}");
+    }
+
+    /// SAI-013 AC2: travelling y seguimiento del mismo actor muestrean los
+    /// extremos y el centro sin cambiar la pose del sujeto.
+    #[test]
+    fn travelling_y_seguimiento_muestran_extremos_y_centro_sin_tocar_la_pose() {
+        // La declaración JSON llega con defaults compatibles con v1.
+        let declarada: Camera = serde_json::from_str(
+            r#"{"eye":[-10,4,12],"eye_end":[10,4,12],"target":[0,1,0],"target_actor":"L2","modo":"seguimiento"}"#,
+        )
+        .unwrap();
+        assert_eq!(declarada.modo, ModoCamara::Seguimiento);
+        assert_eq!(declarada.fov_deg, 38.0);
+
+        let e = escena();
+        let resueltas = resolver(&e);
+        let pose = |rs: &[Resuelta]| {
+            rs.iter()
+                .map(|r| {
+                    let b = r.bounds();
+                    (r.id.clone(), r.world.to_array(), b.min, b.max)
+                })
+                .collect::<Vec<_>>()
+        };
+        let antes = pose(&resueltas);
+        let actor = resueltas.iter().find(|r| r.id == "L2").unwrap().world;
+        let base = Camera {
+            eye: [-10.0, 4.0, 12.0],
+            eye_end: Some([10.0, 4.0, 12.0]),
+            target: [0.0, 1.0, 0.0],
+            target_actor: None,
+            fov_deg: 38.0,
+            up: None,
+            modo: ModoCamara::Travelling,
+        };
+        // Travelling: el ojo va de extremo a extremo por el centro; el
+        // objetivo por punto no cambia.
+        let mut ojos = Vec::new();
+        for u in [0.0f32, 0.5, 1.0] {
+            let c = camara_en(&base, &resueltas, u).unwrap();
+            let objetivo = vec3(0.0, 1.0, 0.0);
+            assert!(
+                ((objetivo - c.eye).normalize() - c.forward).length() < 1e-5,
+                "u={u}"
+            );
+            ojos.push(c.eye);
+        }
+        assert_eq!(ojos[0], vec3(-10.0, 4.0, 12.0));
+        assert_eq!(ojos[1], vec3(0.0, 4.0, 12.0));
+        assert_eq!(ojos[2], vec3(10.0, 4.0, 12.0));
+        // Seguimiento: los mismos extremos, mirando siempre al actor.
+        let seguimiento = Camera {
+            target_actor: Some("L2".into()),
+            modo: ModoCamara::Seguimiento,
+            ..base.clone()
+        };
+        let mut escena_seg = e.clone();
+        escena_seg.camera = seguimiento.clone();
+        escena_seg.validate().unwrap();
+        let mut ojos_seg = Vec::new();
+        for u in [0.0f32, 0.5, 1.0] {
+            let c = camara_en(&seguimiento, &resueltas, u).unwrap();
+            assert_eq!(resolver_objetivo(&seguimiento, &resueltas).unwrap(), actor);
+            assert!(((actor - c.eye).normalize() - c.forward).length() < 1e-5);
+            ojos_seg.push(c.eye);
+        }
+        assert_eq!(ojos_seg[0], ojos[0]);
+        assert_eq!(ojos_seg[1], ojos[1]);
+        assert_eq!(ojos_seg[2], ojos[2]);
+        // Fuera de 0..=1 no se muestrea.
+        assert_eq!(
+            camara_en(&base, &resueltas, 1.5).unwrap_err().code,
+            INVALID_ARGUMENT
+        );
+        // La pose del mundo es la misma antes y después de ensayar cámaras.
+        assert_eq!(pose(&resolver(&e)), antes);
+        assert_eq!(pose(&resueltas), antes);
+    }
+
+    /// SAI-013 AC2: la orientación singular aplica la reserva documentada
+    /// y la señala, en vez de degenerar en silencio.
+    #[test]
+    fn la_orientacion_singular_aplica_y_sena_la_reserva() {
+        let cenital = |up: Option<[f32; 3]>| Camera {
+            eye: [0.0, 24.0, 0.0],
+            eye_end: None,
+            target: [0.0, 0.0, 0.0],
+            target_actor: None,
+            fov_deg: 38.0,
+            up,
+            modo: ModoCamara::Fija,
+        };
+        // Vertical declarada paralela a la mirada cenital: reserva −Z,
+        // la misma base que con la vertical del guion.
+        let c = Camara::nueva(&cenital(Some([0.0, 1.0, 0.0]))).unwrap();
+        assert_eq!(c.vertical, VerticalReserva::ReservaNegZ);
+        assert_eq!(c.vertical.nombre(), "reserva:-Z");
+        assert!((c.right - Vec3::X).length() < 1e-6);
+        assert!((c.up - Vec3::NEG_Z).length() < 1e-6);
+        // Sin declarar manda el eje Y, también paralelo: la misma reserva.
+        let c = Camara::nueva(&cenital(None)).unwrap();
+        assert_eq!(c.vertical, VerticalReserva::ReservaNegZ);
+        // Mirando a −Z con vertical −Z se pasa a la segunda reserva, +X.
+        let frontal = Camera {
+            eye: [0.0, 0.0, 10.0],
+            up: Some([0.0, 0.0, -1.0]),
+            ..cenital(None)
+        };
+        let c = Camara::nueva(&frontal).unwrap();
+        assert_eq!(c.vertical, VerticalReserva::ReservaMasX);
+        assert!((c.right - Vec3::NEG_Y).length() < 1e-6);
+        assert!((c.up - Vec3::X).length() < 1e-6);
+        assert!(c.right.dot(c.forward).abs() < 1e-6 && c.up.dot(c.forward).abs() < 1e-6);
+    }
+
+    /// SAI-013 AC3: campo de visión inválido, objetivo ausente y cámara
+    /// dentro de un sólido se señalan antes de certificar el plano.
+    #[test]
+    fn fov_objetivo_y_solido_se_senan_antes_de_certificar() {
+        let e = escena();
+        for fov in [0.0, 121.0, f32::NAN] {
+            let mut mala = e.clone();
+            mala.camera.fov_deg = fov;
+            let err = mala.validate().unwrap_err();
+            assert_eq!(err.code, INVALID_DIMENSION, "fov {fov}");
+            assert_eq!(err.path.as_deref(), Some("camera.fov_deg"));
+            assert_eq!(
+                Camara::nueva(&mala.camera).unwrap_err().code,
+                INVALID_DIMENSION
+            );
+        }
+        // Objetivo por actor que no existe.
+        let mut sin_actor = e.clone();
+        sin_actor.camera.target_actor = Some("NOPE".into());
+        let err = sin_actor.validate().unwrap_err();
+        assert_eq!(err.code, UNKNOWN_INSTANCE);
+        assert_eq!(err.path.as_deref(), Some("camera.target_actor"));
+        let resueltas = resolver(&e);
+        let err = camara_en(&sin_actor.camera, &resueltas, 0.0).unwrap_err();
+        assert_eq!(err.code, UNKNOWN_INSTANCE);
+        assert_eq!(err.path.as_deref(), Some("camera.target_actor"));
+        // Ojo sobre el objetivo por punto.
+        let mut al_objetivo = e.clone();
+        al_objetivo.camera.target = al_objetivo.camera.eye;
+        let err = Camara::nueva(&al_objetivo.camera).unwrap_err();
+        assert_eq!(err.path.as_deref(), Some("camera.target"));
+        // Seguimiento sin actor.
+        let mut sin_seguimiento = e.clone();
+        sin_seguimiento.camera.modo = ModoCamara::Seguimiento;
+        sin_seguimiento.camera.eye_end = Some([4.0, 24.0, 0.0]);
+        assert_eq!(
+            sin_seguimiento.validate().unwrap_err().path.as_deref(),
+            Some("camera.target_actor")
+        );
+        // Cámara dentro de una caja y dentro de una esfera.
+        let mut dentro = e.clone();
+        dentro.camera.eye = [0.0, -0.3, 0.0];
+        dentro.camera.target = [0.0, 0.0, 10.0];
+        let err = dentro.validate().unwrap_err();
+        assert_eq!(err.code, CAMERA_INSIDE_SOLID);
+        assert_eq!(err.path.as_deref(), Some("camera.eye"));
+        assert!(err.message.contains("M2"), "{}", err.message);
+        assert_eq!(
+            camara_en(&dentro.camera, &resueltas, 0.0).unwrap_err().code,
+            CAMERA_INSIDE_SOLID
+        );
+        let mut en_esfera = e.clone();
+        en_esfera.camera.eye = [-6.0, 1.0, 1.25];
+        let err = en_esfera.validate().unwrap_err();
+        assert_eq!(err.code, CAMERA_INSIDE_SOLID);
+        assert!(err.message.contains("L1"), "{}", err.message);
+        // El extremo final también se comprueba.
+        let mut fin_dentro = e.clone();
+        fin_dentro.camera.modo = ModoCamara::Travelling;
+        fin_dentro.camera.eye_end = Some([0.0, -0.3, 0.0]);
+        let err = fin_dentro.validate().unwrap_err();
+        assert_eq!(err.code, CAMERA_INSIDE_SOLID);
+        assert_eq!(err.path.as_deref(), Some("camera.eye_end"));
+        // Sobre la superficie no está dentro: no se señala.
+        let mut en_la_cara = e.clone();
+        en_la_cara.camera.eye = [3.0, -0.3, 0.0];
+        en_la_cara.camera.target = [0.0, 0.0, 10.0];
+        en_la_cara.validate().unwrap();
+    }
+
+    /// SAI-013 AC3: cambiar de cámara no altera otra toma ni el mundo.
+    #[test]
+    fn cambiar_de_camara_no_altera_otra_toma() {
+        let e = escena();
+        let resueltas = resolver(&e);
+        let camara_a = Camara::nueva(&e.camera).unwrap();
+        let (_, antes) = dibujar(&resueltas, &camara_a, &e.road, &e.subject);
+        let poses_antes: Vec<[f32; 3]> = resueltas.iter().map(|r| r.world.to_array()).collect();
+        // Ensayar otra cámara en sus tres instantes y resolver de nuevo.
+        let otra = Camera {
+            eye: [-10.0, 4.0, 12.0],
+            eye_end: Some([10.0, 4.0, 12.0]),
+            target: [0.0, 1.0, 0.0],
+            target_actor: Some("L2".into()),
+            fov_deg: 38.0,
+            up: None,
+            modo: ModoCamara::Seguimiento,
+        };
+        for u in [0.0f32, 0.5, 1.0] {
+            let _ = camara_en(&otra, &resueltas, u).unwrap();
+        }
+        let resueltas2 = resolver(&e);
+        assert_eq!(
+            resueltas2
+                .iter()
+                .map(|r| r.world.to_array())
+                .collect::<Vec<_>>(),
+            poses_antes
+        );
+        let (_, despues) = dibujar(&resueltas2, &camara_a, &e.road, &e.subject);
+        misma_medida(&antes, &despues);
+        assert_eq!(camara_a.eye, Vec3::new(0.0, 24.0, 0.0));
     }
 }
