@@ -1,27 +1,3 @@
-//! Reutilización local de medidas geométricas opacas (SAI-019).
-//!
-//! Una entrada por medida ya construida: el sujeto en un fotograma (píxeles
-//! aislados y visibles, recorte, diagnóstico, obstáculo dominante) y los
-//! píxeles tapados por primitiva con su profundidad, que necesita el
-//! informe del plano. La clave de observación depende solo del mundo
-//! muestreado: estado geométrico de la vista (ojo, sonda y disposición
-//! opaca), resolución, convención de muestreo de `scene.rs` y versión del
-//! evaluador. No entran los umbrales de la regla ni la luz decorativa de
-//! `render.rs`: cambiarlos crea un juicio nuevo sobre las mismas medidas,
-//! sin barrer los píxeles otra vez.
-//!
-//! Formato binario versionado, con suma de verificación de Blake3 y
-//! publicación atómica (temporal en el mismo directorio y renombrado). Una
-//! entrada truncada, de versión desconocida o ajena a la clave pedida no es
-//! un acierto: se recalcula y se vuelve a publicar. La caché nunca es la
-//! autoridad: cualquier fallo al leer o escribir degrada a cálculo en frío
-//! y no interrumpe la evaluación.
-//!
-//! La CLI abre la caché solo si el operador pasa `--cache` o
-//! `--cache=DIR` a `inspect`, `plan` o `check` (ver `main.rs`): sin la
-//! opción no hay caché y la salida es la habitual. `plan` declara los
-//! totales sumados en el campo `cache` del informe; `diagnose` y `film`
-//! quedan en frío en este incremento.
 use crate::planner::{Diagnostic, Measurement, Occlusion};
 use crate::scene::{H, Layout, Surface, View, W};
 use glam::Vec3;
@@ -32,31 +8,20 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Versión del evaluador de medidas. Hay que subirla cuando cambia la
-/// semántica de `measure_counts` (qué píxeles cuentan y cómo se agregan):
-/// ninguna medida de una versión anterior se reutiliza.
 pub const MEASURE_EVALUATOR_VERSION: u32 = 1;
 
-/// Versión del formato de entrada en disco.
 const FORMAT_VERSION: u32 = 1;
 const MAGIC: &[u8; 8] = b"SAIMEAS1";
 const CHECKSUM_LEN: usize = 32;
 
-/// Recuentos de una evaluación con caché: fotogramas reutilizados,
 /// recalculados y entradas rechazadas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct MeasureStats {
-    /// Fotogramas cuya medida vino de la caché.
     pub reused_frames: u16,
-    /// Fotogramas medidos en esta evaluación (barrido de píxeles).
     pub computed_frames: u16,
-    /// Entradas presentes pero no aprovechables: truncadas, de versión
-    /// desconocida, ajenas a la clave pedida o con la suma no válida.
     pub rejected_entries: u32,
 }
 
-/// Medida de un fotograma con los totales por primitiva que necesita el
-/// informe del plano para nombrar al obstáculo dominante.
 #[derive(Clone, Copy, Debug)]
 pub struct CachedMeasure {
     pub measurement: Measurement,
@@ -64,19 +29,13 @@ pub struct CachedMeasure {
     pub blocked_depth: [f32; 2],
 }
 
-/// Resultado de buscar una medida en la caché.
 pub enum Lookup {
     /// Medida reutilizable.
     Hit(CachedMeasure),
-    /// No hay entrada para esta clave.
     Miss,
-    /// Hay algo en disco, pero no es una entrada aprovechable.
     Rejected,
 }
 
-/// Digest de la convención de muestreo vigente (`scene.rs` completo): si
-/// cambia cómo se traza un rayo o quién gana un empate, ninguna medida
-/// anterior sirve, aunque la geometría declarada sea la misma.
 fn scene_hash() -> [u8; 32] {
     static HASH: OnceLock<[u8; 32]> = OnceLock::new();
     *HASH.get_or_init(|| {
@@ -86,15 +45,6 @@ fn scene_hash() -> [u8; 32] {
     })
 }
 
-/// Clave de observación de una medida: digest del estado geométrico que
-/// determina el barrido. Los umbrales de visibilidad y la apariencia de
-/// render no son parámetros, por construcción quedan fuera.
-///
-/// El estado es el derivado de la vista (ojo y sonda ya colocados en el
-/// fotograma), no los parámetros nominales (fotograma, frecuencia, final
-/// de cámara): dos parámetros distintos que colocan la cámara y la sonda
-/// en el mismo sitio miden lo mismo y comparten medida, y cualquier
-/// desplazamiento real —aunque sea de un solo fotograma— cambia la clave.
 pub fn measure_key(
     evaluator_version: u32,
     width: u32,
@@ -118,7 +68,6 @@ pub fn measure_key(
     *h.finalize().as_bytes()
 }
 
-/// Clave de observación de la vista de un fotograma, a la resolución del
 /// plano v1.
 pub fn key_for_view(view: &View, layout: Layout, evaluator_version: u32) -> [u8; 32] {
     measure_key(
@@ -165,10 +114,6 @@ fn occluder_of(index: u8, depth_cm: u32, px: u32) -> Option<Occlusion> {
     Some(Occlusion { by, depth_cm, px })
 }
 
-/// Entrada en disco, en orden fijo: magia, versión de formato, versión del
-/// evaluador y clave; la medida; y al final el Blake3 de todo lo anterior.
-/// `format_version` es un parámetro para poder forjar entradas de versión
-/// desconocida en las pruebas; la publicación real usa [`FORMAT_VERSION`].
 pub(crate) fn encode_entry(
     key: &[u8; 32],
     evaluator_version: u32,
@@ -230,9 +175,6 @@ impl Reader<'_> {
     }
 }
 
-/// Decodifica una entrada solo si el formato y el evaluador son los
-/// pedidos, la clave almacenada es la pedida y la suma cuadra. Cualquier
-/// desviación devuelve `None`: sin reutilización silenciosa incorrecta.
 pub(crate) fn decode_entry(
     bytes: &[u8],
     key: &[u8; 32],
@@ -306,11 +248,6 @@ fn hex(key: &[u8; 32]) -> String {
     s
 }
 
-/// Caché local en disco de medidas opacas, una entrada por fotograma.
-///
-/// Abrirla no crea el directorio: se crea al publicar la primera medida.
-/// Guardar nunca devuelve error a la evaluación; si no se puede publicar,
-/// la medida se recalcula en la próxima vez.
 #[derive(Debug)]
 pub struct MeasureCache {
     dir: PathBuf,
@@ -319,14 +256,10 @@ pub struct MeasureCache {
 }
 
 impl MeasureCache {
-    /// Caché con la versión del evaluador vigente.
     pub fn open(dir: impl Into<PathBuf>) -> Self {
         Self::with_evaluator_version(dir, MEASURE_EVALUATOR_VERSION)
     }
 
-    /// Caché que solo reutiliza entradas de la versión del evaluador
-    /// indicada. Sirve para invalidar por completo las medidas guardadas
-    /// al cambiar el evaluador y para comprobarlo en las pruebas.
     pub fn with_evaluator_version(dir: impl Into<PathBuf>, evaluator_version: u32) -> Self {
         Self {
             dir: dir.into(),
@@ -335,7 +268,6 @@ impl MeasureCache {
         }
     }
 
-    /// Versión del evaluador a la que pertenecen las entradas reutilizables.
     pub fn evaluator_version(&self) -> u32 {
         self.evaluator_version
     }
@@ -344,8 +276,6 @@ impl MeasureCache {
         self.dir.join(format!("{}.bin", hex(key)))
     }
 
-    /// Busca la medida de una clave. Un temporal huérfano de una
-    /// publicación interrumpida no cuenta: la entrada solo existe tras el
     /// renombrado.
     pub fn lookup(&self, key: &[u8; 32]) -> Lookup {
         match fs::read(self.entry_path(key)) {
@@ -356,10 +286,6 @@ impl MeasureCache {
         }
     }
 
-    /// Publica una medida de forma atómica: escribe un temporal único en
-    /// el mismo directorio, lo sincroniza y lo renombra sobre la entrada.
-    /// Quien lee ve la entrada completa anterior o la nueva, nunca una a
-    /// medias. Si algo falla, retira el temporal y no publica nada.
     pub fn store(&self, key: &[u8; 32], m: &CachedMeasure) {
         if fs::create_dir_all(&self.dir).is_err() {
             return;

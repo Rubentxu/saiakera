@@ -34,7 +34,6 @@
 //! simulated with `--simulated`, request JSON from file and report
 //! by stdout. The provisional `src/lib.rs` library of the API phase
 //! was removed when wiring; tests live in the `budget_tests` module of `main.rs`.
-//! viven en el módulo `presupuesto_tests` de `main.rs`.
 //!
 //! The illustrative values of the simulated fixture
 //! (`tests/fixtures/presupuesto-simulado-40-160-12.json`, published fixture name) are

@@ -97,7 +97,6 @@ fn gcd(mut a: u128, mut b: u128) -> u128 {
 /// and in the JSON schema (delegates to `String`'s schema inline), so v1 documents
 /// read and write byte-for-byte equally. Shape validation stays in
 /// [`Film::validate`] / `takes::valid_take_id`: wrapping does not validate, it distinguishes.
-/// validación de forma sigue en [`Film::validate`] /
 /// `takes::valid_take_id`: envolver no valida, distingue.
 macro_rules! id_newtype {
     ($name:ident, $doc:literal) => {
@@ -238,7 +237,6 @@ id_newtype!(
 /// assembly (output) frame, the world (shared action) one and the local (inside
 /// the shot) one are now distinguished by type. Transparent in serde over `u32`
 /// and in the inline JSON schema, like the identifiers.
-/// línea, como los identificadores.
 macro_rules! frame_newtype {
     ($name:ident, $doc:literal) => {
         #[doc = $doc]
@@ -498,7 +496,6 @@ pub struct FilmRules {
 /// the cut's framing jump does not count. Only required if `preserve_direction`
 /// is true; otherwise the report measures the sense but allows the same cut,
 /// without judging whether an intentional jump is artistic.
-/// un salto intencional es artístico.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContinuityRule {
@@ -1495,7 +1492,6 @@ impl Film {
     /// Validates before querying any frame: an out-of-budget input or with null rate is
     /// rejected without reserving render nor measure resources, also if the film was
     /// built in code and did not arrive via `load`.
-    /// código y no llegó por `load`.
     pub fn report(&self) -> Result<FilmReport, FilmError> {
         self.validate()?;
         let mut cuts = Vec::new();
@@ -1808,7 +1804,6 @@ impl Film {
 
     /// Continuity rule applied when searching: the declared one or, failing that, keeping
     /// direction with the default threshold. The film report still shows only the declared rule.
-    /// informe de la película sigue mostrando solo la regla declarada.
     fn effective_continuity_rule(&self) -> ContinuityRule {
         self.continuity.unwrap_or(ContinuityRule {
             preserve_direction: true,
@@ -2785,7 +2780,6 @@ mod tests {
     /// 550 cm and independent checking over the base reproduces the same measures via the
     /// full report. Touching A, the clock or the rule is rejected although the document is
     /// valid as JSON.
-    /// válido como JSON.
     #[test]
     #[cfg_attr(debug_assertions, ignore = "evaluates full candidates in release")]
     fn ac2_check_reproduces_measures_and_rejects_intrusions() {

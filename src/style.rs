@@ -370,7 +370,6 @@ pub struct AttachedReference {
     /// Referencia resuelta completa.
     #[serde(flatten)]
     pub reference: ResolvedReference,
-    /// Alcance resuelto de esta asignación.
     #[serde(rename = "alcance", alias = "scope")]
     pub scope: ResolvedScope,
     /// `adjunta` o `para_revision`.
