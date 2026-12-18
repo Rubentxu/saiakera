@@ -58,7 +58,7 @@
 //! paralela de SAI-026— y el cableado de comandos queda como paso
 //! siguiente tras integrar aquella (criterio SAI-019). La API es la
 //! que ese cableado consumirá tal cual.
-use super::MontajeError;
+use super::SceneError;
 use super::rehearsal::{self, Rehearsal};
 use crate::film::FilmError;
 use crate::package::DurationSeconds;
@@ -200,7 +200,7 @@ impl CiegoError {
             message: message.into(),
         }
     }
-    fn from_montaje(e: MontajeError) -> Self {
+    fn from_montaje(e: SceneError) -> Self {
         Self {
             code: e.code,
             message: e.message,

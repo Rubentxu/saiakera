@@ -4,7 +4,7 @@
 //! declarada a mano, y el mismo error (escala o actor ausente) se
 //! detecta desde ambos puntos de entrada con el mismo código estable.
 use saiakera::film::{Clock, Film, FilmEvent, FilmRules, FrameRate, Shot};
-use saiakera::modulos::{Camera, Ensamblaje, Form, Instance, ModoCamara, Road, resolver};
+use saiakera::modules::{Assembly, Camera, CameraMode, Form, Instance, Road, resolve};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,12 +29,12 @@ fn instancia(
         radius,
         position: pos,
         parent: padre.map(str::to_string),
-        trayectoria: None,
+        trajectory: None,
     }
 }
 
 /// El módulo puente del consumidor, en tres posiciones con tamaño explícito.
-fn ensamblaje() -> Ensamblaje {
+fn ensamblaje() -> Assembly {
     let mut instances = Vec::new();
     for (size, radio, pos) in [
         ([6.0, 0.6, 3.0], 0.11, [-6.0, -0.3, 0.0]),
@@ -59,7 +59,7 @@ fn ensamblaje() -> Ensamblaje {
             Some(IDS_PLATAFORMA[i]),
         ));
     }
-    Ensamblaje {
+    Assembly {
         version: 1,
         name: "puente-sai023".to_string(),
         road: Road {
@@ -73,7 +73,7 @@ fn ensamblaje() -> Ensamblaje {
             target_actor: Some("baliza-b".to_string()),
             fov_deg: 38.0,
             up: None,
-            modo: ModoCamara::Seguimiento,
+            mode: CameraMode::Tracking,
         },
         subject: "baliza-a".to_string(),
         instances,
@@ -178,7 +178,7 @@ fn rust_construye_tres_instancias_y_la_pelicula_con_identidades_persistentes() {
     let escena = ensamblaje();
     escena.validate().expect("la escena del consumidor valida");
     assert_eq!(escena.instances.len(), 6);
-    let resueltas = resolver(&escena);
+    let resueltas = resolve(&escena);
     for (i, plataforma) in IDS_PLATAFORMA.iter().enumerate() {
         let p = resueltas
             .iter()
@@ -303,7 +303,7 @@ fn la_cli_ya_compilada_abre_lo_emitido_y_la_version_declarada_a_mano() {
     let salida = cli(&["modulos", escena_txt.to_str().unwrap()]);
     let informe = json_de(&salida);
     assert_eq!(informe["camera"]["target_actor"], "baliza-b");
-    let resueltas = resolver(&ensamblaje());
+    let resueltas = resolve(&ensamblaje());
     let en_informe = informe["instances"].as_array().expect("instances");
     assert_eq!(en_informe.len(), resueltas.len());
     for r in &resueltas {
@@ -334,7 +334,7 @@ fn errores_gemelos_de_escala_y_actor_ausente_en_rust_y_en_cli() {
     let mut escena_escala = ensamblaje();
     escena_escala.instances[2].size = Some([4.0, 0.0, 2.0]);
     let error_rust = escena_escala.validate().expect_err("escala a cero en Rust");
-    assert_eq!(error_rust.code, saiakera::modulos::INVALID_DIMENSION);
+    assert_eq!(error_rust.code, saiakera::modules::INVALID_DIMENSION);
     let ruta = dir.join("error-escala.json");
     fs::write(&ruta, serde_json::to_string(&escena_escala).unwrap()).unwrap();
     let salida = cli(&["modulos", ruta.to_str().unwrap()]);
@@ -348,7 +348,7 @@ fn errores_gemelos_de_escala_y_actor_ausente_en_rust_y_en_cli() {
     let mut escena_actor = ensamblaje();
     escena_actor.camera.target_actor = Some("baliza-inexistente".to_string());
     let error_rust = escena_actor.validate().expect_err("actor ausente en Rust");
-    assert_eq!(error_rust.code, saiakera::modulos::UNKNOWN_INSTANCE);
+    assert_eq!(error_rust.code, saiakera::modules::UNKNOWN_INSTANCE);
     let ruta = dir.join("error-actor.json");
     fs::write(&ruta, serde_json::to_string(&escena_actor).unwrap()).unwrap();
     let salida = cli(&["modulos", ruta.to_str().unwrap()]);

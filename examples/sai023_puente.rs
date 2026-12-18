@@ -4,9 +4,9 @@
 //! Este ejemplo vive fuera del módulo interno del motor y consume solo
 //! el contrato público declarado en `src/lib.rs`:
 //!
-//! - `saiakera::modulos`: `Ensamblaje`/`Instance`/`Camera` para la
-//!   escena editable, `Ensamblaje::validate` (códigos estables
-//!   `invalid_dimension`, `unknown_instance`, …) y `resolver` para las
+//! - `saiakera::modulos`: `Assembly`/`Instance`/`Camera` para la
+//!   escena editable, `Assembly::validate` (códigos estables
+//!   `invalid_dimension`, `unknown_instance`, …) y `resolve` para las
 //!   poses en el mundo.
 //! - `saiakera::film`: `Film`/`Shot`/`FrameRate`/`Clock` para la
 //!   película (los dos relojes explícitos de decision-001 ya son el
@@ -48,9 +48,7 @@
 //! feature `mcp`, sin `spike/` ni Bevy, sin GPU y sin red: solo la
 //! biblioteca y `serde_json` de `dev-dependencies` implícitas del crate.
 use saiakera::film::{Clock, Film, FilmError, FilmEvent, FilmRules, FrameRate, Shot};
-use saiakera::modulos::{
-    Camera, Ensamblaje, Form, Instance, ModoCamara, MontajeError, Road, resolver,
-};
+use saiakera::modules::{Assembly, Camera, CameraMode, Form, Instance, Road, SceneError, resolve};
 use std::fs;
 use std::process::ExitCode;
 
@@ -79,10 +77,10 @@ fn modulo_puente(p: &Puente) -> (Instance, Instance) {
         radius: None,
         position: p.position,
         parent: None,
-        trayectoria: None,
+        trajectory: None,
     };
     // La baliza cuelga de la plataforma: su posición local se suma a la
-    // del padre al resolver, y su identificador no cambia con ellla.
+    // del padre al resolve, y su identificador no cambia con ellla.
     let baliza = Instance {
         id: format!("baliza-{}", p.sufijo),
         form: Form::Sphere,
@@ -90,7 +88,7 @@ fn modulo_puente(p: &Puente) -> (Instance, Instance) {
         radius: Some(p.radio),
         position: [0.0, p.size[1] * 0.5 + 0.9, p.size[2] * 0.5 - 0.5],
         parent: Some(plataforma.id.clone()),
-        trayectoria: None,
+        trajectory: None,
     };
     (plataforma, baliza)
 }
@@ -123,14 +121,14 @@ fn puentes() -> Vec<Puente> {
 }
 
 /// La escena editable con las tres instancias y sus balizas.
-fn ensamblaje() -> Ensamblaje {
+fn ensamblaje() -> Assembly {
     let mut instances = Vec::new();
     for puente in puentes() {
         let (plataforma, baliza) = modulo_puente(&puente);
         instances.push(plataforma);
         instances.push(baliza);
     }
-    Ensamblaje {
+    Assembly {
         version: 1,
         name: "puente-sai023".to_string(),
         road: Road {
@@ -146,7 +144,7 @@ fn ensamblaje() -> Ensamblaje {
             target_actor: Some("baliza-b".to_string()),
             fov_deg: 38.0,
             up: None,
-            modo: ModoCamara::Seguimiento,
+            mode: CameraMode::Tracking,
         },
         subject: "baliza-a".to_string(),
         instances,
@@ -214,7 +212,7 @@ fn pelicula() -> Film {
 
 /// Publica el error de Rust como JSON (el mismo cuerpo que la CLI
 /// imprime por stderr) y deja el documento corrupto en `salida`.
-fn publicar_error_escena(error: &MontajeError, salida: &str, escena: &Ensamblaje) -> ExitCode {
+fn publicar_error_escena(error: &SceneError, salida: &str, escena: &Assembly) -> ExitCode {
     let texto = serde_json::to_string_pretty(escena).expect("serializar la escena corrupta");
     fs::write(salida, texto).expect("escribir el documento corrupto");
     println!(
@@ -254,7 +252,7 @@ fn emitir(args: &[String]) -> ExitCode {
         eprintln!("la película construida no valida: {error}");
         return ExitCode::FAILURE;
     }
-    for resuelta in resolver(&escena) {
+    for resuelta in resolve(&escena) {
         let tamano = match (resuelta.size, resuelta.radius) {
             (Some(size), _) => format!("size={size:?}"),
             (_, Some(radius)) => format!("radius={radius}"),

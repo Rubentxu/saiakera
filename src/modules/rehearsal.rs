@@ -4,7 +4,7 @@
 //! scene with trajectories (`Assembly`, sampled on the world clock),
 //! the interval montage (`film::Film`, located with `locate`) and
 //! one SAI-013 camera per shot. When generating, each output frame
-//! resolves into its world frame, is sampled with `rough_resolve` + `camara_en` and drawn with `draw_with`: the world
+//! resolves into its world frame, is sampled with `rough_resolve` + `camera_at` and drawn with `draw_with`: the world
 //! does not restart at cuts, only the camera changes.
 //! se reinicia en los cortes, solo cambia la cámara.
 //!
@@ -17,9 +17,9 @@
 //! editing it. Cut and sample measures come from pre-codec geometry;
 //! decoded video is never used to measure.
 use super::{
-    CAMERA_INSIDE_SOLID, Camera, DUPLICATE_ID, Ensamblaje, INVALID_ARGUMENT, INVALID_DIMENSION,
-    INVALID_SCENE, ModoCamara, MontajeError, Resuelta, UNKNOWN_INSTANCE, camara_en,
-    camara_en_solido, dibujar_con, impacto, resolver_en, valid_id,
+    Assembly, CAMERA_INSIDE_SOLID, Camera, CameraMode, DUPLICATE_ID, INVALID_ARGUMENT,
+    INVALID_DIMENSION, INVALID_SCENE, Resolved, SceneError, UNKNOWN_INSTANCE, camera_at,
+    camera_inside_solid, draw_with, impact, resolve_at, valid_id,
 };
 use crate::film::Film;
 use crate::guide::{TOLERANCE_MAX_MEAN_ABS_ERROR, TOLERANCE_MIN_PSNR_DB};
@@ -77,7 +77,7 @@ pub struct Rehearsal {
     /// Editable scene with trajectories; its `subject` is the continuity
     /// subject and that of the samples.
     #[serde(rename = "escena", alias = "scene")]
-    pub scene: Ensamblaje,
+    pub scene: Assembly,
     /// Interval montage. Its `subject` keeps “probe”, the stable subject
     /// required by `film::validate`; its `continuity` declares the direction rule
     /// if requested. `camera_end_cm` is Puerto v1 surface and is not used
@@ -260,24 +260,24 @@ struct Tolerance {
     note: &'static str,
 }
 
-fn film_to_assembly(e: crate::film::FilmError, path: &str) -> MontajeError {
-    MontajeError::con_ruta(e.code, e.message, path.to_string())
+fn film_to_assembly(e: crate::film::FilmError, path: &str) -> SceneError {
+    SceneError::with_path(e.code, e.message, path.to_string())
 }
 
 impl Rehearsal {
     /// Validates the whole document before encoding any frame:
     /// scene, montage, one camera per shot and healthy cameras at both
     /// ends of their shot (outside solids and without degenerating the target).
-    pub fn validate(&self) -> Result<(), MontajeError> {
+    pub fn validate(&self) -> Result<(), SceneError> {
         if self.version != 1 {
-            return Err(MontajeError::con_ruta(
+            return Err(SceneError::with_path(
                 INVALID_SCENE,
                 "Only version 1 of the rehearsal is admitted",
                 "version",
             ));
         }
         if !valid_id(&self.name) {
-            return Err(MontajeError::con_ruta(
+            return Err(SceneError::with_path(
                 INVALID_SCENE,
                 "Incorrect rehearsal identifier",
                 "name",
@@ -288,7 +288,7 @@ impl Rehearsal {
             .validate()
             .map_err(|e| film_to_assembly(e, "pelicula"))?;
         if self.film.frame_rate.is_some() {
-            return Err(MontajeError::con_ruta(
+            return Err(SceneError::with_path(
                 INVALID_SCENE,
                 "The rehearsal encodes at an integer rate: declare `pelicula.fps` without `frame_rate` (published v1 paths)",
                 "pelicula.frame_rate",
@@ -297,7 +297,7 @@ impl Rehearsal {
         let mut declaradas: BTreeSet<&str> = BTreeSet::new();
         for (i, plano) in self.cameras.iter().enumerate() {
             if !declaradas.insert(plano.id.as_str()) {
-                return Err(MontajeError::con_ruta(
+                return Err(SceneError::with_path(
                     DUPLICATE_ID,
                     format!("Camera of shot {} is duplicated", plano.id),
                     format!("camaras[{i}].id"),
@@ -306,7 +306,7 @@ impl Rehearsal {
         }
         for shot in &self.film.shots {
             if !declaradas.contains(shot.id.as_str()) {
-                return Err(MontajeError::con_ruta(
+                return Err(SceneError::with_path(
                     INVALID_SCENE,
                     format!("Shot {} declares no camera in the rehearsal", shot.id),
                     "camaras",
@@ -320,7 +320,7 @@ impl Rehearsal {
                     .iter()
                     .position(|p| p.id == plano.id)
                     .expect("declared shot");
-                return Err(MontajeError::con_ruta(
+                return Err(SceneError::with_path(
                     INVALID_SCENE,
                     format!("Camera {} corresponds to no montage shot", plano.id),
                     format!("camaras[{i}].id"),
@@ -350,7 +350,7 @@ impl Rehearsal {
         }
         for (i, frame) in self.samples.iter().enumerate() {
             if *frame >= self.film.frames() {
-                return Err(MontajeError::con_ruta(
+                return Err(SceneError::with_path(
                     INVALID_ARGUMENT,
                     format!(
                         "Sample {frame} is outside the montage of {} frames",
@@ -372,11 +372,11 @@ impl Rehearsal {
         world_origin: u32,
         frames: u32,
         scene_ids: &BTreeSet<&str>,
-    ) -> Result<(), MontajeError> {
+    ) -> Result<(), SceneError> {
         let base = format!("camaras[{i}].camera");
         let cam = &plano.camera;
         if !(1.0..=120.0).contains(&cam.fov_deg) {
-            return Err(MontajeError::con_ruta(
+            return Err(SceneError::with_path(
                 INVALID_DIMENSION,
                 "The field of view is not valid",
                 format!("{base}.fov_deg"),
@@ -392,37 +392,37 @@ impl Rehearsal {
                 .is_none_or(|fin| fin.iter().all(|v| v.is_finite()))
             && cam.up.is_none_or(|up| up.iter().all(|v| v.is_finite()));
         if !finitas {
-            return Err(MontajeError::con_ruta(
+            return Err(SceneError::with_path(
                 INVALID_DIMENSION,
                 "The camera has no valid position",
                 base.clone(),
             ));
         }
-        match cam.modo {
-            ModoCamara::Fija if cam.eye_end.is_some() => {
-                return Err(MontajeError::con_ruta(
+        match cam.mode {
+            CameraMode::Fixed if cam.eye_end.is_some() => {
+                return Err(SceneError::with_path(
                     INVALID_DIMENSION,
                     "A fixed camera does not declare an end extreme",
                     format!("{base}.eye_end"),
                 ));
             }
-            ModoCamara::Travelling if cam.eye_end.is_none() => {
-                return Err(MontajeError::con_ruta(
+            CameraMode::Travelling if cam.eye_end.is_none() => {
+                return Err(SceneError::with_path(
                     INVALID_DIMENSION,
                     "Travelling needs an end extreme in eye_end",
                     format!("{base}.eye_end"),
                 ));
             }
-            ModoCamara::Seguimiento => {
+            CameraMode::Tracking => {
                 if cam.eye_end.is_none() {
-                    return Err(MontajeError::con_ruta(
+                    return Err(SceneError::with_path(
                         INVALID_DIMENSION,
                         "Tracking needs an end extreme in eye_end",
                         format!("{base}.eye_end"),
                     ));
                 }
                 if cam.target_actor.is_none() {
-                    return Err(MontajeError::con_ruta(
+                    return Err(SceneError::with_path(
                         INVALID_DIMENSION,
                         "Tracking needs a target actor in target_actor",
                         format!("{base}.target_actor"),
@@ -434,7 +434,7 @@ impl Rehearsal {
         if let Some(actor) = &cam.target_actor
             && (!valid_id(actor) || !scene_ids.contains(actor.as_str()))
         {
-            return Err(MontajeError::con_ruta(
+            return Err(SceneError::with_path(
                 UNKNOWN_INSTANCE,
                 format!("The scene does not declare target actor {actor}"),
                 format!("{base}.target_actor"),
@@ -442,22 +442,22 @@ impl Rehearsal {
         }
         let ultimo = world_origin + frames - 1;
         for (frame, u) in [(world_origin, 0.0f32), (ultimo, 1.0f32)] {
-            let resueltas = resolver_en(&self.scene, frame);
+            let resueltas = resolve_at(&self.scene, frame);
             let mut ojos: Vec<([f32; 3], &str)> = vec![(cam.eye, "eye")];
             if let Some(fin) = cam.eye_end {
                 ojos.push((fin, "eye_end"));
             }
             for (ojo, field) in &ojos {
-                if let Some(id) = camara_en_solido(glam::Vec3::from_array(*ojo), &resueltas) {
-                    return Err(MontajeError::con_ruta(
+                if let Some(id) = camera_inside_solid(glam::Vec3::from_array(*ojo), &resueltas) {
+                    return Err(SceneError::with_path(
                         CAMERA_INSIDE_SOLID,
                         format!("The camera is inside {id} at frame {frame}"),
                         format!("{base}.{field}"),
                     ));
                 }
             }
-            camara_en(cam, &resueltas, u)
-                .map_err(|e| MontajeError::con_ruta(e.code, e.message, base.clone()))?;
+            camera_at(cam, &resueltas, u)
+                .map_err(|e| SceneError::with_path(e.code, e.message, base.clone()))?;
         }
         Ok(())
     }
@@ -491,7 +491,7 @@ fn manifest_path_for(destination: &Path) -> PathBuf {
 
 /// Reserves a temporary name next to the destination, clobbering nothing existing.
 /// Same criterion as `guide::reserve_temp`, replicated because there it is private.
-fn reserve_temp(destination: &Path, suffix: &str) -> Result<PathBuf, MontajeError> {
+fn reserve_temp(destination: &Path, suffix: &str) -> Result<PathBuf, SceneError> {
     let dir = destination
         .parent()
         .map_or_else(|| Path::new("."), Path::new);
@@ -501,7 +501,7 @@ fn reserve_temp(destination: &Path, suffix: &str) -> Result<PathBuf, MontajeErro
             Ok(_) => return Ok(candidate),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => {
-                return Err(MontajeError::sin_ruta(
+                return Err(SceneError::without_path(
                     IO_ERROR,
                     format!(
                         "Cannot create the temporary file next to {}: {e}",
@@ -511,7 +511,7 @@ fn reserve_temp(destination: &Path, suffix: &str) -> Result<PathBuf, MontajeErro
             }
         }
     }
-    Err(MontajeError::sin_ruta(
+    Err(SceneError::without_path(
         IO_ERROR,
         format!(
             "No free temporary name remains next to {}",
@@ -526,17 +526,17 @@ fn remove_quiet(path: &Path) {
 
 /// Publishes a temp file to its destination without overwriting: the hard link
 /// fails if the destination appeared meanwhile. Same directory, same volume.
-fn publish(temp: &Path, destination: &Path) -> Result<(), MontajeError> {
+fn publish(temp: &Path, destination: &Path) -> Result<(), SceneError> {
     match fs::hard_link(temp, destination) {
         Ok(()) => {
             remove_quiet(temp);
             Ok(())
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(MontajeError::sin_ruta(
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(SceneError::without_path(
             DESTINATION_EXISTS,
             format!("The destination already exists: {}", destination.display()),
         )),
-        Err(e) => Err(MontajeError::sin_ruta(
+        Err(e) => Err(SceneError::without_path(
             IO_ERROR,
             format!("Cannot publish {}: {e}", destination.display()),
         )),
@@ -565,14 +565,14 @@ fn codec_info() -> CodecInfo {
 fn cut_sample(
     frame: u32,
     p: &crate::film::Placement,
-    resueltas: &[Resuelta],
-    camara: &super::Camara,
+    resueltas: &[Resolved],
+    camara: &super::ResolvedCamera,
     subject: &str,
     medida: &super::Measurement,
 ) -> CutSample {
     let world = resueltas.iter().find(|r| r.id == subject).map(|r| r.world);
     let projected = world
-        .and_then(|p| camara.proyectar(p))
+        .and_then(|p| camara.project(p))
         .map(|(x_px, y_px)| ScreenPosition { x_px, y_px });
     let center_visible = projected.is_some_and(|p| {
         if !(p.x_px >= 0.0 && p.x_px < W as f32 && p.y_px >= 0.0 && p.y_px < H as f32) {
@@ -580,10 +580,10 @@ fn cut_sample(
         }
         let px = (p.x_px.floor() as usize).min(W - 1);
         let py = (p.y_px.floor() as usize).min(H - 1);
-        let rayo = camara.rayo(px, py);
+        let rayo = camara.ray(px, py);
         let mut primero: Option<(f32, &str)> = None;
         for r in resueltas {
-            if let Some((t, _)) = impacto(r, camara.eye, rayo)
+            if let Some((t, _)) = impact(r, camara.eye, rayo)
                 && primero.is_none_or(|(mejor, _)| t < mejor)
             {
                 primero = Some((t, r.id.as_str()));
@@ -622,7 +622,7 @@ fn encode(
     apariencia: &Apariencia,
     boundary: &BTreeSet<u32>,
     samples: &BTreeSet<u32>,
-) -> Result<Codificado, MontajeError> {
+) -> Result<Codificado, SceneError> {
     let fps = doc.film.fps;
     let frames = doc.film.frames();
     let mut child = Command::new(program)
@@ -659,7 +659,7 @@ fn encode(
         .stdout(Stdio::null())
         .spawn()
         .map_err(|e| {
-            MontajeError::sin_ruta(
+            SceneError::without_path(
                 ENCODER_UNAVAILABLE,
                 format!(
                     "Cannot launch encoder {}: {e}. Install FFmpeg \
@@ -684,12 +684,12 @@ fn encode(
         } else {
             p.local_frame as f32 / (len - 1) as f32
         };
-        let resueltas = resolver_en(&doc.scene, p.world_frame);
-        let camara = camara_en(doc.camara_de(&p.shot.id), &resueltas, u)?;
+        let resueltas = resolve_at(&doc.scene, p.world_frame);
+        let camara = camera_at(doc.camara_de(&p.shot.id), &resueltas, u)?;
         let mut ap = *apariencia;
         ap.instante = apariencia.instante + p.world_frame as f32 / fps as f32;
         let (imagen, medida, _) =
-            dibujar_con(&resueltas, &camara, &doc.scene.road, subject, &ap, false);
+            draw_with(&resueltas, &camara, &doc.scene.road, subject, &ap, false);
         if let Err(e) = stdin.write_all(&imagen) {
             drop(stdin);
             let _ = child.kill();
@@ -699,7 +699,7 @@ fn encode(
             } else {
                 ENCODER_FAILED
             };
-            return Err(MontajeError::sin_ruta(
+            return Err(SceneError::without_path(
                 code,
                 format!(
                     "The encoder closed while writing frame {frame}: {e}. \
@@ -726,7 +726,7 @@ fn encode(
             let subject_px = resueltas
                 .iter()
                 .find(|r| r.id == subject)
-                .and_then(|r| camara.proyectar(r.world))
+                .and_then(|r| camara.project(r.world))
                 .map(|(x, y)| [x, y]);
             key_samples.push(KeySample {
                 frame,
@@ -745,13 +745,13 @@ fn encode(
     }
     drop(stdin);
     let status = child.wait().map_err(|e| {
-        MontajeError::sin_ruta(
+        SceneError::without_path(
             ENCODER_FAILED,
             format!("Could not wait for the encoder: {e}"),
         )
     })?;
     if !status.success() {
-        return Err(MontajeError::sin_ruta(
+        return Err(SceneError::without_path(
             ENCODER_FAILED,
             format!(
                 "The encoder finished with {} after {} frames. \
@@ -777,7 +777,7 @@ pub fn generate(
     doc: &Rehearsal,
     destination: &str,
     apariencia: &Apariencia,
-) -> Result<RehearsalReport, MontajeError> {
+) -> Result<RehearsalReport, SceneError> {
     generate_with_program(doc, destination, apariencia, Path::new("ffmpeg"))
 }
 
@@ -786,18 +786,18 @@ fn generate_with_program(
     destination: &str,
     apariencia: &Apariencia,
     program: &Path,
-) -> Result<RehearsalReport, MontajeError> {
+) -> Result<RehearsalReport, SceneError> {
     doc.validate()?;
     let destination_path = Path::new(destination);
     let manifest_path = manifest_path_for(destination_path);
     if destination_path.exists() {
-        return Err(MontajeError::sin_ruta(
+        return Err(SceneError::without_path(
             DESTINATION_EXISTS,
             format!("The destination already exists: {destination}"),
         ));
     }
     if manifest_path.exists() {
-        return Err(MontajeError::sin_ruta(
+        return Err(SceneError::without_path(
             DESTINATION_EXISTS,
             format!("The manifest already exists: {}", manifest_path.display()),
         ));
@@ -885,7 +885,7 @@ fn generate_with_program(
                 frames: s.end - s.start,
                 world_origin: s.world_origin,
                 world_end: s.world_origin + (s.end - s.start),
-                mode: plano.camera.modo.nombre().to_string(),
+                mode: plano.camera.mode.name().to_string(),
                 note: plano.note.clone(),
             }
         })
@@ -919,7 +919,7 @@ fn generate_with_program(
                     frames: s.end - s.start,
                     world_origin: s.world_origin,
                     world_end: s.world_origin + (s.end - s.start),
-                    mode: cam.modo.nombre().to_string(),
+                    mode: cam.mode.name().to_string(),
                     target_actor: cam.target_actor.clone(),
                     eye: cam.eye,
                     eye_end: cam.eye_end,
@@ -955,21 +955,21 @@ fn generate_with_program(
             return Err(e);
         }
     };
-    let written = (|| -> Result<(), MontajeError> {
+    let written = (|| -> Result<(), SceneError> {
         let mut file = fs::File::create(&temp_manifest).map_err(|e| {
-            MontajeError::sin_ruta(
+            SceneError::without_path(
                 IO_ERROR,
                 format!("Cannot create the manifest temporary file: {e}"),
             )
         })?;
         serde_json::to_writer_pretty(&mut file, &manifest).map_err(|e| {
-            MontajeError::sin_ruta(IO_ERROR, format!("Cannot write the manifest: {e}"))
+            SceneError::without_path(IO_ERROR, format!("Cannot write the manifest: {e}"))
         })?;
         file.write_all(b"\n").map_err(|e| {
-            MontajeError::sin_ruta(IO_ERROR, format!("Cannot write the manifest: {e}"))
+            SceneError::without_path(IO_ERROR, format!("Cannot write the manifest: {e}"))
         })?;
         file.sync_all().map_err(|e| {
-            MontajeError::sin_ruta(IO_ERROR, format!("Cannot close the manifest: {e}"))
+            SceneError::without_path(IO_ERROR, format!("Cannot close the manifest: {e}"))
         })
     })();
     if let Err(e) = written {
@@ -1008,7 +1008,7 @@ fn generate_with_program(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{parse, resolver_en};
+    use super::super::{parse, resolve_at};
     use super::*;
     use crate::planner::CutVerdict;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -1090,13 +1090,13 @@ mod tests {
         } else {
             p.local_frame as f32 / (len - 1) as f32
         };
-        let resueltas = resolver_en(&doc.scene, p.world_frame);
-        let camara = camara_en(doc.camara_de(&p.shot.id), &resueltas, u).unwrap();
+        let resueltas = resolve_at(&doc.scene, p.world_frame);
+        let camara = camera_at(doc.camara_de(&p.shot.id), &resueltas, u).unwrap();
         let subject = resueltas
             .iter()
             .find(|r| r.id == doc.scene.subject)
             .expect("resolved subject");
-        camara.proyectar(subject.world)
+        camara.project(subject.world)
     }
 
     #[test]
@@ -1217,7 +1217,7 @@ mod tests {
             "/tmp/el-paso.mp4".into(),
         ])
         .unwrap();
-        assert_eq!(o.ensayo.as_deref(), Some("/tmp/el-paso.mp4"));
+        assert_eq!(o.rehearsal.as_deref(), Some("/tmp/el-paso.mp4"));
         assert!(
             parse(&[
                 "examples/el-paso-ensayo.json".into(),
@@ -1242,7 +1242,7 @@ mod tests {
     }
 
     fn world_at(doc: &Rehearsal, frame: u32, id: &str) -> glam::Vec3 {
-        resolver_en(&doc.scene, frame)
+        resolve_at(&doc.scene, frame)
             .iter()
             .find(|r| r.id == id)
             .expect("instancia resuelta")
@@ -1272,7 +1272,7 @@ mod tests {
         assert_eq!(s09.camera.eye, [0.0, 24.0, 0.0]);
         assert_eq!(s09.camera.target, [0.0, 0.0, 0.0]);
         assert_eq!(s09.camera.up, Some([0.0, 0.0, -1.0]));
-        assert_eq!(s09.camera.modo, ModoCamara::Fija);
+        assert_eq!(s09.camera.mode, CameraMode::Fixed);
         // AC2 (world): at F480 the three centers are separated in Z; at
         // F575 gentle braking already leaves them within a millimeter of the
         // join, still without touching it; at F576 all three are at z = 0.
@@ -1289,10 +1289,10 @@ mod tests {
         // At F576 the three modules and the cart fall inside the overhead.
         for id in ["M1", "M2", "M3", "carro"] {
             let p = doc.film.locate(576).unwrap();
-            let resueltas = resolver_en(&doc.scene, p.world_frame);
-            let camara = camara_en(doc.camara_de("S09"), &resueltas, 0.0).unwrap();
+            let resueltas = resolve_at(&doc.scene, p.world_frame);
+            let camara = camera_at(doc.camara_de("S09"), &resueltas, 0.0).unwrap();
             let centro = resueltas.iter().find(|r| r.id == id).unwrap().world;
-            let (px, py) = camara.proyectar(centro).expect("centro ante la cámara");
+            let (px, py) = camara.project(centro).expect("centro ante la cámara");
             assert!(
                 (0.0..W as f32).contains(&px) && (0.0..H as f32).contains(&py),
                 "{id} dentro del cenital en F576: ({px}, {py})"
@@ -1346,9 +1346,9 @@ mod tests {
             let p = doc.film.locate(frame).unwrap();
             let len = p.shot.end - p.shot.start;
             let u = p.local_frame as f32 / (len - 1) as f32;
-            let resueltas = resolver_en(&doc.scene, p.world_frame);
-            let camara = camara_en(doc.camara_de(&p.shot.id), &resueltas, u).unwrap();
-            let (imagen, _, _) = dibujar_con(
+            let resueltas = resolve_at(&doc.scene, p.world_frame);
+            let camara = camera_at(doc.camara_de(&p.shot.id), &resueltas, u).unwrap();
+            let (imagen, _, _) = draw_with(
                 &resueltas,
                 &camara,
                 &doc.scene.road,

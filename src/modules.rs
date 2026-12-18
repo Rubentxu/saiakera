@@ -1,0 +1,3282 @@
+//! Editable assembly of modules and their beacons.
+//!
+//! A scene declares opaque pieces with their size in meters, instances that
+//! may share shape and parent-child unions. When resolving the scene each
+//! beacon keeps its parent's position: moving the platform also moves
+//! its light and leaves its identifier intact.
+//!
+//! An instance may also declare an explicit rigid trajectory:
+//! local position keys per world-clock frame ([`Key`]).
+//! [`resolve_at`] samples the pose of a concrete frame as a pure function
+//! of that integer, with no accumulated state, so the order in which
+//! shots are read changes no pose; [`resolve`] keeps the static v1 pose
+//! (`position`) for scenes without trajectories. There is no rigid-body engine,
+//! skeletal animation or animated orientation here: each piece only translates,
+//! with its shape intact.
+use crate::planner::Diagnostic;
+use crate::render::{Apariencia, Vista, agua_simplificada, graduar};
+use crate::scene::{H, W};
+use glam::{Vec3, vec3};
+use jpeg_encoder::{ColorType, Encoder, EncodingError};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt;
+use std::fs;
+
+/// Full editable 3D rehearsal (SAI-014): scene with trajectories,
+/// interval montage and camera per shot to MP4 with manifest.
+pub mod rehearsal;
+
+/// Blind package and viewer response (SAI-017): bounded first
+/// projection, capture before delivering the rest and
+/// later comparison, with no geometric verdicts. Declared
+/// here —not in `main.rs`, reserved to SAI-026's parallel wave—;
+/// CLI wiring remains as next step after that integration.
+#[allow(dead_code)]
+pub mod blind;
+
+/// Local assembly with shot substitution and recovery of the
+/// previous one (SAI-035): segment manifest with identity and fingerprint
+/// per source, honest FFmpeg export (reused/re-encoded) and
+/// join review with the `received` comparator. Declared
+/// here —not in `main.rs`, reserved to the budget parallel wave
+/// (SAI-032)—, same precedent as `blind`; CLI wiring remains
+/// as next step after that integration.
+#[allow(dead_code)]
+pub mod assembly;
+
+/// Environment replacement keeping the interior (SAI-030):
+/// registered material with provenance and license, local
+/// composition with proportional mask and new background (exact interior
+/// before compression and after decoding a lossless output),
+/// explicit temporal correspondence at different rates and
+/// external export disabled without material authorization.
+/// Declared here, same precedent as `assembly` and `blind`; the
+/// `environment` command in `main.rs` wires it (compose/export).
+#[allow(dead_code)]
+pub mod environment;
+
+/// Identifier of the editable scene schema.
+pub const SCHEMA: &str = "saiakera.modulos.v1";
+
+/// The scene cannot be read or does not match the contract.
+pub const INVALID_SCENE: &str = "invalid_scene";
+/// Two instances declare the same identifier.
+pub const DUPLICATE_ID: &str = "duplicate_id";
+/// A dimension is missing, negative or not a finite number.
+pub const INVALID_DIMENSION: &str = "invalid_dimension";
+/// The union declares a parent that does not exist.
+pub const MISSING_PARENT: &str = "missing_parent";
+/// The unions form a cycle.
+pub const PARENT_CYCLE: &str = "parent_cycle";
+/// The scene does not declare the requested instance.
+pub const UNKNOWN_INSTANCE: &str = "unknown_instance";
+/// The command arguments are not usable.
+pub const INVALID_ARGUMENT: &str = "invalid_argument";
+/// The camera is inside a solid volume of the scene (SAI-013).
+pub const CAMERA_INSIDE_SOLID: &str = "camera_inside_solid";
+/// Two keys declare contradictory positions in the same frame (SAI-012).
+pub const CONTRADICTORY_KEY: &str = "contradictory_key";
+
+/// Margin within which two hits count as the same point, in meters.
+const TIE_TOLERANCE: f32 = 1.0e-4;
+/// Water level in the scene plane, in meters.
+const WATER_Y: f32 = -0.55;
+
+/// Scene error with stable code, message and path of the datum.
+#[derive(Debug, Clone)]
+pub struct SceneError {
+    /// Stable code, readable without interpreting human text.
+    pub code: &'static str,
+    /// Explanation for the person reading the error.
+    pub message: String,
+    /// Path of the failing datum, like `instances[2].parent`.
+    pub path: Option<String>,
+}
+impl SceneError {
+    fn with_path(code: &'static str, message: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            path: Some(path.into()),
+        }
+    }
+    fn without_path(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            path: None,
+        }
+    }
+}
+impl fmt::Display for SceneError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.path {
+            Some(p) => write!(f, "{}: {} ({})", self.code, self.message, p),
+            None => write!(f, "{}: {}", self.code, self.message),
+        }
+    }
+}
+impl Error for SceneError {}
+impl Serialize for SceneError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            error: Detail<'a>,
+        }
+        #[derive(Serialize)]
+        struct Detail<'a> {
+            code: &'a str,
+            message: &'a str,
+            path: Option<&'a str>,
+        }
+        Body {
+            error: Detail {
+                code: self.code,
+                message: &self.message,
+                path: self.path.as_deref(),
+            },
+        }
+        .serialize(serializer)
+    }
+}
+
+/// Shape of an opaque piece.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Form {
+    /// Opaque box with sides in meters.
+    Box,
+    /// Opaque sphere with radius in meters.
+    Sphere,
+}
+
+/// Instance of a piece in the scene.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Instance {
+    /// Unique identifier of the instance.
+    pub id: String,
+    /// Shape of the piece.
+    pub form: Form,
+    /// Box sides in meters, in [x, y, z].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f32; 3]>,
+    /// Sphere radius in meters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
+    /// Local position in meters: on the parent if declared, in the world if not.
+    pub position: [f32; 3],
+    /// Parent of the union.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Rigid trajectory on the world clock (SAI-012). Without it the
+    /// instance always keeps `position`; with it, [`resolve_at`]
+    /// interpolates the local position of each frame and `position` stays
+    /// as the static v1 pose used by [`resolve`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "trayectoria", alias = "trajectory")]
+    pub trajectory: Option<Trajectory>,
+}
+
+/// Shape of the segment between one key and the next (SAI-012).
+///
+/// Each key declares it and it governs the stretch leaving it until the
+/// next; the last key's governs no stretch. With `u` between 0 and 1
+/// inside the segment, position advances `from + (to - from) * shape(u)`:
+/// `desde + (hasta - desde) * forma(u)`:
+///
+/// - `lineal`: `u`; constant speed in the stretch (published v1 value).
+/// - `suave`: `u²(3-2u)`, the v1 smoothing of [`smooth`]; starts and brakes at
+///   rest (the modules' convergence, with smooth start and braking).
+/// - `acelera`: `u²`; uniform acceleration from rest (the cart starting:
+///   zero speed at the key and constant at the stretch's end_sql).
+/// - `frena`: `2u-u²`; uniform braking to rest (the cart stopping:
+///   constant speed entering and zero at the stretch's end).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Interp {
+    /// Linear advance in the frame (published v1 value `lineal`).
+    #[default]
+    #[serde(rename = "lineal", alias = "linear")]
+    Linear,
+    /// V1 smoothing: starts and brakes at rest (published v1 value `suave`).
+    #[serde(rename = "suave", alias = "smooth")]
+    Smooth,
+    /// Uniform acceleration from rest: `u²` (published v1 value `acelera`).
+    #[serde(rename = "acelera", alias = "accelerates")]
+    Accelerates,
+    /// Uniform braking to rest: `2u-u²` (published v1 value `frena`).
+    #[serde(rename = "frena", alias = "brakes")]
+    Brakes,
+}
+impl Interp {
+    /// Fraction of the stretch traveled at `u` (0..=1).
+    fn shape(self, u: f32) -> f32 {
+        match self {
+            Interp::Linear => u,
+            Interp::Smooth => smooth(u),
+            Interp::Accelerates => u * u,
+            Interp::Brakes => 2.0 * u - u * u,
+        }
+    }
+}
+fn is_linear(interpolation: &Interp) -> bool {
+    *interpolation == Interp::Linear
+}
+
+/// A trajectory key: the local position at a world-clock frame (SAI-012).
+/// reloj del mundo (SAI-012).
+///
+/// The frame is the integer index of the full montage (the same clock
+/// as the film's `world_origin`), not the take's nor the camera's `u`:
+/// sampling a loose take thus keeps speed and phase.
+/// Before the first key and after the last, the piece stays at that key's
+/// position.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Key {
+    /// World-clock frame where the piece occupies `position` (published v1 field).
+    #[serde(rename = "fotograma", alias = "frame")]
+    pub frame: u32,
+    /// Local position in meters, in [x, y, z]: on the parent if there is one.
+    #[serde(rename = "posicion", alias = "position")]
+    pub position: [f32; 3],
+    /// Shape of the stretch to the next key; by default, linear.
+    #[serde(default, skip_serializing_if = "is_linear")]
+    #[serde(rename = "interp", alias = "interpolation")]
+    pub interpolation: Interp,
+}
+
+/// Explicit rigid trajectory of an instance (SAI-012): it only translates,
+/// never rotates or deforms, so a child beacon follows its platform keeping
+/// its exact relative displacement.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Trajectory {
+    /// Keys in declared order; sampling sorts them by frame.
+    #[serde(rename = "claves", alias = "keys")]
+    pub keys: Vec<Key>,
+}
+
+/// Cap of keys per trajectory: the full script uses eight.
+const MAX_KEYS: usize = 256;
+
+impl Trajectory {
+    /// Keys sorted by frame with no identical duplicates.
+    ///
+    /// Order among same-frame keys keeps the declared one (stable sort)
+    /// and the first identical duplicate wins. Two contradictory keys in the
+    /// same frame are rejected by [`Trajectory::validate`] before certifying
+    /// the scene; if an unvalidated scene is sampled anyway, the first declared
+    /// deterministically wins.
+    /// primera declarada.
+    fn sorted(&self) -> Vec<&Key> {
+        let mut keys: Vec<&Key> = self.keys.iter().collect();
+        keys.sort_by_key(|c| c.frame);
+        let mut output: Vec<&Key> = Vec::with_capacity(keys.len());
+        for key in keys {
+            let duplicate = output.last().is_some_and(|preview: &&Key| {
+                preview.frame == key.frame
+                    && preview.position == key.position
+                    && preview.interpolation == key.interpolation
+            });
+            if !duplicate {
+                output.push(key);
+            }
+        }
+        output
+    }
+
+    /// Local position at a world-clock frame.
+    ///
+    /// Pure function of the received integer: finds the segment containing
+    /// it and interpolates it with the shape declared at the starting key.
+    /// Before the first key it returns its position and after the last, its own.
+    /// An empty trajectory moves nothing: it returns the origin, and the caller
+    /// falls back to the static position (validating it is [`Assembly::validate`]'s job).
+    /// [`Ensamblaje::validate`]).
+    pub fn position_at(&self, frame: u32) -> Vec3 {
+        let keys = self.sorted();
+        let Some(first) = keys.first() else {
+            return Vec3::ZERO;
+        };
+        if frame <= first.frame {
+            return Vec3::from_array(first.position);
+        }
+        for pair in keys.windows(2) {
+            let (from, to) = (pair[0], pair[1]);
+            if frame <= to.frame {
+                let u = (frame - from.frame) as f32 / (to.frame - from.frame) as f32;
+                return Vec3::from_array(from.position)
+                    .lerp(Vec3::from_array(to.position), from.interpolation.shape(u));
+            }
+        }
+        Vec3::from_array(keys.last().expect("has keys").position)
+    }
+
+    /// Declared frames, in order: the instants [`Assembly::validate`] checks
+    /// besides the static pose.
+    fn frames(&self) -> impl Iterator<Item = u32> + '_ {
+        self.keys.iter().map(|c| c.frame)
+    }
+
+    /// Validates the trajectory of instance `i` (SAI-012).
+    ///
+    /// Two keys in the same frame with different position —or different
+    /// interpolation, which changes the next stretch— contradict each other and are
+    /// rejected with [`CONTRADICTORY_KEY`] and the second key's path;
+    /// an identical duplicate contradicts nothing and sampling merges it.
+    fn validate(&self, i: usize, id: &str) -> Result<(), SceneError> {
+        let prefix = format!("instances[{i}].trayectoria.claves");
+        if self.keys.is_empty() {
+            return Err(SceneError::with_path(
+                INVALID_SCENE,
+                format!("The trajectory of {id} declares no keys"),
+                &prefix,
+            ));
+        }
+        if self.keys.len() > MAX_KEYS {
+            return Err(SceneError::with_path(
+                INVALID_SCENE,
+                format!(
+                    "The trajectory of {id} declares {} keys; the maximum is {MAX_KEYS}",
+                    self.keys.len()
+                ),
+                &prefix,
+            ));
+        }
+        let mut seen: BTreeMap<u32, (&[f32; 3], Interp)> = BTreeMap::new();
+        for (j, key) in self.keys.iter().enumerate() {
+            for (k, v) in key.position.iter().enumerate() {
+                if !v.is_finite() {
+                    return Err(SceneError::with_path(
+                        INVALID_DIMENSION,
+                        "The key position is not a finite number",
+                        format!("{prefix}[{j}].posicion[{k}]"),
+                    ));
+                }
+            }
+            if let Some((preview, previous_interp)) = seen.get(&key.frame)
+                && (*preview != &key.position || *previous_interp != key.interpolation)
+            {
+                return Err(SceneError::with_path(
+                    CONTRADICTORY_KEY,
+                    format!("Two contradictory keys for {id} at frame {}", key.frame),
+                    format!("{prefix}[{j}].fotograma"),
+                ));
+            }
+            seen.insert(key.frame, (&key.position, key.interpolation));
+        }
+        Ok(())
+    }
+}
+
+impl Instance {
+    /// Local position of the instance at a world-clock frame (SAI-012):
+    /// interpolated by its trajectory if declared and non-empty, its static
+    /// `position` otherwise.
+    pub fn position_at(&self, frame: u32) -> Vec3 {
+        match &self.trajectory {
+            Some(trajectory) if !trajectory.keys.is_empty() => trajectory.position_at(frame),
+            _ => Vec3::from_array(self.position),
+        }
+    }
+}
+
+/// Joined road between the two shores.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Road {
+    /// Road ends in meters over X.
+    pub x_limits: [f32; 2],
+    /// Road ends in meters over Z.
+    pub z_limits: [f32; 2],
+}
+
+/// Camera movement in the rehearsal (SAI-013). Only these three, on rigid
+/// bodies: the declaration does not animate the world, it only chooses from
+/// where to look when sampling instant `u` with [`camera_at`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraMode {
+    /// The camera does not move: constant `eye` and target.
+    #[default]
+    #[serde(rename = "fija", alias = "fixed")]
+    Fixed,
+    /// The eye travels from `eye` to `eye_end` with constant target (point or actor).
+    Travelling,
+    /// The eye travels from `eye` to `eye_end` always looking at the target actor.
+    /// Requires `target_actor`.
+    #[serde(rename = "seguimiento", alias = "tracking")]
+    Tracking,
+}
+impl CameraMode {
+    /// Stable name of the mode, for the report (published v1 value).
+    pub fn name(self) -> &'static str {
+        match self {
+            CameraMode::Fixed => "fija",
+            CameraMode::Travelling => "travelling",
+            CameraMode::Tracking => "seguimiento",
+        }
+    }
+}
+
+/// Preview camera.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Camera {
+    /// Camera position in meters. In travelling and tracking it is the
+    /// initial end, at `u = 0`.
+    pub eye: [f32; 3],
+    /// Final end of the eye, at `u = 1`. Only with travelling or tracking mode;
+    /// in fixed it is surplus and rejected (published v1 values).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye_end: Option<[f32; 3]>,
+    /// Point the camera looks at, in meters. Point target: it rules if no
+    /// `target_actor` is declared.
+    pub target: [f32; 3],
+    /// Target actor: instance whose world position is the target.
+    /// It prevails over `target` when declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_actor: Option<String>,
+    /// Vertical field of view in degrees.
+    #[serde(default = "default_fov")]
+    pub fov_deg: f32,
+    /// Vertical axis of the camera; by default, the world Y axis. If parallel
+    /// to the gaze the documented reserve of [`ResolvedCamera::new`] applies and the report signals it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up: Option<[f32; 3]>,
+    /// Camera movement; by default, fixed (published v1 value).
+    #[serde(default)]
+    #[serde(rename = "modo", alias = "mode")]
+    pub mode: CameraMode,
+}
+fn default_fov() -> f32 {
+    38.0
+}
+
+/// Editable scene of modules and their beacons.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Assembly {
+    /// Version of the scene schema.
+    pub version: u8,
+    /// Identifier of the scene.
+    pub name: String,
+    /// Joined road of the scene.
+    pub road: Road,
+    /// Preview camera.
+    pub camera: Camera,
+    /// Instance measured by the preview.
+    pub subject: String,
+    /// Instances of the scene, in declaration order.
+    pub instances: Vec<Instance>,
+}
+
+/// Identifiers admitted in the scene.
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 48
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+impl Assembly {
+    /// Validates the scene: dimensions, identifiers, unions and subject.
+    ///
+    /// Each rejection signals the path of the datum causing it.
+    pub fn validate(&self) -> Result<(), SceneError> {
+        if self.version != 1 {
+            return Err(SceneError::with_path(
+                INVALID_SCENE,
+                "Only version 1 of the scene is admitted",
+                "version",
+            ));
+        }
+        if !valid_id(&self.name) {
+            return Err(SceneError::with_path(
+                INVALID_SCENE,
+                "Incorrect scene identifier",
+                "name",
+            ));
+        }
+        let [x0, x1] = self.road.x_limits;
+        if !(x0.is_finite() && x1.is_finite() && x0 < x1) {
+            return Err(SceneError::with_path(
+                INVALID_DIMENSION,
+                "The road ends are not valid",
+                "road.x_limits",
+            ));
+        }
+        let [z0, z1] = self.road.z_limits;
+        if !(z0.is_finite() && z1.is_finite() && z0 < z1) {
+            return Err(SceneError::with_path(
+                INVALID_DIMENSION,
+                "The road width ends are not valid",
+                "road.z_limits",
+            ));
+        }
+        if !self
+            .camera
+            .eye
+            .iter()
+            .chain(self.camera.target.iter())
+            .all(|v| v.is_finite())
+        {
+            return Err(SceneError::with_path(
+                INVALID_DIMENSION,
+                "The camera has no valid position",
+                "camera.eye",
+            ));
+        }
+        if !(1.0..=120.0).contains(&self.camera.fov_deg) {
+            return Err(SceneError::with_path(
+                INVALID_DIMENSION,
+                "The field of view is not valid",
+                "camera.fov_deg",
+            ));
+        }
+        if let Some(up) = self.camera.up
+            && !up.iter().all(|v| v.is_finite())
+        {
+            return Err(SceneError::with_path(
+                INVALID_DIMENSION,
+                "The camera vertical axis is not valid",
+                "camera.up",
+            ));
+        }
+        if let Some(fin) = self.camera.eye_end
+            && !fin.iter().all(|v| v.is_finite())
+        {
+            return Err(SceneError::with_path(
+                INVALID_DIMENSION,
+                "The camera final end is not valid",
+                "camera.eye_end",
+            ));
+        }
+        // Coherence of the declared mode (SAI-013): travelling and
+        // tracking travel to eye_end; tracking looks at an actor.
+        match self.camera.mode {
+            CameraMode::Fixed => {
+                if self.camera.eye_end.is_some() {
+                    return Err(SceneError::with_path(
+                        INVALID_DIMENSION,
+                        "A fixed camera does not declare a final end",
+                        "camera.eye_end",
+                    ));
+                }
+            }
+            CameraMode::Travelling => {
+                if self.camera.eye_end.is_none() {
+                    return Err(SceneError::with_path(
+                        INVALID_DIMENSION,
+                        "Travelling needs a final end in eye_end",
+                        "camera.eye_end",
+                    ));
+                }
+            }
+            CameraMode::Tracking => {
+                if self.camera.eye_end.is_none() {
+                    return Err(SceneError::with_path(
+                        INVALID_DIMENSION,
+                        "Tracking needs a final end in eye_end",
+                        "camera.eye_end",
+                    ));
+                }
+                if self.camera.target_actor.is_none() {
+                    return Err(SceneError::with_path(
+                        INVALID_DIMENSION,
+                        "Tracking needs a target actor in target_actor",
+                        "camera.target_actor",
+                    ));
+                }
+            }
+        }
+        if self.instances.is_empty() || self.instances.len() > 64 {
+            return Err(SceneError::with_path(
+                INVALID_SCENE,
+                "A scene carries between 1 and 64 instances",
+                "instances",
+            ));
+        }
+        let mut ids: BTreeMap<&str, usize> = BTreeMap::new();
+        for (i, inst) in self.instances.iter().enumerate() {
+            if !valid_id(&inst.id) {
+                return Err(SceneError::with_path(
+                    INVALID_SCENE,
+                    "Incorrect instance identifier",
+                    format!("instances[{i}].id"),
+                ));
+            }
+            if ids.insert(&inst.id, i).is_some() {
+                return Err(SceneError::with_path(
+                    DUPLICATE_ID,
+                    format!("The identifier {} is repeated", inst.id),
+                    format!("instances[{i}].id"),
+                ));
+            }
+            self.validate_dimensions(i, inst)?;
+            if let Some(trajectory) = &inst.trajectory {
+                trajectory.validate(i, &inst.id)?;
+            }
+            for (k, v) in inst.position.iter().enumerate() {
+                if !v.is_finite() {
+                    return Err(SceneError::with_path(
+                        INVALID_DIMENSION,
+                        "The position is not a finite number",
+                        format!("instances[{i}].position[{k}]"),
+                    ));
+                }
+            }
+        }
+        for (i, inst) in self.instances.iter().enumerate() {
+            if let Some(p) = &inst.parent
+                && !ids.contains_key(p.as_str())
+            {
+                return Err(SceneError::with_path(
+                    MISSING_PARENT,
+                    format!("The parent {p} does not exist in the scene"),
+                    format!("instances[{i}].parent"),
+                ));
+            }
+        }
+        if let Some((cycle, closing)) = self.cycle() {
+            return Err(SceneError::with_path(
+                PARENT_CYCLE,
+                format!("The unions form a cycle: {}", cycle.join(" -> ")),
+                format!("instances[{closing}].parent"),
+            ));
+        }
+        if !ids.contains_key(self.subject.as_str()) {
+            return Err(SceneError::with_path(
+                UNKNOWN_INSTANCE,
+                format!("The scene does not declare the subject {}", self.subject),
+                "subject",
+            ));
+        }
+        // Actor target (SAI-013): the named actor must exist.
+        if let Some(actor) = &self.camera.target_actor {
+            if !valid_id(actor) {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "The target actor is not a valid identifier",
+                    "camera.target_actor",
+                ));
+            }
+            if !ids.contains_key(actor.as_str()) {
+                return Err(SceneError::with_path(
+                    UNKNOWN_INSTANCE,
+                    format!("The scene does not declare the target actor {actor}"),
+                    "camera.target_actor",
+                ));
+            }
+        }
+        // The camera cannot be inside a solid volume: signaled
+        // before certifying any shot, at both declared ends.
+        let resolved = resolve(self);
+        let mut extremos: Vec<(Vec3, &str)> =
+            vec![(Vec3::from_array(self.camera.eye), "camera.eye")];
+        if let Some(fin) = self.camera.eye_end {
+            extremos.push((Vec3::from_array(fin), "camera.eye_end"));
+        }
+        for (eye, ruta) in &extremos {
+            if let Some(id) = camera_inside_solid(*eye, &resolved) {
+                return Err(SceneError::with_path(
+                    CAMERA_INSIDE_SOLID,
+                    format!("The camera is inside {id}"),
+                    *ruta,
+                ));
+            }
+        }
+        // With trajectories (SAI-012) key instants are also certifiable
+        // poses: a moving piece cannot swallow the eye between the static pose
+        // and its first declared frame.
+        let mut frames: Vec<u32> = self
+            .instances
+            .iter()
+            .filter_map(|inst| inst.trajectory.as_ref())
+            .flat_map(|trajectory| trajectory.frames())
+            .collect();
+        frames.sort_unstable();
+        frames.dedup();
+        for frame in frames {
+            let resolved = resolve_at(self, frame);
+            for (eye, ruta) in &extremos {
+                if let Some(id) = camera_inside_solid(*eye, &resolved) {
+                    return Err(SceneError::with_path(
+                        CAMERA_INSIDE_SOLID,
+                        format!("The camera is inside {id} at frame {frame}"),
+                        *ruta,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Validates the measures of an instance according to its shape.
+    fn validate_dimensions(&self, i: usize, inst: &Instance) -> Result<(), SceneError> {
+        match inst.form {
+            Form::Box => {
+                let Some(size) = inst.size else {
+                    return Err(SceneError::with_path(
+                        INVALID_DIMENSION,
+                        "The box does not declare its sides",
+                        format!("instances[{i}].size"),
+                    ));
+                };
+                for (k, v) in size.iter().enumerate() {
+                    if !(v.is_finite() && *v > 0.0) {
+                        return Err(SceneError::with_path(
+                            INVALID_DIMENSION,
+                            "The box side is not a valid measure",
+                            format!("instances[{i}].size[{k}]"),
+                        ));
+                    }
+                }
+                if inst.radius.is_some() {
+                    return Err(SceneError::with_path(
+                        INVALID_DIMENSION,
+                        "A box does not declare a radius",
+                        format!("instances[{i}].radius"),
+                    ));
+                }
+            }
+            Form::Sphere => {
+                let Some(radius) = inst.radius else {
+                    return Err(SceneError::with_path(
+                        INVALID_DIMENSION,
+                        "The sphere does not declare its radius",
+                        format!("instances[{i}].radius"),
+                    ));
+                };
+                if !(radius.is_finite() && radius > 0.0) {
+                    return Err(SceneError::with_path(
+                        INVALID_DIMENSION,
+                        "The sphere radius is not a valid measure",
+                        format!("instances[{i}].radius"),
+                    ));
+                }
+                if inst.size.is_some() {
+                    return Err(SceneError::with_path(
+                        INVALID_DIMENSION,
+                        "A sphere does not declare sides",
+                        format!("instances[{i}].size"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Smallest union cycle and position of the union closing it.
+    ///
+    /// The cycle is normalized so the same error always exits with the same
+    /// path, regardless of instance declaration order.
+    fn cycle(&self) -> Option<(Vec<String>, usize)> {
+        let index: BTreeMap<&str, usize> = self
+            .instances
+            .iter()
+            .enumerate()
+            .map(|(i, inst)| (inst.id.as_str(), i))
+            .collect();
+        let mut better: Option<(Vec<String>, usize)> = None;
+        for inicio in 0..self.instances.len() {
+            let mut camino: Vec<&str> = Vec::new();
+            let mut vistos: BTreeMap<&str, usize> = BTreeMap::new();
+            let mut actual = inicio;
+            let encontrado = loop {
+                let inst = &self.instances[actual];
+                camino.push(inst.id.as_str());
+                let Some(parent) = &inst.parent else {
+                    break None;
+                };
+                if let Some(&pos) = vistos.get(parent.as_str()) {
+                    break Some(camino[pos..].to_vec());
+                }
+                vistos.insert(inst.id.as_str(), camino.len() - 1);
+                actual = index[parent.as_str()];
+            };
+            let Some(cycle) = encontrado else {
+                continue;
+            };
+            // Rotation starts at the smallest identifier: the same cycle
+            // always produces the same path.
+            let menor = cycle
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, id)| **id)
+                .map(|(k, _)| k)
+                .unwrap_or(0);
+            let rotada: Vec<String> = (0..cycle.len())
+                .map(|k| cycle[(menor + k) % cycle.len()].to_string())
+                .collect();
+            let closing = index[cycle[(menor + cycle.len() - 1) % cycle.len()]];
+            let best_cycle = better.as_ref().map(|(c, _)| c.clone());
+            if best_cycle.as_ref().is_none_or(|c| rotada < *c) {
+                better = Some((rotada, closing));
+            }
+        }
+        better
+    }
+}
+
+/// Resolved instance: its shape and world position.
+#[derive(Clone, Debug)]
+pub struct Resolved {
+    /// Identifier of the instance.
+    pub id: String,
+    /// Shape of the piece.
+    pub form: Form,
+    /// Box sides in meters.
+    pub size: Option<[f32; 3]>,
+    /// Sphere radius in meters.
+    pub radius: Option<f32>,
+    /// Local position of the instance: static from [`resolve`] or sampled
+    /// at the frame of [`resolve_at`] (SAI-012).
+    pub local: Vec3,
+    /// Position of the instance in the world.
+    pub world: Vec3,
+    /// Parent of the union, if any.
+    pub parent: Option<String>,
+}
+impl Resolved {
+    /// Bounding box of the piece in the world.
+    pub fn bounds(&self) -> Bounds {
+        let half = match self.form {
+            Form::Box => Vec3::from_array(self.size.expect("box with sides")) * 0.5,
+            Form::Sphere => Vec3::splat(self.radius.expect("sphere with radius")),
+        };
+        Bounds {
+            min: (self.world - half).to_array(),
+            max: (self.world + half).to_array(),
+        }
+    }
+}
+
+/// Bounding box of a piece.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Bounds {
+    /// Minimum corner in meters.
+    pub min: [f32; 3],
+    /// Maximum corner in meters.
+    pub max: [f32; 3],
+}
+
+/// Resolves the scene: each instance gets its world position.
+///
+/// Local position adds to the parent's, so the union is kept and beacons
+/// follow their platform. This is the static v1 pose: it uses `position`
+/// as is, also in scenes with trajectories, and it is `resolve_at` at any
+/// frame when no instance declares one.
+/// ninguna instancia declara una.
+pub fn resolve(scene: &Assembly) -> Vec<Resolved> {
+    resolve_with(scene, None)
+}
+
+/// Resolves the scene at a world-clock frame (SAI-012).
+///
+/// Each instance with trajectory occupies its interpolated position at that
+/// frame ([`Instance::position_at`]) and the rest, their `position`; the
+/// parent-child sum is redone on each call. The function is pure: it stores
+/// and accumulates nothing between calls, so sampling shots in any order
+/// —isolated, sequential or reordered— produces the same poses, and the
+/// result feeds [`camera_at`] and [`draw_with`] equally. The frame is the
+/// montage's integer index, not the camera's `u`.
+pub fn resolve_at(scene: &Assembly, frame: u32) -> Vec<Resolved> {
+    resolve_with(scene, Some(frame))
+}
+
+/// Common core of [`resolve`] and [`resolve_at`].
+fn resolve_with(scene: &Assembly, frame: Option<u32>) -> Vec<Resolved> {
+    let index: BTreeMap<&str, usize> = scene
+        .instances
+        .iter()
+        .enumerate()
+        .map(|(i, inst)| (inst.id.as_str(), i))
+        .collect();
+    let mut cache: Vec<Option<Vec3>> = vec![None; scene.instances.len()];
+    let mut resolved = Vec::with_capacity(scene.instances.len());
+    for (i, inst) in scene.instances.iter().enumerate() {
+        let local = local_at(inst, frame);
+        let world = world_of(scene, i, &index, &mut cache, frame);
+        resolved.push(Resolved {
+            id: inst.id.clone(),
+            form: inst.form,
+            size: inst.size,
+            radius: inst.radius,
+            local,
+            world,
+            parent: inst.parent.clone(),
+        });
+    }
+    resolved
+}
+
+/// Effective local position: sampled if there is a frame, static if not.
+fn local_at(inst: &Instance, frame: Option<u32>) -> Vec3 {
+    match frame {
+        Some(f) => inst.position_at(f),
+        None => Vec3::from_array(inst.position),
+    }
+}
+
+/// World position of an instance, following its union chain.
+fn world_of(
+    scene: &Assembly,
+    i: usize,
+    index: &BTreeMap<&str, usize>,
+    cache: &mut Vec<Option<Vec3>>,
+    frame: Option<u32>,
+) -> Vec3 {
+    if let Some(v) = cache[i] {
+        return v;
+    }
+    let inst = &scene.instances[i];
+    let local = local_at(inst, frame);
+    let value = match &inst.parent {
+        Some(p) => world_of(scene, index[p.as_str()], index, cache, frame) + local,
+        None => local,
+    };
+    cache[i] = Some(value);
+    value
+}
+
+/// Vertical effectively used when building the base (SAI-013).
+///
+/// The declared one rules; if parallel to the gaze (the singular orientation
+/// of an overhead coinciding with the chosen vertical) the documented reserve
+/// applies, in this order: `−Z` then `+X`. A unit axis cannot be parallel to
+/// two world axes, so the reserve always resolves; using it is not an error,
+/// but the report signals it with [`Self::name`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerticalReserve {
+    /// The declared vertical (or default Y axis) serves.
+    Declared,
+    /// First reserve: the world's `−Z` axis. Looking at `−Y` (overhead) it leaves
+    /// `+X` rightward and `−Z` upward, as script S09 asks.
+    ReserveNegZ,
+    /// Second reserve: the world's `+X` axis, when the gaze is `Z`.
+    ReservePlusX,
+}
+impl VerticalReserve {
+    /// Stable name of the used vertical, for the report (published v1 values).
+    pub fn name(self) -> &'static str {
+        match self {
+            VerticalReserve::Declared => "declarada",
+            VerticalReserve::ReserveNegZ => "reserva:-Z",
+            VerticalReserve::ReservePlusX => "reserva:+X",
+        }
+    }
+}
+
+/// Camera base with its field of view resolved.
+#[derive(Clone, Copy, Debug)]
+pub struct ResolvedCamera {
+    /// Camera position.
+    pub eye: Vec3,
+    /// Direction it looks toward.
+    pub forward: Vec3,
+    /// Horizontal axis of the camera.
+    pub right: Vec3,
+    /// Vertical axis of the camera.
+    pub up: Vec3,
+    /// Tangent of half the vertical field of view.
+    pub k: f32,
+    /// Used vertical: declared or applied reserve (SAI-013).
+    pub vertical: VerticalReserve,
+}
+impl ResolvedCamera {
+    /// Builds the camera base and checks it is not degenerate.
+    ///
+    /// Point target: uses declared `eye` and `target`. For actor target and
+    /// interpolated movement, the surface is [`camera_at`].
+    /// Singular orientation (vertical parallel to gaze) is not rejected:
+    /// the [`VerticalReserve`] reserve applies and stays signaled in `vertical`
+    /// and in the report.
+    pub fn new(c: &Camera) -> Result<ResolvedCamera, SceneError> {
+        if !(1.0..=120.0).contains(&c.fov_deg) {
+            return Err(SceneError::with_path(
+                INVALID_DIMENSION,
+                "The field of view is not valid",
+                "camera.fov_deg",
+            ));
+        }
+        let eye = Vec3::from_array(c.eye);
+        let target = Vec3::from_array(c.target);
+        let toward = target - eye;
+        if !toward.is_finite() || toward.length_squared() < 1.0e-12 {
+            return Err(SceneError::with_path(
+                INVALID_DIMENSION,
+                "The camera looks at its own viewpoint",
+                "camera.target",
+            ));
+        }
+        let forward = toward.normalize();
+        let declared = c.up.map(Vec3::from_array).filter(|u| {
+            u.x.is_finite() && u.y.is_finite() && u.z.is_finite() && u.length_squared() >= 1.0e-12
+        });
+        let Some((right, vertical)) = bases(forward, declared) else {
+            return Err(SceneError::with_path(
+                INVALID_DIMENSION,
+                "The camera vertical axis does not serve for this view",
+                "camera.up",
+            ));
+        };
+        let right = right.normalize();
+        let up = right.cross(forward);
+        Ok(ResolvedCamera {
+            eye,
+            forward,
+            right,
+            up,
+            k: (c.fov_deg.to_radians() * 0.5).tan(),
+            vertical,
+        })
+    }
+    /// Direction of the ray leaving through a pixel.
+    pub fn ray(&self, x: usize, y: usize) -> Vec3 {
+        let sx = (2 * x + 1) as f32 / W as f32 - 1.0;
+        let sy = 1.0 - (2 * y + 1) as f32 / H as f32;
+        let right = self.right * self.k * W as f32 / H as f32;
+        let up = self.up * self.k;
+        (self.forward + sx * right + sy * up).normalize()
+    }
+    /// Projects a world point to the image plane, in pixels.
+    fn project(&self, punto: Vec3) -> Option<(f32, f32)> {
+        let v = punto - self.eye;
+        let z = v.dot(self.forward);
+        if z <= 0.0 {
+            return None;
+        }
+        let sx = v.dot(self.right) / (z * self.k * W as f32 / H as f32);
+        let sy = v.dot(self.up) / (z * self.k);
+        Some(((sx + 1.0) * 0.5 * W as f32, (1.0 - sy) * 0.5 * H as f32))
+    }
+}
+
+/// Horizontal axis of the base and used vertical, or `None` if no axis serves.
+///
+/// Documented order: declared vertical (world Y axis if none declared),
+/// the `−Z` reserve and the `+X` reserve ([`VerticalReserve`]).
+fn bases(forward: Vec3, declared: Option<Vec3>) -> Option<(Vec3, VerticalReserve)> {
+    for (eje, vertical) in [
+        (declared.unwrap_or(Vec3::Y), VerticalReserve::Declared),
+        (Vec3::NEG_Z, VerticalReserve::ReserveNegZ),
+        (Vec3::X, VerticalReserve::ReservePlusX),
+    ] {
+        let right = forward.cross(eje);
+        if right.length_squared() >= 1.0e-9 {
+            return Some((right, vertical));
+        }
+    }
+    None
+}
+
+/// Smoothing of the path, the same as v1 plane: `u²(3−2u)`.
+fn smooth(u: f32) -> f32 {
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// Resolved camera target: declared actor or point (SAI-013).
+///
+/// A missing actor is signaled before certifying, with its path.
+pub fn resolve_target(camera: &Camera, resolved: &[Resolved]) -> Result<Vec3, SceneError> {
+    match &camera.target_actor {
+        Some(actor) => resolved
+            .iter()
+            .find(|r| &r.id == actor)
+            .map(|r| r.world)
+            .ok_or_else(|| {
+                SceneError::with_path(
+                    UNKNOWN_INSTANCE,
+                    format!("The scene does not declare the target actor {actor}"),
+                    "camera.target_actor",
+                )
+            }),
+        None => Ok(Vec3::from_array(camera.target)),
+    }
+}
+
+/// Solid instance strictly containing the point, if any (SAI-013).
+///
+/// In a box the strict interior of its bounds rules; in a sphere, distance
+/// to center less than radius. On the surface nothing is signaled:
+/// an eye resting on a face is not inside the volume.
+pub fn camera_inside_solid(eye: Vec3, resolved: &[Resolved]) -> Option<String> {
+    resolved
+        .iter()
+        .find(|r| match r.form {
+            Form::Box => {
+                let b = r.bounds();
+                b.min[0] < eye.x
+                    && eye.x < b.max[0]
+                    && b.min[1] < eye.y
+                    && eye.y < b.max[1]
+                    && b.min[2] < eye.z
+                    && eye.z < b.max[2]
+            }
+            Form::Sphere => (eye - r.world).length() < r.radius.expect("sphere with radius"),
+        })
+        .map(|r| r.id.clone())
+}
+
+/// Rehearsal camera at instant `u` of its path (SAI-013).
+///
+/// Director surface: position (`eye` and, if mode travels, `eye_end`),
+/// actor target (`target_actor`) or point target (`target`),
+/// vertical reference (`up`, with the [`ResolvedCamera::new`] reserve),
+/// field of view (`fov_deg`) and mode (`mode`: fixed, travelling or
+/// tracking; published v1 values). `u` goes 0 to 1: in fixed the eye does not move; in travelling
+/// the eye interpolates with v1 smoothing and target unchanged; in
+/// tracking the eye interpolates equally and target is the actor at each
+/// instant. The function is pure: it touches neither resolved instances nor scene,
+/// so changing camera never changes the world nor another take.
+pub fn camera_at(
+    camera: &Camera,
+    resolved: &[Resolved],
+    u: f32,
+) -> Result<ResolvedCamera, SceneError> {
+    if !u.is_finite() || !(0.0..=1.0).contains(&u) {
+        return Err(SceneError::without_path(
+            INVALID_ARGUMENT,
+            "The camera instant goes from 0 to 1",
+        ));
+    }
+    if camera.mode == CameraMode::Tracking && camera.target_actor.is_none() {
+        return Err(SceneError::with_path(
+            INVALID_DIMENSION,
+            "Tracking needs a target actor in target_actor",
+            "camera.target_actor",
+        ));
+    }
+    let target = resolve_target(camera, resolved)?;
+    let inicio = Vec3::from_array(camera.eye);
+    let eye = match camera.mode {
+        CameraMode::Fixed => {
+            if camera.eye_end.is_some() {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "A fixed camera does not declare a final end",
+                    "camera.eye_end",
+                ));
+            }
+            inicio
+        }
+        CameraMode::Travelling | CameraMode::Tracking => {
+            let Some(fin) = camera.eye_end else {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "This mode needs a final end in eye_end",
+                    "camera.eye_end",
+                ));
+            };
+            inicio.lerp(Vec3::from_array(fin), smooth(u))
+        }
+    };
+    if let Some(id) = camera_inside_solid(eye, resolved) {
+        return Err(SceneError::with_path(
+            CAMERA_INSIDE_SOLID,
+            format!("The camera is inside {id}"),
+            "camera.eye",
+        ));
+    }
+    if (target - eye).length_squared() < 1.0e-12 {
+        let ruta = if camera.target_actor.is_some() {
+            "camera.target_actor"
+        } else {
+            "camera.target"
+        };
+        return Err(SceneError::with_path(
+            INVALID_DIMENSION,
+            "The camera looks at its own viewpoint",
+            ruta,
+        ));
+    }
+    ResolvedCamera::new(&Camera {
+        eye: eye.to_array(),
+        eye_end: None,
+        target: target.to_array(),
+        target_actor: None,
+        fov_deg: camera.fov_deg,
+        up: camera.up,
+        mode: CameraMode::Fixed,
+    })
+}
+
+/// Impact of a ray with an opaque piece: distance and face normal.
+fn impact(r: &Resolved, o: Vec3, d: Vec3) -> Option<(f32, Vec3)> {
+    match r.form {
+        Form::Box => {
+            let half = Vec3::from_array(r.size.expect("box with sides")) * 0.5;
+            hit_box(o, d, r.world - half, r.world + half)
+        }
+        Form::Sphere => {
+            let radius = r.radius.expect("sphere with radius");
+            let oc = r.world - o;
+            let b = d.dot(oc);
+            let disc = b * b - (oc.length_squared() - radius * radius);
+            (disc >= 0.0 && b > 0.0).then(|| {
+                let t = b - disc.sqrt();
+                (t, (o + d * t - r.world).normalize())
+            })
+        }
+    }
+}
+
+/// Impact of a ray with a box: distance and entered face normal.
+///
+/// The entry axis is the last the ray crosses: from it comes the
+/// normal, which decides the face color.
+fn hit_box(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> Option<(f32, Vec3)> {
+    let inv = d.signum() / d.abs().max(Vec3::splat(1e-12));
+    let a = (lo - o) * inv;
+    let b = (hi - o) * inv;
+    let entry = a.min(b);
+    let output = a.max(b);
+    let near = entry.max_element();
+    let far = output.min_element();
+    if !(far >= near && near > 0.) {
+        return None;
+    }
+    let normal = if entry.x >= entry.y && entry.x >= entry.z {
+        Vec3::X * if d.x > 0. { -1. } else { 1. }
+    } else if entry.y >= entry.z {
+        Vec3::Y * if d.y > 0. { -1. } else { 1. }
+    } else {
+        Vec3::Z * if d.z > 0. { -1. } else { 1. }
+    };
+    Some((near, normal))
+}
+
+/// Chooses the nearest impact; on tie, the smallest identifier.
+///
+/// Comparison does not depend on instance order: two pieces at the same
+/// distance always resolve equally.
+fn better(actual: Option<(f32, usize)>, t: f32, i: usize, ids: &[String]) -> Option<(f32, usize)> {
+    match actual {
+        None => Some((t, i)),
+        Some((best_t, best_i)) => {
+            if t < best_t - TIE_TOLERANCE
+                || ((t - best_t).abs() <= TIE_TOLERANCE && ids[i] < ids[best_i])
+            {
+                Some((t, i))
+            } else {
+                actual
+            }
+        }
+    }
+}
+
+/// Measurement of the subject in the preview.
+#[derive(Clone, Debug, Serialize)]
+pub struct Measurement {
+    /// Measured instance.
+    pub subject: String,
+    /// Geometric state of the subject in view.
+    pub diagnostic: Diagnostic,
+    /// Subject pixels inside the view.
+    pub isolated_px: u32,
+    /// Subject pixels that are seen.
+    pub visible_px: u32,
+    /// Subject pixels that stay covered.
+    pub occluded_px: u32,
+    /// Whether the subject touches the view edge.
+    pub clipped: bool,
+    /// Instance covering the subject, if any covers it.
+    pub occluded_by: Option<String>,
+    /// Depth of the nearest covered point, in centimeters.
+    pub depth_cm: Option<u32>,
+    /// Whether the subject is seen whole and uncropped.
+    pub passed: bool,
+}
+
+/// Legibility of the lenses in the preview (SAI-016 AC2): how much the
+/// beacon image is distinguished from its environment. It is an artistic
+/// judgment on already measured pixels; it does not enter the occlusion rule.
+#[derive(Clone, Debug, Serialize)]
+pub struct Legibility {
+    /// Pixels whose nearest surface is a sphere (beacon).
+    #[serde(rename = "lente_px", alias = "lens_px")]
+    pub lens_px: u32,
+    /// Mean color of the lenses, RGB 0..255.
+    #[serde(rename = "lente_rgb", alias = "lens_rgb")]
+    pub lens_rgb: [f32; 3],
+    /// Mean color of the rest of the image, RGB 0..255.
+    #[serde(rename = "entorno_rgb", alias = "environment_rgb")]
+    pub environment_rgb: [f32; 3],
+    /// Distance between both mean colors: as fog grows, it falls.
+    #[serde(rename = "contraste", alias = "contrast")]
+    pub contrast: f32,
+    /// Whether the take was marked for legibility review.
+    #[serde(rename = "marcada", alias = "marked")]
+    pub marked: bool,
+}
+
+/// Draws the preview and measures the subject, with no appearance effects.
+///
+/// A single pass serves both: image and measure come from the same impact,
+/// as in the Puerto plane.
+// No-effects wrapper kept for existing callers and tests.
+#[allow(dead_code)]
+pub fn draw(
+    resolved: &[Resolved],
+    camera: &ResolvedCamera,
+    road: &Road,
+    subject: &str,
+) -> (Vec<u8>, Measurement) {
+    let (image, measure, _) = draw_with(
+        resolved,
+        camera,
+        road,
+        subject,
+        &Apariencia::sin_efectos(),
+        false,
+    );
+    (image, measure)
+}
+
+/// Draws the preview with an appearance and measures the subject.
+///
+/// Geometry is traversed once and appearance only recolors the result
+/// (render::grade, simplified water and sphere amber), so coverage,
+/// diagnosis and trajectory are identical in neutral and blue night
+/// on the same frame. The legibility mark paints a frame after
+/// measuring contrast and does not touch the geometric measure.
+pub fn draw_with(
+    resolved: &[Resolved],
+    camera: &ResolvedCamera,
+    road: &Road,
+    subject: &str,
+    ap: &Apariencia,
+    legibility_mark: bool,
+) -> (Vec<u8>, Measurement, Legibility) {
+    let subject_index = resolved.iter().position(|r| r.id == subject);
+    let halos: Vec<(f32, f32, f32)> = resolved
+        .iter()
+        .filter(|r| r.form == Form::Sphere)
+        .filter_map(|r| {
+            let (x, y) = camera.project(r.world)?;
+            let radius = r.radius?;
+            let z = (r.world - camera.eye).dot(camera.forward);
+            Some((x, y, (radius / z) / camera.k * 0.5 * H as f32))
+        })
+        .collect();
+    let mut image = Vec::with_capacity(W * H * 3);
+    let mut lens_mask: Vec<bool> = Vec::with_capacity(W * H);
+    let mut isolated = 0u32;
+    let mut visible = 0u32;
+    let mut clipped = false;
+    let mut tapados: BTreeMap<&str, (u32, f32)> = BTreeMap::new();
+    let ids: Vec<String> = resolved.iter().map(|r| r.id.clone()).collect();
+    for y in 0..H {
+        for x in 0..W {
+            let d = camera.ray(x, y);
+            let mut first_hit: Option<(f32, usize)> = None;
+            let mut otro: Option<(f32, usize)> = None;
+            let mut sujeto_t: Option<f32> = None;
+            for (i, r) in resolved.iter().enumerate() {
+                let Some((t, _)) = impact(r, camera.eye, d) else {
+                    continue;
+                };
+                if subject_index == Some(i) {
+                    sujeto_t = Some(t);
+                } else {
+                    otro = better(otro, t, i, &ids);
+                }
+                first_hit = better(first_hit, t, i, &ids);
+            }
+            if sujeto_t.is_some() {
+                isolated += 1;
+                if x == 0 || y == 0 || x == W - 1 || y == H - 1 {
+                    clipped = true;
+                }
+                if first_hit.map(|(_, i)| i) == subject_index {
+                    visible += 1;
+                } else if let Some((t, i)) = otro {
+                    let entry = tapados
+                        .entry(resolved[i].id.as_str())
+                        .or_insert((0, f32::INFINITY));
+                    entry.0 += 1;
+                    entry.1 = entry.1.min(t);
+                }
+            }
+            lens_mask.push(
+                first_hit
+                    .map(|(_, i)| resolved[i].form == Form::Sphere)
+                    .unwrap_or(false),
+            );
+            let ground_hit = ground_hit(camera.eye, d, road);
+            let (mut c, depth, water_point) = match (first_hit, ground_hit) {
+                (Some((t, i)), Some((ts, _, _, _))) if t <= ts + TIE_TOLERANCE => (
+                    shade(&resolved[i], d, normal(&resolved[i], camera.eye, d), ap),
+                    t,
+                    None,
+                ),
+                (Some((t, i)), None) => (
+                    shade(&resolved[i], d, normal(&resolved[i], camera.eye, d), ap),
+                    t,
+                    None,
+                ),
+                (_, Some((ts, color, is_water, punto))) => {
+                    (color, ts, if is_water { punto } else { None })
+                }
+                (None, None) => (background(), 120.0, None),
+            };
+            if let Some(p) = water_point.filter(|_| ap.agua_simple) {
+                c = agua_simplificada(p, ap);
+            }
+            for (hx, hy, hr) in &halos {
+                let dist = ((x as f32 + 0.5 - hx).powi(2) + (y as f32 + 0.5 - hy).powi(2)).sqrt();
+                let reach = (hr * 2.0).max(3.0);
+                if dist < reach {
+                    let brillo = (1.0 - dist / reach).powi(2);
+                    c += ap.ambar_vec() * brillo * 0.5;
+                }
+            }
+            let c = graduar(c, depth, ap);
+            image.extend_from_slice(
+                &c.clamp(Vec3::ZERO, Vec3::splat(255.))
+                    .to_array()
+                    .map(|s| s.round() as u8),
+            );
+        }
+    }
+    let diagnostic = if isolated == 0 {
+        Diagnostic::NoSubject
+    } else if visible == 0 {
+        Diagnostic::Covered
+    } else if clipped {
+        Diagnostic::Clipped
+    } else if visible < isolated {
+        Diagnostic::Partial
+    } else {
+        Diagnostic::Clear
+    };
+    let mut dominant: Option<(&str, u32, f32)> = None;
+    for (id, (px, depth)) in &tapados {
+        let best_px = match dominant {
+            None => true,
+            Some((_, best_px, best_depth)) => {
+                *px > best_px || (*px == best_px && *depth < best_depth)
+            }
+        };
+        if best_px {
+            dominant = Some((id, *px, *depth));
+        }
+    }
+    let (occluded_by, depth_cm) = match dominant {
+        Some((id, _, depth)) => (Some(id.to_string()), Some((100.0 * depth).round() as u32)),
+        None => (None, None),
+    };
+    let passed = isolated > 0 && visible == isolated && !clipped;
+    let measure = Measurement {
+        subject: subject.to_string(),
+        diagnostic,
+        isolated_px: isolated,
+        visible_px: visible,
+        occluded_px: isolated - visible,
+        clipped,
+        occluded_by,
+        depth_cm,
+        passed,
+    };
+    let legibility = measure_legibility(&image, &lens_mask, legibility_mark);
+    if legibility_mark {
+        paint_legibility_frame(&mut image);
+    }
+    (image, measure, legibility)
+}
+
+/// Contrast between lenses and their environment on the already graded image.
+fn measure_legibility(image: &[u8], lens_mask: &[bool], marked: bool) -> Legibility {
+    let (mut lens_n, mut lens_sum) = (0u32, [0f32; 3]);
+    let (mut environment_n, mut environment_sum) = (0u32, [0f32; 3]);
+    for (k, es_lente) in lens_mask.iter().enumerate() {
+        let i = k * 3;
+        if i + 2 >= image.len() {
+            continue;
+        }
+        let px = [image[i] as f32, image[i + 1] as f32, image[i + 2] as f32];
+        if *es_lente {
+            lens_n += 1;
+            for c in 0..3 {
+                lens_sum[c] += px[c];
+            }
+        } else {
+            environment_n += 1;
+            for c in 0..3 {
+                environment_sum[c] += px[c];
+            }
+        }
+    }
+    let media = |suma: [f32; 3], n: u32| {
+        if n > 0 {
+            [suma[0] / n as f32, suma[1] / n as f32, suma[2] / n as f32]
+        } else {
+            [0.0; 3]
+        }
+    };
+    let lens_rgb = media(lens_sum, lens_n);
+    let environment_rgb = media(environment_sum, environment_n);
+    let contrast = if lens_n > 0 && environment_n > 0 {
+        (0..3)
+            .map(|c| (lens_rgb[c] - environment_rgb[c]).powi(2))
+            .sum::<f32>()
+            .sqrt()
+    } else {
+        0.0
+    };
+    Legibility {
+        lens_px: lens_n,
+        lens_rgb,
+        environment_rgb,
+        contrast,
+        marked,
+    }
+}
+
+/// Two-pixel magenta frame: visible mark of the take, placed after
+/// measuring; it participates in neither coverage nor occlusion.
+fn paint_legibility_frame(image: &mut [u8]) {
+    for y in 0..H {
+        for x in 0..W {
+            if x < 2 || y < 2 || x >= W - 2 || y >= H - 2 {
+                let i = (y * W + x) * 3;
+                if i + 2 < image.len() {
+                    image[i] = 255;
+                    image[i + 1] = 0;
+                    image[i + 2] = 255;
+                }
+            }
+        }
+    }
+}
+
+/// Impact with the ground: joined road at level 0 and water below.
+/// Returns depth, color, whether it is water and the impact point.
+fn ground_hit(o: Vec3, d: Vec3, road: &Road) -> Option<(f32, Vec3, bool, Option<Vec3>)> {
+    if d.y >= -1.0e-6 {
+        return None;
+    }
+    let mut better: Option<(f32, Vec3, bool, Option<Vec3>)> = None;
+    let t_agua = (o.y - WATER_Y) / -d.y;
+    if t_agua > 0.0 {
+        better = Some((t_agua, vec3(11., 26., 46.), true, Some(o + d * t_agua)));
+    }
+    let t_calzada = o.y / -d.y;
+    if t_calzada > 0.0 {
+        let p = o + d * t_calzada;
+        let [x0, x1] = road.x_limits;
+        let [z0, z1] = road.z_limits;
+        if (x0..=x1).contains(&p.x) && (z0..=z1).contains(&p.z) {
+            better = Some((t_calzada, vec3(78., 84., 92.), false, Some(p)));
+        }
+    }
+    better
+}
+
+/// Normal of the face receiving the impact.
+fn normal(r: &Resolved, o: Vec3, d: Vec3) -> Vec3 {
+    impact(r, o, d).map(|(_, n)| n).unwrap_or(Vec3::Y)
+}
+
+/// Color of an impacted piece, with scene light.
+fn shade(r: &Resolved, d: Vec3, normal: Vec3, ap: &Apariencia) -> Vec3 {
+    let luz = vec3(0.25, 0.9, 0.35).normalize();
+    let base = match r.form {
+        Form::Box => vec3(96., 104., 112.),
+        Form::Sphere => ap.ambar_vec(),
+    };
+    let difuso = 0.30 + 0.70 * normal.dot(luz).max(0.0);
+    let mut color = base * difuso;
+    if r.form == Form::Sphere {
+        let mitad = (luz - d).normalize();
+        color += Vec3::splat(120.) * normal.dot(mitad).max(0.0).powi(24);
+    }
+    color
+}
+
+/// Sky background color, when the ray hits nothing.
+fn background() -> Vec3 {
+    vec3(6., 10., 20.)
+}
+
+/// Scene count.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Counts {
+    /// Instances declared in the scene.
+    pub instances: usize,
+    /// Box-shaped instances.
+    pub boxes: usize,
+    /// Sphere-shaped instances.
+    pub spheres: usize,
+    /// Distinct shapes in the scene.
+    pub shapes: usize,
+    /// Parent-child unions.
+    pub unions: usize,
+}
+
+/// Groups instances by shape: counting distinguishes instances even when
+/// they share shape.
+pub fn shapes(resolved: &[Resolved]) -> Vec<ShapeReport> {
+    let mut shapes: Vec<ShapeReport> = Vec::new();
+    for r in resolved {
+        match shapes
+            .iter_mut()
+            .find(|s| s.form == r.form && s.size == r.size && s.radius == r.radius)
+        {
+            Some(s) => {
+                s.instances += 1;
+                s.ids.push(r.id.clone());
+            }
+            None => shapes.push(ShapeReport {
+                form: r.form,
+                size: r.size,
+                radius: r.radius,
+                instances: 1,
+                ids: vec![r.id.clone()],
+            }),
+        }
+    }
+    shapes
+}
+
+/// Count of instances sharing shape.
+#[derive(Clone, Debug, Serialize)]
+pub struct ShapeReport {
+    /// Shared shape.
+    pub form: Form,
+    /// Box sides, if the shape is a box.
+    pub size: Option<[f32; 3]>,
+    /// Sphere radius, if the shape is a sphere.
+    pub radius: Option<f32>,
+    /// Instances sharing that shape.
+    pub instances: usize,
+    /// Identifiers of those instances.
+    pub ids: Vec<String>,
+}
+
+/// Report of a resolved instance.
+#[derive(Clone, Debug, Serialize)]
+pub struct InstanceReport {
+    /// Identifier of the instance.
+    pub id: String,
+    /// Shape of the piece.
+    pub form: Form,
+    /// Box sides in meters.
+    pub size: Option<[f32; 3]>,
+    /// Sphere radius in meters.
+    pub radius: Option<f32>,
+    /// Local position of the instance.
+    pub local: [f32; 3],
+    /// World position of the instance.
+    pub world: [f32; 3],
+    /// Parent of the union, if any.
+    pub parent: Option<String>,
+    /// Bounding box of the piece in the world.
+    pub bounds: Bounds,
+}
+
+/// Report of the joined road.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct RoadReport {
+    /// Road ends in meters over X.
+    pub x_limits: [f32; 2],
+    /// Road ends in meters over Z.
+    pub z_limits: [f32; 2],
+    /// Length of the joined road, in meters.
+    pub span_m: f32,
+}
+
+/// Report of the preview camera.
+#[derive(Clone, Debug, Serialize)]
+pub struct CameraReport {
+    /// Camera position at u = 0.
+    pub eye: [f32; 3],
+    /// Final end of the eye, if the mode travels.
+    pub eye_end: Option<[f32; 3]>,
+    /// Point the camera looks at when target is by point.
+    pub target: [f32; 3],
+    /// Target actor, if target is by actor.
+    pub target_actor: Option<String>,
+    /// Declared movement: fixed, travelling or tracking (published v1 values).
+    #[serde(rename = "modo", alias = "mode")]
+    pub mode: String,
+    /// Vertical field of view in degrees.
+    pub fov_deg: f32,
+    /// Declared vertical of the camera, if any.
+    #[serde(rename = "up_declarada", alias = "declared_up")]
+    pub declared_up: Option<[f32; 3]>,
+    /// Resolved vertical of the base at u = 0.
+    #[serde(rename = "up_resuelta", alias = "resolved_up")]
+    pub resolved_up: [f32; 3],
+    /// Used vertical: declared or applied reserve (SAI-013).
+    #[serde(rename = "vertical_reserva", alias = "reserve_vertical")]
+    pub reserve_vertical: String,
+}
+
+/// Displacement applied to a piece.
+#[derive(Clone, Debug, Serialize)]
+pub struct MoveReport {
+    /// Identifier of the displaced piece.
+    pub id: String,
+    /// Displacement in meters, over [x, y, z].
+    pub delta: [f32; 3],
+}
+
+/// Appearance applied to the preview (SAI-016).
+#[derive(Clone, Debug, Serialize)]
+pub struct AppearanceReport {
+    /// Chosen view: `neutra` or `noche-azul` (published v1 values).
+    #[serde(rename = "vista", alias = "view")]
+    pub view: String,
+    /// Seed of the effect.
+    #[serde(rename = "semilla", alias = "seed")]
+    pub seed: u64,
+    /// Instant of the effect, in seconds.
+    #[serde(rename = "instante", alias = "instant")]
+    pub instant: f32,
+    /// Applied fog density, 0..=1.
+    #[serde(rename = "niebla", alias = "fog")]
+    pub fog: f32,
+    /// Applied amber color, RGB 0..=255.
+    #[serde(rename = "ambar", alias = "amber")]
+    pub amber: [f32; 3],
+    /// Whether water was drawn simplified.
+    #[serde(rename = "agua_simple", alias = "simple_water")]
+    pub simple_water: bool,
+    /// Whether the take was marked for legibility review.
+    #[serde(rename = "legibilidad_marcada", alias = "legibility_marked")]
+    pub legibility_marked: bool,
+}
+
+/// Report of the preview of an editable scene.
+#[derive(Clone, Debug, Serialize)]
+pub struct Report {
+    /// Identifier of the report schema.
+    pub schema: &'static str,
+    /// Identifier of the scene.
+    pub name: String,
+    /// Version of the scene schema.
+    pub version: u8,
+    /// Joined road of the scene.
+    pub road: RoadReport,
+    /// Preview camera.
+    pub camera: CameraReport,
+    /// Scene count.
+    pub counts: Counts,
+    /// Scene shapes with their instances.
+    pub shapes: Vec<ShapeReport>,
+    /// Resolved instances.
+    pub instances: Vec<InstanceReport>,
+    /// Measurement of the subject in the preview.
+    pub measurement: Measurement,
+    /// Applied displacement, if there was one.
+    pub move_applied: Option<MoveReport>,
+    /// Sampled world-clock frame (SAI-012); `None` is the static v1 pose,
+    /// and without trajectories both coincide.
+    #[serde(rename = "fotograma", alias = "frame")]
+    pub frame: Option<u32>,
+    /// Path of the written preview.
+    pub preview: Option<String>,
+    /// Appearance applied to this preview.
+    pub appearance: AppearanceReport,
+    /// Legibility of the lenses in this preview.
+    pub legibility: Legibility,
+    /// Rehearsal generated when `--ensayo` was requested (SAI-014; published flag); absent in the
+    /// usual preview. In that mode `measurement` stays the preview's geometric
+    /// measure, but its `passed` integrates the rehearsal continuity verdict:
+    /// it is the only exit signal consumed by `main`, untouched in this wave;
+    /// detail goes in `ensayo.cortes` and `ensayo.avisos` (published v1 fields).
+    /// `ensayo.cortes` y `ensayo.avisos`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "ensayo", alias = "rehearsal")]
+    pub rehearsal: Option<rehearsal::RehearsalReport>,
+}
+
+/// Arguments of the `modules` command.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Options {
+    /// Path of the editable scene.
+    pub scene: String,
+    /// Path of the preview written.
+    pub preview: Option<String>,
+    /// Identifier of the piece displaced.
+    pub move_id: Option<String>,
+    /// Displacement in meters, over [x, y, z].
+    pub move_delta: [f32; 3],
+    /// Appearance of the preview; by default, no effects.
+    pub appearance: Apariencia,
+    /// Mark the take for legibility review.
+    pub legibility: bool,
+    /// World-clock frame to sample (SAI-012); without it the static v1 pose is used.
+    pub frame: Option<u32>,
+    /// Destination of the full rehearsal MP4 (SAI-014); with it the scene is
+    /// a rehearsal document and is not combined with `--preview`, `--move` or
+    /// `--fotograma` (published flags).
+    pub rehearsal: Option<String>,
+}
+
+/// Parses the arguments of the `modules` command.
+///
+/// `SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view neutral|blue-night]`
+/// `[--fog 0..1] [--amber R,G,B] [--seed N] [--instant S]`
+/// `[--simple-water] [--legibility] [--frame N] [--rehearsal DEST.mp4]`. Legacy Spanish flags remain as aliases (see CLI). Without appearance options the view is
+/// the usual neutral no-effects one. Night view preposes fog 0.35 and
+/// simplified water unless others are explicitly requested. `--frame`
+/// (SAI-012) samples trajectories at that world-clock frame
+/// and is not combined with `--move`, which displaces the static pose. `--rehearsal`
+/// (SAI-014) reads a rehearsal document instead of a scene, encodes the
+/// full MP4 with its manifest and is not combined with `--preview`, `--move`
+/// or `--frame`.
+pub fn parse(args: &[String]) -> Result<Options, SceneError> {
+    let mut scene: Option<String> = None;
+    let mut preview: Option<String> = None;
+    let mut move_id: Option<String> = None;
+    let mut move_delta = [0.0; 3];
+    let mut appearance = Apariencia::sin_efectos();
+    let mut explicit_fog = false;
+    let mut explicit_water = false;
+    let mut legibility = false;
+    let mut frame: Option<u32> = None;
+    let mut rehearsal: Option<String> = None;
+    let mut rest = args.iter();
+    // Value of a `--name VALUE` or `--name=VALUE` option.
+    macro_rules! value_of {
+        ($name:literal, $inline:expr) => {
+            match $inline {
+                Some(v) => v.to_string(),
+                None => rest
+                    .next()
+                    .ok_or_else(|| {
+                        SceneError::without_path(
+                            INVALID_ARGUMENT,
+                            concat!("Missing the value of ", $name),
+                        )
+                    })?
+                    .clone(),
+            }
+        };
+    }
+    while let Some(arg) = rest.next() {
+        if arg == "--preview" || arg.starts_with("--preview=") {
+            let inline = arg.strip_prefix("--preview=");
+            preview = Some(value_of!("--preview", inline));
+        } else if arg == "--move" || arg.starts_with("--move=") {
+            let inline = arg.strip_prefix("--move=");
+            let value = value_of!("--move", inline);
+            let (id, delta) = parse_displacement(&value)?;
+            move_id = Some(id);
+            move_delta = delta;
+        } else if arg == "--vista"
+            || arg == "--view"
+            || arg.starts_with("--vista=")
+            || arg.starts_with("--view=")
+        {
+            let inline = arg
+                .strip_prefix("--vista=")
+                .or_else(|| arg.strip_prefix("--view="));
+            let value = value_of!("--vista", inline);
+            appearance.vista = match value.as_str() {
+                "neutra" | "neutral" => Vista::Neutra,
+                "noche-azul" | "noche_azul" | "noche" | "blue-night" => Vista::NocheAzul,
+                other => {
+                    return Err(SceneError::without_path(
+                        INVALID_ARGUMENT,
+                        format!("The view {other} does not exist: use neutra or noche-azul"),
+                    ));
+                }
+            };
+        } else if arg == "--niebla"
+            || arg == "--fog"
+            || arg.starts_with("--niebla=")
+            || arg.starts_with("--fog=")
+        {
+            let inline = arg
+                .strip_prefix("--niebla=")
+                .or_else(|| arg.strip_prefix("--fog="));
+            let value = value_of!("--niebla", inline);
+            appearance.niebla = value.trim().parse::<f32>().map_err(|_| {
+                SceneError::without_path(
+                    INVALID_ARGUMENT,
+                    format!("The fog density {value} is not a number between 0 and 1"),
+                )
+            })?;
+            explicit_fog = true;
+        } else if arg == "--ambar"
+            || arg == "--amber"
+            || arg.starts_with("--ambar=")
+            || arg.starts_with("--amber=")
+        {
+            let inline = arg
+                .strip_prefix("--ambar=")
+                .or_else(|| arg.strip_prefix("--amber="));
+            let value = value_of!("--ambar", inline);
+            appearance.ambar = parse_amber(&value)?;
+        } else if arg == "--semilla"
+            || arg == "--seed"
+            || arg.starts_with("--semilla=")
+            || arg.starts_with("--seed=")
+        {
+            let inline = arg
+                .strip_prefix("--semilla=")
+                .or_else(|| arg.strip_prefix("--seed="));
+            let value = value_of!("--semilla", inline);
+            appearance.semilla = value.trim().parse::<u64>().map_err(|_| {
+                SceneError::without_path(
+                    INVALID_ARGUMENT,
+                    format!("The seed {value} is not an integer greater than or equal to 0"),
+                )
+            })?;
+        } else if arg == "--instante"
+            || arg == "--instant"
+            || arg.starts_with("--instante=")
+            || arg.starts_with("--instant=")
+        {
+            let inline = arg
+                .strip_prefix("--instante=")
+                .or_else(|| arg.strip_prefix("--instant="));
+            let value = value_of!("--instante", inline);
+            appearance.instante = value.trim().parse::<f32>().map_err(|_| {
+                SceneError::without_path(
+                    INVALID_ARGUMENT,
+                    format!("The instant {value} is not a valid number of seconds"),
+                )
+            })?;
+        } else if arg == "--agua-simple" || arg == "--simple-water" {
+            appearance.agua_simple = true;
+            explicit_water = true;
+        } else if arg == "--legibilidad" || arg == "--legibility" {
+            legibility = true;
+        } else if arg == "--fotograma"
+            || arg == "--frame"
+            || arg.starts_with("--fotograma=")
+            || arg.starts_with("--frame=")
+        {
+            let inline = arg
+                .strip_prefix("--fotograma=")
+                .or_else(|| arg.strip_prefix("--frame="));
+            let value = value_of!("--fotograma", inline);
+            frame = Some(value.trim().parse::<u32>().map_err(|_| {
+                SceneError::without_path(
+                    INVALID_ARGUMENT,
+                    format!("The frame {value} is not an integer greater than or equal to 0"),
+                )
+            })?);
+        } else if arg == "--ensayo"
+            || arg == "--rehearsal"
+            || arg.starts_with("--ensayo=")
+            || arg.starts_with("--rehearsal=")
+        {
+            let inline = arg
+                .strip_prefix("--ensayo=")
+                .or_else(|| arg.strip_prefix("--rehearsal="));
+            rehearsal = Some(value_of!("--ensayo", inline));
+        } else if scene.is_none() {
+            scene = Some(arg.clone());
+        } else {
+            return Err(SceneError::without_path(
+                INVALID_ARGUMENT,
+                "Surplus arguments. Try saiakera help",
+            ));
+        }
+    }
+    if appearance.vista == Vista::NocheAzul {
+        if !explicit_fog {
+            appearance.niebla = 0.35;
+        }
+        if !explicit_water {
+            appearance.agua_simple = true;
+        }
+    }
+    appearance
+        .validar()
+        .map_err(|cause| SceneError::without_path(INVALID_ARGUMENT, cause))?;
+    if frame.is_some() && move_id.is_some() {
+        return Err(SceneError::without_path(
+            INVALID_ARGUMENT,
+            "--fotograma and --move are not combined: the frame already fixes the pose",
+        ));
+    }
+    if rehearsal.is_some() && (preview.is_some() || move_id.is_some() || frame.is_some()) {
+        return Err(SceneError::without_path(
+            INVALID_ARGUMENT,
+            "--ensayo is not combined with --preview, --move or --fotograma: \
+             the rehearsal already fixes destination, poses and full path",
+        ));
+    }
+    let scene =
+        scene.ok_or_else(|| SceneError::without_path(INVALID_ARGUMENT, "Missing the scene"))?;
+    Ok(Options {
+        scene,
+        preview,
+        move_id,
+        move_delta,
+        appearance,
+        legibility,
+        frame,
+        rehearsal,
+    })
+}
+
+/// Reads amber color as `R,G,B`, each channel 0..=255.
+fn parse_amber(text: &str) -> Result<[f32; 3], SceneError> {
+    let partes: Vec<&str> = text.split(',').collect();
+    if partes.len() != 3 {
+        return Err(SceneError::without_path(
+            INVALID_ARGUMENT,
+            "The amber color is written R,G,B, each channel between 0 and 255",
+        ));
+    }
+    let mut amber = [0.0; 3];
+    for (k, part) in partes.iter().enumerate() {
+        let value = part.trim().parse::<f32>().map_err(|_| {
+            SceneError::without_path(
+                INVALID_ARGUMENT,
+                format!("The amber channel {part} is not a number between 0 and 255"),
+            )
+        })?;
+        if !value.is_finite() || !(0.0..=255.0).contains(&value) {
+            return Err(SceneError::without_path(
+                INVALID_ARGUMENT,
+                format!("The amber channel {part} leaves the RGB domain 0..=255"),
+            ));
+        }
+        amber[k] = value;
+    }
+    Ok(amber)
+}
+
+/// Reads a displacement written as `ID=DX,DY,DZ`, in meters.
+fn parse_displacement(text: &str) -> Result<(String, [f32; 3]), SceneError> {
+    let (id, medidas) = text.split_once('=').ok_or_else(|| {
+        SceneError::without_path(
+            INVALID_ARGUMENT,
+            "The displacement is written ID=DX,DY,DZ, in meters",
+        )
+    })?;
+    if !valid_id(id) {
+        return Err(SceneError::without_path(
+            INVALID_ARGUMENT,
+            "The displacement does not name an instance",
+        ));
+    }
+    let partes: Vec<&str> = medidas.split(',').collect();
+    if partes.len() != 3 {
+        return Err(SceneError::without_path(
+            INVALID_ARGUMENT,
+            "The displacement carries three measures: DX,DY,DZ",
+        ));
+    }
+    let mut delta = [0.0; 3];
+    for (k, part) in partes.iter().enumerate() {
+        let value = part.trim().parse::<f32>().map_err(|_| {
+            SceneError::without_path(
+                INVALID_ARGUMENT,
+                format!("The displacement {part} is not a number in meters"),
+            )
+        })?;
+        if !value.is_finite() {
+            return Err(SceneError::without_path(
+                INVALID_ARGUMENT,
+                "The displacement is not a finite number",
+            ));
+        }
+        delta[k] = value;
+    }
+    Ok((id.to_string(), delta))
+}
+
+/// Reads the scene, resolves it, writes the preview and returns the report.
+///
+/// With `--rehearsal` (SAI-014) the path is a rehearsal document: it encodes the
+/// full MP4 with its manifest and the rest of the report describes the
+/// embedded scene at its static pose, as always.
+pub fn run(opts: &Options) -> Result<Report, SceneError> {
+    let (mut scene, rehearsal_report) = match &opts.rehearsal {
+        Some(destino) => {
+            let raw = fs::read(&opts.scene).map_err(|e| {
+                SceneError::without_path(INVALID_SCENE, format!("Cannot read {}: {e}", opts.scene))
+            })?;
+            let doc: rehearsal::Rehearsal = serde_json::from_slice(&raw).map_err(|e| {
+                SceneError::without_path(
+                    INVALID_SCENE,
+                    format!("The rehearsal document does not meet the contract: {e}"),
+                )
+            })?;
+            let informe = rehearsal::generate(&doc, destino, &opts.appearance)?;
+            (doc.scene, Some(informe))
+        }
+        None => {
+            let raw = fs::read(&opts.scene).map_err(|e| {
+                SceneError::without_path(INVALID_SCENE, format!("Cannot read {}: {e}", opts.scene))
+            })?;
+            let scene: Assembly = serde_json::from_slice(&raw).map_err(|e| {
+                SceneError::without_path(
+                    INVALID_SCENE,
+                    format!("The scene does not meet the contract: {e}"),
+                )
+            })?;
+            (scene, None)
+        }
+    };
+    scene.validate()?;
+    let move_applied = match &opts.move_id {
+        None => None,
+        Some(id) => {
+            let index = scene
+                .instances
+                .iter()
+                .position(|inst| &inst.id == id)
+                .ok_or_else(|| {
+                    SceneError::with_path(
+                        UNKNOWN_INSTANCE,
+                        format!("The scene does not declare {id}"),
+                        "instances",
+                    )
+                })?;
+            for (k, d) in opts.move_delta.iter().enumerate() {
+                scene.instances[index].position[k] += d;
+            }
+            Some(MoveReport {
+                id: id.clone(),
+                delta: opts.move_delta,
+            })
+        }
+    };
+    // With --frame the pose comes from the world clock (SAI-012); without it,
+    // the usual static v1 pose.
+    let resolved = match opts.frame {
+        Some(frame) => resolve_at(&scene, frame),
+        None => resolve(&scene),
+    };
+    // The preview is sampled at u = 0, as always: for a fixed camera
+    // it is its only position and travelling its declared initial end.
+    let camera = camera_at(&scene.camera, &resolved, 0.0)?;
+    let (image, mut measurement, legibility) = draw_with(
+        &resolved,
+        &camera,
+        &scene.road,
+        &scene.subject,
+        &opts.appearance,
+        opts.legibility,
+    );
+    // In rehearsal mode, `passed` integrates the continuity verdict: it is the
+    // only exit signal consumed by `main` (read-only in this wave).
+    // Reproducible detail goes in `ensayo.cortes` and `ensayo.avisos` (published v1 fields).
+    if let Some(informe) = &rehearsal_report {
+        measurement.passed = measurement.passed && informe.passed;
+    }
+    let preview = match &opts.preview {
+        None => None,
+        Some(path) => {
+            let mut buffer = Vec::new();
+            Encoder::new(&mut buffer, 88)
+                .encode(&image, W as u16, H as u16, ColorType::Rgb)
+                .map_err(|e: EncodingError| {
+                    SceneError::without_path(
+                        INVALID_SCENE,
+                        format!("Cannot encode the preview: {e}"),
+                    )
+                })?;
+            // No partials or overwriting (SAI-040): the preview is published
+            // via `crate::publish` —before, a direct `fs::write` truncated an
+            // existing destination—.
+            crate::publish::publish_bytes(std::path::Path::new(path), &buffer).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    SceneError::without_path(
+                        assembly::DESTINATION_EXISTS,
+                        format!("The destination already exists and is not touched: {path}"),
+                    )
+                } else {
+                    SceneError::without_path(INVALID_SCENE, format!("Cannot write {path}: {e}"))
+                }
+            })?;
+            Some(path.clone())
+        }
+    };
+    let shapes = shapes(&resolved);
+    let counts = Counts {
+        instances: resolved.len(),
+        boxes: resolved.iter().filter(|r| r.form == Form::Box).count(),
+        spheres: resolved.iter().filter(|r| r.form == Form::Sphere).count(),
+        shapes: shapes.len(),
+        unions: resolved.iter().filter(|r| r.parent.is_some()).count(),
+    };
+    let instances: Vec<InstanceReport> = resolved
+        .iter()
+        .map(|r| InstanceReport {
+            id: r.id.clone(),
+            form: r.form,
+            size: r.size,
+            radius: r.radius,
+            local: r.local.to_array(),
+            world: r.world.to_array(),
+            parent: r.parent.clone(),
+            bounds: r.bounds(),
+        })
+        .collect();
+    Ok(Report {
+        schema: SCHEMA,
+        name: scene.name.clone(),
+        version: scene.version,
+        road: RoadReport {
+            x_limits: scene.road.x_limits,
+            z_limits: scene.road.z_limits,
+            span_m: scene.road.x_limits[1] - scene.road.x_limits[0],
+        },
+        camera: CameraReport {
+            eye: scene.camera.eye,
+            eye_end: scene.camera.eye_end,
+            target: scene.camera.target,
+            target_actor: scene.camera.target_actor.clone(),
+            mode: scene.camera.mode.name().to_string(),
+            fov_deg: scene.camera.fov_deg,
+            declared_up: scene.camera.up,
+            resolved_up: camera.up.to_array(),
+            reserve_vertical: camera.vertical.name().to_string(),
+        },
+        counts,
+        shapes,
+        instances,
+        measurement,
+        move_applied,
+        frame: opts.frame,
+        preview,
+        appearance: AppearanceReport {
+            view: opts.appearance.vista.nombre().to_string(),
+            seed: opts.appearance.semilla,
+            instant: opts.appearance.instante,
+            fog: opts.appearance.niebla,
+            amber: opts.appearance.ambar,
+            simple_water: opts.appearance.agua_simple,
+            legibility_marked: opts.legibility,
+        },
+        legibility,
+        rehearsal: rehearsal_report,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The example editable scene: three modules and their three lenses.
+    fn scene() -> Assembly {
+        serde_json::from_str(include_str!("../examples/modulos.json")).unwrap()
+    }
+
+    /// Resolved instance by its identifier.
+    fn resuelta<'a>(resolved: &'a [Resolved], id: &str) -> &'a Resolved {
+        resolved
+            .iter()
+            .find(|r| r.id == id)
+            .expect("the instance is resolved")
+    }
+
+    /// SAI-011 AC1: the preview places the three modules and their lenses per the
+    /// script, and the joined road goes from -9 to 9 meters.
+    #[test]
+    fn scene_places_the_three_modules_and_their_lenses() {
+        let e = scene();
+        e.validate().unwrap();
+        assert_eq!(e.road.x_limits, [-9.0, 9.0]);
+        assert_eq!(e.road.z_limits, [-1.5, 1.5]);
+        let resolved = resolve(&e);
+        // The three stretches measure 6 x 0.6 x 3 meters and are joined.
+        for (id, x) in [("M1", -6.0), ("M2", 0.0), ("M3", 6.0)] {
+            let m = resuelta(&resolved, id);
+            assert_eq!(m.form, Form::Box);
+            assert_eq!(m.size, Some([6.0, 0.6, 3.0]));
+            assert!((m.world.x - x).abs() < 1e-6);
+            assert!((m.world.y + 0.3).abs() < 1e-6);
+            assert!(m.world.z.abs() < 1e-6);
+            assert!((m.bounds().min[0] - (x - 3.0)).abs() < 1e-6);
+            assert!((m.bounds().max[0] - (x + 3.0)).abs() < 1e-6);
+        }
+        // The joined road starts and ends at the stretches' edges.
+        assert!((resuelta(&resolved, "M1").bounds().min[0] + 9.0).abs() < 1e-6);
+        assert!((resuelta(&resolved, "M3").bounds().max[0] - 9.0).abs() < 1e-6);
+        // Each lens lives over its platform, at y = 1 and z = 1.25.
+        for (lente, modulo, x) in [("L1", "M1", -6.0), ("L2", "M2", 0.0), ("L3", "M3", 6.0)] {
+            let l = resuelta(&resolved, lente);
+            assert_eq!(l.form, Form::Sphere);
+            assert_eq!(l.radius, Some(0.11));
+            assert_eq!(l.parent.as_deref(), Some(modulo));
+            assert!((l.world.x - x).abs() < 1e-6);
+            assert!((l.world.y - 1.0).abs() < 1e-5);
+            assert!((l.world.z - 1.25).abs() < 1e-6);
+        }
+    }
+
+    /// SAI-011 AC2: moving M1 moves L1 equally, L2 and L3 do not move and
+    /// no identifier changes.
+    #[test]
+    fn moving_one_platform_moves_its_lens_only() {
+        let e = scene();
+        let antes = resolve(&e);
+        let mut movida = e.clone();
+        let index = movida
+            .instances
+            .iter()
+            .position(|i| i.id == "M1")
+            .expect("M1 exists");
+        movida.instances[index].position[2] -= 2.0;
+        let despues = resolve(&movida);
+        // L1 follows its platform with the same displacement.
+        let delta = despues
+            .iter()
+            .zip(antes.iter())
+            .map(|(d, a)| d.world - a.world)
+            .collect::<Vec<_>>();
+        assert!((delta[0].z + 2.0).abs() < 1e-6);
+        assert!((delta[3].z + 2.0).abs() < 1e-6);
+        assert!(delta[3].x.abs() < 1e-6 && delta[3].y.abs() < 1e-6);
+        // L2 and L3 do not move.
+        assert!(delta[4].length() < 1e-6);
+        assert!(delta[5].length() < 1e-6);
+        // Identifiers do not change.
+        let antes_ids: Vec<&str> = antes.iter().map(|r| r.id.as_str()).collect();
+        let despues_ids: Vec<&str> = despues.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(antes_ids, despues_ids);
+    }
+
+    /// SAI-011 AC2: counting distinguishes instances even when sharing shape.
+    #[test]
+    fn counting_distinguishes_instances_sharing_shape() {
+        let e = scene();
+        let resolved = resolve(&e);
+        let grupos = shapes(&resolved);
+        // Two shapes, six instances.
+        assert_eq!(grupos.len(), 2);
+        assert_eq!(resolved.len(), 6);
+        let caja = grupos
+            .iter()
+            .find(|s| s.form == Form::Box)
+            .expect("the three stretches share shape");
+        assert_eq!(caja.size, Some([6.0, 0.6, 3.0]));
+        assert_eq!(caja.instances, 3);
+        assert_eq!(caja.ids, vec!["M1", "M2", "M3"]);
+        let lentes = grupos
+            .iter()
+            .find(|s| s.form == Form::Sphere)
+            .expect("the three lenses share shape");
+        assert_eq!(lentes.radius, Some(0.11));
+        assert_eq!(lentes.instances, 3);
+    }
+
+    /// SAI-011 AC3: a cycle, two equal identifiers, an invalid dimension
+    /// and a missing parent are rejected with the datum's path.
+    #[test]
+    fn invalid_data_rejected_with_its_path() {
+        let e = scene();
+        e.validate().unwrap();
+
+        // A union cycle: M1 declared child of L1, which already has it.
+        let mut cycle = e.clone();
+        let i = cycle
+            .instances
+            .iter()
+            .position(|i| i.id == "M1")
+            .expect("M1 exists");
+        cycle.instances[i].parent = Some("L1".into());
+        let err = cycle.validate().unwrap_err();
+        assert_eq!(err.code, PARENT_CYCLE);
+        assert_eq!(err.path.as_deref(), Some("instances[0].parent"));
+        assert!(err.message.contains("L1"), "{}", err.message);
+
+        // Two equal identifiers.
+        let mut repeated = e.clone();
+        let j = repeated
+            .instances
+            .iter()
+            .position(|i| i.id == "L2")
+            .expect("L2 exists");
+        repeated.instances[j].id = "L1".into();
+        let err = repeated.validate().unwrap_err();
+        assert_eq!(err.code, DUPLICATE_ID);
+        assert_eq!(err.path.as_deref(), Some("instances[4].id"));
+
+        // An invalid dimension.
+        let mut measure = e.clone();
+        let k = measure
+            .instances
+            .iter()
+            .position(|i| i.id == "M1")
+            .expect("M1 exists");
+        measure.instances[k].size = Some([6.0, 0.0, 3.0]);
+        let err = measure.validate().unwrap_err();
+        assert_eq!(err.code, INVALID_DIMENSION);
+        assert_eq!(err.path.as_deref(), Some("instances[0].size[1]"));
+
+        // A missing parent.
+        let mut orphan = e.clone();
+        let l = orphan
+            .instances
+            .iter()
+            .position(|i| i.id == "L3")
+            .expect("L3 exists");
+        orphan.instances[l].parent = Some("M9".into());
+        let err = orphan.validate().unwrap_err();
+        assert_eq!(err.code, MISSING_PARENT);
+        assert_eq!(err.path.as_deref(), Some("instances[5].parent"));
+    }
+
+    /// SAI-011 AC3: a covered subject keeps its identity even if instance
+    /// input order changes.
+    #[test]
+    fn un_sujeto_tapado_conserva_su_identidad_independientemente_del_orden() {
+        let mut e = scene();
+        // Water-level view: the western module covers the central one.
+        e.camera = Camera {
+            eye: [-20.0, -0.2, 0.0],
+            eye_end: None,
+            target: [0.0, 0.0, 0.0],
+            target_actor: None,
+            fov_deg: 30.0,
+            up: None,
+            mode: CameraMode::Fixed,
+        };
+        e.subject = "M2".into();
+        e.validate().unwrap();
+        let camera = ResolvedCamera::new(&e.camera).unwrap();
+        let (_, measure) = draw(&resolve(&e), &camera, &e.road, &e.subject);
+        assert_eq!(measure.diagnostic, Diagnostic::Covered);
+        assert!(measure.isolated_px > 0);
+        assert_eq!(measure.visible_px, 0);
+        assert_eq!(measure.occluded_by.as_deref(), Some("M1"));
+        assert!(!measure.passed);
+        // The same world written backwards gives the same subject and same blocker.
+        let mut reversed = e.clone();
+        reversed.instances.reverse();
+        let (_, other) = draw(
+            &resolve(&reversed),
+            &camera,
+            &reversed.road,
+            &reversed.subject,
+        );
+        assert_eq!(other.diagnostic, measure.diagnostic);
+        assert_eq!(other.isolated_px, measure.isolated_px);
+        assert_eq!(other.visible_px, measure.visible_px);
+        assert_eq!(other.occluded_by, measure.occluded_by);
+        assert_eq!(other.depth_cm, measure.depth_cm);
+    }
+
+    /// The preview produces an encodable image.
+    #[test]
+    fn preview_encodes_as_image() {
+        let e = scene();
+        let camera = ResolvedCamera::new(&e.camera).unwrap();
+        let (image, measure) = draw(&resolve(&e), &camera, &e.road, &e.subject);
+        assert_eq!(image.len(), W * H * 3);
+        let mut buffer = Vec::new();
+        Encoder::new(&mut buffer, 88)
+            .encode(&image, W as u16, H as u16, ColorType::Rgb)
+            .unwrap();
+        assert_eq!(&buffer[..2], &[0xff, 0xd8]);
+        // The overhead lens is seen whole.
+        assert!(measure.isolated_px > 0);
+        assert_eq!(measure.visible_px, measure.isolated_px);
+        assert_eq!(measure.diagnostic, Diagnostic::Clear);
+        assert!(measure.passed);
+    }
+
+    /// The repository example meets the contract and the command reads it.
+    #[test]
+    fn command_reads_the_example_scene() {
+        let opts = parse(&["examples/modulos.json".into()]).unwrap();
+        assert_eq!(opts.scene, "examples/modulos.json");
+        let informe = run(&opts).unwrap();
+        assert_eq!(informe.schema, SCHEMA);
+        assert_eq!(informe.counts.instances, 6);
+        assert_eq!(informe.counts.boxes, 3);
+        assert_eq!(informe.counts.spheres, 3);
+        assert_eq!(informe.counts.shapes, 2);
+        assert_eq!(informe.counts.unions, 3);
+        assert_eq!(informe.road.x_limits, [-9.0, 9.0]);
+        assert_eq!(informe.road.span_m, 18.0);
+        assert!(informe.measurement.passed);
+    }
+
+    /// Command arguments are parsed and errors are readable.
+    #[test]
+    fn arguments_are_parsed() {
+        let o = parse(&[
+            "examples/modulos.json".into(),
+            "--preview".into(),
+            "/tmp/preview.jpg".into(),
+        ])
+        .unwrap();
+        assert_eq!(o.preview.as_deref(), Some("/tmp/preview.jpg"));
+        assert_eq!(o.move_id, None);
+        let o = parse(&["examples/modulos.json".into(), "--move=M1=0,0,-2".into()]).unwrap();
+        assert_eq!(o.move_id.as_deref(), Some("M1"));
+        assert_eq!(o.move_delta, [0.0, 0.0, -2.0]);
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["a".into(), "--move".into(), "M1".into()]).is_err());
+        assert!(parse(&["a".into(), "--move=M1=0".into()]).is_err());
+        assert!(parse(&["a".into(), "--move=M1=0,0,x".into()]).is_err());
+    }
+
+    /// Geometric measure comparable field by field across appearances.
+    fn same_measure(a: &Measurement, b: &Measurement) {
+        assert_eq!(a.subject, b.subject);
+        assert_eq!(a.diagnostic, b.diagnostic);
+        assert_eq!(a.isolated_px, b.isolated_px);
+        assert_eq!(a.visible_px, b.visible_px);
+        assert_eq!(a.occluded_px, b.occluded_px);
+        assert_eq!(a.clipped, b.clipped);
+        assert_eq!(a.occluded_by, b.occluded_by);
+        assert_eq!(a.depth_cm, b.depth_cm);
+        assert_eq!(a.passed, b.passed);
+    }
+
+    /// SAI-016 AC1: neutral and blue night on the same frame keep
+    /// coverage, diagnosis and IDs; only light changes.
+    #[test]
+    fn night_keeps_coverage_and_measure() {
+        let e = scene();
+        let camera = ResolvedCamera::new(&e.camera).unwrap();
+        let resolved = resolve(&e);
+        let (neutral_img, neutral_meas) = draw(&resolved, &camera, &e.road, &e.subject);
+        let night = Apariencia::noche(9, 4.0, 0.35);
+        let (night_img, night_meas, _) =
+            draw_with(&resolved, &camera, &e.road, &e.subject, &night, false);
+        same_measure(&neutral_meas, &night_meas);
+        assert_ne!(neutral_img, night_img);
+        // Trajectory also does not depend on light: moving at night measures
+        // equally to moving neutral through the full command.
+        let base = parse(&["examples/modulos.json".into(), "--move=M1=0,0,-2".into()]).unwrap();
+        let nocturna = parse(&[
+            "examples/modulos.json".into(),
+            "--move=M1=0,0,-2".into(),
+            "--vista=noche-azul".into(),
+            "--semilla=9".into(),
+            "--instante=4".into(),
+        ])
+        .unwrap();
+        let inf_base = run(&base).unwrap();
+        let night_report = run(&nocturna).unwrap();
+        same_measure(&inf_base.measurement, &night_report.measurement);
+        let ids_base: Vec<&str> = inf_base.instances.iter().map(|i| i.id.as_str()).collect();
+        let night_ids: Vec<&str> = night_report
+            .instances
+            .iter()
+            .map(|i| i.id.as_str())
+            .collect();
+        assert_eq!(ids_base, night_ids);
+        assert_eq!(night_report.appearance.view, "noche-azul");
+        assert_eq!(inf_base.appearance.view, "neutra");
+    }
+
+    /// SAI-016 AC2: fog lowers lens contrast and the review mark does not
+    /// alter the occlusion rule.
+    #[test]
+    fn fog_lowers_contrast_and_mark_does_not_touch_measure() {
+        let e = scene();
+        let camera = ResolvedCamera::new(&e.camera).unwrap();
+        let resolved = resolve(&e);
+        let clara = draw_with(
+            &resolved,
+            &camera,
+            &e.road,
+            &e.subject,
+            &Apariencia::noche(5, 2.0, 0.0),
+            false,
+        );
+        let espesa = draw_with(
+            &resolved,
+            &camera,
+            &e.road,
+            &e.subject,
+            &Apariencia::noche(5, 2.0, 0.85),
+            false,
+        );
+        assert!(clara.2.lens_px > 0);
+        assert_eq!(espesa.2.lens_px, clara.2.lens_px);
+        assert!(
+            espesa.2.contrast < clara.2.contrast,
+            "niebla 0.85: {} debe contrastar menos que sin niebla: {}",
+            espesa.2.contrast,
+            clara.2.contrast
+        );
+        same_measure(&clara.1, &espesa.1);
+        // Mark for review: same verdict and same measured contrast.
+        let marked = draw_with(
+            &resolved,
+            &camera,
+            &e.road,
+            &e.subject,
+            &Apariencia::noche(5, 2.0, 0.85),
+            true,
+        );
+        same_measure(&espesa.1, &marked.1);
+        assert_eq!(marked.2.contrast, espesa.2.contrast);
+        assert!(marked.2.marked);
+        assert_ne!(marked.0, espesa.0);
+    }
+
+    /// SAI-016 AC3: same seed and instant reproduce the image; with no
+    /// effects the current preview is recovered; out of domain is
+    /// rejected in the arguments.
+    #[test]
+    fn appearance_is_deterministic_and_domain_validates() {
+        let e = scene();
+        let camera = ResolvedCamera::new(&e.camera).unwrap();
+        let resolved = resolve(&e);
+        let ap = Apariencia::noche(11, 8.25, 0.5);
+        let (a, _, _) = draw_with(&resolved, &camera, &e.road, &e.subject, &ap, false);
+        let (b, _, _) = draw_with(&resolved, &camera, &e.road, &e.subject, &ap, false);
+        assert_eq!(a, b);
+        let other = Apariencia::noche(12, 8.25, 0.5);
+        let (c, _, _) = draw_with(&resolved, &camera, &e.road, &e.subject, &other, false);
+        assert_ne!(a, c);
+        let (sin, _) = draw(&resolved, &camera, &e.road, &e.subject);
+        let (con, _, _) = draw_with(
+            &resolved,
+            &camera,
+            &e.road,
+            &e.subject,
+            &Apariencia::sin_efectos(),
+            false,
+        );
+        assert_eq!(sin, con);
+        for invalid in [
+            "--niebla=1.5",
+            "--niebla=-0.1",
+            "--niebla=abc",
+            "--ambar=300,0,0",
+            "--ambar=1,2",
+            "--instante=-1",
+            "--semilla=-1",
+            "--vista=rococo",
+        ] {
+            assert!(
+                parse(&["examples/modulos.json".into(), invalid.into()]).is_err(),
+                "should have been rejected {invalid}"
+            );
+        }
+        let o = parse(&[
+            "examples/modulos.json".into(),
+            "--vista".into(),
+            "noche-azul".into(),
+            "--niebla=0.2".into(),
+            "--ambar=10,20,30".into(),
+            "--semilla=3".into(),
+            "--instante=1.5".into(),
+            "--legibilidad".into(),
+        ])
+        .unwrap();
+        assert_eq!(o.appearance.vista, Vista::NocheAzul);
+        assert_eq!(o.appearance.niebla, 0.2);
+        assert_eq!(o.appearance.ambar, [10.0, 20.0, 30.0]);
+        assert_eq!(o.appearance.semilla, 3);
+        assert_eq!(o.appearance.instante, 1.5);
+        assert!(o.appearance.agua_simple);
+        assert!(o.legibility);
+    }
+
+    /// SAI-013 AC1: in the reference overhead (script S09) −Z is up
+    /// and +X rightward; the 18 m stretch with both shores fits inside a
+    /// 30 m width, measured over the example's projection.
+    #[test]
+    fn overhead_leaves_minus_z_up_and_x_rightward() {
+        let e = scene();
+        let camera = ResolvedCamera::new(&e.camera).unwrap();
+        assert_eq!(camera.vertical, VerticalReserve::Declared);
+        assert!((camera.forward - Vec3::NEG_Y).length() < 1e-6);
+        assert!((camera.right - Vec3::X).length() < 1e-6);
+        assert!((camera.up - Vec3::NEG_Z).length() < 1e-6);
+        // The road's four corners fall inside the frame.
+        for (x, z) in [(-9.0, -1.5), (9.0, -1.5), (-9.0, 1.5), (9.0, 1.5)] {
+            let (px, py) = camera.project(vec3(x, 0.0, z)).expect("delante");
+            assert!((0.0..W as f32).contains(&px), "x={x}: {px}");
+            assert!((0.0..H as f32).contains(&py), "z={z}: {py}");
+        }
+        let (px_east, _) = camera.project(vec3(9.0, 0.0, 0.0)).unwrap();
+        let (px_west, _) = camera.project(vec3(-9.0, 0.0, 0.0)).unwrap();
+        assert!((px_east - 464.4).abs() < 1.0, "{px_east}");
+        assert!((px_west - 111.6).abs() < 1.0, "{px_west}");
+        let (_, py_north) = camera.project(vec3(0.0, 0.0, -1.5)).unwrap();
+        let (_, py_sur) = camera.project(vec3(0.0, 0.0, 1.5)).unwrap();
+        assert!((py_north - 132.6).abs() < 1.0, "{py_north}");
+        assert!(py_north < H as f32 * 0.5 && py_sur > H as f32 * 0.5);
+        // Visible width at road level: more than the stretch, less than 30 m.
+        let ancho = 2.0 * 24.0 * camera.k * W as f32 / H as f32;
+        assert!(ancho > 18.0 && ancho < 30.0, "{ancho}");
+    }
+
+    /// SAI-013 AC2: travelling and tracking of the same actor sample the
+    /// ends and center without changing the subject pose.
+    #[test]
+    fn travelling_y_seguimiento_muestran_extremos_y_centro_sin_tocar_la_pose() {
+        // The JSON declaration arrives with v1-compatible defaults.
+        let declared: Camera = serde_json::from_str(
+            r#"{"eye":[-10,4,12],"eye_end":[10,4,12],"target":[0,1,0],"target_actor":"L2","modo":"seguimiento"}"#,
+        )
+        .unwrap();
+        assert_eq!(declared.mode, CameraMode::Tracking);
+        assert_eq!(declared.fov_deg, 38.0);
+
+        let e = scene();
+        let resolved = resolve(&e);
+        let pose = |rs: &[Resolved]| {
+            rs.iter()
+                .map(|r| {
+                    let b = r.bounds();
+                    (r.id.clone(), r.world.to_array(), b.min, b.max)
+                })
+                .collect::<Vec<_>>()
+        };
+        let antes = pose(&resolved);
+        let actor = resolved.iter().find(|r| r.id == "L2").unwrap().world;
+        let base = Camera {
+            eye: [-10.0, 4.0, 12.0],
+            eye_end: Some([10.0, 4.0, 12.0]),
+            target: [0.0, 1.0, 0.0],
+            target_actor: None,
+            fov_deg: 38.0,
+            up: None,
+            mode: CameraMode::Travelling,
+        };
+        // Travelling: the eye goes end to end through the center; the
+        // point target does not change.
+        let mut ojos = Vec::new();
+        for u in [0.0f32, 0.5, 1.0] {
+            let c = camera_at(&base, &resolved, u).unwrap();
+            let target = vec3(0.0, 1.0, 0.0);
+            assert!(
+                ((target - c.eye).normalize() - c.forward).length() < 1e-5,
+                "u={u}"
+            );
+            ojos.push(c.eye);
+        }
+        assert_eq!(ojos[0], vec3(-10.0, 4.0, 12.0));
+        assert_eq!(ojos[1], vec3(0.0, 4.0, 12.0));
+        assert_eq!(ojos[2], vec3(10.0, 4.0, 12.0));
+        // Tracking: the same ends, always looking at the actor.
+        let seguimiento = Camera {
+            target_actor: Some("L2".into()),
+            mode: CameraMode::Tracking,
+            ..base.clone()
+        };
+        let mut scene_right = e.clone();
+        scene_right.camera = seguimiento.clone();
+        scene_right.validate().unwrap();
+        let mut eyes_right = Vec::new();
+        for u in [0.0f32, 0.5, 1.0] {
+            let c = camera_at(&seguimiento, &resolved, u).unwrap();
+            assert_eq!(resolve_target(&seguimiento, &resolved).unwrap(), actor);
+            assert!(((actor - c.eye).normalize() - c.forward).length() < 1e-5);
+            eyes_right.push(c.eye);
+        }
+        assert_eq!(eyes_right[0], ojos[0]);
+        assert_eq!(eyes_right[1], ojos[1]);
+        assert_eq!(eyes_right[2], ojos[2]);
+        // Outside 0..=1 nothing is sampled.
+        assert_eq!(
+            camera_at(&base, &resolved, 1.5).unwrap_err().code,
+            INVALID_ARGUMENT
+        );
+        // The world pose is the same before and after rehearsing cameras.
+        assert_eq!(pose(&resolve(&e)), antes);
+        assert_eq!(pose(&resolved), antes);
+    }
+
+    /// SAI-013 AC2: singular orientation applies the documented reserve
+    /// and signals it, instead of degenerating silently.
+    #[test]
+    fn singular_orientation_applies_and_signals_reserve() {
+        let cenital = |up: Option<[f32; 3]>| Camera {
+            eye: [0.0, 24.0, 0.0],
+            eye_end: None,
+            target: [0.0, 0.0, 0.0],
+            target_actor: None,
+            fov_deg: 38.0,
+            up,
+            mode: CameraMode::Fixed,
+        };
+        // Declared vertical parallel to overhead gaze: −Z reserve,
+        // the same base as with the script vertical.
+        let c = ResolvedCamera::new(&cenital(Some([0.0, 1.0, 0.0]))).unwrap();
+        assert_eq!(c.vertical, VerticalReserve::ReserveNegZ);
+        assert_eq!(c.vertical.name(), "reserva:-Z");
+        assert!((c.right - Vec3::X).length() < 1e-6);
+        assert!((c.up - Vec3::NEG_Z).length() < 1e-6);
+        // Undeclared, Y axis rules, also parallel: the same reserve.
+        let c = ResolvedCamera::new(&cenital(None)).unwrap();
+        assert_eq!(c.vertical, VerticalReserve::ReserveNegZ);
+        // Looking at −Z with −Z vertical moves to the second reserve, +X.
+        let frontal = Camera {
+            eye: [0.0, 0.0, 10.0],
+            up: Some([0.0, 0.0, -1.0]),
+            ..cenital(None)
+        };
+        let c = ResolvedCamera::new(&frontal).unwrap();
+        assert_eq!(c.vertical, VerticalReserve::ReservePlusX);
+        assert!((c.right - Vec3::NEG_Y).length() < 1e-6);
+        assert!((c.up - Vec3::X).length() < 1e-6);
+        assert!(c.right.dot(c.forward).abs() < 1e-6 && c.up.dot(c.forward).abs() < 1e-6);
+    }
+
+    /// SAI-013 AC3: invalid field of view, missing target and camera
+    /// inside a solid are signaled before certifying the shot.
+    #[test]
+    fn fov_target_and_solid_signaled_before_certifying() {
+        let e = scene();
+        for fov in [0.0, 121.0, f32::NAN] {
+            let mut invalid = e.clone();
+            invalid.camera.fov_deg = fov;
+            let err = invalid.validate().unwrap_err();
+            assert_eq!(err.code, INVALID_DIMENSION, "fov {fov}");
+            assert_eq!(err.path.as_deref(), Some("camera.fov_deg"));
+            assert_eq!(
+                ResolvedCamera::new(&invalid.camera).unwrap_err().code,
+                INVALID_DIMENSION
+            );
+        }
+        // Actor target that does not exist.
+        let mut no_actor = e.clone();
+        no_actor.camera.target_actor = Some("NOPE".into());
+        let err = no_actor.validate().unwrap_err();
+        assert_eq!(err.code, UNKNOWN_INSTANCE);
+        assert_eq!(err.path.as_deref(), Some("camera.target_actor"));
+        let resolved = resolve(&e);
+        let err = camera_at(&no_actor.camera, &resolved, 0.0).unwrap_err();
+        assert_eq!(err.code, UNKNOWN_INSTANCE);
+        assert_eq!(err.path.as_deref(), Some("camera.target_actor"));
+        // Eye over the point target.
+        let mut to_target = e.clone();
+        to_target.camera.target = to_target.camera.eye;
+        let err = ResolvedCamera::new(&to_target.camera).unwrap_err();
+        assert_eq!(err.path.as_deref(), Some("camera.target"));
+        // Tracking without actor.
+        let mut no_tracking = e.clone();
+        no_tracking.camera.mode = CameraMode::Tracking;
+        no_tracking.camera.eye_end = Some([4.0, 24.0, 0.0]);
+        assert_eq!(
+            no_tracking.validate().unwrap_err().path.as_deref(),
+            Some("camera.target_actor")
+        );
+        // Camera inside a box and inside a sphere.
+        let mut inside = e.clone();
+        inside.camera.eye = [0.0, -0.3, 0.0];
+        inside.camera.target = [0.0, 0.0, 10.0];
+        let err = inside.validate().unwrap_err();
+        assert_eq!(err.code, CAMERA_INSIDE_SOLID);
+        assert_eq!(err.path.as_deref(), Some("camera.eye"));
+        assert!(err.message.contains("M2"), "{}", err.message);
+        assert_eq!(
+            camera_at(&inside.camera, &resolved, 0.0).unwrap_err().code,
+            CAMERA_INSIDE_SOLID
+        );
+        let mut in_sphere = e.clone();
+        in_sphere.camera.eye = [-6.0, 1.0, 1.25];
+        let err = in_sphere.validate().unwrap_err();
+        assert_eq!(err.code, CAMERA_INSIDE_SOLID);
+        assert!(err.message.contains("L1"), "{}", err.message);
+        // The final end is also checked.
+        let mut end_inside = e.clone();
+        end_inside.camera.mode = CameraMode::Travelling;
+        end_inside.camera.eye_end = Some([0.0, -0.3, 0.0]);
+        let err = end_inside.validate().unwrap_err();
+        assert_eq!(err.code, CAMERA_INSIDE_SOLID);
+        assert_eq!(err.path.as_deref(), Some("camera.eye_end"));
+        // On the surface it is not inside: not signaled.
+        let mut on_face = e.clone();
+        on_face.camera.eye = [3.0, -0.3, 0.0];
+        on_face.camera.target = [0.0, 0.0, 10.0];
+        on_face.validate().unwrap();
+    }
+
+    /// SAI-013 AC3: changing camera does not alter another take nor the world.
+    #[test]
+    fn changing_camera_does_not_alter_another_take() {
+        let e = scene();
+        let resolved = resolve(&e);
+        let camara_a = ResolvedCamera::new(&e.camera).unwrap();
+        let (_, antes) = draw(&resolved, &camara_a, &e.road, &e.subject);
+        let poses_antes: Vec<[f32; 3]> = resolved.iter().map(|r| r.world.to_array()).collect();
+        // Rehearse another camera at its three instants and resolve again.
+        let other = Camera {
+            eye: [-10.0, 4.0, 12.0],
+            eye_end: Some([10.0, 4.0, 12.0]),
+            target: [0.0, 1.0, 0.0],
+            target_actor: Some("L2".into()),
+            fov_deg: 38.0,
+            up: None,
+            mode: CameraMode::Tracking,
+        };
+        for u in [0.0f32, 0.5, 1.0] {
+            let _ = camera_at(&other, &resolved, u).unwrap();
+        }
+        let resueltas2 = resolve(&e);
+        assert_eq!(
+            resueltas2
+                .iter()
+                .map(|r| r.world.to_array())
+                .collect::<Vec<_>>(),
+            poses_antes
+        );
+        let (_, despues) = draw(&resueltas2, &camara_a, &e.road, &e.subject);
+        same_measure(&antes, &despues);
+        assert_eq!(camara_a.eye, Vec3::new(0.0, 24.0, 0.0));
+    }
+
+    /// El paso scene with trajectories: the fixture derived from the
+    /// script beats and actors (convergence F144→F576, latch F648→F720
+    /// and cart march F720→F920).
+    fn step_scene() -> Assembly {
+        serde_json::from_str(include_str!("../examples/paso-trayectorias.json")).unwrap()
+    }
+
+    /// World position of an instance at a world frame.
+    fn en(scene: &Assembly, frame: u32, id: &str) -> Vec3 {
+        let resolved = resolve_at(scene, frame);
+        resuelta(&resolved, id).world
+    }
+
+    /// SAI-012 AC1: from F144 modules converge, at F576 their three
+    /// centers reach z = 0 with each light keeping its module's displacement,
+    /// and the latch closes first time at F720
+    /// (declared closing tolerance: 1 mm over the closed center).
+    #[test]
+    fn modules_converge_and_latch_closes_at_f720() {
+        let e = step_scene();
+        e.validate().unwrap();
+        // Still at initial positions until starting at F144.
+        for f in [0, 143, 144] {
+            assert!((en(&e, f, "M1").z - 9.0).abs() < 1e-6, "M1 F{f}");
+            assert!((en(&e, f, "M2").z + 9.0).abs() < 1e-6, "M2 F{f}");
+            assert!((en(&e, f, "M3").z - 12.0).abs() < 1e-6, "M3 F{f}");
+        }
+        // Still converging at F575 and together at F576, over the road.
+        assert!(en(&e, 575, "M1").z > 0.0 && en(&e, 575, "M1").z < 0.01);
+        for (id, x) in [("M1", -6.0), ("M2", 0.0), ("M3", 6.0)] {
+            let centro = en(&e, 576, id);
+            assert!(centro.z.abs() < 1e-6, "{id} F576 z={}", centro.z);
+            assert!((centro.x - x).abs() < 1e-6 && (centro.y + 0.3).abs() < 1e-6);
+            assert!(en(&e, 959, id).z.abs() < 1e-6, "{id} permanece");
+        }
+        // Each light keeps exactly its module's displacement.
+        for f in [0, 144, 360, 575, 576, 720, 959] {
+            for (lente, modulo) in [("L1", "M1"), ("L2", "M2"), ("L3", "M3")] {
+                let desplazamiento_luz = en(&e, f, lente) - en(&e, 0, lente);
+                let desplazamiento_modulo = en(&e, f, modulo) - en(&e, 0, modulo);
+                assert!(
+                    (desplazamiento_luz - desplazamiento_modulo).length() < 1e-6,
+                    "{lente} no sigue a {modulo} en F{f}"
+                );
+            }
+        }
+        // The latch (closed center x = -9.05) closes first time at F720.
+        let cerrado = -9.05f32;
+        let first_hit = (0..=959).find(|&f| (en(&e, f, "seguro").x - cerrado).abs() <= 1e-3);
+        assert_eq!(first_hit, Some(720));
+        assert!((en(&e, 720, "seguro").x - cerrado).abs() < 1e-6);
+        assert!(
+            (en(&e, 719, "seguro").x - cerrado).abs() > 1e-3,
+            "F719 still open: x={}",
+            en(&e, 719, "seguro").x
+        );
+    }
+
+    /// SAI-012 AC2: the cart center is worth −0.625/−0.5/−0.375 m at
+    /// F815/F816/F817 (±1 mm) and stays at x = 11 from F920 to F959. The
+    /// acceleration and braking midpoints confirm the beats' uniform acceleration,
+    /// not a linear chord between keys.
+    #[test]
+    fn cart_crosses_at_three_meters_per_second_and_stops_at_x_11() {
+        let e = step_scene();
+        e.validate().unwrap();
+        let x = |f: u32| en(&e, f, "carro").x;
+        // Script beats, exact at their keys.
+        for (f, esperado) in [
+            (720, -11.0),
+            (744, -9.5),
+            (816, -0.5),
+            (888, 8.5),
+            (896, 9.5),
+            (920, 11.0),
+        ] {
+            assert!(
+                (x(f) - esperado).abs() < 1e-6,
+                "F{f}: {} != {esperado}",
+                x(f)
+            );
+        }
+        // Cut S11/S12 at constant speed: 3 m/s = 0.125 m/frame.
+        for (f, esperado) in [(815, -0.625), (816, -0.5), (817, -0.375)] {
+            assert!(
+                (x(f) - esperado).abs() < 1e-3,
+                "F{f}: {} fuera de ±1 mm de {esperado}",
+                x(f)
+            );
+        }
+        // Uniform acceleration F720→F744 (u²) and uniform braking
+        // F896→F920 (2u−u²): at the midpoint already at 25% / 75%.
+        assert!((x(732) + 10.625).abs() < 1e-4, "F732: {}", x(732));
+        assert!((x(908) - 10.625).abs() < 1e-4, "F908: {}", x(908));
+        // Stopped at the east shore until the last frame.
+        for f in 920..=959 {
+            let centro = en(&e, f, "carro");
+            assert!((centro.x - 11.0).abs() < 1e-6, "F{f}: {}", centro.x);
+            assert!(centro.y.abs() < 1e-6 && centro.z.abs() < 1e-6, "F{f}");
+        }
+        // The sampled pose feeds the tracking camera (SAI-013) without
+        // changing clock: at F816 it looks at the cart at x = −0.5.
+        let seguimiento = Camera {
+            eye: [-10.0, 4.0, 12.0],
+            eye_end: Some([10.0, 4.0, 12.0]),
+            target: [0.0, 0.0, 0.0],
+            target_actor: Some("carro".into()),
+            fov_deg: 38.0,
+            up: None,
+            mode: CameraMode::Tracking,
+        };
+        let resolved = resolve_at(&e, 816);
+        let camera = camera_at(&seguimiento, &resolved, 0.0).unwrap();
+        let target = en(&e, 816, "carro");
+        assert!(((target - camera.eye).normalize() - camera.forward).length() < 1e-5);
+    }
+
+    /// SAI-012 AC3: isolated sampling (scene freshly read per call),
+    /// sequential and reordered keep poses and orientation
+    /// (here: shape and bounds, since the model only translates) within the
+    /// declared 1e-6 m tolerance; without trajectories, `resolve_at`
+    /// coincides with v1 `resolve` at any frame.
+    #[test]
+    fn sampling_is_pure_isolated_sequential_and_reordered() {
+        let e = step_scene();
+        e.validate().unwrap();
+        let frames = [
+            0u32, 144, 360, 576, 648, 720, 732, 815, 816, 817, 888, 908, 920, 959,
+        ];
+        let poses = |rs: &[Resolved]| {
+            rs.iter()
+                .map(|r| r.world.to_array())
+                .collect::<Vec<[f32; 3]>>()
+        };
+        // Isolated: each frame reads from a freshly loaded scene.
+        let aislado: Vec<Vec<[f32; 3]>> = frames
+            .iter()
+            .map(|&f| poses(&resolve_at(&step_scene(), f)))
+            .collect();
+        // Sequential: the same scene, frame by frame.
+        let secuencial: Vec<Vec<[f32; 3]>> =
+            frames.iter().map(|&f| poses(&resolve_at(&e, f))).collect();
+        assert_eq!(aislado, secuencial);
+        // Reordered: descending and with interleaved repeats; each
+        // reading must repeat its frame's isolated pose.
+        let por_fotograma: BTreeMap<u32, &Vec<[f32; 3]>> =
+            frames.iter().copied().zip(aislado.iter()).collect();
+        let mut reorden: Vec<u32> = frames.to_vec();
+        reorden.reverse();
+        reorden.extend([816, 0, 816, 576]);
+        for f in reorden {
+            let leida = poses(&resolve_at(&e, f));
+            assert_eq!(&leida, por_fotograma[&f], "F{f} reordenado");
+            // And within declared tolerance, component by component.
+            for (a, b) in leida
+                .iter()
+                .flatten()
+                .zip(por_fotograma[&f].iter().flatten())
+            {
+                assert!((a - b).abs() <= 1e-6, "F{f}: {a} vs {b}");
+            }
+        }
+        // Rigidity: shape and bound size do not change when translating.
+        let base = resolve(&e);
+        for &f in &frames {
+            for (r, b) in resolve_at(&e, f).iter().zip(base.iter()) {
+                assert_eq!(r.id, b.id);
+                assert_eq!((r.form, r.size, r.radius), (b.form, b.size, b.radius));
+                let size = r.bounds();
+                let base_side = b.bounds();
+                for k in 0..3 {
+                    assert!(
+                        ((size.max[k] - size.min[k]) - (base_side.max[k] - base_side.min[k])).abs()
+                            < 1e-6,
+                        "F{f} {} cota {k}",
+                        r.id
+                    );
+                }
+            }
+        }
+        // Without trajectories (v1 example), sampling never moves anything.
+        let plana = scene();
+        let estatica = poses(&resolve(&plana));
+        for f in [0, 576, 816, 959] {
+            assert_eq!(
+                poses(&resolve_at(&plana, f)),
+                estatica,
+                "F{f} sin trayectorias"
+            );
+        }
+    }
+
+    /// SAI-012 AC3: two contradictory keys for a position at the same
+    /// instant are rejected with cause and path; an identical duplicate
+    /// is merged without moving anything. The command samples with `--frame`.
+    #[test]
+    fn two_contradictory_keys_rejected_and_command_samples() {
+        // Contradictory position at F576 for M1.
+        let mut invalid = step_scene();
+        let keys = &mut invalid.instances[0]
+            .trajectory
+            .as_mut()
+            .expect("M1 lleva trayectoria")
+            .keys;
+        let ruta = format!("instances[0].trayectoria.claves[{}].fotograma", keys.len());
+        keys.push(Key {
+            frame: 576,
+            position: [-6.0, -0.3, 5.0],
+            interpolation: Interp::Linear,
+        });
+        let err = invalid.validate().unwrap_err();
+        assert_eq!(err.code, CONTRADICTORY_KEY);
+        assert_eq!(err.path.as_deref(), Some(ruta.as_str()));
+        assert!(
+            err.message.contains("M1") && err.message.contains("576"),
+            "{}",
+            err.message
+        );
+        // Same position with another interpolation also contradicts:
+        // interpolation decides the next stretch.
+        let mut other = step_scene();
+        let keys = &mut other.instances[0]
+            .trajectory
+            .as_mut()
+            .expect("M1 lleva trayectoria")
+            .keys;
+        let duplicada = keys[2].clone();
+        keys.push(Key {
+            interpolation: Interp::Accelerates,
+            ..duplicada
+        });
+        assert_eq!(other.validate().unwrap_err().code, CONTRADICTORY_KEY);
+        // Identical duplicate: valid, and sampling unchanged.
+        let mut duplicate = step_scene();
+        let antes = en(&duplicate, 576, "M1");
+        duplicate.instances[0]
+            .trajectory
+            .as_mut()
+            .expect("M1 lleva trayectoria")
+            .keys
+            .push(Key {
+                frame: 576,
+                position: [-6.0, -0.3, 0.0],
+                interpolation: Interp::Linear,
+            });
+        duplicate.validate().unwrap();
+        assert_eq!(en(&duplicate, 576, "M1"), antes);
+        // Empty trajectory and non-finite key, with their path.
+        let mut empty = step_scene();
+        empty.instances[0].trajectory.as_mut().unwrap().keys.clear();
+        let err = empty.validate().unwrap_err();
+        assert_eq!(err.code, INVALID_SCENE);
+        assert_eq!(err.path.as_deref(), Some("instances[0].trayectoria.claves"));
+        let mut non_finite = step_scene();
+        non_finite.instances[0].trajectory.as_mut().unwrap().keys[1].position[1] = f32::NAN;
+        let err = non_finite.validate().unwrap_err();
+        assert_eq!(err.code, INVALID_DIMENSION);
+        assert_eq!(
+            err.path.as_deref(),
+            Some("instances[0].trayectoria.claves[1].posicion[1]")
+        );
+
+        // The command: --frame fixes the report pose on the world clock;
+        // without it the static pose rules (the cart at origin).
+        let opts = parse(&[
+            "examples/paso-trayectorias.json".into(),
+            "--fotograma=816".into(),
+        ])
+        .unwrap();
+        assert_eq!(opts.frame, Some(816));
+        let informe = run(&opts).unwrap();
+        assert_eq!(informe.frame, Some(816));
+        assert_eq!(informe.counts.instances, 8);
+        assert_eq!(informe.counts.boxes, 5);
+        assert_eq!(informe.counts.spheres, 3);
+        assert_eq!(informe.counts.shapes, 4);
+        assert_eq!(informe.counts.unions, 3);
+        let carro = informe
+            .instances
+            .iter()
+            .find(|i| i.id == "carro")
+            .expect("the cart is in the report");
+        assert!((carro.world[0] + 0.5).abs() < 1e-6, "{}", carro.world[0]);
+        assert!(carro.world[1].abs() < 1e-6 && carro.world[2].abs() < 1e-6);
+        let estatica = parse(&["examples/paso-trayectorias.json".into()]).unwrap();
+        let informe = run(&estatica).unwrap();
+        assert_eq!(informe.frame, None);
+        let carro = informe
+            .instances
+            .iter()
+            .find(|i| i.id == "carro")
+            .expect("the cart is in the report");
+        assert!((carro.world[0] + 11.0).abs() < 1e-6, "{}", carro.world[0]);
+        // Option domain and non-combination with --move.
+        for bad_option in ["--fotograma=-1", "--fotograma=816.5", "--fotograma=x"] {
+            assert!(
+                parse(&["examples/paso-trayectorias.json".into(), bad_option.into()]).is_err(),
+                "should have been rejected {bad_option}"
+            );
+        }
+        assert!(
+            parse(&[
+                "examples/paso-trayectorias.json".into(),
+                "--fotograma=816".into(),
+                "--move=M1=0,0,1".into(),
+            ])
+            .is_err()
+        );
+    }
+
+    /// SAI-012: key declaration order also does not change sampling, and
+    /// outside the declared interval the piece stays at the first or last key.
+    #[test]
+    fn unordered_keys_sample_equal_and_ends_hold() {
+        let mut unordered = step_scene();
+        for inst in &mut unordered.instances {
+            if let Some(trajectory) = &mut inst.trajectory {
+                trajectory.keys.reverse();
+            }
+        }
+        unordered.validate().unwrap();
+        let ordenada = step_scene();
+        for f in [0, 144, 360, 576, 720, 816, 920, 959] {
+            for id in ["M1", "M2", "M3", "seguro", "carro"] {
+                assert_eq!(en(&unordered, f, id), en(&ordenada, f, id), "F{f} {id}");
+            }
+        }
+        // Clamp at the ends of a minimal trajectory.
+        let trajectory = Trajectory {
+            keys: vec![
+                Key {
+                    frame: 100,
+                    position: [0.0, 0.0, 0.0],
+                    interpolation: Interp::Smooth,
+                },
+                Key {
+                    frame: 200,
+                    position: [10.0, 0.0, -4.0],
+                    interpolation: Interp::Linear,
+                },
+            ],
+        };
+        assert_eq!(trajectory.position_at(0), Vec3::ZERO);
+        assert_eq!(trajectory.position_at(100), Vec3::ZERO);
+        // Smooth midpoint: shape(0.5) = 0.5 on both axes.
+        assert!((trajectory.position_at(150) - vec3(5.0, 0.0, -2.0)).length() < 1e-6);
+        assert_eq!(trajectory.position_at(200), vec3(10.0, 0.0, -4.0));
+        assert_eq!(trajectory.position_at(u32::MAX), vec3(10.0, 0.0, -4.0));
+    }
+}

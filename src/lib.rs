@@ -37,9 +37,9 @@
 //!   `[inicio, fin)` (`FrameInterval`); el glosario completo está en
 //!   `docs/dominio.md` y la lectura JSON v1 no cambia.
 //! - [`modulos`]: la escena editable (`Ensamblaje`, `Instance`,
-//!   `Camera`), su validación ([`modulos::Ensamblaje::validate`]) con
+//!   `Camera`), su validación ([`modules::Assembly::validate`]) con
 //!   códigos estables y la resolución de poses
-//!   ([`modulos::resolver`]).
+//!   ([`modules::resolve`]).
 //! - [`planner`]: el encargo de un plano (`Brief`) y su revisión.
 //! - [`scene`]: la geometría de Puerto y el sujeto medible.
 pub mod authorization;
@@ -51,7 +51,7 @@ pub mod guide;
 pub mod lab;
 #[cfg(feature = "mcp")]
 pub mod mcp;
-pub mod modulos;
+pub mod modules;
 pub mod package;
 pub mod planner;
 pub mod processing;

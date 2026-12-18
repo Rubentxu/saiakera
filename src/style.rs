@@ -27,8 +27,8 @@
 //! comparing two manifests marks for re-review only the takes
 //! whose hash changed and their pertinent joins.
 use crate::film::{Film, Shot};
-use crate::modulos::rehearsal::Rehearsal;
-use crate::modulos::{Camera, MontajeError, camara_en, dibujar_con, resolver_en};
+use crate::modules::rehearsal::Rehearsal;
+use crate::modules::{Camera, SceneError, camera_at, draw_with, resolve_at};
 use crate::render::Apariencia;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use jpeg_encoder::{ColorType, Encoder};
@@ -94,7 +94,7 @@ impl StyleError {
             path: Some(path.into()),
         }
     }
-    fn from_assembly(e: &MontajeError) -> Self {
+    fn from_assembly(e: &SceneError) -> Self {
         Self {
             code: IO_ERROR,
             message: e.message.clone(),
@@ -1282,7 +1282,7 @@ fn guide_sample(doc: &Rehearsal, shot: &Shot) -> Result<(u32, Vec<u8>), StyleErr
     } else {
         p.local_frame as f32 / (len - 1) as f32
     };
-    let resolved = resolver_en(&doc.scene, p.world_frame);
+    let resolved = resolve_at(&doc.scene, p.world_frame);
     let camera = &doc
         .cameras
         .iter()
@@ -1290,8 +1290,8 @@ fn guide_sample(doc: &Rehearsal, shot: &Shot) -> Result<(u32, Vec<u8>), StyleErr
         .expect("validate guarantees the camera")
         .camera;
     let resolved_camera =
-        camara_en(camera, &resolved, u).map_err(|e| StyleError::from_assembly(&e))?;
-    let (image, _, _) = dibujar_con(
+        camera_at(camera, &resolved, u).map_err(|e| StyleError::from_assembly(&e))?;
+    let (image, _, _) = draw_with(
         &resolved,
         &resolved_camera,
         &doc.scene.road,

@@ -69,7 +69,7 @@ impl Apariencia {
 
     /// Noche azul con la densidad, semilla e instante dados; el agua va
     /// simplificada por defecto en esta vista.
-    // Superficie para el operador vía `modulos::parse` y para las pruebas.
+    // Superficie para el operador vía `modules::parse` y para las pruebas.
     #[allow(dead_code)]
     pub fn noche(semilla: u64, instante: f32, niebla: f32) -> Self {
         Self {
