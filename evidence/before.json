@@ -1,6 +1,11 @@
 {
-  "base_revision": "8386ff6b486d5d7b8eaba861df49a1a94cb3c9f799ba577f6b563d8aa6f91617",
+  "base_revision": "9b425d0f336cc5e10cd61996a01d49a22465e6424884add52ce55b6244d4a4d1",
   "evaluation": {
+    "cache": {
+      "computed_frames": 120,
+      "rejected_entries": 0,
+      "reused_frames": 0
+    },
     "end_cm": 200,
     "failed_frames": 48,
     "first_failure": [

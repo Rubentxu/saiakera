@@ -13,6 +13,11 @@
   "first_failure_occlusion": null,
   "occluder": "pier",
   "occluder_px": 559217,
+  "cache": {
+    "reused_frames": 0,
+    "computed_frames": 120,
+    "rejected_entries": 0
+  },
   "samples": [
     {
       "frame": 0,
