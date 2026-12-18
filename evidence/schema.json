@@ -216,8 +216,7 @@
         "properties": {
           "local_frame": {
             "description": "Fotograma dentro del plano.",
-            "format": "uint16",
-            "maximum": 65535,
+            "format": "uint32",
             "minimum": 0,
             "type": "integer"
           },
@@ -678,6 +677,27 @@
         ],
         "type": "object"
       },
+      "FrameRate": {
+        "additionalProperties": false,
+        "description": "Tasa de fotogramas racional exacta, en fotogramas por segundo.\n\nEs la superficie nueva de reloj: `24000/1001` se guarda y se lee sin\npasar por un entero ni por un flotante. El `fps` entero de v1 sigue\ndeclarando la aproximación entera para las superficies que aún lo\nconsumen (`guide`, la vista de escena); cuando `frame_rate` está\npresente, manda en todos los tiempos del montaje.",
+        "properties": {
+          "denominator": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "numerator": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "numerator",
+          "denominator"
+        ],
+        "type": "object"
+      },
       "Shot": {
         "additionalProperties": false,
         "description": "Un plano del montaje.",
@@ -691,8 +711,7 @@
           },
           "end": {
             "description": "Último fotograma del plano en el montaje, exclusivo.",
-            "format": "uint16",
-            "maximum": 65535,
+            "format": "uint32",
             "minimum": 0,
             "type": "integer"
           },
@@ -702,8 +721,7 @@
           },
           "start": {
             "description": "Primer fotograma del plano en el montaje.",
-            "format": "uint16",
-            "maximum": 65535,
+            "format": "uint32",
             "minimum": 0,
             "type": "integer"
           },
@@ -751,11 +769,22 @@
         "type": "string"
       },
       "fps": {
-        "description": "Fotogramas por segundo del montaje.",
+        "description": "Fotogramas por segundo del montaje, superficie v1.\n\nLas entradas actuales lo declaran entero y siguen siendo\nválidas tal cual. Una entrada con `frame_rate` puede omitirlo\n(vale 0 y no se serializa) o declarar la aproximación entera\nque las superficies v1 (`guide`, vista) siguen consumiendo; en\nese caso la tasa racional manda en los tiempos del montaje.",
         "format": "uint16",
         "maximum": 65535,
         "minimum": 0,
         "type": "integer"
+      },
+      "frame_rate": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/FrameRate"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Tasa de fotogramas racional exacta, si se declara."
       },
       "rules": {
         "anyOf": [
@@ -790,7 +819,6 @@
     "required": [
       "version",
       "film",
-      "fps",
       "shots"
     ],
     "title": "Film",
@@ -1217,8 +1245,7 @@
         "properties": {
           "local_frame": {
             "description": "Fotograma dentro del plano.",
-            "format": "uint16",
-            "maximum": 65535,
+            "format": "uint32",
             "minimum": 0,
             "type": "integer"
           },
@@ -1298,8 +1325,7 @@
         "description": "Coordinadas de un fotograma: montaje, plano, local y mundo.",
         "properties": {
           "local_frame": {
-            "format": "uint16",
-            "maximum": 65535,
+            "format": "uint32",
             "minimum": 0,
             "type": "integer"
           },
@@ -1520,8 +1546,7 @@
           },
           "local_frame": {
             "description": "Fotograma dentro del plano del primer fallo, si existe.",
-            "format": "uint16",
-            "maximum": 65535,
+            "format": "uint32",
             "minimum": 0,
             "type": [
               "integer",
