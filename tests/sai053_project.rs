@@ -35,12 +35,28 @@ fn copied_binary(scratch: &Path) -> PathBuf {
 }
 
 fn run(binary: &Path, args: &[&str], cwd: &Path, path: Option<&Path>) -> Output {
-    let mut command = Command::new(binary);
-    command.args(args).current_dir(cwd);
-    if let Some(path) = path {
-        command.env("PATH", path);
+    // Executing a binary right after `fs::copy` can intermittently
+    // fail with ETXTBSY when the four tests copy and run in parallel
+    // threads (reproduced at b0e5400, ~1 in 5 full-file runs on
+    // btrfs). Retrying only that spawn error keeps every assertion
+    // below intact: a binary that stays busy still panics.
+    for attempt in 0..20 {
+        let mut command = Command::new(binary);
+        command.args(args).current_dir(cwd);
+        if let Some(path) = path {
+            command.env("PATH", path);
+        }
+        match command.output() {
+            Ok(output) => return output,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 19 =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(error) => panic!("run copied saiakera: {error}"),
+        }
     }
-    command.output().expect("run copied saiakera")
+    unreachable!("the retry loop always returns or panics")
 }
 
 fn stdout_json(output: &Output) -> Value {
