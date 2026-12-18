@@ -15,6 +15,7 @@ use saiakera::mcp;
 use saiakera::modulos;
 use saiakera::package;
 use saiakera::planner;
+use saiakera::processing;
 use saiakera::received;
 use saiakera::render;
 use saiakera::request;
@@ -22,7 +23,6 @@ use saiakera::scene;
 use saiakera::sound;
 use saiakera::style;
 use saiakera::takes;
-use saiakera::tramite;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1961,7 +1961,7 @@ struct TramiteDeclaracion {
     oferta: budget::BudgetOffer,
     comparacion: budget::ComparisonRequest,
     base_revision: String,
-    materiales: Vec<tramite::MaterialDeclarado>,
+    materiales: Vec<processing::DeclaredMaterial>,
     importe: budget::Amount,
     cuenta_destino_id: String,
     vigencia: authorization::Validity,
@@ -1984,20 +1984,23 @@ fn tramite_ruta_resuelta(base: &Path, ruta: &Path) -> PathBuf {
 }
 
 /// Lee la declaración de `tramite ejecutar` y comprueba su
-/// esquema, con el `TramiteError` estructurado (1) si el fichero
+/// esquema, con el `ProcessingError` estructurado (1) si el fichero
 /// no se puede leer o no cumple el contrato.
-fn tramite_leer_declaracion(ruta: &Path) -> Result<TramiteDeclaracion, tramite::TramiteError> {
-    let bytes = leer_bytes_acotado(ruta, MAX_INPUT_BYTES).map_err(|e| tramite::TramiteError {
-        code: if e.code == INPUT_TOO_LARGE {
-            INPUT_TOO_LARGE
-        } else {
-            tramite::INVALID_ARGUMENT
-        },
-        message: e.message,
-        path: Some(ruta.display().to_string()),
-    })?;
-    let texto = String::from_utf8(bytes).map_err(|e| tramite::TramiteError {
-        code: tramite::INVALID_ARGUMENT,
+fn tramite_leer_declaracion(
+    ruta: &Path,
+) -> Result<TramiteDeclaracion, processing::ProcessingError> {
+    let bytes =
+        leer_bytes_acotado(ruta, MAX_INPUT_BYTES).map_err(|e| processing::ProcessingError {
+            code: if e.code == INPUT_TOO_LARGE {
+                INPUT_TOO_LARGE
+            } else {
+                processing::INVALID_ARGUMENT
+            },
+            message: e.message,
+            path: Some(ruta.display().to_string()),
+        })?;
+    let texto = String::from_utf8(bytes).map_err(|e| processing::ProcessingError {
+        code: processing::INVALID_ARGUMENT,
         message: format!(
             "La declaración de trámite {} no es texto UTF-8: {e}",
             ruta.display()
@@ -2005,8 +2008,8 @@ fn tramite_leer_declaracion(ruta: &Path) -> Result<TramiteDeclaracion, tramite::
         path: Some(ruta.display().to_string()),
     })?;
     let declaracion: TramiteDeclaracion =
-        serde_json::from_str(&texto).map_err(|e| tramite::TramiteError {
-            code: tramite::INVALID_ARGUMENT,
+        serde_json::from_str(&texto).map_err(|e| processing::ProcessingError {
+            code: processing::INVALID_ARGUMENT,
             message: format!(
                 "La declaración de trámite {} no cumple el contrato: {e}",
                 ruta.display()
@@ -2014,8 +2017,8 @@ fn tramite_leer_declaracion(ruta: &Path) -> Result<TramiteDeclaracion, tramite::
             path: Some(ruta.display().to_string()),
         })?;
     if declaracion.schema != TRAMITE_DECLARACION_SCHEMA {
-        return Err(tramite::TramiteError {
-            code: tramite::INVALID_ARGUMENT,
+        return Err(processing::ProcessingError {
+            code: processing::INVALID_ARGUMENT,
             message: format!(
                 "El esquema de la declaración es «{}», no «{TRAMITE_DECLARACION_SCHEMA}»",
                 declaracion.schema
@@ -2034,24 +2037,24 @@ fn tramite_entradas(
     declaracion: TramiteDeclaracion,
     base: &Path,
     fecha: &str,
-) -> tramite::EntradasTramite {
-    tramite::EntradasTramite {
-        cliente_id: declaracion.cliente_id.unwrap_or_else(|| "cli".to_string()),
-        fecha: fecha.to_string(),
-        catalogo: declaracion.catalogo,
-        solicitud: declaracion.solicitud,
-        fecha_referencia: fecha.to_string(),
-        oferta: declaracion.oferta,
-        comparacion: declaracion.comparacion,
-        fecha_evaluacion: fecha.to_string(),
+) -> processing::ProcessingInputs {
+    processing::ProcessingInputs {
+        client_id: declaracion.cliente_id.unwrap_or_else(|| "cli".to_string()),
+        date: fecha.to_string(),
+        catalog: declaracion.catalogo,
+        request: declaracion.solicitud,
+        reference_date: fecha.to_string(),
+        offer: declaracion.oferta,
+        comparison: declaracion.comparacion,
+        evaluation_date: fecha.to_string(),
         base_revision: declaracion.base_revision,
-        materiales: declaracion.materiales,
-        importe: declaracion.importe,
-        cuenta_destino_id: declaracion.cuenta_destino_id,
-        vigencia: declaracion.vigencia,
-        permiso_envio: declaracion.permiso_envio,
-        credenciales_declaradas: declaracion.credenciales_declaradas,
-        guia: received::GuideRef {
+        materials: declaracion.materiales,
+        amount: declaracion.importe,
+        destination_account_id: declaracion.cuenta_destino_id,
+        validity: declaracion.vigencia,
+        send_permission: declaracion.permiso_envio,
+        declared_credentials: declaracion.credenciales_declaradas,
+        guide: received::GuideRef {
             clip: tramite_ruta_resuelta(base, &declaracion.guia.clip),
             manifest: declaracion
                 .guia
@@ -2059,8 +2062,8 @@ fn tramite_entradas(
                 .as_ref()
                 .map(|ruta| tramite_ruta_resuelta(base, ruta)),
         },
-        destino_recibida: tramite_ruta_resuelta(base, &declaracion.destino_recibida),
-        procedencia: received::DeclaredProvenance {
+        received_destination: tramite_ruta_resuelta(base, &declaracion.destino_recibida),
+        provenance: received::DeclaredProvenance {
             origin: declaracion.procedencia.origin,
             declared_by: declaracion.procedencia.declared_by,
         },
@@ -2163,20 +2166,20 @@ fn split_tramite(args: &[String]) -> Result<TramiteFlags, Box<dyn Error>> {
 /// hasta el resultado; `pendiente:N` pide N.
 fn proveedor_tramite_programado(
     nombre: &str,
-) -> Result<tramite::RespuestaProgramadaTransporte, Box<dyn Error>> {
+) -> Result<processing::ProgrammedTransportResponse, Box<dyn Error>> {
     match nombre {
-        "ok" => Ok(tramite::RespuestaProgramadaTransporte::ExitoInmediato),
-        "timeout" => Ok(tramite::RespuestaProgramadaTransporte::TimeoutTrasAceptar),
-        "rechazo" => Ok(tramite::RespuestaProgramadaTransporte::RechazoPrevio),
-        "pendiente" => Ok(tramite::RespuestaProgramadaTransporte::Pendiente {
-            consultas_hasta_listo: 2,
+        "ok" => Ok(processing::ProgrammedTransportResponse::ImmediateSuccess),
+        "timeout" => Ok(processing::ProgrammedTransportResponse::TimeoutAfterAcceptance),
+        "rechazo" => Ok(processing::ProgrammedTransportResponse::PriorRejection),
+        "pendiente" => Ok(processing::ProgrammedTransportResponse::Pending {
+            queries_until_ready: 2,
         }),
         otro => match otro.strip_prefix("pendiente:") {
             Some(n) => n
                 .parse::<u32>()
                 .map(
-                    |consultas_hasta_listo| tramite::RespuestaProgramadaTransporte::Pendiente {
-                        consultas_hasta_listo,
+                    |queries_until_ready| processing::ProgrammedTransportResponse::Pending {
+                        queries_until_ready,
                     },
                 )
                 .map_err(|_| {
@@ -3350,8 +3353,8 @@ fn run() -> Result<bool, Box<dyn Error>> {
             "autorizacion_intencion": schemars::schema_for!(authorization::IntentionIdentity),
             "autorizacion_libro": schemars::schema_for!(authorization::SimulatedLedger),
             "autorizacion_informe": schemars::schema_for!(authorization::PublicReport),
-            "tramite_informe": schemars::schema_for!(tramite::InformeTramite),
-            "tramite_estado": schemars::schema_for!(tramite::EstadoPersistido),
+            "tramite_informe": schemars::schema_for!(processing::ProcessingReport),
+            "tramite_estado": schemars::schema_for!(processing::PersistedState),
             "director_note": schemars::schema_for!(DirectorNote),
             "recorded_proposals": schemars::schema_for!(RecordedProposals),
             "note_report": schemars::schema_for!(NoteReport),
@@ -3377,7 +3380,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] | ciego construir ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego compare PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE | estilo preview ENSAYO DECLARACION INFORME.html [--corte=N] | estilo attach ENSAYO DECLARACION MANIFIESTO.json [--corte=N] | estilo compare ANTES.json DESPUES.json | peticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] | recibida importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR [--procedencia-origen=TEXTO] [--procedencia-declara=TEXTO] [--guia-manifiesto=RUTA] | recibida compare GUIA.mp4 REGISTRO_DIR|RECIBIDA.mp4 [--anotacion=FICHERO] [--guia-manifiesto=RUTA] | recibida clasificar REGISTRO_DIR GUIA.mp4 --clase=CLASE [--texto=TEXTO] [--guia-manifiesto=RUTA] | recibida rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] [--guia-manifiesto=RUTA] | recibida visor REGISTRO_DIR GUIA.mp4 INFORME.html [--guia-manifiesto=RUTA] | recibida previo REGISTRO_DIR | montaje construir DECLARACION.json MANIFIESTO.json | montaje sustituir MANIFIESTO.json PLANO FUENTE NUEVO.json [--kind=local|guia|recibida [--identity=ID]] [--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=QUIEN --motivo=TEXTO] | montaje revertir MANIFIESTO.json NUEVO.json | montaje uniones MANIFIESTO.json EXPORTADO.mp4 PLANO | montaje exportar MANIFIESTO.json DESTINO.mp4 | presupuesto OFERTA.json SOLICITUD.json [--fecha=AAAA-MM-DD] | presupuesto --simulada SOLICITUD.json [--fecha=AAAA-MM-DD] | autorizacion abrir DIR --tope=CANT:UNIDAD | autorizacion autorizar DIR INTENCION.json | autorizacion enviar DIR OPERACION [--proveedor=ok|timeout|rechazo] | autorizacion conciliar DIR OPERACION [--resultado=confirmada|rechazada] [--respuesta=ID] | autorizacion cancelar DIR OPERACION --motivo=CODIGO | autorizacion estado DIR [--tope=CANT:UNIDAD] [--fecha=AAAA-MM-DD] [--cliente=ID] | tramite ejecutar TRAMITE_DIR LIBRO_DIR DECLARACION.json --resultado=RESULTADO.mp4 [--proveedor=ok|timeout|rechazo|pendiente[:N]] [--conciliar] [--tope=CANT:UNIDAD] [--fecha=AAAA-MM-DD] | tramite estado TRAMITE_DIR | entorno componer DECLARACION.json DESTINO.mp4 [--fps=NUM/DEN] | entorno exportar INFORME.json DESTINO.mp4\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. Con --at=SEGUNDOS (o --at SEGUNDOS) el comando muestrea la pose articulada de un sujeto GLB y publica por stdout la medida posada como JSON con campos measure, clip, time, marker y joint_positions (0 si se emite; 1 con el GlbError estructurado y stdout vacío si el muestreo se rechaza, sin medida parcial): subconjunto LINEAR y STEP sobre translation/rotation/scale, tolerancia declarada 1e-4 m; CUBICSPLINE, la ruta weights, un canal duplicado o un nodo Matrix animado fallan al muestrear ese clip nombrando recurso y canal. Sin --clip, --at=0 certifica la pose de reposo (clip nulo) y --at mayor que 0 muestrea el primer clip declarado (índice 0), con error si el recurso no declara clips; --clip=N pide ese índice y falla si no existe. --vista=simplificada no admite --at y --clip sin --at también se rechaza; sin --at el comportamiento es el habitual de SAI-026. La silueta rasterizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modulos::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). construir ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; compare PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador.\nestilo asigna aspecto visual declarado sin adelantar la revelación (SAI-029) y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, declaración inválida o guardia anti-spoiler —con su código estable en el JSON de error—). La declaración (saiakera.estilo.v1) lleva un catálogo de imágenes locales con ruta relativa, procedencia declarada, rol (estilo|escena|sujeto), instante declarado en el reloj del montaje si se declara, clasificación (reveladora|no_reveladora; sin declarar queda sin clasificar y marcada para revisión, nunca inferida del nombre de fichero), elementos que debe conservar, y asignaciones a plano, rango de planos o intervalo de fotogramas. El corte por defecto es 576, la frontera F576 de El paso (la misma regla que ciego: frontera exacta de plano; otro ensayo pide --corte alineado). preview ENSAYO DECLARACION INFORME.html escribe en destino nuevo una hoja autónoma lado a lado —guía, muestra real del fotograma central del plano dibujada con su cámara, a la izquierda e imagen de estilo elegida a la derecha, con ID, huella de contenido, procedencia, rol, alcance temporal resuelto y elementos a conservar— marcando POSTERIOR A LA REVELACIÓN toda referencia cuyo instante declarado cae en o tras el corte o declarada reveladora, y REQUIERE REVISIÓN toda sin clasificar; preview no adjunta nada. attach ENSAYO DECLARACION MANIFIESTO.json materializa el manifiesto de estilo (saiakera.estilo-manifest.v1, destino nuevo, sin rutas absolutas) con una toma por plano: huella de cámara intacta al sustituir y huella de toma que incluye las referencias (contenido, rol, clasificación, estado y conservar); si una referencia posterior a la revelación se asigna a un destino que empieza antes del corte, la adjunta se rechaza con spoiler_attachment nombrando referencia y destino y no se publica manifiesto. compare ANTES.json DESPUES.json marca para re-revisión solo las tomas cuya huella cambió y sus uniones pertinentes (como lab --compare), declarando qué cámaras permanecen intactas; sustituir es publicar otra declaración y otro manifiesto sin tocar ensayo, imágenes ni mediciones originales.\npeticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] prepara localmente (SAI-031) el plan de una petición contra el catálogo declarado y publica el RequestPlan JSON por stdout: 0 si el plan se emite, incluidos los veredictos incompatible y sin_verificar como resultado —son datos del plan, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, catálogo o solicitud que no cumplen su contrato, fecha mal formada); nunca 2. La solicitud lleva modo (texto_a_video, imagen_a_video, referencia o edicion), fuente declarada por fotogramas y ritmo racional, resolución objetivo, referencias de movimiento y de aspecto con rol (estilo, escena o sujeto) en campos separados, fotogramas inicial y final pedidos, controles exigidos y política fraccionaria; el catálogo es un documento fechable y sustituible con límites por modo. El plan declara veredicto con motivos, pérdidas de control nombradas, ajuste fraccionario con números antes y después, división ofrecida si la combinación única no cabe y presupuesto en unidades de la operación. --fecha fija la fecha de evaluación de la vigencia del catálogo en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. La preparación es local y sin red: el plan declara siempre efectos con cero cargas y cero generaciones. NOT_RUN: la compatibilidad real con HappyWan no se verifica —el único catálogo ejercitado es el sintético fechado happywan-ref-2026-12— y un catálogo desconocido o fuera de vigencia nunca se anuncia compatible.\nrecibida importa, compara, clasifica y rechaza una toma recibida (SAI-034) y publica el informe JSON por stdout: 0 si la operación se ejecuta —en compare, un primer desvío localizado o el estado pendiente_inspeccion sin anotación son resultados del informe, no errores de ejecución, y jamás un aprobado heredado—; 1 si el uso o la entrada no son válidos, con el código estable del módulo en el JSON de error; nunca 2. importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR copia el clip a un registro nuevo (nunca sobrescribe un destino existente) con identidad y huella propias, la guía enlazada y la procedencia declarada (--procedencia-origen/--procedencia-declara; por defecto la CLI declara «sin-origen-declarado (defecto de la CLI recibida)» y «operador via CLI recibida»: nadie declara un origen concreto en silencio), y medidas contadas decodificando, nunca del nb_frames declarado. compare GUIA.mp4 REGISTRO_DIR [--anotacion=FICHERO] verifica ambas huellas y localiza el primer desvío en ambas escalas (huella gris 48x27, umbral 1.0 y margen de resincronización 0.20 declarados en cada informe); con un fichero .mp4 suelto en lugar del registro compara sin procedencia declarada. clasificar REGISTRO_DIR GUIA.mp4 --clase=desfase_temporal|sujeto_ausente|sujeto_duplicado|camara_distinta|otro [--texto=TEXTO] y rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] (por defecto «rechazo registrado via CLI recibida») recomputan la comparación del registro y escriben solo el registro local (clasificacion.json o rechazo.json con efecto sin_generacion): ningún camino genera una toma nueva. visor REGISTRO_DIR GUIA.mp4 INFORME.html escribe en destino nuevo el visor autónomo lado a lado en el primer desvío, con los instantes adyacentes y la vuelta a la toma anterior; previo REGISTRO_DIR devuelve la guía enlazada por identidad sin mutar nada. La guía se identifica por su MP4 y, si existe junto a él, su manifiesto público <guia>.manifest.json, o el pedido con --guia-manifiesto. NOT_RUN: la pulsación real del visor no la ejerce este comando y no hay detector universal más allá del material sintético demostrado.\npresupuesto OFERTA.json SOLICITUD.json [--fecha=AAAA-MM-DD] | presupuesto --simulada SOLICITUD.json [--fecha=AAAA-MM-DD] compara localmente (SAI-032) el coste de «borrador + sustitución parcial» frente a «pasada completa» sobre una oferta declarada y publica el ComparisonReport JSON por stdout: 0 siempre que el informe se emite —oferta inválida por identidad o caducidad, línea sin cotizar y exceso de límite son datos del informe, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, contrato incumplido, unidades mezcladas, fecha mal formada), con el BudgetError estructurado (code y path) en el JSON de error; nunca 2. La solicitud declara trabajo, secuencia y plano a sustituir, identidad actual a cotejar, gasto previo y reservado con unidad exacta, límite total opcional y escenario elegido; el informe desglosa gasto previo, reservado y máximo adicional por escenario, advierte cuando las calidades finales difieren y, si el límite no alcanza, muestra el exceso exacto con una alternativa local. --simulada usa la oferta simulada de referencia empaquetada sin fichero de oferta; sin --simulada la oferta se lee del fichero local indicado, tal cual fue importada. --fecha fija la fecha de evaluación de la vigencia en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. Todos los importes son cotizaciones simuladas o importadas, jamás cargos: el informe declara siempre naturaleza «cotizacion» y ninguna línea sin cotizar vale cero. La comparación es local y sin red: ningún importe se contrasta con cuentas ni tarifas reales. NOT_RUN: ninguna consulta a proveedores; los valores simulados son datos de prueba, no tarifas.\nmontaje construye el manifiesto de un montaje local, sustituye un único plano y recupera el anterior (SAI-035) sobre la API de modulos::montaje, y publica el informe JSON por stdout: 0 si la operación se ejecuta; 1 si el uso o la entrada no son válidos o el módulo rechaza —una fuente incompatible sin decisión de normalización completa se rechaza con el código normalization_required nombrando cada choque (tasa, geometría o duración, con ambos valores) y no publica manifiesto nuevo—; nunca 2. construir DECLARACION MANIFIESTO mide cada fuente declarada contando fotogramas decodificados (nunca el nb_frames declarado) y publica el manifiesto nuevo (saiakera.montaje.v1): la declaración lleva schema saiakera.montaje-declaracion.v1, id, fps_num/fps_den, width/height, los segmentos en orden con su fuente —kind guia con path e identity, kind local con path, o kind recibida con record, el directorio del registro de recibida— y un sound opcional {{path, marks}}; las rutas relativas se resuelven contra el directorio de la declaración y los intervalos salen del conteo, contiguos desde 0. sustituir MANIFIESTO PLANO FUENTE NUEVO publica la versión siguiente con el plano cambiado y las demás fuentes intactas: FUENTE es un clip local por defecto, un clip de guía con --kind=guia --identity=ID, o el registro recibida con --kind=recibida; si la fuente choca en tasa, geometría o duración, exige la decisión completa --normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion (solo las banderas que cubran cada choque) con --declared-by y --motivo, y la decisión queda registrada con sus números. revertir MANIFIESTO NUEVO publica una versión nueva con el contenido del manifiesto anterior enlazado, verificando su huella. uniones MANIFIESTO EXPORTADO PLANO revisa las uniones del plano en la exportación con el comparador de recibida (huellas 48x27 y umbral declarados en cada informe). exportar MANIFIESTO DESTINO.mp4 publica el MP4 nuevo, verificado contando antes de publicar, y su informe lateral DESTINO.montaje-export.json con reutilizado/recodificado y motivo por segmento; el sonido lateral, si el manifiesto lo tiene, se copia como hermano y nunca se muxa. Ningún destino se sobrescribe y ninguna fuente se escribe. Alcance: cortes directos, sin transiciones (NOT_RUN: el render real de El paso no se ejercita por este comando; la maqueta sintética de las pruebas basta para el cableado).\nautorizacion es el simulador local persistente de autorización, reserva, envío, conciliación y cancelación (SAI-033) sobre la API de autorizacion, y publica el informe público JSON por stdout: 0 si la operación se ejecuta —fondos_insuficientes, permiso_denegado, vigencia_expirada, estado_incierto, operacion_ya_confirmada y estado_no_enviable son resultados con su código en el informe (codigo y mensaje junto a las denegaciones registradas), no errores de ejecución—; 1 si el uso o la entrada no son válidos (suboperación o banderas que no aplican, --tope sin la forma CANTIDAD:UNIDAD, fichero de intención ilegible o fuera de contrato, operación inexistente, libro ilegible o tope distinto del declarado), con el AuthorizationError estructurado (code, message, path) en el JSON de error por stderr; nunca 2. SIN envío real ni red en ningún caso: el proveedor es el doble falso en proceso (FakeProvider) y la respuesta se programa por proceso CLI con --proveedor=ok|timeout|rechazo (sin la bandera, ok); conciliar aplica la respuesta tardía de ese doble —sin --respuesta se re-deriva fake-<operacion>-1, la de su primer envío aceptado, y repetirla es un no-op—. abrir DIR --tope=CANT:UNIDAD crea el libro (autorizacion.json en el directorio declarado) o lo abre si el tope coincide; el resto de suboperaciones lee el tope del libro existente si no se pasa --tope, y sin libro exigen abrir primero. autorizar DIR INTENCION.json reserva el importe de la intención exacta declarada (trabajo, base_revision espejada como dato, identidad cotizada de presupuesto, hashes de material, importe, cuenta opaca y vigencia; el permiso de envío va en la intención y no entra en la identidad): repetir la intención activa devuelve la misma operación (creada:false) y un cambio de intención del mismo trabajo invalida la reserva anterior. cancelar exige --motivo=CODIGO explícito y solo libera desde reservada; la incierta se deniega (estado_incierto): se concilia, no se libera por silencio. --fecha=AAAA-MM-DD fija la fecha de evaluación de la vigencia; sin ella manda la fecha UTC real de la CLI (la API nunca lee el reloj). --cliente=ID declara quién ejecuta (defecto: cli). El informe nunca contiene secretos: la cuenta de destino sale solo como huella opaca:<8hex> y los motivos libres de cancelación no salen; ningún secreto va a stdout ni a los errores. NOT_RUN: ninguna garantía sobre proveedores reales ni respuestas inciertas reales —el doble es un simulador en proceso—; concurrencia serial en proceso sin lock multiproceso (cada operación relee el libro, pero dos procesos CLI simultáneos no se excluyen).\ntramite ejecuta por CLI el trámite completo de una generación autorizada (SAI-036) sobre la API de tramite y publica el InformeTramite JSON por stdout: 0 si el recorrido se ejecuta —incluidas las detenciones nombradas (preparación no compatible, presupuesto inválido, guardián de estilo, autorización denegada, cortafuegos de envío sin permiso o sin credenciales declaradas, rechazo previo del adaptador y caída tras el envío), que son datos del informe con su fase y motivo_detenido, como las denegaciones de autorizacion—; 1 si el uso o la entrada no son válidos (declaración ilegible o fuera de contrato, --proveedor desconocido, libro sin tope, trámite ya existente en el directorio), con el TramiteError estructurado (code, message, path) en el JSON de error por stderr; nunca 2. SIN red ni adaptador real en ningún caso: el transporte es SimuladorTransporte en proceso, programado por proceso con --proveedor=ok|timeout|rechazo|pendiente[:N] (sin la bandera, ok; pendiente sin N son 2 consultas), y el material que el simulador entrega al consultar se declara con --resultado=RUTA.mp4. ejecutar TRAMITE_DIR LIBRO_DIR DECLARACION.json corre en un solo proceso el recorrido entero —preparación contra el catálogo, presupuesto contra la oferta, autorización sobre el libro de autorizacion de LIBRO_DIR (con --tope=CANT:UNIDAD si el libro aún no existe), envío del sobre al simulador, consulta, recepción de la toma y comparación con la guía— porque las entradas declaradas y la memoria del simulador viven solo en proceso; con --conciliar, si el envío quedó incierto (timeout tras aceptar), la CLI aplica en el mismo proceso la conciliación explícita y completa la recepción sin reenviar jamás. estado TRAMITE_DIR reabre el estado persistido (tramite.json) y publica su informe sin mutar nada. La declaración (saiakera.tramite-declaracion.v1) lleva el catálogo y la solicitud de peticion, la oferta y la comparación de presupuesto, los materiales declarados con su clasificación frente a la revelación, el importe exacto a reservar, la cuenta de destino como identificador opaco, la vigencia, el permiso de envío, la bandera de credenciales declaradas (nunca su valor), la guía con su manifiesto opcional y el destino de la recepción con su procedencia; las rutas relativas se resuelven contra el directorio de la declaración. --fecha=AAAA-MM-DD fija la fecha inyectada del trámite (defecto: la UTC real de la CLI; la API nunca lee el reloj). El informe declara siempre naturaleza_ejecucion contrato_simulado, capacidad_remota sin_verificar y adaptador_es_simulador, y la cuenta de destino sale solo como huella opaca:<8hex>: ningún importe es un cargo y ningún secreto va a stdout ni a los errores. NOT_RUN: la capacidad remota queda sin verificar por construcción —no existe adaptador real— y la memoria del simulador no sobrevive a un proceso nuevo, así que tras un reinicio una consulta no encuentra el trabajo y el trámite se detiene sin reenviar en lugar de fingir recuperación; la certificación externa de la API no se expone por este comando.\nentorno reemplaza el entorno conservando el interior (SAI-030) sobre la API de modulos::entorno y publica el informe JSON por stdout: 0 si la operación se ejecuta; 1 si el uso o la declaración no son válidos o el módulo rechaza —mask_duration_mismatch, mask_geometry_mismatch, mask_misaligned, temporal_correspondence_required, invalid_correspondence, destination_exists, external_export_not_authorized… con su código estable en el JSON de error y sin fichero de salida—; nunca 2. componer DECLARACION.json DESTINO.mp4 [--fps=NUM/DEN] publica el clip compuesto sin pérdida y su informe lateral <destino>.entorno.json: la declaración (saiakera.entorno-declaracion.v1) lleva source {{path, origin, declared_by, license opcional {{license, permite_uso_externo, declared_by}}}}, mask, background, output_fps_num/output_fps_den opcionales (ambos o ninguno; sin ellos ni --fps manda la tasa medida de la fuente) y correspondence —tabla declarada {{declared_by, reason, output_fps_num, output_fps_den, entries}}— o correspondence_nearest {{declared_by, reason, output_frames}}, que la CLI genera por tiempo más cercano y pasa declarada al módulo para que la valide; nunca las dos formas a la vez y jamás se remuestrea sin correspondencia. Las rutas relativas de source, mask y background se resuelven contra el directorio de la declaración. Sin licencia registrada la composición local puede hacerse marcada interna, pero exportar se niega: ningún defecto autoriza en silencio y permite_uso_externo solo vale explícito en la declaración. exportar INFORME.json DESTINO.mp4 lee el informe lateral de una composición y, solo si la licencia registrada autoriza el uso externo, copia el compuesto verificado a un destino nuevo citando procedencia y licencia en su informe <destino>.entorno-export.json; sin autorización no crea ni el clip ni su informe. Alcance solo-vídeo: la máscara la proporciona el operador (gris ≥128 es interior conservado), sin segmentación automática ni biometría, y ninguna pista de audio se lee ni se conserva (NOT_RUN audio). Ninguna fuente se abre en escritura y ningún destino se sobrescribe."
+            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] | ciego construir ENSAYO.json DESTINO [--corte=N] [--vista=neutra|noche-azul] | ciego resto ENSAYO.json CUSTODIA.mp4 [--corte=N] [--vista=neutra|noche-azul] | ciego respuesta PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego entregar PAQUETE CUSTODIA.mp4 | ciego compare PAQUETE TEXTO.txt [--instante=TEXTO] [--procedencia-kind=humano|sintetico] [--procedencia-desc=TEXTO] | ciego --validate PAQUETE | estilo preview ENSAYO DECLARACION INFORME.html [--corte=N] | estilo attach ENSAYO DECLARACION MANIFIESTO.json [--corte=N] | estilo compare ANTES.json DESPUES.json | peticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] | recibida importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR [--procedencia-origen=TEXTO] [--procedencia-declara=TEXTO] [--guia-manifiesto=RUTA] | recibida compare GUIA.mp4 REGISTRO_DIR|RECIBIDA.mp4 [--anotacion=FICHERO] [--guia-manifiesto=RUTA] | recibida clasificar REGISTRO_DIR GUIA.mp4 --clase=CLASE [--texto=TEXTO] [--guia-manifiesto=RUTA] | recibida rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] [--guia-manifiesto=RUTA] | recibida visor REGISTRO_DIR GUIA.mp4 INFORME.html [--guia-manifiesto=RUTA] | recibida previo REGISTRO_DIR | montaje construir DECLARACION.json MANIFIESTO.json | montaje sustituir MANIFIESTO.json PLANO FUENTE NUEVO.json [--kind=local|guia|recibida [--identity=ID]] [--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=QUIEN --motivo=TEXTO] | montaje revertir MANIFIESTO.json NUEVO.json | montaje uniones MANIFIESTO.json EXPORTADO.mp4 PLANO | montaje exportar MANIFIESTO.json DESTINO.mp4 | presupuesto OFERTA.json SOLICITUD.json [--fecha=AAAA-MM-DD] | presupuesto --simulada SOLICITUD.json [--fecha=AAAA-MM-DD] | autorizacion abrir DIR --tope=CANT:UNIDAD | autorizacion autorizar DIR INTENCION.json | autorizacion enviar DIR OPERACION [--proveedor=ok|timeout|rechazo] | autorizacion conciliar DIR OPERACION [--resultado=confirmada|rechazada] [--respuesta=ID] | autorizacion cancelar DIR OPERACION --motivo=CODIGO | autorizacion estado DIR [--tope=CANT:UNIDAD] [--fecha=AAAA-MM-DD] [--cliente=ID] | tramite ejecutar TRAMITE_DIR LIBRO_DIR DECLARACION.json --resultado=RESULTADO.mp4 [--proveedor=ok|timeout|rechazo|pendiente[:N]] [--conciliar] [--tope=CANT:UNIDAD] [--fecha=AAAA-MM-DD] | tramite estado TRAMITE_DIR | entorno componer DECLARACION.json DESTINO.mp4 [--fps=NUM/DEN] | entorno exportar INFORME.json DESTINO.mp4\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] [--at=SEGUNDOS [--clip=N]] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. Con --at=SEGUNDOS (o --at SEGUNDOS) el comando muestrea la pose articulada de un sujeto GLB y publica por stdout la medida posada como JSON con campos measure, clip, time, marker y joint_positions (0 si se emite; 1 con el GlbError estructurado y stdout vacío si el muestreo se rechaza, sin medida parcial): subconjunto LINEAR y STEP sobre translation/rotation/scale, tolerancia declarada 1e-4 m; CUBICSPLINE, la ruta weights, un canal duplicado o un nodo Matrix animado fallan al muestrear ese clip nombrando recurso y canal. Sin --clip, --at=0 certifica la pose de reposo (clip nulo) y --at mayor que 0 muestrea el primer clip declarado (índice 0), con error si el recurso no declara clips; --clip=N pide ese índice y falla si no existe. --vista=simplificada no admite --at y --clip sin --at también se rechaza; sin --at el comportamiento es el habitual de SAI-026. La silueta rasterizada del recurso sigue fuera de este comando (NOT_RUN).\nciego ejecuta el protocolo ciego (SAI-017) sobre la API de modulos::ciego y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, entrada inválida o error del protocolo —con su código estable response_required, response_exists, revelation_already_delivered, cut_not_aligned, destination_exists… en el JSON de error—; 2 solo en --validate con valid:false). construir ENSAYO DESTINO escribe un paquete nuevo (nunca sobrescribe) con la primera proyección hasta el corte —por defecto 576, la frontera F576 de El paso (último fotograma F575); otro ensayo pide --corte alineado con su montaje—, las preguntas neutras y el manifiesto neutro; resto ENSAYO CUSTODIA.mp4 genera el resto en custodia fuera del paquete; respuesta PAQUETE TEXTO.txt guarda la respuesta libre sellada con la hora real UTC que inyecta la CLI (la API nunca lee el reloj del sistema) y es inmutable; entregar PAQUETE CUSTODIA.mp4 copia proyeccion02.mp4 al paquete y sella la entrega, pero sin respuesta previa falla con response_required y no copia nada; compare PAQUETE TEXTO.txt guarda la hipótesis posterior tras ver el resto; --validate PAQUETE no admite suboperación ni banderas y comprueba integridad y orden de sellos. --vista elige la apariencia de codificación (neutra por defecto, sin efectos; noche-azul con los defectos de modulos). La procedencia por defecto es sintetico con descripción de demo de la CLI: nadie se declara humano en silencio, humano solo si se pasa --procedencia-kind=humano explícito. La sesión ciega real la ejecuta después una persona sin contexto sobre el paquete verificado; este comando no ejerce de espectador.\nestilo asigna aspecto visual declarado sin adelantar la revelación (SAI-029) y publica el informe JSON por stdout (0 éxito; 1 uso incorrecto, declaración inválida o guardia anti-spoiler —con su código estable en el JSON de error—). La declaración (saiakera.estilo.v1) lleva un catálogo de imágenes locales con ruta relativa, procedencia declarada, rol (estilo|escena|sujeto), instante declarado en el reloj del montaje si se declara, clasificación (reveladora|no_reveladora; sin declarar queda sin clasificar y marcada para revisión, nunca inferida del nombre de fichero), elementos que debe conservar, y asignaciones a plano, rango de planos o intervalo de fotogramas. El corte por defecto es 576, la frontera F576 de El paso (la misma regla que ciego: frontera exacta de plano; otro ensayo pide --corte alineado). preview ENSAYO DECLARACION INFORME.html escribe en destino nuevo una hoja autónoma lado a lado —guía, muestra real del fotograma central del plano dibujada con su cámara, a la izquierda e imagen de estilo elegida a la derecha, con ID, huella de contenido, procedencia, rol, alcance temporal resuelto y elementos a conservar— marcando POSTERIOR A LA REVELACIÓN toda referencia cuyo instante declarado cae en o tras el corte o declarada reveladora, y REQUIERE REVISIÓN toda sin clasificar; preview no adjunta nada. attach ENSAYO DECLARACION MANIFIESTO.json materializa el manifiesto de estilo (saiakera.estilo-manifest.v1, destino nuevo, sin rutas absolutas) con una toma por plano: huella de cámara intacta al sustituir y huella de toma que incluye las referencias (contenido, rol, clasificación, estado y conservar); si una referencia posterior a la revelación se asigna a un destino que empieza antes del corte, la adjunta se rechaza con spoiler_attachment nombrando referencia y destino y no se publica manifiesto. compare ANTES.json DESPUES.json marca para re-revisión solo las tomas cuya huella cambió y sus uniones pertinentes (como lab --compare), declarando qué cámaras permanecen intactas; sustituir es publicar otra declaración y otro manifiesto sin tocar ensayo, imágenes ni mediciones originales.\npeticion CATALOGO.json SOLICITUD.json [--fecha=AAAA-MM-DD] prepara localmente (SAI-031) el plan de una petición contra el catálogo declarado y publica el RequestPlan JSON por stdout: 0 si el plan se emite, incluidos los veredictos incompatible y sin_verificar como resultado —son datos del plan, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, catálogo o solicitud que no cumplen su contrato, fecha mal formada); nunca 2. La solicitud lleva modo (texto_a_video, imagen_a_video, referencia o edicion), fuente declarada por fotogramas y ritmo racional, resolución objetivo, referencias de movimiento y de aspecto con rol (estilo, escena o sujeto) en campos separados, fotogramas inicial y final pedidos, controles exigidos y política fraccionaria; el catálogo es un documento fechable y sustituible con límites por modo. El plan declara veredicto con motivos, pérdidas de control nombradas, ajuste fraccionario con números antes y después, división ofrecida si la combinación única no cabe y presupuesto en unidades de la operación. --fecha fija la fecha de evaluación de la vigencia del catálogo en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. La preparación es local y sin red: el plan declara siempre efectos con cero cargas y cero generaciones. NOT_RUN: la compatibilidad real con HappyWan no se verifica —el único catálogo ejercitado es el sintético fechado happywan-ref-2026-12— y un catálogo desconocido o fuera de vigencia nunca se anuncia compatible.\nrecibida importa, compara, clasifica y rechaza una toma recibida (SAI-034) y publica el informe JSON por stdout: 0 si la operación se ejecuta —en compare, un primer desvío localizado o el estado pendiente_inspeccion sin anotación son resultados del informe, no errores de ejecución, y jamás un aprobado heredado—; 1 si el uso o la entrada no son válidos, con el código estable del módulo en el JSON de error; nunca 2. importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR copia el clip a un registro nuevo (nunca sobrescribe un destino existente) con identidad y huella propias, la guía enlazada y la procedencia declarada (--procedencia-origen/--procedencia-declara; por defecto la CLI declara «sin-origen-declarado (defecto de la CLI recibida)» y «operador via CLI recibida»: nadie declara un origen concreto en silencio), y medidas contadas decodificando, nunca del nb_frames declarado. compare GUIA.mp4 REGISTRO_DIR [--anotacion=FICHERO] verifica ambas huellas y localiza el primer desvío en ambas escalas (huella gris 48x27, umbral 1.0 y margen de resincronización 0.20 declarados en cada informe); con un fichero .mp4 suelto en lugar del registro compara sin procedencia declarada. clasificar REGISTRO_DIR GUIA.mp4 --clase=desfase_temporal|sujeto_ausente|sujeto_duplicado|camara_distinta|otro [--texto=TEXTO] y rechazar REGISTRO_DIR GUIA.mp4 [--motivo=TEXTO] (por defecto «rechazo registrado via CLI recibida») recomputan la comparación del registro y escriben solo el registro local (clasificacion.json o rechazo.json con efecto sin_generacion): ningún camino genera una toma nueva. visor REGISTRO_DIR GUIA.mp4 INFORME.html escribe en destino nuevo el visor autónomo lado a lado en el primer desvío, con los instantes adyacentes y la vuelta a la toma anterior; previo REGISTRO_DIR devuelve la guía enlazada por identidad sin mutar nada. La guía se identifica por su MP4 y, si existe junto a él, su manifiesto público <guia>.manifest.json, o el pedido con --guia-manifiesto. NOT_RUN: la pulsación real del visor no la ejerce este comando y no hay detector universal más allá del material sintético demostrado.\npresupuesto OFERTA.json SOLICITUD.json [--fecha=AAAA-MM-DD] | presupuesto --simulada SOLICITUD.json [--fecha=AAAA-MM-DD] compara localmente (SAI-032) el coste de «borrador + sustitución parcial» frente a «pasada completa» sobre una oferta declarada y publica el ComparisonReport JSON por stdout: 0 siempre que el informe se emite —oferta inválida por identidad o caducidad, línea sin cotizar y exceso de límite son datos del informe, no errores de ejecución—; 1 si el uso o la entrada no son válidos (ficheros ilegibles, JSON roto, contrato incumplido, unidades mezcladas, fecha mal formada), con el BudgetError estructurado (code y path) en el JSON de error; nunca 2. La solicitud declara trabajo, secuencia y plano a sustituir, identidad actual a cotejar, gasto previo y reservado con unidad exacta, límite total opcional y escenario elegido; el informe desglosa gasto previo, reservado y máximo adicional por escenario, advierte cuando las calidades finales difieren y, si el límite no alcanza, muestra el exceso exacto con una alternativa local. --simulada usa la oferta simulada de referencia empaquetada sin fichero de oferta; sin --simulada la oferta se lee del fichero local indicado, tal cual fue importada. --fecha fija la fecha de evaluación de la vigencia en forma AAAA-MM-DD; sin ella, la fecha UTC real de la CLI. Todos los importes son cotizaciones simuladas o importadas, jamás cargos: el informe declara siempre naturaleza «cotizacion» y ninguna línea sin cotizar vale cero. La comparación es local y sin red: ningún importe se contrasta con cuentas ni tarifas reales. NOT_RUN: ninguna consulta a proveedores; los valores simulados son datos de prueba, no tarifas.\nmontaje construye el manifiesto de un montaje local, sustituye un único plano y recupera el anterior (SAI-035) sobre la API de modulos::montaje, y publica el informe JSON por stdout: 0 si la operación se ejecuta; 1 si el uso o la entrada no son válidos o el módulo rechaza —una fuente incompatible sin decisión de normalización completa se rechaza con el código normalization_required nombrando cada choque (tasa, geometría o duración, con ambos valores) y no publica manifiesto nuevo—; nunca 2. construir DECLARACION MANIFIESTO mide cada fuente declarada contando fotogramas decodificados (nunca el nb_frames declarado) y publica el manifiesto nuevo (saiakera.montaje.v1): la declaración lleva schema saiakera.montaje-declaracion.v1, id, fps_num/fps_den, width/height, los segmentos en orden con su fuente —kind guia con path e identity, kind local con path, o kind recibida con record, el directorio del registro de recibida— y un sound opcional {{path, marks}}; las rutas relativas se resuelven contra el directorio de la declaración y los intervalos salen del conteo, contiguos desde 0. sustituir MANIFIESTO PLANO FUENTE NUEVO publica la versión siguiente con el plano cambiado y las demás fuentes intactas: FUENTE es un clip local por defecto, un clip de guía con --kind=guia --identity=ID, o el registro recibida con --kind=recibida; si la fuente choca en tasa, geometría o duración, exige la decisión completa --normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion (solo las banderas que cubran cada choque) con --declared-by y --motivo, y la decisión queda registrada con sus números. revertir MANIFIESTO NUEVO publica una versión nueva con el contenido del manifiesto anterior enlazado, verificando su huella. uniones MANIFIESTO EXPORTADO PLANO revisa las uniones del plano en la exportación con el comparador de recibida (huellas 48x27 y umbral declarados en cada informe). exportar MANIFIESTO DESTINO.mp4 publica el MP4 nuevo, verificado contando antes de publicar, y su informe lateral DESTINO.montaje-export.json con reutilizado/recodificado y motivo por segmento; el sonido lateral, si el manifiesto lo tiene, se copia como hermano y nunca se muxa. Ningún destino se sobrescribe y ninguna fuente se escribe. Alcance: cortes directos, sin transiciones (NOT_RUN: el render real de El paso no se ejercita por este comando; la maqueta sintética de las pruebas basta para el cableado).\nautorizacion es el simulador local persistente de autorización, reserva, envío, conciliación y cancelación (SAI-033) sobre la API de autorizacion, y publica el informe público JSON por stdout: 0 si la operación se ejecuta —fondos_insuficientes, permiso_denegado, vigencia_expirada, estado_incierto, operacion_ya_confirmada y estado_no_enviable son resultados con su código en el informe (codigo y mensaje junto a las denegaciones registradas), no errores de ejecución—; 1 si el uso o la entrada no son válidos (suboperación o banderas que no aplican, --tope sin la forma CANTIDAD:UNIDAD, fichero de intención ilegible o fuera de contrato, operación inexistente, libro ilegible o tope distinto del declarado), con el AuthorizationError estructurado (code, message, path) en el JSON de error por stderr; nunca 2. SIN envío real ni red en ningún caso: el proveedor es el doble falso en proceso (FakeProvider) y la respuesta se programa por proceso CLI con --proveedor=ok|timeout|rechazo (sin la bandera, ok); conciliar aplica la respuesta tardía de ese doble —sin --respuesta se re-deriva fake-<operacion>-1, la de su primer envío aceptado, y repetirla es un no-op—. abrir DIR --tope=CANT:UNIDAD crea el libro (autorizacion.json en el directorio declarado) o lo abre si el tope coincide; el resto de suboperaciones lee el tope del libro existente si no se pasa --tope, y sin libro exigen abrir primero. autorizar DIR INTENCION.json reserva el importe de la intención exacta declarada (trabajo, base_revision espejada como dato, identidad cotizada de presupuesto, hashes de material, importe, cuenta opaca y vigencia; el permiso de envío va en la intención y no entra en la identidad): repetir la intención activa devuelve la misma operación (creada:false) y un cambio de intención del mismo trabajo invalida la reserva anterior. cancelar exige --motivo=CODIGO explícito y solo libera desde reservada; la incierta se deniega (estado_incierto): se concilia, no se libera por silencio. --fecha=AAAA-MM-DD fija la fecha de evaluación de la vigencia; sin ella manda la fecha UTC real de la CLI (la API nunca lee el reloj). --cliente=ID declara quién ejecuta (defecto: cli). El informe nunca contiene secretos: la cuenta de destino sale solo como huella opaca:<8hex> y los motivos libres de cancelación no salen; ningún secreto va a stdout ni a los errores. NOT_RUN: ninguna garantía sobre proveedores reales ni respuestas inciertas reales —el doble es un simulador en proceso—; concurrencia serial en proceso sin lock multiproceso (cada operación relee el libro, pero dos procesos CLI simultáneos no se excluyen).\ntramite ejecuta por CLI el trámite completo de una generación autorizada (SAI-036) sobre la API de tramite y publica el ProcessingReport JSON por stdout: 0 si el recorrido se ejecuta —incluidas las detenciones nombradas (preparación no compatible, presupuesto inválido, guardián de estilo, autorización denegada, cortafuegos de envío sin permiso o sin credenciales declaradas, rechazo previo del adaptador y caída tras el envío), que son datos del informe con su fase y motivo_detenido, como las denegaciones de autorizacion—; 1 si el uso o la entrada no son válidos (declaración ilegible o fuera de contrato, --proveedor desconocido, libro sin tope, trámite ya existente en el directorio), con el ProcessingError estructurado (code, message, path) en el JSON de error por stderr; nunca 2. SIN red ni adaptador real en ningún caso: el transporte es TransportSimulator en proceso, programado por proceso con --proveedor=ok|timeout|rechazo|pendiente[:N] (sin la bandera, ok; pendiente sin N son 2 consultas), y el material que el simulador entrega al consultar se declara con --resultado=RUTA.mp4. ejecutar TRAMITE_DIR LIBRO_DIR DECLARACION.json corre en un solo proceso el recorrido entero —preparación contra el catálogo, presupuesto contra la oferta, autorización sobre el libro de autorizacion de LIBRO_DIR (con --tope=CANT:UNIDAD si el libro aún no existe), envío del sobre al simulador, consulta, recepción de la toma y comparación con la guía— porque las entradas declaradas y la memoria del simulador viven solo en proceso; con --conciliar, si el envío quedó incierto (timeout tras aceptar), la CLI aplica en el mismo proceso la conciliación explícita y completa la recepción sin reenviar jamás. estado TRAMITE_DIR reabre el estado persistido (tramite.json) y publica su informe sin mutar nada. La declaración (saiakera.tramite-declaracion.v1) lleva el catálogo y la solicitud de peticion, la oferta y la comparación de presupuesto, los materiales declarados con su clasificación frente a la revelación, el importe exacto a reservar, la cuenta de destino como identificador opaco, la vigencia, el permiso de envío, la bandera de credenciales declaradas (nunca su valor), la guía con su manifiesto opcional y el destino de la recepción con su procedencia; las rutas relativas se resuelven contra el directorio de la declaración. --fecha=AAAA-MM-DD fija la fecha inyectada del trámite (defecto: la UTC real de la CLI; la API nunca lee el reloj). El informe declara siempre naturaleza_ejecucion contrato_simulado, capacidad_remota sin_verificar y adaptador_es_simulador, y la cuenta de destino sale solo como huella opaca:<8hex>: ningún importe es un cargo y ningún secreto va a stdout ni a los errores. NOT_RUN: la capacidad remota queda sin verificar por construcción —no existe adaptador real— y la memoria del simulador no sobrevive a un proceso nuevo, así que tras un reinicio una consulta no encuentra el trabajo y el trámite se detiene sin reenviar en lugar de fingir recuperación; la certificación externa de la API no se expone por este comando.\nentorno reemplaza el entorno conservando el interior (SAI-030) sobre la API de modulos::entorno y publica el informe JSON por stdout: 0 si la operación se ejecuta; 1 si el uso o la declaración no son válidos o el módulo rechaza —mask_duration_mismatch, mask_geometry_mismatch, mask_misaligned, temporal_correspondence_required, invalid_correspondence, destination_exists, external_export_not_authorized… con su código estable en el JSON de error y sin fichero de salida—; nunca 2. componer DECLARACION.json DESTINO.mp4 [--fps=NUM/DEN] publica el clip compuesto sin pérdida y su informe lateral <destino>.entorno.json: la declaración (saiakera.entorno-declaracion.v1) lleva source {{path, origin, declared_by, license opcional {{license, permite_uso_externo, declared_by}}}}, mask, background, output_fps_num/output_fps_den opcionales (ambos o ninguno; sin ellos ni --fps manda la tasa medida de la fuente) y correspondence —tabla declarada {{declared_by, reason, output_fps_num, output_fps_den, entries}}— o correspondence_nearest {{declared_by, reason, output_frames}}, que la CLI genera por tiempo más cercano y pasa declarada al módulo para que la valide; nunca las dos formas a la vez y jamás se remuestrea sin correspondencia. Las rutas relativas de source, mask y background se resuelven contra el directorio de la declaración. Sin licencia registrada la composición local puede hacerse marcada interna, pero exportar se niega: ningún defecto autoriza en silencio y permite_uso_externo solo vale explícito en la declaración. exportar INFORME.json DESTINO.mp4 lee el informe lateral de una composición y, solo si la licencia registrada autoriza el uso externo, copia el compuesto verificado a un destino nuevo citando procedencia y licencia en su informe <destino>.entorno-export.json; sin autorización no crea ni el clip ni su informe. Alcance solo-vídeo: la máscara la proporciona el operador (gris ≥128 es interior conservado), sin segmentación automática ni biometría, y ninguna pista de audio se lee ni se conserva (NOT_RUN audio). Ninguna fuente se abre en escritura y ningún destino se sobrescribe."
         );
         return Ok(true);
     }
@@ -4054,7 +4057,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if command == "tramite" {
         // SAI-036: trámite completo de una generación autorizada
-        // sobre la API de `tramite`, con `SimuladorTransporte` como
+        // sobre la API de `tramite`, con `TransportSimulator` como
         // único adaptador. SIN red ni envío real en ningún caso:
         // la respuesta del simulador se programa por proceso con
         // --proveedor y el material que entrega se declara con
@@ -4067,7 +4070,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         // `autorizacion`—; 1 si el uso o la entrada no son válidos
         // (declaración ilegible o fuera de contrato, --proveedor
         // desconocido, libro sin tope, trámite ya existente), con
-        // el TramiteError estructurado (code, message, path) en el
+        // el ProcessingError estructurado (code, message, path) en el
         // JSON de error por stderr; nunca 2. `ejecutar` corre en
         // un solo proceso (preparación → presupuesto →
         // autorización sobre el libro de LIBRO_DIR → envío →
@@ -4113,21 +4116,21 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 let declaracion = tramite_leer_declaracion(declaracion_ruta)?;
                 let fecha = flags.fecha.clone().unwrap_or_else(hoy_utc_aaaa_mm_dd);
                 let entradas = tramite_entradas(declaracion, &base, &fecha);
-                let mut simulador = tramite::SimuladorTransporte::nuevo();
-                simulador.programar(proveedor_tramite_programado(
+                let mut simulador = processing::TransportSimulator::new();
+                simulador.schedule(proveedor_tramite_programado(
                     flags.proveedor.as_deref().unwrap_or("ok"),
                 )?);
-                simulador.resultado_para_proximo_envio(resultado.clone());
-                let mut tramite = tramite::Tramite::nuevo(Path::new(&pos[1]), entradas)?;
+                simulador.next_send_result(resultado.clone());
+                let mut tramite = processing::Processing::new(Path::new(&pos[1]), entradas)?;
                 let mut informe =
-                    tramite.ejecutar_completo(&almacen, &mut simulador, TRAMITE_MAX_CONSULTAS)?;
-                if flags.conciliar && informe.fase == tramite::FASE_ENVIADA_INCIERTA {
-                    match tramite.conciliar_explicita(&almacen, &mut simulador) {
+                    tramite.run_full(&almacen, &mut simulador, TRAMITE_MAX_CONSULTAS)?;
+                if flags.conciliar && informe.phase == processing::PHASE_SENT_UNCERTAIN {
+                    match tramite.reconcile_explicitly(&almacen, &mut simulador) {
                         Ok(_) => {
-                            informe = tramite.recibir_y_comparar()?;
+                            informe = tramite.receive_and_compare()?;
                         }
                         Err(e) if e.code == authorization::UNCERTAIN_STATE => {
-                            informe = tramite.informe();
+                            informe = tramite.report();
                         }
                         Err(e) => return Err(Box::new(e)),
                     }
@@ -4138,8 +4141,8 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 if pos.len() != 2 {
                     return Err(uso.into());
                 }
-                let tramite = tramite::Tramite::abrir(Path::new(&pos[1]))?;
-                emit(tramite.informe())?;
+                let tramite = processing::Processing::open(Path::new(&pos[1]))?;
+                emit(tramite.report())?;
             }
             _ => return Err(uso.into()),
         }
@@ -4621,7 +4624,7 @@ fn main() -> std::process::ExitCode {
                                                                             None => {
                                                                                 match e.downcast_ref::<authorization::AuthorizationError>() {
 Some(a) => json!({"code": a.code, "message": a.message, "path": a.path}),
-None => match e.downcast_ref::<tramite::TramiteError>() {
+None => match e.downcast_ref::<processing::ProcessingError>() {
 Some(t) => json!(t),
 None => match e.downcast_ref::<modulos::entorno::EntornoError>() {
 Some(en) => json!(en),
@@ -7570,12 +7573,12 @@ mod tramite_wiring_tests {
     // vive en target/test-state-sai036/… del worktree.
     use super::authorization::Validity;
     use super::budget::{Amount, ComparisonRequest, Concept, Scenario};
+    use super::processing::{DeclaredMaterial, ProgrammedTransportResponse};
     use super::request::{
         AspectReference, Control, DeclaredDuration, FractionPolicy, Mode, MotionReference, Rate,
         Resolution as ResolucionPeticion,
     };
     use super::style::{Classification, Role};
-    use super::tramite::{MaterialDeclarado, RespuestaProgramadaTransporte};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
@@ -7710,17 +7713,17 @@ mod tramite_wiring_tests {
             },
             base_revision: "revision-puerto-v1".to_string(),
             materiales: vec![
-                MaterialDeclarado {
-                    identificador: "guia-movimiento-paso".to_string(),
+                DeclaredMaterial {
+                    identifier: "guia-movimiento-paso".to_string(),
                     blake3_hex: hash_de("material-guia-movimiento-paso"),
-                    tamano_bytes: 2048,
-                    clasificacion: Classification::NonRevealing,
+                    size_bytes: 2048,
+                    classification: Classification::NonRevealing,
                 },
-                MaterialDeclarado {
-                    identificador: "aspecto-puerto-escena".to_string(),
+                DeclaredMaterial {
+                    identifier: "aspecto-puerto-escena".to_string(),
                     blake3_hex: hash_de("material-aspecto-puerto-escena"),
-                    tamano_bytes: 1024,
-                    clasificacion: Classification::Unclassified,
+                    size_bytes: 1024,
+                    classification: Classification::Unclassified,
                 },
             ],
             importe,
@@ -7752,7 +7755,7 @@ mod tramite_wiring_tests {
     fn entradas_desde(
         dir: &Path,
         declaracion: super::TramiteDeclaracion,
-    ) -> super::tramite::EntradasTramite {
+    ) -> super::processing::ProcessingInputs {
         super::tramite_entradas(declaracion, dir, FECHA)
     }
     #[test]
@@ -7808,26 +7811,26 @@ mod tramite_wiring_tests {
     fn cableado_proveedor_programa_el_simulador_por_proceso() {
         assert_eq!(
             super::proveedor_tramite_programado("ok").unwrap(),
-            RespuestaProgramadaTransporte::ExitoInmediato
+            ProgrammedTransportResponse::ImmediateSuccess
         );
         assert_eq!(
             super::proveedor_tramite_programado("timeout").unwrap(),
-            RespuestaProgramadaTransporte::TimeoutTrasAceptar
+            ProgrammedTransportResponse::TimeoutAfterAcceptance
         );
         assert_eq!(
             super::proveedor_tramite_programado("rechazo").unwrap(),
-            RespuestaProgramadaTransporte::RechazoPrevio
+            ProgrammedTransportResponse::PriorRejection
         );
         assert_eq!(
             super::proveedor_tramite_programado("pendiente").unwrap(),
-            RespuestaProgramadaTransporte::Pendiente {
-                consultas_hasta_listo: 2
+            ProgrammedTransportResponse::Pending {
+                queries_until_ready: 2
             }
         );
         assert_eq!(
             super::proveedor_tramite_programado("pendiente:5").unwrap(),
-            RespuestaProgramadaTransporte::Pendiente {
-                consultas_hasta_listo: 5
+            ProgrammedTransportResponse::Pending {
+                queries_until_ready: 5
             }
         );
         assert!(super::proveedor_tramite_programado("inventado").is_err());
@@ -7840,20 +7843,20 @@ mod tramite_wiring_tests {
         let ruta = escribir_declaracion(&dir, &declaracion());
         let leida = super::tramite_leer_declaracion(&ruta).expect("declaración válida");
         let entradas = entradas_desde(&dir, leida);
-        assert_eq!(entradas.cliente_id, "cli");
-        assert_eq!(entradas.fecha, FECHA);
-        assert_eq!(entradas.fecha_referencia, FECHA);
-        assert_eq!(entradas.fecha_evaluacion, FECHA);
-        assert_eq!(entradas.guia.clip, dir.join("guia.mp4"));
-        assert_eq!(entradas.destino_recibida, dir.join("registro-recibida"));
-        assert_eq!(entradas.materiales.len(), 2);
+        assert_eq!(entradas.client_id, "cli");
+        assert_eq!(entradas.date, FECHA);
+        assert_eq!(entradas.reference_date, FECHA);
+        assert_eq!(entradas.evaluation_date, FECHA);
+        assert_eq!(entradas.guide.clip, dir.join("guia.mp4"));
+        assert_eq!(entradas.received_destination, dir.join("registro-recibida"));
+        assert_eq!(entradas.materials.len(), 2);
 
         let mut mala = declaracion();
         mala.schema = "saiakera.otra-declaracion.v9".to_string();
         let ruta_mala = escribir_declaracion(&dir, &mala);
         let error =
             super::tramite_leer_declaracion(&ruta_mala).expect_err("esquema ajeno rechazado");
-        assert_eq!(error.code, super::tramite::INVALID_ARGUMENT);
+        assert_eq!(error.code, super::processing::INVALID_ARGUMENT);
     }
 
     fn almacen_cableado(dir: &Path) -> super::authorization::AuthorizationStore {
@@ -7867,11 +7870,11 @@ mod tramite_wiring_tests {
     fn simulador_cableado(
         nombre: &str,
         resultado: Option<&Path>,
-    ) -> super::tramite::SimuladorTransporte {
-        let mut simulador = super::tramite::SimuladorTransporte::nuevo();
-        simulador.programar(super::proveedor_tramite_programado(nombre).unwrap());
+    ) -> super::processing::TransportSimulator {
+        let mut simulador = super::processing::TransportSimulator::new();
+        simulador.schedule(super::proveedor_tramite_programado(nombre).unwrap());
         if let Some(ruta) = resultado {
-            simulador.resultado_para_proximo_envio(ruta.to_path_buf());
+            simulador.next_send_result(ruta.to_path_buf());
         }
         simulador
     }
@@ -7889,42 +7892,46 @@ mod tramite_wiring_tests {
         let almacen = almacen_cableado(&dir);
         let mut simulador = simulador_cableado("ok", Some(&resultado));
         let mut tramite =
-            super::tramite::Tramite::nuevo(dir.join("tramite"), entradas_desde(&dir, leida))
+            super::processing::Processing::new(dir.join("tramite"), entradas_desde(&dir, leida))
                 .unwrap();
         let informe = tramite
-            .ejecutar_completo(&almacen, &mut simulador, super::TRAMITE_MAX_CONSULTAS)
+            .run_full(&almacen, &mut simulador, super::TRAMITE_MAX_CONSULTAS)
             .unwrap();
-        assert_eq!(informe.fase, super::tramite::FASE_COMPARADA, "{informe:?}");
         assert_eq!(
-            informe.naturaleza_ejecucion,
-            super::tramite::NaturalezaEjecucion::ContratoSimulado
+            informe.phase,
+            super::processing::PHASE_COMPARED,
+            "{informe:?}"
         );
         assert_eq!(
-            informe.capacidad_remota,
-            super::tramite::CapacidadRemota::SinVerificar
+            informe.execution_nature,
+            super::processing::ExecutionNature::SimulatedContract
         );
-        assert!(informe.adaptador_es_simulador);
-        assert_eq!(informe.cargas_transporte, 1);
-        assert_eq!(informe.generaciones_transporte, 1);
-        assert_eq!(simulador.cargas(), 1);
-        assert_eq!(simulador.generaciones(), 1);
-        let sobre = informe.sobre_enviado.as_ref().expect("sobre enviado");
         assert_eq!(
-            Some(&sobre.operacion_id),
-            informe.autorizacion.operacion_id.as_ref()
+            informe.remote_capability,
+            super::processing::RemoteCapability::Unverified
         );
-        assert!(informe.recibida_identity.is_some());
-        assert_eq!(informe.primer_desvio, None);
+        assert!(informe.adapter_is_simulator);
+        assert_eq!(informe.transport_uploads, 1);
+        assert_eq!(informe.transport_generations, 1);
+        assert_eq!(simulador.uploads(), 1);
+        assert_eq!(simulador.generations(), 1);
+        let sobre = informe.sent_envelope.as_ref().expect("sobre enviado");
+        assert_eq!(
+            Some(&sobre.operation_id),
+            informe.authorization.operation_id.as_ref()
+        );
+        assert!(informe.received_identity.is_some());
+        assert_eq!(informe.first_deviation, None);
         let texto = serde_json::to_string(&informe).unwrap();
         assert!(!texto.contains("cuenta-tesoro-42"), "{texto}");
         assert!(
             informe
-                .autorizacion
-                .cuenta_destino_ref
+                .authorization
+                .destination_account_ref
                 .starts_with("opaca:")
         );
         assert_eq!(
-            informe.autorizacion.cuenta_destino_ref.len(),
+            informe.authorization.destination_account_ref.len(),
             "opaca:".len() + 8
         );
     }
@@ -7939,25 +7946,25 @@ mod tramite_wiring_tests {
         let almacen = almacen_cableado(&dir);
         let mut simulador = simulador_cableado("ok", None);
         let mut tramite =
-            super::tramite::Tramite::nuevo(dir.join("tramite"), entradas_desde(&dir, leida))
+            super::processing::Processing::new(dir.join("tramite"), entradas_desde(&dir, leida))
                 .unwrap();
         let informe = tramite
-            .ejecutar_completo(&almacen, &mut simulador, super::TRAMITE_MAX_CONSULTAS)
+            .run_full(&almacen, &mut simulador, super::TRAMITE_MAX_CONSULTAS)
             .unwrap();
         assert_eq!(
-            informe.fase,
-            super::tramite::FASE_DETENIDA_ENVIO,
+            informe.phase,
+            super::processing::PHASE_STOPPED_SEND,
             "{informe:?}"
         );
         assert_eq!(
-            informe.motivo_detenido.as_deref(),
+            informe.stop_reason.as_deref(),
             Some(super::authorization::PERMISSION_DENIED)
         );
-        assert_eq!(informe.cargas_transporte, 0);
-        assert_eq!(informe.generaciones_transporte, 0);
-        assert_eq!(simulador.cargas(), 0);
-        assert_eq!(simulador.generaciones(), 0);
-        assert_eq!(simulador.envios().len(), 0);
+        assert_eq!(informe.transport_uploads, 0);
+        assert_eq!(informe.transport_generations, 0);
+        assert_eq!(simulador.uploads(), 0);
+        assert_eq!(simulador.generations(), 0);
+        assert_eq!(simulador.sends().len(), 0);
     }
 
     #[test]
@@ -7974,31 +7981,39 @@ mod tramite_wiring_tests {
         let almacen = almacen_cableado(&dir);
         let mut simulador = simulador_cableado("timeout", Some(&resultado));
         let mut tramite =
-            super::tramite::Tramite::nuevo(dir.join("tramite"), entradas_desde(&dir, leida))
+            super::processing::Processing::new(dir.join("tramite"), entradas_desde(&dir, leida))
                 .unwrap();
         let informe = tramite
-            .ejecutar_completo(&almacen, &mut simulador, super::TRAMITE_MAX_CONSULTAS)
+            .run_full(&almacen, &mut simulador, super::TRAMITE_MAX_CONSULTAS)
             .unwrap();
         assert_eq!(
-            informe.fase,
-            super::tramite::FASE_ENVIADA_INCIERTA,
+            informe.phase,
+            super::processing::PHASE_SENT_UNCERTAIN,
             "{informe:?}"
         );
-        assert!(informe.exige_conciliacion);
-        assert_eq!(simulador.cargas(), 1);
+        assert!(informe.requires_reconciliation);
+        assert_eq!(simulador.uploads(), 1);
         let reenvio = tramite
-            .enviar(&almacen, &mut simulador)
+            .send(&almacen, &mut simulador)
             .expect_err("reenviar tras aceptar se deniega");
-        assert_eq!(reenvio.code, super::tramite::REENVIO_DENEGADO);
-        assert_eq!(simulador.cargas(), 1);
+        assert_eq!(reenvio.code, super::processing::RESEND_DENIED);
+        assert_eq!(simulador.uploads(), 1);
 
         let informe = tramite
-            .conciliar_explicita(&almacen, &mut simulador)
+            .reconcile_explicitly(&almacen, &mut simulador)
             .unwrap();
-        assert_eq!(informe.fase, super::tramite::FASE_CONCILIADA, "{informe:?}");
-        let informe = tramite.recibir_y_comparar().unwrap();
-        assert_eq!(informe.fase, super::tramite::FASE_COMPARADA, "{informe:?}");
-        assert!(!informe.exige_conciliacion);
+        assert_eq!(
+            informe.phase,
+            super::processing::PHASE_RECONCILED,
+            "{informe:?}"
+        );
+        let informe = tramite.receive_and_compare().unwrap();
+        assert_eq!(
+            informe.phase,
+            super::processing::PHASE_COMPARED,
+            "{informe:?}"
+        );
+        assert!(!informe.requires_reconciliation);
     }
 
     #[test]
@@ -8007,12 +8022,12 @@ mod tramite_wiring_tests {
         let ruta = escribir_declaracion(&dir, &declaracion());
         let leida = super::tramite_leer_declaracion(&ruta).unwrap();
         let dir_tramite = dir.join("tramite");
-        super::tramite::Tramite::nuevo(&dir_tramite, entradas_desde(&dir, leida)).unwrap();
-        let reabierto = super::tramite::Tramite::abrir(&dir_tramite).unwrap();
-        let informe = reabierto.informe();
-        assert_eq!(informe.fase, super::tramite::FASE_INICIAL);
-        assert_eq!(informe.trabajo_id, "paso-sustituir-plano");
-        assert_eq!(informe.cargas_transporte, 0);
+        super::processing::Processing::new(&dir_tramite, entradas_desde(&dir, leida)).unwrap();
+        let reabierto = super::processing::Processing::open(&dir_tramite).unwrap();
+        let informe = reabierto.report();
+        assert_eq!(informe.phase, super::processing::PHASE_INITIAL);
+        assert_eq!(informe.job_id, "paso-sustituir-plano");
+        assert_eq!(informe.transport_uploads, 0);
     }
 }
 

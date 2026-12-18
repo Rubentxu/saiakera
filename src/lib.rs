@@ -23,7 +23,7 @@
 //! cuatro módulos y necesita sus tipos públicos en la misma
 //! superficie. Su cableado CLI (`tramite ejecutar|estado` en el
 //! binario, sobre el mismo fichero fuente) llegó tras integrar
-//! SAI-030, con `SimuladorTransporte` como único adaptador.
+//! SAI-030, con `TransportSimulator` como único adaptador.
 //!
 //! Superficie mínima ejercitada por el ejemplo:
 //!
@@ -54,6 +54,7 @@ pub mod mcp;
 pub mod modulos;
 pub mod package;
 pub mod planner;
+pub mod processing;
 pub mod publish;
 pub mod received;
 pub mod render;
@@ -62,7 +63,6 @@ pub mod scene;
 pub mod sound;
 pub mod style;
 pub mod takes;
-pub mod tramite;
 
 #[cfg(test)]
 mod tests;
