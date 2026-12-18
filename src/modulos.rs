@@ -6,6 +6,7 @@
 //! su luz y deja intacto su identificador. La vista previa es estática: aquí
 //! no hay animación, carga de GLB ni simulación.
 use crate::planner::Diagnostic;
+use crate::render::{Apariencia, Vista, agua_simplificada, graduar};
 use crate::scene::{H, W};
 use glam::{Vec3, vec3};
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
@@ -657,16 +658,61 @@ pub struct Measurement {
     pub passed: bool,
 }
 
-/// Dibuja la vista previa y mide el sujeto.
+/// Legibilidad de las lentes en la vista previa (SAI-016 AC2): cuánto se
+/// distingue la imagen de las balizas de su entorno. Es un juicio artístico
+/// sobre píxeles ya medidos; no entra en la regla de oclusión.
+#[derive(Clone, Debug, Serialize)]
+pub struct Legibilidad {
+    /// Píxeles cuya superficie más cercana es una esfera (baliza).
+    pub lente_px: u32,
+    /// Color medio de las lentes, RGB 0..255.
+    pub lente_rgb: [f32; 3],
+    /// Color medio del resto de la imagen, RGB 0..255.
+    pub entorno_rgb: [f32; 3],
+    /// Distancia entre ambos colores medios: al crecer la niebla, baja.
+    pub contraste: f32,
+    /// Si la toma quedó marcada para revisión de legibilidad.
+    pub marcada: bool,
+}
+
+/// Dibuja la vista previa y mide el sujeto, sin efectos de apariencia.
 ///
 /// Un solo recorrido sirve para las dos cosas: la imagen y la medida salen
 /// del mismo impacto, como en el plano Puerto.
+// Envoltura sin efectos conservada para llamantes y pruebas existentes.
+#[allow(dead_code)]
 pub fn dibujar(
     resueltas: &[Resuelta],
     camara: &Camara,
     road: &Road,
     subject: &str,
 ) -> (Vec<u8>, Measurement) {
+    let (imagen, medida, _) = dibujar_con(
+        resueltas,
+        camara,
+        road,
+        subject,
+        &Apariencia::sin_efectos(),
+        false,
+    );
+    (imagen, medida)
+}
+
+/// Dibuja la vista previa con una apariencia y mide el sujeto.
+///
+/// La geometría se recorre una sola vez y la apariencia solo recolorea el
+/// resultado (render::graduar, agua simplificada y ámbar de las esferas),
+/// así que cobertura, diagnóstico y trayectoria son idénticos en neutro y en
+/// noche azul sobre el mismo fotograma. La marca de legibilidad pinta un
+/// marco tras medir el contraste y no toca la medida geométrica.
+pub fn dibujar_con(
+    resueltas: &[Resuelta],
+    camara: &Camara,
+    road: &Road,
+    subject: &str,
+    ap: &Apariencia,
+    marca_legibilidad: bool,
+) -> (Vec<u8>, Measurement, Legibilidad) {
     let sujeto = resueltas.iter().position(|r| r.id == subject);
     let halos: Vec<(f32, f32, f32)> = resueltas
         .iter()
@@ -679,6 +725,7 @@ pub fn dibujar(
         })
         .collect();
     let mut imagen = Vec::with_capacity(W * H * 3);
+    let mut mascara_lente: Vec<bool> = Vec::with_capacity(W * H);
     let mut isolated = 0u32;
     let mut visible = 0u32;
     let mut clipped = false;
@@ -716,26 +763,40 @@ pub fn dibujar(
                     entrada.1 = entrada.1.min(t);
                 }
             }
+            mascara_lente.push(
+                primero
+                    .map(|(_, i)| resueltas[i].form == Form::Sphere)
+                    .unwrap_or(false),
+            );
             let suelo = suelo(camara.eye, d, road);
-            let color = match (primero, suelo) {
-                (Some((t, i)), Some((ts, _))) if t <= ts + EMPATE => {
-                    sombrear(&resueltas[i], d, normal(&resueltas[i], camara.eye, d))
+            let (mut c, profundidad, punto_agua) = match (primero, suelo) {
+                (Some((t, i)), Some((ts, _, _, _))) if t <= ts + EMPATE => (
+                    sombrear(&resueltas[i], d, normal(&resueltas[i], camara.eye, d), ap),
+                    t,
+                    None,
+                ),
+                (Some((t, i)), None) => (
+                    sombrear(&resueltas[i], d, normal(&resueltas[i], camara.eye, d), ap),
+                    t,
+                    None,
+                ),
+                (_, Some((ts, color, es_agua, punto))) => {
+                    (color, ts, if es_agua { punto } else { None })
                 }
-                (Some((_t, i)), None) => {
-                    sombrear(&resueltas[i], d, normal(&resueltas[i], camara.eye, d))
-                }
-                (_, Some((_, color))) => color,
-                (None, None) => fondo(),
+                (None, None) => (fondo(), 120.0, None),
             };
-            let mut c = color;
+            if let Some(p) = punto_agua.filter(|_| ap.agua_simple) {
+                c = agua_simplificada(p, ap);
+            }
             for (hx, hy, hr) in &halos {
                 let dist = ((x as f32 + 0.5 - hx).powi(2) + (y as f32 + 0.5 - hy).powi(2)).sqrt();
                 let alcance = (hr * 2.0).max(3.0);
                 if dist < alcance {
                     let brillo = (1.0 - dist / alcance).powi(2);
-                    c += vec3(252., 176., 58.) * brillo * 0.5;
+                    c += ap.ambar_vec() * brillo * 0.5;
                 }
             }
+            let c = graduar(c, profundidad, ap);
             imagen.extend_from_slice(
                 &c.clamp(Vec3::ZERO, Vec3::splat(255.))
                     .to_array()
@@ -771,31 +832,99 @@ pub fn dibujar(
         None => (None, None),
     };
     let passed = isolated > 0 && visible == isolated && !clipped;
-    (
-        imagen,
-        Measurement {
-            subject: subject.to_string(),
-            diagnostic,
-            isolated_px: isolated,
-            visible_px: visible,
-            occluded_px: isolated - visible,
-            clipped,
-            occluded_by,
-            depth_cm,
-            passed,
-        },
-    )
+    let medida = Measurement {
+        subject: subject.to_string(),
+        diagnostic,
+        isolated_px: isolated,
+        visible_px: visible,
+        occluded_px: isolated - visible,
+        clipped,
+        occluded_by,
+        depth_cm,
+        passed,
+    };
+    let legibilidad = medir_legibilidad(&imagen, &mascara_lente, marca_legibilidad);
+    if marca_legibilidad {
+        pintar_marco_legibilidad(&mut imagen);
+    }
+    (imagen, medida, legibilidad)
+}
+
+/// Contraste entre las lentes y su entorno sobre la imagen ya graduada.
+fn medir_legibilidad(imagen: &[u8], mascara_lente: &[bool], marcada: bool) -> Legibilidad {
+    let (mut lente_n, mut lente_suma) = (0u32, [0f32; 3]);
+    let (mut entorno_n, mut entorno_suma) = (0u32, [0f32; 3]);
+    for (k, es_lente) in mascara_lente.iter().enumerate() {
+        let i = k * 3;
+        if i + 2 >= imagen.len() {
+            continue;
+        }
+        let px = [imagen[i] as f32, imagen[i + 1] as f32, imagen[i + 2] as f32];
+        if *es_lente {
+            lente_n += 1;
+            for c in 0..3 {
+                lente_suma[c] += px[c];
+            }
+        } else {
+            entorno_n += 1;
+            for c in 0..3 {
+                entorno_suma[c] += px[c];
+            }
+        }
+    }
+    let media = |suma: [f32; 3], n: u32| {
+        if n > 0 {
+            [suma[0] / n as f32, suma[1] / n as f32, suma[2] / n as f32]
+        } else {
+            [0.0; 3]
+        }
+    };
+    let lente_rgb = media(lente_suma, lente_n);
+    let entorno_rgb = media(entorno_suma, entorno_n);
+    let contraste = if lente_n > 0 && entorno_n > 0 {
+        (0..3)
+            .map(|c| (lente_rgb[c] - entorno_rgb[c]).powi(2))
+            .sum::<f32>()
+            .sqrt()
+    } else {
+        0.0
+    };
+    Legibilidad {
+        lente_px: lente_n,
+        lente_rgb,
+        entorno_rgb,
+        contraste,
+        marcada,
+    }
+}
+
+/// Marco magenta de dos píxeles: marca visible de la toma, puesta después de
+/// medir; no participa en cobertura ni en oclusión.
+fn pintar_marco_legibilidad(imagen: &mut [u8]) {
+    for y in 0..H {
+        for x in 0..W {
+            if x < 2 || y < 2 || x >= W - 2 || y >= H - 2 {
+                let i = (y * W + x) * 3;
+                if i + 2 < imagen.len() {
+                    imagen[i] = 255;
+                    imagen[i + 1] = 0;
+                    imagen[i + 2] = 255;
+                }
+            }
+        }
+    }
 }
 
 /// Impacto con el suelo: la calzada unida a nivel 0 y el agua por debajo.
-fn suelo(o: Vec3, d: Vec3, road: &Road) -> Option<(f32, Vec3)> {
+/// Devuelve profundidad, color, si es agua y el punto de impacto.
+fn suelo(o: Vec3, d: Vec3, road: &Road) -> Option<(f32, Vec3, bool, Option<Vec3>)> {
     if d.y >= -1.0e-6 {
         return None;
     }
-    let mut mejor: Option<(f32, Vec3)> = None;
+    let mut mejor: Option<(f32, Vec3, bool, Option<Vec3>)> = None;
     let t_agua = (o.y - AGUA_Y) / -d.y;
     if t_agua > 0.0 {
-        mejor = Some((t_agua, vec3(11., 26., 46.)));
+        mejor = Some((t_agua, vec3(11., 26., 46.), true, Some(o + d * t_agua)));
     }
     let t_calzada = o.y / -d.y;
     if t_calzada > 0.0 {
@@ -803,7 +932,7 @@ fn suelo(o: Vec3, d: Vec3, road: &Road) -> Option<(f32, Vec3)> {
         let [x0, x1] = road.x_limits;
         let [z0, z1] = road.z_limits;
         if (x0..=x1).contains(&p.x) && (z0..=z1).contains(&p.z) {
-            mejor = Some((t_calzada, vec3(78., 84., 92.)));
+            mejor = Some((t_calzada, vec3(78., 84., 92.), false, Some(p)));
         }
     }
     mejor
@@ -815,11 +944,11 @@ fn normal(r: &Resuelta, o: Vec3, d: Vec3) -> Vec3 {
 }
 
 /// Color de una pieza impactada, con la luz de la escena.
-fn sombrear(r: &Resuelta, d: Vec3, normal: Vec3) -> Vec3 {
+fn sombrear(r: &Resuelta, d: Vec3, normal: Vec3, ap: &Apariencia) -> Vec3 {
     let luz = vec3(0.25, 0.9, 0.35).normalize();
     let base = match r.form {
         Form::Box => vec3(96., 104., 112.),
-        Form::Sphere => vec3(252., 176., 58.),
+        Form::Sphere => ap.ambar_vec(),
     };
     let difuso = 0.30 + 0.70 * normal.dot(luz).max(0.0);
     let mut color = base * difuso;
@@ -942,6 +1071,25 @@ pub struct MoveReport {
     pub delta: [f32; 3],
 }
 
+/// Apariencia aplicada a la vista previa (SAI-016).
+#[derive(Clone, Debug, Serialize)]
+pub struct AppearanceReport {
+    /// Vista elegida: `neutra` o `noche-azul`.
+    pub vista: String,
+    /// Semilla del efecto.
+    pub semilla: u64,
+    /// Instante del efecto, en segundos.
+    pub instante: f32,
+    /// Densidad de niebla aplicada, 0..=1.
+    pub niebla: f32,
+    /// Color ámbar aplicado, RGB 0..=255.
+    pub ambar: [f32; 3],
+    /// Si el agua se dibujó simplificada.
+    pub agua_simple: bool,
+    /// Si la toma quedó marcada para revisión de legibilidad.
+    pub legibilidad_marcada: bool,
+}
+
 /// Informe de la vista previa de una escena editable.
 #[derive(Clone, Debug, Serialize)]
 pub struct Report {
@@ -967,6 +1115,10 @@ pub struct Report {
     pub move_applied: Option<MoveReport>,
     /// Ruta de la vista previa escrita.
     pub preview: Option<String>,
+    /// Apariencia aplicada a esta vista previa.
+    pub appearance: AppearanceReport,
+    /// Legibilidad de las lentes en esta vista previa.
+    pub legibility: Legibilidad,
 }
 
 /// Argumentos del comando `modulos`.
@@ -980,37 +1132,106 @@ pub struct Options {
     pub move_id: Option<String>,
     /// Desplazamiento en metros, sobre [x, y, z].
     pub move_delta: [f32; 3],
+    /// Apariencia de la vista previa; por defecto, sin efectos.
+    pub appearance: Apariencia,
+    /// Marcar la toma para revisión de legibilidad.
+    pub legibilidad: bool,
 }
 
-/// Lee los argumentos: `ESCENA [--preview RUTA] [--move ID=DX,DY,DZ]`.
+/// Lee los argumentos del comando `modulos`.
+///
+/// `ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista neutra|noche-azul]
+/// [--niebla 0..1] [--ambar R,G,B] [--semilla N] [--instante S]
+/// [--agua-simple] [--legibilidad]`. Sin opciones de apariencia la vista es
+/// la neutra sin efectos de siempre. La vista de noche prepone niebla 0.35 y
+/// agua simplificada salvo que se pidan otras explícitamente.
 pub fn parse(args: &[String]) -> Result<Options, MontajeError> {
     let mut scene: Option<String> = None;
     let mut preview: Option<String> = None;
     let mut move_id: Option<String> = None;
     let mut move_delta = [0.0; 3];
+    let mut appearance = Apariencia::sin_efectos();
+    let mut niebla_explicita = false;
+    let mut agua_explicita = false;
+    let mut legibilidad = false;
     let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        if arg == "--preview" {
-            preview = Some(
-                rest.next()
+    // Valor de una opción `--nombre VALOR` o `--nombre=VALOR`.
+    macro_rules! valor_de {
+        ($nombre:literal, $inline:expr) => {
+            match $inline {
+                Some(v) => v.to_string(),
+                None => rest
+                    .next()
                     .ok_or_else(|| {
-                        MontajeError::sin_ruta(INVALID_ARGUMENT, "Falta el valor de --preview")
+                        MontajeError::sin_ruta(
+                            INVALID_ARGUMENT,
+                            concat!("Falta el valor de ", $nombre),
+                        )
                     })?
                     .clone(),
-            );
-        } else if let Some(valor) = arg.strip_prefix("--preview=") {
-            preview = Some(valor.to_string());
-        } else if arg == "--move" {
-            let valor = rest.next().ok_or_else(|| {
-                MontajeError::sin_ruta(INVALID_ARGUMENT, "Falta el valor de --move")
+            }
+        };
+    }
+    while let Some(arg) = rest.next() {
+        if arg == "--preview" || arg.starts_with("--preview=") {
+            let inline = arg.strip_prefix("--preview=");
+            preview = Some(valor_de!("--preview", inline));
+        } else if arg == "--move" || arg.starts_with("--move=") {
+            let inline = arg.strip_prefix("--move=");
+            let valor = valor_de!("--move", inline);
+            let (id, delta) = parse_desplazamiento(&valor)?;
+            move_id = Some(id);
+            move_delta = delta;
+        } else if arg == "--vista" || arg.starts_with("--vista=") {
+            let inline = arg.strip_prefix("--vista=");
+            let valor = valor_de!("--vista", inline);
+            appearance.vista = match valor.as_str() {
+                "neutra" => Vista::Neutra,
+                "noche-azul" | "noche_azul" | "noche" => Vista::NocheAzul,
+                otra => {
+                    return Err(MontajeError::sin_ruta(
+                        INVALID_ARGUMENT,
+                        format!("La vista {otra} no existe: usa neutra o noche-azul"),
+                    ));
+                }
+            };
+        } else if arg == "--niebla" || arg.starts_with("--niebla=") {
+            let inline = arg.strip_prefix("--niebla=");
+            let valor = valor_de!("--niebla", inline);
+            appearance.niebla = valor.trim().parse::<f32>().map_err(|_| {
+                MontajeError::sin_ruta(
+                    INVALID_ARGUMENT,
+                    format!("La densidad de niebla {valor} no es un número entre 0 y 1"),
+                )
             })?;
-            let (id, delta) = parse_desplazamiento(valor)?;
-            move_id = Some(id);
-            move_delta = delta;
-        } else if let Some(valor) = arg.strip_prefix("--move=") {
-            let (id, delta) = parse_desplazamiento(valor)?;
-            move_id = Some(id);
-            move_delta = delta;
+            niebla_explicita = true;
+        } else if arg == "--ambar" || arg.starts_with("--ambar=") {
+            let inline = arg.strip_prefix("--ambar=");
+            let valor = valor_de!("--ambar", inline);
+            appearance.ambar = parse_ambar(&valor)?;
+        } else if arg == "--semilla" || arg.starts_with("--semilla=") {
+            let inline = arg.strip_prefix("--semilla=");
+            let valor = valor_de!("--semilla", inline);
+            appearance.semilla = valor.trim().parse::<u64>().map_err(|_| {
+                MontajeError::sin_ruta(
+                    INVALID_ARGUMENT,
+                    format!("La semilla {valor} no es un entero mayor o igual que 0"),
+                )
+            })?;
+        } else if arg == "--instante" || arg.starts_with("--instante=") {
+            let inline = arg.strip_prefix("--instante=");
+            let valor = valor_de!("--instante", inline);
+            appearance.instante = valor.trim().parse::<f32>().map_err(|_| {
+                MontajeError::sin_ruta(
+                    INVALID_ARGUMENT,
+                    format!("El instante {valor} no es un número de segundos válido"),
+                )
+            })?;
+        } else if arg == "--agua-simple" {
+            appearance.agua_simple = true;
+            agua_explicita = true;
+        } else if arg == "--legibilidad" {
+            legibilidad = true;
         } else if scene.is_none() {
             scene = Some(arg.clone());
         } else {
@@ -1020,13 +1241,54 @@ pub fn parse(args: &[String]) -> Result<Options, MontajeError> {
             ));
         }
     }
+    if appearance.vista == Vista::NocheAzul {
+        if !niebla_explicita {
+            appearance.niebla = 0.35;
+        }
+        if !agua_explicita {
+            appearance.agua_simple = true;
+        }
+    }
+    appearance
+        .validar()
+        .map_err(|causa| MontajeError::sin_ruta(INVALID_ARGUMENT, causa))?;
     let scene = scene.ok_or_else(|| MontajeError::sin_ruta(INVALID_ARGUMENT, "Falta la escena"))?;
     Ok(Options {
         scene,
         preview,
         move_id,
         move_delta,
+        appearance,
+        legibilidad,
     })
+}
+
+/// Lee el color ámbar como `R,G,B`, cada canal en 0..=255.
+fn parse_ambar(texto: &str) -> Result<[f32; 3], MontajeError> {
+    let partes: Vec<&str> = texto.split(',').collect();
+    if partes.len() != 3 {
+        return Err(MontajeError::sin_ruta(
+            INVALID_ARGUMENT,
+            "El color ámbar se escribe R,G,B, cada canal entre 0 y 255",
+        ));
+    }
+    let mut ambar = [0.0; 3];
+    for (k, parte) in partes.iter().enumerate() {
+        let valor = parte.trim().parse::<f32>().map_err(|_| {
+            MontajeError::sin_ruta(
+                INVALID_ARGUMENT,
+                format!("El canal ámbar {parte} no es un número entre 0 y 255"),
+            )
+        })?;
+        if !valor.is_finite() || !(0.0..=255.0).contains(&valor) {
+            return Err(MontajeError::sin_ruta(
+                INVALID_ARGUMENT,
+                format!("El canal ámbar {parte} sale del dominio RGB 0..=255"),
+            ));
+        }
+        ambar[k] = valor;
+    }
+    Ok(ambar)
 }
 
 /// Lee un desplazamiento escrito como `ID=DX,DY,DZ`, en metros.
@@ -1109,7 +1371,14 @@ pub fn run(opts: &Options) -> Result<Report, MontajeError> {
     };
     let resueltas = resolver(&escena);
     let camara = Camara::nueva(&escena.camera)?;
-    let (imagen, measurement) = dibujar(&resueltas, &camara, &escena.road, &escena.subject);
+    let (imagen, measurement, legibility) = dibujar_con(
+        &resueltas,
+        &camara,
+        &escena.road,
+        &escena.subject,
+        &opts.appearance,
+        opts.legibilidad,
+    );
     let preview = match &opts.preview {
         None => None,
         Some(path) => {
@@ -1169,6 +1438,16 @@ pub fn run(opts: &Options) -> Result<Report, MontajeError> {
         measurement,
         move_applied,
         preview,
+        appearance: AppearanceReport {
+            vista: opts.appearance.vista.nombre().to_string(),
+            semilla: opts.appearance.semilla,
+            instante: opts.appearance.instante,
+            niebla: opts.appearance.niebla,
+            ambar: opts.appearance.ambar,
+            agua_simple: opts.appearance.agua_simple,
+            legibilidad_marcada: opts.legibilidad,
+        },
+        legibility,
     })
 }
 
@@ -1428,5 +1707,159 @@ mod tests {
         assert!(parse(&["a".into(), "--move".into(), "M1".into()]).is_err());
         assert!(parse(&["a".into(), "--move=M1=0".into()]).is_err());
         assert!(parse(&["a".into(), "--move=M1=0,0,x".into()]).is_err());
+    }
+
+    /// Medida geométrica comparable campo a campo entre apariencias.
+    fn misma_medida(a: &Measurement, b: &Measurement) {
+        assert_eq!(a.subject, b.subject);
+        assert_eq!(a.diagnostic, b.diagnostic);
+        assert_eq!(a.isolated_px, b.isolated_px);
+        assert_eq!(a.visible_px, b.visible_px);
+        assert_eq!(a.occluded_px, b.occluded_px);
+        assert_eq!(a.clipped, b.clipped);
+        assert_eq!(a.occluded_by, b.occluded_by);
+        assert_eq!(a.depth_cm, b.depth_cm);
+        assert_eq!(a.passed, b.passed);
+    }
+
+    /// SAI-016 AC1: neutro y noche azul sobre el mismo fotograma conservan
+    /// cobertura, diagnóstico e IDs; solo cambia la luz.
+    #[test]
+    fn la_noche_conserva_cobertura_y_medida() {
+        let e = escena();
+        let camara = Camara::nueva(&e.camera).unwrap();
+        let resueltas = resolver(&e);
+        let (img_neutra, med_neutra) = dibujar(&resueltas, &camara, &e.road, &e.subject);
+        let noche = Apariencia::noche(9, 4.0, 0.35);
+        let (img_noche, med_noche, _) =
+            dibujar_con(&resueltas, &camara, &e.road, &e.subject, &noche, false);
+        misma_medida(&med_neutra, &med_noche);
+        assert_ne!(img_neutra, img_noche);
+        // La trayectoria tampoco depende de la luz: mover con noche mide
+        // igual que mover en neutro a través del comando completo.
+        let base = parse(&["examples/modulos.json".into(), "--move=M1=0,0,-2".into()]).unwrap();
+        let nocturna = parse(&[
+            "examples/modulos.json".into(),
+            "--move=M1=0,0,-2".into(),
+            "--vista=noche-azul".into(),
+            "--semilla=9".into(),
+            "--instante=4".into(),
+        ])
+        .unwrap();
+        let inf_base = run(&base).unwrap();
+        let inf_noche = run(&nocturna).unwrap();
+        misma_medida(&inf_base.measurement, &inf_noche.measurement);
+        let ids_base: Vec<&str> = inf_base.instances.iter().map(|i| i.id.as_str()).collect();
+        let ids_noche: Vec<&str> = inf_noche.instances.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids_base, ids_noche);
+        assert_eq!(inf_noche.appearance.vista, "noche-azul");
+        assert_eq!(inf_base.appearance.vista, "neutra");
+    }
+
+    /// SAI-016 AC2: la niebla baja el contraste de la lente y la marca de
+    /// revisión no altera la regla de oclusión.
+    #[test]
+    fn la_niebla_baja_el_contraste_y_la_marca_no_toca_la_medida() {
+        let e = escena();
+        let camara = Camara::nueva(&e.camera).unwrap();
+        let resueltas = resolver(&e);
+        let clara = dibujar_con(
+            &resueltas,
+            &camara,
+            &e.road,
+            &e.subject,
+            &Apariencia::noche(5, 2.0, 0.0),
+            false,
+        );
+        let espesa = dibujar_con(
+            &resueltas,
+            &camara,
+            &e.road,
+            &e.subject,
+            &Apariencia::noche(5, 2.0, 0.85),
+            false,
+        );
+        assert!(clara.2.lente_px > 0);
+        assert_eq!(espesa.2.lente_px, clara.2.lente_px);
+        assert!(
+            espesa.2.contraste < clara.2.contraste,
+            "niebla 0.85: {} debe contrastar menos que sin niebla: {}",
+            espesa.2.contraste,
+            clara.2.contraste
+        );
+        misma_medida(&clara.1, &espesa.1);
+        // Marcar para revisión: mismo veredicto y mismo contraste medido.
+        let marcada = dibujar_con(
+            &resueltas,
+            &camara,
+            &e.road,
+            &e.subject,
+            &Apariencia::noche(5, 2.0, 0.85),
+            true,
+        );
+        misma_medida(&espesa.1, &marcada.1);
+        assert_eq!(marcada.2.contraste, espesa.2.contraste);
+        assert!(marcada.2.marcada);
+        assert_ne!(marcada.0, espesa.0);
+    }
+
+    /// SAI-016 AC3: misma semilla e instante reproducen la imagen; sin
+    /// efectos se recupera la vista previa actual; fuera de dominio se
+    /// rechaza en los argumentos.
+    #[test]
+    fn la_apariencia_es_determinista_y_el_dominio_se_valida() {
+        let e = escena();
+        let camara = Camara::nueva(&e.camera).unwrap();
+        let resueltas = resolver(&e);
+        let ap = Apariencia::noche(11, 8.25, 0.5);
+        let (a, _, _) = dibujar_con(&resueltas, &camara, &e.road, &e.subject, &ap, false);
+        let (b, _, _) = dibujar_con(&resueltas, &camara, &e.road, &e.subject, &ap, false);
+        assert_eq!(a, b);
+        let otra = Apariencia::noche(12, 8.25, 0.5);
+        let (c, _, _) = dibujar_con(&resueltas, &camara, &e.road, &e.subject, &otra, false);
+        assert_ne!(a, c);
+        let (sin, _) = dibujar(&resueltas, &camara, &e.road, &e.subject);
+        let (con, _, _) = dibujar_con(
+            &resueltas,
+            &camara,
+            &e.road,
+            &e.subject,
+            &Apariencia::sin_efectos(),
+            false,
+        );
+        assert_eq!(sin, con);
+        for mala in [
+            "--niebla=1.5",
+            "--niebla=-0.1",
+            "--niebla=abc",
+            "--ambar=300,0,0",
+            "--ambar=1,2",
+            "--instante=-1",
+            "--semilla=-1",
+            "--vista=rococo",
+        ] {
+            assert!(
+                parse(&["examples/modulos.json".into(), mala.into()]).is_err(),
+                "debía rechazarse {mala}"
+            );
+        }
+        let o = parse(&[
+            "examples/modulos.json".into(),
+            "--vista".into(),
+            "noche-azul".into(),
+            "--niebla=0.2".into(),
+            "--ambar=10,20,30".into(),
+            "--semilla=3".into(),
+            "--instante=1.5".into(),
+            "--legibilidad".into(),
+        ])
+        .unwrap();
+        assert_eq!(o.appearance.vista, Vista::NocheAzul);
+        assert_eq!(o.appearance.niebla, 0.2);
+        assert_eq!(o.appearance.ambar, [10.0, 20.0, 30.0]);
+        assert_eq!(o.appearance.semilla, 3);
+        assert_eq!(o.appearance.instante, 1.5);
+        assert!(o.appearance.agua_simple);
+        assert!(o.legibilidad);
     }
 }

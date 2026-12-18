@@ -10,6 +10,231 @@ fn sat(x: f32) -> f32 {
 fn noise(x: f32) -> f32 {
     (x.sin() * 1345.535).rem_euclid(1.)
 }
+
+/// Vista de apariencia: el mismo mundo y la misma cámara, otra luz (SAI-016).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vista {
+    /// Maqueta neutra: el aspecto actual de `rgb`, sin efectos.
+    Neutra,
+    /// Noche azul con balizas ámbar sobre niebla y agua simplificada.
+    NocheAzul,
+}
+
+impl Vista {
+    /// Nombre estable de la vista en informes y argumentos.
+    pub fn nombre(self) -> &'static str {
+        match self {
+            Vista::Neutra => "neutra",
+            Vista::NocheAzul => "noche-azul",
+        }
+    }
+}
+
+/// Ámbar de las balizas por defecto, en RGB 0..=255.
+pub const AMBAR_DEFECTO: [f32; 3] = [252.0, 176.0, 58.0];
+
+/// Apariencia controlable (SAI-016): grado lumínico y atmosférico aplicado
+/// tras medir la geometría. Nunca altera impactos, cobertura ni trayectoria;
+/// solo recolorea píxeles ya clasificados. Todo efecto deriva de campos
+/// explícitos (semilla e instante incluidos): sin reloj ni aleatoriedad del
+/// sistema, la misma apariencia reproduce la misma imagen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Apariencia {
+    /// Vista neutra o noche azul.
+    pub vista: Vista,
+    /// Semilla del grano y del agua simplificada.
+    pub semilla: u64,
+    /// Instante del efecto, en segundos; solo entra en el agua y el grano.
+    pub instante: f32,
+    /// Densidad de niebla en 0..=1; 0 es sin niebla.
+    pub niebla: f32,
+    /// Color ámbar de las balizas, RGB 0..=255 por canal.
+    pub ambar: [f32; 3],
+    /// Si el agua se dibuja con la lámina simplificada y determinista.
+    pub agua_simple: bool,
+}
+
+impl Apariencia {
+    /// Modo sin efectos: vista neutra que reproduce `rgb` píxel a píxel.
+    pub fn sin_efectos() -> Self {
+        Self {
+            vista: Vista::Neutra,
+            semilla: 0,
+            instante: 0.0,
+            niebla: 0.0,
+            ambar: AMBAR_DEFECTO,
+            agua_simple: false,
+        }
+    }
+
+    /// Noche azul con la densidad, semilla e instante dados; el agua va
+    /// simplificada por defecto en esta vista.
+    // Superficie para el operador vía `modulos::parse` y para las pruebas.
+    #[allow(dead_code)]
+    pub fn noche(semilla: u64, instante: f32, niebla: f32) -> Self {
+        Self {
+            vista: Vista::NocheAzul,
+            semilla,
+            instante,
+            niebla,
+            ambar: AMBAR_DEFECTO,
+            agua_simple: true,
+        }
+    }
+
+    /// Rechaza los valores fuera de dominio, con la causa en el mensaje.
+    pub fn validar(&self) -> Result<(), String> {
+        if !self.niebla.is_finite() || !(0.0..=1.0).contains(&self.niebla) {
+            return Err(format!(
+                "La densidad de niebla {} debe estar entre 0 y 1",
+                self.niebla
+            ));
+        }
+        if !self.instante.is_finite() || self.instante < 0.0 {
+            return Err(format!(
+                "El instante {} debe ser un número finito mayor o igual que 0",
+                self.instante
+            ));
+        }
+        for canal in self.ambar {
+            if !canal.is_finite() || !(0.0..=255.0).contains(&canal) {
+                return Err(format!(
+                    "El color ámbar {} sale del dominio RGB 0..=255",
+                    canal
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// El ámbar como vector de color 0..=255.
+    pub fn ambar_vec(&self) -> C {
+        vec3(self.ambar[0], self.ambar[1], self.ambar[2])
+    }
+}
+
+/// Hash determinista en 0..1 (splitmix64): misma entrada, mismo valor.
+fn hashf(semilla: u64, a: i64, b: i64) -> f32 {
+    let mut z = semilla
+        ^ (a as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (b as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    ((z >> 40) as f32) / (1u64 << 24) as f32
+}
+
+/// Fracción de niebla a la profundidad `t`: crece con densidad y distancia.
+pub fn factor_niebla(densidad: f32, t: f32) -> f32 {
+    let d = sat(densidad);
+    1.0 - (-d * 0.08 * t.min(120.0)).exp()
+}
+
+/// Color de la niebla según la vista.
+fn color_niebla(ap: &Apariencia) -> C {
+    match ap.vista {
+        Vista::Neutra => vec3(168., 178., 188.),
+        Vista::NocheAzul => vec3(18., 28., 52.),
+    }
+}
+
+/// Lámina de agua simplificada: gradiente plano con una ondulación cuya fase
+/// fija la semilla y cuyo avance fija el instante. Sin `View::seconds`.
+pub fn agua_simplificada(p: C, ap: &Apariencia) -> C {
+    let fase = hashf(ap.semilla, 7919, 104729) * std::f32::consts::TAU;
+    let ripple = (p.z * 4.0 + p.x * 1.3 + ap.instante * 2.0 + fase).sin();
+    let dist = sat(p.length() * 0.012);
+    vec3(10., 22., 44.).lerp(vec3(26., 46., 78.), dist) + vec3(14., 18., 26.) * ripple * 0.5
+}
+
+/// Grado lumínico y atmosférico sobre un color ya medido. En la vista neutra
+/// sin niebla devuelve el color intacto, así que `sin_efectos` es la identidad.
+pub fn graduar(c: C, t: f32, ap: &Apariencia) -> C {
+    if ap.vista == Vista::Neutra && ap.niebla <= 0.0 {
+        return c;
+    }
+    let mut out = c;
+    if ap.vista == Vista::NocheAzul {
+        // Noche azul: oscurece hacia el azul y refuerza los acentos cálidos
+        // con el ámbar elegido; la lente brillante conserva su sitio.
+        let calido = sat((c.x - c.z - 24.0) / 128.0) * sat(c.x / 180.0);
+        out = out * vec3(0.30, 0.40, 0.72) + vec3(3., 5., 12.);
+        out = out.lerp(ap.ambar_vec() * sat(c.x / 255.0), 0.35 * calido);
+    }
+    if ap.niebla > 0.0 {
+        out = out.lerp(color_niebla(ap), factor_niebla(ap.niebla, t));
+    }
+    out
+}
+
+/// Contraste de la imagen de la lente del dron frente al pilar (SAI-016 AC2).
+// Medido por las pruebas y disponible para quien integre el visor.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContrasteLente {
+    /// Píxeles de la lente (zona central que mira a cámara).
+    pub lente_px: u32,
+    /// Luminancia media de la lente, 0..255.
+    pub lente_luminancia: f32,
+    /// Luminancia media del pilar visible, 0..255.
+    pub entorno_luminancia: f32,
+    /// Diferencia absoluta entre ambas luminancias.
+    pub contraste: f32,
+}
+
+#[allow(dead_code)]
+fn luminancia(r: u8, g: u8, b: u8) -> f32 {
+    0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32
+}
+
+/// Los mismos impactos de la medición sirven para medir el contraste: la
+/// lente es la zona central del dron y el entorno es el pilar visible.
+#[allow(dead_code)]
+pub fn medir_contraste_lente(v: &View, imagen: &[u8]) -> ContrasteLente {
+    let facing = vec3(0.24 + 0.08 * (v.seconds * 1.2).sin(), 0.02, 1.).normalize();
+    let (mut lente_px, mut lente_suma) = (0u32, 0f32);
+    let (mut entorno_px, mut entorno_suma) = (0u32, 0f32);
+    for y in 0..H {
+        for x in 0..W {
+            let ray = v.sample(x, y);
+            let i = (y * W + x) * 3;
+            if i + 2 >= imagen.len() {
+                continue;
+            }
+            let lum = luminancia(imagen[i], imagen[i + 1], imagen[i + 2]);
+            match ray.nearest() {
+                Some((Surface::Pier, _)) => {
+                    entorno_px += 1;
+                    entorno_suma += lum;
+                }
+                Some((Surface::Drone, t)) => {
+                    let n = (v.eye + ray.dir * t - v.drone).normalize();
+                    if (n - facing).length() < 0.30 {
+                        lente_px += 1;
+                        lente_suma += lum;
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    let lente = if lente_px > 0 {
+        lente_suma / lente_px as f32
+    } else {
+        0.0
+    };
+    let entorno = if entorno_px > 0 {
+        entorno_suma / entorno_px as f32
+    } else {
+        0.0
+    };
+    ContrasteLente {
+        lente_px,
+        lente_luminancia: lente,
+        entorno_luminancia: entorno,
+        contraste: (lente - entorno).abs(),
+    }
+}
 fn sky(d: C) -> C {
     let h = d.y.max(0.);
     let az = d.x.atan2(-d.z);
@@ -61,7 +286,7 @@ fn ocean(o: C, d: C, t: f32) -> C {
     }
     c
 }
-fn background(v: &View, d: C) -> C {
+fn background(v: &View, d: C, ap: &Apariencia) -> (C, f32) {
     let mut best = if d.y < 0. { -v.eye.y / d.y } else { 1.0e6 };
     let mut hit = None;
     // Estructuras lejanas, siempre por detrás del sujeto.
@@ -96,13 +321,22 @@ fn background(v: &View, d: C) -> C {
             hit = Some(c.lerp(vec3(236., 185., 143.), sat((t - 11.) * 0.013 + 0.13)));
         }
     }
-    hit.unwrap_or_else(|| {
-        if d.y < 0. {
-            ocean(v.eye, d, v.seconds)
-        } else {
-            sky(d)
+    match hit {
+        Some(c) => (c, best.min(120.0)),
+        None => {
+            if d.y < 0. {
+                let t = -v.eye.y / d.y;
+                let c = if ap.agua_simple {
+                    agua_simplificada(v.eye + d * t, ap)
+                } else {
+                    ocean(v.eye, d, v.seconds)
+                };
+                (c, t)
+            } else {
+                (sky(d), 120.0)
+            }
         }
-    })
+    }
 }
 fn pier(p: C) -> C {
     let front = p.z > 3.349;
@@ -193,23 +427,37 @@ fn drone(n: C, d: C, t: f32) -> C {
     c
 }
 pub fn rgb(v: &View) -> Vec<u8> {
+    rgb_con(v, &Apariencia::sin_efectos())
+}
+
+/// Como `rgb`, con la apariencia elegida. Los impactos son los mismos de la
+/// medición; la apariencia solo recolorea (SAI-016). `sin_efectos` reproduce
+/// `rgb` píxel a píxel. Valide antes con `Apariencia::validar` en la frontera.
+pub fn rgb_con(v: &View, ap: &Apariencia) -> Vec<u8> {
     let mut out = Vec::with_capacity(W * H * 3);
     for y in 0..H {
         for x in 0..W {
             let ray = v.sample(x, y);
             let d = ray.dir;
             // El color sale del mismo objeto más cercano que usa la medición.
-            let c = match ray.nearest() {
-                Some((Surface::Pier, t)) => pier(v.eye + d * t),
-                Some((Surface::Drone, t)) => {
-                    drone((v.eye + d * t - v.drone).normalize(), d, v.seconds)
-                }
-                None => background(v, d),
+            let (c0, t) = match ray.nearest() {
+                Some((Surface::Pier, t)) => (pier(v.eye + d * t), t),
+                Some((Surface::Drone, t)) => (
+                    drone((v.eye + d * t - v.drone).normalize(), d, v.seconds),
+                    t,
+                ),
+                None => background(v, d, ap),
             };
+            let c = graduar(c0, t, ap);
             let vx = x as f32 / W as f32 - 0.5;
             let vy = y as f32 / H as f32 - 0.5;
-            let col = c * (1. - 0.30 * (vx * vx + vy * vy))
-                + Vec3::splat((noise((x + y * W) as f32) - 0.5) * 3.);
+            let grano = if ap.vista == Vista::NocheAzul {
+                let semilla = ap.semilla ^ ap.instante.to_bits() as u64;
+                (hashf(semilla, x as i64, y as i64) - 0.5) * 6.
+            } else {
+                (noise((x + y * W) as f32) - 0.5) * 3.
+            };
+            let col = c * (1. - 0.30 * (vx * vx + vy * vy)) + Vec3::splat(grano);
             out.extend_from_slice(&col.to_array().map(|s| s.round() as u8));
         }
     }
@@ -220,4 +468,108 @@ pub fn jpeg(view: &View) -> Result<Vec<u8>, EncodingError> {
     let mut image = Vec::new();
     Encoder::new(&mut image, 88).encode(&rgb(view), W as u16, H as u16, ColorType::Rgb)?;
     Ok(image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::View;
+
+    fn vista() -> View {
+        View::new(120, 960, 24, 500)
+    }
+
+    /// SAI-016 AC3: el modo sin efectos reproduce `rgb` y la misma semilla e
+    /// instante reproducen la imagen; otra semilla la cambia.
+    #[test]
+    fn sin_efectos_es_identidad_y_la_noche_es_determinista() {
+        let v = vista();
+        assert_eq!(rgb(&v), rgb_con(&v, &Apariencia::sin_efectos()));
+        let noche = Apariencia::noche(42, 12.5, 0.35);
+        let a = rgb_con(&v, &noche);
+        let b = rgb_con(&v, &noche);
+        assert_eq!(a, b);
+        let otra = rgb_con(&v, &Apariencia::noche(43, 12.5, 0.35));
+        assert_ne!(a, otra);
+        assert_ne!(a, rgb(&v));
+    }
+
+    /// SAI-016 AC1/AC2: la apariencia no toca los impactos y la niebla reduce
+    /// el contraste de la lente frente a su entorno.
+    #[test]
+    fn la_apariencia_conserva_impactos_y_la_niebla_reduce_el_contraste() {
+        // El fotograma se elige donde la lente se ve en neutro: allí la
+        // niebla debe bajar su contraste sin cambiar qué píxeles son lente.
+        let mut elegida = None;
+        for frame in [0u16, 240, 480, 720, 900, 959] {
+            let v = View::new(frame, 960, 24, 500);
+            let img = rgb_con(&v, &Apariencia::noche(7, 3.0, 0.0));
+            let c = medir_contraste_lente(&v, &img);
+            if c.lente_px > 0 && c.entorno_luminancia > 0.0 {
+                elegida = Some((v, c));
+                break;
+            }
+        }
+        let (v, _) = elegida.expect("algún fotograma muestra la lente");
+        let clara = Apariencia::noche(7, 3.0, 0.0);
+        let img_clara = rgb_con(&v, &clara);
+        let c_clara = medir_contraste_lente(&v, &img_clara);
+        assert!(c_clara.lente_px > 0);
+        assert!(c_clara.entorno_luminancia > 0.0);
+        let espesa = Apariencia::noche(7, 3.0, 0.85);
+        let img_espesa = rgb_con(&v, &espesa);
+        let c_espesa = medir_contraste_lente(&v, &img_espesa);
+        assert_eq!(c_espesa.lente_px, c_clara.lente_px);
+        assert!(
+            c_espesa.contraste < c_clara.contraste,
+            "niebla 0.85 debe contrastar menos que sin niebla: {} vs {}",
+            c_espesa.contraste,
+            c_clara.contraste
+        );
+        // Los impactos se muestrean antes de graduar: la misma vista los da
+        // para cualquier apariencia, con el dron y el pilar presentes.
+        let (mut dron, mut pilar) = (0u32, 0u32);
+        for y in (0..H).step_by(17) {
+            for x in (0..W).step_by(13) {
+                match v.sample(x, y).nearest() {
+                    Some((Surface::Drone, _)) => dron += 1,
+                    Some((Surface::Pier, _)) => pilar += 1,
+                    None => {}
+                }
+            }
+        }
+        assert!(dron > 0 && pilar > 0);
+    }
+
+    /// SAI-016 AC3: fuera de dominio se rechaza con causa.
+    #[test]
+    fn los_valores_fuera_de_dominio_se_rechazan() {
+        assert!(Apariencia::sin_efectos().validar().is_ok());
+        assert!(Apariencia::noche(1, 0.0, 1.0).validar().is_ok());
+        for mala in [
+            Apariencia {
+                niebla: 1.5,
+                ..Apariencia::sin_efectos()
+            },
+            Apariencia {
+                niebla: -0.1,
+                ..Apariencia::sin_efectos()
+            },
+            Apariencia {
+                niebla: f32::NAN,
+                ..Apariencia::sin_efectos()
+            },
+            Apariencia {
+                instante: -1.0,
+                ..Apariencia::sin_efectos()
+            },
+            Apariencia {
+                ambar: [300.0, 0.0, 0.0],
+                ..Apariencia::sin_efectos()
+            },
+        ] {
+            let err = mala.validar().unwrap_err();
+            assert!(!err.is_empty());
+        }
+    }
 }
