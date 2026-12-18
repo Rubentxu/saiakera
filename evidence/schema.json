@@ -1,4 +1,60 @@
 {
+  "accept_report": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Informe de una aceptación (`accept`).",
+    "properties": {
+      "base_revision": {
+        "description": "Revisión de origen de la propuesta.",
+        "type": "string"
+      },
+      "check": {
+        "description": "Resultado de la comprobación con que se aceptó."
+      },
+      "film": {
+        "description": "Identificador de la película.",
+        "type": "string"
+      },
+      "idempotent_replay": {
+        "description": "Si esta llamada repitió una operación ya reconocida.",
+        "type": "boolean"
+      },
+      "parent_take_id": {
+        "description": "Toma que estaba seleccionada, o `null` si era el original.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "patched_revision": {
+        "description": "Revisión del montaje tras aplicar el parche.",
+        "type": "string"
+      },
+      "schema": {
+        "description": "Identificador del esquema del informe.",
+        "type": "string"
+      },
+      "selected": {
+        "description": "Si la toma quedó seleccionada.",
+        "type": "boolean"
+      },
+      "take_id": {
+        "description": "Identificador de la toma aceptada.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "schema",
+      "film",
+      "take_id",
+      "base_revision",
+      "patched_revision",
+      "selected",
+      "idempotent_replay",
+      "check"
+    ],
+    "title": "AcceptReport",
+    "type": "object"
+  },
   "brief": {
     "$defs": {
       "Preference": {
@@ -990,6 +1046,37 @@
         ],
         "type": "object"
       },
+      "Clave": {
+        "additionalProperties": false,
+        "description": "Una clave de la trayectoria: la posición local en un fotograma del\nreloj del mundo (SAI-012).\n\nEl fotograma es el índice entero del montaje completo (el mismo reloj\nque los `world_origin` de la película), no el de la toma ni el `u` de\nla cámara: por eso muestrear una toma suelta conserva velocidad y fase.\nAntes de la primera clave y tras la última, la pieza se mantiene en la\nposición de esa clave.",
+        "properties": {
+          "fotograma": {
+            "description": "Fotograma del reloj del mundo en que la pieza ocupa `posicion`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interp": {
+            "$ref": "#/$defs/Interp",
+            "description": "Forma del tramo hasta la clave siguiente; por defecto, lineal."
+          },
+          "posicion": {
+            "description": "Posición local en metros, en [x, y, z]: sobre el padre si lo hay.",
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          }
+        },
+        "required": [
+          "fotograma",
+          "posicion"
+        ],
+        "type": "object"
+      },
       "Form": {
         "description": "Forma de una pieza opaca.",
         "oneOf": [
@@ -1054,6 +1141,17 @@
               "array",
               "null"
             ]
+          },
+          "trayectoria": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Trayectoria"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Trayectoria rígida en el reloj del mundo (SAI-012). Sin ella la\ninstancia conserva siempre `position`; con ella, [`resolver_en`]\ninterpola la posición local de cada fotograma y `position` queda\ncomo la pose estática v1 que usa [`resolver`]."
           }
         },
         "required": [
@@ -1062,6 +1160,31 @@
           "position"
         ],
         "type": "object"
+      },
+      "Interp": {
+        "description": "Forma del segmento entre una clave y la siguiente (SAI-012).\n\nLa declara cada clave y gobierna el tramo que sale de ella hasta la\nsiguiente; la de la última clave no gobierna ningún tramo. Con\n`u` entre 0 y 1 dentro del segmento, la posición avanza\n`desde + (hasta - desde) * forma(u)`:\n\n- `lineal`: `u`; velocidad constante en el tramo.\n- `suave`: `u²(3-2u)`, el suavizado v1 de [`suave`]; arranca y frena en\n  reposo (la convergencia de los módulos, con arranque y frenada suaves).\n- `acelera`: `u²`; aceleración uniforme desde el reposo (el carro al\n  partir: velocidad cero en la clave y constante al final del tramo).\n- `frena`: `2u-u²`; frenada uniforme hasta el reposo (el carro al\n  detenerse: velocidad constante al entrar y cero al final).",
+        "oneOf": [
+          {
+            "const": "lineal",
+            "description": "Avance lineal en el fotograma.",
+            "type": "string"
+          },
+          {
+            "const": "suave",
+            "description": "Suavizado v1: arranca y frena en reposo.",
+            "type": "string"
+          },
+          {
+            "const": "acelera",
+            "description": "Aceleración uniforme desde el reposo: `u²`.",
+            "type": "string"
+          },
+          {
+            "const": "frena",
+            "description": "Frenada uniforme hasta el reposo: `2u-u²`.",
+            "type": "string"
+          }
+        ]
       },
       "ModoCamara": {
         "description": "Movimiento de la cámara en el ensayo (SAI-013). Solo estos tres, sobre\ncuerpos rígidos: la declaración no anima el mundo, solo elige de dónde\nse mira al muestrear el instante `u` con [`camara_en`].",
@@ -1111,6 +1234,23 @@
         "required": [
           "x_limits",
           "z_limits"
+        ],
+        "type": "object"
+      },
+      "Trayectoria": {
+        "additionalProperties": false,
+        "description": "Trayectoria rígida explícita de una instancia (SAI-012): solo traslada,\nnunca rota ni deforma, así que una baliza hija sigue a su plataforma\nconservando su desplazamiento relativo exacto.",
+        "properties": {
+          "claves": {
+            "description": "Claves en el orden declarado; el muestreo las ordena por fotograma.",
+            "items": {
+              "$ref": "#/$defs/Clave"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "claves"
         ],
         "type": "object"
       }
@@ -1711,6 +1851,287 @@
       "diagnosis"
     ],
     "title": "RepairReport",
+    "type": "object"
+  },
+  "selection": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Selección vigente del almacén: a qué toma apunta, si alguna.",
+    "properties": {
+      "film": {
+        "description": "Identificador de la película dueña del almacén.",
+        "type": "string"
+      },
+      "schema": {
+        "description": "Identificador del esquema de la selección.",
+        "type": "string"
+      },
+      "take_id": {
+        "description": "Toma seleccionada, o `null` para el montaje original.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "schema",
+      "film"
+    ],
+    "title": "Selection",
+    "type": "object"
+  },
+  "selection_report": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Informe de selección (`select`): qué mandaba y qué manda ahora.",
+    "properties": {
+      "film": {
+        "description": "Identificador de la película.",
+        "type": "string"
+      },
+      "previous_take_id": {
+        "description": "Toma seleccionada antes del cambio, si la había.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "schema": {
+        "description": "Identificador del esquema del informe.",
+        "type": "string"
+      },
+      "selected_revision": {
+        "description": "Revisión del montaje que queda seleccionado.",
+        "type": "string"
+      },
+      "selected_take_id": {
+        "description": "Toma seleccionada ahora, o `null` para el original.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "schema",
+      "film",
+      "selected_revision"
+    ],
+    "title": "SelectionReport",
+    "type": "object"
+  },
+  "take": {
+    "$defs": {
+      "ExpectedMeasures": {
+        "additionalProperties": false,
+        "description": "Medidas que una candidata reparada debe reproducir al comprobarla.\n\nLas fija la búsqueda y la comprobación independiente las contrasta con\nlas que salen de aplicar el parche sobre la base: si difieren, el\nparche no vale aunque el documento sea legible.",
+        "properties": {
+          "continuity_certified": {
+            "description": "Si el corte se certifica bajo la regla aplicada.",
+            "type": "boolean"
+          },
+          "continuity_verdict": {
+            "description": "Veredicto de continuidad del corte de entrada: `preserved`,\n`inverted` o `indeterminate`.",
+            "type": "string"
+          },
+          "failed_frames": {
+            "description": "Fotogramas del montaje que incumplen las reglas.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hidden_max_pct": {
+            "description": "Visibilidad máxima en la ventana oculta, en porcentaje.",
+            "format": "double",
+            "type": "number"
+          },
+          "reveal_min_pct": {
+            "description": "Visibilidad mínima en la ventana de revelación, en porcentaje.",
+            "format": "double",
+            "type": "number"
+          },
+          "visibility_passed": {
+            "description": "Si el montaje reparado cumple las reglas declaradas.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "visibility_passed",
+          "failed_frames",
+          "reveal_min_pct",
+          "hidden_max_pct",
+          "continuity_verdict",
+          "continuity_certified"
+        ],
+        "type": "object"
+      },
+      "FilmPatch": {
+        "description": "Parche de reparación de un plano: solo su cámara.\n\nNo hay variantes para tocar otro plano, el reloj, las reglas o la\ncontinuidad, y los campos desconocidos se rechazan. El documento JSON\npuede ser válido como texto y aun así no ser un parche autorizado.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Fija el recorrido final de la cámara del plano autorizado.",
+            "properties": {
+              "base_revision": {
+                "description": "Revisión de la película sobre la que se propone el cambio.",
+                "type": "string"
+              },
+              "end_cm": {
+                "description": "Nuevo recorrido final de la cámara, en centímetros.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expected": {
+                "$ref": "#/$defs/ExpectedMeasures",
+                "description": "Medidas que la comprobación independiente debe reproducir."
+              },
+              "op": {
+                "const": "set_camera_end",
+                "type": "string"
+              },
+              "shot": {
+                "description": "Plano autorizado que se repara.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "shot",
+              "base_revision",
+              "end_cm",
+              "expected"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Una toma guardada: procedencia completa de una aceptación.\n\nInmutable una vez publicada: el fichero se crea sin sobrescribir y\nsu identificador se recomputa desde el contenido al leerlo.",
+    "properties": {
+      "base_revision": {
+        "description": "Revisión de la película sobre la que se aplicó el parche.",
+        "type": "string"
+      },
+      "check": {
+        "description": "Resultado de la comprobación con que se aceptó."
+      },
+      "film": {
+        "description": "Identificador de la película de origen.",
+        "type": "string"
+      },
+      "parent_take_id": {
+        "description": "Toma seleccionada al aceptar esta, o `null` si partía del original.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "patch": {
+        "$ref": "#/$defs/FilmPatch",
+        "description": "Parche aceptado, tal como lo comprobó `check-film`."
+      },
+      "schema": {
+        "description": "Identificador del esquema de la toma.",
+        "type": "string"
+      },
+      "take_id": {
+        "description": "Identificador de esta toma (deriva del contenido, ver el módulo).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "schema",
+      "film",
+      "take_id",
+      "base_revision",
+      "patch",
+      "check"
+    ],
+    "title": "TakeRecord",
+    "type": "object"
+  },
+  "takes_report": {
+    "$defs": {
+      "TakeSummary": {
+        "description": "Resumen de una toma para el listado (`takes`).",
+        "properties": {
+          "base_revision": {
+            "description": "Revisión de origen.",
+            "type": "string"
+          },
+          "end_cm": {
+            "description": "Final de cámara aplicado, en centímetros.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "parent_take_id": {
+            "description": "Toma padre, si la hay.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shot": {
+            "description": "Plano reparado por el parche.",
+            "type": "string"
+          },
+          "take_id": {
+            "description": "Identificador de la toma.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "take_id",
+          "base_revision",
+          "shot",
+          "end_cm"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Informe del listado de tomas (`takes`).",
+    "properties": {
+      "film": {
+        "description": "Identificador de la película.",
+        "type": "string"
+      },
+      "schema": {
+        "description": "Identificador del esquema del informe.",
+        "type": "string"
+      },
+      "selected_take_id": {
+        "description": "Toma seleccionada, o `null` si manda el original.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "store": {
+        "description": "Ruta del almacén consultado.",
+        "type": "string"
+      },
+      "takes": {
+        "description": "Tomas guardadas, por identificador.",
+        "items": {
+          "$ref": "#/$defs/TakeSummary"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "schema",
+      "film",
+      "store",
+      "takes"
+    ],
+    "title": "TakesReport",
     "type": "object"
   }
 }
