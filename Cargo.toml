@@ -5,9 +5,21 @@ edition = "2024"
 publish = false
 description = "Shot-direction rehearsal: camera planning under visibility constraints"
 repository = "https://github.com/Rubentxu/saiakera"
+documentation = "https://docs.rs/saiakera"
 license = "MIT OR Apache-2.0"
 categories = ["command-line-interface"]
 keywords = ["camera", "shot-direction", "visibility", "planning"]
+# SAI-057: keep internal Puerto evidence and SAI-020 working notes out of
+# the crates.io package. Compile-time embeds must ship (academy docs,
+# MANUAL, project examples, tests/fixtures), so only unreferenced trees
+# are excluded here; `spike/` is a nested package and cargo omits it
+# automatically. See docs/DISTRIBUTION.md (SDK channel decision).
+exclude = [
+    "evidence/*",
+    "conversacion-sai020.md",
+    "receta-agente.md",
+    "repetir-sai020.sh",
+]
 
 [features]
 # SAI-021: superficie MCP local por stdio implementada como JSON-RPC mínimo
