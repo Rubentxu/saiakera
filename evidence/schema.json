@@ -3048,6 +3048,1132 @@
     ],
     "title": "Patch"
   },
+  "peticion_catalogo": {
+    "$defs": {
+      "Control": {
+        "description": "Control cuyo soporte se exige o se declara perdido. El universo\nes cerrado a propósito: una exigencia fuera de este vocabulario\nno se puede preparar, y una pérdida fuera de él no se puede\ndeclarar; ambas imposibilidades son visibles, no silenciosas.",
+        "oneOf": [
+          {
+            "const": "camara",
+            "description": "Conservar la trayectoria de cámara declarada.",
+            "type": "string"
+          },
+          {
+            "const": "movimiento",
+            "description": "Conservar el movimiento del sujeto de la fuente.",
+            "type": "string"
+          },
+          {
+            "const": "duracion_fuente",
+            "description": "Conservar la duración exacta de la fuente.",
+            "type": "string"
+          },
+          {
+            "const": "aspecto",
+            "description": "Conservar el aspecto de las referencias declaradas.",
+            "type": "string"
+          }
+        ]
+      },
+      "LimitesModo": {
+        "additionalProperties": false,
+        "description": "Límites declarados de un modo en un catálogo: todo dato, nada en\ncódigo. Sustituir un catálogo es sustituir este documento.",
+        "properties": {
+          "admite_fotograma_final": {
+            "description": "El modo admite un fotograma final declarado.",
+            "type": "boolean"
+          },
+          "admite_fotograma_inicial": {
+            "description": "El modo admite un fotograma inicial declarado.",
+            "type": "boolean"
+          },
+          "controles_soportados": {
+            "description": "Controles que el modo garantiza en esta declaración.",
+            "items": {
+              "$ref": "#/$defs/Control"
+            },
+            "type": "array"
+          },
+          "duracion_maxima_referencia_s": {
+            "description": "Duración máxima de cada referencia de movimiento, en\nsegundos enteros. Una única guía larga dentro de este límite\nes una referencia válida; partirla no la hace más compatible.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "duracion_maxima_s": {
+            "description": "Duración máxima de salida, en segundos enteros.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_referencias_aspecto": {
+            "description": "Máximo de referencias de aspecto.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_referencias_movimiento": {
+            "description": "Máximo de referencias de movimiento independientes.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "modo": {
+            "$ref": "#/$defs/Modo",
+            "description": "Modo al que aplican los límites."
+          },
+          "resoluciones": {
+            "description": "Resoluciones objetivo admitidas.",
+            "items": {
+              "$ref": "#/$defs/Resolucion"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "modo",
+          "duracion_maxima_s",
+          "duracion_maxima_referencia_s",
+          "max_referencias_movimiento",
+          "max_referencias_aspecto",
+          "admite_fotograma_inicial",
+          "admite_fotograma_final",
+          "resoluciones",
+          "controles_soportados"
+        ],
+        "type": "object"
+      },
+      "Modo": {
+        "description": "Modo de la petición preparada. `edicion` es el único modo que\nconserva por contrato la duración exacta de la fuente.",
+        "oneOf": [
+          {
+            "const": "texto_a_video",
+            "description": "Generar desde una descripción, sin material de partida.",
+            "type": "string"
+          },
+          {
+            "const": "imagen_a_video",
+            "description": "Generar a partir de un fotograma inicial declarado.",
+            "type": "string"
+          },
+          {
+            "const": "referencia",
+            "description": "Generar guiado por referencias de movimiento y de aspecto.",
+            "type": "string"
+          },
+          {
+            "const": "edicion",
+            "description": "Editar la fuente conservando su duración exacta.",
+            "type": "string"
+          }
+        ]
+      },
+      "Resolucion": {
+        "additionalProperties": false,
+        "description": "Resolución objetivo declarada, en píxeles.",
+        "properties": {
+          "alto": {
+            "description": "Alto en píxeles.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ancho": {
+            "description": "Ancho en píxeles.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ancho",
+          "alto"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Documento de catálogo de un proveedor, fechable y sustituible:\nidentificador, versión, fecha de declaración y ventana de\nvigencia, más los límites por modo. La ventana manda: fuera de\nella el catálogo no anuncia compatibilidad de nada.",
+    "properties": {
+      "duraciones_en_segundos_enteros": {
+        "description": "El catálogo exige duraciones enteras en segundos; ante una\nduración fraccionaria manda la política declarada en la\nsolicitud, y el plan muestra sus números.",
+        "type": "boolean"
+      },
+      "fecha": {
+        "description": "Fecha de declaración del catálogo, `AAAA-MM-DD`.",
+        "type": "string"
+      },
+      "id": {
+        "description": "Identificador del catálogo.",
+        "type": "string"
+      },
+      "modos": {
+        "description": "Límites por modo declarados.",
+        "items": {
+          "$ref": "#/$defs/LimitesModo"
+        },
+        "type": "array"
+      },
+      "nombre": {
+        "description": "Nombre declarado del catálogo.",
+        "type": "string"
+      },
+      "schema": {
+        "description": "Esquema del documento de catálogo.",
+        "type": "string"
+      },
+      "version": {
+        "description": "Versión del catálogo.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "vigente_desde": {
+        "description": "Primer día de vigencia, inclusive.",
+        "type": "string"
+      },
+      "vigente_hasta": {
+        "description": "Último día de vigencia, inclusive.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "schema",
+      "id",
+      "version",
+      "nombre",
+      "fecha",
+      "vigente_desde",
+      "vigente_hasta",
+      "duraciones_en_segundos_enteros",
+      "modos"
+    ],
+    "title": "CatalogoProveedor",
+    "type": "object"
+  },
+  "peticion_plan": {
+    "$defs": {
+      "AjusteFraccionario": {
+        "additionalProperties": false,
+        "description": "Ajuste fraccionario aplicado, con los números antes y después:\nfotogramas, desplazamiento y segundos exactos de cada lado.",
+        "properties": {
+          "descripcion": {
+            "description": "Descripción legible del ajuste y de su desplazamiento.",
+            "type": "string"
+          },
+          "diferencia_fotogramas": {
+            "description": "Desplazamiento en fotogramas (`despues - antes`).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "fotogramas_antes": {
+            "description": "Fotogramas de la fuente, antes del ajuste.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fotogramas_despues": {
+            "description": "Fotogramas resultantes, después del ajuste.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "politica": {
+            "$ref": "#/$defs/PoliticaFraccionario",
+            "description": "Política aplicada (en edición, siempre la conservación exacta)."
+          },
+          "segundos_antes": {
+            "$ref": "#/$defs/FraccionSegundos",
+            "description": "Segundos exactos de la fuente, antes del ajuste."
+          },
+          "segundos_despues": {
+            "$ref": "#/$defs/FraccionSegundos",
+            "description": "Segundos exactos resultantes, después del ajuste."
+          },
+          "ya_era_entera": {
+            "description": "La duración de la fuente ya era entera en segundos.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "politica",
+          "fotogramas_antes",
+          "fotogramas_despues",
+          "diferencia_fotogramas",
+          "segundos_antes",
+          "segundos_despues",
+          "ya_era_entera",
+          "descripcion"
+        ],
+        "type": "object"
+      },
+      "DivisionSugerida": {
+        "additionalProperties": false,
+        "description": "División ofrecida por separado: la combinación única se rechaza\ny el plan declara en qué peticiones viables se descompone,\nconservando el orden y el resto de parámetros de la solicitud.",
+        "properties": {
+          "peticiones": {
+            "description": "Peticiones viables resultantes, en orden.",
+            "items": {
+              "$ref": "#/$defs/GrupoDivision"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "peticiones"
+        ],
+        "type": "object"
+      },
+      "DuracionDeclarada": {
+        "additionalProperties": false,
+        "description": "Duración declarada de un material: fotogramas sobre un ritmo\nracional. Es el mismo par (fotogramas, ritmo) que producen la\nguía y el ensayo; el plan trabaja sobre estos metadatos, nunca\nsobre píxeles ni sobre ficheros.",
+        "properties": {
+          "fotogramas": {
+            "description": "Fotogramas del material.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ritmo": {
+            "$ref": "#/$defs/Ritmo",
+            "description": "Ritmo del material."
+          }
+        },
+        "required": [
+          "fotogramas",
+          "ritmo"
+        ],
+        "type": "object"
+      },
+      "EfectosDeclarados": {
+        "additionalProperties": false,
+        "description": "Efectos de la preparación, declarados por construcción: el\nmódulo no tiene camino de red, proceso ni escritura, así que\ntoda preparación sale con cero cargas y cero generaciones.",
+        "properties": {
+          "cargas": {
+            "description": "Cargas de material a un proveedor: siempre cero aquí.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generaciones": {
+            "description": "Generaciones solicitadas: siempre cero aquí.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cargas",
+          "generaciones"
+        ],
+        "type": "object"
+      },
+      "EstadoCatalogo": {
+        "description": "Estado del catálogo aplicado en la fecha de referencia.",
+        "oneOf": [
+          {
+            "const": "vigente",
+            "description": "Identificador y versión reconocidos, dentro de la vigencia.",
+            "type": "string"
+          },
+          {
+            "const": "desconocido",
+            "description": "Identificador o versión no reconocidos.",
+            "type": "string"
+          },
+          {
+            "const": "fuera_de_vigencia",
+            "description": "Reconocido, pero la fecha de referencia sale de la ventana.",
+            "type": "string"
+          }
+        ]
+      },
+      "FraccionSegundos": {
+        "additionalProperties": false,
+        "description": "Segundos exactos como fracción reducida `numerador / denominador`.",
+        "properties": {
+          "denominador": {
+            "description": "Denominador tras reducir.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "numerador": {
+            "description": "Numerador tras reducir.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "numerador",
+          "denominador"
+        ],
+        "type": "object"
+      },
+      "GrupoDivision": {
+        "additionalProperties": false,
+        "description": "Una petición viable dentro de una división ofrecida.",
+        "properties": {
+          "referencias_movimiento": {
+            "description": "Identificadores de las referencias de movimiento del grupo,\nen el orden declarado.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "referencias_movimiento"
+        ],
+        "type": "object"
+      },
+      "Modo": {
+        "description": "Modo de la petición preparada. `edicion` es el único modo que\nconserva por contrato la duración exacta de la fuente.",
+        "oneOf": [
+          {
+            "const": "texto_a_video",
+            "description": "Generar desde una descripción, sin material de partida.",
+            "type": "string"
+          },
+          {
+            "const": "imagen_a_video",
+            "description": "Generar a partir de un fotograma inicial declarado.",
+            "type": "string"
+          },
+          {
+            "const": "referencia",
+            "description": "Generar guiado por referencias de movimiento y de aspecto.",
+            "type": "string"
+          },
+          {
+            "const": "edicion",
+            "description": "Editar la fuente conservando su duración exacta.",
+            "type": "string"
+          }
+        ]
+      },
+      "PerdidaControl": {
+        "additionalProperties": false,
+        "description": "Pérdida de control explícita: qué no puede garantizarse en este\nmodo y catálogo, nombrado. Nunca se omite en silencio.",
+        "properties": {
+          "descripcion": {
+            "description": "Qué significa la pérdida para esta petición.",
+            "type": "string"
+          },
+          "nombre": {
+            "description": "Nombre del control o del elemento perdido (`camara`,\n`movimiento`, `duracion_fuente`, `aspecto`,\n`fotograma_final`, …).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nombre",
+          "descripcion"
+        ],
+        "type": "object"
+      },
+      "PoliticaFraccionario": {
+        "description": "Política explícita ante una duración no entera en segundos,\ncuando el catálogo exige segundos enteros. El plan declara\nsiempre la política aplicada y sus números; sin política\ndeclarada no hay ajuste silencioso.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Recortar al número entero de segundos inferior, en\nfotogramas enteros; el plan declara el desplazamiento.",
+            "properties": {
+              "tipo": {
+                "const": "recortar_al_entero",
+                "type": "string"
+              }
+            },
+            "required": [
+              "tipo"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Ampliar hasta el segundo entero superior y añadir el margen\nde fotogramas declarado; el plan declara la ampliación.",
+            "properties": {
+              "margen_fotogramas": {
+                "description": "Fotogramas de margen añadidos tras alcanzar el entero.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tipo": {
+                "const": "ampliar_con_margen",
+                "type": "string"
+              }
+            },
+            "required": [
+              "tipo",
+              "margen_fotogramas"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "No ajustar: válido solo si la duración ya es entera (o en\nmodo edición, que conserva la fuente exacta por contrato).",
+            "properties": {
+              "tipo": {
+                "const": "conservar",
+                "type": "string"
+              }
+            },
+            "required": [
+              "tipo"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Rechazar la combinación si la duración no es entera.",
+            "properties": {
+              "tipo": {
+                "const": "rechazar_si_fraccionario",
+                "type": "string"
+              }
+            },
+            "required": [
+              "tipo"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Presupuesto": {
+        "additionalProperties": false,
+        "description": "Presupuesto de la operación en unidades declaradas (decision-005\ndel home: producción sustituible con presupuesto por operación),\nsin convertirlo en requisito ni precio de ningún proveedor\nconcreto: conteos de referencias y segundos de la operación.",
+        "properties": {
+          "fotogramas_resultantes": {
+            "description": "Fotogramas resultantes de la petición única.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "peticiones_en_la_division": {
+            "description": "Peticiones viables si la combinación única se divide:\nuna única petición cuando no hace falta dividir.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "referencias_aspecto": {
+            "description": "Referencias de aspecto de la petición única.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "referencias_movimiento": {
+            "description": "Referencias de movimiento de la petición única.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "segundos_resultantes": {
+            "$ref": "#/$defs/FraccionSegundos",
+            "description": "Segundos resultantes (unidades de operación temporal)."
+          }
+        },
+        "required": [
+          "referencias_movimiento",
+          "referencias_aspecto",
+          "fotogramas_resultantes",
+          "segundos_resultantes",
+          "peticiones_en_la_division"
+        ],
+        "type": "object"
+      },
+      "RefAspecto": {
+        "additionalProperties": false,
+        "description": "Referencia de aspecto: una imagen declarada con su rol de\nSAI-029 (estilo, escena o sujeto).",
+        "properties": {
+          "id": {
+            "description": "Identificador declarado de la referencia.",
+            "type": "string"
+          },
+          "rol": {
+            "$ref": "#/$defs/Rol",
+            "description": "Rol declarado de la imagen."
+          }
+        },
+        "required": [
+          "id",
+          "rol"
+        ],
+        "type": "object"
+      },
+      "RefMovimiento": {
+        "additionalProperties": false,
+        "description": "Referencia de movimiento: un vídeo declarado del que se pide\nguiar el movimiento o la cámara. Cuenta contra el límite de\nreferencias de movimiento independientes del catálogo, no contra\nel de aspecto: los roles nunca se funden en un solo recuento.",
+        "properties": {
+          "duracion": {
+            "$ref": "#/$defs/DuracionDeclarada",
+            "description": "Duración declarada de la referencia (fotogramas y ritmo)."
+          },
+          "id": {
+            "description": "Identificador declarado de la referencia.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "duracion"
+        ],
+        "type": "object"
+      },
+      "Resolucion": {
+        "additionalProperties": false,
+        "description": "Resolución objetivo declarada, en píxeles.",
+        "properties": {
+          "alto": {
+            "description": "Alto en píxeles.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ancho": {
+            "description": "Ancho en píxeles.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ancho",
+          "alto"
+        ],
+        "type": "object"
+      },
+      "Ritmo": {
+        "additionalProperties": false,
+        "description": "Tasa de fotogramas racional exacta, en fotogramas por segundo:\nla misma superficie de reloj que `film::FrameRate`, repetida aquí\nporque este incremento no cablea módulos entre sí (ver cabecera).\n`24000/1001` se guarda sin pasar por un entero ni por un flotante.",
+        "properties": {
+          "denominador": {
+            "description": "Denominador de la tasa.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "numerador": {
+            "description": "Numerador de la tasa (fotogramas por periodo declarado).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "numerador",
+          "denominador"
+        ],
+        "type": "object"
+      },
+      "Rol": {
+        "description": "Rol declarado de una imagen de referencia.",
+        "oneOf": [
+          {
+            "const": "estilo",
+            "description": "Aspecto visual general del plano o rango.",
+            "type": "string"
+          },
+          {
+            "const": "escena",
+            "description": "La escena en la que transcurre la acción.",
+            "type": "string"
+          },
+          {
+            "const": "sujeto",
+            "description": "El sujeto de la acción.",
+            "type": "string"
+          }
+        ]
+      },
+      "Veredicto": {
+        "description": "Veredicto del plan. `sin_verificar` es el resultado ante un\ncatálogo desconocido o fuera de vigencia: nunca se anuncia\ncompatibilidad que no se ha podido comprobar contra un catálogo\nreconocido y vigente.",
+        "oneOf": [
+          {
+            "const": "compatible",
+            "description": "La combinación cumple el catálogo aplicado, con las pérdidas declaradas.",
+            "type": "string"
+          },
+          {
+            "const": "incompatible",
+            "description": "La combinación única se rechaza, con los motivos nombrados.",
+            "type": "string"
+          },
+          {
+            "const": "sin_verificar",
+            "description": "No se anuncia compatibilidad: catálogo desconocido, fuera de\nvigencia, o sin límites declarados para el modo pedido.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Plan de petición preparado: el documento local completo. Describe\nmodo, duración resultante, resolución objetivo, referencias por\nrol en campos separados (movimiento, aspecto, fotograma inicial\ny fotograma final nunca se funden), pérdidas de control,\nveredicto con motivos, división ofrecida si la hay, presupuesto\nen unidades de la operación y efectos declarados (cero).",
+    "properties": {
+      "ajuste_fraccionario": {
+        "$ref": "#/$defs/AjusteFraccionario",
+        "description": "Ajuste fraccionario aplicado, con sus números."
+      },
+      "catalogo_fecha": {
+        "description": "Catálogo aplicado: fecha de declaración.",
+        "type": "string"
+      },
+      "catalogo_id": {
+        "description": "Catálogo aplicado: identificador declarado.",
+        "type": "string"
+      },
+      "catalogo_version": {
+        "description": "Catálogo aplicado: versión declarada.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "division": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/DivisionSugerida"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "División ofrecida por separado, si la combinación única no cabe."
+      },
+      "duracion_fuente": {
+        "$ref": "#/$defs/DuracionDeclarada",
+        "description": "Duración declarada de la fuente."
+      },
+      "efectos": {
+        "$ref": "#/$defs/EfectosDeclarados",
+        "description": "Efectos de la preparación: cero cargas, cero generaciones."
+      },
+      "estado_catalogo": {
+        "$ref": "#/$defs/EstadoCatalogo",
+        "description": "Estado del catálogo en la fecha de referencia de la preparación."
+      },
+      "fecha_referencia": {
+        "description": "Fecha de referencia declarada para esta preparación.",
+        "type": "string"
+      },
+      "fotograma_final": {
+        "description": "Fotograma final pedido, si lo hay.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "fotograma_inicial": {
+        "description": "Fotograma inicial pedido, si lo hay.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "fotogramas_resultantes": {
+        "description": "Fotogramas resultantes tras el ajuste declarado.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "modo": {
+        "$ref": "#/$defs/Modo",
+        "description": "Modo de la petición."
+      },
+      "motivos": {
+        "description": "Motivos del rechazo o de la falta de verificación, si los hay.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "perdidas_control": {
+        "description": "Pérdidas de control explícitas de este modo y catálogo.",
+        "items": {
+          "$ref": "#/$defs/PerdidaControl"
+        },
+        "type": "array"
+      },
+      "presupuesto": {
+        "$ref": "#/$defs/Presupuesto",
+        "description": "Presupuesto en unidades de la operación, sin proveedor concreto."
+      },
+      "referencias_aspecto": {
+        "description": "Referencias de aspecto declaradas, con su rol, en orden.",
+        "items": {
+          "$ref": "#/$defs/RefAspecto"
+        },
+        "type": "array"
+      },
+      "referencias_movimiento": {
+        "description": "Referencias de movimiento declaradas, en orden.",
+        "items": {
+          "$ref": "#/$defs/RefMovimiento"
+        },
+        "type": "array"
+      },
+      "resolucion_objetivo": {
+        "$ref": "#/$defs/Resolucion",
+        "description": "Resolución objetivo de la petición."
+      },
+      "schema": {
+        "description": "Esquema del plan.",
+        "type": "string"
+      },
+      "segundos_fuente": {
+        "$ref": "#/$defs/FraccionSegundos",
+        "description": "Segundos exactos de la fuente."
+      },
+      "segundos_resultantes": {
+        "$ref": "#/$defs/FraccionSegundos",
+        "description": "Segundos exactos resultantes."
+      },
+      "veredicto": {
+        "$ref": "#/$defs/Veredicto",
+        "description": "Veredicto de la combinación única."
+      }
+    },
+    "required": [
+      "schema",
+      "catalogo_id",
+      "catalogo_version",
+      "catalogo_fecha",
+      "estado_catalogo",
+      "fecha_referencia",
+      "modo",
+      "veredicto",
+      "perdidas_control",
+      "duracion_fuente",
+      "segundos_fuente",
+      "fotogramas_resultantes",
+      "segundos_resultantes",
+      "ajuste_fraccionario",
+      "resolucion_objetivo",
+      "referencias_movimiento",
+      "referencias_aspecto",
+      "presupuesto",
+      "efectos"
+    ],
+    "title": "PlanPeticion",
+    "type": "object"
+  },
+  "peticion_solicitud": {
+    "$defs": {
+      "Control": {
+        "description": "Control cuyo soporte se exige o se declara perdido. El universo\nes cerrado a propósito: una exigencia fuera de este vocabulario\nno se puede preparar, y una pérdida fuera de él no se puede\ndeclarar; ambas imposibilidades son visibles, no silenciosas.",
+        "oneOf": [
+          {
+            "const": "camara",
+            "description": "Conservar la trayectoria de cámara declarada.",
+            "type": "string"
+          },
+          {
+            "const": "movimiento",
+            "description": "Conservar el movimiento del sujeto de la fuente.",
+            "type": "string"
+          },
+          {
+            "const": "duracion_fuente",
+            "description": "Conservar la duración exacta de la fuente.",
+            "type": "string"
+          },
+          {
+            "const": "aspecto",
+            "description": "Conservar el aspecto de las referencias declaradas.",
+            "type": "string"
+          }
+        ]
+      },
+      "DuracionDeclarada": {
+        "additionalProperties": false,
+        "description": "Duración declarada de un material: fotogramas sobre un ritmo\nracional. Es el mismo par (fotogramas, ritmo) que producen la\nguía y el ensayo; el plan trabaja sobre estos metadatos, nunca\nsobre píxeles ni sobre ficheros.",
+        "properties": {
+          "fotogramas": {
+            "description": "Fotogramas del material.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ritmo": {
+            "$ref": "#/$defs/Ritmo",
+            "description": "Ritmo del material."
+          }
+        },
+        "required": [
+          "fotogramas",
+          "ritmo"
+        ],
+        "type": "object"
+      },
+      "Modo": {
+        "description": "Modo de la petición preparada. `edicion` es el único modo que\nconserva por contrato la duración exacta de la fuente.",
+        "oneOf": [
+          {
+            "const": "texto_a_video",
+            "description": "Generar desde una descripción, sin material de partida.",
+            "type": "string"
+          },
+          {
+            "const": "imagen_a_video",
+            "description": "Generar a partir de un fotograma inicial declarado.",
+            "type": "string"
+          },
+          {
+            "const": "referencia",
+            "description": "Generar guiado por referencias de movimiento y de aspecto.",
+            "type": "string"
+          },
+          {
+            "const": "edicion",
+            "description": "Editar la fuente conservando su duración exacta.",
+            "type": "string"
+          }
+        ]
+      },
+      "PoliticaFraccionario": {
+        "description": "Política explícita ante una duración no entera en segundos,\ncuando el catálogo exige segundos enteros. El plan declara\nsiempre la política aplicada y sus números; sin política\ndeclarada no hay ajuste silencioso.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Recortar al número entero de segundos inferior, en\nfotogramas enteros; el plan declara el desplazamiento.",
+            "properties": {
+              "tipo": {
+                "const": "recortar_al_entero",
+                "type": "string"
+              }
+            },
+            "required": [
+              "tipo"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Ampliar hasta el segundo entero superior y añadir el margen\nde fotogramas declarado; el plan declara la ampliación.",
+            "properties": {
+              "margen_fotogramas": {
+                "description": "Fotogramas de margen añadidos tras alcanzar el entero.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tipo": {
+                "const": "ampliar_con_margen",
+                "type": "string"
+              }
+            },
+            "required": [
+              "tipo",
+              "margen_fotogramas"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "No ajustar: válido solo si la duración ya es entera (o en\nmodo edición, que conserva la fuente exacta por contrato).",
+            "properties": {
+              "tipo": {
+                "const": "conservar",
+                "type": "string"
+              }
+            },
+            "required": [
+              "tipo"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Rechazar la combinación si la duración no es entera.",
+            "properties": {
+              "tipo": {
+                "const": "rechazar_si_fraccionario",
+                "type": "string"
+              }
+            },
+            "required": [
+              "tipo"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "RefAspecto": {
+        "additionalProperties": false,
+        "description": "Referencia de aspecto: una imagen declarada con su rol de\nSAI-029 (estilo, escena o sujeto).",
+        "properties": {
+          "id": {
+            "description": "Identificador declarado de la referencia.",
+            "type": "string"
+          },
+          "rol": {
+            "$ref": "#/$defs/Rol",
+            "description": "Rol declarado de la imagen."
+          }
+        },
+        "required": [
+          "id",
+          "rol"
+        ],
+        "type": "object"
+      },
+      "RefMovimiento": {
+        "additionalProperties": false,
+        "description": "Referencia de movimiento: un vídeo declarado del que se pide\nguiar el movimiento o la cámara. Cuenta contra el límite de\nreferencias de movimiento independientes del catálogo, no contra\nel de aspecto: los roles nunca se funden en un solo recuento.",
+        "properties": {
+          "duracion": {
+            "$ref": "#/$defs/DuracionDeclarada",
+            "description": "Duración declarada de la referencia (fotogramas y ritmo)."
+          },
+          "id": {
+            "description": "Identificador declarado de la referencia.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "duracion"
+        ],
+        "type": "object"
+      },
+      "Resolucion": {
+        "additionalProperties": false,
+        "description": "Resolución objetivo declarada, en píxeles.",
+        "properties": {
+          "alto": {
+            "description": "Alto en píxeles.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ancho": {
+            "description": "Ancho en píxeles.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ancho",
+          "alto"
+        ],
+        "type": "object"
+      },
+      "Ritmo": {
+        "additionalProperties": false,
+        "description": "Tasa de fotogramas racional exacta, en fotogramas por segundo:\nla misma superficie de reloj que `film::FrameRate`, repetida aquí\nporque este incremento no cablea módulos entre sí (ver cabecera).\n`24000/1001` se guarda sin pasar por un entero ni por un flotante.",
+        "properties": {
+          "denominador": {
+            "description": "Denominador de la tasa.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "numerador": {
+            "description": "Numerador de la tasa (fotogramas por periodo declarado).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "numerador",
+          "denominador"
+        ],
+        "type": "object"
+      },
+      "Rol": {
+        "description": "Rol declarado de una imagen de referencia.",
+        "oneOf": [
+          {
+            "const": "estilo",
+            "description": "Aspecto visual general del plano o rango.",
+            "type": "string"
+          },
+          {
+            "const": "escena",
+            "description": "La escena en la que transcurre la acción.",
+            "type": "string"
+          },
+          {
+            "const": "sujeto",
+            "description": "El sujeto de la acción.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Solicitud de preparación: el material declarado del que se\nderiva el plan. Todos los campos son datos declarados por el\noperador; ninguno se lee de un fichero ni se infiere.",
+    "properties": {
+      "controles_exigidos": {
+        "default": [],
+        "description": "Controles que esta petición exige; si el modo o el catálogo\nno los soportan, el plan es incompatible con la pérdida\nnombrada, nunca compatible en silencio.",
+        "items": {
+          "$ref": "#/$defs/Control"
+        },
+        "type": "array"
+      },
+      "fotograma_final": {
+        "description": "Fotograma final pedido, como etiqueta declarada.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "fotograma_inicial": {
+        "description": "Fotograma inicial pedido, como etiqueta declarada.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "fuente": {
+        "$ref": "#/$defs/DuracionDeclarada",
+        "description": "Duración declarada de la fuente (guía, ensayo o film)."
+      },
+      "modo": {
+        "$ref": "#/$defs/Modo",
+        "description": "Modo de la petición."
+      },
+      "politica_fraccionario": {
+        "$ref": "#/$defs/PoliticaFraccionario",
+        "default": {
+          "tipo": "conservar"
+        },
+        "description": "Política ante una duración fraccionaria."
+      },
+      "referencias_aspecto": {
+        "default": [],
+        "description": "Referencias de aspecto, con su rol, en orden declarado.",
+        "items": {
+          "$ref": "#/$defs/RefAspecto"
+        },
+        "type": "array"
+      },
+      "referencias_movimiento": {
+        "default": [],
+        "description": "Referencias de movimiento, en orden declarado.",
+        "items": {
+          "$ref": "#/$defs/RefMovimiento"
+        },
+        "type": "array"
+      },
+      "resolucion_objetivo": {
+        "$ref": "#/$defs/Resolucion",
+        "description": "Resolución objetivo."
+      }
+    },
+    "required": [
+      "modo",
+      "fuente",
+      "resolucion_objetivo"
+    ],
+    "title": "Solicitud",
+    "type": "object"
+  },
   "recorded_proposals": {
     "$defs": {
       "RecordedProposal": {
