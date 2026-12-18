@@ -96,9 +96,7 @@ use crate::autorizacion::{
     AlmacenAutorizacion, EstadoOperacion, IdentidadIntencion, MaterialAutorizado, ProveedorFalso,
     RespuestaProgramada, RespuestaProveedor, ResultadoEnvio, Vigencia,
 };
-use crate::presupuesto::{
-    Importe, InformeComparacion, OfertaPresupuesto, SolicitudComparacion, comparar,
-};
+use crate::budget::{Amount, BudgetOffer, ComparisonReport, ComparisonRequest, compare};
 use crate::received::{DeclaredProvenance, GuideRef};
 use crate::request::{ProviderCatalog, Rate, Request, RequestPlan, Verdict};
 use crate::style::Classification;
@@ -350,8 +348,8 @@ pub struct SobreTransporte {
     pub prompt_id: String,
     /// Calidad final cotizada, etiqueta declarada.
     pub calidad_final: String,
-    /// Importe reservado en la autorización, con su unidad exacta.
-    pub importe_reservado: Importe,
+    /// Amount reservado en la autorización, con su unidad exacta.
+    pub importe_reservado: Amount,
 }
 
 /// Consulta al adaptador sobre el estado/resultado de un envío.
@@ -685,18 +683,18 @@ pub struct EntradasTramite {
     /// Fecha de referencia de la preparación.
     pub fecha_referencia: String,
     /// Oferta de presupuesto a cotejar.
-    pub oferta: OfertaPresupuesto,
+    pub oferta: BudgetOffer,
     /// Request de comparación (su identidad actual se cruza
-    /// además contra el plan antes de comparar).
-    pub comparacion: SolicitudComparacion,
+    /// además contra el plan antes de compare).
+    pub comparacion: ComparisonRequest,
     /// Fecha de evaluación de la oferta.
     pub fecha_evaluacion: String,
     /// Revisión base declarada (como dato, igual que en SAI-033).
     pub base_revision: String,
     /// Materiales declarados, uno por referencia del plan.
     pub materiales: Vec<MaterialDeclarado>,
-    /// Importe exacto a reservar, con unidad.
-    pub importe: Importe,
+    /// Amount exacto a reservar, con unidad.
+    pub importe: Amount,
     /// Cuenta de destino como identificador opaco (nunca credencial).
     pub cuenta_destino_id: String,
     /// Ventana de vigencia de la intención.
@@ -716,9 +714,9 @@ pub struct EntradasTramite {
 impl EntradasTramite {
     fn intencion(&self) -> IdentidadIntencion {
         IdentidadIntencion {
-            trabajo_id: self.oferta.trabajo_id.clone(),
+            trabajo_id: self.oferta.job_id.clone(),
             base_revision: self.base_revision.clone(),
-            identidad_cotizada: self.oferta.identidad.clone(),
+            identidad_cotizada: self.oferta.identity.clone(),
             materiales: self
                 .materiales
                 .iter()
@@ -945,10 +943,10 @@ pub struct EstadoPersistido {
     pub escenario_elegido: Option<String>,
     /// Máximo adicional cotizado del escenario elegido, si se cerró.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub maximo_adicional_elegido: Option<Importe>,
-    /// Importe reservado en el libro, si se autorizó.
+    pub maximo_adicional_elegido: Option<Amount>,
+    /// Amount reservado en el libro, si se autorizó.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub importe_reservado: Option<Importe>,
+    pub importe_reservado: Option<Amount>,
     /// Huella opaca de la cuenta (nunca el valor).
     pub cuenta_destino_ref: String,
     /// El sobre exacto enviado (o a enviar), si ya se construyó.
@@ -1049,7 +1047,7 @@ pub struct TramoPresupuesto {
     /// Máximo adicional cotizado del escenario elegido (cotización
     /// simulada en su unidad declarada, jamás un cargo real).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub maximo_adicional_elegido: Option<Importe>,
+    pub maximo_adicional_elegido: Option<Amount>,
     /// El importe se nombra siempre cotización/reserva simulada.
     pub naturaleza_importe: String,
 }
@@ -1063,9 +1061,9 @@ pub struct TramoAutorizacion {
     pub operacion_id: Option<String>,
     /// Id base de la intención.
     pub operacion_base_id: String,
-    /// Importe reservado, si se autorizó.
+    /// Amount reservado, si se autorizó.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub importe_reservado: Option<Importe>,
+    pub importe_reservado: Option<Amount>,
     /// Huella opaca de la cuenta de destino.
     pub cuenta_destino_ref: String,
 }
@@ -1134,7 +1132,7 @@ pub struct InformeTramite {
     /// Primer desvío mecánico contra la guía, si lo hubo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primer_desvio: Option<PrimerDesvioResumen>,
-    /// Estado del comparador, tras comparar.
+    /// Estado del comparador, tras compare.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estado_comparador: Option<String>,
     /// La certificación externa registrada, si la hubo.
@@ -1155,7 +1153,7 @@ pub struct Tramite {
     entradas: Option<EntradasTramite>,
     plan: Option<RequestPlan>,
     #[allow(dead_code)]
-    comparacion: Option<InformeComparacion>,
+    comparacion: Option<ComparisonReport>,
 }
 impl Tramite {
     /// Crea un trámite nuevo en `directorio` (que no debe
@@ -1195,7 +1193,7 @@ impl Tramite {
             motivo_detenido: None,
             cliente_id: entradas.cliente_id.clone(),
             fecha: entradas.fecha.clone(),
-            trabajo_id: entradas.oferta.trabajo_id.clone(),
+            trabajo_id: entradas.oferta.job_id.clone(),
             catalogo_id: entradas.catalogo.id.clone(),
             veredicto: None,
             motivos_preparacion: Vec::new(),
@@ -1464,43 +1462,43 @@ impl Tramite {
             .map(|r| r.id.clone())
             .chain(plan.aspect_references.iter().map(|r| r.id.clone()))
             .collect();
-        let actual = &entradas.comparacion.identidad_actual;
-        if actual.resolucion.ancho != plan.target_resolution.width
-            || actual.resolucion.alto != plan.target_resolution.height
-            || actual.referencias != refs_plan
+        let actual = &entradas.comparacion.current_identity;
+        if actual.resolution.width != plan.target_resolution.width
+            || actual.resolution.height != plan.target_resolution.height
+            || actual.references != refs_plan
         {
             return Err(TramiteError::con_ruta(
                 INVALID_ARGUMENT,
                 "La identidad actual de la comparación no coincide con la resolución y referencias del plan preparado",
-                "comparacion.identidad_actual".to_string(),
+                "comparacion.current_identity".to_string(),
             ));
         }
-        let informe = comparar(
+        let informe = compare(
             &entradas.oferta,
             &entradas.comparacion,
             &entradas.fecha_evaluacion,
         )
         .map_err(|e| TramiteError::new(e.code, e.message))?;
-        let escenario_elegido = entradas.comparacion.escenario_elegido.nombre().to_string();
-        let maximo_adicional_elegido = match entradas.comparacion.escenario_elegido {
-            crate::presupuesto::Escenario::PasadaCompleta => {
-                informe.escenario_pasada_completa.maximo_adicional.clone()
+        let escenario_elegido = entradas.comparacion.chosen_scenario.name().to_string();
+        let maximo_adicional_elegido = match entradas.comparacion.chosen_scenario {
+            crate::budget::Scenario::FullPass => {
+                informe.full_pass_scenario.additional_maximum.clone()
             }
-            crate::presupuesto::Escenario::BorradorParcial => {
-                informe.escenario_borrador_parcial.maximo_adicional.clone()
+            crate::budget::Scenario::PartialDraft => {
+                informe.partial_draft_scenario.additional_maximum.clone()
             }
         };
-        self.estado.oferta_id = Some(informe.oferta_id.clone());
-        self.estado.oferta_version = Some(informe.oferta_version);
-        self.estado.oferta_valida = Some(informe.oferta_valida);
+        self.estado.oferta_id = Some(informe.offer_id.clone());
+        self.estado.oferta_version = Some(informe.offer_version);
+        self.estado.oferta_valida = Some(informe.offer_valid);
         self.estado.motivos_presupuesto = informe
-            .motivos_invalidacion
+            .invalidation_reasons
             .iter()
-            .map(|m| m.codigo.clone())
+            .map(|m| m.code.clone())
             .collect();
         self.estado.escenario_elegido = Some(escenario_elegido);
         self.estado.maximo_adicional_elegido = maximo_adicional_elegido;
-        let valida = informe.oferta_valida;
+        let valida = informe.offer_valid;
         self.comparacion = Some(informe);
         if !valida {
             let motivo = self
@@ -1566,7 +1564,7 @@ impl Tramite {
         }
         Ok(SobreTransporte {
             operacion_id: operacion_id.to_string(),
-            trabajo_id: entradas.oferta.trabajo_id.clone(),
+            trabajo_id: entradas.oferta.job_id.clone(),
             modo: plan.mode.name().to_string(),
             catalogo_id: plan.catalog_id.clone(),
             catalogo_version: plan.catalog_version,
@@ -1581,8 +1579,8 @@ impl Tramite {
             referencias_aspecto: aspecto,
             fotograma_inicial: plan.initial_frame.clone(),
             fotograma_final: plan.final_frame.clone(),
-            prompt_id: entradas.oferta.identidad.prompt_id.clone(),
-            calidad_final: entradas.oferta.identidad.calidad_final.clone(),
+            prompt_id: entradas.oferta.identity.prompt_id.clone(),
+            calidad_final: entradas.oferta.identity.final_quality.clone(),
             importe_reservado: entradas.importe.clone(),
         })
     }
@@ -2110,7 +2108,7 @@ fn compared_status(report: &crate::received::CompareReport) -> String {
 mod tests {
     use super::*;
     use crate::autorizacion::{RespuestaProveedor as RespProv, ResultadoProveedor};
-    use crate::presupuesto::{Concepto, Escenario, oferta_simulada};
+    use crate::budget::{Concept, Scenario, simulated_offer};
     use crate::request::{
         AspectReference, Control, DeclaredDuration, FractionPolicy, Mode, MotionReference,
         Resolution as ResolucionPeticion, reference_catalog,
@@ -2218,12 +2216,12 @@ mod tests {
     }
 
     fn entradas_base(dir: &Path, guia: &Path) -> EntradasTramite {
-        let oferta = oferta_simulada().unwrap();
+        let oferta = simulated_offer().unwrap();
         let importe = oferta
-            .lineas
+            .lines
             .iter()
-            .find(|l| l.concepto == Concepto::PasadaCompleta)
-            .and_then(|l| l.importe.clone())
+            .find(|l| l.concept == Concept::FullPass)
+            .and_then(|l| l.amount.clone())
             .expect("la oferta simulada cotiza la pasada completa");
         EntradasTramite {
             cliente_id: "cliente-tramite-036".to_string(),
@@ -2232,22 +2230,22 @@ mod tests {
             solicitud: solicitud_referencia(1920, 1080),
             fecha_referencia: "2026-12-18".to_string(),
             oferta: oferta.clone(),
-            comparacion: SolicitudComparacion {
-                trabajo_id: oferta.trabajo_id.clone(),
-                secuencia_id: "secuencia-paso".to_string(),
-                plano_id: "plano-puerto".to_string(),
-                sustitucion_segundos: 3,
-                identidad_actual: oferta.identidad.clone(),
-                gasto_previo: Importe {
-                    cantidad: 40,
-                    unidad: "creditos".to_string(),
+            comparacion: ComparisonRequest {
+                job_id: oferta.job_id.clone(),
+                sequence_id: "secuencia-paso".to_string(),
+                shot_id: "plano-puerto".to_string(),
+                substitution_seconds: 3,
+                current_identity: oferta.identity.clone(),
+                prior_spend: Amount {
+                    amount_value: 40,
+                    unit: "creditos".to_string(),
                 },
-                reservado: Importe {
-                    cantidad: 0,
-                    unidad: "creditos".to_string(),
+                reserved: Amount {
+                    amount_value: 0,
+                    unit: "creditos".to_string(),
                 },
-                limite_total: None,
-                escenario_elegido: Escenario::PasadaCompleta,
+                total_limit: None,
+                chosen_scenario: Scenario::FullPass,
             },
             fecha_evaluacion: "2026-12-18".to_string(),
             base_revision: "revision-puerto-v1".to_string(),
@@ -2288,9 +2286,9 @@ mod tests {
     fn almacen_en(dir: &Path) -> AlmacenAutorizacion {
         AlmacenAutorizacion::abrir(
             dir.join("libro"),
-            Importe {
-                cantidad: 1000,
-                unidad: "creditos".to_string(),
+            Amount {
+                amount_value: 1000,
+                unit: "creditos".to_string(),
             },
         )
         .unwrap()
@@ -2307,7 +2305,10 @@ mod tests {
             .maximo_adicional_elegido
             .clone()
             .expect("escenario elegido cerrado");
-        assert_eq!((maximo.cantidad, maximo.unidad.as_str()), (160, "creditos"));
+        assert_eq!(
+            (maximo.amount_value, maximo.unit.as_str()),
+            (160, "creditos")
+        );
         let informe = tramite.autorizar(almacen).unwrap();
         assert_eq!(informe.fase, FASE_AUTORIZADA, "{informe:?}");
     }
@@ -2330,8 +2331,8 @@ mod tests {
         let mut tramite = Tramite::nuevo(dir.join("tramite"), entradas_base(&dir, &guia)).unwrap();
         hasta_autorizada(&mut tramite, &almacen);
         let comprometido = almacen.comprometido().unwrap();
-        assert_eq!(comprometido.cantidad, 160);
-        assert_eq!(comprometido.unidad, "creditos");
+        assert_eq!(comprometido.amount_value, 160);
+        assert_eq!(comprometido.unit, "creditos");
 
         let informe = tramite.enviar(&almacen, &mut simulador).unwrap();
         assert_eq!(informe.fase, FASE_ENVIADA_CONFIRMADA, "{informe:?}");
@@ -2385,8 +2386,8 @@ mod tests {
         assert_eq!(sobre.fotograma_final, None);
         assert_eq!(sobre.prompt_id, "prompt-paso-v1");
         assert_eq!(sobre.calidad_final, "1080p");
-        assert_eq!(sobre.importe_reservado.cantidad, 160);
-        assert_eq!(sobre.importe_reservado.unidad, "creditos");
+        assert_eq!(sobre.importe_reservado.amount_value, 160);
+        assert_eq!(sobre.importe_reservado.unit, "creditos");
         let sobre_json = serde_json::to_string(sobre).unwrap();
         assert!(!sobre_json.contains("cuenta-tesoro-42"), "{sobre_json}");
         assert!(
@@ -2754,7 +2755,7 @@ mod tests {
             almacen.estado_actual().unwrap().asientos.len(),
             asientos_confirmada
         );
-        assert_eq!(almacen.comprometido().unwrap().cantidad, 160);
+        assert_eq!(almacen.comprometido().unwrap().amount_value, 160);
 
         // Enviar de nuevo sin autorización nueva: denegado también.
         let error = tramite.enviar(&almacen, &mut simulador).unwrap_err();

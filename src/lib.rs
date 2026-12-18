@@ -43,6 +43,7 @@
 //! - [`planner`]: el encargo de un plano (`Brief`) y su revisión.
 //! - [`scene`]: la geometría de Puerto y el sujeto medible.
 pub mod autorizacion;
+pub mod budget;
 pub mod diagnose;
 pub mod film;
 #[allow(clippy::useless_conversion)]
@@ -53,7 +54,6 @@ pub mod mcp;
 pub mod modulos;
 pub mod package;
 pub mod planner;
-pub mod presupuesto;
 pub mod publish;
 pub mod received;
 pub mod render;

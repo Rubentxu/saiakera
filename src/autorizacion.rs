@@ -82,7 +82,7 @@
 //! simulador ni pide ni acepta. Toda fecha la inyecta el llamante
 //! (`AAAA-MM-DD`, comparación lexicográfica): la lógica nunca
 //! lee el reloj.
-use crate::presupuesto::{IdentidadCotizada, Importe};
+use crate::budget::{Amount, QuotedIdentity};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -251,12 +251,12 @@ pub struct IdentidadIntencion {
     /// de `planner`, volcada por quien tenga el plan).
     pub base_revision: String,
     /// Identidad cotizada de `presupuesto` (SAI-032), reutilizada.
-    pub identidad_cotizada: IdentidadCotizada,
+    pub identidad_cotizada: QuotedIdentity,
     /// Materiales autorizados; se normalizan por identificador
     /// antes de derivar el id y de guardarse.
     pub materiales: Vec<MaterialAutorizado>,
     /// Coste exacto con unidad declarada: lo que se reserva.
-    pub importe: Importe,
+    pub importe: Amount,
     /// Cuenta de destino como identificador opaco declarado.
     /// Nunca una credencial; en informes viaja solo su huella.
     pub cuenta_destino_id: String,
@@ -301,11 +301,11 @@ fn validar_intencion(intencion: &IdentidadIntencion) -> Result<(), AutorizacionE
         ));
     }
     let id = &intencion.identidad_cotizada;
-    if id.resolucion.ancho == 0 || id.resolucion.alto == 0 {
+    if id.resolution.width == 0 || id.resolution.height == 0 {
         return Err(AutorizacionError::con_ruta(
             INVALID_INTENCION,
             "La resolución cotizada no puede tener píxeles a cero",
-            format!("{ruta}.identidad_cotizada.resolucion"),
+            format!("{ruta}.identidad_cotizada.resolution"),
         ));
     }
     if !identificador_valido(&id.prompt_id) {
@@ -316,28 +316,28 @@ fn validar_intencion(intencion: &IdentidadIntencion) -> Result<(), AutorizacionE
         ));
     }
     let mut vistas: Vec<&str> = Vec::new();
-    for (i, referencia) in id.referencias.iter().enumerate() {
-        if !identificador_valido(referencia) {
+    for (i, reference) in id.references.iter().enumerate() {
+        if !identificador_valido(reference) {
             return Err(AutorizacionError::con_ruta(
                 INVALID_INTENCION,
                 "El identificador de una referencia está vacío o contiene espacios",
-                format!("{ruta}.identidad_cotizada.referencias[{i}]"),
+                format!("{ruta}.identidad_cotizada.references[{i}]"),
             ));
         }
-        if vistas.contains(&referencia.as_str()) {
+        if vistas.contains(&reference.as_str()) {
             return Err(AutorizacionError::con_ruta(
                 INVALID_INTENCION,
-                format!("La referencia «{referencia}» está declarada dos veces"),
-                format!("{ruta}.identidad_cotizada.referencias[{i}]"),
+                format!("La referencia «{reference}» está declarada dos veces"),
+                format!("{ruta}.identidad_cotizada.references[{i}]"),
             ));
         }
-        vistas.push(referencia);
+        vistas.push(reference);
     }
-    if !identificador_valido(&id.calidad_final) {
+    if !identificador_valido(&id.final_quality) {
         return Err(AutorizacionError::con_ruta(
             INVALID_INTENCION,
             "La calidad final cotizada está vacía o contiene espacios",
-            format!("{ruta}.identidad_cotizada.calidad_final"),
+            format!("{ruta}.identidad_cotizada.final_quality"),
         ));
     }
     if intencion.materiales.is_empty() {
@@ -375,7 +375,7 @@ fn validar_intencion(intencion: &IdentidadIntencion) -> Result<(), AutorizacionE
             ));
         }
     }
-    if intencion.importe.cantidad == 0 || !unidad_valida(&intencion.importe.unidad) {
+    if intencion.importe.amount_value == 0 || !unidad_valida(&intencion.importe.unit) {
         return Err(AutorizacionError::con_ruta(
             INVALID_INTENCION,
             "El importe es cero o su unidad está vacía o contiene espacios",
@@ -532,8 +532,8 @@ pub struct Operacion {
     pub base_id: String,
     /// Identidad completa de la intención autorizada.
     pub identidad: IdentidadIntencion,
-    /// Importe reservado contra el tope (igual a `identidad.importe`).
-    pub importe_reservado: Importe,
+    /// Amount reservado contra el tope (igual a `identidad.importe`).
+    pub importe_reservado: Amount,
     /// Estado actual en la máquina declarada.
     pub estado: EstadoOperacion,
     /// Respuesta ya aplicada, si la confirmación/rechazo se aplicó.
@@ -581,8 +581,8 @@ pub struct AsientoLibro {
     pub tipo: TipoAsiento,
     /// Operación afectada.
     pub operacion_id: String,
-    /// Importe del movimiento, con unidad.
-    pub importe: Importe,
+    /// Amount del movimiento, con unidad.
+    pub importe: Amount,
     /// Fecha inyectada del movimiento.
     pub fecha: String,
     /// Cliente declarado que lo ejecutó.
@@ -597,7 +597,7 @@ pub struct LibroSimulado {
     /// Esquema del libro.
     pub schema: String,
     /// Tope (saldo autorizado) declarado al abrir el almacén.
-    pub tope: Importe,
+    pub tope: Amount,
     /// Operaciones autorizadas, en orden de creación.
     pub operaciones: Vec<Operacion>,
     /// Intentos denegados registrados.
@@ -611,7 +611,7 @@ impl LibroSimulado {
         self.operaciones
             .iter()
             .filter(|op| op.estado.cuenta_contra_tope())
-            .map(|op| op.importe_reservado.cantidad)
+            .map(|op| op.importe_reservado.amount_value)
             .fold(0u64, |acc, n| acc.saturating_add(n))
     }
     fn siguiente_secuencia(&self) -> u64 {
@@ -629,7 +629,7 @@ fn asiento(
     secuencia: u64,
     tipo: TipoAsiento,
     operacion_id: &str,
-    importe: &Importe,
+    importe: &Amount,
     fecha: &str,
     cliente_id: &str,
 ) -> AsientoLibro {
@@ -652,7 +652,7 @@ pub struct ResultadoAutorizacion {
     /// `true` si se creó ahora; `false` si es replay sin duplicar.
     pub creada: bool,
     /// Total comprometido tras la operación.
-    pub comprometido: Importe,
+    pub comprometido: Amount,
 }
 
 /// Resultado de un envío al doble (o de reintentarlo).
@@ -709,9 +709,9 @@ pub struct EnvioProveedor {
     pub operacion_id: String,
     /// Trabajo declarado en el envío.
     pub trabajo_id: String,
-    /// Importe del envío, con unidad (sin cuenta ni credenciales:
+    /// Amount del envío, con unidad (sin cuenta ni credenciales:
     /// el doble solo recibe lo necesario para responder).
-    pub importe: Importe,
+    pub importe: Amount,
     /// Respuesta que este envío generará al conciliar.
     pub respuesta_id: String,
 }
@@ -761,7 +761,7 @@ impl ProveedorFalso {
         &mut self,
         operacion_id: &str,
         trabajo_id: &str,
-        importe: &Importe,
+        importe: &Amount,
     ) -> RespuestaInmediata {
         self.llamadas += 1;
         match self
@@ -815,18 +815,18 @@ impl ProveedorFalso {
 #[derive(Clone, Debug)]
 pub struct AlmacenAutorizacion {
     directorio: PathBuf,
-    tope: Importe,
+    tope: Amount,
 }
 impl AlmacenAutorizacion {
     /// Abre (o crea) el almacén en `directorio` con el tope
     /// declarado. Si el libro ya existe, el tope debe coincidir:
     /// cambiar el saldo abierto a mitad no se hace en silencio.
-    pub fn abrir(directorio: impl Into<PathBuf>, tope: Importe) -> Result<Self, AutorizacionError> {
-        if !unidad_valida(&tope.unidad) {
+    pub fn abrir(directorio: impl Into<PathBuf>, tope: Amount) -> Result<Self, AutorizacionError> {
+        if !unidad_valida(&tope.unit) {
             return Err(AutorizacionError::con_ruta(
                 INVALID_ARGUMENT,
                 "La unidad del tope está vacía, supera 32 caracteres o contiene espacios",
-                "tope.unidad".to_string(),
+                "tope.unit".to_string(),
             ));
         }
         let almacen = Self {
@@ -848,8 +848,8 @@ impl AlmacenAutorizacion {
                     ALMACEN_INVALIDO,
                     format!(
                         "El tope declarado «{}» no es el del libro existente «{}»",
-                        almacen.tope.texto(),
-                        libro.tope.texto()
+                        almacen.tope.text(),
+                        libro.tope.text()
                     ),
                 ));
             }
@@ -879,10 +879,10 @@ impl AlmacenAutorizacion {
 
     /// Total comprometido ahora, con la unidad del tope.
     #[allow(dead_code)]
-    pub fn comprometido(&self) -> Result<Importe, AutorizacionError> {
-        Ok(Importe {
-            cantidad: self.cargar_libro()?.comprometido_cantidad(),
-            unidad: self.tope.unidad.clone(),
+    pub fn comprometido(&self) -> Result<Amount, AutorizacionError> {
+        Ok(Amount {
+            amount_value: self.cargar_libro()?.comprometido_cantidad(),
+            unit: self.tope.unit.clone(),
         })
     }
 
@@ -997,14 +997,14 @@ impl AlmacenAutorizacion {
     ) -> Result<ResultadoAutorizacion, AutorizacionError> {
         validar_llamada(cliente_id, fecha)?;
         validar_intencion(intencion)?;
-        if intencion.importe.unidad != self.tope.unidad {
+        if intencion.importe.unit != self.tope.unit {
             return Err(AutorizacionError::con_ruta(
                 UNIDADES_MEZCLADAS,
                 format!(
                     "El importe declara «{}» y el tope «{}»: no se mezclan unidades",
-                    intencion.importe.unidad, self.tope.unidad
+                    intencion.importe.unit, self.tope.unit
                 ),
-                "intencion.importe.unidad".to_string(),
+                "intencion.importe.unit".to_string(),
             ));
         }
         let intencion = normalizada(intencion);
@@ -1038,9 +1038,9 @@ impl AlmacenAutorizacion {
             return Ok(ResultadoAutorizacion {
                 operacion: existente,
                 creada: false,
-                comprometido: Importe {
-                    cantidad: libro.comprometido_cantidad(),
-                    unidad: self.tope.unidad.clone(),
+                comprometido: Amount {
+                    amount_value: libro.comprometido_cantidad(),
+                    unit: self.tope.unit.clone(),
                 },
             });
         }
@@ -1098,26 +1098,26 @@ impl AlmacenAutorizacion {
             .iter()
             .filter_map(|id| libro.operaciones.iter().find(|op| &op.operacion_id == id))
             .filter(|op| op.estado == EstadoOperacion::Reservada)
-            .map(|op| op.importe_reservado.cantidad)
+            .map(|op| op.importe_reservado.amount_value)
             .sum();
         let prospectivo = libro
             .comprometido_cantidad()
             .saturating_sub(liberado)
-            .saturating_add(intencion.importe.cantidad);
-        if prospectivo > self.tope.cantidad {
+            .saturating_add(intencion.importe.amount_value);
+        if prospectivo > self.tope.amount_value {
             denegar(&mut libro, fecha, cliente_id, None, "fondos_insuficientes");
             self.persistir(&libro)?;
             return Err(AutorizacionError::new(
                 FONDOS_INSUFICIENTES,
                 format!(
                     "Reservar «{}» superaría el tope «{}» con «{}» ya comprometido",
-                    intencion.importe.texto(),
-                    self.tope.texto(),
-                    Importe {
-                        cantidad: libro.comprometido_cantidad(),
-                        unidad: self.tope.unidad.clone(),
+                    intencion.importe.text(),
+                    self.tope.text(),
+                    Amount {
+                        amount_value: libro.comprometido_cantidad(),
+                        unit: self.tope.unit.clone(),
                     }
-                    .texto()
+                    .text()
                 ),
             ));
         }
@@ -1176,9 +1176,9 @@ impl AlmacenAutorizacion {
             cliente_id,
         ));
         libro.operaciones.push(operacion.clone());
-        let comprometido = Importe {
-            cantidad: libro.comprometido_cantidad(),
-            unidad: self.tope.unidad.clone(),
+        let comprometido = Amount {
+            amount_value: libro.comprometido_cantidad(),
+            unit: self.tope.unit.clone(),
         };
         self.persistir(&libro)?;
         Ok(ResultadoAutorizacion {
@@ -1534,8 +1534,8 @@ pub struct OperacionPublica {
     pub calidad_final: String,
     /// Materiales autorizados (identificador, hash y tamaño).
     pub materiales: Vec<MaterialAutorizado>,
-    /// Importe reservado, con unidad.
-    pub importe_reservado: Importe,
+    /// Amount reservado, con unidad.
+    pub importe_reservado: Amount,
     /// Estado actual como nombre estable.
     pub estado: String,
     /// Ventana de vigencia.
@@ -1570,11 +1570,11 @@ pub struct InformePublico {
     /// Esquema del informe.
     pub schema: String,
     /// Tope declarado.
-    pub tope: Importe,
+    pub tope: Amount,
     /// Comprometido ahora.
-    pub comprometido: Importe,
+    pub comprometido: Amount,
     /// Tope menos comprometido.
-    pub disponible: Importe,
+    pub disponible: Amount,
     /// Operaciones públicas enmascaradas.
     pub operaciones: Vec<OperacionPublica>,
     /// Denegaciones públicas.
@@ -1590,14 +1590,14 @@ impl AlmacenAutorizacion {
         let comprometido = libro.comprometido_cantidad();
         Ok(InformePublico {
             schema: SCHEMA_INFORME.to_string(),
-            disponible: Importe {
-                cantidad: self.tope.cantidad.saturating_sub(comprometido),
-                unidad: self.tope.unidad.clone(),
+            disponible: Amount {
+                amount_value: self.tope.amount_value.saturating_sub(comprometido),
+                unit: self.tope.unit.clone(),
             },
             tope: self.tope.clone(),
-            comprometido: Importe {
-                cantidad: comprometido,
-                unidad: self.tope.unidad.clone(),
+            comprometido: Amount {
+                amount_value: comprometido,
+                unit: self.tope.unit.clone(),
             },
             operaciones: libro
                 .operaciones
@@ -1607,9 +1607,9 @@ impl AlmacenAutorizacion {
                     trabajo_id: op.identidad.trabajo_id.clone(),
                     base_revision: op.identidad.base_revision.clone(),
                     prompt_id: op.identidad.identidad_cotizada.prompt_id.clone(),
-                    referencias: op.identidad.identidad_cotizada.referencias.clone(),
-                    resolucion: op.identidad.identidad_cotizada.resolucion.texto(),
-                    calidad_final: op.identidad.identidad_cotizada.calidad_final.clone(),
+                    referencias: op.identidad.identidad_cotizada.references.clone(),
+                    resolucion: op.identidad.identidad_cotizada.resolution.text(),
+                    calidad_final: op.identidad.identidad_cotizada.final_quality.clone(),
                     materiales: op.identidad.materiales.clone(),
                     importe_reservado: op.importe_reservado.clone(),
                     estado: op.estado.nombre().to_string(),

@@ -104,7 +104,7 @@ pub const RESPONSE_REQUIRED: &str = "response_required";
 pub const RESPONSE_EXISTS: &str = "response_exists";
 /// El resto ya se entregó: no cabe respuesta «antes» a posteriori.
 pub const REVELATION_ALREADY_DELIVERED: &str = "revelation_already_delivered";
-/// Se pide comparar antes de entregar el resto.
+/// Se pide compare antes de entregar el resto.
 pub const REVELATION_NOT_DELIVERED: &str = "revelation_not_delivered";
 /// Ya hay una comparación guardada: es inmutable.
 pub const COMPARISON_EXISTS: &str = "comparison_exists";

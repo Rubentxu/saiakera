@@ -48,7 +48,7 @@ pub fn write(b: &Brief, path: &str) -> Result<(), Box<dyn Error>> {
         .get(&b.camera_end_cm)
         .copied()
         .expect("la cámara inicial siempre está en el plan");
-    // Solo hay dos tomas que comparar cuando existe una propuesta que supera la segunda comprobación.
+    // Solo hay dos tomas que compare cuando existe una propuesta que supera la segunda comprobación.
     // Una toma que ya cumple o una búsqueda agotada se revisan con la cámara original, sin inventar otra.
     // La propuesta es una de las candidatas ya evaluadas: su evaluación
     // conservada es la segunda comprobación, sin una nueva pasada.
@@ -338,7 +338,7 @@ pub struct SampleCompare {
     pub image: String,
 }
 
-/// Informe de comparar dos revisiones de un montaje.
+/// Informe de compare dos revisiones de un montaje.
 #[derive(Clone, Debug, Serialize)]
 pub struct CompareReport {
     pub schema: &'static str,

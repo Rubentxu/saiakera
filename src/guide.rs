@@ -5,7 +5,7 @@
 //! sin error se renombra al destino, sin sobrescribir nunca un destino ni
 //! un manifiesto existentes. Las medidas del manifiesto (cortes) proceden
 //! de la geometría previa al códec (`film::query`); nunca del vídeo
-//! decodificado, que solo sirve para comparar píxeles con tolerancia.
+//! decodificado, que solo sirve para compare píxeles con tolerancia.
 use crate::film::{Film, FrameRate, Placement};
 use crate::planner::{Brief, Patch};
 use crate::render;
@@ -83,7 +83,7 @@ impl Serialize for GuideError {
     }
 }
 
-/// Tolerancia declarada para comparar el vídeo decodificado con los píxeles
+/// Tolerancia declarada para compare el vídeo decodificado con los píxeles
 /// RGB previos al códec: error medio absoluto por canal, sobre `rgb24`.
 pub const TOLERANCE_MAX_MEAN_ABS_ERROR: f64 = 8.0;
 /// Mínimo de PSNR (dB) declarado para esa misma comparación.
