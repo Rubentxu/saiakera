@@ -1,0 +1,33 @@
+[package]
+name = "sai024-bevy-spike"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "SAI-024 spike: Bevy headless vs CPU Puerto verdict (isolated from the saiakera crate)"
+
+# Standalone workspace: this spike is deliberately NOT a member of any parent
+# workspace, so the default saiakera build/test/lockfile stay untouched.
+[workspace]
+
+# Trimmed Bevy feature set: only the headless 3D render chain. No winit
+# (no window/event loop), no audio/animation/gltf/UI. DefaultPlugins still
+# adapts: its winit/audio entries are feature-gated off.
+[dependencies]
+bevy = { version = "=0.19.0", default-features = false, features = [
+    "std",
+    "bevy_asset",
+    "bevy_camera",
+    "bevy_core_pipeline",
+    "bevy_image",
+    "bevy_light",
+    "bevy_log",
+    "bevy_mesh",
+    "bevy_pbr",
+    "bevy_render",
+    "bevy_window",
+    "tonemapping_luts",
+    "zstd_c",
+] }
+
+[profile.release]
+debug = false
