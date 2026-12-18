@@ -1,11 +1,10 @@
-//! Informe autónomo. Los fotogramas se calculan aquí, el visor solo reproduce resultados.
+//! Self-contained report. Frames are computed here; the viewer only reproduces results.
 //!
-//! Además del ensayo de un plano ([`write`]), este módulo compara dos
-//! revisiones de un montaje (SAI-022): qué planos y qué uniones quedan
-//! afectados por un cambio, qué medidas e imágenes se reutilizan tal
-//! cual y cuáles hay que recalcular. La comparación reutiliza la API
-//! pública del montaje y las claves de observación de SAI-019; no
-//! añade reglas nuevas sobre el proveedor externo.
+//! Besides the single-shot rehearsal ([`write`]), this module compares two
+//! revisions of an assembly (SAI-022): which shots and junctions stay affected
+//! by a change, which measures and images are reused as is and which must be
+//! recomputed. The comparison reuses the assembly's public API and SAI-019's
+//! observation keys; it adds no new rules over the external provider.
 use crate::film::{self, ContinuityRule, Film, Shot};
 use crate::planner::measure_cache::{self, MEASURE_EVALUATOR_VERSION};
 use crate::planner::{
@@ -28,30 +27,29 @@ fn still(brief: &Brief, f: u16, end: u16) -> Result<String, Box<dyn Error>> {
     Ok(STANDARD.encode(render::jpeg(&brief.view(f, end))?))
 }
 
-/// Fotograma que explica una toma: su primer fallo real o, si no falla, el inicio de la revelación.
+/// Frame explaining a take: its first real failure or, if none fails, the reveal start.
 fn diagnostic_frame(brief: &Brief, e: &Evaluation) -> u16 {
     e.first_failure.map_or(brief.show_from, |(f, _)| f)
 }
 
 pub fn write(b: &Brief, path: &str) -> Result<(), Box<dyn Error>> {
-    // Un destino existente no se toca: el informe se escribe una sola vez.
+    // An existing destination is not touched: the report is written only once.
     if std::path::Path::new(path).exists() {
-        return Err("El destino ya existe".into());
+        return Err("The destination already exists".into());
     }
-    // Una sola pasada de medición (SAI-042): el plan ya evaluó cada
-    // final distinto, incluida la cámara inicial. El visor reutiliza
-    // esas evaluaciones para «before», «after» y cada opción, en vez de
-    // volver a medirlas; el plan declara los totales en `cache`.
+    // A single measurement pass (SAI-042): the plan already evaluated each distinct end,
+    // including the initial camera. The viewer reuses those evaluations for «before», «after»
+    // and each option, instead of measuring them again; the plan declares totals in `cache`.
     let (plan, evaluations) = b.plan_with_evaluations();
     let by_end: HashMap<u16, &Evaluation> = evaluations.iter().map(|e| (e.end_cm, e)).collect();
     let before = by_end
         .get(&b.camera_end_cm)
         .copied()
-        .expect("la cámara inicial siempre está en el plan");
-    // Solo hay dos tomas que compare cuando existe una propuesta que supera la segunda comprobación.
-    // Una toma que ya cumple o una búsqueda agotada se revisan con la cámara original, sin inventar otra.
-    // La propuesta es una de las candidatas ya evaluadas: su evaluación
-    // conservada es la segunda comprobación, sin una nueva pasada.
+        .expect("the initial camera is always in the plan");
+    // There are only two takes to compare when a proposal exists passing the second check.
+    // An already-passing take or an exhausted search is reviewed with the original camera, inventing none.
+    // The proposal is one of the candidates already evaluated: its kept evaluation is the second check,
+    // with no new pass.
     let after: Option<&Evaluation> = match &plan.patch {
         Some(Patch::SetCameraEnd { end_cm, .. }) => {
             let e = by_end
@@ -59,7 +57,7 @@ pub fn write(b: &Brief, path: &str) -> Result<(), Box<dyn Error>> {
                 .copied()
                 .expect("la propuesta procede de las candidatas evaluadas");
             if !e.passed {
-                return Err("La propuesta no ha superado la segunda comprobación".into());
+                return Err("The proposal has not passed the second check".into());
             }
             Some(e)
         }
@@ -73,8 +71,8 @@ pub fn write(b: &Brief, path: &str) -> Result<(), Box<dyn Error>> {
         }
         images.push(frames);
     }
-    // Cada alternativa se diagnostica en su primer fallo real, no en el inicio de la revelación.
-    // Las opciones son las evaluaciones conservadas, en el mismo orden que las candidatas.
+    // Each alternative is diagnosed at its first real failure, not at the reveal start.
+    // Options are the kept evaluations, in the same order as candidates.
     let mut options = Vec::new();
     for e in &evaluations {
         let frame = diagnostic_frame(b, e);
@@ -87,16 +85,15 @@ pub fn write(b: &Brief, path: &str) -> Result<(), Box<dyn Error>> {
         .expect("Plantilla de informe");
     let mut out = File::create_new(path)?;
     out.write_all(a.as_bytes())?;
-    // El identificador del plano solo admite caracteres ASCII alfanuméricos, '_' y '-'.
+    // The shot identifier only admits ASCII alphanumeric characters, '_' and '-'.
     serde_json::to_writer(&mut out, &data)?;
     out.write_all(z.as_bytes())?;
     Ok(())
 }
 
-/// Vista de un fotograma del montaje, construida como en `film` (la
-/// cámara avanza con el fotograma local y el sujeto sigue el reloj del
-/// mundo). Se replica aquí con la API pública porque la hoja de
-/// comparación necesita las vistas sin tocar `film.rs`.
+/// View of an assembly frame, built as in `film` (the camera advances with the local frame
+/// and the subject follows the world clock). Replicated here with the public API because the
+/// comparison sheet needs views without touching `film.rs`.
 fn view_of(f: &Film, frame: u32) -> Result<View, Box<dyn Error>> {
     let p = f.locate(frame)?;
     let frames = p.shot.end - p.shot.start;
@@ -124,9 +121,8 @@ fn view_of(f: &Film, frame: u32) -> Result<View, Box<dyn Error>> {
     Ok(view)
 }
 
-/// Claves de observación (SAI-019) de cada fotograma de un plano, por
-/// fotograma de montaje. Dos fotogramas con la misma clave observan lo
-/// mismo: su medida y su imagen se reutilizan sin recalcular.
+/// Observation keys (SAI-019) of each frame of a shot, by assembly frame. Two frames with the
+/// same key observe the same: their measure and image are reused without recomputing.
 fn frame_keys(f: &Film, shot: &Shot) -> Result<HashMap<u32, [u8; 32]>, Box<dyn Error>> {
     let layout = Layout::puerto();
     let mut keys = HashMap::with_capacity((shot.end - shot.start) as usize);
@@ -140,11 +136,9 @@ fn frame_keys(f: &Film, shot: &Shot) -> Result<HashMap<u32, [u8; 32]>, Box<dyn E
     Ok(keys)
 }
 
-/// Huella de un plano en una revisión: su declaración (intervalo,
-/// origen en el mundo y cámara), la tasa del montaje y la sucesión de
-/// claves de observación de sus fotogramas. Las reglas de visibilidad
-/// no entran: cambiar solo un umbral crea un juicio nuevo sobre las
-/// mismas medidas, no invalida ninguna imagen.
+/// Hash of a shot in a revision: its declaration (interval, world origin and camera), the assembly
+/// rate and the succession of observation keys of its frames. Visibility rules do not enter:
+/// changing only a threshold creates a new judgment over the same measures, invalidating no image.
 fn shot_fingerprint(f: &Film, shot: &Shot, keys: &HashMap<u32, [u8; 32]>) -> String {
     let mut h = blake3::Hasher::new();
     h.update(b"saiakera:shot-compare:v1");
@@ -159,15 +153,14 @@ fn shot_fingerprint(f: &Film, shot: &Shot, keys: &HashMap<u32, [u8; 32]>) -> Str
     h.update(&shot.world_origin.to_le_bytes());
     h.update(&shot.camera_end_cm.to_le_bytes());
     for frame in shot.start..shot.end {
-        h.update(keys.get(&frame).expect("clave del fotograma del plano"));
+        h.update(keys.get(&frame).expect("key of the shot frame"));
     }
     h.finalize().to_hex().to_string()
 }
 
-/// Consultas y medidas ya hechas en una misma comparación (SAI-042):
-/// un fotograma de una revisión se mide una sola vez aunque lo pidan la
-/// continuidad de un corte, una muestra de la hoja y la búsqueda del
-/// vecino válido. La clave distingue la revisión dueña del fotograma.
+/// Queries and measures already made in one comparison (SAI-042): an assembly frame of a revision is
+/// measured only once even if the cut's continuity, a sheet sample and the valid-neighbor search ask for it.
+/// The key distinguishes the owning revision of the frame.
 #[derive(Default)]
 struct CompareMemo {
     queries: HashMap<(bool, u32), film::FrameQuery>,
@@ -209,9 +202,8 @@ impl CompareMemo {
     }
 }
 
-/// Continuidad del corte tras el plano `from_idx`, con la misma regla
-/// efectiva que el informe del montaje (la declarada o, en su defecto,
-/// conservar la dirección con el umbral por defecto).
+/// Continuity of the cut after shot `from_idx`, with the same effective rule as the assembly report
+/// (the declared one or, failing that, keeping direction with the default threshold).
 fn continuity_lab(
     f: &Film,
     from_idx: usize,
@@ -255,41 +247,41 @@ fn continuity_lab(
     ))
 }
 
-/// Comparación de un plano entre las dos revisiones.
+/// Comparison of a shot between the two revisions.
 #[derive(Clone, Debug, Serialize)]
 pub struct ShotCompare {
     pub id: String,
     pub frames: u32,
-    /// Final de cámara en la revisión anterior, si el plano existía.
+    /// Camera end in the previous revision, if the shot existed.
     pub camera_before: Option<u16>,
-    /// Final de cámara en la revisión posterior, si el plano existe.
+    /// Camera end in the following revision, if the shot exists.
     pub camera_after: Option<u16>,
     pub fingerprint_before: Option<String>,
     pub fingerprint_after: Option<String>,
-    /// `unchanged`, `changed`, `added` o `removed`.
+    /// `unchanged`, `changed`, `added` or `removed`.
     pub status: &'static str,
-    /// Huella idéntica: medidas e imágenes se reutilizan tal cual.
+    /// Identical hash: measures and images are reused as is.
     pub reusable: bool,
-    /// Fotogramas del plano posterior cuya clave ya existía antes.
+    /// Frames of the following shot whose key already existed before.
     pub reused_frames: u32,
-    /// Fotogramas del plano posterior que hay que medir de nuevo.
+    /// Frames of the following shot to measure again.
     pub computed_frames: u32,
 }
 
-/// Referencia a una unión (corte) entre dos planos.
+/// Reference to a junction (cut) between two shots.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct CutRef {
     pub from: String,
     pub to: String,
 }
 
-/// Comparación de una unión entre las dos revisiones.
+/// Comparison of a junction between the two revisions.
 #[derive(Clone, Debug, Serialize)]
 pub struct CutCompare {
     pub from: String,
     pub to: String,
-    /// Afectada si cambió un plano vecino, si el veredicto cambió o si
-    /// la unión solo existe en una de las dos revisiones.
+    /// Affected if a neighboring shot changed, if the verdict changed or if the junction only exists in
+    /// one of the two revisions.
     pub affected: bool,
     pub verdict_before: Option<CutVerdict>,
     pub reason_before: Option<&'static str>,
@@ -299,7 +291,7 @@ pub struct CutCompare {
     pub certified_after: Option<bool>,
 }
 
-/// Resumen del veredicto geométrico de una revisión.
+/// Summary of the geometric verdict of a revision.
 #[derive(Clone, Debug, Serialize)]
 pub struct VerdictSummary {
     pub passed: bool,
@@ -307,38 +299,36 @@ pub struct VerdictSummary {
     pub first_failure: Option<film::FailurePoint>,
 }
 
-/// Muestra de la hoja de comparación: una imagen con su revisión, su
-/// plano, su instante y la diferencia de medida frente a la otra
-/// revisión en el mismo instante de montaje.
+/// Sample of the comparison sheet: an image with its revision, shot, instant and measure difference
+/// against the other revision at the same assembly instant.
 #[derive(Clone, Debug, Serialize)]
 pub struct SampleCompare {
-    /// `before` o `after`.
+    /// `before` or `after`.
     pub revision: &'static str,
-    /// Revisión de autoría de la película dueña de la muestra.
+    /// Authorship revision of the film owning the sample.
     pub revision_hash: String,
     pub shot: String,
     pub montage_frame: u32,
     pub local_frame: u32,
     pub world_frame: u32,
-    /// Instante de montaje en segundos, desde la fracción exacta.
+    /// Assembly instant in seconds, from the exact fraction.
     pub montage_seconds: f64,
-    /// `first_failure`, `valid_neighbor` o `cut`.
+    /// `first_failure`, `valid_neighbor` or `cut`.
     pub kind: &'static str,
-    /// Motivo de fallo en su propia revisión, si incumple.
+    /// Failure reason in its own revision, if it breaches.
     pub reason: Option<&'static str>,
     pub measurement: film::ShotMeasurement,
-    /// Porcentaje de silueta visible de la muestra.
+    /// Percentage of visible silhouette of the sample.
     pub visible_pct: f64,
-    /// Diferencia después − antes en el mismo instante, en puntos de
-    /// porcentaje de silueta visible.
+    /// Difference after − before at the same instant, in visible-silhouette percentage points.
     pub delta_visible_pct: f64,
-    /// Diferencia después − antes en píxeles visibles.
+    /// Difference after − before in visible pixels.
     pub delta_visible_px: i64,
-    /// Fotograma en JPEG, en base64.
+    /// Frame in JPEG, in base64.
     pub image: String,
 }
 
-/// Informe de compare dos revisiones de un montaje.
+/// Report comparing two revisions of an assembly.
 #[derive(Clone, Debug, Serialize)]
 pub struct CompareReport {
     pub schema: &'static str,
@@ -352,8 +342,7 @@ pub struct CompareReport {
     pub verdict_before: Option<VerdictSummary>,
     pub verdict_after: Option<VerdictSummary>,
     pub samples: Vec<SampleCompare>,
-    /// Fotogramas reutilizables sin recalcular, sobre el total de la
-    /// revisión posterior.
+    /// Reusable frames without recomputing, over the following revision's total.
     pub reused_frames: u32,
     pub computed_frames: u32,
 }
@@ -366,9 +355,8 @@ fn visible_pct(m: &film::ShotMeasurement) -> f64 {
     }
 }
 
-/// Vecino válido más cercano a `from` en la dirección `step` (−1 o +1):
-/// el primer fotograma, saliendo desde `from`, que no incumple las
-/// reglas de su propia revisión.
+/// Nearest valid neighbor to `from` in direction `step` (−1 or +1): the first frame, coming out from `from`,
+/// not breaching its own revision's rules.
 fn nearest_valid(
     f: &Film,
     from: u32,
@@ -390,8 +378,8 @@ fn nearest_valid(
     None
 }
 
-/// Muestra de un fotograma en la revisión dueña, con la diferencia de
-/// medida frente a la otra revisión en el mismo instante de montaje.
+/// Sample of a frame in the owning revision, with the measure difference against the other revision at the
+/// same assembly instant.
 fn make_sample(
     owner: &Film,
     other: &Film,
@@ -437,7 +425,7 @@ fn make_sample(
     })
 }
 
-/// Pares de planos vecinos de un montaje, en orden de salida.
+/// Pairs of neighboring shots of an assembly, in output order.
 fn cut_pairs(f: &Film) -> Vec<(usize, String, String)> {
     f.shots
         .windows(2)
@@ -446,11 +434,9 @@ fn cut_pairs(f: &Film) -> Vec<(usize, String, String)> {
         .collect()
 }
 
-/// Compara dos revisiones del mismo montaje: qué planos cambian de
-/// huella, qué uniones quedan afectadas y qué fotogramas se reutilizan
-/// sin recalcular. Las muestras de la hoja son el primer fallo de cada
-/// revisión con sus vecinos válidos y los dos lados de cada unión
-/// afectada.
+/// Compares two revisions of the same assembly: which shots change hash, which junctions stay affected and which frames
+/// are reused without recomputing. Sheet samples are each revision's first failure with its valid neighbors and both
+/// sides of each affected junction.
 pub fn compare_films(before: &Film, after: &Film) -> Result<CompareReport, Box<dyn Error>> {
     before.validate()?;
     after.validate()?;
@@ -519,7 +505,7 @@ pub fn compare_films(before: &Film, after: &Film) -> Result<CompareReport, Box<d
             (Some(_), None) => "removed",
             (None, None) => "unchanged",
         };
-        // Un plano retirado no se calcula en la revisión posterior.
+        // A removed shot is not computed in the following revision.
         let computed = if a.is_none() {
             0
         } else {
@@ -718,11 +704,11 @@ pub fn compare_films(before: &Film, after: &Film) -> Result<CompareReport, Box<d
     })
 }
 
-/// Escribe la hoja de comparación en un destino nuevo, con la misma
-/// protección que el ensayo de un plano: un destino existente no se toca.
+/// Writes the comparison sheet to a new destination, with the same protection as the single-shot rehearsal: an existing
+/// destination is not touched.
 fn write_report_html(report: &CompareReport, path: &str) -> Result<(), Box<dyn Error>> {
     if std::path::Path::new(path).exists() {
-        return Err("El destino ya existe".into());
+        return Err("The destination already exists".into());
     }
     let data = json!({"compare": report});
     let (a, z) = include_str!("lab.html")
@@ -735,22 +721,21 @@ fn write_report_html(report: &CompareReport, path: &str) -> Result<(), Box<dyn E
     Ok(())
 }
 
-/// Compara dos revisiones de un montaje y escribe su hoja en un destino
-/// nuevo. Devuelve el informe calculado.
+/// Compares two revisions of an assembly and writes its sheet to a new destination. Returns the computed report.
 pub fn write_compare(
     before: &Film,
     after: &Film,
     path: &str,
 ) -> Result<CompareReport, Box<dyn Error>> {
     if std::path::Path::new(path).exists() {
-        return Err("El destino ya existe".into());
+        return Err("The destination already exists".into());
     }
     let report = compare_films(before, after)?;
     write_report_html(&report, path)?;
     Ok(report)
 }
 
-/// Argumentos de la comparación: dos películas y el informe de salida.
+/// Arguments of the comparison: two films and the output report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompareOptions {
     pub before: String,
@@ -758,7 +743,7 @@ pub struct CompareOptions {
     pub out: String,
 }
 
-/// Lee los argumentos: `[--compare] ANTES.json DESPUES.json INFORME.html`.
+/// Reads the arguments: `[--compare] BEFORE.json AFTER.json REPORT.html` (published flags).
 pub fn parse_compare(args: &[String]) -> Result<CompareOptions, Box<dyn Error>> {
     let mut positional: Vec<String> = Vec::new();
     for (i, arg) in args.iter().enumerate() {
@@ -766,7 +751,7 @@ pub fn parse_compare(args: &[String]) -> Result<CompareOptions, Box<dyn Error>> 
             continue;
         }
         if arg.starts_with("--") {
-            return Err(format!("Opción no reconocida: {arg}").into());
+            return Err(format!("Unrecognized option: {arg}").into());
         }
         positional.push(arg.clone());
     }
@@ -780,7 +765,7 @@ pub fn parse_compare(args: &[String]) -> Result<CompareOptions, Box<dyn Error>> 
     })
 }
 
-/// Carga las dos películas del disco, las compara y escribe la hoja.
+/// Loads both films from disk, compares them and writes the sheet.
 pub fn run_compare(opts: &CompareOptions) -> Result<CompareReport, Box<dyn Error>> {
     let before = film::load(&opts.before)?;
     let after = film::load(&opts.after)?;
@@ -793,9 +778,8 @@ mod tests {
     use crate::film::{Clock, ContinuityRule, FilmRules};
     use crate::planner::MeasureCache;
 
-    /// Montaje A/B/C construido en código: el mismo mundo de
-    /// `film-repara` extendido con un tercer plano C. Solo cambia la
-    /// cámara de B entre revisiones.
+    /// Assembly A/B/C built in code: the same `film-repara` world extended with a third shot C. Only
+    /// shot B's camera changes between revisions.
     fn abc_film(b_end_cm: u16) -> Film {
         Film {
             version: 1,
@@ -852,10 +836,10 @@ mod tests {
     }
 
     #[test]
-    fn ac1_cambiar_camara_b_solo_afecta_b_y_sus_uniones() {
+    fn ac1_changing_camera_b_only_affects_b_and_its_junctions() {
         let before = abc_film(400);
         let after = abc_film(500);
-        // La vista reconstruida en este módulo es la del montaje.
+        // The view rebuilt in this module is the assembly's.
         for frame in [0u32, 59, 60, 102, 179] {
             let q = before.query(frame).unwrap();
             let v = view_of(&before, frame).unwrap();
@@ -930,8 +914,8 @@ mod tests {
         assert_eq!(b.status, "changed");
         assert!(!b.reusable);
         assert_ne!(b.fingerprint_before, b.fingerprint_after);
-        // A y C conservan sus imágenes byte a byte; B solo conserva el
-        // fotograma local 0, cuya vista no depende del final de cámara.
+        // A and C keep their images byte by byte; B only keeps local frame 0,
+        // whose view does not depend on the camera end.
         for frame in [10u32, 59, 60, 130, 179] {
             assert_eq!(
                 render::jpeg(&view_of(&before, frame).unwrap()).unwrap(),
@@ -943,14 +927,13 @@ mod tests {
             render::jpeg(&view_of(&before, 90).unwrap()).unwrap(),
             render::jpeg(&view_of(&after, 90).unwrap()).unwrap()
         );
-        // 60 de A + 60 de C + el fotograma 60 (local 0 de B) se
-        // reutilizan; el resto de B se recalcula.
+        // 60 of A + 60 of C + frame 60 (local 0 of B) are reused; the rest of B is recomputed.
         assert_eq!(report.reused_frames, 121);
         assert_eq!(report.computed_frames, 59);
     }
 
     #[test]
-    fn ac2_hoja_contiene_primer_fallo_vecinos_uniones_y_datos_por_muestra() {
+    fn ac2_sheet_contains_first_failure_neighbors_junctions_and_per_sample_data() {
         let dir = temp_dir("ac2");
         std::fs::create_dir_all(&dir).unwrap();
         let before = abc_film(400);
@@ -990,8 +973,8 @@ mod tests {
                 .iter()
                 .find(|s| s.revision == rev && s.montage_frame == frame)
         };
-        // Antes: primer fallo en F102 (B, local 42, mundo 72, tapado).
-        let ff = get("before", 102).expect("muestra del primer fallo");
+        // Before: first failure at F102 (B, local 42, world 72, covered).
+        let ff = get("before", 102).expect("first-failure sample");
         assert_eq!(ff.kind, "first_failure");
         assert_eq!(ff.shot, "B");
         assert_eq!(ff.local_frame, 42);
@@ -999,16 +982,14 @@ mod tests {
         assert_eq!(ff.reason, Some("occluded"));
         assert_eq!(ff.revision_hash, report.before_revision);
         assert!(!ff.image.is_empty());
-        // Vecinos válidos: F101 antes y F104 después del fallo (F103
-        // también incumple en la revisión anterior).
+        // Valid neighbors: F101 before and F104 after the failure (F103 also breaches in the previous revision).
         for frame in [101u32, 104] {
-            let n = get("before", frame).expect("vecino válido");
+            let n = get("before", frame).expect("valid neighbor");
             assert_eq!(n.kind, "valid_neighbor", "F{frame}");
             assert_eq!(n.reason, None, "F{frame}");
             assert_eq!(n.shot, "B", "F{frame}");
         }
-        // La diferencia de medida de la muestra es después − antes en
-        // el mismo instante, contrastada con las consultas directas.
+        // The sample's measure difference is after − before at the same instant, contrasted with direct queries.
         let qb = before.query(102).unwrap();
         let qa = after.query(102).unwrap();
         assert_eq!(
@@ -1020,12 +1001,12 @@ mod tests {
                 .abs()
                 < 1e-9
         );
-        // Después: el primer fallo pasa a C en F132.
+        // After: the first failure moves to C at F132.
         let ffa = get("after", 132).expect("primer fallo posterior");
         assert_eq!(ffa.kind, "first_failure");
         assert_eq!(ffa.shot, "C");
         assert_eq!(ffa.revision_hash, report.after_revision);
-        // Uniones: A-B y B-C afectadas, con su estado en ambas revisiones.
+        // Junctions: A-B and B-C affected, with their state in both revisions.
         assert_eq!(report.cuts.len(), 2);
         for cut in &report.cuts {
             assert!(cut.affected, "{}-{}", cut.from, cut.to);
@@ -1035,8 +1016,7 @@ mod tests {
             assert_eq!(cut.certified_before, Some(false));
             assert_eq!(cut.certified_after, Some(false));
         }
-        // Cada muestra lleva revisión, plano, instante y diferencia en
-        // los datos embebidos de la hoja.
+        // Each sample carries revision, shot, instant and difference in the sheet's embedded data.
         for s in &report.samples {
             assert!(!s.revision_hash.is_empty(), "F{}", s.montage_frame);
             assert!(!s.shot.is_empty(), "F{}", s.montage_frame);
@@ -1053,9 +1033,9 @@ mod tests {
         assert!(html.contains("\"delta_visible_pct\":"));
         assert!(html.contains("dataset.revisionHash"));
         assert!(html.contains("dataset.deltaVisiblePct"));
-        // El destino ocupado no se toca.
+        // The occupied destination is not touched.
         let err = run_compare(&opts).unwrap_err().to_string();
-        assert!(err.contains("ya existe"), "{err}");
+        assert!(err.contains("already exists"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1103,7 +1083,7 @@ mod tests {
             (warm.cache.reused_frames, warm.cache.computed_frames),
             (120, 0)
         );
-        // Desde cero (sin caché) devuelve el mismo veredicto.
+        // From scratch (no cache) it returns the same verdict.
         let fresh = brief.evaluate(200);
         assert_eq!(fresh.passed, warm.passed);
         assert_eq!(fresh.first_failure, warm.first_failure);
@@ -1111,8 +1091,7 @@ mod tests {
         assert_eq!(fresh.reveal_min_pct, warm.reveal_min_pct);
         assert_eq!(fresh.hidden_max_pct, warm.hidden_max_pct);
         assert_eq!(measure_hash(&fresh), measure_hash(&warm));
-        // Cambiar solo el umbral conserva las medidas y las imágenes:
-        // la huella de la regla cambia, la de observación no.
+        // Changing only the threshold keeps measures and images: the rule hash changes, the observation one does not.
         let mut brief2 = brief.clone();
         brief2.min_visible_pct = 95;
         assert_ne!(brief.rule_fingerprint(), brief2.rule_fingerprint());
@@ -1133,9 +1112,8 @@ mod tests {
             render::jpeg(&brief.view(119, 200)).unwrap(),
             render::jpeg(&brief2.view(119, 200)).unwrap()
         );
-        // Cambiar la trayectoria de cámara invalida las vistas: todo
-        // se recalcula salvo el fotograma 0, cuya vista (u=0) no
-        // depende del final de cámara y sí se reutiliza.
+        // Changing the camera trajectory invalidates views: everything is recomputed except frame 0, whose view (u=0) does not
+        // depend on the camera end and is reused.
         let mut brief3 = brief.clone();
         brief3.camera_end_cm = 500;
         let tray = brief3.evaluate_cached(500, &cache);
@@ -1154,10 +1132,9 @@ mod tests {
     }
 
     #[test]
-    fn ac3_montaje_trayectoria_compartida_y_solo_umbral() {
+    fn ac3_shared_trajectory_assembly_and_threshold_only() {
         let before = abc_film(400);
-        // Trayectoria compartida: el mundo se desplaza un fotograma en
-        // los tres planos; ninguna huella de plano sobrevive.
+        // Shared trajectory: the world shifts one frame in all three shots; no shot hash survives.
         let mut shifted = before.clone();
         for s in &mut shifted.shots {
             s.world_origin += 1;
@@ -1170,7 +1147,7 @@ mod tests {
         assert_eq!(rep.affected_shots, ["A", "B", "C"]);
         assert_eq!(rep.reused_frames, 0);
         assert_eq!(rep.computed_frames, 180);
-        // Solo el umbral: todas las huellas e imágenes se conservan.
+        // Threshold only: all hashes and images are kept.
         let mut umbral_film = before.clone();
         umbral_film.rules.as_mut().unwrap().min_visible_pct = 95;
         let rep2 = compare_films(&before, &umbral_film).unwrap();
@@ -1184,7 +1161,7 @@ mod tests {
         assert_eq!(rep2.computed_frames, 0);
     }
 
-    /// Mismo veredicto y mismas muestras que el barrido completo en frío.
+    /// Same verdict and same samples as the full cold sweep.
     fn assert_mismo_veredicto(a: &Evaluation, b: &Evaluation) {
         assert_eq!(a.end_cm, b.end_cm);
         assert_eq!(a.passed, b.passed, "passed en {}", a.end_cm);
@@ -1195,22 +1172,18 @@ mod tests {
         );
         assert_eq!(a.failed_frames, b.failed_frames, "fallos en {}", a.end_cm);
         assert_eq!(a.hidden_max_pct, b.hidden_max_pct, "oculto en {}", a.end_cm);
-        assert_eq!(
-            a.reveal_min_pct, b.reveal_min_pct,
-            "revelación en {}",
-            a.end_cm
-        );
+        assert_eq!(a.reveal_min_pct, b.reveal_min_pct, "reveal at {}", a.end_cm);
         assert_eq!(
             a.reveal_min_screen_pct, b.reveal_min_screen_pct,
-            "ocupación en {}",
+            "occupation at {}",
             a.end_cm
         );
         assert_eq!(a.margin_frames, b.margin_frames, "margen en {}", a.end_cm);
         assert_eq!(a.viable_from, b.viable_from, "viable en {}", a.end_cm);
-        assert_eq!(a.occluder, b.occluder, "obstáculo en {}", a.end_cm);
+        assert_eq!(a.occluder, b.occluder, "obstacle at {}", a.end_cm);
         assert_eq!(
             a.occluder_px, b.occluder_px,
-            "píxeles tapados en {}",
+            "covered pixels at {}",
             a.end_cm
         );
         assert_eq!(a.samples.len(), b.samples.len());
@@ -1218,11 +1191,11 @@ mod tests {
     }
 
     #[test]
-    fn sai042_plan_con_evaluaciones_conserva_veredictos_del_barrido() {
+    fn sai042_plan_with_evaluations_keeps_sweep_verdicts() {
         let brief = puerto_brief();
         brief.validate().unwrap();
         let (plan, evaluations) = brief.plan_with_evaluations();
-        // Una evaluación por final distinto, alineada con las candidatas.
+        // One evaluation per distinct end, aligned with candidates.
         assert_eq!(evaluations.len(), 3);
         assert_eq!(plan.candidates.len(), 3);
         for (summary, evaluation) in plan.candidates.iter().zip(&evaluations) {
@@ -1232,7 +1205,7 @@ mod tests {
             evaluations.iter().map(|e| e.end_cm).collect::<Vec<_>>(),
             [200, 500, 600]
         );
-        // Sin el campo `cache` declarado, el plan es el de siempre.
+        // Without the declared `cache` field, the plan is the usual one.
         let mut con_cache = serde_json::to_value(&plan).unwrap();
         let totales = con_cache
             .as_object_mut()
@@ -1244,7 +1217,7 @@ mod tests {
             json!({"reused_frames": 0, "computed_frames": 360, "rejected_entries": 0})
         );
         assert_eq!(con_cache, serde_json::to_value(brief.plan()).unwrap());
-        // Cada evaluación conservada coincide con medirla desde cero.
+        // Each kept evaluation coincides with measuring it from scratch.
         for evaluation in &evaluations {
             assert_eq!(
                 (
@@ -1263,7 +1236,7 @@ mod tests {
         let brief: Brief = serde_json::from_str(include_str!("../examples/puerto.json")).unwrap();
         let (plan, evaluations) = brief.plan_with_evaluations();
         assert_eq!(evaluations.len(), 12);
-        let cache = plan.cache.expect("totales del plan");
+        let cache = plan.cache.expect("plan totals");
         assert_eq!(
             (
                 cache.reused_frames,
@@ -1285,25 +1258,24 @@ mod tests {
         assert_eq!(casi.failed_frames, 1);
         assert_eq!(casi.first_failure, Some((72, "occluded")));
         assert!(by_end(550).passed);
-        // Contraste puntual con el barrido completo sin conservar nada.
+        // Spot contrast with the full sweep keeping nothing.
         for end in [200, 500, 550] {
             assert_mismo_veredicto(by_end(end), &brief.evaluate(end));
         }
     }
 
     fn payload_from_html(html: &str) -> serde_json::Value {
-        let start = html.find("{\"after\"").expect("carga útil del informe");
+        let start = html.find("{\"after\"").expect("report payload");
         serde_json::Deserializer::from_str(&html[start..])
             .into_iter::<serde_json::Value>()
             .next()
-            .expect("carga útil completa")
+            .expect("full payload")
             .unwrap()
     }
 
     #[test]
-    fn sai042_write_reutiliza_el_plan_y_no_cambia_veredictos() {
-        // Plano corto para que el informe no renderice 240 fotogramas:
-        // la reutilización que se comprueba es la de las evaluaciones.
+    fn sai042_write_reuses_plan_and_keeps_verdicts() {
+        // Short shot so the report does not render 240 frames: the reuse being checked is evaluations'.
         let brief = Brief {
             version: 1,
             shot: "sai042-write".into(),
@@ -1325,7 +1297,7 @@ mod tests {
         write(&brief, &path.to_string_lossy()).unwrap();
         let html = std::fs::read_to_string(&path).unwrap();
         let payload = payload_from_html(&html);
-        // El plan declara la única pasada: 3 finales × 12 fotogramas.
+        // The plan declares the single pass: 3 ends × 12 frames.
         assert_eq!(
             payload["plan"]["cache"],
             json!({"reused_frames": 0, "computed_frames": 36, "rejected_entries": 0})
@@ -1334,7 +1306,7 @@ mod tests {
         assert_eq!(
             payload["before"],
             serde_json::to_value(&fresh_before).unwrap(),
-            "before es la evaluación del plan, idéntica al barrido completo"
+            "before is the plan evaluation, identical to the full sweep"
         );
         assert_eq!(payload["before"]["samples"].as_array().unwrap().len(), 12);
         if !payload["after"].is_null() {
@@ -1342,11 +1314,10 @@ mod tests {
             assert_eq!(
                 payload["after"],
                 serde_json::to_value(brief.evaluate(end_cm)).unwrap(),
-                "after es la evaluación del plan, idéntica al barrido completo"
+                "after is the plan evaluation, identical to the full sweep"
             );
         }
-        // Cada opción se diagnostica desde la evaluación conservada de
-        // su final, igual que si se midiera otra vez.
+        // Each option is diagnosed from its end's kept evaluation, as if measured again.
         let options = payload["options"].as_array().unwrap();
         assert_eq!(options.len(), 3);
         for (option, end_cm) in options.iter().zip([200, 500, 600]) {
@@ -1355,26 +1326,25 @@ mod tests {
             assert_eq!(
                 option["frame"].as_u64().unwrap() as u16,
                 expected,
-                "opción {end_cm}"
+                "option {end_cm}"
             );
             assert!(!option["image"].as_str().unwrap().is_empty());
         }
         for toma in payload["images"].as_array().unwrap() {
             assert_eq!(toma.as_array().unwrap().len(), 12);
         }
-        // La ruta de escritura no cambia: destino ocupado, intacto.
+        // The writing path does not change: occupied destination, intact.
         let err = write(&brief, &path.to_string_lossy())
             .unwrap_err()
             .to_string();
-        assert!(err.contains("ya existe"), "{err}");
+        assert!(err.contains("already exists"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn sai042_compare_muestras_coinciden_con_consulta_directa() {
-        // La memo de la comparación no mezcla revisiones: cada muestra
-        // coincide con la consulta directa (barrido completo) a su
-        // propia revisión, aunque B cambie de cámara entre ambas.
+        // The comparison memo does not mix revisions: each sample coincides with the direct query (full sweep) to its own
+        // revision, although B changes camera between both.
         let before = abc_film(400);
         let after = abc_film(500);
         let report = compare_films(&before, &after).unwrap();
@@ -1395,7 +1365,7 @@ mod tests {
             assert_eq!(sample.reason, q.failure);
             assert_eq!(sample.shot, q.shot);
         }
-        // Repetir la comparación devuelve el mismo informe.
+        // Repeating the comparison returns the same report.
         let again = compare_films(&before, &after).unwrap();
         assert_eq!(
             serde_json::to_value(&report).unwrap(),
