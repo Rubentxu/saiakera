@@ -1648,8 +1648,8 @@ where
 /// material opaco compartido y `mutate` sobre el JSON declarado para
 /// fabricar recursos corruptos, externos o sobre presupuesto sin tocar
 /// los bytes del BIN. Sin descargas ni assets externos.
-#[cfg(test)]
-pub(crate) fn write_test_glb(
+#[cfg(any(test, feature = "test-support"))]
+pub fn write_test_glb(
     boxes: &[([f32; 3], [f32; 3])],
     node_translations: &[[f32; 3]],
     mutate: &dyn Fn(&mut Value),
@@ -1762,8 +1762,8 @@ pub(crate) fn write_test_glb(
 
 /// Vértice marcador del brazo de prueba: el extremo (2, 0, 0) ligado a
 /// la segunda articulación (índice 18 de 19; 24 triángulos).
-#[cfg(test)]
-pub(crate) const ARM_TIP_VERTEX: usize = 18;
+#[cfg(any(test, feature = "test-support"))]
+pub const ARM_TIP_VERTEX: usize = 18;
 
 /// Escritor GLB del brazo articulado de prueba (SAI-027): dos
 /// segmentos de caja a lo largo de +X con piel de dos articulaciones
@@ -1773,9 +1773,9 @@ pub(crate) const ARM_TIP_VERTEX: usize = 18;
 /// ambos canales. Los parámetros extra fabrican los recursos de error:
 /// interpolación no admitida, canal `weights`, pesos sin normalizar o
 /// articulación fuera de la lista.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn write_test_glb_arm(
+pub fn write_test_glb_arm(
     shoulder: &[(f32, f32)],
     elbow: &[(f32, f32)],
     interpolation: &str,

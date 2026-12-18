@@ -3,24 +3,22 @@
 //! Un consumidor Rust fuera del binario (por ejemplo
 //! `examples/sai023_puente.rs`) construye escenas y películas con los
 //! tipos de esta biblioteca y emite el JSON que la CLI ya abre, sin
-//! recompilar el motor, sin GPU y sin proveedor de IA. No hay un
-//! segundo modelo: la biblioteca y el binario compilan los mismos
-//! ficheros fuente de `src/`, así que los documentos JSON y las
-//! revisiones (huella de los mismos bytes) coinciden por construcción.
+//! recompilar el motor, sin GPU y sin proveedor de IA.
 //!
-//! El binario conserva sus propias declaraciones de módulo en
-//! `main.rs`, intacto: su arnés de pruebas usa ítems `pub(crate)` del
-//! árbol (la caché de medidas y los escritores GLB de prueba) y tipos
-//! definidos en la raíz del propio `main.rs`, que no cruzan la frontera
-//! de crate sin un refactor mayor que esta tarea no pide. La biblioteca
-//! declara el subconjunto público que el ejemplo consume, cerrado
-//! sobre sí mismo: `scene`/`planner`/`render` al fondo, `film` y
-//! `modulos` (con `ensayo`, `ciego` y `montaje`) encima, y el cableado
-//! que esos módulos ya usan (`guide`, `sonido`, `package`, `tomas`,
-//! `recibida`). Sin la feature `mcp` el resto del motor no forma parte
-//! del contrato.
+//! Desde SAI-044 hay un único núcleo: esta biblioteca declara todos
+//! los módulos de dominio y el binario (`src/main.rs`) es fino —
+//! consume el crate `saiakera` y solo conserva el cableado CLI
+//! (banderas, lectores acotados, tipos de la nota del director) y sus
+//! tests de cableado. CLI y SDK comparten así una única identidad de
+//! tipos, sin redeclarar módulos. Los ítems `pub(crate)` que antes
+//! obligaban a la doble declaración no cruzan la frontera: los tests
+//! del planificador y la caché (`src/tests.rs`) viven ahora en esta
+//! biblioteca, en el mismo crate que los define, y el test de
+//! `split_cache` vive en el binario junto a su función, con el mismo
+//! nombre y las mismas aserciones. La superficie MCP vive tras la
+//! feature `mcp`, igual que antes.
 //!
-//! SAI-036 añade mecánicamente `autorizacion`, `estilo`,
+//! SAI-036 añadió mecánicamente `autorizacion`, `estilo`,
 //! `peticion`, `presupuesto` y `tramite`: el trámite compone esos
 //! cuatro módulos y necesita sus tipos públicos en la misma
 //! superficie. Su cableado CLI (`tramite ejecutar|estado` en el
@@ -45,10 +43,14 @@
 //! - [`planner`]: el encargo de un plano (`Brief`) y su revisión.
 //! - [`scene`]: la geometría de Puerto y el sujeto medible.
 pub mod autorizacion;
+pub mod diagnose;
 pub mod estilo;
 pub mod film;
 #[allow(clippy::useless_conversion)]
 pub mod guide;
+pub mod lab;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 pub mod modulos;
 pub mod package;
 pub mod peticion;
@@ -61,3 +63,6 @@ pub mod scene;
 pub mod sonido;
 pub mod tomas;
 pub mod tramite;
+
+#[cfg(test)]
+mod tests;

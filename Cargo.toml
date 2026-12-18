@@ -10,6 +10,11 @@ description = "Ensayo local de cámara con restricciones de visibilidad"
 # sobre serde_json (ya presente), sin crate nuevo; optativa para que el
 # binario por defecto no cambie. Se activa con --features mcp.
 mcp = []
+# SAI-044: escritores GLB de prueba de scene::glb, públicos solo para
+# los tests del binario (que ya no recompilan el motor). Sin efecto en
+# builds normales; la dev-dependency interna la activa en todo build
+# de tests del paquete.
+test-support = []
 
 [dependencies]
 blake3 = "1"
@@ -22,3 +27,10 @@ schemars = "1"
 gltf = { version = "1.4", default-features = false, features = ["utils"] }
 jpeg-encoder = "0.6"
 base64 = "0.22"
+
+[dev-dependencies]
+# SAI-044: dependencia interna solo para tests. Activa `test-support`
+# en la biblioteca cuando se compilan los tests del paquete (los del
+# binario usan los escritores GLB de prueba a través de la frontera de
+# crate); no afecta a builds normales ni al contrato publicado.
+saiakera = { path = ".", features = ["test-support"] }

@@ -55,4 +55,53 @@ después del cambio (arnés intacto, comportamiento conservado).
 
 ## Después (núcleo único)
 
-Pendiente de medir tras la unificación, con el mismo método.
+Diseño aplicado: `src/lib.rs` declara todos los módulos de dominio
+(incluidos `diagnose` y `lab`, y `mcp` tras la feature) y `src/main.rs`
+queda como binario fino que consume el crate `saiakera`. Los tests del
+planificador/caché (`src/tests.rs`) se mudaron a la biblioteca (mismo
+crate que los `pub(crate)` que usan); el test de `split_cache` quedó en
+el binario junto a su función, mismo nombre y aserciones. Los escritores
+GLB de prueba (`scene::glb`) pasaron de `#[cfg(test)] pub(crate)` a
+`#[cfg(any(test, feature = "test-support"))] pub`, activados en builds
+de tests por una dev-dependency interna (`Cargo.toml`); en builds
+normales no existen. Sin tocar `src/planner.rs` ni `src/scene.rs`.
+
+Medido el 2026-12-18T17:29:09+01:00, misma máquina y toolchain, mismo
+método. La revisión de Puerto sigue siendo `f8154ff8…` (sin rotación:
+no se tocaron los ficheros que hashea) y `schema` es byte a byte
+idéntico a `evidence/schema.json`.
+
+| Medida | Antes | Después |
+|---|---|---|
+| Build release frío (`rm -rf target`) | 73.56 s | **50.19 s** (−23.37 s) |
+| Build release caliente (inmediato) | 0.19 s | 0.14 s |
+| `cargo test --release --locked` (duración total) | 160.16 s | 204.80 s |
+
+| Target (release, sin features) | Antes (p/i) | Después (p/i) |
+|---|---|---|
+| `--lib` | 161/1 | 207/1 |
+| `--bin saiakera` | 291/1 | 84/0 |
+| `--test sai023_sdk` | 3/0 | 3/0 |
+| `--test mcp_stdio` (sin feature) | 0/0 | 0/0 |
+| Doc-tests | 0/0 | 0/0 |
+| Suma por target | 455/2 | 294/1 |
+| **Únicos ejecutados** | **291 unit + 3 SDK, 1 ignored** | **291 unit + 3 SDK, 1 ignored** |
+
+La suma «antes» contaba dos veces el subconjunto de la biblioteca (161
+tests + el único `#[ignore]` incondicional de `src/`,
+`modulos::ciego::ejercicio_el_paso`, corrían en `--lib` y en `--bin`).
+Después cada test corre una vez: 207 + 84 = 291 unitarios pasados, los
+mismos que el binario anterior completo; el ignored único se conserva.
+La duración total de la pasada de tests subió entre ambas mediciones
+(la ejecución se concentra ahora en el binario de la biblioteca:
+113.50 s de lib + 7.47 s de bin, frente a 41.40 + 46.73 antes); la carga
+de la máquina entre pasadas no está controlada, así que esta cifra se
+registra como observada, no como efecto atribuible. La ganancia
+estructural medida es la compilación fría (el dominio se compila una
+sola vez) y la desaparición de ejecuciones duplicadas.
+
+Feature `mcp` **después**: `cargo check --locked --features mcp
+--all-targets` pasa y el arnés se comporta igual que en el baseline:
+`cargo test --release --locked --features mcp --test mcp_stdio` da el
+mismo único fallo preexistente (`Null` frente a `72` en la línea 105,
+57.19 s incluyendo la compilación con la feature). Nada cambió ahí.

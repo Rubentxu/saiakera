@@ -1,30 +1,28 @@
-mod autorizacion;
-mod diagnose;
-mod estilo;
-mod film;
-// `guide` conserva las conversiones `u32::from(...)` de la superficie
-// u16 anterior; con los índices del montaje en u32 son identidad, pero
-// el módulo congelado no se toca en esta ola.
-#[allow(clippy::useless_conversion)]
-mod guide;
-mod lab;
-#[cfg(feature = "mcp")]
-mod mcp;
-mod modulos;
-mod package;
-mod peticion;
-mod planner;
-mod presupuesto;
-mod publicar;
-mod recibida;
-mod render;
-mod scene;
-mod sonido;
-#[cfg(test)]
-mod tests;
-mod tomas;
-mod tramite;
+// Binario fino (SAI-044): los módulos de dominio viven una sola vez en
+// la biblioteca (`src/lib.rs`) y aquí se consumen como crate
+// `saiakera`. Solo quedan en este fichero el cableado CLI (banderas,
+// lectores acotados, tipos de la nota del director) y sus tests de
+// cableado. `publicar` no se enlaza: el binario no lo nombra.
 use planner::{Brief, MeasureCache, Patch};
+use saiakera::autorizacion;
+use saiakera::diagnose;
+use saiakera::estilo;
+use saiakera::film;
+use saiakera::guide;
+use saiakera::lab;
+#[cfg(feature = "mcp")]
+use saiakera::mcp;
+use saiakera::modulos;
+use saiakera::package;
+use saiakera::peticion;
+use saiakera::planner;
+use saiakera::presupuesto;
+use saiakera::recibida;
+use saiakera::render;
+use saiakera::scene;
+use saiakera::sonido;
+use saiakera::tomas;
+use saiakera::tramite;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -8435,5 +8433,45 @@ mod limites_tests {
         for ruta in [rota, sobre, restringida] {
             let _ = fs::remove_file(ruta);
         }
+    }
+}
+
+/// Cableado de `--cache` (SAI-044): este test vivía en `src/tests.rs`,
+/// que pasó a la biblioteca con el núcleo único; `split_cache` es
+/// cableado del binario y el test queda junto a su función, con el
+/// mismo nombre y las mismas aserciones.
+#[cfg(test)]
+mod cache_wiring_tests {
+    use super::split_cache;
+
+    /// La superficie CLI separa `--cache`/`--cache=DIR` de los posicionales
+    /// sin tocar su orden; sin la opción no hay caché y un directorio vacío
+    /// o una opción repetida son error, nunca una caché silenciosa.
+    #[test]
+    fn la_cli_separa_la_opcion_de_cache_de_los_posicionales() {
+        fn args(v: &[&str]) -> Vec<String> {
+            v.iter().map(|s| (*s).to_string()).collect()
+        }
+        let (cache, pos) = split_cache(&args(&["examples/puerto.json"])).unwrap();
+        assert!(cache.is_none());
+        assert_eq!(pos, args(&["examples/puerto.json"]));
+        let (cache, pos) = split_cache(&args(&["examples/puerto.json", "--cache"])).unwrap();
+        assert_eq!(
+            cache,
+            Some(std::path::PathBuf::from(".saiakera-cache")),
+            "--cache sin valor usa el directorio por defecto"
+        );
+        assert_eq!(pos, args(&["examples/puerto.json"]));
+        let (cache, pos) = split_cache(&args(&["--cache=/tmp/x", "a.json", "p.json"])).unwrap();
+        assert_eq!(cache, Some(std::path::PathBuf::from("/tmp/x")));
+        assert_eq!(pos, args(&["a.json", "p.json"]));
+        assert!(
+            split_cache(&args(&["a.json", "--cache", "--cache=/tmp/x"])).is_err(),
+            "repetir la opción es un error"
+        );
+        assert!(
+            split_cache(&args(&["a.json", "--cache="])).is_err(),
+            "--cache= sin directorio es un error"
+        );
     }
 }

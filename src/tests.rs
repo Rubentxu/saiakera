@@ -1005,34 +1005,3 @@ fn el_plan_con_cache_suma_contadores_y_sin_cache_no_los_expone() {
     assert!(serde_json::to_value(&cold).unwrap().get("cache").is_some());
     drop_scratch(&dir);
 }
-
-/// La superficie CLI separa `--cache`/`--cache=DIR` de los posicionales
-/// sin tocar su orden; sin la opción no hay caché y un directorio vacío
-/// o una opción repetida son error, nunca una caché silenciosa.
-#[test]
-fn la_cli_separa_la_opcion_de_cache_de_los_posicionales() {
-    fn args(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| (*s).to_string()).collect()
-    }
-    let (cache, pos) = crate::split_cache(&args(&["examples/puerto.json"])).unwrap();
-    assert!(cache.is_none());
-    assert_eq!(pos, args(&["examples/puerto.json"]));
-    let (cache, pos) = crate::split_cache(&args(&["examples/puerto.json", "--cache"])).unwrap();
-    assert_eq!(
-        cache,
-        Some(std::path::PathBuf::from(".saiakera-cache")),
-        "--cache sin valor usa el directorio por defecto"
-    );
-    assert_eq!(pos, args(&["examples/puerto.json"]));
-    let (cache, pos) = crate::split_cache(&args(&["--cache=/tmp/x", "a.json", "p.json"])).unwrap();
-    assert_eq!(cache, Some(std::path::PathBuf::from("/tmp/x")));
-    assert_eq!(pos, args(&["a.json", "p.json"]));
-    assert!(
-        crate::split_cache(&args(&["a.json", "--cache", "--cache=/tmp/x"])).is_err(),
-        "repetir la opción es un error"
-    );
-    assert!(
-        crate::split_cache(&args(&["a.json", "--cache="])).is_err(),
-        "--cache= sin directorio es un error"
-    );
-}
