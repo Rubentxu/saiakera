@@ -1,63 +1,63 @@
-//! Rehearsal de la sorpresa con un espectador que desconoce el desenlace
-//! (SAI-017): paquete ciego, captura de respuesta y entrega del resto.
+//! Rehearsal of the surprise with a viewer who does not know the ending
+//! (SAI-017): blind package, response capture and delivery of the rest.
 //!
-//! Este módulo NO ejerce de espectador: quien lo opera conoce los
-//! internos del ensayo. Su entrega es el paquete ciego y el protocolo
-//! de captura; la sesión ciega real la ejecuta después una persona sin
-//! contexto (humana o sintética) sobre el paquete verificado.
+//! This module does NOT act as viewer: whoever operates it knows the
+//! rehearsal's internals. Its delivery is the blind package and the capture
+//! protocol; the real blind session is later run by a person without
+//! context (human or synthetic) over the verified package.
 //!
-//! Forma del paquete (directorio nuevo, nunca sobrescrito):
+//! Package shape (new directory, never overwritten):
 //!
 //! ```text
 //! <destino>/
-//!   proyeccion.json       manifiesto neutro, con huellas
-//!   proyeccion01.mp4      primera proyección: fotogramas [0, corte)
-//!   preguntas.txt         preguntas neutras, sin respuestas esperadas
-//!   respuesta.json        respuesta libre, creada tras la primera
-//!                         proyección y ANTES de entregar el resto
-//!   proyeccion02.mp4      resto desde `corte`; solo aparece con
-//!                         `entregar_revelacion`, tras la respuesta
-//!   entrega.json          sello de la entrega del resto
-//!   comparacion.json      hipótesis antes/después, tras ver el resto
+//!   proyeccion.json       neutral manifest, with hashes
+//!   proyeccion01.mp4      first projection: frames [0, cut)
+//!   preguntas.txt         neutral questions, no expected answers
+//!   respuesta.json        free response, created after the first
+//!                         projection and BEFORE delivering the rest
+//!   proyeccion02.mp4      rest from `cut`; only appears with
+//!                         `deliver_revelation`, after the response
+//!   entrega.json          seal of the rest delivery
+//!   comparacion.json      before/after hypothesis, after seeing the rest
 //! ```
 //!
-//! Reglas que el código hace cumplir:
+//! Rules the code enforces:
 //!
-//! - El corte debe caer en una frontera de plano del reloj de montaje
-//!   (`corte_valido`): la primera proyección incluye hasta
-//!   `corte - 1` y ningún fotograma `>= corte` entra en su contenido.
-//!   En El paso, `corte = 576`: último fotograma incluido, F575, y el
-//!   plano que arranca en F576 queda fuera del paquete inicial.
-//! - El paquete inicial no contiene el resto: `generar_revelacion`
-//!   escribe el MP4 del resto en custodia del operador, fuera del
-//!   paquete, y `entregar_revelacion` lo copia dentro solo si ya
-//!   existe una respuesta válida guardada antes (reloj inyectable:
-//!   `guardada_en <= entregada_en`). Sin respuesta, error y sin copia.
-//! - La respuesta es inmutable: una segunda escritura se rechaza, y
-//!   guardar una respuesta «antes» después de entregar el resto
-//!   también. El instante de cada registro sale del reloj inyectado
-//!   por el llamante; este módulo nunca lee el reloj del sistema.
-//! - Separación geométrica (AC3): ningún registro de espectador tiene
-//!   campos de veredicto ni alimenta `check-film`. La función
-//!   `estado_evaluacion_geometrica` declara `sin_evaluar` cuando no se
-//!   aporta la revisión geométrica asociada, diga lo que diga la
-//!   opinión guardada. Una opinión nunca aprueba un plano.
+//! - The cut must fall on a shot boundary of the montage clock
+//!   (`valid_cut`): the first projection includes up to
+//!   `cut - 1` and no frame `>= cut` enters its content.
+//!   In El paso, `cut = 576`: last included frame, F575, and the
+//!   shot starting at F576 stays out of the initial package.
+//! - The initial package does not contain the rest: `generate_revelation`
+//!   writes the rest MP4 in the operator's custody, outside the
+//!   package, and `deliver_revelation` copies it inside only if a
+//!   valid saved response already exists (injectable clock:
+//!   `saved_at <= delivered_at`). No response, error and no copy.
+//! - The response is immutable: a second write is rejected, and
+//!   saving a response "before" after delivering the rest is too.
+//!   Each record's instant comes from the caller's injected clock;
+//!   this module never reads the system clock.
+//! - Geometric separation (AC3): no viewer record has
+//!   verdict fields nor feeds `check-film`. The function
+//!   `geometric_evaluation_state` declares `not_evaluated` when no
+//!   associated geometric review is provided, whatever the saved
+//!   opinion says. An opinion never approves a shot.
 //!
-//! Limpieza (AC1): el manifiesto no lleva identificadores de plano ni
-//! de película ni títulos (solo fotogramas, fps, duración y huellas),
-//! los nombres son neutros y el MP4 se remuxa sin metadatos de entrada
-//! (`-map_metadata -1`, copia de flujo sin recodificar). El único TAG
-//! que puede quedar en el contenedor es `encoder=Lavf<versión>` de
-//! ffmpeg, que no nombra el ensayo ni ninguna secuencia. Las notas de
-//! cámara del documento de ensayo solo existen en el manifiesto de
-//! ensayo intermedio, que vive en un directorio temporal de trabajo
-//! y se retira: nunca entra en el paquete.
+//! Cleanup (AC1): the manifest carries no shot or film identifiers
+//!   nor titles (only frames, fps, duration and hashes),
+//!   names are neutral and the MP4 is remuxed without input metadata
+//!   (`-map_metadata -1`, stream copy without re-encoding). The only TAG
+//!   that may remain in the container is ffmpeg's `encoder=Lavf<version>`,
+//!   which names neither the rehearsal nor any sequence. The rehearsal
+//!   document's camera notes only exist in the intermediate rehearsal
+//!   manifest, which lives in a temporary work directory
+//!   and is removed: it never enters the package.
 //!
-//! Superficie deliberadamente sin CLI en este incremento: este módulo
-//! se declara desde `modulos` —no desde `main.rs`, reservado a la ola
-//! paralela de SAI-026— y el cableado de comandos queda como paso
-//! siguiente tras integrar aquella (criterio SAI-019). La API es la
-//! que ese cableado consumirá tal cual.
+//! Surface deliberately without CLI in this increment: this module
+//!   is declared from `modules` —not from `main.rs`, reserved to
+//!   SAI-026's parallel wave— and command wiring remains as next step
+//!   after integrating it (SAI-019 criterion). The API is
+//!   what that wiring will consume as is.
 use super::SceneError;
 use super::rehearsal::{self, Rehearsal};
 use crate::film::FilmError;
@@ -73,77 +73,77 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-/// Identificador del esquema del manifiesto del paquete ciego.
+/// Identifier of the blind package manifest schema.
 pub const SCHEMA: &str = "saiakera.ciego.v1";
-/// Versión del manifiesto que este código escribe y acepta.
+/// Manifest version this code writes and accepts.
 pub const VERSION: u32 = 1;
-/// Identificador del esquema de la respuesta del espectador.
+/// Identifier of the viewer response schema.
 pub const RESPONSE_SCHEMA: &str = "saiakera.ciego-respuesta.v1";
-/// Identificador del esquema del sello de entrega del resto.
+/// Identifier of the rest delivery seal schema.
 pub const DELIVERY_SCHEMA: &str = "saiakera.ciego-entrega.v1";
-/// Identificador del esquema de la comparación antes/después.
+/// Identifier of the before/after comparison schema.
 pub const COMPARISON_SCHEMA: &str = "saiakera.ciego-comparacion.v1";
 
-/// El destino ya existe y no se toca.
+/// The destination already exists and is not touched.
 pub const DESTINATION_EXISTS: &str = "destination_exists";
-/// Los argumentos no son utilizables.
+/// The arguments are not usable.
 pub const INVALID_ARGUMENT: &str = "invalid_argument";
-/// El directorio no es un paquete ciego (falta o sobra el manifiesto).
+/// The directory is not a blind package (manifest missing or surplus).
 pub const INVALID_PACKAGE: &str = "invalid_package";
-/// El manifiesto no cumple el contrato o declara otra versión.
+/// The manifest does not meet the contract or declares another version.
 pub const INVALID_MANIFEST: &str = "invalid_manifest";
-/// El registro de respuesta no cumple su contrato.
+/// The response record does not meet its contract.
 pub const INVALID_RESPONSE: &str = "invalid_response";
-/// La procedencia declarada no cumple su contrato.
+/// The declared provenance does not meet its contract.
 pub const INVALID_PROVENANCE: &str = "invalid_provenance";
-/// El corte no coincide con una frontera de plano del montaje.
+/// The cut does not coincide with a montage shot boundary.
 pub const CUT_NOT_ALIGNED: &str = "cut_not_aligned";
-/// Se pide entregar el resto sin respuesta previa guardada.
+/// Delivery of the rest requested with no previously saved response.
 pub const RESPONSE_REQUIRED: &str = "response_required";
-/// Ya hay una respuesta guardada: es inmutable.
+/// A saved response already exists: it is immutable.
 pub const RESPONSE_EXISTS: &str = "response_exists";
-/// El resto ya se entregó: no cabe respuesta «antes» a posteriori.
+/// The rest was already delivered: no a-posteriori "before" response fits.
 pub const REVELATION_ALREADY_DELIVERED: &str = "revelation_already_delivered";
-/// Se pide compare antes de entregar el resto.
+/// Comparison requested before delivering the rest.
 pub const REVELATION_NOT_DELIVERED: &str = "revelation_not_delivered";
-/// Ya hay una comparación guardada: es inmutable.
+/// A saved comparison already exists: it is immutable.
 pub const COMPARISON_EXISTS: &str = "comparison_exists";
-/// El reloj inyectado contradice el orden guardar → entregar.
+/// The injected clock contradicts the save → deliver order.
 pub const CLOCK_INCONSISTENT: &str = "clock_inconsistent";
-/// La huella de un fichero no coincide con la del manifiesto.
+/// A file's hash does not match the manifest's.
 pub const HASH_MISMATCH: &str = "hash_mismatch";
-/// Un fichero declarado no está en el paquete.
+/// A declared file is not in the package.
 pub const MISSING_FILE: &str = "missing_file";
-/// Aparece un fichero ajeno a las formas del paquete.
+/// A file foreign to the package shapes appears.
 pub const UNEXPECTED_FILE: &str = "unexpected_file";
-/// Una ruta sale del paquete o tiene forma sospechosa.
+/// A path leaves the package or has a suspicious shape.
 pub const PATH_OUTSIDE_PACKAGE: &str = "path_outside_package";
-/// No se puede lanzar el codificador o el limpiador de metadatos.
+/// The encoder or metadata cleaner cannot be launched.
 pub const ENCODER_UNAVAILABLE: &str = "encoder_unavailable";
-/// El codificador o el limpiador terminaron con error.
+/// The encoder or cleaner finished with error.
 pub const ENCODER_FAILED: &str = "encoder_failed";
-/// El MP4 publicado no lleva los fotogramas esperados.
+/// The published MP4 does not carry the expected frames.
 pub const FRAME_COUNT_MISMATCH: &str = "frame_count_mismatch";
-/// Fallo de entrada/salida al publicar el paquete o un registro.
+/// Input/output failure publishing the package or a record.
 pub const IO_ERROR: &str = "io_error";
 
-/// Nombre del manifiesto neutro dentro del paquete.
+/// Name of the neutral manifest inside the package.
 pub const MANIFEST_NAME: &str = "proyeccion.json";
-/// Nombre de la primera proyección dentro del paquete.
+/// Name of the first projection inside the package.
 pub const FIRST_VIDEO_NAME: &str = "proyeccion01.mp4";
-/// Nombre del resto dentro del paquete, solo tras la entrega.
+/// Name of the rest inside the package, only after delivery.
 pub const REST_VIDEO_NAME: &str = "proyeccion02.mp4";
-/// Nombre de las preguntas neutras dentro del paquete.
+/// Name of the neutral questions inside the package.
 pub const QUESTIONS_NAME: &str = "preguntas.txt";
-/// Nombre del registro de respuesta dentro del paquete.
+/// Name of the response record inside the package.
 pub const RESPONSE_NAME: &str = "respuesta.json";
-/// Nombre del sello de entrega dentro del paquete.
+/// Name of the delivery seal inside the package.
 pub const DELIVERY_NAME: &str = "entrega.json";
-/// Nombre de la comparación dentro del paquete.
+/// Name of the comparison inside the package.
 pub const COMPARISON_NAME: &str = "comparacion.json";
 
-/// Ficheros que pueden existir en un paquete ciego. Cualquier otro
-/// nombre al validar es una anomalía detectable, no un detalle.
+/// Files that may exist in a blind package. Any other
+/// name when validating is a detectable anomaly, not a detail.
 const KNOWN_NAMES: [&str; 7] = [
     MANIFEST_NAME,
     FIRST_VIDEO_NAME,
@@ -154,24 +154,24 @@ const KNOWN_NAMES: [&str; 7] = [
     COMPARISON_NAME,
 ];
 
-/// Tokens que ningún texto visible del paquete inicial puede contener:
-/// nombrarían el ensayo, su guion o el momento que se reserva. La
-/// validación los busca en el manifiesto y en las preguntas.
+/// Tokens no visible text of the initial package may contain:
+/// they would name the rehearsal, its script or the reserved moment.
+/// Validation searches them in the manifest and the questions.
 const FORBIDDEN_TOKENS: [&str; 7] = [
     "el-paso", "el_paso", "sorpresa", "revelac", "s09", "guion", "puente",
 ];
 
-/// Estado de la evaluación geométrica cuando no se aporta revisión:
-/// la opinión del espectador nunca lo cambia.
-pub const SIN_EVALUAR: &str = "sin_evaluar";
-/// Estado cuando el llamante aporta la revisión geométrica asociada.
-/// Este módulo no la computa ni la modifica: solo la declara presente.
-pub const CON_REVISION: &str = "con_revision";
+/// Geometric evaluation state when no review is provided:
+/// the viewer's opinion never changes it.
+pub const NOT_EVALUATED: &str = "sin_evaluar";
+/// State when the caller provides the associated geometric review.
+/// This module neither computes nor modifies it: it only declares it present.
+pub const WITH_REVIEW: &str = "con_revision";
 
-/// Preguntas neutras para el espectador, tal cual se publican en
-/// `preguntas.txt`. Sin opciones dirigidas ni respuestas esperadas y
-/// sin nombrar el resto por su contenido: solo «el resto».
-pub const PREGUNTAS_TEXTO: &str = "\
+/// Neutral questions for the viewer, as published in
+/// `preguntas.txt`. No leading options nor expected answers and
+/// no naming the rest by its content: only "the rest".
+pub const QUESTIONS_TEXT: &str = "\
 Preguntas para responder después de la proyección
 
 Vea la proyección completa sin pausas. Cuando termine, escriba su
@@ -185,15 +185,15 @@ podrá anotar si su interpretación cambió.
    cambió, si es que cambió.
 ";
 
-/// Error del paquete ciego con código estable para el cliente.
+/// Blind package error with stable client code.
 #[derive(Debug, Clone)]
-pub struct CiegoError {
-    /// Código estable, legible sin interpretar texto humano.
+pub struct BlindError {
+    /// Stable code, readable without interpreting human text.
     pub code: &'static str,
-    /// Explicación para la persona que lee el error.
+    /// Explanation for the person reading the error.
     pub message: String,
 }
-impl CiegoError {
+impl BlindError {
     fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -213,13 +213,13 @@ impl CiegoError {
         }
     }
 }
-impl fmt::Display for CiegoError {
+impl fmt::Display for BlindError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.code, self.message)
     }
 }
-impl Error for CiegoError {}
-impl Serialize for CiegoError {
+impl Error for BlindError {}
+impl Serialize for BlindError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct Body<'a> {
@@ -240,270 +240,308 @@ impl Serialize for CiegoError {
     }
 }
 
-/// Un fichero del paquete con su huella. El manifiesto no se lista a
-/// sí mismo: se sella después de calcular todas las demás huellas.
+/// A package file with its hash. The manifest does not list
+/// itself: it is sealed after computing all other hashes.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SealedFile {
-    /// Ruta relativa al paquete.
+    /// Path relative to the package.
     pub path: String,
-    /// Huella Blake3 del contenido.
+    /// Blake3 hash of the content.
     pub blake3: String,
-    /// Tamaño en bytes.
+    /// Size in bytes.
     pub bytes: u64,
 }
 
-/// Manifiesto neutro del paquete (`proyeccion.json`). No lleva
-/// identificador de película, ni de planos, ni títulos: solo lo que
-/// la proyección observable confirma (fotogramas, tasa, duración,
-/// huellas). Los registros posteriores no se listan aquí; cada uno
-/// sella en el siguiente al que referencia.
+/// Neutral package manifest (`proyeccion.json`). It carries no
+/// film identifier, nor shot identifiers, nor titles: only what
+/// the observable projection confirms (frames, rate, duration,
+/// hashes). Later records are not listed here; each one
+/// seals in the next one it references.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BlindManifest {
-    /// Identificador del esquema del manifiesto.
+    /// Identifier of the manifest schema.
     pub schema: String,
-    /// Versión del formato del manifiesto.
+    /// Version of the manifest format.
     pub version: u32,
-    /// Nombre neutro de esta proyección.
-    pub proyeccion: String,
-    /// Vídeo de la primera proyección, relativo al paquete.
+    /// Neutral name of this projection.
+    #[serde(rename = "proyeccion", alias = "projection")]
+    pub projection: String,
+    /// Video of the first projection, relative to the package.
     pub video: String,
-    /// Fotogramas de la primera proyección (`ultimo_fotograma + 1`).
-    pub fotogramas: u32,
-    /// Último fotograma del montaje incluido en la proyección.
-    pub ultimo_fotograma: u32,
-    /// Fotogramas por segundo de la codificación.
+    /// Frames of the first projection (`last_frame + 1`).
+    #[serde(rename = "fotogramas", alias = "frames")]
+    pub frames: u32,
+    /// Last montage frame included in the projection.
+    #[serde(rename = "ultimo_fotograma", alias = "last_frame")]
+    pub last_frame: u32,
+    /// Frames per second of the encoding.
     pub fps: u16,
-    /// Duración exacta a la tasa del montaje, como fracción reducida.
-    pub duracion_segundos: DurationSeconds,
-    /// Preguntas neutras, relativas al paquete.
-    pub preguntas: String,
-    /// Huella de cada fichero inicial salvo el manifiesto.
-    pub archivos: Vec<SealedFile>,
+    /// Exact duration at the montage rate, as a reduced fraction.
+    #[serde(rename = "duracion_segundos", alias = "duration_seconds")]
+    pub duration_seconds: DurationSeconds,
+    /// Neutral questions, relative to the package.
+    #[serde(rename = "preguntas", alias = "questions")]
+    pub questions: String,
+    /// Hash of each initial file except the manifest.
+    #[serde(rename = "archivos", alias = "files")]
+    pub files: Vec<SealedFile>,
 }
 
-/// Procedencia declarada de un registro de espectador. `kind` distingue
-/// a la persona externa del agente sintético; `descripcion` es una
-/// etiqueta libre y breve, sin identidad real exigible.
+/// Declared provenance of a viewer record. `kind` distinguishes
+/// the external person from the synthetic agent; `description` is a
+/// free brief label, with no enforceable real identity.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Procedencia {
-    /// `humano` (espectador externo) o `sintetico` (agente o sistema).
+pub struct Provenance {
+    /// `humano` (external viewer) or `sintetico` (agent or system); published v1 values.
     pub kind: String,
-    /// Etiqueta libre de quién responde, sin identidad real requerida.
-    pub descripcion: String,
+    /// Free label of who responds, no real identity required.
+    #[serde(rename = "descripcion", alias = "description")]
+    pub description: String,
 }
 
-/// Respuesta libre del espectador (`respuesta.json`), guardada antes
-/// de entregar el resto. Sin campos de veredicto: este documento
-/// nunca aprueba ni suspende plano alguno.
+/// Free viewer response (`respuesta.json`), saved before
+/// delivering the rest. No verdict fields: this document
+/// never approves or fails any shot.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RespuestaEspectador {
-    /// Identificador del esquema de la respuesta.
+pub struct ViewerResponse {
+    /// Identifier of the response schema.
     pub schema: String,
-    /// Versión del formato de la respuesta.
+    /// Version of the response format.
     pub version: u32,
-    /// Texto libre de la respuesta.
-    pub texto: String,
-    /// Instante de la proyección que el espectador anota, libre
-    /// (p. ej. «minuto 0:12» o un fotograma), si lo anotó.
+    /// Free text of the response.
+    #[serde(rename = "texto", alias = "text")]
+    pub text: String,
+    /// Instant of the projection the viewer notes, free
+    /// (e.g. "minuto 0:12" or a frame), if noted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instante_en_proyeccion: Option<String>,
-    /// Instante de guardado, del reloj inyectado por el llamante.
-    pub guardada_en: String,
-    /// Marcador calculado al guardar: el resto aún no se había
-    /// entregado. No es un dato que el espectador declare.
-    pub antes_de_revelacion: bool,
-    /// Quién responde, según lo declarado al guardar.
-    pub procedencia: Procedencia,
+    #[serde(rename = "instante_en_proyeccion", alias = "instant_in_projection")]
+    pub instant_in_projection: Option<String>,
+    /// Instant of saving, from the caller's injected clock.
+    #[serde(rename = "guardada_en", alias = "saved_at")]
+    pub saved_at: String,
+    /// Marker computed when saving: the rest had not yet been
+    /// delivered. It is not data the viewer declares.
+    #[serde(rename = "antes_de_revelacion", alias = "before_revelation")]
+    pub before_revelation: bool,
+    /// Who responds, as declared when saving.
+    #[serde(rename = "procedencia", alias = "provenance")]
+    pub provenance: Provenance,
 }
 
-/// Sello de entrega del resto (`entrega.json`): prueba de que la
-/// respuesta precedió a la entrega, con las huellas de ambos.
+/// Seal of the rest delivery (`entrega.json`): proof that the
+/// response preceded delivery, with both hashes.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Entrega {
-    /// Identificador del esquema del sello.
+pub struct Delivery {
+    /// Identifier of the seal schema.
     pub schema: String,
-    /// Versión del formato del sello.
+    /// Version of the seal format.
     pub version: u32,
-    /// Instante de entrega, del reloj inyectado por el llamante.
-    pub entregada_en: String,
-    /// Instante en que se guardó la respuesta previa.
-    pub respuesta_guardada_en: String,
-    /// Huella Blake3 de `respuesta.json` al entregar.
-    pub respuesta_blake3: String,
-    /// Vídeo del resto entregado, relativo al paquete.
+    /// Instant of delivery, from the caller's injected clock.
+    #[serde(rename = "entregada_en", alias = "delivered_at")]
+    pub delivered_at: String,
+    /// Instant when the previous response was saved.
+    #[serde(rename = "respuesta_guardada_en", alias = "response_saved_at")]
+    pub response_saved_at: String,
+    /// Blake3 hash of `respuesta.json` at delivery.
+    #[serde(rename = "respuesta_blake3", alias = "response_blake3")]
+    pub response_blake3: String,
+    /// Video of the delivered rest, relative to the package.
     pub video: String,
-    /// Huella Blake3 del vídeo entregado.
+    /// Blake3 hash of the delivered video.
     pub video_blake3: String,
 }
 
-/// Referencia sellada a la respuesta previa, para la comparación.
+/// Sealed reference to the previous response, for the comparison.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReferenciaRespuesta {
-    /// Fichero de la respuesta, relativo al paquete.
-    pub archivo: String,
-    /// Instante de guardado de la respuesta referenciada.
-    pub guardada_en: String,
-    /// Huella Blake3 de la respuesta referenciada.
+pub struct ResponseReference {
+    /// File of the response, relative to the package.
+    #[serde(rename = "archivo", alias = "file")]
+    pub file: String,
+    /// Instant of saving of the referenced response.
+    #[serde(rename = "guardada_en", alias = "saved_at")]
+    pub saved_at: String,
+    /// Blake3 hash of the referenced response.
     pub blake3: String,
 }
 
-/// Comparación antes/después (`comparacion.json`), en documento
-/// separado del resultado geométrico y sin veredictos.
+/// Before/after comparison (`comparacion.json`), in a document
+/// separate from the geometric result and with no verdicts.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Comparacion {
-    /// Identificador del esquema de la comparación.
+pub struct Comparison {
+    /// Identifier of the comparison schema.
     pub schema: String,
-    /// Versión del formato de la comparación.
+    /// Version of the comparison format.
     pub version: u32,
-    /// Hipótesis anterior: copia del texto de la respuesta previa.
-    pub hipotesis_antes: String,
-    /// Hipótesis posterior, escrita tras ver el resto.
-    pub hipotesis_despues: String,
-    /// Instante del cambio que anota el espectador, si lo anotó.
+    /// Previous hypothesis: copy of the previous response text.
+    #[serde(rename = "hipotesis_antes", alias = "hypothesis_before")]
+    pub hypothesis_before: String,
+    /// Later hypothesis, written after seeing the rest.
+    #[serde(rename = "hipotesis_despues", alias = "hypothesis_after")]
+    pub hypothesis_after: String,
+    /// Instant of the change the viewer notes, if noted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instante_del_cambio: Option<String>,
-    /// Referencia sellada a la respuesta previa.
-    pub respuesta: ReferenciaRespuesta,
-    /// Instante de guardado de esta comparación, del reloj inyectado.
-    pub guardada_en: String,
-    /// Quién compara, según lo declarado al guardar.
-    pub procedencia: Procedencia,
+    #[serde(rename = "instante_del_cambio", alias = "instant_of_change")]
+    pub instant_of_change: Option<String>,
+    /// Sealed reference to the previous response.
+    #[serde(rename = "respuesta", alias = "response")]
+    pub response: ResponseReference,
+    /// Instant of saving this comparison, from the injected clock.
+    #[serde(rename = "guardada_en", alias = "saved_at")]
+    pub saved_at: String,
+    /// Who compares, as declared when saving.
+    #[serde(rename = "procedencia", alias = "provenance")]
+    pub provenance: Provenance,
 }
 
-/// Informe de construcción del paquete (`construir`).
+/// Package construction report (`build`).
 #[derive(Clone, Debug, Serialize)]
-pub struct ConstruirReport {
-    /// Identificador del esquema del informe.
+pub struct BuildReport {
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Directorio del paquete creado, tal como lo pidió el operador.
-    pub paquete: String,
-    /// Manifiesto neutro publicado, relativo al paquete.
-    pub manifiesto: &'static str,
-    /// Vídeo de la primera proyección, relativo al paquete.
+    /// Created package directory, as requested by the operator.
+    #[serde(rename = "paquete", alias = "package")]
+    pub package: String,
+    /// Published neutral manifest, relative to the package.
+    #[serde(rename = "manifiesto", alias = "manifest")]
+    pub manifest: &'static str,
+    /// Video of the first projection, relative to the package.
     pub video: &'static str,
-    /// Fotogramas incluidos en la primera proyección.
-    pub fotogramas: u32,
-    /// Último fotograma del montaje incluido.
-    pub ultimo_fotograma: u32,
-    /// Fotogramas por segundo.
+    /// Frames included in the first projection.
+    #[serde(rename = "fotogramas", alias = "frames")]
+    pub frames: u32,
+    /// Last montage frame included.
+    #[serde(rename = "ultimo_fotograma", alias = "last_frame")]
+    pub last_frame: u32,
+    /// Frames per second.
     pub fps: u16,
-    /// Ficheros sellados en el manifiesto, el manifiesto no cuenta.
-    pub archivos: usize,
+    /// Files sealed in the manifest, the manifest does not count.
+    #[serde(rename = "archivos", alias = "files")]
+    pub files: usize,
 }
 
-/// Informe de generación del resto en custodia (`generar_revelacion`).
+/// Rest generation in custody report (`generate_revelation`).
 #[derive(Clone, Debug, Serialize)]
-pub struct GenerarRestoReport {
-    /// Identificador del esquema del informe.
+pub struct GenerateRestReport {
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Vídeo del resto generado, tal como lo pidió el operador.
+    /// Generated rest video, as requested by the operator.
     pub video: String,
-    /// Fotogramas del resto, desde el corte hasta el final.
-    pub fotogramas: u32,
-    /// Primer fotograma del montaje incluido en el resto.
-    pub primer_fotograma: u32,
+    /// Frames of the rest, from the cut to the end.
+    #[serde(rename = "fotogramas", alias = "frames")]
+    pub frames: u32,
+    /// First montage frame included in the rest.
+    #[serde(rename = "primer_fotograma", alias = "first_frame")]
+    pub first_frame: u32,
 }
 
-/// Informe de respuesta guardada (`guardar_respuesta`).
+/// Saved response report (`save_response`).
 #[derive(Clone, Debug, Serialize)]
-pub struct GuardarRespuestaReport {
-    /// Identificador del esquema del informe.
+pub struct SaveResponseReport {
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Registro publicado, relativo al paquete.
-    pub respuesta: &'static str,
-    /// Instante de guardado, del reloj inyectado.
-    pub guardada_en: String,
-    /// Huella Blake3 del registro publicado.
+    /// Published record, relative to the package.
+    #[serde(rename = "respuesta", alias = "response")]
+    pub response: &'static str,
+    /// Instant of saving, from the injected clock.
+    #[serde(rename = "guardada_en", alias = "saved_at")]
+    pub saved_at: String,
+    /// Blake3 hash of the published record.
     pub blake3: String,
 }
 
-/// Informe de entrega del resto (`entregar_revelacion`).
+/// Rest delivery report (`deliver_revelation`).
 #[derive(Clone, Debug, Serialize)]
-pub struct EntregarReport {
-    /// Identificador del esquema del informe.
+pub struct DeliverReport {
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Vídeo del resto entregado, relativo al paquete.
+    /// Video of the delivered rest, relative to the package.
     pub video: &'static str,
-    /// Sello de entrega, relativo al paquete.
-    pub entrega: &'static str,
-    /// Instante de entrega, del reloj inyectado.
-    pub entregada_en: String,
-    /// Instante de guardado de la respuesta previa.
-    pub respuesta_guardada_en: String,
+    /// Delivery seal, relative to the package.
+    #[serde(rename = "entrega", alias = "delivery")]
+    pub delivery: &'static str,
+    /// Instant of delivery, from the injected clock.
+    #[serde(rename = "entregada_en", alias = "delivered_at")]
+    pub delivered_at: String,
+    /// Instant of saving of the previous response.
+    #[serde(rename = "respuesta_guardada_en", alias = "response_saved_at")]
+    pub response_saved_at: String,
 }
 
-/// Informe de comparación guardada (`guardar_comparacion`).
+/// Saved comparison report (`save_comparison`).
 #[derive(Clone, Debug, Serialize)]
-pub struct GuardarComparacionReport {
-    /// Identificador del esquema del informe.
+pub struct SaveComparisonReport {
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Comparación publicada, relativa al paquete.
-    pub comparacion: &'static str,
-    /// Instante de guardado, del reloj inyectado.
-    pub guardada_en: String,
-    /// Huella Blake3 de la comparación publicada.
+    /// Published comparison, relative to the package.
+    #[serde(rename = "comparacion", alias = "comparison")]
+    pub comparison: &'static str,
+    /// Instant of saving, from the injected clock.
+    #[serde(rename = "guardada_en", alias = "saved_at")]
+    pub saved_at: String,
+    /// Blake3 hash of the published comparison.
     pub blake3: String,
 }
 
-/// Un problema al validar un paquete.
+/// A problem when validating a package.
 #[derive(Clone, Debug, Serialize)]
 pub struct ValidationIssue {
-    /// Código estable del problema.
+    /// Stable code of the problem.
     pub code: &'static str,
-    /// Explicación legible del problema.
+    /// Readable explanation of the problem.
     pub message: String,
 }
 
-/// Informe de validación (`validar_paquete`): integridad del paquete
-/// tal como está ahora, movido o no. Nunca mezcla veredictos
-/// geométricos: este paquete no contiene ninguno.
+/// Validation report (`validate_package`): integrity of the package
+/// as it is now, moved or not. It never mixes geometric verdicts:
+/// this package contains none.
 #[derive(Clone, Debug, Serialize)]
 pub struct ValidateReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Directorio validado, tal como lo pidió el operador.
-    pub paquete: String,
-    /// Fotogramas declarados de la primera proyección.
-    pub fotogramas: u32,
-    /// Último fotograma del montaje incluido en ella.
-    pub ultimo_fotograma: u32,
-    /// Si la respuesta previa existe en el paquete.
-    pub hay_respuesta: bool,
-    /// Si el resto ya se entregó en el paquete.
-    pub resto_entregado: bool,
-    /// Si estructura, rutas y huellas son íntegras.
+    /// Validated directory, as requested by the operator.
+    #[serde(rename = "paquete", alias = "package")]
+    pub package: String,
+    /// Declared frames of the first projection.
+    #[serde(rename = "fotogramas", alias = "frames")]
+    pub frames: u32,
+    /// Last montage frame included in it.
+    #[serde(rename = "ultimo_fotograma", alias = "last_frame")]
+    pub last_frame: u32,
+    /// Whether the previous response exists in the package.
+    #[serde(rename = "hay_respuesta", alias = "has_response")]
+    pub has_response: bool,
+    /// Whether the rest was already delivered in the package.
+    #[serde(rename = "resto_entregado", alias = "rest_delivered")]
+    pub rest_delivered: bool,
+    /// Whether structure, paths and hashes are intact.
     pub valid: bool,
-    /// Problemas encontrados; vacío cuando no hay ninguno.
+    /// Problems found; empty when there are none.
     pub errors: Vec<ValidationIssue>,
 }
 
-fn io_err(message: impl Into<String>) -> CiegoError {
-    CiegoError::new(IO_ERROR, message)
+fn io_err(message: impl Into<String>) -> BlindError {
+    BlindError::new(IO_ERROR, message)
 }
 
-/// Huella Blake3 y tamaño de un fichero ya escrito.
-fn hash_file(path: &Path) -> Result<(String, u64), CiegoError> {
-    let bytes = fs::read(path).map_err(|e| {
-        io_err(format!(
-            "No se puede leer {} para sellarlo: {e}",
-            path.display()
-        ))
-    })?;
+/// Blake3 hash and size of an already written file.
+fn hash_file(path: &Path) -> Result<(String, u64), BlindError> {
+    let bytes = fs::read(path)
+        .map_err(|e| io_err(format!("Cannot read {} to seal it: {e}", path.display())))?;
     Ok((
         blake3::hash(&bytes).to_hex().to_string(),
         bytes.len() as u64,
     ))
 }
 
-/// Ruta relativa y contenida: sin absolutos, sin `..`, sin anclas.
-fn safe_relative(raw: &str) -> Result<PathBuf, CiegoError> {
+/// Relative contained path: no absolutes, no `..`, no anchors.
+fn safe_relative(raw: &str) -> Result<PathBuf, BlindError> {
     let path = Path::new(raw);
     let contained = !raw.is_empty()
         && !path.is_absolute()
@@ -511,9 +549,9 @@ fn safe_relative(raw: &str) -> Result<PathBuf, CiegoError> {
     if contained {
         Ok(path.to_path_buf())
     } else {
-        Err(CiegoError::new(
+        Err(BlindError::new(
             PATH_OUTSIDE_PACKAGE,
-            format!("La ruta {raw:?} no es una ruta relativa dentro del paquete"),
+            format!("The path {raw:?} is not a relative path inside the package"),
         ))
     }
 }
@@ -522,50 +560,47 @@ fn remove_quiet(path: &Path) {
     let _ = fs::remove_file(path);
 }
 
-/// Publica un temporal junto a su destino sin sobrescribir: el
-/// enlace duro falla si el destino apareció entretanto.
-fn publish_new(temp: &Path, dest: &Path, exists_code: &'static str) -> Result<(), CiegoError> {
+/// Publishes a temporary next to its destination without overwriting: the
+/// hard link fails if the destination appeared meanwhile.
+fn publish_new(temp: &Path, dest: &Path, exists_code: &'static str) -> Result<(), BlindError> {
     match fs::hard_link(temp, dest) {
         Ok(()) => {
             remove_quiet(temp);
             Ok(())
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(CiegoError::new(
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(BlindError::new(
             exists_code,
-            format!("El destino ya existe: {}", dest.display()),
+            format!("The destination already exists: {}", dest.display()),
         )),
-        Err(e) => Err(io_err(format!(
-            "No se puede publicar {}: {e}",
-            dest.display()
-        ))),
+        Err(e) => Err(io_err(format!("Cannot publish {}: {e}", dest.display()))),
     }
 }
 
-/// Escribe un documento JSON en un destino nuevo del directorio dado,
-/// sin sobrescribir nunca lo que ya hubiera (temporal + enlace duro).
+/// Writes a JSON document to a new destination in the given directory,
+/// never overwriting what already existed (temporary + hard link).
 fn write_new_json(
-    dir: &Path,
+    directory: &Path,
     name: &str,
     value: &impl Serialize,
     exists_code: &'static str,
-) -> Result<(String, u64), CiegoError> {
-    let dest = dir.join(name);
+) -> Result<(String, u64), BlindError> {
+    let dest = directory.join(name);
     if dest.exists() {
-        return Err(CiegoError::new(
+        return Err(BlindError::new(
             exists_code,
-            format!("El destino ya existe: {}", dest.display()),
+            format!("The destination already exists: {}", dest.display()),
         ));
     }
-    let temp = dir.join(format!(".ciego-tmp-{}-{name}.part", std::process::id()));
-    let written = (|| -> Result<(), CiegoError> {
+    let temp = directory.join(format!(".blind-tmp-{}-{name}.part", std::process::id()));
+    let written = (|| -> Result<(), BlindError> {
         let mut file = fs::File::create(&temp)
-            .map_err(|e| io_err(format!("No se puede crear el temporal de {name}: {e}")))?;
+            .map_err(|e| io_err(format!("Cannot create the temporary of {name}: {e}")))?;
         serde_json::to_writer_pretty(&mut file, value)
-            .map_err(|e| io_err(format!("No se puede escribir {name}: {e}")))?;
+            .map_err(|e| io_err(format!("Cannot write {name}: {e}")))?;
         file.write_all(b"\n")
-            .map_err(|e| io_err(format!("No se puede escribir {name}: {e}")))?;
+            .map_err(|e| io_err(format!("Cannot write {name}: {e}")))?;
         file.sync_all()
-            .map_err(|e| io_err(format!("No se puede cerrar {name}: {e}")))
+            .map_err(|e| io_err(format!("Cannot close {name}: {e}")))
     })();
     if let Err(e) = written {
         remove_quiet(&temp);
@@ -578,101 +613,101 @@ fn write_new_json(
     hash_file(&dest)
 }
 
-/// Reserva un directorio temporal de trabajo junto al destino, sin
-/// pisar nada existente; el llamante lo retira al terminar.
-fn reserve_workdir(parent: &Path) -> Result<PathBuf, CiegoError> {
+/// Reserves a temporary work directory next to the destination, without
+/// stepping on anything existing; the caller removes it when done.
+fn reserve_workdir(parent: &Path) -> Result<PathBuf, BlindError> {
     if !parent.as_os_str().is_empty() {
         fs::create_dir_all(parent).map_err(|e| {
             io_err(format!(
-                "No se puede crear el directorio {}: {e}",
+                "Cannot create the directory {}: {e}",
                 parent.display()
             ))
         })?;
     }
     for i in 0..1000u32 {
-        let candidate = parent.join(format!(".ciego-trabajo-{}-{i}", std::process::id()));
+        let candidate = parent.join(format!(".blind-work-{}-{i}", std::process::id()));
         match fs::create_dir(&candidate) {
             Ok(()) => return Ok(candidate),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => {
                 return Err(io_err(format!(
-                    "No se puede crear el directorio temporal junto a {}: {e}",
+                    "Cannot create the temporary directory next to {}: {e}",
                     parent.display()
                 )));
             }
         }
     }
     Err(io_err(format!(
-        "No queda un nombre temporal libre junto a {}",
+        "No free temporary name remains next to {}",
         parent.display()
     )))
 }
 
-/// Comprueba el corte en el reloj del montaje: `corte` es la frontera
-/// entre la primera proyección y el resto, y debe coincidir con el
-/// fin de un plano y el inicio del siguiente. Devuelve el último
-/// fotograma de la primera proyección (`corte - 1`).
-fn comprobar_corte(doc: &Rehearsal, corte: u32) -> Result<u32, CiegoError> {
+/// Checks the cut on the montage clock: `cut` is the boundary
+/// between the first projection and the rest, and must coincide with the
+/// end of one shot and the start of the next. Returns the last
+/// frame of the first projection (`cut - 1`).
+fn check_cut(doc: &Rehearsal, cut: u32) -> Result<u32, BlindError> {
     let film = &doc.film;
     let frames = film.frames();
-    if corte == 0 || corte >= frames {
-        return Err(CiegoError::new(
+    if cut == 0 || cut >= frames {
+        return Err(BlindError::new(
             INVALID_ARGUMENT,
             format!(
-                "El corte {corte} no parte el montaje de {frames} fotogramas: \
-                 la primera proyección y el resto necesitan fotogramas"
+                "The cut {cut} does not split the montage of {frames} frames: \
+                 the first projection and the rest need frames"
             ),
         ));
     }
-    let antes = film.locate(corte - 1).map_err(CiegoError::from_film)?;
-    let despues = film.locate(corte).map_err(CiegoError::from_film)?;
-    if antes.shot.end != corte || despues.shot.start != corte {
-        return Err(CiegoError::new(
+    let before = film.locate(cut - 1).map_err(BlindError::from_film)?;
+    let after = film.locate(cut).map_err(BlindError::from_film)?;
+    if before.shot.end != cut || after.shot.start != cut {
+        return Err(BlindError::new(
             CUT_NOT_ALIGNED,
             format!(
-                "El corte F{corte} cae dentro de un plano: el plano anterior \
-                 sigue hasta F{} y el siguiente arranca en F{}; la primera \
-                 proyección debe terminar exactamente en una frontera",
-                antes.shot.end, despues.shot.start
+                "The cut F{cut} falls inside a shot: the previous shot \
+                 continues until F{} and the next starts at F{}; the first \
+                 projection must end exactly on a boundary",
+                before.shot.end, after.shot.start
             ),
         ));
     }
-    Ok(corte - 1)
+    Ok(cut - 1)
 }
 
-/// Documento de ensayo recortado a los planos `[0, corte)`, para
-/// codificar solo la primera proyección reutilizando `ensayo`.
-/// Es un documento interno de trabajo: su manifiesto de ensayo vive
-/// en el directorio temporal y nunca entra en el paquete. Se retiran
-/// las notas de cámara y las reglas/acontecimientos, que describen
-/// el montaje completo y no hacen falta para codificar el tramo.
-fn subdoc_hasta(doc: &Rehearsal, corte: u32) -> Rehearsal {
+/// Rehearsal document trimmed to shots `[0, cut)`, to
+/// encode only the first projection reusing `rehearsal`.
+/// It is an internal work document: its rehearsal manifest lives
+/// in the temporary directory and never enters the package. Camera
+/// notes and rules/events are removed, describing the full montage
+/// and not needed to encode the stretch.
+fn subdoc_until(doc: &Rehearsal, cut: u32) -> Rehearsal {
     let mut sub = doc.clone();
-    sub.name = "proyeccion-a".to_string();
-    sub.film.film = "proyeccion-a".into();
-    sub.film.shots.retain(|s| s.end <= corte);
+    sub.name = "projection-a".to_string();
+    sub.film.film = "projection-a".into();
+    sub.film.shots.retain(|s| s.end <= cut);
     let ids: BTreeSet<&str> = sub.film.shots.iter().map(|s| s.id.as_str()).collect();
     sub.cameras.retain(|c| ids.contains(c.id.as_str()));
     for plano in &mut sub.cameras {
         plano.note = None;
     }
-    sub.samples.retain(|m| *m < corte);
+    sub.samples.retain(|m| *m < cut);
     sub.film.rules = None;
     sub.film.events.clear();
     sub
 }
 
-/// Documento de ensayo recortado a los planos `[corte, total)`, con
-/// el montaje rebased a 0 y el reloj del mundo intacto en cada
-/// plano, para codificar solo el resto reutilizando `ensayo`.
-fn subdoc_desde(doc: &Rehearsal, corte: u32) -> Rehearsal {
+/// Rehearsal document trimmed to shots `[cut, total)`, with
+/// the montage rebased to 0 and the world clock intact in each
+/// shot, to encode only the rest reusing `rehearsal`.
+fn subdoc_from(doc: &Rehearsal, cut: u32) -> Rehearsal {
     let mut sub = doc.clone();
-    sub.name = "proyeccion-b".to_string();
-    sub.film.film = "proyeccion-b".into();
-    sub.film.shots.retain(|s| s.start >= corte);
+    sub.name = "projection-b".to_string();
+    sub.film.film = "projection-b".into();
+    sub.film.shots.retain(|s| s.start >= cut);
     for shot in &mut sub.film.shots {
-        shot.start -= corte;
-        shot.end -= corte;
+        shot.start -= cut;
+        shot.end -= cut;
     }
     let ids: BTreeSet<&str> = sub.film.shots.iter().map(|s| s.id.as_str()).collect();
     sub.cameras.retain(|c| ids.contains(c.id.as_str()));
@@ -682,19 +717,19 @@ fn subdoc_desde(doc: &Rehearsal, corte: u32) -> Rehearsal {
     sub.samples = sub
         .samples
         .iter()
-        .filter(|m| **m >= corte)
-        .map(|m| m - corte)
+        .filter(|m| **m >= cut)
+        .map(|m| m - cut)
         .collect();
     sub.film.rules = None;
     sub.film.events.clear();
     sub
 }
 
-/// Remuxa un MP4 ya codificado sin metadatos de entrada (copia de
-/// flujo, sin recodificar): el destino conserva los fotogramas
-/// exactos y ningún título o comentario heredado. El TAG `encoder`
-/// que escribe el muxer solo lleva la versión de ffmpeg.
-fn limpiar_metadatos(origen: &Path, destino: &Path) -> Result<(), CiegoError> {
+/// Remuxes an already encoded MP4 without input metadata (stream
+/// copy, no re-encoding): the destination keeps the exact frames
+/// and no inherited title or comment. The `encoder` TAG the muxer
+/// writes only carries the ffmpeg version.
+fn strip_metadata(origen: &Path, destination: &Path) -> Result<(), BlindError> {
     let status = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-i"])
         .arg(origen)
@@ -709,19 +744,19 @@ fn limpiar_metadatos(origen: &Path, destino: &Path) -> Result<(), CiegoError> {
             "-f",
             "mp4",
         ])
-        .arg(destino)
+        .arg(destination)
         .status()
         .map_err(|e| {
-            CiegoError::new(
+            BlindError::new(
                 ENCODER_UNAVAILABLE,
-                format!("No se puede lanzar el limpiador de metadatos ffmpeg: {e}"),
+                format!("Cannot launch the ffmpeg metadata cleaner: {e}"),
             )
         })?;
     if !status.success() {
-        return Err(CiegoError::new(
+        return Err(BlindError::new(
             ENCODER_FAILED,
             format!(
-                "El limpiador de metadatos terminó con {status} sobre {}",
+                "The metadata cleaner finished with {status} on {}",
                 origen.display()
             ),
         ));
@@ -729,10 +764,10 @@ fn limpiar_metadatos(origen: &Path, destino: &Path) -> Result<(), CiegoError> {
     Ok(())
 }
 
-/// Cuenta los fotogramas del MP4 con ffprobe si está disponible
-/// (`None` si no: la atribución previa al códec ya fijó el recuento
-/// y el llamante la comprueba siempre).
-fn contar_fotogramas(path: &Path) -> Option<u32> {
+/// Counts MP4 frames with ffprobe when available
+/// (`None` otherwise: the prior codec attribution already fixed the count
+/// and the caller always checks it).
+fn count_frames(path: &Path) -> Option<u32> {
     let output = Command::new("ffprobe")
         .args([
             "-v",
@@ -751,49 +786,49 @@ fn contar_fotogramas(path: &Path) -> Option<u32> {
     if !output.status.success() {
         return None;
     }
-    let texto = String::from_utf8_lossy(&output.stdout);
-    texto.trim().parse::<u32>().ok()
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.trim().parse::<u32>().ok()
 }
 
-/// Codifica un documento recortado reutilizando `rehearsal::generate`
-/// hacia el directorio de trabajo, limpia los metadatos del
-/// resultado y comprueba el recuento de fotogramas de tres maneras:
-/// el informe de ensayo, ffprobe si está, y el recuento esperado.
-/// Devuelve la ruta del MP4 limpio dentro del directorio de trabajo;
-/// el manifiesto de ensayo intermedio queda allí y se retira fuera.
-fn codificar_tramo(
+/// Encodes a trimmed document reusing `rehearsal::generate`
+/// towards the work directory, cleans the result's metadata and
+/// checks the frame count three ways: the rehearsal report,
+/// ffprobe when available, and the expected count. Returns the
+/// clean MP4 path inside the work directory; the intermediate
+/// rehearsal manifest stays there and is removed outside.
+fn encode_span(
     subdoc: &Rehearsal,
     trabajo: &Path,
-    nombre: &str,
-    esperados: u32,
+    name: &str,
+    expected: u32,
     apariencia: &Apariencia,
-) -> Result<PathBuf, CiegoError> {
-    let origen = trabajo.join(format!("{nombre}.origen.mp4"));
-    let limpio = trabajo.join(format!("{nombre}.mp4"));
+) -> Result<PathBuf, BlindError> {
+    let origen = trabajo.join(format!("{name}.source.mp4"));
+    let limpio = trabajo.join(format!("{name}.mp4"));
     let report = rehearsal::generate(
         subdoc,
         origen
             .to_str()
-            .ok_or_else(|| io_err("La ruta temporal de codificación no es UTF-8"))?,
+            .ok_or_else(|| io_err("The encoding temporary path is not UTF-8"))?,
         apariencia,
     )
-    .map_err(CiegoError::from_montaje)?;
-    if report.frames != esperados {
-        return Err(CiegoError::new(
+    .map_err(BlindError::from_montaje)?;
+    if report.frames != expected {
+        return Err(BlindError::new(
             FRAME_COUNT_MISMATCH,
             format!(
-                "El ensayo recortado codificó {} fotogramas y se esperaban {esperados}",
+                "The trimmed rehearsal encoded {} frames and {expected} were expected",
                 report.frames
             ),
         ));
     }
-    limpiar_metadatos(&origen, &limpio)?;
-    if let Some(n) = contar_fotogramas(&limpio)
-        && n != esperados
+    strip_metadata(&origen, &limpio)?;
+    if let Some(n) = count_frames(&limpio)
+        && n != expected
     {
-        return Err(CiegoError::new(
+        return Err(BlindError::new(
             FRAME_COUNT_MISMATCH,
-            format!("El MP4 limpio lleva {n} fotogramas decodificados y se esperaban {esperados}"),
+            format!("The clean MP4 carries {n} decoded frames and {expected} were expected"),
         ));
     }
     remove_quiet(&origen);
@@ -801,49 +836,49 @@ fn codificar_tramo(
     Ok(limpio)
 }
 
-/// Construye el paquete ciego en `destino` (directorio nuevo, nunca
-/// sobrescrito): primera proyección con los fotogramas `[0, corte)`
-/// del montaje, preguntas neutras y manifiesto neutro con huellas.
-/// El resto no se genera aquí: queda en custodia del operador con
-/// [`generar_revelacion`] y solo entra con [`entregar_revelacion`]
-/// tras la respuesta. Ante cualquier fallo no queda paquete parcial.
-pub fn construir(
+/// Builds the blind package in `destination` (new directory, never
+/// overwritten): first projection with frames `[0, cut)` of the
+/// montage, neutral questions and neutral manifest with hashes.
+/// The rest is not generated here: it stays in the operator's custody
+/// with [`generate_revelation`] and only enters with [`deliver_revelation`]
+/// after the response. On any failure no partial package remains.
+pub fn build(
     doc: &Rehearsal,
-    destino: &Path,
-    corte: u32,
+    destination: &Path,
+    cut: u32,
     apariencia: &Apariencia,
-) -> Result<ConstruirReport, CiegoError> {
-    doc.validate().map_err(CiegoError::from_montaje)?;
-    if destino.exists() {
-        return Err(CiegoError::new(
+) -> Result<BuildReport, BlindError> {
+    doc.validate().map_err(BlindError::from_montaje)?;
+    if destination.exists() {
+        return Err(BlindError::new(
             DESTINATION_EXISTS,
-            format!("El destino ya existe: {}", destino.display()),
+            format!("The destination already exists: {}", destination.display()),
         ));
     }
-    let ultimo = comprobar_corte(doc, corte)?;
-    let parent = destino.parent().unwrap_or_else(|| Path::new(""));
+    let ultimo = check_cut(doc, cut)?;
+    let parent = destination.parent().unwrap_or_else(|| Path::new(""));
     let trabajo = reserve_workdir(parent)?;
-    let resultado = (|| -> Result<ConstruirReport, CiegoError> {
-        let subdoc = subdoc_hasta(doc, corte);
-        let limpio = codificar_tramo(&subdoc, &trabajo, "primera", corte, apariencia)?;
-        fs::create_dir(destino).map_err(|e| {
+    let resultado = (|| -> Result<BuildReport, BlindError> {
+        let subdoc = subdoc_until(doc, cut);
+        let limpio = encode_span(&subdoc, &trabajo, "first", cut, apariencia)?;
+        fs::create_dir(destination).map_err(|e| {
             io_err(format!(
-                "No se puede crear el paquete en {}: {e}",
-                destino.display()
+                "Cannot create the package at {}: {e}",
+                destination.display()
             ))
         })?;
-        let dentro = (|| -> Result<ConstruirReport, CiegoError> {
-            fs::copy(&limpio, destino.join(FIRST_VIDEO_NAME)).map_err(|e| {
+        let dentro = (|| -> Result<BuildReport, BlindError> {
+            fs::copy(&limpio, destination.join(FIRST_VIDEO_NAME)).map_err(|e| {
                 io_err(format!(
-                    "No se puede copiar la primera proyección al paquete: {e}"
+                    "Cannot copy the first projection to the package: {e}"
                 ))
             })?;
-            fs::write(destino.join(QUESTIONS_NAME), PREGUNTAS_TEXTO)
-                .map_err(|e| io_err(format!("No se puede escribir {QUESTIONS_NAME}: {e}")))?;
-            let mut archivos = Vec::new();
+            fs::write(destination.join(QUESTIONS_NAME), QUESTIONS_TEXT)
+                .map_err(|e| io_err(format!("Cannot write {QUESTIONS_NAME}: {e}")))?;
+            let mut files = Vec::new();
             for name in [FIRST_VIDEO_NAME, QUESTIONS_NAME] {
-                let (blake3, bytes) = hash_file(&destino.join(name))?;
-                archivos.push(SealedFile {
+                let (blake3, bytes) = hash_file(&destination.join(name))?;
+                files.push(SealedFile {
                     path: name.to_string(),
                     blake3,
                     bytes,
@@ -852,30 +887,30 @@ pub fn construir(
             let manifest = BlindManifest {
                 schema: SCHEMA.to_string(),
                 version: VERSION,
-                proyeccion: "proyeccion01".to_string(),
+                projection: "projection01".to_string(),
                 video: FIRST_VIDEO_NAME.to_string(),
-                fotogramas: corte,
-                ultimo_fotograma: ultimo,
+                frames: cut,
+                last_frame: ultimo,
                 fps: doc.film.fps,
-                duracion_segundos: DurationSeconds::from(doc.film.time_at_frame(u64::from(corte))),
-                preguntas: QUESTIONS_NAME.to_string(),
-                archivos,
+                duration_seconds: DurationSeconds::from(doc.film.time_at_frame(u64::from(cut))),
+                questions: QUESTIONS_NAME.to_string(),
+                files,
             };
-            let total = manifest.archivos.len();
-            write_new_json(destino, MANIFEST_NAME, &manifest, DESTINATION_EXISTS)?;
-            Ok(ConstruirReport {
+            let total = manifest.files.len();
+            write_new_json(destination, MANIFEST_NAME, &manifest, DESTINATION_EXISTS)?;
+            Ok(BuildReport {
                 schema: SCHEMA,
-                paquete: destino.display().to_string(),
-                manifiesto: MANIFEST_NAME,
+                package: destination.display().to_string(),
+                manifest: MANIFEST_NAME,
                 video: FIRST_VIDEO_NAME,
-                fotogramas: corte,
-                ultimo_fotograma: ultimo,
+                frames: cut,
+                last_frame: ultimo,
                 fps: doc.film.fps,
-                archivos: total,
+                files: total,
             })
         })();
         if dentro.is_err() {
-            let _ = fs::remove_dir_all(destino);
+            let _ = fs::remove_dir_all(destination);
         }
         dentro
     })();
@@ -883,85 +918,88 @@ pub fn construir(
     resultado
 }
 
-/// Genera el resto del montaje desde `corte` en `destino_video`
-/// (fichero nuevo, fuera del paquete, en custodia del operador),
-/// con los metadatos limpiados igual que la primera proyección.
-/// No entrega nada al espectador: eso es [`entregar_revelacion`].
-pub fn generar_revelacion(
+/// Generates the rest of the montage from `cut` at `video_destination`
+/// (new file, outside the package, in the operator's custody),
+/// with metadata cleaned like the first projection.
+/// It delivers nothing to the viewer: that is [`deliver_revelation`].
+pub fn generate_revelation(
     doc: &Rehearsal,
-    destino_video: &Path,
-    corte: u32,
+    video_destination: &Path,
+    cut: u32,
     apariencia: &Apariencia,
-) -> Result<GenerarRestoReport, CiegoError> {
-    doc.validate().map_err(CiegoError::from_montaje)?;
-    if destino_video.exists() {
-        return Err(CiegoError::new(
+) -> Result<GenerateRestReport, BlindError> {
+    doc.validate().map_err(BlindError::from_montaje)?;
+    if video_destination.exists() {
+        return Err(BlindError::new(
             DESTINATION_EXISTS,
-            format!("El destino ya existe: {}", destino_video.display()),
+            format!(
+                "The destination already exists: {}",
+                video_destination.display()
+            ),
         ));
     }
-    comprobar_corte(doc, corte)?;
+    check_cut(doc, cut)?;
     let total = doc.film.frames();
-    let esperados = total - corte;
-    let parent = destino_video.parent().unwrap_or_else(|| Path::new(""));
+    let expected = total - cut;
+    let parent = video_destination.parent().unwrap_or_else(|| Path::new(""));
     if !parent.as_os_str().is_empty() {
         fs::create_dir_all(parent).map_err(|e| {
             io_err(format!(
-                "No se puede crear el directorio {}: {e}",
+                "Cannot create the directory {}: {e}",
                 parent.display()
             ))
         })?;
     }
     let trabajo = reserve_workdir(parent)?;
-    let resultado = (|| -> Result<GenerarRestoReport, CiegoError> {
-        let subdoc = subdoc_desde(doc, corte);
-        let limpio = codificar_tramo(&subdoc, &trabajo, "resto", esperados, apariencia)?;
-        // Sin parciales ni sobrescritura en carrera (SAI-040): la
-        // copia va a un temporal junto al destino y se publica por
-        // enlace (`crate::publish`); un destino que aparezca
-        // entretanto se respeta en vez de truncarse con `fs::copy`.
-        crate::publish::publish_copy(&limpio, destino_video).map_err(|e| {
+    let resultado = (|| -> Result<GenerateRestReport, BlindError> {
+        let subdoc = subdoc_from(doc, cut);
+        let limpio = encode_span(&subdoc, &trabajo, "rest", expected, apariencia)?;
+        // No partials or overwriting under race (SAI-040): the copy
+        // goes to a temporary next to the destination and is published by
+        // link (`crate::publish`); a destination appearing meanwhile is
+        // respected instead of being truncated with `fs::copy`.
+        crate::publish::publish_copy(&limpio, video_destination).map_err(|e| {
             io_err(format!(
-                "No se puede copiar el resto a {}: {e}",
-                destino_video.display()
+                "Cannot copy the rest to {}: {e}",
+                video_destination.display()
             ))
         })?;
-        Ok(GenerarRestoReport {
+        Ok(GenerateRestReport {
             schema: SCHEMA,
-            video: destino_video.display().to_string(),
-            fotogramas: esperados,
-            primer_fotograma: corte,
+            video: video_destination.display().to_string(),
+            frames: expected,
+            first_frame: cut,
         })
     })();
     let _ = fs::remove_dir_all(&trabajo);
     resultado
 }
 
-/// Lee el manifiesto neutro de un paquete, con su contrato estricto.
-fn leer_manifiesto(paquete: &Path) -> Result<BlindManifest, CiegoError> {
-    let ruta = paquete.join(MANIFEST_NAME);
-    let dir = paquete.display();
+/// Reads a package's neutral manifest, with its strict contract.
+fn read_manifest(package: &Path) -> Result<BlindManifest, BlindError> {
+    let ruta = package.join(MANIFEST_NAME);
+    let directory = package.display();
     let raw = fs::read(&ruta).map_err(|e| {
-        CiegoError::new(
+        BlindError::new(
             INVALID_PACKAGE,
             format!(
-                "No se puede leer el manifiesto {}: {e}; \
-                 ¿es {dir} un paquete ciego?",
+                "Cannot read the manifest {}: {e}; \
+                 is {directory} a blind package?",
                 ruta.display()
             ),
         )
     })?;
     let manifest: BlindManifest = serde_json::from_slice(&raw).map_err(|e| {
-        CiegoError::new(
+        BlindError::new(
             INVALID_MANIFEST,
-            format!("El manifiesto no cumple el contrato: {e}"),
+            format!("The manifest does not meet the contract: {e}"),
         )
     })?;
     if manifest.schema != SCHEMA || manifest.version != VERSION {
-        return Err(CiegoError::new(
+        return Err(BlindError::new(
             INVALID_MANIFEST,
             format!(
-                "El manifiesto declara {}/{} y se esperaba {SCHEMA}/{VERSION}",
+                "The manifest declares {}/{} and {SCHEMA}/{VERSION} were expected",
                 manifest.schema, manifest.version
             ),
         ));
@@ -969,170 +1007,173 @@ fn leer_manifiesto(paquete: &Path) -> Result<BlindManifest, CiegoError> {
     Ok(manifest)
 }
 
-/// Valida la procedencia declarada: clase conocida y etiqueta no vacía.
-fn validar_procedencia(p: &Procedencia) -> Result<(), CiegoError> {
-    if !matches!(p.kind.as_str(), "humano" | "sintetico") {
-        return Err(CiegoError::new(
+/// Validates the declared provenance: known kind and non-empty label.
+fn validate_provenance(p: &Provenance) -> Result<(), BlindError> {
+    if !matches!(
+        p.kind.as_str(),
+        "humano" | "human" | "sintetico" | "synthetic"
+    ) {
+        return Err(BlindError::new(
             INVALID_PROVENANCE,
             format!(
-                "La procedencia declara kind={:?} y se esperaba humano o sintetico",
+                "The provenance declares kind={:?} and humano or sintetico were expected",
                 p.kind
             ),
         ));
     }
-    if p.descripcion.trim().is_empty() {
-        return Err(CiegoError::new(
+    if p.description.trim().is_empty() {
+        return Err(BlindError::new(
             INVALID_PROVENANCE,
-            "La procedencia necesita una descripcion no vacia",
+            "The provenance needs a non-empty description",
         ));
     }
     Ok(())
 }
 
-/// Lee la respuesta guardada en un paquete, con su contrato estricto.
-pub fn leer_respuesta(paquete: &Path) -> Result<RespuestaEspectador, CiegoError> {
-    let ruta = paquete.join(RESPONSE_NAME);
+/// Reads the response saved in a package, with its strict contract.
+pub fn read_response(package: &Path) -> Result<ViewerResponse, BlindError> {
+    let ruta = package.join(RESPONSE_NAME);
     let raw = fs::read(&ruta).map_err(|e| {
-        CiegoError::new(
+        BlindError::new(
             INVALID_RESPONSE,
-            format!("No se puede leer la respuesta {}: {e}", ruta.display()),
+            format!("Cannot read the response {}: {e}", ruta.display()),
         )
     })?;
-    let respuesta: RespuestaEspectador = serde_json::from_slice(&raw).map_err(|e| {
-        CiegoError::new(
+    let response: ViewerResponse = serde_json::from_slice(&raw).map_err(|e| {
+        BlindError::new(
             INVALID_RESPONSE,
-            format!("La respuesta no cumple el contrato: {e}"),
+            format!("The response does not meet the contract: {e}"),
         )
     })?;
-    if respuesta.schema != RESPONSE_SCHEMA || respuesta.version != VERSION {
-        return Err(CiegoError::new(
+    if response.schema != RESPONSE_SCHEMA || response.version != VERSION {
+        return Err(BlindError::new(
             INVALID_RESPONSE,
             format!(
-                "La respuesta declara {}/{} y se esperaba {RESPONSE_SCHEMA}/{VERSION}",
-                respuesta.schema, respuesta.version
+                "The response declares {}/{} and {RESPONSE_SCHEMA}/{VERSION} were expected",
+                response.schema, response.version
             ),
         ));
     }
-    validar_procedencia(&respuesta.procedencia)?;
-    Ok(respuesta)
+    validate_provenance(&response.provenance)?;
+    Ok(response)
 }
 
-/// Guarda la respuesta libre del espectador ANTES de entregar el
-/// resto. El instante sale de `reloj` (inyectable; en tests, fijo).
-/// Es inmutable: si ya hay respuesta se rechaza la segunda, y si el
-/// resto ya se entregó se rechaza también, porque ya no sería una
-/// respuesta previa.
-pub fn guardar_respuesta(
-    paquete: &Path,
-    texto: &str,
-    instante_en_proyeccion: Option<&str>,
-    procedencia: &Procedencia,
-    reloj: &dyn Fn() -> String,
-) -> Result<GuardarRespuestaReport, CiegoError> {
-    leer_manifiesto(paquete)?;
-    if paquete.join(DELIVERY_NAME).exists() || paquete.join(REST_VIDEO_NAME).exists() {
-        return Err(CiegoError::new(
+/// Saves the viewer's free response BEFORE delivering the
+/// rest. The instant comes from `clock` (injectable; fixed in tests).
+/// It is immutable: if a response already exists the second is rejected,
+/// and if the rest was already delivered it is rejected too,
+/// because it would no longer be a previous response.
+pub fn save_response(
+    package: &Path,
+    text: &str,
+    instant_in_projection: Option<&str>,
+    provenance: &Provenance,
+    clock: &dyn Fn() -> String,
+) -> Result<SaveResponseReport, BlindError> {
+    read_manifest(package)?;
+    if package.join(DELIVERY_NAME).exists() || package.join(REST_VIDEO_NAME).exists() {
+        return Err(BlindError::new(
             REVELATION_ALREADY_DELIVERED,
-            "El resto ya se entregó en este paquete: una respuesta guardada \
-             ahora ya no es previa y no se acepta como tal",
+            "The rest was already delivered in this package: a response saved \
+             now is no longer previous and is not accepted as such",
         ));
     }
-    if texto.trim().is_empty() {
-        return Err(CiegoError::new(
+    if text.trim().is_empty() {
+        return Err(BlindError::new(
             INVALID_ARGUMENT,
-            "La respuesta libre no puede estar vacía",
+            "The free response cannot be empty",
         ));
     }
-    validar_procedencia(procedencia)?;
-    let guardada_en = reloj();
-    if guardada_en.trim().is_empty() {
-        return Err(CiegoError::new(
+    validate_provenance(provenance)?;
+    let saved_at = clock();
+    if saved_at.trim().is_empty() {
+        return Err(BlindError::new(
             INVALID_ARGUMENT,
-            "El reloj inyectado devolvió un instante vacío",
+            "The injected clock returned an empty instant",
         ));
     }
-    let respuesta = RespuestaEspectador {
+    let response = ViewerResponse {
         schema: RESPONSE_SCHEMA.to_string(),
         version: VERSION,
-        texto: texto.to_string(),
-        instante_en_proyeccion: instante_en_proyeccion.map(str::to_string),
-        guardada_en: guardada_en.clone(),
-        antes_de_revelacion: true,
-        procedencia: procedencia.clone(),
+        text: text.to_string(),
+        instant_in_projection: instant_in_projection.map(str::to_string),
+        saved_at: saved_at.clone(),
+        before_revelation: true,
+        provenance: provenance.clone(),
     };
-    let (blake3, _) = write_new_json(paquete, RESPONSE_NAME, &respuesta, RESPONSE_EXISTS)?;
-    Ok(GuardarRespuestaReport {
+    let (blake3, _) = write_new_json(package, RESPONSE_NAME, &response, RESPONSE_EXISTS)?;
+    Ok(SaveResponseReport {
         schema: RESPONSE_SCHEMA,
-        respuesta: RESPONSE_NAME,
-        guardada_en,
+        response: RESPONSE_NAME,
+        saved_at,
         blake3,
     })
 }
 
-/// Entrega el resto al paquete: copia el vídeo en custodia como
-/// `proyeccion02.mp4` y sella la entrega. Exige una respuesta previa
-/// válida y un instante de entrega no anterior a su guardado, ambos
-/// del reloj inyectado. Sin respuesta no se copia nada.
-pub fn entregar_revelacion(
-    paquete: &Path,
+/// Delivers the rest to the package: copies the custody video as
+/// `proyeccion02.mp4` and seals the delivery. Requires a valid
+/// previous response and a delivery instant not before its saving,
+/// both from the injected clock. With no response nothing is copied.
+pub fn deliver_revelation(
+    package: &Path,
     origen: &Path,
-    reloj: &dyn Fn() -> String,
-) -> Result<EntregarReport, CiegoError> {
-    leer_manifiesto(paquete)?;
-    if paquete.join(DELIVERY_NAME).exists() || paquete.join(REST_VIDEO_NAME).exists() {
-        return Err(CiegoError::new(
+    clock: &dyn Fn() -> String,
+) -> Result<DeliverReport, BlindError> {
+    read_manifest(package)?;
+    if package.join(DELIVERY_NAME).exists() || package.join(REST_VIDEO_NAME).exists() {
+        return Err(BlindError::new(
             REVELATION_ALREADY_DELIVERED,
-            "El resto ya se entregó en este paquete",
+            "The rest was already delivered in this package",
         ));
     }
-    if !paquete.join(RESPONSE_NAME).exists() {
-        return Err(CiegoError::new(
+    if !package.join(RESPONSE_NAME).exists() {
+        return Err(BlindError::new(
             RESPONSE_REQUIRED,
-            "No hay respuesta guardada: el resto no se entrega antes \
-             de guardar la respuesta libre del espectador",
+            "No saved response: the rest is not delivered before \
+             saving the viewer's free response",
         ));
     }
-    let respuesta = leer_respuesta(paquete)?;
-    if !respuesta.antes_de_revelacion {
-        return Err(CiegoError::new(
+    let response = read_response(package)?;
+    if !response.before_revelation {
+        return Err(BlindError::new(
             INVALID_RESPONSE,
-            "La respuesta guardada no está marcada como previa a la entrega",
+            "The saved response is not marked as previous to delivery",
         ));
     }
     if !origen.exists() {
-        return Err(CiegoError::new(
+        return Err(BlindError::new(
             INVALID_ARGUMENT,
             format!(
-                "El vídeo del resto en custodia no existe: {}",
+                "The custody rest video does not exist: {}",
                 origen.display()
             ),
         ));
     }
-    let entregada_en = reloj();
-    if entregada_en.trim().is_empty() {
-        return Err(CiegoError::new(
+    let delivered_at = clock();
+    if delivered_at.trim().is_empty() {
+        return Err(BlindError::new(
             INVALID_ARGUMENT,
-            "El reloj inyectado devolvió un instante vacío",
+            "The injected clock returned an empty instant",
         ));
     }
-    if respuesta.guardada_en > entregada_en {
-        return Err(CiegoError::new(
+    if response.saved_at > delivered_at {
+        return Err(BlindError::new(
             CLOCK_INCONSISTENT,
             format!(
-                "La respuesta se guardó en {} y la entrega sería en {entregada_en}: \
-                 el orden guardar → entregar no se cumple con este reloj",
-                respuesta.guardada_en
+                "The response was saved at {} and delivery would be at {delivered_at}: \
+                 the save → deliver order does not hold with this clock",
+                response.saved_at
             ),
         ));
     }
-    let (respuesta_blake3, _) = hash_file(&paquete.join(RESPONSE_NAME))?;
-    let temp = paquete.join(format!(
-        ".ciego-tmp-{}-{REST_VIDEO_NAME}.part",
+    let (response_blake3, _) = hash_file(&package.join(RESPONSE_NAME))?;
+    let temp = package.join(format!(
+        ".blind-tmp-{}-{REST_VIDEO_NAME}.part",
         std::process::id()
     ));
     let copiado = fs::copy(origen, &temp).map_err(|e| {
         io_err(format!(
-            "No se puede copiar el resto {} al paquete: {e}",
+            "Cannot copy the rest {} to the package: {e}",
             origen.display()
         ))
     });
@@ -1142,104 +1183,104 @@ pub fn entregar_revelacion(
     }
     if let Err(e) = publish_new(
         &temp,
-        &paquete.join(REST_VIDEO_NAME),
+        &package.join(REST_VIDEO_NAME),
         REVELATION_ALREADY_DELIVERED,
     ) {
         remove_quiet(&temp);
         return Err(e);
     }
-    let (video_blake3, _) = hash_file(&paquete.join(REST_VIDEO_NAME))?;
-    let entrega = Entrega {
+    let (video_blake3, _) = hash_file(&package.join(REST_VIDEO_NAME))?;
+    let delivery = Delivery {
         schema: DELIVERY_SCHEMA.to_string(),
         version: VERSION,
-        entregada_en: entregada_en.clone(),
-        respuesta_guardada_en: respuesta.guardada_en.clone(),
-        respuesta_blake3,
+        delivered_at: delivered_at.clone(),
+        response_saved_at: response.saved_at.clone(),
+        response_blake3,
         video: REST_VIDEO_NAME.to_string(),
         video_blake3,
     };
     write_new_json(
-        paquete,
+        package,
         DELIVERY_NAME,
-        &entrega,
+        &delivery,
         REVELATION_ALREADY_DELIVERED,
     )?;
-    Ok(EntregarReport {
+    Ok(DeliverReport {
         schema: DELIVERY_SCHEMA,
         video: REST_VIDEO_NAME,
-        entrega: DELIVERY_NAME,
-        entregada_en,
-        respuesta_guardada_en: respuesta.guardada_en,
+        delivery: DELIVERY_NAME,
+        delivered_at,
+        response_saved_at: response.saved_at,
     })
 }
 
-/// Guarda la comparación antes/después en documento separado, tras
-/// entregar el resto. La hipótesis anterior se copia de la respuesta
-/// previa y esta queda referenciada con su huella; sin campos de
-/// veredicto geométrico. Es inmutable, como la respuesta.
-pub fn guardar_comparacion(
-    paquete: &Path,
+/// Saves the before/after comparison in a separate document, after
+/// delivering the rest. The previous hypothesis is copied from the
+/// previous response and it stays referenced with its hash; no
+/// geometric verdict fields. Immutable, like the response.
+pub fn save_comparison(
+    package: &Path,
     texto_despues: &str,
-    instante_del_cambio: Option<&str>,
-    procedencia: &Procedencia,
-    reloj: &dyn Fn() -> String,
-) -> Result<GuardarComparacionReport, CiegoError> {
-    leer_manifiesto(paquete)?;
-    if !paquete.join(DELIVERY_NAME).exists() {
-        return Err(CiegoError::new(
+    instant_of_change: Option<&str>,
+    provenance: &Provenance,
+    clock: &dyn Fn() -> String,
+) -> Result<SaveComparisonReport, BlindError> {
+    read_manifest(package)?;
+    if !package.join(DELIVERY_NAME).exists() {
+        return Err(BlindError::new(
             REVELATION_NOT_DELIVERED,
-            "El resto aún no se entregó en este paquete: la comparación \
-             antes/después solo se guarda tras verlo",
+            "The rest was not yet delivered in this package: the before/after \
+             comparison is only saved after seeing it",
         ));
     }
     if texto_despues.trim().is_empty() {
-        return Err(CiegoError::new(
+        return Err(BlindError::new(
             INVALID_ARGUMENT,
-            "La hipótesis posterior no puede estar vacía",
+            "The later hypothesis cannot be empty",
         ));
     }
-    validar_procedencia(procedencia)?;
-    let respuesta = leer_respuesta(paquete)?;
-    let (blake3_respuesta, _) = hash_file(&paquete.join(RESPONSE_NAME))?;
-    let guardada_en = reloj();
-    if guardada_en.trim().is_empty() {
-        return Err(CiegoError::new(
+    validate_provenance(provenance)?;
+    let response = read_response(package)?;
+    let (blake3_respuesta, _) = hash_file(&package.join(RESPONSE_NAME))?;
+    let saved_at = clock();
+    if saved_at.trim().is_empty() {
+        return Err(BlindError::new(
             INVALID_ARGUMENT,
-            "El reloj inyectado devolvió un instante vacío",
+            "The injected clock returned an empty instant",
         ));
     }
-    let comparacion = Comparacion {
+    let comparison = Comparison {
         schema: COMPARISON_SCHEMA.to_string(),
         version: VERSION,
-        hipotesis_antes: respuesta.texto.clone(),
-        hipotesis_despues: texto_despues.to_string(),
-        instante_del_cambio: instante_del_cambio.map(str::to_string),
-        respuesta: ReferenciaRespuesta {
-            archivo: RESPONSE_NAME.to_string(),
-            guardada_en: respuesta.guardada_en.clone(),
+        hypothesis_before: response.text.clone(),
+        hypothesis_after: texto_despues.to_string(),
+        instant_of_change: instant_of_change.map(str::to_string),
+        response: ResponseReference {
+            file: RESPONSE_NAME.to_string(),
+            saved_at: response.saved_at.clone(),
             blake3: blake3_respuesta,
         },
-        guardada_en: guardada_en.clone(),
-        procedencia: procedencia.clone(),
+        saved_at: saved_at.clone(),
+        provenance: provenance.clone(),
     };
-    let (blake3, _) = write_new_json(paquete, COMPARISON_NAME, &comparacion, COMPARISON_EXISTS)?;
-    Ok(GuardarComparacionReport {
+    let (blake3, _) = write_new_json(package, COMPARISON_NAME, &comparison, COMPARISON_EXISTS)?;
+    Ok(SaveComparisonReport {
         schema: COMPARISON_SCHEMA,
-        comparacion: COMPARISON_NAME,
-        guardada_en,
+        comparison: COMPARISON_NAME,
+        saved_at,
         blake3,
     })
 }
 
-/// Estado de la evaluación geométrica asociada a un registro de
-/// espectador. Sin revisión aportada es siempre `sin evaluar`, sea
-/// cual sea la opinión guardada: este módulo no computa geometría
-/// ni deja que un texto la sustituya. Con revisión presente lo
-/// declara, sin tocarla.
-pub fn estado_evaluacion_geometrica(revision: Option<&serde_json::Value>) -> &'static str {
-    match revision {
-        None => SIN_EVALUAR,
-        Some(_) => CON_REVISION,
+/// Geometric evaluation state associated with a viewer record.
+/// With no review provided it is always `not evaluated`, whatever
+/// the saved opinion: this module computes no geometry and lets
+/// no text replace it. With review present it declares it,
+/// without touching it.
+pub fn geometric_evaluation_state(review: Option<&serde_json::Value>) -> &'static str {
+    match review {
+        None => NOT_EVALUATED,
+        Some(_) => WITH_REVIEW,
     }
 }
 
@@ -1250,29 +1291,29 @@ fn issue(code: &'static str, message: impl Into<String>) -> ValidationIssue {
     }
 }
 
-/// Busca tokens prohibidos en un texto visible del paquete.
-fn contiene_token_prohibido(texto: &str) -> Option<&'static str> {
-    let bajo = texto.to_lowercase();
+/// Searches forbidden tokens in a visible package text.
+fn contains_forbidden_token(text: &str) -> Option<&'static str> {
+    let bajo = text.to_lowercase();
     FORBIDDEN_TOKENS
         .iter()
         .find(|t| bajo.contains(**t))
         .copied()
 }
 
-/// Valida un paquete ciego tal como está ahora (movido o no): el
-/// manifiesto neutro y su contrato, cada huella sellada, que no haya
-/// ficheros ajenos ni tokens reveladores en los textos visibles, y
-/// que el orden respuesta → entrega → comparación se sostenga en los
-/// sellos presentes. No comprueba geometría: aquí no vive ninguna.
-pub fn validar_paquete(paquete: &Path) -> Result<ValidateReport, CiegoError> {
-    let manifest = leer_manifiesto(paquete)?;
+/// Validates a blind package as it is now (moved or not): the
+/// neutral manifest and its contract, each sealed hash, no foreign
+/// files nor revealing tokens in visible texts, and the
+/// response → delivery → comparison order holding in the seals
+/// present. It checks no geometry: none lives here.
+pub fn validate_package(package: &Path) -> Result<ValidateReport, BlindError> {
+    let manifest = read_manifest(package)?;
     let mut errors: Vec<ValidationIssue> = Vec::new();
-    if manifest.fotogramas.checked_sub(1) != Some(manifest.ultimo_fotograma) {
+    if manifest.frames.checked_sub(1) != Some(manifest.last_frame) {
         errors.push(issue(
             INVALID_MANIFEST,
             format!(
-                "El manifiesto declara {} fotogramas hasta el F{}",
-                manifest.fotogramas, manifest.ultimo_fotograma
+                "The manifest declares {} frames until F{}",
+                manifest.frames, manifest.last_frame
             ),
         ));
     }
@@ -1280,12 +1321,12 @@ pub fn validar_paquete(paquete: &Path) -> Result<ValidateReport, CiegoError> {
         errors.push(issue(
             INVALID_MANIFEST,
             format!(
-                "El manifiesto nombra el vídeo como {:?} y no con el nombre neutro esperado",
+                "The manifest names the video {:?} and not with the expected neutral name",
                 manifest.video
             ),
         ));
     }
-    for sealed in &manifest.archivos {
+    for sealed in &manifest.files {
         let rel = match safe_relative(&sealed.path) {
             Ok(r) => r,
             Err(e) => {
@@ -1293,11 +1334,11 @@ pub fn validar_paquete(paquete: &Path) -> Result<ValidateReport, CiegoError> {
                 continue;
             }
         };
-        let ruta = paquete.join(&rel);
+        let ruta = package.join(&rel);
         if !ruta.exists() {
             errors.push(issue(
                 MISSING_FILE,
-                format!("Falta el fichero declarado {}", sealed.path),
+                format!("The declared file {} is missing", sealed.path),
             ));
             continue;
         }
@@ -1306,105 +1347,105 @@ pub fn validar_paquete(paquete: &Path) -> Result<ValidateReport, CiegoError> {
                 if blake3 != sealed.blake3 || bytes != sealed.bytes {
                     errors.push(issue(
                         HASH_MISMATCH,
-                        format!("La huella de {} no coincide con el manifiesto", sealed.path),
+                        format!("The hash of {} does not match the manifest", sealed.path),
                     ));
                 }
             }
             Err(e) => errors.push(issue(e.code, e.message)),
         }
     }
-    let entries = fs::read_dir(paquete).map_err(|e| {
+    let entries = fs::read_dir(package).map_err(|e| {
         io_err(format!(
-            "No se puede listar el paquete {}: {e}",
-            paquete.display()
+            "Cannot list the package {}: {e}",
+            package.display()
         ))
     })?;
     for entry in entries {
         let entry = entry.map_err(|e| {
             io_err(format!(
-                "No se puede leer una entrada del paquete {}: {e}",
-                paquete.display()
+                "Cannot read a package entry {}: {e}",
+                package.display()
             ))
         })?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if !KNOWN_NAMES.contains(&name.as_str()) {
             errors.push(issue(
                 UNEXPECTED_FILE,
-                format!("Fichero ajeno a las formas del paquete: {name}"),
+                format!("File foreign to the package shapes: {name}"),
             ));
         }
-        if let Some(token) = contiene_token_prohibido(&name) {
+        if let Some(token) = contains_forbidden_token(&name) {
             errors.push(issue(
                 INVALID_PACKAGE,
-                format!("El nombre {name} contiene el token {token:?}"),
+                format!("The name {name} contains the token {token:?}"),
             ));
         }
     }
     for name in [MANIFEST_NAME, QUESTIONS_NAME] {
-        let ruta = paquete.join(name);
-        if let Ok(texto) = fs::read_to_string(&ruta)
-            && let Some(token) = contiene_token_prohibido(&texto)
+        let ruta = package.join(name);
+        if let Ok(text) = fs::read_to_string(&ruta)
+            && let Some(token) = contains_forbidden_token(&text)
         {
             errors.push(issue(
                 INVALID_PACKAGE,
-                format!("{name} contiene el token {token:?}"),
+                format!("{name} contains the token {token:?}"),
             ));
         }
     }
-    let hay_respuesta = paquete.join(RESPONSE_NAME).exists();
-    let resto_entregado =
-        paquete.join(REST_VIDEO_NAME).exists() || paquete.join(DELIVERY_NAME).exists();
-    if paquete.join(REST_VIDEO_NAME).exists() && !paquete.join(DELIVERY_NAME).exists() {
+    let has_response = package.join(RESPONSE_NAME).exists();
+    let rest_delivered =
+        package.join(REST_VIDEO_NAME).exists() || package.join(DELIVERY_NAME).exists();
+    if package.join(REST_VIDEO_NAME).exists() && !package.join(DELIVERY_NAME).exists() {
         errors.push(issue(
             INVALID_PACKAGE,
-            "El resto está en el paquete sin sello de entrega",
+            "The rest is in the package with no delivery seal",
         ));
     }
-    if resto_entregado {
-        if !hay_respuesta {
+    if rest_delivered {
+        if !has_response {
             errors.push(issue(
                 RESPONSE_REQUIRED,
-                "El resto se entregó sin respuesta previa en el paquete",
+                "The rest was delivered with no previous response in the package",
             ));
         } else {
             match (
-                leer_respuesta(paquete),
-                fs::read(paquete.join(DELIVERY_NAME)),
+                read_response(package),
+                fs::read(package.join(DELIVERY_NAME)),
             ) {
-                (Ok(respuesta), Ok(raw)) => match serde_json::from_slice::<Entrega>(&raw) {
-                    Ok(entrega)
-                        if entrega.respuesta_guardada_en == respuesta.guardada_en
-                            && respuesta.guardada_en <= entrega.entregada_en => {}
+                (Ok(response), Ok(raw)) => match serde_json::from_slice::<Delivery>(&raw) {
+                    Ok(delivery)
+                        if delivery.response_saved_at == response.saved_at
+                            && response.saved_at <= delivery.delivered_at => {}
                     Ok(_) => errors.push(issue(
                         CLOCK_INCONSISTENT,
-                        "Los sellos de respuesta y entrega no cuadran en orden ni en instante",
+                        "The response and delivery seals do not agree in order or instant",
                     )),
                     Err(e) => errors.push(issue(
                         INVALID_RESPONSE,
-                        format!("El sello de entrega no cumple su contrato: {e}"),
+                        format!("The delivery seal does not meet its contract: {e}"),
                     )),
                 },
                 (Err(e), _) => errors.push(issue(e.code, e.message)),
                 (_, Err(e)) => errors.push(issue(
                     IO_ERROR,
-                    format!("No se puede leer el sello de entrega: {e}"),
+                    format!("Cannot read the delivery seal: {e}"),
                 )),
             }
         }
     }
-    if paquete.join(COMPARISON_NAME).exists() && !resto_entregado {
+    if package.join(COMPARISON_NAME).exists() && !rest_delivered {
         errors.push(issue(
             REVELATION_NOT_DELIVERED,
-            "Hay comparación sin entrega previa del resto",
+            "There is a comparison with no previous delivery of the rest",
         ));
     }
     Ok(ValidateReport {
         schema: SCHEMA,
-        paquete: paquete.display().to_string(),
-        fotogramas: manifest.fotogramas,
-        ultimo_fotograma: manifest.ultimo_fotograma,
-        hay_respuesta,
-        resto_entregado,
+        package: package.display().to_string(),
+        frames: manifest.frames,
+        last_frame: manifest.last_frame,
+        has_response,
+        rest_delivered,
         valid: errors.is_empty(),
         errors,
     })
@@ -1419,15 +1460,15 @@ mod tests {
 
     static SEQ: AtomicU32 = AtomicU32::new(0);
 
-    /// Directorio temporal dentro del propio worktree (`target/`):
-    /// /tmp va justo y los paquetes de prueba no deben poblarlo.
+    /// Temporary directory inside the worktree itself (`target/`):
+    /// /tmp is tight and test packages must not populate it.
     fn tmpdir(name: &str) -> PathBuf {
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
         let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
-        let dir = base.join(format!("sai017-ciego-{name}-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+        let directory = base.join(format!("sai017-blind-{name}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        directory
     }
 
     fn ffmpeg_present() -> bool {
@@ -1440,8 +1481,8 @@ mod tests {
             .unwrap_or(false)
     }
 
-    /// Rehearsal mínimo: dos planos de 4 fotogramas; el corte natural
-    /// separa A de B en F4.
+    /// Minimal rehearsal: two shots of 4 frames; the natural cut
+    /// separates A from B at F4.
     fn mini() -> Rehearsal {
         serde_json::from_value(serde_json::json!({
             "version": 1,
@@ -1478,8 +1519,8 @@ mod tests {
         .unwrap()
     }
 
-    fn nombres(dir: &Path) -> Vec<String> {
-        let mut v: Vec<String> = fs::read_dir(dir)
+    fn nombres(directory: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(directory)
             .unwrap()
             .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
             .collect();
@@ -1487,15 +1528,15 @@ mod tests {
         v
     }
 
-    fn sintetico() -> Procedencia {
-        Procedencia {
+    fn synthetic() -> Provenance {
+        Provenance {
             kind: "sintetico".to_string(),
-            descripcion: "demostración sintética".to_string(),
+            description: "synthetic demonstration".to_string(),
         }
     }
 
-    /// Ningún documento de espectador lleva campos de veredicto.
-    fn sin_campos_de_veredicto(texto_json: &str) {
+    /// No viewer document carries verdict fields.
+    fn sin_campos_de_veredicto(text_json: &str) {
         for token in [
             "\"passed\"",
             "\"approved\"",
@@ -1503,8 +1544,8 @@ mod tests {
             "\"selectable\"",
         ] {
             assert!(
-                !texto_json.contains(token),
-                "el registro no debe contener {token}: {texto_json}"
+                !text_json.contains(token),
+                "the record must not contain {token}: {text_json}"
             );
         }
     }
@@ -1512,356 +1553,347 @@ mod tests {
     #[test]
     fn el_paquete_termina_en_la_frontera_y_es_neutro() {
         if !ffmpeg_present() {
-            eprintln!("ffmpeg ausente: codificación omitida");
+            eprintln!("ffmpeg absent: encoding skipped");
             return;
         }
-        let dir = tmpdir("frontera");
-        let paquete = dir.join("paquete");
-        let report = construir(&mini(), &paquete, 4, &Apariencia::sin_efectos()).unwrap();
-        assert_eq!(report.fotogramas, 4);
-        assert_eq!(report.ultimo_fotograma, 3);
-        // Sin resto, sin guion, sin manifiesto de ensayo: solo las
-        // tres piezas neutras de la primera proyección.
+        let directory = tmpdir("frontera");
+        let package = directory.join("paquete");
+        let report = build(&mini(), &package, 4, &Apariencia::sin_efectos()).unwrap();
+        assert_eq!(report.frames, 4);
+        assert_eq!(report.last_frame, 3);
+        // No rest, no script, no rehearsal manifest: only the
+        // three neutral pieces of the first projection.
         assert_eq!(
-            nombres(&paquete),
+            nombres(&package),
             ["preguntas.txt", "proyeccion.json", "proyeccion01.mp4"]
         );
-        let manifest_texto = fs::read_to_string(paquete.join(MANIFEST_NAME)).unwrap();
-        let preguntas = fs::read_to_string(paquete.join(QUESTIONS_NAME)).unwrap();
-        assert_eq!(contiene_token_prohibido(&manifest_texto), None);
-        assert_eq!(contiene_token_prohibido(&preguntas), None);
-        let manifest: serde_json::Value = serde_json::from_str(&manifest_texto).unwrap();
+        let manifest_text = fs::read_to_string(package.join(MANIFEST_NAME)).unwrap();
+        let questions = fs::read_to_string(package.join(QUESTIONS_NAME)).unwrap();
+        assert_eq!(contains_forbidden_token(&manifest_text), None);
+        assert_eq!(contains_forbidden_token(&questions), None);
+        let manifest: serde_json::Value = serde_json::from_str(&manifest_text).unwrap();
         assert_eq!(manifest["fotogramas"], 4);
         assert_eq!(manifest["ultimo_fotograma"], 3);
-        assert!(manifest.get("shots").is_none(), "{manifest_texto}");
-        assert!(manifest.get("film").is_none(), "{manifest_texto}");
-        if let Some(n) = contar_fotogramas(&paquete.join(FIRST_VIDEO_NAME)) {
-            assert_eq!(n, 4, "ffprobe debe contar solo hasta la frontera");
+        assert!(manifest.get("shots").is_none(), "{manifest_text}");
+        assert!(manifest.get("film").is_none(), "{manifest_text}");
+        if let Some(n) = count_frames(&package.join(FIRST_VIDEO_NAME)) {
+            assert_eq!(n, 4, "ffprobe must count only until the boundary");
         }
-        let validacion = validar_paquete(&paquete).unwrap();
+        let validacion = validate_package(&package).unwrap();
         assert!(validacion.valid, "{:?}", validacion.errors);
-        assert!(!validacion.hay_respuesta && !validacion.resto_entregado);
-        let _ = fs::remove_dir_all(&dir);
+        assert!(!validacion.has_response && !validacion.rest_delivered);
+        let _ = fs::remove_dir_all(&directory);
     }
 
     #[test]
     fn corte_desalineado_y_destino_ocupado_no_crean_nada() {
         if !ffmpeg_present() {
-            eprintln!("ffmpeg ausente: codificación omitida");
+            eprintln!("ffmpeg absent: encoding skipped");
             return;
         }
-        let dir = tmpdir("corte");
-        let paquete = dir.join("paquete");
-        let err = construir(&mini(), &paquete, 3, &Apariencia::sin_efectos()).unwrap_err();
+        let directory = tmpdir("corte");
+        let package = directory.join("paquete");
+        let err = build(&mini(), &package, 3, &Apariencia::sin_efectos()).unwrap_err();
         assert_eq!(err.code, CUT_NOT_ALIGNED, "{err}");
-        assert!(!paquete.exists(), "un corte malo no deja paquete parcial");
-        construir(&mini(), &paquete, 4, &Apariencia::sin_efectos()).unwrap();
-        let (huella, _) = hash_file(&paquete.join(FIRST_VIDEO_NAME)).unwrap();
-        let err = construir(&mini(), &paquete, 4, &Apariencia::sin_efectos()).unwrap_err();
+        assert!(!package.exists(), "a bad cut leaves no partial package");
+        build(&mini(), &package, 4, &Apariencia::sin_efectos()).unwrap();
+        let (huella, _) = hash_file(&package.join(FIRST_VIDEO_NAME)).unwrap();
+        let err = build(&mini(), &package, 4, &Apariencia::sin_efectos()).unwrap_err();
         assert_eq!(err.code, DESTINATION_EXISTS, "{err}");
-        let (despues, _) = hash_file(&paquete.join(FIRST_VIDEO_NAME)).unwrap();
-        assert_eq!(huella, despues, "el destino ocupado queda intacto");
-        let _ = fs::remove_dir_all(&dir);
+        let (after, _) = hash_file(&package.join(FIRST_VIDEO_NAME)).unwrap();
+        assert_eq!(huella, after, "the occupied destination stays intact");
+        let _ = fs::remove_dir_all(&directory);
     }
 
     #[test]
     fn flujo_guardar_antes_de_entregar_y_comparar() {
         if !ffmpeg_present() {
-            eprintln!("ffmpeg ausente: codificación omitida");
+            eprintln!("ffmpeg absent: encoding skipped");
             return;
         }
-        let dir = tmpdir("flujo");
-        let paquete = dir.join("paquete");
-        let custodia = dir.join("custodia").join("resto.mp4");
-        construir(&mini(), &paquete, 4, &Apariencia::sin_efectos()).unwrap();
+        let directory = tmpdir("flujo");
+        let package = directory.join("paquete");
+        let custodia = directory.join("custodia").join("resto.mp4");
+        build(&mini(), &package, 4, &Apariencia::sin_efectos()).unwrap();
         let t1 = || "2026-12-18T10:00:00Z".to_string();
         let t_temprano = || "2026-12-18T09:00:00Z".to_string();
         let t2 = || "2026-12-18T10:05:00Z".to_string();
         let t3 = || "2026-12-18T10:10:00Z".to_string();
 
-        // Sin respuesta no hay entrega, y nada se copia al paquete.
-        let err = entregar_revelacion(&paquete, &custodia, &t2).unwrap_err();
+        // With no response there is no delivery, and nothing is copied to the package.
+        let err = deliver_revelation(&package, &custodia, &t2).unwrap_err();
         assert_eq!(err.code, RESPONSE_REQUIRED, "{err}");
-        assert!(!paquete.join(REST_VIDEO_NAME).exists());
+        assert!(!package.join(REST_VIDEO_NAME).exists());
 
-        // Ni texto vacío ni procedencia desconocida cuelan un registro.
-        let err = guardar_respuesta(&paquete, "  ", None, &sintetico(), &t1).unwrap_err();
+        // Neither empty text nor unknown provenance smuggles a record.
+        let err = save_response(&package, "  ", None, &synthetic(), &t1).unwrap_err();
         assert_eq!(err.code, INVALID_ARGUMENT, "{err}");
-        let mala = Procedencia {
+        let mala = Provenance {
             kind: "robot".to_string(),
-            descripcion: "x".to_string(),
+            description: "x".to_string(),
         };
-        let err = guardar_respuesta(&paquete, "algo", None, &mala, &t1).unwrap_err();
+        let err = save_response(&package, "algo", None, &mala, &t1).unwrap_err();
         assert_eq!(err.code, INVALID_PROVENANCE, "{err}");
-        assert!(!paquete.join(RESPONSE_NAME).exists());
+        assert!(!package.join(RESPONSE_NAME).exists());
 
-        // Respuesta favorable, guardada con el reloj inyectado.
-        let favorable = "Se ve perfecto y nada me hace dudar de lo que creo ver.";
+        // Favourable response, saved with the injected clock.
+        let favorable = "It looks perfect and nothing makes me doubt what I think I see.";
         let report =
-            guardar_respuesta(&paquete, favorable, Some("minuto 0:02"), &sintetico(), &t1).unwrap();
-        assert_eq!(report.guardada_en, "2026-12-18T10:00:00Z");
-        let leida = leer_respuesta(&paquete).unwrap();
-        assert!(leida.antes_de_revelacion);
-        assert_eq!(leida.procedencia.kind, "sintetico");
-        let texto_json = fs::read_to_string(paquete.join(RESPONSE_NAME)).unwrap();
-        sin_campos_de_veredicto(&texto_json);
-        // Una opinión favorable sin revisión sigue sin evaluar.
-        assert_eq!(estado_evaluacion_geometrica(None), SIN_EVALUAR);
+            save_response(&package, favorable, Some("minute 0:02"), &synthetic(), &t1).unwrap();
+        assert_eq!(report.saved_at, "2026-12-18T10:00:00Z");
+        let leida = read_response(&package).unwrap();
+        assert!(leida.before_revelation);
+        assert_eq!(leida.provenance.kind, "sintetico");
+        let text_json = fs::read_to_string(package.join(RESPONSE_NAME)).unwrap();
+        sin_campos_de_veredicto(&text_json);
+        // A favourable opinion with no review stays not evaluated.
+        assert_eq!(geometric_evaluation_state(None), NOT_EVALUATED);
         assert_eq!(
-            estado_evaluacion_geometrica(Some(&serde_json::json!({"passed": true}))),
-            CON_REVISION
+            geometric_evaluation_state(Some(&serde_json::json!({"passed": true}))),
+            WITH_REVIEW
         );
 
-        // Inmutable: la segunda respuesta no sobrescribe la primera.
-        let err = guardar_respuesta(&paquete, "otra cosa", None, &sintetico(), &t2).unwrap_err();
+        // Immutable: the second response does not overwrite the first.
+        let err = save_response(&package, "something else", None, &synthetic(), &t2).unwrap_err();
         assert_eq!(err.code, RESPONSE_EXISTS, "{err}");
-        assert_eq!(leer_respuesta(&paquete).unwrap().texto, favorable);
+        assert_eq!(read_response(&package).unwrap().text, favorable);
 
-        // Comparar antes de entregar el resto se rechaza.
-        let err = guardar_comparacion(&paquete, "después", None, &sintetico(), &t2).unwrap_err();
+        // Comparing before delivering the rest is rejected.
+        let err = save_comparison(&package, "after", None, &synthetic(), &t2).unwrap_err();
         assert_eq!(err.code, REVELATION_NOT_DELIVERED, "{err}");
 
-        // El resto se genera fuera del paquete, en custodia.
-        let resto = generar_revelacion(&mini(), &custodia, 4, &Apariencia::sin_efectos()).unwrap();
-        assert_eq!(resto.fotogramas, 4);
-        assert_eq!(resto.primer_fotograma, 4);
-        assert!(!paquete.join(REST_VIDEO_NAME).exists());
+        // The rest is generated outside the package, in custody.
+        let rest = generate_revelation(&mini(), &custodia, 4, &Apariencia::sin_efectos()).unwrap();
+        assert_eq!(rest.frames, 4);
+        assert_eq!(rest.first_frame, 4);
+        assert!(!package.join(REST_VIDEO_NAME).exists());
 
-        // Entregar con un reloj anterior al guardado no se acepta.
-        let err = entregar_revelacion(&paquete, &custodia, &t_temprano).unwrap_err();
+        // Delivering with a clock before saving is not accepted.
+        let err = deliver_revelation(&package, &custodia, &t_temprano).unwrap_err();
         assert_eq!(err.code, CLOCK_INCONSISTENT, "{err}");
-        assert!(!paquete.join(REST_VIDEO_NAME).exists());
+        assert!(!package.join(REST_VIDEO_NAME).exists());
 
-        // Entregar en orden: el resto entra y queda sellado.
-        let entrega = entregar_revelacion(&paquete, &custodia, &t2).unwrap();
-        assert_eq!(entrega.respuesta_guardada_en, "2026-12-18T10:00:00Z");
-        assert_eq!(entrega.entregada_en, "2026-12-18T10:05:00Z");
-        assert!(paquete.join(REST_VIDEO_NAME).exists());
-        let sello: Entrega =
-            serde_json::from_slice(&fs::read(paquete.join(DELIVERY_NAME)).unwrap()).unwrap();
-        assert_eq!(sello.respuesta_guardada_en, leida.guardada_en);
+        // Delivering in order: the rest enters and stays sealed.
+        let delivery = deliver_revelation(&package, &custodia, &t2).unwrap();
+        assert_eq!(delivery.response_saved_at, "2026-12-18T10:00:00Z");
+        assert_eq!(delivery.delivered_at, "2026-12-18T10:05:00Z");
+        assert!(package.join(REST_VIDEO_NAME).exists());
+        let sello: Delivery =
+            serde_json::from_slice(&fs::read(package.join(DELIVERY_NAME)).unwrap()).unwrap();
+        assert_eq!(sello.response_saved_at, leida.saved_at);
 
-        // Tras entregar, una respuesta «antes» ya no cabe.
-        let err = guardar_respuesta(&paquete, "tarde", None, &sintetico(), &t3).unwrap_err();
+        // After delivering, a "before" response no longer fits.
+        let err = save_response(&package, "late", None, &synthetic(), &t3).unwrap_err();
         assert_eq!(err.code, REVELATION_ALREADY_DELIVERED, "{err}");
 
-        // Comparación en documento separado, con la hipótesis previa
-        // copiada y la respuesta referenciada por su huella.
-        guardar_comparacion(
-            &paquete,
-            "ahora lo interpreto de otro modo",
-            Some("minuto 0:03"),
-            &sintetico(),
+        // Comparison in a separate document, with the previous hypothesis
+        // copied and the response referenced by its hash.
+        save_comparison(
+            &package,
+            "now I interpret it another way",
+            Some("minute 0:03"),
+            &synthetic(),
             &t3,
         )
         .unwrap();
-        let comp_texto = fs::read_to_string(paquete.join(COMPARISON_NAME)).unwrap();
+        let comp_texto = fs::read_to_string(package.join(COMPARISON_NAME)).unwrap();
         sin_campos_de_veredicto(&comp_texto);
-        let comparacion: Comparacion = serde_json::from_str(&comp_texto).unwrap();
-        assert_eq!(comparacion.hipotesis_antes, favorable);
+        let comparison: Comparison = serde_json::from_str(&comp_texto).unwrap();
+        assert_eq!(comparison.hypothesis_before, favorable);
         assert_eq!(
-            comparacion.hipotesis_despues,
-            "ahora lo interpreto de otro modo"
+            comparison.hypothesis_after,
+            "now I interpret it another way"
         );
-        assert_eq!(comparacion.respuesta.guardada_en, leida.guardada_en);
-        let (huella_respuesta, _) = hash_file(&paquete.join(RESPONSE_NAME)).unwrap();
-        assert_eq!(comparacion.respuesta.blake3, huella_respuesta);
-        let err = guardar_comparacion(&paquete, "otra vez", None, &sintetico(), &t3).unwrap_err();
+        assert_eq!(comparison.response.saved_at, leida.saved_at);
+        let (huella_respuesta, _) = hash_file(&package.join(RESPONSE_NAME)).unwrap();
+        assert_eq!(comparison.response.blake3, huella_respuesta);
+        let err = save_comparison(&package, "again", None, &synthetic(), &t3).unwrap_err();
         assert_eq!(err.code, COMPARISON_EXISTS, "{err}");
 
-        let validacion = validar_paquete(&paquete).unwrap();
+        let validacion = validate_package(&package).unwrap();
         assert!(validacion.valid, "{:?}", validacion.errors);
-        assert!(validacion.hay_respuesta && validacion.resto_entregado);
-        let _ = fs::remove_dir_all(&dir);
+        assert!(validacion.has_response && validacion.rest_delivered);
+        let _ = fs::remove_dir_all(&directory);
     }
 
     #[test]
     fn guardar_no_cambia_ninguna_revision_geometrica() {
         if !ffmpeg_present() {
-            eprintln!("ffmpeg ausente: codificación omitida");
+            eprintln!("ffmpeg absent: encoding skipped");
             return;
         }
         let film: Film =
             serde_json::from_str(include_str!("../../examples/film-repara.json")).unwrap();
-        let antes = film.revision();
-        let dir = tmpdir("separacion");
-        let paquete = dir.join("paquete");
-        let custodia = dir.join("resto.mp4");
-        construir(&mini(), &paquete, 4, &Apariencia::sin_efectos()).unwrap();
-        assert_eq!(film.revision(), antes);
+        let before = film.revision();
+        let directory = tmpdir("separacion");
+        let package = directory.join("paquete");
+        let custodia = directory.join("resto.mp4");
+        build(&mini(), &package, 4, &Apariencia::sin_efectos()).unwrap();
+        assert_eq!(film.revision(), before);
         let t1 = || "2026-12-18T10:00:00Z".to_string();
         let t2 = || "2026-12-18T10:05:00Z".to_string();
-        guardar_respuesta(
-            &paquete,
-            "Todo correcto, no hay nada que revisar.",
+        save_response(
+            &package,
+            "All correct, there is nothing to review.",
             None,
-            &sintetico(),
+            &synthetic(),
             &t1,
         )
         .unwrap();
-        assert_eq!(film.revision(), antes);
-        generar_revelacion(&mini(), &custodia, 4, &Apariencia::sin_efectos()).unwrap();
-        entregar_revelacion(&paquete, &custodia, &t2).unwrap();
-        guardar_comparacion(
-            &paquete,
-            "después también correcto",
-            None,
-            &sintetico(),
-            &t2,
-        )
-        .unwrap();
-        // La revisión de la película (base de check-film) no se mueve:
-        // los registros viven en documentos separados del paquete.
-        assert_eq!(film.revision(), antes);
-        assert_eq!(estado_evaluacion_geometrica(None), SIN_EVALUAR);
-        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(film.revision(), before);
+        generate_revelation(&mini(), &custodia, 4, &Apariencia::sin_efectos()).unwrap();
+        deliver_revelation(&package, &custodia, &t2).unwrap();
+        save_comparison(&package, "afterwards also correct", None, &synthetic(), &t2).unwrap();
+        // The film review (check-film base) does not move:
+        // records live in separate package documents.
+        assert_eq!(film.revision(), before);
+        assert_eq!(geometric_evaluation_state(None), NOT_EVALUATED);
+        let _ = fs::remove_dir_all(&directory);
     }
 
     #[test]
     fn validar_detecta_manipulacion_y_acepta_mover_el_paquete() {
         if !ffmpeg_present() {
-            eprintln!("ffmpeg ausente: codificación omitida");
+            eprintln!("ffmpeg absent: encoding skipped");
             return;
         }
-        let dir = tmpdir("validar");
-        let paquete = dir.join("paquete");
-        construir(&mini(), &paquete, 4, &Apariencia::sin_efectos()).unwrap();
-        let movido = dir.join("movido");
-        fs::rename(&paquete, &movido).unwrap();
-        let validacion = validar_paquete(&movido).unwrap();
+        let directory = tmpdir("validar");
+        let package = directory.join("paquete");
+        build(&mini(), &package, 4, &Apariencia::sin_efectos()).unwrap();
+        let movido = directory.join("movido");
+        fs::rename(&package, &movido).unwrap();
+        let validacion = validate_package(&movido).unwrap();
         assert!(validacion.valid, "{:?}", validacion.errors);
-        // Tocar un fichero sellado rompe su huella.
-        let mut texto = fs::read(movido.join(QUESTIONS_NAME)).unwrap();
-        texto.push(b'!');
-        fs::write(movido.join(QUESTIONS_NAME), &texto).unwrap();
-        let validacion = validar_paquete(&movido).unwrap();
+        // Touching a sealed file breaks its hash.
+        let mut text = fs::read(movido.join(QUESTIONS_NAME)).unwrap();
+        text.push(b'!');
+        fs::write(movido.join(QUESTIONS_NAME), &text).unwrap();
+        let validacion = validate_package(&movido).unwrap();
         assert!(!validacion.valid);
         assert!(
             validacion.errors.iter().any(|e| e.code == HASH_MISMATCH),
             "{:?}",
             validacion.errors
         );
-        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&directory);
     }
 
-    /// Ejercicio manual sobre El paso real (SAI-017): construye el
-    /// paquete ciego con corte F576 en `SAI017_DEMO_DIR` (o en
-    /// `target/ciego-ejercicio/paquete` del worktree), lo valida y
-    /// ejercita el flujo con una respuesta sintética de
-    /// demostración. Codifica 960 fotogramas, por eso va ignorado en
-    /// la batería normal: ejecutar con `--ignored --nocapture`.
-    /// NO es una sesión ciega real: quien lo corre conoce el ensayo.
+    /// Manual exercise over the real El paso (SAI-017): builds the
+    /// blind package with cut F576 at `SAI017_DEMO_DIR` (or at
+    /// `target/blind-exercise/package` of the worktree), validates it
+    /// and exercises the flow with a synthetic demonstration response.
+    /// Encodes 960 frames, so it is ignored in the normal battery:
+    /// run with `--ignored --nocapture`.
+    /// It is NOT a real blind session: whoever runs it knows the rehearsal.
     #[test]
-    #[ignore = "ejercicio manual SAI-017 sobre El paso (960 fotogramas): cargo test --release --ignored -- --nocapture ejercicio_el_paso"]
-    fn ejercicio_el_paso_paquete_ciego() {
+    #[ignore = "manual SAI-017 exercise over El paso (960 frames): cargo test --release --ignored -- --nocapture el_paso_blind_package_exercise"]
+    fn el_paso_blind_package_exercise() {
         if !ffmpeg_present() {
-            eprintln!("ffmpeg ausente: ejercicio omitido");
+            eprintln!("ffmpeg absent: exercise skipped");
             return;
         }
         let doc: Rehearsal =
             serde_json::from_str(include_str!("../../examples/el-paso-ensayo.json")).unwrap();
         doc.validate().unwrap();
         let base = std::env::var_os("SAI017_DEMO_DIR").map_or_else(
-            || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/ciego-ejercicio"),
+            || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/blind-exercise"),
             PathBuf::from,
         );
-        let paquete = base.join("paquete");
+        let package = base.join("paquete");
         let custodia = base.join("custodia-resto.mp4");
-        let _ = fs::remove_dir_all(&paquete);
+        let _ = fs::remove_dir_all(&package);
         remove_quiet(&custodia);
         fs::create_dir_all(&base).unwrap();
         let ap = Apariencia::sin_efectos();
 
         let film: Film =
             serde_json::from_str(include_str!("../../examples/film-repara.json")).unwrap();
-        let revision_antes = film.revision();
+        let review_before = film.revision();
 
-        let report = construir(&doc, &paquete, 576, &ap).unwrap();
-        println!("construir: {report:?}");
-        assert_eq!(report.fotogramas, 576);
-        assert_eq!(report.ultimo_fotograma, 575);
-        println!("listado del paquete: {:?}", nombres(&paquete));
+        let report = build(&doc, &package, 576, &ap).unwrap();
+        println!("build: {report:?}");
+        assert_eq!(report.frames, 576);
+        assert_eq!(report.last_frame, 575);
+        println!("package listing: {:?}", nombres(&package));
         println!(
-            "manifiesto:\n{}",
-            fs::read_to_string(paquete.join(MANIFEST_NAME)).unwrap()
+            "manifest:\n{}",
+            fs::read_to_string(package.join(MANIFEST_NAME)).unwrap()
         );
         assert_eq!(
-            contar_fotogramas(&paquete.join(FIRST_VIDEO_NAME)),
+            count_frames(&package.join(FIRST_VIDEO_NAME)),
             Some(576),
-            "la primera proyección debe contar 576 fotogramas (F0..F575)"
+            "the first projection must count 576 frames (F0..F575)"
         );
         let probe = Command::new("ffprobe")
             .args(["-v", "quiet", "-show_format", "-show_streams"])
-            .arg(paquete.join(FIRST_VIDEO_NAME))
+            .arg(package.join(FIRST_VIDEO_NAME))
             .output()
             .unwrap();
-        let probe_texto = String::from_utf8_lossy(&probe.stdout).into_owned();
-        for linea in probe_texto.lines() {
-            if linea.contains("duration=")
-                || linea.contains("nb_frames=")
-                || linea.starts_with("TAG:")
+        let probe_text = String::from_utf8_lossy(&probe.stdout).into_owned();
+        for line in probe_text.lines() {
+            if line.contains("duration=") || line.contains("nb_frames=") || line.starts_with("TAG:")
             {
-                println!("ffprobe: {linea}");
+                println!("ffprobe: {line}");
             }
         }
         assert!(
-            !probe_texto.contains("TAG:title"),
-            "sin título en el contenedor:\n{probe_texto}"
+            !probe_text.contains("TAG:title"),
+            "no title in the container:\n{probe_text}"
         );
 
         let t1 = || "2026-12-18T10:00:00Z".to_string();
         let t2 = || "2026-12-18T10:05:00Z".to_string();
         let t3 = || "2026-12-18T10:10:00Z".to_string();
 
-        let err = entregar_revelacion(&paquete, &custodia, &t2).unwrap_err();
-        println!("entregar sin respuesta (esperado): {err}");
+        let err = deliver_revelation(&package, &custodia, &t2).unwrap_err();
+        println!("deliver with no response (expected): {err}");
         assert_eq!(err.code, RESPONSE_REQUIRED);
 
-        let demo = Procedencia {
+        let demo = Provenance {
             kind: "sintetico".to_string(),
-            descripcion: "demostración sintética del protocolo (no es una sesión ciega)"
+            description: "synthetic demonstration of the protocol (not a blind session)"
                 .to_string(),
         };
-        let guardada = guardar_respuesta(
-            &paquete,
-            "Creo ver tres luces sobre el agua que se acercan poco a poco.",
-            Some("minuto 0:02"),
+        let saved = save_response(
+            &package,
+            "I think I see three lights over the water slowly approaching.",
+            Some("minute 0:02"),
             &demo,
             &t1,
         )
         .unwrap();
-        println!("guardar_respuesta (sintética de demostración): {guardada:?}");
-        assert_eq!(film.revision(), revision_antes);
+        println!("save_response (synthetic demonstration): {saved:?}");
+        assert_eq!(film.revision(), review_before);
 
-        let resto = generar_revelacion(&doc, &custodia, 576, &ap).unwrap();
-        println!("generar_revelacion en custodia: {resto:?}");
-        assert_eq!(resto.fotogramas, 384);
-        assert_eq!(resto.primer_fotograma, 576);
-        assert_eq!(contar_fotogramas(&custodia), Some(384));
+        let rest = generate_revelation(&doc, &custodia, 576, &ap).unwrap();
+        println!("generate_revelation in custody: {rest:?}");
+        assert_eq!(rest.frames, 384);
+        assert_eq!(rest.first_frame, 576);
+        assert_eq!(count_frames(&custodia), Some(384));
 
-        let entrega = entregar_revelacion(&paquete, &custodia, &t2).unwrap();
-        println!("entregar_revelacion: {entrega:?}");
-        assert_eq!(contar_fotogramas(&paquete.join(REST_VIDEO_NAME)), Some(384));
+        let delivery = deliver_revelation(&package, &custodia, &t2).unwrap();
+        println!("deliver_revelation: {delivery:?}");
+        assert_eq!(count_frames(&package.join(REST_VIDEO_NAME)), Some(384));
 
-        let comparada = guardar_comparacion(
-            &paquete,
-            "Con el resto, las luces quedan sobre una misma superficie continua.",
-            Some("minuto 0:24"),
+        let compared = save_comparison(
+            &package,
+            "With the rest, the lights end up over one continuous surface.",
+            Some("minute 0:24"),
             &demo,
             &t3,
         )
         .unwrap();
-        println!("guardar_comparacion: {comparada:?}");
-        assert_eq!(film.revision(), revision_antes);
-        assert_eq!(estado_evaluacion_geometrica(None), SIN_EVALUAR);
+        println!("save_comparison: {compared:?}");
+        assert_eq!(film.revision(), review_before);
+        assert_eq!(geometric_evaluation_state(None), NOT_EVALUATED);
 
-        let validacion = validar_paquete(&paquete).unwrap();
+        let validacion = validate_package(&package).unwrap();
         println!(
-            "validar_paquete: válido={} errores={:?}",
+            "validate_package: valid={} errors={:?}",
             validacion.valid, validacion.errors
         );
         assert!(validacion.valid);
-        println!("listado final: {:?}", nombres(&paquete));
-        println!("ejercicio SAI-017 completo en {}", paquete.display());
+        println!("final listing: {:?}", nombres(&package));
+        println!("SAI-017 exercise complete at {}", package.display());
     }
 }
