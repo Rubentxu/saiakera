@@ -1838,7 +1838,7 @@ pub fn write_viewer(
             .collect(),
         samples: samples.clone(),
     };
-    let (head, tail) = include_str!("recibida.html")
+    let (head, tail) = include_str!("received.html")
         .split_once("/*PAYLOAD*/")
         .ok_or_else(|| io_err("The viewer template lacks the data marker"))?;
     // No partial results (SAI-040): the viewer is written to a temporary file
