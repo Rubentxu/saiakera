@@ -79,15 +79,18 @@ SLSA provenance claim. Do not upgrade either claim in words.
 
 ## Verified candidate (local, unpublished)
 
-Built at revision `783ef3cc927df8d7a97bde8a97b9795aa9ece6ba`
+Built at revision `f91cbba312d405c2bfb0b12a628713bcee05a6fd`
 (product sources unchanged since `f126d92`; the intervening
-commits add only packaging machinery):
+commits add only packaging machinery, this distribution
+document and one manual install paragraph — all packaged
+inputs are those of `f91cbba`, and the only later change is
+this corrections paragraph in a file that is not packaged):
 
 - Archive: `saiakera-0.1.0-x86_64-unknown-linux-gnu.tar.gz`,
-  2,596,831 bytes,
-  sha256 `9c585a466e51120eb14269a05048d70a179902b8f534a13ac1b4b494d20ba8ed`.
+  2,596,996 bytes,
+  sha256 `0efded020a006e8b66807e956e323131af86aba2f7665ce1393f2bb71c0b51f0`.
 - Binary inside: 7,152,792 bytes, sha256
-  `d04588d863a6db9074cc5f3ba34b72704d8ddad55f91f12ec1fc0a93909b9a26`.
+  `d63dfbd558739f421713181e674aef62cb5550af9e5b1355b824dbc644e0f2d8`.
 - Reproducible: a second packaging run at the same HEAD produced
   the identical archive sha256.
 - Rollback fixture (older build at `f126d92…`): archive sha256
