@@ -26,6 +26,10 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export CARGO_TARGET_DIR="$PWD/target"
+# cc escribe .s temporales en $TMPDIR: con /tmp lleno la compilación fría
+# muere aunque el target tenga sitio. Todo temporal vive en el target.
+mkdir -p "$CARGO_TARGET_DIR/.tmp"
+export TMPDIR="$CARGO_TARGET_DIR/.tmp"
 BIN="$CARGO_TARGET_DIR/release/saiakera"
 TMP="$CARGO_TARGET_DIR/.gates-tmp-$$"
 mkdir -p "$TMP"
@@ -127,7 +131,7 @@ g0() {
     frio=$(es_frio debug)
     t0=$(ahora_ns)
     gate_fallo=0
-    run_step g0 - cargo fmt --locked -- --check || true
+    run_step g0 - cargo fmt -- --check || true
     if [ "$gate_fallo" -eq 0 ]; then
         run_step g0 debug cargo clippy --locked --all-targets -- -D warnings || true
     fi
