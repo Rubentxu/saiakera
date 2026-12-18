@@ -1,9 +1,9 @@
-//! Montaje de planos sobre un mundo compartido.
+//! Assembly of shots over a shared world.
 //!
-//! Una película declara sus planos en orden de salida. Cada plano lleva su
-//! intervalo [inicio, fin), su origen en el reloj del mundo y su cámara. La
-//! cámara puede cambiar al cortar; el mundo no se reinicia: el sujeto sigue
-//! el reloj del mundo y solo la cámara cambia de plano.
+//! A film declares its shots in output order. Each shot carries its interval
+//! [start, end), its origin on the world clock and its camera. The camera
+//! may change at a cut; the world does not restart: the subject follows the
+//! world clock and only the camera changes per shot.
 use crate::planner::{
     CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, CutVerdict, Diagnostic, Displacement,
     Measurement, Occlusion, assess_cut, failure_at, measure_view,
@@ -19,52 +19,52 @@ use std::fmt;
 use std::fs;
 use std::ops::Deref;
 
-/// Identificador del esquema de la película.
+/// Identifier of the film schema.
 pub const SCHEMA: &str = "saiakera.film.v1";
 
-/// La película no se puede leer o no cumple el contrato.
+/// The film cannot be read or does not meet the contract.
 pub const INVALID_SCENE: &str = "invalid_scene";
-/// Los argumentos del comando no son utilizables.
+/// The command arguments are not usable.
 pub const INVALID_ARGUMENT: &str = "invalid_argument";
-/// El fotograma pedido está fuera del montaje.
+/// The requested frame is outside the assembly.
 pub const FRAME_OUT_OF_RANGE: &str = "frame_out_of_range";
-/// Hay un hueco entre planos del montaje.
+/// There is a gap between assembly shots.
 pub const GAP_IN_TIMELINE: &str = "gap_in_timeline";
-/// Dos planos del montaje se solapan.
+/// Two assembly shots overlap.
 pub const OVERLAPPING_SHOTS: &str = "overlapping_shots";
-/// Un identificador de plano está repetido.
+/// A shot identifier is repeated.
 pub const DUPLICATE_SHOT_ID: &str = "duplicate_shot_id";
-/// Una referencia (sujeto o plano) no existe en la película.
+/// A reference (subject or shot) does not exist in the film.
 pub const UNKNOWN_REFERENCE: &str = "unknown_reference";
-/// Un intervalo de regla no tiene fotogramas en la toma.
+/// A rule interval has no frames in the take.
 pub const EMPTY_INTERVAL: &str = "empty_interval";
-/// Un evento cae fuera de la toma: el montaje, el mundo o el plano declarado.
+/// An event falls outside the take: assembly, world or declared shot.
 pub const EVENT_OUT_OF_RANGE: &str = "event_out_of_range";
-/// Un identificador de evento está repetido.
+/// An event identifier is repeated.
 pub const DUPLICATE_EVENT_ID: &str = "duplicate_event_id";
-/// Sujeto estable de Puerto: la sonda.
+/// Stable subject of Puerto: the probe.
 pub const PROBE_SUBJECT: &str = "probe";
-/// El parche de reparación pertenece a otra revisión de la película.
+/// The repair patch belongs to another film revision.
 pub const STALE_REVISION: &str = "stale_revision";
-/// El parche apunta a un plano distinto del autorizado para reparar.
+/// The patch points at a shot different from the authorized-to-repair one.
 pub const UNAUTHORIZED_SHOT: &str = "unauthorized_shot";
-/// El final de cámara del parche no está en la lista autorizada.
+/// The patch camera end is not in the authorized list.
 pub const END_NOT_ALLOWED: &str = "end_not_allowed";
-/// El parche no es un parche de reparación legible o toca campos ajenos.
+/// The patch is not a readable repair patch or touches foreign fields.
 pub const INVALID_PATCH: &str = "invalid_patch";
-/// Única propiedad reparable de un plano: su cámara. Ni el plano anterior,
-/// ni el reloj (intervalo u origen en el mundo), ni las reglas, los
-/// acontecimientos o la regla de continuidad se pueden tocar por un parche.
+/// Sole repairable property of a shot: its camera. Neither the previous shot,
+/// nor the clock (interval or world origin), nor the rules, events or continuity
+/// rule can be touched by a patch.
 pub const AUTHORIZED_PROPERTY: &str = "camera_end_cm";
-/// La tasa de fotogramas declarada es nula o está fuera de presupuesto.
+/// The declared frame rate is zero or out of budget.
 pub const INVALID_FRAME_RATE: &str = "invalid_frame_rate";
-/// Un rango supera el presupuesto de fotogramas antes de reservar recursos.
+/// A range exceeds the frame budget before reserving resources.
 pub const FRAME_BUDGET_EXCEEDED: &str = "frame_budget_exceeded";
-/// Presupuesto de fotogramas del montaje completo.
+/// Frame budget of the full assembly.
 pub const MAX_FRAMES: u32 = 1_000_000;
-/// Presupuesto de planos del montaje.
+/// Shot budget of the assembly.
 pub const MAX_SHOTS: usize = 64;
-/// Presupuesto de cada componente de la tasa racional.
+/// Budget of each rational-rate component.
 pub const MAX_RATE_COMPONENT: u32 = 1_000_000;
 
 fn default_subject() -> ActorId {
@@ -79,7 +79,7 @@ fn is_zero(value: &u16) -> bool {
     *value == 0
 }
 
-/// Máximo común divisor por Euclides, para reducir fracciones exactas.
+/// Greatest common divisor by Euclid, to reduce exact fractions.
 fn gcd(mut a: u128, mut b: u128) -> u128 {
     while b != 0 {
         let r = a % b;
@@ -89,14 +89,14 @@ fn gcd(mut a: u128, mut b: u128) -> u128 {
     a
 }
 
-/// Nuevos tipos de identificador por concepto (SAI-043).
+/// New identifier types per concept (SAI-043).
 ///
-/// En v1 todos eran `String` pelado: el tipo no impedía entregar el
-/// identificador de una película donde iba el de un plano, ni el de
-/// una toma donde iba el de un actor. Cada envoltura es transparente
-/// en serde (`#[serde(transparent)]` sobre `String`) y en el esquema
-/// JSON (delega en el esquema de `String` en línea), así que los
-/// documentos v1 se leen y se escriben byte a byte igual. La
+/// In v1 all were bare `String`: the type did not prevent delivering a film
+/// identifier where a shot's was expected, nor a take's where an actor's was.
+/// Each wrapper is transparent in serde (`#[serde(transparent)]` over `String`)
+/// and in the JSON schema (delegates to `String`'s schema inline), so v1 documents
+/// read and write byte-for-byte equally. Shape validation stays in
+/// [`Film::validate`] / `takes::valid_take_id`: wrapping does not validate, it distinguishes.
 /// validación de forma sigue en [`Film::validate`] /
 /// `takes::valid_take_id`: envolver no valida, distingue.
 macro_rules! id_newtype {
@@ -119,15 +119,15 @@ macro_rules! id_newtype {
             }
         }
         impl $name {
-            /// Construye el identificador desde cualquier texto.
+            /// Builds the identifier from any text.
             pub fn new(value: impl Into<String>) -> Self {
                 Self(value.into())
             }
-            /// El texto del identificador.
+            /// The text of the identifier.
             pub fn as_str(&self) -> &str {
                 &self.0
             }
-            /// El texto del identificador, consumiendo el envoltorio.
+            /// The text of the identifier, consuming the wrapper.
             pub fn into_string(self) -> String {
                 self.0
             }
@@ -213,7 +213,7 @@ macro_rules! id_newtype {
 
 id_newtype!(
     FilmId,
-    "Identificador de la película (campo `film` v1): nombra el montaje completo, no un plano ni una toma."
+    "Identifier of the film (v1 `film` field): names the whole assembly, not a shot nor a take."
 );
 id_newtype!(
     ActorId,
@@ -221,23 +221,23 @@ id_newtype!(
 );
 id_newtype!(
     ShotId,
-    "Identificador de plano del montaje (campo `id` de cada `Shot`): único entre los planos de una película."
+    "Identifier of an assembly shot (`id` field of each `Shot`): unique among a film's shots."
 );
 id_newtype!(
     EventId,
-    "Identificador de acontecimiento de la película (campo `id` de `FilmEvent`): único entre los eventos declarados."
+    "Identifier of a film event (`id` field of `FilmEvent`): unique among declared events."
 );
 id_newtype!(
     TakeId,
-    "Identificador de toma del almacén (SAI-008): Blake3 del contenido, 64 hex minúsculas; nombra un fichero inmutable de `tomas`, no un plano."
+    "Identifier of a store take (SAI-008): Blake3 of the content, 64 lowercase hex; names an immutable file of `takes`, not a shot."
 );
 
-/// Posición de fotograma en un reloj concreto (SAI-043).
+/// Frame position on a concrete clock (SAI-043).
 ///
-/// En v1 los tres relojes eran `u32` pelado e intercambiables por
-/// error: el fotograma de montaje (salida), el del mundo (acción
-/// compartida) y el local (dentro del plano) se distinguen ahora por
-/// tipo. Transparentes en serde sobre `u32` y en el esquema JSON en
+/// In v1 the three clocks were bare interchangeable `u32` by mistake: the
+/// assembly (output) frame, the world (shared action) one and the local (inside
+/// the shot) one are now distinguished by type. Transparent in serde over `u32`
+/// and in the inline JSON schema, like the identifiers.
 /// línea, como los identificadores.
 macro_rules! frame_newtype {
     ($name:ident, $doc:literal) => {
@@ -269,7 +269,7 @@ macro_rules! frame_newtype {
             }
         }
         impl $name {
-            /// El índice entero del fotograma en su reloj.
+            /// The integer index of the frame on its clock.
             pub fn get(self) -> u32 {
                 self.0
             }
@@ -299,50 +299,49 @@ macro_rules! frame_newtype {
 
 frame_newtype!(
     MontageFrame,
-    "Fotograma del montaje de salida (reloj global de pantalla): el índice que cuentan `frame`, `start` y `end` de un plano."
+    "Frame of the output assembly (global screen clock): the index counted by a shot's `frame`, `start` and `end`."
 );
 frame_newtype!(
     WorldFrame,
-    "Fotograma del reloj del mundo (reloj global de la acción): el índice del que cuelga `world_origin` y lo que la acción muestra sin reiniciarse al cortar."
+    "Frame of the world clock (global action clock): the index `world_origin` hangs from and what the action shows without restarting at cuts."
 );
 frame_newtype!(
     LocalFrame,
-    "Fotograma dentro del plano (reloj local): 0 en el primer fotograma del plano y `len - 1` en el último; es el que mueve la cámara de ese plano."
+    "Frame inside the shot (local clock): 0 at the shot's first frame and `len - 1` at the last; it is what moves that shot's camera."
 );
 
-/// Intervalo semiabierto `[start, end)` de fotogramas en un reloj:
-/// `end` es el primer fotograma fuera del intervalo, como en
+/// Half-open interval `[start, end)` of frames on a clock: `end` is the first
+/// frame outside the interval, as in `Shot.start`/`Shot.end` and in `FilmRules` windows.
 /// `Shot.start`/`Shot.end` y en las ventanas de `FilmRules`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FrameInterval {
-    /// Primer fotograma dentro del intervalo (incluido).
+    /// First frame inside the interval (included).
     pub start: u32,
-    /// Primer fotograma fuera del intervalo (excluido).
+    /// First frame outside the interval (excluded).
     pub end: u32,
 }
 impl FrameInterval {
-    /// Fotogramas del intervalo: `end - start` (0 si está vacío).
+    /// Frames of the interval: `end - start` (0 if empty).
     pub fn len(self) -> u32 {
         self.end.saturating_sub(self.start)
     }
-    /// Si el intervalo no contiene ningún fotograma.
+    /// Whether the interval contains no frame.
     pub fn is_empty(self) -> bool {
         self.len() == 0
     }
-    /// Si `frame` cae dentro: `start <= frame < end`.
+    /// Whether `frame` falls inside: `start <= frame < end`.
     pub fn contains(self, frame: u32) -> bool {
         frame >= self.start && frame < self.end
     }
 }
 
-/// Tasa de fotogramas racional exacta, en fotogramas por segundo.
+/// Exact rational frame rate, in frames per second.
 ///
-/// Es la superficie nueva de reloj: `24000/1001` se guarda y se lee sin
-/// pasar por un entero ni por un flotante. El `fps` entero de v1 sigue
-/// declarando la aproximación entera para las superficies que aún lo
-/// consumen (`guide`, la vista de escena); cuando `frame_rate` está
-/// presente, manda en todos los tiempos del montaje.
+/// It is the new clock surface: `24000/1001` is stored and read without going
+/// through an integer nor a float. V1's whole `fps` still declares the whole
+/// approximation for surfaces still consuming it (`guide`, the scene view); when
+/// `frame_rate` is present, it rules in all assembly times.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FrameRate {
@@ -350,8 +349,8 @@ pub struct FrameRate {
     pub denominator: u32,
 }
 impl FrameRate {
-    /// Segundos exactos que ocupa `frame` fotogramas a esta tasa,
-    /// reducidos a fracción. Sin flotantes: el producto cabe en `u128`
+    /// Exact seconds occupied by `frame` frames at this rate, reduced to a fraction.
+    /// No floats: the product fits in `u128` for every `u64` frame and in-budget components.
     /// para todo fotograma `u64` y componentes dentro de presupuesto.
     pub fn time_at(self, frame: u64) -> TimeFraction {
         let num = u128::from(self.denominator) * u128::from(frame);
@@ -365,28 +364,28 @@ impl FrameRate {
     }
 }
 
-/// Instante exacto en segundos, como fracción reducida `numerador /
-/// denominador`. El inicio del fotograma `n` es `n` veces el periodo:
-/// a `24000/1001`, el fotograma 24000 empieza en `1001/1` segundos.
+/// Exact instant in seconds, as a reduced fraction `numerator / denominator`.
+/// The start of frame `n` is `n` times the period: at `24000/1001`, frame 24000
+/// starts at `1001/1` seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct TimeFraction {
     pub numerator: u128,
     pub denominator: u64,
 }
 impl TimeFraction {
-    /// Valor en segundos como flotante, para el campo heredado de v1
-    /// y para alimentar la vista; nunca para comprobar tiempos.
+    /// Value in seconds as float, for the inherited v1 field and to feed the view;
+    /// never to check times.
     pub fn to_f64(self) -> f64 {
         self.numerator as f64 / self.denominator.max(1) as f64
     }
 }
 
-/// Error de la película con código estable para el cliente.
+/// Film error with stable client code.
 #[derive(Debug, Clone)]
 pub struct FilmError {
-    /// Código estable, legible sin interpretar texto humano.
+    /// Stable code, readable without interpreting human text.
     pub code: &'static str,
-    /// Explicación para la persona que lee el error.
+    /// Explanation for the person reading the error.
     pub message: String,
 }
 impl FilmError {
@@ -424,136 +423,135 @@ impl Serialize for FilmError {
     }
 }
 
-/// Una película: planos en orden sobre un mundo compartido.
+/// A film: shots in order over a shared world.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Film {
     pub version: u8,
-    /// Identificador de la película.
+    /// Identifier of the film.
     pub film: FilmId,
-    /// Fotogramas por segundo del montaje, superficie v1.
+    /// Frames per second of the assembly, v1 surface.
     ///
-    /// Las entradas actuales lo declaran entero y siguen siendo
-    /// válidas tal cual. Una entrada con `frame_rate` puede omitirlo
-    /// (vale 0 y no se serializa) o declarar la aproximación entera
-    /// que las superficies v1 (`guide`, vista) siguen consumiendo; en
-    /// ese caso la tasa racional manda en los tiempos del montaje.
+    /// Current inputs declare it whole and stay valid as is. An input with
+    /// `frame_rate` may omit it (worth 0 and not serialized) or declare the whole
+    /// approximation v1 surfaces (`guide`, view) still consume; in that case the
+    /// rational rate rules over assembly times.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub fps: u16,
-    /// Tasa de fotogramas racional exacta, si se declara.
+    /// Exact rational frame rate, if declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_rate: Option<FrameRate>,
-    /// Planos del montaje, en orden de salida.
+    /// Shots of the assembly, in output order.
     pub shots: Vec<Shot>,
-    /// Sujeto estable de las reglas y los eventos. En Puerto, la sonda.
+    /// Stable subject of rules and events. In Puerto, the probe.
     #[serde(default = "default_subject")]
     pub subject: ActorId,
-    /// Reglas de visibilidad de Puerto sobre el montaje, si se declaran.
+    /// Puerto visibility rules over the assembly, if declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<FilmRules>,
-    /// Acontecimientos anclados a un reloj identificado, si se declaran.
+    /// Events anchored to an identified clock, if declared.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<FilmEvent>,
-    /// Conservación del sentido del movimiento en los cortes, si se pide.
+    /// Preservation of movement sense across cuts, if requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuity: Option<ContinuityRule>,
 }
 
-/// Reloj al que pertenece una regla o un acontecimiento.
+/// Clock a rule or event belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Clock {
-    /// Tiempo de la acción en el mundo. Mover un corte no desplaza el instante.
+    /// Time of the action in the world. Moving a cut does not shift the instant.
     World,
-    /// Fotograma del montaje de salida. Mover un corte sí lo desplaza en el mundo.
+    /// Frame of the output assembly. Moving a cut does shift it in the world.
     Montage,
 }
 
-/// Reglas de visibilidad de Puerto sobre el montaje completo.
+/// Puerto visibility rules over the full assembly.
 ///
-/// La ventana oculta es `[0, keep_hidden_until)` y la de revelación,
-/// `[show_from, ...)`, ambas en el reloj declarado. La nota estética, si
-/// existe, se conserva en el informe y no altera el veredicto geométrico.
+/// The hidden window is `[0, keep_hidden_until)` and the reveal one,
+/// `[show_from, ...)`, both on the declared clock. The aesthetic note, if any,
+/// is kept in the report and does not alter the geometric verdict.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FilmRules {
-    /// Reloj en el que se expresan las ventanas.
+    /// Clock windows are expressed on.
     pub clock: Clock,
-    /// Fin exclusivo de la ventana oculta, en el reloj declarado.
+    /// Exclusive end of the hidden window, on the declared clock.
     pub keep_hidden_until: u32,
-    /// Visibilidad máxima tolerada en la ventana oculta, en porcentaje.
+    /// Maximum tolerated visibility in the hidden window, as a percentage.
     pub max_visible_before_pct: u8,
-    /// Primer fotograma de la revelación, en el reloj declarado.
+    /// First frame of the reveal, on the declared clock.
     pub show_from: u32,
-    /// Visibilidad mínima exigida en la revelación, en porcentaje.
+    /// Minimum required visibility in the reveal, as a percentage.
     pub min_visible_pct: u8,
-    /// Ocupación mínima de pantalla en la revelación, en porcentaje.
+    /// Minimum screen occupation in the reveal, as a percentage.
     pub min_screen_pct: u8,
-    /// Nota estética libre: no cambia el veredicto geométrico.
+    /// Free aesthetic note: does not change the geometric verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 
-/// Conservación de la dirección del movimiento a través de los cortes.
+/// Preservation of movement direction across cuts.
 ///
-/// El sentido se comprueba comparando los desplazamientos internos de
-/// los planos vecinos: el salto de encuadre del corte no cuenta. Solo
-/// se exige si `preserve_direction` es verdadero; en caso contrario el
-/// informe mide el sentido pero permite el mismo corte, sin juzgar si
+/// The sense is checked comparing neighboring shots' internal displacements:
+/// the cut's framing jump does not count. Only required if `preserve_direction`
+/// is true; otherwise the report measures the sense but allows the same cut,
+/// without judging whether an intentional jump is artistic.
 /// un salto intencional es artístico.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContinuityRule {
-    /// Si se pide conservar el sentido del movimiento en los cortes.
+    /// Whether keeping movement sense across cuts is requested.
     pub preserve_direction: bool,
-    /// Desplazamiento mínimo comprobable, en píxeles del fotograma.
+    /// Minimum checkable displacement, in frame pixels.
     #[serde(default = "default_min_displacement_px")]
     pub min_displacement_px: f32,
 }
 
-/// Acontecimiento vinculado a un reloj identificado y a un sujeto estable.
+/// Event bound to an identified clock and a stable subject.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FilmEvent {
-    /// Identificador único del acontecimiento.
+    /// Unique identifier of the event.
     pub id: EventId,
-    /// Reloj al que pertenece el instante.
+    /// Clock the instant belongs to.
     pub clock: Clock,
-    /// Instante en el reloj declarado: fotograma de mundo o de montaje.
+    /// Instant on the declared clock: world or assembly frame.
     pub at: u32,
-    /// Sujeto estable al que se refiere; debe ser el de la película.
+    /// Stable subject it refers to; must be the film's.
     pub subject: ActorId,
-    /// Plano al que se acota el acontecimiento, si se declara.
+    /// Shot the event is bound to, if declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shot: Option<ShotId>,
-    /// Nota estética libre: no cambia el veredicto geométrico.
+    /// Free aesthetic note: does not change the geometric verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 
-/// Un plano del montaje.
+/// A shot of the assembly.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Shot {
-    /// Identificador único del plano.
+    /// Unique identifier of the shot.
     pub id: ShotId,
-    /// Primer fotograma del plano en el montaje.
+    /// First frame of the shot in the assembly.
     pub start: u32,
-    /// Último fotograma del plano en el montaje, exclusivo.
+    /// Last frame of the shot in the assembly, exclusive.
     pub end: u32,
-    /// Fotograma del mundo en el que arranca el plano.
+    /// World frame where the shot starts.
     pub world_origin: u32,
-    /// Recorrido final de la cámara del plano, en centímetros.
+    /// Final travel of the shot's camera, in centimeters.
     pub camera_end_cm: u16,
 }
 
 impl Shot {
-    /// Fotogramas del plano: `end - start` en el montaje.
+    /// Frames of the shot: `end - start` in the assembly.
     pub fn frame_count(&self) -> u32 {
         self.end.saturating_sub(self.start)
     }
 
-    /// Intervalo del plano en el reloj del montaje, `[start, end)`.
+    /// Interval of the shot on the assembly clock, `[start, end)`.
     pub fn montage_interval(&self) -> FrameInterval {
         FrameInterval {
             start: self.start,
@@ -561,7 +559,7 @@ impl Shot {
         }
     }
 
-    /// Intervalo del plano en el reloj del mundo,
+    /// Interval of the shot on the world clock, `[world_origin, world_origin + frame_count)`.
     /// `[world_origin, world_origin + frame_count)`.
     pub fn world_interval(&self) -> FrameInterval {
         FrameInterval {
@@ -570,48 +568,47 @@ impl Shot {
         }
     }
 
-    /// Si un fotograma de montaje pertenece a este plano.
+    /// Whether an assembly frame belongs to this shot.
     pub fn contains_montage(&self, frame: MontageFrame) -> bool {
         self.montage_interval().contains(frame.get())
     }
 
-    /// Fotograma local de un fotograma de montaje del plano, si cae
-    /// dentro de `[start, end)`: la inversa desplaza por `start`.
+    /// Local frame of an assembly frame of the shot, if it falls inside
+    /// `[start, end)`: the inverse shifts by `start`.
     pub fn local_of_montage(&self, frame: MontageFrame) -> Option<LocalFrame> {
         self.contains_montage(frame)
             .then(|| LocalFrame(frame.get() - self.start))
     }
 
-    /// Fotograma de montaje de un fotograma local del plano, si es
-    /// `< frame_count`: la inversa de [`Shot::local_of_montage`].
+    /// Assembly frame of a local frame of the shot, if `< frame_count`: the inverse
+    /// of [`Shot::local_of_montage`].
     pub fn montage_of_local(&self, local: LocalFrame) -> Option<MontageFrame> {
         (local.get() < self.frame_count()).then(|| MontageFrame(self.start + local.get()))
     }
 
-    /// Fotograma del mundo de un fotograma local del plano, si es
+    /// World frame of a local frame of the shot, if `< frame_count`: shifts by `world_origin`.
     /// `< frame_count`: desplaza por `world_origin`.
     pub fn world_of_local(&self, local: LocalFrame) -> Option<WorldFrame> {
         (local.get() < self.frame_count()).then(|| WorldFrame(self.world_origin + local.get()))
     }
 
-    /// Fotograma local de un fotograma del mundo que cae en el
-    /// intervalo del plano en el mundo, si cae.
+    /// Local frame of a world frame falling in the shot's world interval, if it falls.
     pub fn local_of_world(&self, world: WorldFrame) -> Option<LocalFrame> {
         self.world_interval()
             .contains(world.get())
             .then(|| LocalFrame(world.get() - self.world_origin))
     }
 
-    /// Fotograma de montaje de un fotograma del mundo del plano, si
-    /// cae en su intervalo del mundo: compone las dos anteriores.
+    /// Assembly frame of a world frame of the shot, if it falls in its world interval:
+    /// composes the two previous ones.
     pub fn montage_of_world(&self, world: WorldFrame) -> Option<MontageFrame> {
         self.local_of_world(world)
             .and_then(|local| self.montage_of_local(local))
     }
 
-    /// Recorrido final de la cámara en metros del mundo: la
-    /// conversión cm→m de [`Centimeter::to_meters`] sobre el campo
-    /// declarado en centímetros. Superficie de la librería: el
+    /// Final travel of the camera in world meters: the cm→m conversion of
+    /// [`Centimeter::to_meters`] over the field declared in centimeters. Library surface:
+    /// the binary still declares and compares v1's whole cm integer.
     /// binario sigue declarando y comparando el entero en cm de v1.
     #[allow(dead_code)]
     pub fn camera_end_m(&self) -> f32 {
@@ -619,7 +616,7 @@ impl Shot {
     }
 }
 
-/// Posición en el espacio.
+/// Position in space.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
 pub struct Point {
     pub x: f32,
@@ -636,18 +633,18 @@ impl From<Vec3> for Point {
     }
 }
 
-/// Medida geométrica del sujeto en un fotograma del montaje.
+/// Geometric measure of the subject in an assembly frame.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct ShotMeasurement {
-    /// Píxeles del sujeto dentro del fotograma.
+    /// Subject pixels inside the frame.
     pub isolated_px: u32,
-    /// Píxeles del sujeto que se ven.
+    /// Subject pixels that are seen.
     pub visible_px: u32,
-    /// Si el sujeto toca el borde del encuadre.
+    /// Whether the subject touches the framing edge.
     pub clipped: bool,
-    /// Estado geométrico del sujeto en el fotograma.
+    /// Geometric state of the subject in the frame.
     pub diagnostic: Diagnostic,
-    /// Qué tapa al sujeto en el fotograma, si algo lo tapa.
+    /// What covers the subject in the frame, if anything covers it.
     pub occlusion: Option<Occlusion>,
 }
 impl From<Measurement> for ShotMeasurement {
@@ -662,62 +659,62 @@ impl From<Measurement> for ShotMeasurement {
     }
 }
 
-/// Consulta de un fotograma del montage.
+/// Query of an assembly frame.
 #[derive(Clone, Debug, Serialize)]
 pub struct FrameQuery {
-    /// Identificador del esquema de la consulta.
+    /// Identifier of the query schema.
     pub schema: &'static str,
-    /// Identificador de la película.
+    /// Identifier of the film.
     pub film: FilmId,
-    /// Fotogramas por segundo del montaje, superficie v1.
+    /// Frames per second of the assembly, v1 surface.
     pub fps: u16,
-    /// Tasa racional efectiva del montaje.
+    /// Effective rational rate of the assembly.
     pub frame_rate: FrameRate,
-    /// Plano al que pertenece el fotograma.
+    /// Shot the frame belongs to.
     pub shot: ShotId,
-    /// Fotograma dentro del plano.
+    /// Frame inside the shot.
     pub local_frame: u32,
-    /// Fotograma del mundo.
+    /// World frame.
     pub world_frame: u32,
-    /// Instante exacto de inicio del fotograma en el montaje.
+    /// Exact start instant of the frame in the assembly.
     pub montage_time: TimeFraction,
-    /// Instante exacto del mundo correspondiente a este fotograma.
+    /// Exact world instant corresponding to this frame.
     pub world_time_fraction: TimeFraction,
-    /// Tiempo del mundo, en segundos.
+    /// World time, in seconds.
     pub world_time: f64,
-    /// Recorrido final de la cámara del plano, en centímetros.
+    /// Final travel of the shot's camera, in centimeters.
     pub camera_end_cm: u16,
-    /// Posición de la cámara.
+    /// Position of the camera.
     pub eye: Point,
-    /// Posición del sujeto en el mundo.
+    /// Position of the subject in the world.
     pub probe: Point,
-    /// Medida del sujeto en este fotograma.
+    /// Measure of the subject in this frame.
     pub measurement: ShotMeasurement,
-    /// Motivo de fallo bajo las reglas declaradas, si el fotograma incumple.
-    /// Sin reglas declaradas el campo se omite, como en la lectura de SAI-001.
+    /// Failure reason under declared rules, if the frame fails.
+    /// With no declared rules the field is omitted, as in the SAI-001 reading.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<&'static str>,
 }
 
-/// Plano del montaje, con su intervalo y su origen en el mundo.
+/// Shot of the assembly, with its interval and world origin.
 #[derive(Clone, Debug, Serialize)]
 pub struct ShotInfo {
     pub id: ShotId,
-    /// Primer fotograma del plano en el montaje.
+    /// First frame of the shot in the assembly.
     pub start: u32,
-    /// Último fotograma del plano en el montaje, exclusivo.
+    /// Last frame of the shot in the assembly, exclusive.
     pub end: u32,
-    /// Fotogramas del plano.
+    /// Frames of the shot.
     pub frames: u32,
-    /// Instante exacto de inicio del plano en el montaje.
+    /// Exact start instant of the shot in the assembly.
     pub start_time: TimeFraction,
-    /// Instante exacto de fin del plano en el montaje, exclusivo.
+    /// Exact end instant of the shot in the assembly, exclusive.
     pub end_time: TimeFraction,
-    /// Fotograma del mundo en el que arranca el plano.
+    /// World frame where the shot starts.
     pub world_origin: u32,
-    /// Fotograma del mundo en el que termina el plano, exclusivo.
+    /// World frame where the shot ends, exclusive.
     pub world_end: u32,
-    /// Recorrido final de la cámara del plano, en centímetros.
+    /// Final travel of the shot's camera, in centimeters.
     pub camera_end_cm: u16,
 }
 impl ShotInfo {
@@ -736,161 +733,161 @@ impl ShotInfo {
     }
 }
 
-/// Corte entre dos planos: el último fotograma del anterior y el primero del
-/// siguiente, con el mismo reloj.
+/// Cut between two shots: the last frame of the previous and the first of the
+/// next, with the same clock.
 #[derive(Clone, Debug, Serialize)]
 pub struct Cut {
-    /// Identificador del plano anterior.
+    /// Identifier of the previous shot.
     pub from: ShotId,
-    /// Identificador del plano siguiente.
+    /// Identifier of the next shot.
     pub to: ShotId,
-    /// Último fotograma del plano anterior.
+    /// Last frame of the previous shot.
     pub before: FrameQuery,
-    /// Primer fotograma del plano siguiente.
+    /// First frame of the next shot.
     pub after: FrameQuery,
 }
 
-/// Primer incumplimiento de las reglas, con sus tres coordenadas.
+/// First breach of the rules, with its three coordinates.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct FailurePoint {
-    /// Fotograma del montaje.
+    /// Assembly frame.
     pub montage_frame: u32,
-    /// Plano del fotograma.
+    /// Shot of the frame.
     pub shot: ShotId,
-    /// Fotograma dentro del plano.
+    /// Frame inside the shot.
     pub local_frame: u32,
-    /// Fotograma del mundo.
+    /// World frame.
     pub world_frame: u32,
-    /// Motivo del incumplimiento.
+    /// Reason of the breach.
     pub reason: &'static str,
 }
 
-/// Primer fotograma de cada plano que entra en la ventana de revelación.
+/// First frame of each shot entering the reveal window.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct RevealStart {
-    /// Fotograma del montaje.
+    /// Assembly frame.
     pub montage_frame: u32,
-    /// Plano que entra en la revelación.
+    /// Shot entering the reveal.
     pub shot: ShotId,
-    /// Fotograma dentro del plano.
+    /// Frame inside the shot.
     pub local_frame: u32,
-    /// Fotograma del mundo.
+    /// World frame.
     pub world_frame: u32,
 }
 
-/// Verdict geométrico del montaje bajo las reglas declaradas.
+/// Geometric verdict of the assembly under declared rules.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct FilmVerdict {
-    /// Reloj en el que se evaluaron las ventanas.
+    /// Clock windows were evaluated on.
     pub clock: Clock,
-    /// Sujeto estable evaluado.
+    /// Stable subject evaluated.
     pub subject: ActorId,
-    /// Si el montaje cumple todas las reglas.
+    /// Whether the assembly passes all rules.
     pub passed: bool,
-    /// Fotogramas del montaje que incumplen alguna regla.
+    /// Assembly frames breaching some rule.
     pub failed_frames: u32,
-    /// Primer fotograma que incumple, si existe.
+    /// First frame breaching, if any.
     pub first_failure: Option<FailurePoint>,
-    /// Visibilidad máxima en la ventana oculta, en porcentaje.
+    /// Maximum visibility in the hidden window, as a percentage.
     pub hidden_max_pct: f64,
-    /// Visibilidad mínima en la ventana de revelación, en porcentaje.
+    /// Minimum visibility in the reveal window, as a percentage.
     pub reveal_min_pct: f64,
-    /// Dónde empieza la revelación en cada plano que la alcanza.
+    /// Where the reveal starts in each shot reaching it.
     pub reveal_starts: Vec<RevealStart>,
 }
 
-/// Acontecimiento resuelto a sus coordenadas de montaje, plano y mundo.
+/// Event resolved to its assembly, shot and world coordinates.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct ResolvedEvent {
-    /// Identificador del acontecimiento.
+    /// Identifier of the event.
     pub id: EventId,
-    /// Reloj declarado.
+    /// Declared clock.
     pub clock: Clock,
-    /// Sujeto declarado.
+    /// Declared subject.
     pub subject: ActorId,
-    /// Instante declarado, en su reloj.
+    /// Declared instant, on its clock.
     pub declared_at: u32,
-    /// Fotograma del montaje (instante global de salida).
+    /// Assembly frame (global output instant).
     pub montage_frame: u32,
-    /// Plano al que pertenece el instante.
+    /// Shot the instant belongs to.
     pub shot: ShotId,
-    /// Fotograma dentro del plano (instante local).
+    /// Frame inside the shot (local instant).
     pub local_frame: u32,
-    /// Fotograma del mundo.
+    /// World frame.
     pub world_frame: u32,
-    /// Plano declarado como acotación, si existe.
+    /// Shot declared as bound, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub declared_shot: Option<ShotId>,
-    /// Nota estética declarada, si existe. No altera el veredicto.
+    /// Declared aesthetic note, if any. Does not alter the verdict.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 
-/// Informe del montaje.
+/// Report of the assembly.
 #[derive(Clone, Debug, Serialize)]
 pub struct FilmReport {
-    /// Identificador del esquema de la película.
+    /// Identifier of the film schema.
     pub schema: &'static str,
-    /// Identificador de la película.
+    /// Identifier of the film.
     pub film: FilmId,
-    /// Fotogramas por segundo del montaje, superficie v1.
+    /// Frames per second of the assembly, v1 surface.
     pub fps: u16,
-    /// Tasa racional efectiva del montaje.
+    /// Effective rational rate of the assembly.
     pub frame_rate: FrameRate,
-    /// Fotogramas del montaje.
+    /// Frames of the assembly.
     pub frames: u32,
-    /// Duración exacta del montaje, en segundos fraccionarios.
+    /// Exact duration of the assembly, in fractional seconds.
     pub duration: TimeFraction,
-    /// Planos del montaje, en orden de salida.
+    /// Shots of the assembly, in output order.
     pub shots: Vec<ShotInfo>,
-    /// Cortes entre planos, con la consulta de sus dos lados.
+    /// Cuts between shots, with the query of both their sides.
     pub cuts: Vec<Cut>,
-    /// Continuidad del movimiento en cada corte, si se declaró la regla.
-    /// Va en el mismo orden que `cuts`.
+    /// Movement continuity at each cut, if the rule was declared. In the same
+    /// order as `cuts`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub continuity: Vec<CutContinuity>,
-    /// Reglas declaradas, si existen.
+    /// Declared rules, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rules: Option<FilmRules>,
-    /// Verdict geométrico, si hay reglas declaradas.
+    /// Geometric verdict, if rules are declared.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<FilmVerdict>,
-    /// Acontecimientos resueltos, si se declararon.
+    /// Resolved events, if declared.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<ResolvedEvent>,
 }
 
-/// Ubicación de un fotograma del montaje.
+/// Location of an assembly frame.
 #[derive(Clone, Debug)]
 pub struct Placement {
-    /// Plano al que pertenece el fotograma.
+    /// Shot the frame belongs to.
     pub shot: Shot,
-    /// Fotograma dentro del plano.
+    /// Frame inside the shot.
     pub local_frame: u32,
-    /// Fotograma del mundo.
+    /// World frame.
     pub world_frame: u32,
 }
-/// Los accesores tipados son superficie de la librería para
-/// consumidores externos (SAI-023); el binario sigue leyendo los
+/// Typed accessors are library surface for external consumers (SAI-023); the
+/// binary still reads v1's whole fields.
 /// campos enteros de v1.
 #[allow(dead_code)]
 impl Placement {
-    /// El mismo fotograma en el reloj del montaje (salida), tipado:
-    /// `start` del plano más el local.
+    /// The same frame on the assembly (output) clock, typed: the shot's `start`
+    /// plus the local one.
     pub fn montage(&self) -> MontageFrame {
         MontageFrame(self.shot.start + self.local_frame)
     }
-    /// El mismo fotograma en el reloj local del plano, tipado.
+    /// The same frame on the shot's local clock, typed.
     pub fn local(&self) -> LocalFrame {
         LocalFrame(self.local_frame)
     }
-    /// El mismo fotograma en el reloj del mundo, tipado.
+    /// The same frame on the world clock, typed.
     pub fn world(&self) -> WorldFrame {
         WorldFrame(self.world_frame)
     }
 }
 
-/// Instante localizado en las tres coordenadas.
+/// Instant located in its three coordinates.
 #[derive(Clone, Debug)]
 struct Instant {
     montage_frame: u32,
@@ -899,7 +896,7 @@ struct Instant {
     world_frame: u32,
 }
 
-/// Identificadores de plano y de película: los mismos límites que en v1.
+/// Shot and film identifiers: the same limits as in v1.
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 48
@@ -909,8 +906,8 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl Film {
-    /// Tasa efectiva del montaje: la racional declarada o, en su
-    /// defecto, el `fps` entero de v1 como fracción sobre 1.
+    /// Effective rate of the assembly: the declared rational or, failing that, v1's
+    /// whole `fps` as a fraction over 1.
     pub fn rate(&self) -> FrameRate {
         self.frame_rate.unwrap_or(FrameRate {
             numerator: u32::from(self.fps.max(1)),
@@ -918,37 +915,34 @@ impl Film {
         })
     }
 
-    /// Instante exacto de inicio del fotograma de montaje `frame`, en
-    /// segundos fraccionarios reducidos. Acepta índices grandes sin
-    /// pasar por la superficie `u16` de la vista: el fotograma 24000
+    /// Exact start instant of assembly frame `frame`, in reduced fractional seconds.
+    /// Accepts large indices without going through the view's `u16` surface: frame 24000
+    /// at `24000/1001` starts exactly at `1001` seconds.
     /// a `24000/1001` empieza exactamente en `1001` segundos.
     pub fn time_at_frame(&self, frame: u64) -> TimeFraction {
         self.rate().time_at(frame)
     }
 
-    /// Instante exacto de inicio del fotograma de mundo `frame`.
+    /// Exact start instant of world frame `frame`.
     pub fn time_at_world_frame(&self, frame: u64) -> TimeFraction {
         self.rate().time_at(frame)
     }
 
-    /// Duración exacta del montaje completo.
+    /// Exact duration of the full assembly.
     pub fn duration(&self) -> TimeFraction {
         self.time_at_frame(u64::from(self.frames()))
     }
 
-    /// Valida el montaje: orden de salida, huecos, solapes e identificadores.
+    /// Validates the assembly: output order, gaps, overlaps and identifiers.
     pub fn validate(&self) -> Result<(), FilmError> {
         if self.version != 1 {
             return Err(FilmError::new(
                 INVALID_SCENE,
-                "Solo se admite la versión 1 de la película",
+                "Only version 1 of the film is admitted",
             ));
         }
         if !valid_id(&self.film) {
-            return Err(FilmError::new(
-                INVALID_SCENE,
-                "Identificador de película incorrecto",
-            ));
+            return Err(FilmError::new(INVALID_SCENE, "Incorrect film identifier"));
         }
         if self.fps == 0 && self.frame_rate.is_none() {
             return Err(FilmError::new(
@@ -959,7 +953,7 @@ impl Film {
         if self.fps != 0 && !(1..=60).contains(&self.fps) {
             return Err(FilmError::new(
                 INVALID_SCENE,
-                format!("$.fps: frecuencia no válida: {} (1..=60)", self.fps),
+                format!("$.fps: invalid rate: {} (1..=60)", self.fps),
             ));
         }
         if let Some(rate) = &self.frame_rate {
@@ -1011,7 +1005,7 @@ impl Film {
         if self.shots.is_empty() || self.shots.len() > MAX_SHOTS {
             return Err(FilmError::new(
                 INVALID_SCENE,
-                format!("$.shots: una película lleva entre 1 y {MAX_SHOTS} planos"),
+                format!("$.shots: a film carries between 1 and {MAX_SHOTS} shots"),
             ));
         }
         let mut ids: BTreeSet<&str> = BTreeSet::new();
@@ -1026,14 +1020,14 @@ impl Film {
             if !ids.insert(shot.id.as_str()) {
                 return Err(FilmError::new(
                     DUPLICATE_SHOT_ID,
-                    format!("$.shots[{index}].id: el plano {} está repetido", shot.id),
+                    format!("$.shots[{index}].id: shot {} is repeated", shot.id),
                 ));
             }
             if shot.montage_interval().is_empty() {
                 return Err(FilmError::new(
                     EMPTY_INTERVAL,
                     format!(
-                        "$.shots[{index}].end: el plano {} no tiene fotogramas ([{}, {}) vacío)",
+                        "$.shots[{index}].end: shot {} has no frames ([{}, {}) empty)",
                         shot.id, shot.start, shot.end
                     ),
                 ));
@@ -1051,7 +1045,7 @@ impl Film {
                 return Err(FilmError::new(
                     INVALID_SCENE,
                     format!(
-                        "$.shots[{index}].camera_end_cm: la cámara del plano {} supera el carril de 900 cm",
+                        "$.shots[{index}].camera_end_cm: shot {}'s camera exceeds the 900 cm lane",
                         shot.id
                     ),
                 ));
@@ -1064,7 +1058,7 @@ impl Film {
                 return Err(FilmError::new(
                     FRAME_BUDGET_EXCEEDED,
                     format!(
-                        "$.shots[{index}].world_origin: el reloj del mundo del plano {} desborda el presupuesto",
+                        "$.shots[{index}].world_origin: shot {}'s world clock overflows the budget",
                         shot.id
                     ),
                 ));
@@ -1073,7 +1067,7 @@ impl Film {
                 return Err(FilmError::new(
                     OVERLAPPING_SHOTS,
                     format!(
-                        "$.shots[{index}].start: el plano {} se solapa con el anterior",
+                        "$.shots[{index}].start: shot {} overlaps the previous one",
                         shot.id
                     ),
                 ));
@@ -1099,7 +1093,7 @@ impl Film {
             return Err(FilmError::new(
                 UNKNOWN_REFERENCE,
                 format!(
-                    "$.subject: el sujeto {} no existe en Puerto; el único sujeto estable es {}",
+                    "$.subject: subject {} does not exist in Puerto; the only stable subject is {}",
                     self.subject, PROBE_SUBJECT
                 ),
             ));
@@ -1112,7 +1106,7 @@ impl Film {
         {
             return Err(FilmError::new(
                 INVALID_SCENE,
-                "$.continuity.min_displacement_px: el umbral debe ser un número no negativo",
+                "$.continuity.min_displacement_px: the threshold must be a non-negative number",
             ));
         }
         let mut event_ids: BTreeSet<&str> = BTreeSet::new();
@@ -1129,10 +1123,7 @@ impl Film {
             if !event_ids.insert(event.id.as_str()) {
                 return Err(FilmError::new(
                     DUPLICATE_EVENT_ID,
-                    format!(
-                        "$.events[{index}].id: el acontecimiento {} está repetido",
-                        event.id
-                    ),
+                    format!("$.events[{index}].id: event {} is repeated", event.id),
                 ));
             }
             self.resolve_event(index, event)?;
@@ -1140,13 +1131,13 @@ impl Film {
         Ok(())
     }
 
-    /// Valida las ventanas de las reglas y que tengan fotogramas en la toma.
+    /// Validates rule windows and that they have frames in the take.
     fn validate_rules(&self, rules: &FilmRules) -> Result<(), FilmError> {
         if rules.max_visible_before_pct >= rules.min_visible_pct || rules.min_visible_pct > 100 {
             return Err(FilmError::new(
                 INVALID_SCENE,
                 format!(
-                    "$.rules.min_visible_pct: porcentajes incompatibles (máximo antes {}%, mínimo en revelación {}%)",
+                    "$.rules.min_visible_pct: incompatible percentages (maximum before {}%, minimum at reveal {}%)",
                     rules.max_visible_before_pct, rules.min_visible_pct
                 ),
             ));
@@ -1155,7 +1146,7 @@ impl Film {
             return Err(FilmError::new(
                 INVALID_SCENE,
                 format!(
-                    "$.rules.min_screen_pct: ocupación mínima no válida: {}%",
+                    "$.rules.min_screen_pct: invalid minimum occupation: {}%",
                     rules.min_screen_pct
                 ),
             ));
@@ -1163,14 +1154,14 @@ impl Film {
         if rules.keep_hidden_until == 0 {
             return Err(FilmError::new(
                 EMPTY_INTERVAL,
-                "$.rules.keep_hidden_until: el intervalo oculto [0, 0) está vacío",
+                "$.rules.keep_hidden_until: the hidden interval [0, 0) is empty",
             ));
         }
         if rules.show_from <= rules.keep_hidden_until {
             return Err(FilmError::new(
                 EMPTY_INTERVAL,
                 format!(
-                    "$.rules.show_from: la revelación empieza en {} y solapa el intervalo oculto [0, {})",
+                    "$.rules.show_from: the reveal starts at {} and overlaps the hidden interval [0, {})",
                     rules.show_from, rules.keep_hidden_until
                 ),
             ));
@@ -1188,7 +1179,7 @@ impl Film {
             return Err(FilmError::new(
                 EMPTY_INTERVAL,
                 format!(
-                    "$.rules.show_from: la ventana de revelación desde {} no tiene fotogramas en la toma",
+                    "$.rules.show_from: the reveal window from {} has no frames in the take",
                     rules.show_from
                 ),
             ));
@@ -1196,7 +1187,7 @@ impl Film {
         Ok(())
     }
 
-    /// Si algún plano aporta fotogramas a la ventana `[lo, hi)` del reloj dado.
+    /// Whether some shot contributes frames to window `[lo, hi)` of the given clock.
     fn window_has_frames(&self, clock: Clock, lo: u32, hi: Option<u32>) -> bool {
         self.shots.iter().any(|shot| {
             let seg = match clock {
@@ -1207,10 +1198,10 @@ impl Film {
         })
     }
 
-    /// Instante del reloj dado en coordenadas de montaje, plano y mundo.
+    /// Instant of the given clock in assembly, shot and world coordinates.
     ///
-    /// En el reloj del mundo, si dos planos cubren el mismo instante manda
-    /// el primero en orden de montaje.
+    /// On the world clock, if two shots cover the same instant the first in assembly
+    /// order rules.
     fn instant_of(&self, clock: Clock, at: u32) -> Option<Instant> {
         match clock {
             Clock::Montage => self.shots.iter().find_map(|shot| {
@@ -1237,13 +1228,13 @@ impl Film {
         }
     }
 
-    /// Resuelve un acontecimiento y comprueba sus referencias y su toma.
+    /// Resolves an event and checks its references and its take.
     fn resolve_event(&self, index: usize, event: &FilmEvent) -> Result<ResolvedEvent, FilmError> {
         if event.subject != self.subject {
             return Err(FilmError::new(
                 UNKNOWN_REFERENCE,
                 format!(
-                    "$.events[{index}].subject: el sujeto {} no es el sujeto estable {} de la película",
+                    "$.events[{index}].subject: subject {} is not the film's stable subject {}",
                     event.subject, self.subject
                 ),
             ));
@@ -1253,14 +1244,14 @@ impl Film {
         {
             return Err(FilmError::new(
                 UNKNOWN_REFERENCE,
-                format!("$.events[{index}].shot: el plano {shot} no existe en la película"),
+                format!("$.events[{index}].shot: shot {shot} does not exist in the film"),
             ));
         }
         let instant = self.instant_of(event.clock, event.at).ok_or_else(|| {
             FilmError::new(
                 EVENT_OUT_OF_RANGE,
                 format!(
-                    "$.events[{index}].at: el instante {} del reloj {:?} está fuera de la toma",
+                    "$.events[{index}].at: instant {} of clock {:?} is outside the take",
                     event.at, event.clock
                 ),
             )
@@ -1271,7 +1262,7 @@ impl Film {
             return Err(FilmError::new(
                 EVENT_OUT_OF_RANGE,
                 format!(
-                    "$.events[{index}].at: el instante {} cae en el plano {}, fuera de la toma declarada {}",
+                    "$.events[{index}].at: instant {} falls in shot {}, outside declared take {}",
                     event.at, instant.shot, shot
                 ),
             ));
@@ -1290,7 +1281,7 @@ impl Film {
         })
     }
 
-    /// Valor del reloj de las reglas en un fotograma del montaje.
+    /// Value of the rules clock at an assembly frame.
     fn rule_clock(&self, clock: Clock, montage_frame: u32, world_frame: u32) -> u32 {
         match clock {
             Clock::World => world_frame,
@@ -1298,7 +1289,7 @@ impl Film {
         }
     }
 
-    /// Motivo de fallo de un fotograma bajo las reglas, si incumple.
+    /// Failure reason of a frame under the rules, if it breaches.
     fn failure_of(
         &self,
         rules: &FilmRules,
@@ -1317,12 +1308,12 @@ impl Film {
         )
     }
 
-    /// Fotogramas del montaje.
+    /// Frames of the assembly.
     pub fn frames(&self) -> u32 {
         self.shots.last().map_or(0, |s| s.end)
     }
 
-    /// Localiza el fotograma del montaje: plano, fotograma local y mundo.
+    /// Locates the assembly frame: shot, local frame and world.
     pub fn locate(&self, frame: u32) -> Result<Placement, FilmError> {
         for shot in &self.shots {
             if let Some(local) = shot.local_of_montage(MontageFrame(frame))
@@ -1338,15 +1329,15 @@ impl Film {
         Err(FilmError::new(
             FRAME_OUT_OF_RANGE,
             format!(
-                "El fotograma {frame} está fuera del montaje de {} fotogramas",
+                "Frame {frame} is outside the assembly of {} frames",
                 self.frames()
             ),
         ))
     }
 
-    /// Vista del mundo en un fotograma del montaje. La cámara avanza con el
-    /// fotograma local del plano; el sujeto y el fondo siguen el reloj del
-    /// mundo, para que el corte no reinicie el mundo.
+    /// World view at an assembly frame. The camera advances with the shot's local
+    /// frame; the subject and background follow the world clock, so the cut does not
+    /// restart the world.
     fn view_of(&self, p: &Placement) -> View {
         let frames = p.shot.end - p.shot.start;
         let layout = Layout::puerto();
@@ -1360,9 +1351,9 @@ impl Film {
             p.shot.camera_end_cm,
             layout,
         );
-        // El reloj del mundo es de la escena: se le pide la sonda y el fondo
-        // de ese instante y el plano se los queda. El instante llega de la
-        // fracción exacta; sin tasa racional coincide con el cálculo v1.
+        // The world clock belongs to the scene: the probe and background of that instant
+        // are asked of it and the shot keeps them. The instant arrives from the exact
+        // fraction; with no rational rate it coincides with the v1 calculation.
         let world_seconds = self.time_at_world_frame(u64::from(p.world_frame)).to_f64() as f32;
         let world = View::with_layout_clock(
             p.world_frame,
@@ -1376,7 +1367,7 @@ impl Film {
         view
     }
 
-    /// Consulta un fotograma del montaje.
+    /// Queries an assembly frame.
     pub fn query(&self, frame: u32) -> Result<FrameQuery, FilmError> {
         let p = self.locate(frame)?;
         let view = self.view_of(&p);
@@ -1405,11 +1396,11 @@ impl Film {
         })
     }
 
-    /// Verdict geométrico del montaje bajo las reglas declaradas.
+    /// Geometric verdict of the assembly under declared rules.
     ///
-    /// Cada fotograma de salida se clasifica con el valor del reloj
-    /// declarado en las reglas: mover un corte no desplaza una ventana de
-    /// mundo, pero sí una de montaje. Las notas estéticas no se consultan.
+    /// Each output frame is classified with the value of the clock declared in the
+    /// rules: moving a cut does not shift a world window, but does an assembly one.
+    /// Aesthetic notes are not consulted.
     fn evaluate_rules(&self, rules: &FilmRules) -> Result<FilmVerdict, FilmError> {
         let mut verdict = FilmVerdict {
             clock: rules.clock,
@@ -1458,7 +1449,7 @@ impl Film {
         Ok(verdict)
     }
 
-    /// Muestra del sujeto en un fotograma del montaje, para la continuidad.
+    /// Sample of the subject in an assembly frame, for continuity.
     fn cut_sample(&self, montage_frame: u32) -> Result<CutSample, FilmError> {
         let p = self.locate(montage_frame)?;
         let view = self.view_of(&p);
@@ -1474,7 +1465,7 @@ impl Film {
         ))
     }
 
-    /// Continuidad del corte entre dos planos vecinos bajo la regla declarada.
+    /// Continuity of the cut between two neighboring shots under the declared rule.
     fn continuity_of(
         &self,
         rule: &ContinuityRule,
@@ -1499,11 +1490,11 @@ impl Film {
         ))
     }
 
-    /// Informe del montaje con la consulta de los dos lados de cada corte.
+    /// Report of the assembly with the query of both sides of each cut.
     ///
-    /// Valida antes de consultar fotograma alguno: una entrada fuera de
-    /// presupuesto o con la tasa nula se rechaza sin reservar recursos
-    /// de render ni de medida, también si la película se construyó en
+    /// Validates before querying any frame: an out-of-budget input or with null rate is
+    /// rejected without reserving render nor measure resources, also if the film was
+    /// built in code and did not arrive via `load`.
     /// código y no llegó por `load`.
     pub fn report(&self) -> Result<FilmReport, FilmError> {
         self.validate()?;
@@ -1552,71 +1543,71 @@ impl Film {
     }
 }
 
-/// Medidas que una candidata reparada debe reproducir al comprobarla.
+/// Measures a repaired candidate must reproduce when checked.
 ///
-/// Las fija la búsqueda y la comprobación independiente las contrasta con
-/// las que salen de aplicar el parche sobre la base: si difieren, el
-/// parche no vale aunque el documento sea legible.
+/// The search fixes them and independent checking contrasts them with those from
+/// applying the patch over the base: if they differ, the patch is worthless even
+/// if the document is readable.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ExpectedMeasures {
-    /// Si el montaje reparado cumple las reglas declaradas.
+    /// Whether the repaired assembly passes the declared rules.
     pub visibility_passed: bool,
-    /// Fotogramas del montaje que incumplen las reglas.
+    /// Assembly frames breaching the rules.
     pub failed_frames: u32,
-    /// Visibilidad mínima en la ventana de revelación, en porcentaje.
+    /// Minimum visibility in the reveal window, as a percentage.
     pub reveal_min_pct: f64,
-    /// Visibilidad máxima en la ventana oculta, en porcentaje.
+    /// Maximum visibility in the hidden window, as a percentage.
     pub hidden_max_pct: f64,
-    /// Verdict de continuidad del corte de entrada: `preserved`,
-    /// `inverted` o `indeterminate`.
+    /// Verdict of continuity of the incoming cut: `preserved`, `inverted` or
+    /// `indeterminate`.
     pub continuity_verdict: String,
-    /// Si el corte se certifica bajo la regla aplicada.
+    /// Whether the cut certifies under the applied rule.
     pub continuity_certified: bool,
 }
 
-/// Parche de reparación de un plano: solo su cámara.
+/// Repair patch of a shot: only its camera.
 ///
-/// No hay variantes para tocar otro plano, el reloj, las reglas o la
-/// continuidad, y los campos desconocidos se rechazan. El documento JSON
-/// puede ser válido como texto y aun así no ser un parche autorizado.
+/// There are no variants to touch another shot, the clock, the rules or continuity,
+/// and unknown fields are rejected. The JSON document may be valid as text and still
+/// not be an authorized patch.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FilmPatch {
-    /// Fija el recorrido final de la cámara del plano autorizado.
+    /// Fixes the shot's final camera travel.
     SetCameraEnd {
-        /// Plano autorizado que se repara.
+        /// Authorized shot being repaired.
         shot: ShotId,
-        /// Revisión de la película sobre la que se propone el cambio.
+        /// Revision of the film the change is proposed over.
         base_revision: String,
-        /// Nuevo recorrido final de la cámara, en centímetros.
+        /// New final camera travel, in centimeters.
         end_cm: u16,
-        /// Medidas que la comprobación independiente debe reproducir.
+        /// Measures independent checking must reproduce.
         expected: ExpectedMeasures,
     },
 }
 
-/// Medidas recomputadas al aplicar un parche, para contrastarlas con las
-/// esperadas. Sin reglas declaradas no hay evidencia de visibilidad y los
-/// campos quedan a `None`: eso nunca cuenta como válido.
+/// Measures recomputed when applying a patch, to contrast them with the expected ones.
+/// With no declared rules there is no visibility evidence and fields stay `None`:
+/// that never counts as valid.
 #[derive(Clone, Debug, Serialize, JsonSchema, PartialEq)]
 pub struct ActualMeasures {
-    /// Si el montaje cumple las reglas, si las hay.
+    /// Whether the assembly passes the rules, if any.
     pub visibility_passed: Option<bool>,
-    /// Fotogramas que incumplen las reglas, si las hay.
+    /// Frames breaching the rules, if any.
     pub failed_frames: Option<u32>,
-    /// Visibilidad mínima en la revelación, si hay reglas.
+    /// Minimum visibility in the reveal, if there are rules.
     pub reveal_min_pct: Option<f64>,
-    /// Visibilidad máxima en la ventana oculta, si hay reglas.
+    /// Maximum visibility in the hidden window, if there are rules.
     pub hidden_max_pct: Option<f64>,
-    /// Verdict de continuidad del corte de entrada.
+    /// Verdict of continuity of the incoming cut.
     pub continuity_verdict: String,
-    /// Si el corte se certifica bajo la regla aplicada.
+    /// Whether the cut certifies under the applied rule.
     pub continuity_certified: bool,
 }
 
-/// Desplazamiento interno de un plano junto al corte, reproducido en el
-/// informe de búsqueda sin las muestras completas.
+/// Internal displacement of a shot next to the cut, reproduced in the search report
+/// without the full samples.
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct RepairDisplacement {
     pub from_frame: u32,
@@ -1637,56 +1628,56 @@ impl From<Displacement> for RepairDisplacement {
     }
 }
 
-/// Una candidata de cámara del plano reparado, con su descarte si lo hay.
+/// A camera candidate of the repaired shot, with its discard if any.
 ///
-/// `eligible` solo es verdadero con evidencia suficiente: reglas
-/// declaradas y cumplidas y corte certificado. Un veredicto indeterminado
-/// de continuidad no es válido, aunque los desplazamientos brutos
+/// `eligible` is only true with sufficient evidence: declared and passed rules and
+/// certified cut. An indeterminate continuity verdict is not valid, although raw
+/// displacements keep the sense.
 /// conserven el sentido.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct RepairCandidate {
-    /// Recorrido final de la cámara probado, en centímetros.
+    /// Final camera travel tried, in centimeters.
     pub end_cm: u16,
-    /// Si es el final ya declarado por el plano en la base.
+    /// Whether it is the end already declared by the shot in the base.
     pub is_current: bool,
-    /// Si el montaje con esta cámara cumple las reglas (`None` sin reglas).
+    /// Whether the assembly with this camera passes the rules (`None` with no rules).
     pub visibility_passed: Option<bool>,
-    /// Fotogramas que incumplen las reglas con esta cámara, si las hay.
+    /// Frames breaching the rules with this camera, if any.
     pub failed_frames: Option<u32>,
-    /// Primer incumplimiento, con instante global y local.
+    /// First breach, with global and local instant.
     pub first_failure: Option<FailurePoint>,
-    /// Visibilidad mínima en la revelación, si hay reglas.
+    /// Minimum visibility in the reveal, if there are rules.
     pub reveal_min_pct: Option<f64>,
-    /// Visibilidad máxima en la ventana oculta, si hay reglas.
+    /// Maximum visibility in the hidden window, if there are rules.
     pub hidden_max_pct: Option<f64>,
-    /// Verdict de continuidad del corte de entrada.
+    /// Verdict of continuity of the incoming cut.
     pub continuity_verdict: String,
-    /// Motivo del veredicto indeterminado, si lo hay.
+    /// Reason of the indeterminate verdict, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continuity_reason: Option<&'static str>,
-    /// Si el corte se certifica bajo la regla aplicada.
+    /// Whether the cut certifies under the applied rule.
     pub continuity_certified: bool,
-    /// Desplazamiento interno del plano anterior.
+    /// Internal displacement of the previous shot.
     pub displacement_before: Option<RepairDisplacement>,
-    /// Desplazamiento interno del plano reparado junto al corte.
+    /// Internal displacement of the repaired shot next to the cut.
     pub displacement_after: Option<RepairDisplacement>,
-    /// Producto escalar bruto de ambos desplazamientos: su signo dice si
-    /// los sentidos internos se oponen, aunque sin evidencia suficiente
+    /// Raw scalar product of both displacements: its sign says whether the internal
+    /// senses oppose, although with insufficient evidence the verdict stays indeterminate.
     /// el veredicto siga indeterminado.
     pub raw_dot_px2: Option<f64>,
-    /// Si la candidata satisface visibilidad y unión con evidencia.
+    /// Whether the candidate satisfies visibility and junction with evidence.
     pub eligible: bool,
-    /// `selected`, `eligible` (válida pero no elegida) o `discarded`.
+    /// `selected`, `eligible` (valid but not chosen) or `discarded`.
     pub disposition: &'static str,
-    /// Código estable del descarte, si la candidata no es válida.
+    /// Stable code of the discard, if the candidate is not valid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discard_code: Option<&'static str>,
-    /// Detalle legible del descarte, si lo hay.
+    /// Readable detail of the discard, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discard_detail: Option<String>,
 }
 
-/// Coordinadas de un fotograma: montaje, plano, local y mundo.
+/// Coordinates of a frame: assembly, shot, local and world.
 #[derive(Clone, Debug, Serialize, JsonSchema, PartialEq)]
 pub struct FrameCoords {
     pub montage_frame: u32,
@@ -1695,105 +1686,104 @@ pub struct FrameCoords {
     pub world_frame: u32,
 }
 
-/// Diagnóstico compacto de la base para el plano reparado: distingue
-/// plano, revisión e instante global y local del primer fallo, sin
-/// muestras ni imágenes. Los dos lados del corte se recuperan con `frame`.
+/// Compact diagnosis of the base for the repaired shot: distinguishes shot, revision
+/// and global and local instant of the first failure, with no samples nor images. Both
+/// sides of the cut are recovered with `frame`.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct RepairDiagnosis {
-    /// Plano al que pertenece el primer fallo (o el reparado, si no hay).
+    /// Shot the first failure belongs to (or the repaired one, if none).
     pub shot: ShotId,
-    /// Revisión de la película diagnosticada.
+    /// Revision of the diagnosed film.
     pub base_revision: String,
-    /// Final de cámara declarado por el plano reparado en la base.
+    /// Camera end declared by the repaired shot in the base.
     pub end_cm: u16,
-    /// Fotograma del montaje del primer fallo, si existe.
+    /// Assembly frame of the first failure, if any.
     pub montage_frame: Option<u32>,
-    /// Fotograma dentro del plano del primer fallo, si existe.
+    /// Frame inside the first failure's shot, if any.
     pub local_frame: Option<u32>,
-    /// Fotograma del mundo del primer fallo, si existe.
+    /// World frame of the first failure, if any.
     pub world_frame: Option<u32>,
-    /// Motivo del primer fallo, si existe.
+    /// Reason of the first failure, if any.
     pub reason: Option<&'static str>,
-    /// Último fotograma del plano anterior al corte.
+    /// Last frame of the shot before the cut.
     pub cut_before: FrameCoords,
-    /// Primer fotograma del plano reparado tras el corte.
+    /// First frame of the repaired shot after the cut.
     pub cut_after: FrameCoords,
 }
 
-/// Conflicto localizado cuando ninguna candidata es válida: ambos planos
-/// se conservan intactos y no se propone parche.
+/// Located conflict when no candidate is valid: both shots stay intact and no patch
+/// is proposed.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct RepairConflict {
-    /// Plano que se buscó reparar.
+    /// Shot sought to be repaired.
     pub target_shot: ShotId,
-    /// Planos bloqueados, conservados tal cual.
+    /// Locked shots, kept as is.
     pub locked_shots: Vec<ShotId>,
-    /// Todos los planos de la película, sin tocar.
+    /// All shots of the film, untouched.
     pub preserved_shots: Vec<ShotId>,
-    /// Candidatas consideradas y descartadas con su causa.
+    /// Candidates considered and discarded with their cause.
     pub candidates_considered: usize,
 }
 
-/// Informe de la búsqueda de reparación del segundo plano.
+/// Report of the repair search of the second shot.
 ///
-/// La búsqueda no escribe la película: trabaja sobre copias y devuelve un
-/// parche tipado o un conflicto localizado. La única propiedad autorizada
-/// del plano destino es `camera_end_cm`.
+/// The search does not write the film: it works on copies and returns a typed patch
+/// or a located conflict. The target shot's sole authorized property is `camera_end_cm`.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct RepairReport {
-    /// Identificador del esquema de la búsqueda.
+    /// Identifier of the search schema.
     pub schema: &'static str,
-    /// Identificador de la película.
+    /// Identifier of the film.
     pub film: FilmId,
-    /// Revisión de la película buscada, sobre la que vale el parche.
+    /// Revision of the searched film, over which the patch is valid.
     pub base_revision: String,
-    /// Plano autorizado para reparar.
+    /// Authorized shot to repair.
     pub target_shot: ShotId,
-    /// Planos bloqueados: no se proponen cambios en ellos.
+    /// Locked shots: no changes proposed on them.
     pub locked_shots: Vec<ShotId>,
-    /// Propiedades autorizadas del plano destino.
+    /// Authorized properties of the target shot.
     pub authorized_properties: Vec<&'static str>,
-    /// Candidatas probadas, con la causa del descarte de cada una.
+    /// Candidates tried, with the discard cause of each.
     pub candidates: Vec<RepairCandidate>,
-    /// `proposed`, `already_valid` o `conflict`.
+    /// `proposed`, `already_valid` or `conflict`.
     pub status: &'static str,
-    /// Parche propuesto, si la búsqueda encontró candidata válida.
+    /// Proposed patch, if the search found a valid candidate.
     pub patch: Option<FilmPatch>,
-    /// Diagnóstico compacto de la base en el plano reparado.
+    /// Compact diagnosis of the base at the repaired shot.
     pub diagnosis: RepairDiagnosis,
-    /// Conflicto localizado, si ninguna candidata es válida.
+    /// Located conflict, if no candidate is valid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conflict: Option<RepairConflict>,
 }
 
-/// Resultado de comprobar un parche sobre la base por la vía del informe.
+/// Result of checking a patch over the base via the report route.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct CheckReport {
-    /// Identificador del esquema de la comprobación.
+    /// Identifier of the check schema.
     pub schema: &'static str,
-    /// Identificador de la película.
+    /// Identifier of the film.
     pub film: FilmId,
-    /// Revisión de la base comprobada.
+    /// Revision of the checked base.
     pub base_revision: String,
-    /// Plano reparado por el parche.
+    /// Shot repaired by the patch.
     pub shot: ShotId,
-    /// Final de cámara aplicado, en centímetros.
+    /// Applied camera end, in centimeters.
     pub end_cm: u16,
-    /// Si las medidas recomputadas reproducen las esperadas del parche.
+    /// Whether recomputed measures reproduce the patch's expected ones.
     pub measures_match: bool,
-    /// Si la candidata satisface visibilidad y unión con evidencia.
+    /// Whether the candidate satisfies visibility and junction with evidence.
     pub selectable: bool,
-    /// Si la comprobación pasa: mismas medidas y candidata válida.
+    /// Whether the check passes: same measures and valid candidate.
     pub passed: bool,
-    /// Medidas fijadas por el parche.
+    /// Measures fixed by the patch.
     pub expected: ExpectedMeasures,
-    /// Medidas recomputadas sobre la película parcheada.
+    /// Measures recomputed over the patched film.
     pub actual: ActualMeasures,
-    /// Primer incumplimiento de la película parcheada, si existe.
+    /// First breach of the patched film, if any.
     pub first_failure: Option<FailurePoint>,
 }
 
-/// Nombre estable del veredicto de continuidad.
+/// Stable name of the continuity verdict.
 fn verdict_name(verdict: CutVerdict) -> &'static str {
     match verdict {
         CutVerdict::Preserved => "preserved",
@@ -1803,21 +1793,21 @@ fn verdict_name(verdict: CutVerdict) -> &'static str {
 }
 
 impl Film {
-    /// Revisión de la película completa: código de medición y documento
-    /// serializado, reglas incluidas. Tocar un plano bloqueado, un reloj o
-    /// una regla produce otra revisión y invalida los parches.
+    /// Revision of the full film: measurement code and serialized document, rules
+    /// included. Touching a locked shot, a clock or a rule produces another revision
+    /// and invalidates patches.
     pub fn revision(&self) -> String {
         let mut h = blake3::Hasher::new();
         h.update(b"saiakera:film:v1");
         h.update(include_bytes!("scene.rs"));
         h.update(include_bytes!("planner.rs"));
         h.update(include_bytes!("film.rs"));
-        h.update(&serde_json::to_vec(self).expect("Serialización de película"));
+        h.update(&serde_json::to_vec(self).expect("Film serialization"));
         h.finalize().to_hex().to_string()
     }
 
-    /// Regla de continuidad aplicada al buscar: la declarada o, en su
-    /// defecto, conservar la dirección con el umbral por defecto. El
+    /// Continuity rule applied when searching: the declared one or, failing that, keeping
+    /// direction with the default threshold. The film report still shows only the declared rule.
     /// informe de la película sigue mostrando solo la regla declarada.
     fn effective_continuity_rule(&self) -> ContinuityRule {
         self.continuity.unwrap_or(ContinuityRule {
@@ -1826,14 +1816,14 @@ impl Film {
         })
     }
 
-    /// Continuidad del corte de entrada al plano `target_idx`.
+    /// Continuity of the cut incoming to shot `target_idx`.
     fn continuity_assessment(&self, target_idx: usize) -> Result<CutContinuity, FilmError> {
         let rule = self.effective_continuity_rule();
         self.continuity_of(&rule, &self.shots[target_idx - 1], &self.shots[target_idx])
     }
 
-    /// Evalúa una candidata de cámara del plano destino sobre una copia:
-    /// la película completa no se escribe nunca en la búsqueda.
+    /// Evaluates a camera candidate of the target shot over a copy: the full film is
+    /// never written during the search.
     fn repair_candidate(
         &self,
         target_idx: usize,
@@ -1918,10 +1908,10 @@ impl Film {
         })
     }
 
-    /// Busca una cámara para el plano destino sin tocar ningún otro
-    /// campo: ni el plano anterior, ni el reloj del destino (su intervalo
-    /// y su origen en el mundo), ni las reglas. Las candidatas autorizadas
-    /// son los finales declarados más el actual, como en el planificador.
+    /// Searches a camera for the target shot without touching any other field: neither the
+    /// previous shot, nor the target's clock (its interval and world origin), nor the
+    /// rules. Authorized candidates are the declared ends plus the current one, as in
+    /// the planner.
     pub fn repair(
         &self,
         target_shot: &str,
@@ -1931,13 +1921,13 @@ impl Film {
         if candidate_ends_cm.is_empty() || candidate_ends_cm.len() > 24 {
             return Err(FilmError::new(
                 INVALID_ARGUMENT,
-                "Entre 1 y 24 finales de cámara autorizados",
+                "Between 1 and 24 authorized camera ends",
             ));
         }
         if candidate_ends_cm.iter().any(|&v| v > 900) {
             return Err(FilmError::new(
                 INVALID_ARGUMENT,
-                "Los finales autorizados están en un carril de 0 a 900 cm",
+                "Authorized ends are in a 0 to 900 cm lane",
             ));
         }
         let target_idx = self
@@ -1947,13 +1937,13 @@ impl Film {
             .ok_or_else(|| {
                 FilmError::new(
                     UNKNOWN_REFERENCE,
-                    format!("$.target_shot: el plano {target_shot} no existe en la película"),
+                    format!("$.target_shot: shot {target_shot} does not exist in the film"),
                 )
             })?;
         if target_idx == 0 {
             return Err(FilmError::new(
                 INVALID_ARGUMENT,
-                format!("El plano {target_shot} no tiene un corte anterior que reparar"),
+                format!("Shot {target_shot} has no previous cut to repair"),
             ));
         }
         let current = self.shots[target_idx].camera_end_cm;
@@ -1972,19 +1962,16 @@ impl Film {
             None => ("conflict", None),
             Some(end) if end == current => ("already_valid", None),
             Some(end) => {
-                let c = candidates
-                    .iter()
-                    .find(|c| c.end_cm == end)
-                    .expect("elegida");
+                let c = candidates.iter().find(|c| c.end_cm == end).expect("chosen");
                 let patch = FilmPatch::SetCameraEnd {
                     shot: ShotId::from(target_shot),
                     base_revision: base_revision.clone(),
                     end_cm: end,
                     expected: ExpectedMeasures {
                         visibility_passed: true,
-                        failed_frames: c.failed_frames.expect("elegida con reglas"),
-                        reveal_min_pct: c.reveal_min_pct.expect("elegida con reglas"),
-                        hidden_max_pct: c.hidden_max_pct.expect("elegida con reglas"),
+                        failed_frames: c.failed_frames.expect("chosen con reglas"),
+                        reveal_min_pct: c.reveal_min_pct.expect("chosen con reglas"),
+                        hidden_max_pct: c.hidden_max_pct.expect("chosen con reglas"),
                         continuity_verdict: c.continuity_verdict.clone(),
                         continuity_certified: c.continuity_certified,
                     },
@@ -2002,7 +1989,7 @@ impl Film {
         let current_candidate = candidates
             .iter()
             .find(|c| c.is_current)
-            .expect("la candidata actual siempre se evalúa");
+            .expect("the current candidate is always evaluated");
         let failure = current_candidate.first_failure.clone();
         let (shot, montage_frame, local_frame, world_frame, reason) = match &failure {
             Some(f) => (
@@ -2061,9 +2048,9 @@ impl Film {
         })
     }
 
-    /// Aplica un parche de reparación tras comprobar que apunta al plano
-    /// autorizado, sobre la revisión vigente y con un final autorizado.
-    /// Cualquier otra cosa se rechaza aunque el documento sea válido.
+    /// Applies a repair patch after checking it points at the authorized shot, over the
+    /// current revision and with an authorized end. Anything else is rejected although
+    /// the document is valid.
     pub fn apply_film_patch(
         &self,
         patch: &FilmPatch,
@@ -2079,21 +2066,19 @@ impl Film {
         if shot != authorized_shot {
             return Err(FilmError::new(
                 UNAUTHORIZED_SHOT,
-                format!(
-                    "El parche apunta al plano {shot}; solo se puede reparar {authorized_shot}"
-                ),
+                format!("The patch points at shot {shot}; only {authorized_shot} can be repaired"),
             ));
         }
         if *base_revision != self.revision() {
             return Err(FilmError::new(
                 STALE_REVISION,
-                "El parche pertenece a otra revisión de la película",
+                "The patch belongs to another film revision",
             ));
         }
         if !authorized_ends_cm.contains(end_cm) {
             return Err(FilmError::new(
                 END_NOT_ALLOWED,
-                format!("El final {end_cm} cm no está autorizado para {authorized_shot}"),
+                format!("End {end_cm} cm is not authorized for {authorized_shot}"),
             ));
         }
         let mut patched = self.clone();
@@ -2104,17 +2089,17 @@ impl Film {
             .ok_or_else(|| {
                 FilmError::new(
                     UNKNOWN_REFERENCE,
-                    format!("El plano {shot} no existe en la película"),
+                    format!("Shot {shot} does not exist in the film"),
                 )
             })?;
-        // Única escritura posible del parche: la cámara del destino.
+        // Sole possible write of the patch: the target's camera.
         target.camera_end_cm = *end_cm;
         patched.validate()?;
         Ok(patched)
     }
 
-    /// Comprueba un parche por la vía independiente del informe completo:
-    /// aplica sobre la base, revalida y recalcula el veredicto y el corte.
+    /// Checks a patch via the independent full-report route: applies over the base,
+    /// revalidates and recomputes the verdict and the cut.
     pub fn check_film_patch(
         &self,
         patch: &FilmPatch,
@@ -2132,11 +2117,11 @@ impl Film {
             .shots
             .iter()
             .position(|s| &s.id == shot)
-            .expect("el parche aplicado nombra un plano existente");
+            .expect("the applied patch names an existing shot");
         if target_idx == 0 {
             return Err(FilmError::new(
                 INVALID_ARGUMENT,
-                format!("El plano {shot} no tiene un corte anterior que comprobar"),
+                format!("Shot {shot} has no previous cut to check"),
             ));
         }
         let report = patched.report()?;
@@ -2175,7 +2160,7 @@ impl Film {
     }
 }
 
-/// Lee los finales autorizados de un argumento `550,506,900`.
+/// Reads the authorized ends from an argument `550,506,900`.
 pub fn parse_candidate_ends(text: &str) -> Result<Vec<u16>, FilmError> {
     if text.trim().is_empty() {
         return Err(FilmError::new(
@@ -2190,7 +2175,7 @@ pub fn parse_candidate_ends(text: &str) -> Result<Vec<u16>, FilmError> {
     let ends = ends.map_err(|_| {
         FilmError::new(
             INVALID_ARGUMENT,
-            format!("Los finales {text} no son una lista de centímetros"),
+            format!("Ends {text} are not a list of centimeters"),
         )
     })?;
     if ends.len() > 24 {
@@ -2202,43 +2187,39 @@ pub fn parse_candidate_ends(text: &str) -> Result<Vec<u16>, FilmError> {
     if ends.iter().any(|&v| v > 900) {
         return Err(FilmError::new(
             INVALID_ARGUMENT,
-            "Los finales autorizados están en un carril de 0 a 900 cm",
+            "Authorized ends are in a 0 to 900 cm lane",
         ));
     }
     Ok(ends)
 }
 
-/// Lee un parche de reparación de un fichero. Un JSON válido que toca un
-/// plano bloqueado, el reloj o una regla no es un parche y se rechaza.
+/// Reads a repair patch from a file. A valid JSON touching a locked shot, the clock
+/// or a rule is not a patch and is rejected.
 pub fn load_patch(path: &str) -> Result<FilmPatch, FilmError> {
     let raw = fs::read(path)
         .map_err(|e| FilmError::new(INVALID_PATCH, format!("No se puede leer {path}: {e}")))?;
     serde_json::from_slice(&raw).map_err(|e| {
         FilmError::new(
             INVALID_PATCH,
-            format!("El parche no es un parche de reparación: {e}"),
+            format!("The patch is not a repair patch: {e}"),
         )
     })
 }
 
-/// Lee el número de fotograma de un argumento.
+/// Reads the frame number from an argument.
 pub fn parse_frame(text: &str) -> Result<u32, FilmError> {
-    text.parse::<u32>().map_err(|_| {
-        FilmError::new(
-            INVALID_ARGUMENT,
-            format!("El fotograma {text} no es un número"),
-        )
-    })
+    text.parse::<u32>()
+        .map_err(|_| FilmError::new(INVALID_ARGUMENT, format!("Frame {text} is not a number")))
 }
 
-/// Lee la película de un fichero y la valida.
+/// Reads the film from a file and validates it.
 pub fn load(path: &str) -> Result<Film, FilmError> {
     let raw = fs::read(path)
         .map_err(|e| FilmError::new(INVALID_SCENE, format!("No se puede leer {path}: {e}")))?;
     let film: Film = serde_json::from_slice(&raw).map_err(|e| {
         FilmError::new(
             INVALID_SCENE,
-            format!("La película no cumple el contrato: {e}"),
+            format!("The film does not meet the contract: {e}"),
         )
     })?;
     film.validate()?;
@@ -2250,12 +2231,12 @@ mod tests {
     use super::*;
     use crate::planner::Brief;
 
-    /// El ejemplo editable del montaje de dos vistas.
+    /// Editable example of the two-view assembly.
     fn film() -> Film {
         serde_json::from_str(include_str!("../examples/two-views.json")).unwrap()
     }
 
-    /// Dos consultas describen el mismo fotograma si coinciden sus datos.
+    /// Two queries describe the same frame if their data coincide.
     fn same(a: &FrameQuery, b: &FrameQuery) -> bool {
         a.shot == b.shot
             && a.local_frame == b.local_frame
@@ -2270,7 +2251,7 @@ mod tests {
     }
 
     #[test]
-    fn el_ejemplo_declara_a_y_b_a_24_fps() {
+    fn example_declares_a_and_b_at_24_fps() {
         let f = film();
         f.validate().unwrap();
         assert_eq!(f.fps, 24);
@@ -2278,7 +2259,7 @@ mod tests {
         assert_eq!((f.shots[0].start, f.shots[0].end), (0, 60));
         assert_eq!((f.shots[1].start, f.shots[1].end), (60, 120));
         assert_eq!(f.frames(), 120);
-        // El informe consulta los dos lados del corte.
+        // The report queries both sides of the cut.
         let report = f.report().unwrap();
         assert_eq!(report.cuts.len(), 1);
         assert_eq!(report.cuts[0].from, "A");
@@ -2288,7 +2269,7 @@ mod tests {
     }
 
     #[test]
-    fn f59_es_a59_y_f60_es_b0_con_mundo_60() {
+    fn f59_is_a59_and_f60_is_b0_with_world_60() {
         let f = film();
         let a59 = f.query(59).unwrap();
         assert_eq!(a59.shot, "A");
@@ -2309,7 +2290,7 @@ mod tests {
         let medio = f.query(59).unwrap();
         let segundo = f.query(60).unwrap();
         assert!(same(&primero, &segundo));
-        // El recorrido secuencial da las mismas posiciones.
+        // Sequential travel gives the same positions.
         let mut seq = Vec::new();
         for frame in 0..f.frames() {
             seq.push(f.query(frame).unwrap());
@@ -2320,7 +2301,7 @@ mod tests {
     }
 
     #[test]
-    fn f120_un_hueco_un_solape_y_un_id_repetido_dan_errores_identificables() {
+    fn f120_gap_overlap_and_repeated_id_give_identifiable_errors() {
         let f = film();
         assert_eq!(f.query(120).unwrap_err().code, FRAME_OUT_OF_RANGE);
         let hueco = Film {
@@ -2362,7 +2343,7 @@ mod tests {
     fn el_mundo_no_se_reinicia_al_cortar() {
         let f = film();
         let b0 = f.query(60).unwrap();
-        // El mismo instante del mundo, con una sola cámara de 120 fotogramas.
+        // The same world instant, with a single 120-frame camera.
         let mut continuo = f.clone();
         continuo.shots = vec![Shot {
             id: "X".into(),
@@ -2373,20 +2354,20 @@ mod tests {
         }];
         continuo.validate().unwrap();
         let x60 = continuo.query(60).unwrap();
-        // La sonda está en el mismo punto del mundo: cambia la cámara, no el mundo.
+        // The probe is at the same world point: the camera changes, not the world.
         assert_eq!(b0.probe, x60.probe);
         assert_eq!(b0.world_frame, x60.world_frame);
-        // La cámara sí cambia: B0 recorre su propio carril desde el origen.
+        // The camera does change: B0 travels its own lane from the origin.
         assert_ne!(b0.eye, x60.eye);
-        // Y el mundo no vuelve a empezar: B0 no está donde estaba A0.
+        // And the world does not restart: B0 is not where A0 was.
         let a0 = f.query(0).unwrap();
         assert_ne!(b0.probe, a0.probe);
     }
 
     #[test]
-    fn la_medida_del_monte_coincide_con_la_lectura_v1() {
+    fn assembly_measure_matches_v1_reading() {
         let f = film();
-        // El plano A es una escena v1 de 60 fotogramas con la misma cámara.
+        // Shot A is a 60-frame v1 scene with the same camera.
         let b = Brief {
             preference: None,
             version: 1,
@@ -2420,16 +2401,16 @@ mod tests {
 
     #[test]
     fn la_entrada_de_pelicula_se_distingue_de_v1() {
-        // El esquema de la película no acepta una escena v1 ni al revés.
+        // The film schema accepts neither a v1 scene nor vice versa.
         assert!(serde_json::from_str::<Film>(include_str!("../examples/puerto.json")).is_err());
         assert!(serde_json::from_str::<Brief>(include_str!("../examples/two-views.json")).is_err());
     }
 
-    /// SAI-005 AC1: las reglas de mundo se evalúan en [0, 24) y [72, ...).
-    /// Con corte en F60 la revelación empieza en B12 y con corte en F64 en B8.
+    /// SAI-005 AC1: world rules evaluate on [0, 24) and [72, ...). With a cut at F60
+    /// the reveal starts at B12 and with a cut at F64 at B8.
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "evalúa el montaje completo en release")]
-    fn la_revelacion_de_mundo_empieza_en_b12_o_b8_segun_el_corte() {
+    #[cfg_attr(debug_assertions, ignore = "evaluates the full assembly in release")]
+    fn world_reveal_starts_at_b12_or_b8_per_cut() {
         let c60: Film =
             serde_json::from_str(include_str!("../examples/film-corte-60.json")).unwrap();
         let c64: Film =
@@ -2465,8 +2446,8 @@ mod tests {
                 world_frame: 72,
             }]
         );
-        // El primer incumplimiento está en ese mismo instante de mundo.
-        let f60 = v60.first_failure.as_ref().expect("falla en la revelación");
+        // The first breach is at that same world instant.
+        let f60 = v60.first_failure.as_ref().expect("fails at the reveal");
         assert_eq!(
             (
                 f60.montage_frame,
@@ -2476,7 +2457,7 @@ mod tests {
             ),
             (72, "B", 12, 72)
         );
-        let f64 = v64.first_failure.as_ref().expect("falla en la revelación");
+        let f64 = v64.first_failure.as_ref().expect("fails at the reveal");
         assert_eq!(
             (
                 f64.montage_frame,
@@ -2486,10 +2467,10 @@ mod tests {
             ),
             (72, "B", 8, 72)
         );
-        // La ventana oculta de mundo [0, 24) se cumple en ambos montajes.
+        // The world hidden window [0, 24) holds in both assemblies.
         assert_eq!(v60.hidden_max_pct, 0.0);
         assert_eq!(v64.hidden_max_pct, 0.0);
-        // Mismo instante de mundo, misma sonda: cambia el local, no la acción.
+        // Same world instant, same probe: the local one changes, not the action.
         let q60 = c60.query(72).unwrap();
         let q64 = c64.query(72).unwrap();
         assert_eq!(q60.probe, q64.probe);
@@ -2498,12 +2479,12 @@ mod tests {
         assert_eq!(q64.failure, Some(f64.reason));
     }
 
-    /// SAI-005 AC2: con orígenes de mundo distintos (0 y 30), el evento de
-    /// acción en mundo 72 y el de montaje en 72 se resuelven distinto y el
-    /// informe muestra el instante global y el local correctos.
+    /// SAI-005 AC2: with different world origins (0 and 30), the action event at world
+    /// 72 and the assembly one at 72 resolve differently and the report shows the correct
+    /// global and local instants.
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "evalúa el montaje completo en release")]
-    fn un_evento_de_accion_y_uno_de_montaje_se_resuelven_distinto() {
+    #[cfg_attr(debug_assertions, ignore = "evaluates the full assembly in release")]
+    fn action_and_assembly_events_resolve_differently() {
         let f: Film = serde_json::from_str(include_str!("../examples/film-relojes.json")).unwrap();
         f.validate().unwrap();
         let report = f.report().unwrap();
@@ -2522,55 +2503,59 @@ mod tests {
             ),
             (102, "B", 42, 72)
         );
-        let montaje = &report.events[1];
+        let assembly_event = &report.events[1];
         assert_eq!(
-            (montaje.id.as_str(), montaje.clock, montaje.declared_at),
+            (
+                assembly_event.id.as_str(),
+                assembly_event.clock,
+                assembly_event.declared_at
+            ),
             ("montaje-72", Clock::Montage, 72)
         );
         assert_eq!(
             (
-                montaje.montage_frame,
-                montaje.shot.as_str(),
-                montaje.local_frame,
-                montaje.world_frame
+                assembly_event.montage_frame,
+                assembly_event.shot.as_str(),
+                assembly_event.local_frame,
+                assembly_event.world_frame
             ),
             (72, "B", 12, 42)
         );
-        // Las coordenadas resueltas coinciden con la consulta directa.
+        // Resolved coordinates coincide with the direct query.
         let q = f.query(accion.montage_frame).unwrap();
         assert_eq!(
             (q.shot.as_str(), q.local_frame, q.world_frame),
             ("B", 42, 72)
         );
-        let q = f.query(montaje.montage_frame).unwrap();
+        let q = f.query(assembly_event.montage_frame).unwrap();
         assert_eq!(
             (q.shot.as_str(), q.local_frame, q.world_frame),
             ("B", 12, 42)
         );
     }
 
-    /// SAI-005 AC3: referencia inexistente, intervalo vacío y evento fuera
-    /// de la toma se rechazan con ruta y causa.
+    /// SAI-005 AC3: nonexistent reference, empty interval and out-of-take event are
+    /// rejected with path and cause.
     #[test]
     fn referencia_intervalo_y_fuera_de_toma_dan_ruta_y_causa() {
         let base: Film =
             serde_json::from_str(include_str!("../examples/film-relojes.json")).unwrap();
         base.validate().unwrap();
-        // Sujeto inexistente.
+        // Nonexistent subject.
         let mut f = base.clone();
         f.events[0].subject = "otra".into();
         let e = f.validate().unwrap_err();
         assert_eq!(e.code, UNKNOWN_REFERENCE);
         assert!(e.message.contains("$.events[0].subject"), "{}", e.message);
         assert!(e.message.contains("otra"), "{}", e.message);
-        // Plano inexistente.
+        // Nonexistent shot.
         let mut f = base.clone();
         f.events[1].shot = Some("Z".into());
         let e = f.validate().unwrap_err();
         assert_eq!(e.code, UNKNOWN_REFERENCE);
         assert!(e.message.contains("$.events[1].shot"), "{}", e.message);
         assert!(e.message.contains('Z'), "{}", e.message);
-        // Intervalo oculto vacío: [0, 0).
+        // Empty hidden interval: [0, 0).
         let mut f = base.clone();
         f.rules.as_mut().unwrap().keep_hidden_until = 0;
         let e = f.validate().unwrap_err();
@@ -2580,31 +2565,31 @@ mod tests {
             "{}",
             e.message
         );
-        // La revelación solapa el intervalo oculto.
+        // The reveal overlaps the hidden interval.
         let mut f = base.clone();
         f.rules.as_mut().unwrap().show_from = 24;
         let e = f.validate().unwrap_err();
         assert_eq!(e.code, EMPTY_INTERVAL);
         assert!(e.message.contains("$.rules.show_from"), "{}", e.message);
-        // Revelación sin fotogramas: el mundo cubierto termina antes de 90.
+        // Reveal with no frames: the covered world ends before 90.
         let mut f = base.clone();
         f.rules.as_mut().unwrap().show_from = 90;
         let e = f.validate().unwrap_err();
         assert_eq!(e.code, EMPTY_INTERVAL);
         assert!(e.message.contains("$.rules.show_from"), "{}", e.message);
-        // Evento de montaje fuera de la toma.
+        // Assembly event outside the take.
         let mut f = base.clone();
         f.events[1].at = 120;
         let e = f.validate().unwrap_err();
         assert_eq!(e.code, EVENT_OUT_OF_RANGE);
         assert!(e.message.contains("$.events[1].at"), "{}", e.message);
-        // Evento de mundo en un hueco del reloj del mundo.
+        // World event in a world-clock gap.
         let mut f = base.clone();
         f.events[0].at = 95;
         let e = f.validate().unwrap_err();
         assert_eq!(e.code, EVENT_OUT_OF_RANGE);
         assert!(e.message.contains("$.events[0].at"), "{}", e.message);
-        // Evento acotado a un plano que no contiene el instante.
+        // Event bound to a shot not containing the instant.
         let mut f = base.clone();
         f.events[1].shot = Some("A".into());
         let e = f.validate().unwrap_err();
@@ -2613,11 +2598,11 @@ mod tests {
         assert!(e.message.contains('A'), "{}", e.message);
     }
 
-    /// SAI-005 AC3: la nota estética se conserva en el informe, pero no
-    /// cambia el veredicto geométrico.
+    /// SAI-005 AC3: the aesthetic note is kept in the report, but does not change the
+    /// geometric verdict.
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "evalúa el montaje completo en release")]
-    fn la_nota_estetica_no_cambia_el_veredicto() {
+    #[cfg_attr(debug_assertions, ignore = "evaluates the full assembly in release")]
+    fn aesthetic_note_does_not_change_verdict() {
         let con_notas: Film =
             serde_json::from_str(include_str!("../examples/film-relojes.json")).unwrap();
         let mut sin_notas = con_notas.clone();
@@ -2625,8 +2610,16 @@ mod tests {
         for event in &mut sin_notas.events {
             event.note = None;
         }
-        let v_con = con_notas.report().unwrap().verdict.expect("hay reglas");
-        let v_sin = sin_notas.report().unwrap().verdict.expect("hay reglas");
+        let v_con = con_notas
+            .report()
+            .unwrap()
+            .verdict
+            .expect("there are rules");
+        let v_sin = sin_notas
+            .report()
+            .unwrap()
+            .verdict
+            .expect("there are rules");
         assert_eq!(v_con, v_sin);
         let report = con_notas.report().unwrap();
         assert_eq!(
@@ -2634,14 +2627,14 @@ mod tests {
             Some("El gesto debe leerse claro justo tras el corte")
         );
         assert_eq!(
-            report.rules.expect("hay reglas").note.as_deref(),
+            report.rules.expect("there are rules").note.as_deref(),
             Some("Paleta cálida en la revelación")
         );
     }
 
-    /// Sin reglas declaradas no hay veredicto: se conserva la lectura SAI-001.
+    /// With no declared rules there is no verdict: the SAI-001 reading is kept.
     #[test]
-    fn sin_reglas_no_hay_veredicto_como_en_sai_001() {
+    fn no_rules_no_verdict_as_in_sai_001() {
         let f = film();
         let report = f.report().unwrap();
         assert!(report.rules.is_none());
@@ -2650,11 +2643,11 @@ mod tests {
         assert_eq!(f.query(60).unwrap().failure, None);
     }
 
-    /// SAI-006 en el montaje: con la regla declarada, el informe trae la
-    /// continuidad del corte con ambos planos y las cuatro muestras. En
-    /// Puerto el primer fotograma de B tapa entero al sujeto, así que el
-    /// veredicto es indeterminado y no certifica si se exigió dirección;
-    /// con dirección libre se permite el mismo corte.
+    /// SAI-006 in the assembly: with the declared rule, the report brings the cut's
+    /// continuity with both shots and the four samples. In Puerto shot B's first frame
+    /// fully covers the subject, so the verdict is indeterminate and does not certify if
+    /// fully covers the subject, so the verdict is indeterminate and does not certify if
+    /// direction was required; with free direction the same cut is allowed.
     #[test]
     #[cfg_attr(
         debug_assertions,
@@ -2687,10 +2680,10 @@ mod tests {
         assert!(corte.certified);
     }
 
-    /// Sin regla declarada el informe no trae continuidad: se conserva la
-    /// lectura anterior del montaje.
+    /// With no declared rule the report brings no continuity: the previous assembly
+    /// reading is kept.
     #[test]
-    fn sin_regla_de_continuidad_no_hay_continuidad_en_el_informe() {
+    fn no_continuity_rule_no_continuity_in_report() {
         let report = film().report().unwrap();
         assert!(report.continuity.is_empty());
         let v = serde_json::to_value(&report).unwrap();
@@ -2698,7 +2691,7 @@ mod tests {
     }
 
     #[test]
-    fn un_umbral_de_continuidad_negativo_no_valida() {
+    fn negative_continuity_threshold_does_not_validate() {
         let mut f = film();
         f.continuity = Some(ContinuityRule {
             preserve_direction: true,
@@ -2707,31 +2700,29 @@ mod tests {
         assert_eq!(f.validate().unwrap_err().code, INVALID_SCENE);
     }
 
-    /// Ejemplo de reparación: dos planos con reglas y continuidad exigida.
+    /// Repair example: two shots with rules and required continuity.
     fn repara() -> Film {
         serde_json::from_str(include_str!("../examples/film-repara.json")).unwrap()
     }
 
-    fn candidata(report: &RepairReport, end_cm: u16) -> &RepairCandidate {
+    fn candidate(report: &RepairReport, end_cm: u16) -> &RepairCandidate {
         report
             .candidates
             .iter()
             .find(|c| c.end_cm == end_cm)
-            .unwrap_or_else(|| panic!("no hay candidata para {end_cm}"))
+            .unwrap_or_else(|| panic!("no candidate for {end_cm}"))
     }
 
-    /// SAI-007 AC1: en `film-repara.json` la candidata de 550 cm cumple la
-    /// visibilidad de toda la película (F72 de mundo en B42) pero sus
-    /// desplazamientos internos se oponen a los de A y el corte no se
-    /// certifica: se descarta con esa causa. La de 400 cm ni siquiera
-    /// cumple la visibilidad y falla en F102 (mundo 72, local 42). El
-    /// informe identifica ambas. En la geometría de Puerto ningún final
-    /// de cámara cambia el signo (lo fija el reloj de B, bloqueado) ni
-    /// certifica el corte (la entrada de B queda tapada), así que sin una
-    /// candidata seleccionable la búsqueda devuelve conflicto.
+    /// SAI-007 AC1: in `film-repara.json` the 550 cm candidate passes the whole film's
+    /// visibility (world F72 at B42) but its internal displacements oppose A's and the cut
+    /// does not certify: discarded with that cause. The 400 cm one does not even pass
+    /// visibility and fails at F102 (world 72, local 42). The report identifies both. In
+    /// Puerto's geometry no camera end changes the sign (shot B's clock, locked, fixes it)
+    /// nor certifies the cut (shot B's entrance stays covered), so with no selectable
+    /// candidate the search returns conflict.
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "evalúa candidatas completas en release")]
-    fn ac1_la_visible_que_invierte_se_descarta_con_causa_y_se_identifica() {
+    #[cfg_attr(debug_assertions, ignore = "evaluates full candidates in release")]
+    fn ac1_visible_reversing_candidate_discarded_with_cause_and_identified() {
         let f = repara();
         f.validate().unwrap();
         let report = f.repair("B", &[400, 550, 900]).unwrap();
@@ -2739,7 +2730,7 @@ mod tests {
         assert_eq!(report.locked_shots, vec!["A".to_string()]);
         assert_eq!(report.authorized_properties, vec![AUTHORIZED_PROPERTY]);
         assert_eq!(report.base_revision, f.revision());
-        let visible = candidata(&report, 550);
+        let visible = candidate(&report, 550);
         assert_eq!(visible.visibility_passed, Some(true));
         assert_eq!(visible.continuity_verdict, "indeterminate");
         assert_eq!(visible.continuity_reason, Some("subject_covered"));
@@ -2756,10 +2747,13 @@ mod tests {
             "{:?}",
             visible.discard_detail
         );
-        let corta = candidata(&report, 400);
-        assert_eq!(corta.visibility_passed, Some(false));
-        assert_eq!(corta.discard_code, Some("visibility_failed"));
-        let fallo = corta.first_failure.as_ref().expect("fallo localizado");
+        let short_candidate = candidate(&report, 400);
+        assert_eq!(short_candidate.visibility_passed, Some(false));
+        assert_eq!(short_candidate.discard_code, Some("visibility_failed"));
+        let fallo = short_candidate
+            .first_failure
+            .as_ref()
+            .expect("fallo localizado");
         assert_eq!(
             (
                 fallo.montage_frame,
@@ -2770,7 +2764,7 @@ mod tests {
             ),
             (102, "B", 42, 72, "occluded")
         );
-        // Sin candidata con evidencia suficiente no hay parche: conflicto.
+        // With no candidate with sufficient evidence there is no patch: conflict.
         assert_eq!(report.status, "conflict");
         assert!(report.patch.is_none());
         assert!(report.candidates.iter().all(|c| !c.eligible));
@@ -2781,20 +2775,20 @@ mod tests {
         );
         assert_eq!(conflicto.locked_shots, vec!["A".to_string()]);
         assert_eq!(conflicto.candidates_considered, 3);
-        // La base no se ha escrito ni tocado en memoria.
+        // The base was not written nor touched in memory.
         assert_eq!(f.shots[0].camera_end_cm, 200);
         assert_eq!(f.shots[1].camera_end_cm, 400);
         assert_eq!(f.shots[1].world_origin, 30);
     }
 
-    /// SAI-007 AC2: con la dirección libre declarada por la dirección, la
-    /// búsqueda propone 550 cm y la comprobación independiente sobre la
-    /// base reproduce las mismas medidas por el informe completo.
-    /// Tocar A, el reloj o la regla se rechaza aunque el documento sea
+    /// SAI-007 AC2: with direction free as declared by the direction, the search proposes
+    /// 550 cm and independent checking over the base reproduces the same measures via the
+    /// full report. Touching A, the clock or the rule is rejected although the document is
+    /// valid as JSON.
     /// válido como JSON.
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "evalúa candidatas completas en release")]
-    fn ac2_la_comprobacion_reproduce_las_medidas_y_rechaza_intrusiones() {
+    #[cfg_attr(debug_assertions, ignore = "evaluates full candidates in release")]
+    fn ac2_check_reproduces_measures_and_rejects_intrusions() {
         let mut f = repara();
         f.continuity.as_mut().unwrap().preserve_direction = false;
         let antes = serde_json::to_vec(&f).unwrap();
@@ -2802,7 +2796,7 @@ mod tests {
         assert_eq!(
             serde_json::to_vec(&f).unwrap(),
             antes,
-            "la búsqueda no escribe"
+            "the search does not write"
         );
         assert_eq!(report.status, "proposed");
         let patch = report.patch.clone().expect("parche propuesto");
@@ -2819,14 +2813,14 @@ mod tests {
         assert_eq!(expected.failed_frames, 0);
         assert_eq!(expected.continuity_verdict, "indeterminate");
         assert!(expected.continuity_certified);
-        let elegida = candidata(&report, 550);
-        assert_eq!(elegida.disposition, "selected");
+        let chosen = candidate(&report, 550);
+        assert_eq!(chosen.disposition, "selected");
         assert_eq!(
-            candidata(&report, 900).disposition,
+            candidate(&report, 900).disposition,
             "eligible",
-            "válida pero no elegida"
+            "valid but not chosen"
         );
-        // Vía independiente: aplicar sobre la base y recalcular con report().
+        // Independent route: apply over the base and recompute with report().
         let check = f.check_film_patch(&patch, "B", &[400, 550, 900]).unwrap();
         assert!(check.measures_match, "{check:?}");
         assert!(check.selectable);
@@ -2849,10 +2843,10 @@ mod tests {
             serde_json::to_value(f.continuity).unwrap()
         );
         assert_eq!(aplicada.shots[1].camera_end_cm, 550);
-        let veredicto = aplicada.report().unwrap().verdict.expect("hay reglas");
+        let veredicto = aplicada.report().unwrap().verdict.expect("there are rules");
         assert!(veredicto.passed);
         assert_eq!(veredicto.reveal_min_pct, expected.reveal_min_pct);
-        // Tocar A: el parche apunta a otro plano y se rechaza.
+        // Touching A: the patch points at another shot and is rejected.
         let mut sobre_a = patch.clone();
         let FilmPatch::SetCameraEnd { shot, .. } = &mut sobre_a;
         *shot = "A".into();
@@ -2862,7 +2856,7 @@ mod tests {
                 .code,
             UNAUTHORIZED_SHOT
         );
-        // Tocar el reloj o la regla en el documento: otra revisión, parche viejo fuera.
+        // Touching the clock or the rule in the document: another revision, old patch out.
         let mut reloj = f.clone();
         reloj.shots[1].world_origin = 31;
         assert_eq!(
@@ -2890,14 +2884,14 @@ mod tests {
                 .code,
             STALE_REVISION
         );
-        // Un JSON válido con campos ajenos no es un parche de reparación.
+        // A valid JSON with foreign fields is not a repair patch.
         let mut json = serde_json::to_value(&patch).unwrap();
         json["world_origin"] = serde_json::json!(60);
         assert!(serde_json::from_value::<FilmPatch>(json).is_err());
         let mut json = serde_json::to_value(&patch).unwrap();
         json["expected"]["min_visible_pct"] = serde_json::json!(1);
         assert!(serde_json::from_value::<FilmPatch>(json).is_err());
-        // Final no autorizado, aunque la revisión sea la vigente.
+        // Unauthorized end, although the revision is current.
         let no_autorizado = FilmPatch::SetCameraEnd {
             shot: "B".into(),
             base_revision: f.revision(),
@@ -2912,10 +2906,10 @@ mod tests {
         );
     }
 
-    /// SAI-007 AC2: la candidata actual ya válida se conserva sin parche.
+    /// SAI-007 AC2: the already-valid current candidate is kept with no patch.
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "evalúa candidatas completas en release")]
-    fn ac2_una_base_ya_valida_no_recibe_parche() {
+    #[cfg_attr(debug_assertions, ignore = "evaluates full candidates in release")]
+    fn ac2_already_valid_base_gets_no_patch() {
         let mut f = repara();
         f.continuity.as_mut().unwrap().preserve_direction = false;
         f.shots[1].camera_end_cm = 550;
@@ -2923,16 +2917,16 @@ mod tests {
         assert_eq!(report.status, "already_valid");
         assert!(report.patch.is_none());
         assert!(report.conflict.is_none());
-        assert_eq!(candidata(&report, 550).disposition, "selected");
+        assert_eq!(candidate(&report, 550).disposition, "selected");
     }
 
-    /// SAI-007 AC3: si todas las opciones están bloqueadas (en el corte
-    /// F60 de Puerto ninguna cumple F72) se conservan ambos planos y se
-    /// devuelve un conflicto localizado sin parche. Sin reglas ni
-    /// evidencia tampoco se etiqueta nada como válido.
+    /// SAI-007 AC3: if every option is blocked (at Puerto's F60 cut none passes F72) both
+    /// shots are kept and a located conflict with no patch is returned. With no rules nor
+    /// shots are kept and a located conflict with no patch is returned. With no rules nor
+    /// evidence nothing is labeled valid either.
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "evalúa candidatas completas en release")]
-    fn ac3_conflicto_sin_parche_y_sin_evidencia_no_es_valido() {
+    #[cfg_attr(debug_assertions, ignore = "evaluates full candidates in release")]
+    fn ac3_conflict_without_patch_and_evidence_is_not_valid() {
         let mut f: Film =
             serde_json::from_str(include_str!("../examples/film-corte-60.json")).unwrap();
         f.continuity = Some(ContinuityRule {
@@ -2963,7 +2957,7 @@ mod tests {
             vec!["A".to_string(), "B".to_string()]
         );
         assert_eq!(conflicto.candidates_considered, 3);
-        // Sin reglas declaradas no hay evidencia de visibilidad: conflicto.
+        // With no declared rules there is no visibility evidence: conflict.
         let sin_reglas = film();
         let report = sin_reglas.repair("B", &[400, 550]).unwrap();
         assert_eq!(report.status, "conflict");
@@ -2975,12 +2969,12 @@ mod tests {
         }
     }
 
-    /// SAI-007 AC4: el diagnóstico distingue plano, revisión e instante
-    /// global y local, y el cliente recupera los dos lados del corte con
-    /// consultas `frame` sobre la película parcheada, sin vídeo.
+    /// SAI-007 AC4: the diagnosis distinguishes shot, revision and global and local
+    /// instant, and the client recovers both sides of the cut with `frame` queries over
+    /// the patched film, with no video.
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "evalúa candidatas completas en release")]
-    fn ac4_el_diagnostico_localiza_y_el_corte_se_recupera_por_frames() {
+    #[cfg_attr(debug_assertions, ignore = "evaluates full candidates in release")]
+    fn ac4_diagnosis_locates_and_cut_recovered_by_frames() {
         let mut f = repara();
         f.continuity.as_mut().unwrap().preserve_direction = false;
         let report = f.repair("B", &[400, 550, 900]).unwrap();
@@ -3011,9 +3005,9 @@ mod tests {
             (60, "B", 0, 30)
         );
         let bytes = serde_json::to_string(d).unwrap();
-        assert!(bytes.len() < 768, "diagnóstico de {} bytes", bytes.len());
+        assert!(bytes.len() < 768, "diagnosis of {} bytes", bytes.len());
         assert!(!bytes.contains("samples"), "sin muestras completas");
-        // Los dos lados de la unión, recuperados por frame tras el parche.
+        // Both sides of the junction, recovered by frame after the patch.
         let patch = report.patch.clone().expect("parche propuesto");
         let aplicada = f.apply_film_patch(&patch, "B", &[400, 550, 900]).unwrap();
         let antes = aplicada.query(59).unwrap();
@@ -3032,7 +3026,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(continuity.samples.len(), 4);
-        // Cada muestra coincide con la consulta frame de su instante.
+        // Each sample coincides with the frame query of its instant.
         for (sample, montage) in continuity.samples.iter().zip([58u32, 59, 60, 61]) {
             let frame = aplicada.query(montage).unwrap();
             assert_eq!(sample.montage_frame, montage);
@@ -3047,10 +3041,10 @@ mod tests {
         assert_eq!(continuity.samples[1].camera_end_cm, 200);
     }
 
-    /// Destino desconocido, sin corte anterior o lista imposible: error
-    /// identificable, nunca un conflicto disfrazado de válido.
+    /// Unknown target, no previous cut or impossible list: identifiable error, never a
+    /// conflict disguised as valid.
     #[test]
-    fn un_destino_o_una_lista_no_autorizados_se_rechazan() {
+    fn unauthorized_target_or_list_rejected() {
         let f = repara();
         assert_eq!(f.repair("Z", &[550]).unwrap_err().code, UNKNOWN_REFERENCE);
         assert_eq!(f.repair("A", &[550]).unwrap_err().code, INVALID_ARGUMENT);
@@ -3068,11 +3062,11 @@ mod tests {
         );
     }
 
-    /// SAI-010 AC1: la entrada apoyada en el guion de El paso reproduce
-    /// sus 13 planos contiguos, 960 fotogramas y 40 s exactos; F575 es
-    /// de S08, F576 abre S09 y F959 cierra S13.
+    /// SAI-010 AC1: the input supported by El paso's script reproduces its 13 contiguous
+    /// shots, 960 frames and exact 40 s; F575 is from S08, F576 opens S09 and F959 closes S13.
+    /// shots, 960 frames and exact 40 s; F575 is from S08, F576 opens S09 and F959 closes S13.
     #[test]
-    fn paso_desde_el_guion_son_13_planos_y_40_segundos_exactos() {
+    fn el_paso_from_script_is_13_shots_and_exact_40_seconds() {
         let guion: serde_json::Value =
             serde_json::from_str(include_str!("../fixtures/paso/guion.json")).unwrap();
         let esperado: Vec<(String, u32, u32)> = guion["shots"]
@@ -3146,10 +3140,10 @@ mod tests {
         );
     }
 
-    /// SAI-010 AC2: la tasa 24000/1001 se guarda y se reabre exacta y
-    /// el inicio de F24000 es 1001 s por aritmética entera, sin flotante.
+    /// SAI-010 AC2: rate 24000/1001 is stored and reopened exactly and frame F24000's
+    /// start is 1001 s by whole arithmetic, with no float.
     #[test]
-    fn ritmo_24000_1001_se_conserva_y_f24000_empieza_en_1001s() {
+    fn rate_24000_1001_kept_and_f24000_starts_at_1001s() {
         let f: Film = serde_json::from_str(include_str!("../examples/ritmo-23976.json")).unwrap();
         f.validate().unwrap();
         assert_eq!(
@@ -3181,7 +3175,7 @@ mod tests {
         );
         for frame in [1u64, 1001, 23999, 24000, 24001, 999_983] {
             let t = f.time_at_frame(frame);
-            // Identidad entera exacta: t == frame * 1001 / 24000.
+            // Exact whole identity: t == frame * 1001 / 24000.
             assert_eq!(
                 t.numerator * 24000,
                 u128::from(frame) * 1001 * u128::from(t.denominator),
@@ -3208,10 +3202,10 @@ mod tests {
         assert_eq!(q.world_time, 1001.0);
     }
 
-    /// SAI-010 AC3: tasa nula, rango fuera de presupuesto, solape y
-    /// corte vacío producen errores localizados por ruta y código.
+    /// SAI-010 AC3: null rate, out-of-budget range, overlap and empty cut produce
+    /// located errors by path and code.
     #[test]
-    fn tasa_nula_presupuesto_solape_y_corte_vacio_se_localizan() {
+    fn null_rate_budget_overlap_and_empty_cut_located() {
         let base = film();
         let mut nula = base.clone();
         nula.fps = 0;
@@ -3275,11 +3269,11 @@ mod tests {
         assert!(e.message.contains("$.shots[1].end"), "{}", e.message);
     }
 
-    /// La entrada v1 con `fps` entero sigue siendo válida tal cual, su
-    /// tasa efectiva es la fracción sobre 1 y su forma serializada no
-    /// gana el campo racional.
+    /// The v1 input with whole `fps` stays valid as is, its effective rate is the fraction
+    /// over 1 and its serialized form gains no rational field.
+    /// over 1 and its serialized form gains no rational field.
     #[test]
-    fn la_entrada_v1_conserva_su_tasa_y_su_forma() {
+    fn v1_input_keeps_rate_and_shape() {
         let f = film();
         assert_eq!(f.frame_rate, None);
         assert_eq!(
@@ -3303,11 +3297,11 @@ mod tests {
         );
     }
 
-    /// SAI-043 (AC1/AC3): los identificadores por concepto leen los
-    /// fixtures v1 reales y serializan transparentes, sin cambiar ni
-    /// un byte de la forma declarada.
+    /// SAI-043 (AC1/AC3): concept identifiers read the real v1 fixtures and serialize
+    /// transparently, without changing a byte of the declared shape.
+    /// transparently, without changing a byte of the declared shape.
     #[test]
-    fn ids_tipados_leen_v1_y_serializan_transparentes() {
+    fn typed_ids_read_v1_and_serialize_transparently() {
         let f = load("examples/two-views.json").unwrap();
         assert_eq!(f.film, "puerto-corte");
         assert_eq!(f.subject, "probe");
@@ -3332,8 +3326,8 @@ mod tests {
         let texto = serde_json::to_string(&relojes).unwrap();
         assert!(texto.contains("\"shot\":\"B\""), "{texto}");
 
-        // El esquema JSON sigue declarando cadenas e enteros pelados:
-        // la evidencia generada no cambia por los envoltorios.
+        // The JSON schema still declares bare strings and integers: generated evidence does
+        // not change because of the wrappers.
         let esquema = serde_json::to_value(schemars::schema_for!(Film)).unwrap();
         assert_eq!(esquema["properties"]["film"]["type"], "string");
         let plano = &esquema["$defs"]["Shot"]["properties"];
@@ -3341,12 +3335,12 @@ mod tests {
         assert_eq!(plano["start"]["type"], "integer");
     }
 
-    /// SAI-043 (AC1/AC2): intervalos `[inicio, fin)` y conversiones
-    /// entre los tres relojes, en F0, en la frontera del corte y en
-    /// el mundo desplazado del ejemplo de relojes (plano B:
-    /// montaje [60, 120), mundo [30, 90)).
+    /// SAI-043 (AC1/AC2): intervals `[start, end)` and conversions between the three
+    /// clocks, at F0, at the cut boundary and in the displaced world of the clock example
+    /// (shot B: assembly [60, 120), world [30, 90)).
+    /// (shot B: assembly [60, 120), world [30, 90)).
     #[test]
-    fn intervalos_y_relojes_en_los_bordes() {
+    fn intervals_and_clocks_at_boundaries() {
         let f = load("examples/film-relojes.json").unwrap();
         let (a, b) = (&f.shots[0], &f.shots[1]);
         assert_eq!(a.montage_interval().len(), 60);
@@ -3373,11 +3367,11 @@ mod tests {
         assert_eq!(b.local_of_world(WorldFrame(30)), Some(LocalFrame(0)));
         assert_eq!(b.local_of_world(WorldFrame(89)), Some(LocalFrame(59)));
         assert_eq!(b.local_of_world(WorldFrame(90)), None);
-        // La inversa compone: mundo 72 es el montaje 102 (local 42).
+        // The inverse composes: world 72 is assembly 102 (local 42).
         assert_eq!(b.montage_of_world(WorldFrame(72)), Some(MontageFrame(102)));
         assert_eq!(b.montage_of_world(WorldFrame(90)), None);
 
-        // Placement expone el mismo fotograma en los tres relojes.
+        // Placement exposes the same frame on the three clocks.
         let primero = f.locate(0).unwrap();
         assert_eq!(primero.montage(), MontageFrame(0));
         assert_eq!(primero.local(), LocalFrame(0));
@@ -3389,10 +3383,10 @@ mod tests {
         assert_eq!(tras_corte.shot.id, "B");
     }
 
-    /// SAI-043 (AC2): instantes exactos en los límites de tasa —
-    /// 24/1 entero, 25/1 entero sin 24, y 24000/1001 racional.
+    /// SAI-043 (AC2): exact instants at rate limits — whole 24/1, whole 25/1 with no 24,
+    /// and rational 24000/1001.
     #[test]
-    fn tiempos_exactos_en_los_limites_de_tasa() {
+    fn exact_times_at_rate_limits() {
         let f = film(); // two-views a 24 fps enteros
         assert_eq!(
             f.time_at_frame(0),
@@ -3462,10 +3456,10 @@ mod tests {
         );
     }
 
-    /// SAI-043 (AC2): el recorrido declarado en centímetros llega a
-    /// metros por la conversión tipada, sin salir del entero v1.
+    /// SAI-043 (AC2): declared travel in centimeters reaches meters via the typed
+    /// conversion, without leaving v1's whole integer.
     #[test]
-    fn centimetros_del_plano_en_metros() {
+    fn shot_centimeters_in_meters() {
         let f = film();
         assert_eq!(f.shots[0].camera_end_cm, 200);
         assert_eq!(f.shots[0].camera_end_m(), 2.0);
