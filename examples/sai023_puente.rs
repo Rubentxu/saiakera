@@ -204,7 +204,7 @@ fn emit_example(args: &[String]) -> ExitCode {
             _ => "sin tamaño".to_string(),
         };
         println!(
-            "instancia {} {size} mundo=({:.2},{:.2},{:.2}) padre={:?}",
+            "instance {} {size} world=({:.2},{:.2},{:.2}) parent={:?}",
             resolved.id, resolved.world.x, resolved.world.y, resolved.world.z, resolved.parent
         );
     }
