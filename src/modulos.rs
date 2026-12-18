@@ -37,6 +37,16 @@ pub mod ensayo;
 #[allow(dead_code)]
 pub mod ciego;
 
+/// Montaje local con sustitución de un plano y recuperación del
+/// anterior (SAI-035): manifiesto de segmentos con identidad y huella
+/// por fuente, exportación FFmpeg honesta (reutilizado/recodificado) y
+/// revisión de uniones con el comparador de `recibida`. Se declara
+/// aquí —no en `main.rs`, reservado a la ola paralela de presupuesto
+/// (SAI-032)—, mismo precedente que `ciego`; el cableado CLI queda
+/// como paso siguiente tras esa integración.
+#[allow(dead_code)]
+pub mod montaje;
+
 /// Identificador del esquema de la escena editable.
 pub const SCHEMA: &str = "saiakera.modulos.v1";
 

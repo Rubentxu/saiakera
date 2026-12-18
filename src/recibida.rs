@@ -551,8 +551,15 @@ fn measure_with_programs(
     })
 }
 
+/// Huellas por fotograma de un clip, decodificando con FFmpeg.
+/// Superficie para el montaje (SAI-035): reutiliza exactamente este
+/// método (gris 48x27, media por bloques) en vez de comparador nuevo.
+pub fn frame_fingerprints(path: &Path) -> Result<Vec<Vec<u8>>, RecibidaError> {
+    fingerprints_with_program(path, Path::new("ffmpeg"))
+}
+
 /// Distancia MAE (0..255) entre dos huellas por fotograma.
-fn fingerprint_distance(a: &[u8], b: &[u8]) -> f64 {
+pub fn fingerprint_distance(a: &[u8], b: &[u8]) -> f64 {
     debug_assert_eq!(a.len(), b.len());
     let sum: u64 = a
         .iter()
