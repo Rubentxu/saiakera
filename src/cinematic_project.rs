@@ -133,11 +133,12 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<bool> {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(true);
     }
-    if args.len() != 3 { return Err("usage: cinematic_project PROJECT.json COMPOSITION.json OUTPUT.json".into()); }
+    if args.len() != 3 || args[0].to_string_lossy().starts_with("--") { return Err("usage: cinematic PROJECT.json COMPOSITION.json OUTPUT.json or a documented option".into()); }
     let project = read::<Project>(&PathBuf::from(&args[0]))?;
     let composition = read::<Composition>(&PathBuf::from(&args[1]))?;
     let result = compose(&project, composition)?;
     let bytes = serde_json::to_vec_pretty(&result)?;
+    if bytes.len() as u64 > MAX_BYTES { return Err("compiled document exceeds byte limit".into()); }
     crate::publish::publish_bytes(&PathBuf::from(&args[2]), &bytes)?;
     Ok(true)
 }
@@ -145,6 +146,30 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn academy_compositions_match_originals() {
+        let project: Project = serde_json::from_str(include_str!("../docs/examples/action-cinema/project.json")).unwrap();
+        let cases = [
+            (include_str!("../docs/examples/action-cinema/02-time-study/starter.composition.json"), include_str!("../docs/examples/action-cinema/02-time-study/starter.json")),
+            (include_str!("../docs/examples/action-cinema/02-time-study/solution.composition.json"), include_str!("../docs/examples/action-cinema/02-time-study/solution.json")),
+            (include_str!("../docs/examples/action-cinema/03-dojo-continuity/starter.composition.json"), include_str!("../docs/examples/action-cinema/03-dojo-continuity/starter.json")),
+            (include_str!("../docs/examples/action-cinema/03-dojo-continuity/solution.composition.json"), include_str!("../docs/examples/action-cinema/03-dojo-continuity/solution.json")),
+            (include_str!("../docs/examples/action-cinema/04-station-duel/starter.composition.json"), include_str!("../docs/examples/action-cinema/04-station-duel/starter.json")),
+            (include_str!("../docs/examples/action-cinema/04-station-duel/solution.composition.json"), include_str!("../docs/examples/action-cinema/04-station-duel/solution.json")),
+            (include_str!("../docs/examples/action-cinema/05-road-chase/starter.composition.json"), include_str!("../docs/examples/action-cinema/05-road-chase/starter.json")),
+            (include_str!("../docs/examples/action-cinema/05-road-chase/solution.composition.json"), include_str!("../docs/examples/action-cinema/05-road-chase/solution.json")),
+        ];
+        for (input, original) in cases {
+            let compiled = compose(&project, serde_json::from_str(input).unwrap()).unwrap();
+            let canonical = |value: Value| {
+                let mut typed: crate::modules::rehearsal::Rehearsal = serde_json::from_value(value).unwrap();
+                typed.validate().unwrap();
+                typed.scene.instances.sort_by(|a, b| a.id.cmp(&b.id));
+                serde_json::to_value(typed).unwrap()
+            };
+            assert_eq!(canonical(compiled), canonical(serde_json::from_str(original).unwrap()));
+        }
+    }
     #[test]
     fn rejects_unknown_character() {
         let project = Project { version: 1, characters: BTreeMap::new(), props: BTreeMap::new(), cameras: BTreeMap::new() };
