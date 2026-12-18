@@ -4360,9 +4360,9 @@ fn run() -> Result<bool, Box<dyn Error>> {
                         Some(modules::assembly::NormalizationDecision {
                             declared_by: flags.declared_by.clone().unwrap_or_default(),
                             reason: flags.motivo.clone().unwrap_or_default(),
-                            remuestrear_tasa: remuestrear,
-                            escalar_recortar_geometria: geometria,
-                            ajustar_duracion: duracion,
+                            resample_rate: remuestrear,
+                            scale_crop_geometry: geometria,
+                            adjust_duration: duracion,
                         })
                     }
                     None => None,
@@ -4617,7 +4617,7 @@ fn main() -> std::process::ExitCode {
                                                                     {
                                                                         Some(p) => json!(p),
                                                                         None => match e
-                                                                            .downcast_ref::<modules::assembly::MontajeError>()
+                                                                            .downcast_ref::<modules::assembly::AssemblyError>()
                                                                         {
                                                                             Some(m) => json!(m),
                                                                             None => {
@@ -6631,7 +6631,7 @@ mod montaje_wiring_tests {
             &segmento(r#"{"shot":"S01","kind":"guia","path":"S01.mp4","identity":"guia:S01"}"#),
         )
         .unwrap();
-        assert_eq!(guia.kind, modules::assembly::SourceKind::Guia);
+        assert_eq!(guia.kind, modules::assembly::SourceKind::Guide);
         assert_eq!(guia.identity.as_deref(), Some("guia:S01"));
 
         let sin_identidad = montaje_fuente_declarada(
@@ -6733,7 +6733,7 @@ mod montaje_wiring_tests {
         ]))
         .unwrap();
         let guia = montaje_fuente_sustituir("c.mp4", &flags).unwrap();
-        assert_eq!(guia.kind, modules::assembly::SourceKind::Guia);
+        assert_eq!(guia.kind, modules::assembly::SourceKind::Guide);
         assert_eq!(guia.identity.as_deref(), Some("guia:S09"));
 
         let flags = split_montaje(&args(&[

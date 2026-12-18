@@ -1,53 +1,47 @@
-//! Montaje local: sustituir un único plano y recuperar el montaje
-//! original (SAI-035).
+//! Local assembly: substitute a single shot and recover the original
+//! assembly (SAI-035).
 //!
-//! El nombre sigue el vocabulario del proyecto: *montaje* es la
-//! película ordenada por planos (así hablan el ensayo de
-//! `modulos::rehearsal` —«montaje de intervalos»— y la guía), no un
-//! editor nuevo. Este módulo se declara desde `modulos.rs`, como
-//! `ciego`, porque `main.rs` está reservado a la ola paralela de
-//! presupuesto (SAI-032): no se crea un `lib.rs` provisional (sería
-//! una segunda raíz de crate que luego habría que retirar al
-//! integrar) y el cableado CLI queda como paso siguiente tras
+//! The name follows the project vocabulary: *montaje* (assembly) is the
+//! film ordered by shots (that is how `modules::rehearsal`'s rehearsal
+//! and the guide speak —"interval assembly"—), not a new editor.
+//! This module is declared from `modules.rs`, like `blind`, because
+//! `main.rs` is reserved to the parallel budget wave (SAI-032): no
+//! provisional `lib.rs` is created (it would be a second crate root to
+//! remove later when integrating) and CLI wiring remains as next step
+//! after integrating that wave. API surface + tests for now.
 //! integrar esa ola. Superficie API + pruebas ahora.
 //!
-//! Modelo: un manifiesto de montaje versionado referencia cada
-//! segmento por identidad y huella Blake3 de su fuente aprobada —
-//! una toma de `recibida` reutiliza su registro (identidad, huella y
-//! copia registrada se verifican al medir); un plano de la guía o un
-//! resultado local se miden igual, contando fotogramas decodificados
-//! con el método de `recibida`, nunca con el `nb_frames` declarado.
-//! Sustituir escribe una versión nueva del manifiesto que apunta un
-//! segmento a otra fuente; revertir escribe otra versión que vuelve
-//! a las fuentes del manifiesto anterior. Ningún destino se
-//! sobrescribe jamás y ningún fichero fuente se abre en escritura en
-//! ningún camino: las fuentes solo se leen (`ffmpeg -i`, copia de
-//! lectura) y la reversión recupera las huellas previas porque los
-//! originales nunca se tocaron.
+//! Model: a versioned assembly manifest references each segment by identity
+//! and Blake3 hash of its approved source —a `received` take reuses its
+//! record (identity, hash and recorded copy verified when measuring); a
+//! guide shot or a local result is measured equally, counting decoded
+//! frames with `received`'s method, never the declared `nb_frames`.
+//! Substituting writes a new manifest version pointing one segment at
+//! another source; reverting writes another version returning to the
+//! previous manifest's sources. No destination is ever overwritten and
+//! no source file is opened for writing on any path: sources are only read
+//! (`ffmpeg -i`, read copy) and reversion recovers previous hashes because
+//! the originals were never touched.
 //!
-//! Compatibilidad y normalización (AC2): si la fuente sustituta trae
-//! otra tasa, otra geometría o una duración distinta de los
-//! fotogramas del hueco, sustituir sin decisión de normalización
-//! declarada se rechaza nombrando cada incompatibilidad contra el
-//! valor del montaje. Con decisión —remuestrear la tasa, escalar y
-//! recortar a la geometría, ajustar la duración recortando o
-//! rellenando con el último fotograma—, las tres banderas deben
-//! cubrir cada incompatibilidad calculada y la decisión queda
-//! registrada con sus números (fotogramas antes, tras el remuestreo
-//! y tras el ajuste; desplazamiento resultante: cero por
-//! construcción, verificado contando al exportar).
+//! Compatibility and normalization (AC2): if the substitute source brings
+//! another rate, another geometry or a different duration than the slot's
+//! frames, substituting with no declared normalization decision is rejected
+//! naming each incompatibility against the assembly's value. With a decision
+//! —resample the rate, scale and crop to the geometry, adjust duration by
+//! trimming or filling with the last frame—, the three flags must cover each
+//! computed incompatibility and the decision stays registered with its
+//! numbers (frames before, after resampling and after adjustment; resulting
+//! shift: zero by construction, verified by counting when exporting).
 //!
-//! Exportación honesta (AC3): por segmento se declara si su stream
-//! se reutilizó (copia sin recodificar, solo cuando tasa, geometría,
-//! duración y códec H.264 ya coinciden) o se recodificó (hay
-//! normalización registrada o el códec no es copiable a MP4 H.264),
-//! con el motivo. El audio, si lo hay, es el WAV lateral de
-//! `sonido` (SAI-015): nunca se muxa dentro del MP4; se copia a un
-//! hermano nuevo y se verifican los onsets de las marcas en sus
-//! muestras exactas, así sustituir vídeo no desplaza el sonido.
-//! Alcance limitado a cortes directos: sin fundidos ni transiciones.
-//! Todo es local con FFmpeg/ffprobe externos: este módulo no
-//! referencia red ni ningún proveedor.
+//! Honest export (AC3): per segment it declares whether its stream was reused
+//! (copy without re-encoding, only when rate, geometry, duration and H.264
+//! codec already match) or re-encoded (there is registered normalization or
+//! the codec is not copyable to H.264 MP4), with the reason. Audio, if any,
+//! is `sound`'s sidecar WAV (SAI-015): never muxed inside the MP4; it is
+//! copied to a new sibling and the marks' onsets are verified at their exact
+//! samples, so substituting video does not shift the sound. Scope limited
+//! to direct cuts: no fades or transitions. Everything is local with external
+//! FFmpeg/ffprobe: this module references no network nor any provider.
 
 use crate::film::FrameRate;
 use crate::received;
@@ -59,45 +53,45 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Identificador del manifiesto de montaje.
+/// Identifier of the assembly manifest.
 pub const SCHEMA: &str = "saiakera.montaje.v1";
-/// Identificador del informe de exportación.
+/// Identifier of the export report.
 pub const EXPORT_SCHEMA: &str = "saiakera.montaje-export.v1";
-/// Versión inicial del manifiesto; cada sustitución o reversión
-/// publica la siguiente (el esquema `SCHEMA` fija el formato).
+/// Initial version of the manifest; each substitution or reversion
+/// publishes the next one (the `SCHEMA` schema fixes the format).
 pub const VERSION: u32 = 1;
-/// El destino ya existe y no se toca.
+/// The destination already exists and is not touched.
 pub const DESTINATION_EXISTS: &str = "destination_exists";
-/// Los argumentos no son utilizables.
+/// The arguments are not usable.
 pub const INVALID_ARGUMENT: &str = "invalid_argument";
-/// El manifiesto no se puede leer o no cumple el contrato.
+/// The manifest cannot be read or does not meet the contract.
 pub const INVALID_MANIFEST: &str = "invalid_manifest";
-/// El plano pedido no existe en el montaje.
+/// The requested shot does not exist in the assembly.
 pub const SHOT_NOT_FOUND: &str = "shot_not_found";
-/// Falta una decisión de normalización que cubra una incompatibilidad.
+/// A normalization decision covering an incompatibility is missing.
 pub const NORMALIZATION_REQUIRED: &str = "normalization_required";
-/// Una huella no coincide con la registrada: la pieza cambió.
+/// A hash does not match the registered one: the piece changed.
 pub const HASH_MISMATCH: &str = "hash_mismatch";
-/// No se puede lanzar el decodificador externo.
+/// The external decoder cannot be launched.
 pub const DECODER_UNAVAILABLE: &str = "decoder_unavailable";
-/// No se puede medir el clip con la sonda externa.
+/// The clip cannot be measured with the external probe.
 pub const PROBE_UNAVAILABLE: &str = "probe_unavailable";
-/// El codificador falló o el resultado no cuadra con el manifiesto.
+/// The encoder failed or the result does not match the manifest.
 pub const ENCODER_FAILED: &str = "encoder_failed";
-/// La pista lateral de sonido no cumple el formato o perdió sincronía.
+/// The sidecar sound track does not meet the format or lost synchrony.
 pub const INVALID_SOUND: &str = "invalid_sound";
-/// Fallo de entrada/salida al publicar manifiesto o exportación.
+/// Input/output failure publishing manifest or export.
 pub const IO_ERROR: &str = "io_error";
 
-/// Error del montaje con código estable para el cliente.
+/// Assembly error with stable client code.
 #[derive(Debug, Clone)]
-pub struct MontajeError {
-    /// Código estable, legible sin interpretar texto humano.
+pub struct AssemblyError {
+    /// Stable code, readable without interpreting human text.
     pub code: &'static str,
-    /// Explicación para la persona que lee el error.
+    /// Explanation for the person reading the error.
     pub message: String,
 }
-impl MontajeError {
+impl AssemblyError {
     fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -105,13 +99,13 @@ impl MontajeError {
         }
     }
 }
-impl fmt::Display for MontajeError {
+impl fmt::Display for AssemblyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.code, self.message)
     }
 }
-impl Error for MontajeError {}
-impl Serialize for MontajeError {
+impl Error for AssemblyError {}
+impl Serialize for AssemblyError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct Body<'a> {
@@ -132,72 +126,69 @@ impl Serialize for MontajeError {
     }
 }
 
-fn io_err(message: impl Into<String>) -> MontajeError {
-    MontajeError::new(IO_ERROR, message)
+fn io_err(message: impl Into<String>) -> AssemblyError {
+    AssemblyError::new(IO_ERROR, message)
 }
-fn invalid(message: impl Into<String>) -> MontajeError {
-    MontajeError::new(INVALID_ARGUMENT, message)
+fn invalid(message: impl Into<String>) -> AssemblyError {
+    AssemblyError::new(INVALID_ARGUMENT, message)
 }
-fn from_received(e: received::ReceivedError) -> MontajeError {
-    MontajeError::new(e.code, e.message)
+fn from_received(e: received::ReceivedError) -> AssemblyError {
+    AssemblyError::new(e.code, e.message)
 }
 
-/// Huella Blake3 del contenido completo de un fichero, con su tamaño.
-/// La fuente solo se lee; nunca se abre en escritura.
-fn hash_file(path: &Path) -> Result<(String, u64), MontajeError> {
-    let bytes = fs::read(path).map_err(|e| {
-        io_err(format!(
-            "No se puede leer {} para sellarlo: {e}",
-            path.display()
-        ))
-    })?;
+/// Blake3 hash of a file's full content, with its size.
+/// The source is only read; never opened for writing.
+fn hash_file(path: &Path) -> Result<(String, u64), AssemblyError> {
+    let bytes = fs::read(path)
+        .map_err(|e| io_err(format!("Cannot read {} to seal it: {e}", path.display())))?;
     Ok((
         blake3::hash(&bytes).to_hex().to_string(),
         bytes.len() as u64,
     ))
 }
 
-/// Solo el nombre del fichero, nunca una ruta de máquina, donde el
-/// informe no necesita la ruta completa.
+/// Only the file name, never a machine path, where the report does
+/// not need the full path.
 fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// Clase de una fuente aprobada que puede ocupar un segmento.
+/// Kind of an approved source that may occupy a segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
-    /// Segmento procedente del paquete/guía (SAI-009/028): su
-    /// identidad la declara quien monta (fuente e identificador de
-    /// plano de la guía).
-    Guia,
-    /// Toma importada por `recibida` (SAI-034): identidad y huella
-    /// son las del registro, verificadas sobre la copia registrada.
-    Recibida,
-    /// Resultado local aprobado suelto (un clip ya aceptado, sin
-    /// registro): su identidad se deriva de su huella, con espacio
-    /// de nombres propio para no confundirla con una guía.
+    /// Segment coming from the package/guide (SAI-009/028): its identity is
+    /// declared by whoever assembles (guide source and shot identifier).
+    #[serde(rename = "guia", alias = "guide")]
+    Guide,
+    /// Take imported by `received` (SAI-034): identity and hash are the
+    /// record's, verified over the recorded copy.
+    #[serde(rename = "recibida", alias = "received")]
+    Received,
+    /// Loose approved local result (an already accepted clip, no record):
+    /// its identity derives from its hash, with its own namespace so as not
+    /// to confuse it with a guide.
     Local,
 }
 impl SourceKind {
-    /// Nombre estable de la clase, para informes y motivos.
-    pub fn nombre(self) -> &'static str {
+    /// Stable name of the kind, for reports and reasons.
+    pub fn name(self) -> &'static str {
         match self {
-            SourceKind::Guia => "guia",
-            SourceKind::Recibida => "recibida",
+            SourceKind::Guide => "guia",
+            SourceKind::Received => "recibida",
             SourceKind::Local => "local",
         }
     }
 }
 
-/// Identidad propia de una fuente local: su huella en un espacio de
-/// nombres que la distingue de la identidad de una guía.
+/// Own identity of a local source: its hash in a namespace
+/// distinguishing it from a guide identity.
 fn derived_identity(kind: SourceKind, content_hash: &str) -> String {
     let domain: &[u8] = match kind {
-        SourceKind::Guia => b"saiakera:montaje-guia-ref:v1\0",
-        SourceKind::Recibida => b"saiakera:montaje-recibida-ref:v1\0",
+        SourceKind::Guide => b"saiakera:montaje-guia-ref:v1\0",
+        SourceKind::Received => b"saiakera:montaje-recibida-ref:v1\0",
         SourceKind::Local => b"saiakera:montaje-local:v1\0",
     };
     let mut h = blake3::Hasher::new();
@@ -206,59 +197,59 @@ fn derived_identity(kind: SourceKind, content_hash: &str) -> String {
     h.finalize().to_hex().to_string()
 }
 
-/// Referencia persistida a la fuente de un segmento: clase,
-/// identidad, huella y ruta tal como la declaró quien montó.
+/// Persisted reference to a segment's source: kind, identity, hash
+/// and path as declared by whoever assembled.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceRef {
-    /// Clase de la fuente aprobada.
+    /// Kind of the approved source.
     pub kind: SourceKind,
-    /// Identidad de la fuente (del registro si es `recibida`).
+    /// Identity of the source (from the record if `recibida`).
     pub identity: String,
-    /// Huella Blake3 del contenido del fichero fuente.
+    /// Blake3 hash of the source file content.
     pub blake3: String,
-    /// Ruta del fichero fuente tal como se declaró al medirlo.
+    /// Path of the source file as declared when measuring it.
     pub path: String,
-    /// Solo el nombre del fichero fuente.
+    /// Only the source file name.
     pub file_name: String,
 }
 
-/// Medidas de la fuente guardadas en el manifiesto: contadas
-/// decodificando y sondeadas, nunca declaradas por el contenedor.
+/// Source measures stored in the manifest: counted by decoding and
+/// probed, never declared by the container.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoredSourceMeasure {
-    /// Ancho en píxeles medido.
+    /// Measured width in pixels.
     pub width: u32,
-    /// Alto en píxeles medido.
+    /// Measured height in pixels.
     pub height: u32,
-    /// Numerador de los fps medidos.
+    /// Numerator of the measured fps.
     pub fps_num: u32,
-    /// Denominador de los fps medidos.
+    /// Denominator of the measured fps.
     pub fps_den: u32,
-    /// Fotogramas contados decodificando la fuente.
+    /// Frames counted by decoding the source.
     pub frames_counted: u32,
-    /// Códec de vídeo medido (`h264`, `mpeg4`, …).
+    /// Measured video codec (`h264`, `mpeg4`, …).
     pub codec_name: String,
 }
 
-/// Una fuente aprobada candidata a sustituir un segmento. Para una
-/// toma recibida se construye desde su registro, no a mano.
+/// An approved source candidate to substitute a segment. For a received
+/// take it is built from its record, not by hand.
 #[derive(Clone, Debug)]
 pub struct ApprovedSource {
-    /// Clase de la fuente.
+    /// Kind of the source.
     pub kind: SourceKind,
-    /// Identidad declarada, si la fuente la trae (guía o recibida).
+    /// Declared identity, if the source carries one (guide or received).
     pub identity: Option<String>,
-    /// Ruta local del clip aprobado.
+    /// Local path of the approved clip.
     pub path: PathBuf,
-    /// Huella esperada si la fuente viene de un registro: al medir,
-    /// el contenido debe seguir siendo el registrado.
+    /// Expected hash if the source comes from a record: when measuring, the
+    /// content must still be the registered one.
     expected_blake3: Option<String>,
 }
 impl ApprovedSource {
-    /// Un resultado local aprobado suelto; su identidad se deriva
-    /// de su huella al medirlo.
+    /// A loose approved local result; its identity derives from its hash
+    /// when measured.
     pub fn local_clip(path: impl Into<PathBuf>) -> Self {
         Self {
             kind: SourceKind::Local,
@@ -268,33 +259,33 @@ impl ApprovedSource {
         }
     }
 
-    /// Un segmento de la guía/paquete, con la identidad que declara
-    /// quien monta (por ejemplo, fuente e identificador de plano).
+    /// A guide/package segment, with the identity declared by whoever
+    /// assembles (for example, guide source and shot identifier).
     pub fn guide_clip(
         path: impl Into<PathBuf>,
         identity: impl Into<String>,
-    ) -> Result<Self, MontajeError> {
+    ) -> Result<Self, AssemblyError> {
         let identity = identity.into();
         if identity.trim().is_empty() {
             return Err(invalid(
-                "Un segmento de la guía exige la identidad declarada de su fuente",
+                "A guide segment requires its source's declared identity",
             ));
         }
         Ok(Self {
-            kind: SourceKind::Guia,
+            kind: SourceKind::Guide,
             identity: Some(identity),
             path: path.into(),
             expected_blake3: None,
         })
     }
 
-    /// La toma recibida registrada en `record_dir`: identidad,
-    /// huella y copia registrada salen de `recibida`, no de quien
-    /// llama. El manifiesto del registro no se modifica.
-    pub fn from_received_record(record_dir: &Path) -> Result<Self, MontajeError> {
+    /// The received take recorded at `record_dir`: identity, hash and
+    /// recorded copy come from `received`, not from the caller. The record's
+    /// manifest is not modified.
+    pub fn from_received_record(record_dir: &Path) -> Result<Self, AssemblyError> {
         let manifest = received::load_record(record_dir).map_err(from_received)?;
         Ok(Self {
-            kind: SourceKind::Recibida,
+            kind: SourceKind::Received,
             identity: Some(manifest.identity),
             path: record_dir.join(received::CLIP_NAME),
             expected_blake3: Some(manifest.blake3),
@@ -302,19 +293,19 @@ impl ApprovedSource {
     }
 }
 
-/// Una fuente aprobada ya medida: referencia persistible y medidas
-/// contadas decodificando (huellas de `recibida`) más sondeo.
+/// An already measured approved source: persistable reference and
+/// measures counted by decoding (`received` hashes) plus probe.
 #[derive(Clone, Debug, Serialize)]
 pub struct MeasuredSource {
-    /// Referencia a la fuente (clase, identidad, huella, ruta).
+    /// Reference to the source (kind, identity, hash, path).
     pub source: SourceRef,
-    /// Medidas contadas/sondeadas de la fuente.
+    /// Counted/probed measures of the source.
     pub measured: StoredSourceMeasure,
-    /// Tamaño en bytes del fichero fuente.
+    /// Size in bytes of the source file.
     pub bytes: u64,
 }
 
-/// Racional de fps de la sonda: `24/1`, `24000/1001` y similares.
+/// Probe fps rational: `24/1`, `24000/1001` and similar.
 fn parse_rate(raw: &str) -> Option<(u32, u32)> {
     let (num, den) = raw.split_once('/')?;
     let num: u32 = num.trim().parse().ok()?;
@@ -330,7 +321,7 @@ struct Probed {
     codec_name: String,
 }
 
-fn probe_clip(path: &Path) -> Result<Probed, MontajeError> {
+fn probe_clip(path: &Path) -> Result<Probed, AssemblyError> {
     let out = Command::new("ffprobe")
         .args([
             "-v",
@@ -347,21 +338,21 @@ fn probe_clip(path: &Path) -> Result<Probed, MontajeError> {
         .stderr(Stdio::null())
         .output()
         .map_err(|e| {
-            MontajeError::new(
+            AssemblyError::new(
                 PROBE_UNAVAILABLE,
-                format!("No se puede lanzar la sonda externa: {e}"),
+                format!("Cannot launch the external probe: {e}"),
             )
         })?;
     if !out.status.success() {
-        return Err(MontajeError::new(
+        return Err(AssemblyError::new(
             PROBE_UNAVAILABLE,
-            format!("La sonda no pudo medir {}", path.display()),
+            format!("The probe could not measure {}", path.display()),
         ));
     }
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| {
-        MontajeError::new(
+        AssemblyError::new(
             PROBE_UNAVAILABLE,
-            format!("La sonda devolvió una medida ilegible: {e}"),
+            format!("The probe returned an unreadable measure: {e}"),
         )
     })?;
     let stream = value
@@ -380,12 +371,9 @@ fn probe_clip(path: &Path) -> Result<Probed, MontajeError> {
     let rate = parse_rate(&text("avg_frame_rate"))
         .or_else(|| parse_rate(&text("r_frame_rate")))
         .ok_or_else(|| {
-            MontajeError::new(
+            AssemblyError::new(
                 PROBE_UNAVAILABLE,
-                format!(
-                    "{} no declara una tasa de fotogramas utilizable",
-                    path.display()
-                ),
+                format!("{} declares no usable frame rate", path.display()),
             )
         })?;
     Ok(Probed {
@@ -403,14 +391,16 @@ fn probe_clip(path: &Path) -> Result<Probed, MontajeError> {
     })
 }
 
-/// Mide una fuente aprobada sin tocarla: huella del contenido
-/// (verificada contra el registro si viene de `recibida`), sonda de
-/// geometría/tasa/códec y conteo de fotogramas decodificando con el
-/// método de `recibida` (cada huella es un fotograma leído).
-pub fn measure_approved_source(candidate: &ApprovedSource) -> Result<MeasuredSource, MontajeError> {
+/// Measures an approved source without touching it: content hash
+/// (verified against the record if it comes from `received`), probe of
+/// geometry/rate/codec and frame count by decoding with `received`'s
+/// method (each hash is one read frame).
+pub fn measure_approved_source(
+    candidate: &ApprovedSource,
+) -> Result<MeasuredSource, AssemblyError> {
     if !candidate.path.is_file() {
         return Err(invalid(format!(
-            "La fuente aprobada {} no es un fichero",
+            "The approved source {} is not a file",
             candidate.path.display()
         )));
     }
@@ -418,10 +408,10 @@ pub fn measure_approved_source(candidate: &ApprovedSource) -> Result<MeasuredSou
     if let Some(expected) = &candidate.expected_blake3
         && expected != &hash
     {
-        return Err(MontajeError::new(
+        return Err(AssemblyError::new(
             HASH_MISMATCH,
             format!(
-                "La copia registrada {} ya no coincide con su huella del registro",
+                "The recorded copy {} no longer matches its record hash",
                 candidate.path.display()
             ),
         ));
@@ -452,183 +442,190 @@ pub fn measure_approved_source(candidate: &ApprovedSource) -> Result<MeasuredSou
     })
 }
 
-/// Decisión de normalización declarada por quien sustituye. Sin
-/// decisión que cubra cada incompatibilidad, no hay sustitución:
-/// convertir un flujo incompatible se señala, no se esconde.
+/// Normalization decision declared by whoever substitutes. With no
+/// decision covering each incompatibility, there is no substitution:
+/// converting an incompatible stream is signaled, not hidden.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NormalizationDecision {
-    /// Quién declara la decisión; nadie se auto-declara en silencio.
+    /// Who declares the decision; nobody declares themselves silently.
     pub declared_by: String,
-    /// Por qué se normaliza en vez de usar la fuente tal cual.
+    /// Why normalization happens instead of using the source as is.
     pub reason: String,
-    /// Remuestrear la tasa de la fuente a la tasa del montaje.
-    pub remuestrear_tasa: bool,
-    /// Escalar y recortar (centrado) a la geometría del montaje.
-    pub escalar_recortar_geometria: bool,
-    /// Ajustar la duración al hueco: recortar sobrantes o rellenar
-    /// clonando el último fotograma.
-    pub ajustar_duracion: bool,
+    /// Resample the source rate to the assembly rate.
+    #[serde(rename = "remuestrear_tasa", alias = "resample_rate")]
+    pub resample_rate: bool,
+    /// Scale and crop (centered) to the assembly geometry.
+    #[serde(rename = "escalar_recortar_geometria", alias = "scale_crop_geometry")]
+    pub scale_crop_geometry: bool,
+    /// Adjust duration to the slot: trim surplus or fill by cloning the
+    /// last frame.
+    #[serde(rename = "ajustar_duracion", alias = "adjust_duration")]
+    pub adjust_duration: bool,
 }
 impl NormalizationDecision {
-    fn validate(&self) -> Result<(), MontajeError> {
+    fn validate(&self) -> Result<(), AssemblyError> {
         if self.declared_by.trim().is_empty() {
-            return Err(invalid("La decisión de normalización exige declared_by"));
+            return Err(invalid("The normalization decision requires declared_by"));
         }
         if self.reason.trim().is_empty() {
-            return Err(invalid("La decisión de normalización exige un motivo"));
+            return Err(invalid("The normalization decision requires a reason"));
         }
         Ok(())
     }
 }
 
-/// La normalización aplicada a un segmento, con sus números. Queda
-/// en el manifiesto: la exportación la cita como motivo de
-/// recodificado y revertir la vuelve a la versión anterior sin ella.
+/// The normalization applied to a segment, with its numbers. It stays
+/// in the manifest: export cites it as re-encoding reason and reverting
+/// returns to the previous version without it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NormalizationRecord {
-    /// Quién declaró la decisión.
+    /// Who declared the decision.
     pub declared_by: String,
-    /// Motivo declarado.
+    /// Declared reason.
     pub reason: String,
-    /// Tasa de la fuente antes de normalizar (numerador).
+    /// Source rate before normalizing (numerator).
     pub fps_before_num: u32,
-    /// Denominador de la tasa anterior.
+    /// Denominator of the previous rate.
     pub fps_before_den: u32,
-    /// Ancho de la fuente antes.
+    /// Source width before.
     pub width_before: u32,
-    /// Alto de la fuente antes.
+    /// Source height before.
     pub height_before: u32,
-    /// Fotogramas contados de la fuente antes de normalizar.
+    /// Counted frames of the source before normalizing.
     pub frames_before: u32,
-    /// Fotogramas que deja el remuestreo de tasa, si lo hubo
+    /// Frames the rate resampling leaves, if any (the same as before if none).
     /// (los mismos de antes si no lo hubo).
-    pub frames_after_remuestreo: u32,
-    /// Fotogramas del hueco tras el ajuste de duración.
+    #[serde(rename = "frames_after_remuestreo", alias = "frames_after_resampling")]
+    pub frames_after_resampling: u32,
+    /// Slot frames after duration adjustment.
     pub frames_after: u32,
-    /// Desplazamiento resultante en fotogramas tras normalizar:
-    /// cero por construcción (el hueco no se mueve), verificado al
+    /// Resulting shift in frames after normalizing: zero by construction
+    /// (the slot does not move), verified when counting the exported segment.
     /// contar el segmento exportado.
-    pub desplazamiento_resultante: i64,
-    /// Si se remuestreó la tasa.
-    pub remuestreo_tasa: bool,
-    /// Si se escaló/recortó la geometría.
-    pub geometria_normalizada: bool,
-    /// Si se ajustó la duración (recorte o relleno).
-    pub duracion_ajustada: bool,
+    #[serde(rename = "desplazamiento_resultante", alias = "resulting_shift")]
+    pub resulting_shift: i64,
+    /// Whether the rate was resampled.
+    #[serde(rename = "remuestreo_tasa", alias = "rate_resampled")]
+    pub rate_resampled: bool,
+    /// Whether the geometry was scaled/cropped.
+    #[serde(rename = "geometria_normalizada", alias = "geometry_normalized")]
+    pub geometry_normalized: bool,
+    /// Whether duration was adjusted (trim or fill).
+    #[serde(rename = "duracion_ajustada", alias = "duration_adjusted")]
+    pub duration_adjusted: bool,
 }
 
-/// Un segmento del montaje: plano, intervalo en el reloj del
-/// montaje, fuente aprobada con su huella y, si la hubo, la
-/// normalización aplicada al sustituirla.
+/// An assembly segment: shot, interval on the assembly clock, approved
+/// source with its hash and, if any, the normalization applied when substituting it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Segment {
-    /// Identificador del plano (S01, S09…).
+    /// Identifier of the shot (S01, S09…).
     pub shot: String,
-    /// Primer fotograma del segmento en el reloj del montaje.
+    /// First frame of the segment on the assembly clock.
     pub start: u32,
-    /// Último fotograma del segmento, exclusivo.
+    /// Last frame of the segment, exclusive.
     pub end: u32,
-    /// Fotogramas del segmento (`end - start`).
+    /// Frames of the segment (`end - start`).
     pub frames: u32,
-    /// Fuente aprobada que ocupa el segmento.
+    /// Approved source occupying the segment.
     pub source: SourceRef,
-    /// Medidas contadas de la fuente al registrarla.
+    /// Counted measures of the source when registered.
     pub measured: StoredSourceMeasure,
-    /// Normalización registrada al sustituir, si hizo falta.
+    /// Registered normalization when substituting, if needed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalization: Option<NormalizationRecord>,
 }
 
-/// Una marca de la pista lateral: fotograma del montaje y su
-/// muestra exacta de onset (política de `sonido`, SAI-015).
+/// A sidecar track mark: assembly frame and its exact onset sample
+/// (`sound` policy, SAI-015).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SoundMark {
-    /// Fotograma del montaje de la marca.
+    /// Assembly frame of the mark.
     pub frame: u32,
-    /// Muestra por canal del onset.
+    /// Onset sample per channel.
     pub sample: u64,
 }
 
-/// Referencia a la pista WAV lateral del montaje. Nunca se muxa
-/// dentro del MP4 (el precedente de `sonido`): se copia como
-/// hermano y sus onsets se verifican muestra a muestra.
+/// Reference to the assembly's sidecar WAV track. Never muxed inside
+/// the MP4 (`sound` precedent): copied as sibling and its onsets verified
+/// sample by sample.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SoundRef {
-    /// Ruta de la pista tal como se declaró al registrarla.
+    /// Path of the track as declared when registering it.
     pub path: String,
-    /// Solo el nombre del fichero de sonido.
+    /// Only the sound file name.
     pub file_name: String,
-    /// Huella Blake3 del contenido de la pista.
+    /// Blake3 hash of the track content.
     pub blake3: String,
-    /// Muestras por segundo.
+    /// Samples per second.
     pub sample_rate: u32,
-    /// Canales.
+    /// Channels.
     pub channels: u16,
-    /// Muestras por canal de la pista completa.
+    /// Samples per channel of the full track.
     pub samples_per_channel: u64,
-    /// Fotogramas del montaje que cubre la pista.
+    /// Assembly frames the track covers.
     pub total_frames: u32,
-    /// Marcas con su onset exacto, en orden de fotograma.
+    /// Marks with their exact onset, in frame order.
     pub marks: Vec<SoundMark>,
 }
 
-/// Enlace a la versión anterior del manifiesto: ruta, huella del
-/// fichero y versión. Revertir vuelve a ese contenido sin tocarlo.
+/// Link to the previous manifest version: path, file hash and version.
+/// Reverting returns to that content without touching it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreviousManifest {
-    /// Ruta del manifiesto anterior tal como se declaró.
+    /// Path of the previous manifest as declared.
     pub path: String,
-    /// Huella Blake3 del fichero del manifiesto anterior.
+    /// Blake3 hash of the previous manifest file.
     pub blake3: String,
-    /// Versión del manifiesto anterior.
+    /// Version of the previous manifest.
     pub version: u32,
 }
 
-/// Manifiesto versionado del montaje. Cada sustitución o reversión
-/// escribe una versión nueva; ninguna se reescribe.
+/// Versioned assembly manifest. Each substitution or reversion writes
+/// a new version; none is rewritten.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MontageManifest {
-    /// Identificador del esquema del manifiesto.
+    /// Identifier of the manifest schema.
     pub schema: String,
-    /// Versión del formato (1).
+    /// Version of the format (1).
     pub version: u32,
-    /// Identificador declarado del montaje (p. ej. `paso-40s`).
+    /// Declared identifier of the assembly (e.g. `paso-40s`).
     pub id: String,
-    /// Revisión de contenido: huella del contenido canónico
-    /// (tasa, geometría, segmentos con fuente y sonido). Cambia con
-    /// cada sustitución; al cargar se recalcula y debe coincidir.
+    /// Content revision: hash of the canonical content (rate, geometry,
+    /// segments with source and sound). Changes with each substitution; on
+    /// load it is recomputed and must match.
     pub revision: String,
-    /// Numerador de la tasa del montaje.
+    /// Numerator of the assembly rate.
     pub fps_num: u32,
-    /// Denominador de la tasa del montaje.
+    /// Denominator of the assembly rate.
     pub fps_den: u32,
-    /// Ancho del montaje en píxeles.
+    /// Width of the assembly in pixels.
     pub width: u32,
-    /// Alto del montaje en píxeles.
+    /// Height of the assembly in pixels.
     pub height: u32,
-    /// Fotogramas totales del montaje.
+    /// Total frames of the assembly.
     pub total_frames: u32,
-    /// Segmentos en orden de salida, contiguos desde 0.
+    /// Segments in output order, contiguous from 0.
     pub segments: Vec<Segment>,
-    /// Pista lateral de sonido, si el montaje la tiene.
+    /// Sidecar sound track, if the assembly has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound: Option<SoundRef>,
-    /// Versión anterior inmediata, si esta viene de sustituir o
-    /// revertir.
+    /// Immediate previous version, if this one comes from substituting or
+    /// reverting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_manifest: Option<PreviousManifest>,
 }
 
-/// huella canónica del contenido del montaje (sin versión ni
-/// enlace a la anterior: revertir a un contenido ya visto le da la
-/// misma revisión que tuvo entonces).
+/// canonical hash of the assembly content (no version nor link to the
+/// previous: reverting to an already-seen content gives it the same
+/// revision it had then).
 fn content_revision(m: &MontageManifest) -> String {
     let mut h = blake3::Hasher::new();
     h.update(b"saiakera:montaje-revision:v1\0");
@@ -676,54 +673,53 @@ fn valid_montage_id(id: &str) -> bool {
 }
 
 impl MontageManifest {
-    /// Recalcula la revisión de contenido y la guarda; la llaman
-    /// quien construye y quien sustituye/revierte antes de escribir.
+    /// Recomputes the content revision and stores it; called by whoever
+    /// builds and whoever substitutes/reverts before writing.
     fn refresh_revision(&mut self) {
         self.revision = content_revision(self);
     }
 
-    /// Valida el contrato: esquema, tasa y geometría utilizables,
-    /// segmentos contiguos desde 0 con intervalos coherentes,
-    /// planos únicos, sonido con marcas dentro del montaje y
-    /// revisión de contenido íntegra.
-    pub fn validate(&self) -> Result<(), MontajeError> {
-        let bad = |msg: &str| MontajeError::new(INVALID_MANIFEST, msg.to_string());
+    /// Validates the contract: schema, usable rate and geometry, segments
+    /// contiguous from 0 with coherent intervals, unique shots, sound with
+    /// marks inside the assembly and intact content revision.
+    pub fn validate(&self) -> Result<(), AssemblyError> {
+        let bad = |msg: &str| AssemblyError::new(INVALID_MANIFEST, msg.to_string());
         if self.schema != SCHEMA {
             return Err(bad(&format!(
-                "El manifiesto declara el esquema {:?}, no {SCHEMA:?}",
+                "The manifest declares schema {:?}, not {SCHEMA:?}",
                 self.schema
             )));
         }
         if self.version == 0 {
-            return Err(bad("La versión del manifiesto de montaje empieza en 1"));
+            return Err(bad("The assembly manifest version starts at 1"));
         }
         if !valid_montage_id(&self.id) {
-            return Err(bad("Identificador de montaje incorrecto"));
+            return Err(bad("Incorrect assembly identifier"));
         }
         if self.fps_num == 0 || self.fps_den == 0 || self.width == 0 || self.height == 0 {
-            return Err(bad("La tasa o la geometría del montaje no son utilizables"));
+            return Err(bad("The assembly rate or geometry are not usable"));
         }
         if self.segments.is_empty() {
-            return Err(bad("El montaje no declara ningún segmento"));
+            return Err(bad("The assembly declares no segments"));
         }
         let mut seen = std::collections::BTreeSet::new();
         let mut cursor = 0u32;
         for seg in &self.segments {
             if seg.shot.trim().is_empty() || !seen.insert(seg.shot.clone()) {
                 return Err(bad(&format!(
-                    "Plano repetido o sin identificador: {:?}",
+                    "Repeated shot or shot with no identifier: {:?}",
                     seg.shot
                 )));
             }
             if seg.start != cursor || seg.end <= seg.start || seg.frames != seg.end - seg.start {
                 return Err(bad(&format!(
-                    "El segmento {} no es contiguo: [{}, {}) con {} fotogramas; se esperaba empezar en {}",
+                    "Segment {} is not contiguous: [{}, {}) with {} frames; it was expected to start at {}",
                     seg.shot, seg.start, seg.end, seg.frames, cursor
                 )));
             }
             if seg.source.identity.trim().is_empty() || seg.source.blake3.is_empty() {
                 return Err(bad(&format!(
-                    "La fuente del segmento {} carece de identidad o huella",
+                    "The source of segment {} lacks identity or hash",
                     seg.shot
                 )));
             }
@@ -731,37 +727,37 @@ impl MontageManifest {
         }
         if cursor != self.total_frames {
             return Err(bad(&format!(
-                "Los segmentos suman {cursor} fotogramas y el manifiesto declara {}",
+                "The segments sum {cursor} frames and the manifest declares {}",
                 self.total_frames
             )));
         }
         if let Some(sound) = &self.sound {
             if sound.total_frames != self.total_frames {
-                return Err(bad("La pista de sonido no cubre el total del montaje"));
+                return Err(bad("The sound track does not cover the assembly total"));
             }
             for mark in &sound.marks {
                 if mark.frame >= self.total_frames {
-                    return Err(bad("Una marca de sonido cae fuera del montaje"));
+                    return Err(bad("A sound mark falls outside the assembly"));
                 }
             }
         }
         if content_revision(self) != self.revision {
             return Err(bad(
-                "La revisión de contenido no coincide: el manifiesto cambió tras sellarse",
+                "The content revision does not match: the manifest changed after sealing",
             ));
         }
         Ok(())
     }
 
-    /// El segmento de un plano, si existe.
+    /// The segment of a shot, if it exists.
     pub fn segment(&self, shot: &str) -> Option<&Segment> {
         self.segments.iter().find(|s| s.shot == shot)
     }
 }
 
-/// Lee la cabecera de un WAV PCM como el que escribe `sonido`:
-/// tasa, canales, bits y tamaño del bloque `data`. Sin ejecutar
-/// nada: solo lectura del fichero declarado.
+/// Reads the header of a PCM WAV like the one `sound` writes: rate,
+/// channels, bits and `data` block size. Without executing anything:
+/// read-only over the declared file.
 struct WavInfo {
     sample_rate: u32,
     channels: u16,
@@ -770,16 +766,16 @@ struct WavInfo {
     data_bytes: usize,
 }
 
-fn read_wav_info(path: &Path) -> Result<WavInfo, MontajeError> {
-    let bad = |m: &str| MontajeError::new(INVALID_SOUND, m.to_string());
+fn read_wav_info(path: &Path) -> Result<WavInfo, AssemblyError> {
+    let bad = |m: &str| AssemblyError::new(INVALID_SOUND, m.to_string());
     let bytes = fs::read(path).map_err(|e| {
-        MontajeError::new(
+        AssemblyError::new(
             INVALID_SOUND,
-            format!("No se puede leer la pista {}: {e}", path.display()),
+            format!("Cannot read the track {}: {e}", path.display()),
         )
     })?;
     if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err(bad("La pista no es un WAV RIFF legible"));
+        return Err(bad("The track is not a readable RIFF WAV"));
     }
     let u16le = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
     let u32le =
@@ -806,23 +802,23 @@ fn read_wav_info(path: &Path) -> Result<WavInfo, MontajeError> {
         }
         at += 8 + size + (size % 2);
     }
-    Err(bad("La pista no declara un bloque data"))
+    Err(bad("The track declares no data block"))
 }
 
-/// Registra la pista lateral de un montaje: huella, cabecera leída
-/// y onsets exactos de las marcas con la política de `sonido`
-/// (`round_half_even` a 48 kHz). La pista solo se lee.
+/// Registers an assembly's sidecar track: hash, read header and exact
+/// mark onsets with `sound`'s policy (`round_half_even` at 48 kHz). The
+/// track is only read.
 pub fn sound_ref(
     path: &Path,
     fps_num: u32,
     fps_den: u32,
     total_frames: u32,
     marks: &[u32],
-) -> Result<SoundRef, MontajeError> {
+) -> Result<SoundRef, AssemblyError> {
     if !path.is_file() {
-        return Err(MontajeError::new(
+        return Err(AssemblyError::new(
             INVALID_SOUND,
-            format!("La pista {} no es un fichero", path.display()),
+            format!("The track {} is not a file", path.display()),
         ));
     }
     let info = read_wav_info(path)?;
@@ -830,10 +826,10 @@ pub fn sound_ref(
         || info.channels != sound::CHANNELS
         || info.bits_per_sample != sound::BITS_PER_SAMPLE
     {
-        return Err(MontajeError::new(
+        return Err(AssemblyError::new(
             INVALID_SOUND,
             format!(
-                "La pista es {} Hz/{} canales/{} bits; el montaje usa el formato de sonido ({} Hz, {} canales, {} bits)",
+                "The track is {} Hz/{} channels/{} bits; the assembly uses the sound format ({} Hz, {} channels, {} bits)",
                 info.sample_rate,
                 info.channels,
                 info.bits_per_sample,
@@ -844,7 +840,7 @@ pub fn sound_ref(
         ));
     }
     let resolved = sound::resolve_marks(marks, total_frames)
-        .map_err(|e| MontajeError::new(e.code, e.message))?;
+        .map_err(|e| AssemblyError::new(e.code, e.message))?;
     let rate = FrameRate {
         numerator: fps_num.max(1),
         denominator: fps_den.max(1),
@@ -868,10 +864,10 @@ pub fn sound_ref(
     })
 }
 
-/// Construye el manifiesto inicial: los intervalos salen de los
-/// fotogramas contados de cada fuente medida, en el orden dado, y
-/// cada fuente debe compartir ya la tasa y la geometría del
-/// montaje (la normalización solo entra al sustituir, con decisión
+/// Builds the initial manifest: intervals come from the counted frames
+/// of each measured source, in the given order, and each source must
+/// already share the assembly rate and geometry (normalization only
+/// enters when substituting, with registered decision; see `substitute`).
 /// registrada; ver `substitute`).
 pub fn build_manifest(
     id: impl Into<String>,
@@ -881,37 +877,37 @@ pub fn build_manifest(
     height: u32,
     specs: Vec<(String, MeasuredSource)>,
     sound: Option<SoundRef>,
-) -> Result<MontageManifest, MontajeError> {
+) -> Result<MontageManifest, AssemblyError> {
     let id = id.into();
     if !valid_montage_id(&id) {
-        return Err(invalid("Identificador de montaje incorrecto"));
+        return Err(invalid("Incorrect assembly identifier"));
     }
     if fps_num == 0 || fps_den == 0 || width == 0 || height == 0 {
-        return Err(invalid(
-            "La tasa o la geometría del montaje no son utilizables",
-        ));
+        return Err(invalid("The assembly rate or geometry are not usable"));
     }
     if specs.is_empty() {
-        return Err(invalid("El montaje inicial exige al menos un segmento"));
+        return Err(invalid(
+            "The initial assembly requires at least one segment",
+        ));
     }
     let mut segments = Vec::with_capacity(specs.len());
     let mut cursor = 0u32;
     for (shot, measured) in specs {
         if measured.measured.fps_num != fps_num || measured.measured.fps_den != fps_den {
             return Err(invalid(format!(
-                "La fuente de {shot} mide {}/{} fps y el montaje es {fps_num}/{fps_den} fps: para montar una fuente incompatible hace falta sustituir con decisión de normalización",
+                "The source of {shot} measures {}/{} fps and the assembly is {fps_num}/{fps_den} fps: assembling an incompatible source requires substituting with a normalization decision",
                 measured.measured.fps_num, measured.measured.fps_den
             )));
         }
         if measured.measured.width != width || measured.measured.height != height {
             return Err(invalid(format!(
-                "La fuente de {shot} mide {}x{} y el montaje es {width}x{height}",
+                "The source of {shot} measures {}x{} and the assembly is {width}x{height}",
                 measured.measured.width, measured.measured.height
             )));
         }
         if measured.measured.frames_counted == 0 {
             return Err(invalid(format!(
-                "La fuente de {shot} no tiene fotogramas contados"
+                "The source of {shot} has no counted frames"
             )));
         }
         let frames = measured.measured.frames_counted;
@@ -945,42 +941,45 @@ pub fn build_manifest(
     Ok(manifest)
 }
 
-/// Publica un manifiesto sin sobrescribir nunca un destino
-/// existente y sin dejar un parcial si la escritura falla
-/// (SAI-040, vía `crate::publish`). Devuelve la huella Blake3 del
-/// fichero publicado.
-pub fn write_manifest(manifest: &MontageManifest, path: &Path) -> Result<String, MontajeError> {
+/// Publishes a manifest never overwriting an existing destination and
+/// leaving no partial if writing fails (SAI-040, via `crate::publish`).
+/// (SAI-040, via `crate::publish`). Returns the Blake3 hash of the
+/// published file.
+pub fn write_manifest(manifest: &MontageManifest, path: &Path) -> Result<String, AssemblyError> {
     manifest.validate()?;
-    let text = serde_json::to_string_pretty(manifest).expect("manifiesto serializable");
+    let text = serde_json::to_string_pretty(manifest).expect("serializable manifest");
     let mut contenido = text.into_bytes();
     contenido.push(b'\n');
     crate::publish::publish_bytes(path, &contenido).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
-            MontajeError::new(
+            AssemblyError::new(
                 DESTINATION_EXISTS,
-                format!("El manifiesto {} ya existe y no se toca", path.display()),
+                format!(
+                    "The manifest {} already exists and is not touched",
+                    path.display()
+                ),
             )
         } else {
-            io_err(format!("Escribiendo {}: {e}", path.display()))
+            io_err(format!("Writing {}: {e}", path.display()))
         }
     })?;
     Ok(hash_file(path)?.0)
 }
 
-/// Lee y valida un manifiesto publicado, incluida su revisión de
-/// contenido.
-pub fn load_manifest(path: &Path) -> Result<MontageManifest, MontajeError> {
+/// Reads and validates a published manifest, including its
+/// content revision.
+pub fn load_manifest(path: &Path) -> Result<MontageManifest, AssemblyError> {
     let raw = fs::read(path).map_err(|e| {
-        MontajeError::new(
+        AssemblyError::new(
             INVALID_MANIFEST,
-            format!("No se puede leer el manifiesto {}: {e}", path.display()),
+            format!("Cannot read the manifest {}: {e}", path.display()),
         )
     })?;
     let manifest: MontageManifest = serde_json::from_slice(&raw).map_err(|e| {
-        MontajeError::new(
+        AssemblyError::new(
             INVALID_MANIFEST,
             format!(
-                "El manifiesto {} no cumple el contrato: {e}",
+                "The manifest {} does not meet the contract: {e}",
                 path.display()
             ),
         )
@@ -989,20 +988,20 @@ pub fn load_manifest(path: &Path) -> Result<MontageManifest, MontajeError> {
     Ok(manifest)
 }
 
-/// Una incompatibilidad concreta de una fuente candidata contra el
-/// montaje, nombrada con ambos valores.
+/// A concrete incompatibility of a candidate source against the assembly,
+/// named with both values.
 #[derive(Clone, Debug, Serialize)]
 pub struct Incompatibility {
-    /// Clase: `fps`, `geometria` o `duracion`.
+    /// Kind: `fps`, `geometria` or `duracion` (published v1 values).
     pub kind: &'static str,
-    /// Detalle legible: qué es incompatible y contra qué choca.
+    /// Readable detail: what is incompatible and what it clashes with.
     pub detail: String,
 }
 
-/// Compara una fuente medida contra el hueco de un segmento:
-/// tasa (racional), geometría y duración en fotogramas. El códec
-/// no es incompatibilidad de sustitución (no mueve cortes): a lo
-/// sumo decide reutilizar/recodificar al exportar.
+/// Compares a measured source against a segment's slot: rate (rational),
+/// geometry and duration in frames. The codec is not a substitution
+/// incompatibility (it moves no cuts): at most it decides reuse/re-encode
+/// when exporting.
 fn incompatibilities(
     manifest: &MontageManifest,
     seg: &Segment,
@@ -1015,7 +1014,7 @@ fn incompatibilities(
         out.push(Incompatibility {
             kind: "fps",
             detail: format!(
-                "tasa: la fuente mide {}/{} fps y el montaje es {}/{} fps",
+                "rate: the source measures {}/{} fps and the assembly is {}/{} fps",
                 measured.fps_num, measured.fps_den, manifest.fps_num, manifest.fps_den
             ),
         });
@@ -1024,7 +1023,7 @@ fn incompatibilities(
         out.push(Incompatibility {
             kind: "geometria",
             detail: format!(
-                "geometría: la fuente mide {}x{} y el montaje es {}x{}",
+                "geometry: the source measures {}x{} and the assembly is {}x{}",
                 measured.width, measured.height, manifest.width, manifest.height
             ),
         });
@@ -1033,7 +1032,7 @@ fn incompatibilities(
         out.push(Incompatibility {
             kind: "duracion",
             detail: format!(
-                "duración: la fuente tiene {} fotogramas y el hueco de {} tiene {}",
+                "duration: the source has {} frames and {}'s slot has {}",
                 measured.frames_counted, seg.shot, seg.frames
             ),
         });
@@ -1041,8 +1040,8 @@ fn incompatibilities(
     out
 }
 
-/// Fotogramas que quedaría tras remuestrear la tasa (redondeo al
-/// entero más próximo, aritmética entera exacta).
+/// Frames remaining after resampling the rate (rounding to nearest
+/// integer, exact integer arithmetic).
 fn frames_after_resample(
     frames: u32,
     src_num: u32,
@@ -1056,10 +1055,10 @@ fn frames_after_resample(
     u32::try_from(rounded.max(0)).unwrap_or(u32::MAX)
 }
 
-/// Banderas de decisión que exigen las incompatibilidades:
-/// remuestreo si la tasa difiere; ajuste de duración si, tras el
-/// remuestreo, el conteo no es el del hueco (una fuente a 30 fps
-/// con 90 fotogramas pasa a 72 exactos solo con remuestreo).
+/// Decision flags required by the incompatibilities: resampling if the
+/// rate differs; duration adjustment if, after resampling, the count is
+/// not the slot's (a 30 fps source with 90 frames becomes exactly 72
+/// only with resampling).
 fn required_flags(
     manifest: &MontageManifest,
     seg: &Segment,
@@ -1083,56 +1082,56 @@ fn required_flags(
     (fps_needed, geo_needed, after != seg.frames, after)
 }
 
-/// Informe de una sustitución: versión anterior y nueva, fuentes
-/// saliente y entrante, incompatibilidades encontradas y decisión
+/// Report of a substitution: previous and new version, outgoing and
+/// incoming sources, incompatibilities found and applied decision if any.
 /// aplicada si la hubo.
 #[derive(Clone, Debug, Serialize)]
 pub struct SubstituteReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Plano sustituido.
+    /// Substituted shot.
     pub shot: String,
-    /// Versión del manifiesto anterior.
+    /// Version of the previous manifest.
     pub previous_version: u32,
-    /// Versión del manifiesto nuevo.
+    /// Version of the new manifest.
     pub new_version: u32,
-    /// Ruta del manifiesto anterior.
+    /// Path of the previous manifest.
     pub previous_manifest: String,
-    /// Huella del fichero del manifiesto anterior.
+    /// Hash of the previous manifest file.
     pub previous_manifest_blake3: String,
-    /// Ruta del manifiesto nuevo publicado.
+    /// Path of the new published manifest.
     pub new_manifest: String,
-    /// Huella del fichero del manifiesto nuevo.
+    /// Hash of the new manifest file.
     pub new_manifest_blake3: String,
-    /// Fuente que salió del hueco.
+    /// Source that left the slot.
     pub previous_source: SourceRef,
-    /// Fuente que entró en el hueco.
+    /// Source that entered the slot.
     pub new_source: SourceRef,
-    /// Incompatibilidades declaradas de la entrante, si las tuvo.
+    /// Declared incompatibilities of the incoming one, if any.
     pub incompatibilities: Vec<Incompatibility>,
-    /// Normalización registrada, si hizo falta.
+    /// Registered normalization, if needed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub normalization: Option<NormalizationRecord>,
 }
 
-/// Sustituye el plano `shot` por una fuente aprobada y publica una
-/// versión nueva del manifiesto (la anterior queda intacta y
-/// enlazada). Sin incompatibilidades, la fuente entra tal cual. Con
-/// incompatibilidades, exige una decisión de normalización que las
-/// cubra todas: sin ella —o incompleta— se rechaza nombrando cada
-/// choque y la bandera que falta. Las fuentes nunca se escriben.
+/// Substitutes `shot` with an approved source and publishes a new
+/// manifest version (the previous stays intact and linked). With no
+/// incompatibilities, the source enters as is. With incompatibilities, it
+/// requires a normalization decision covering them all: without it —or
+/// incomplete— it rejects naming each clash and the missing flag. Sources
+/// are never written.
 pub fn substitute(
     manifest_path: &Path,
     shot: &str,
     candidate: &ApprovedSource,
     decision: Option<&NormalizationDecision>,
     new_manifest_path: &Path,
-) -> Result<SubstituteReport, MontajeError> {
+) -> Result<SubstituteReport, AssemblyError> {
     let current = load_manifest(manifest_path)?;
     let Some(seg) = current.segment(shot) else {
-        return Err(MontajeError::new(
+        return Err(AssemblyError::new(
             SHOT_NOT_FOUND,
-            format!("El montaje {} no tiene el plano {shot}", current.id),
+            format!("The assembly {} has no shot {shot}", current.id),
         ));
     };
     let seg = seg.clone();
@@ -1148,29 +1147,29 @@ pub fn substitute(
                 .map(|i| i.detail.as_str())
                 .collect::<Vec<_>>()
                 .join("; ");
-            return Err(MontajeError::new(
+            return Err(AssemblyError::new(
                 NORMALIZATION_REQUIRED,
                 format!(
-                    "La fuente para {shot} es incompatible y no hay decisión de normalización: {list}. Declare remuestrear_tasa, escalar_recortar_geometria y/o ajustar_duracion con sus números antes de montarla"
+                    "The source for {shot} is incompatible and there is no normalization decision: {list}. Declare resample_rate, scale_crop_geometry and/or adjust_duration with their numbers before assembling it"
                 ),
             ));
         };
         decision.validate()?;
         let mut missing: Vec<&str> = Vec::new();
-        if need_fps && !decision.remuestrear_tasa {
-            missing.push("remuestrear_tasa a la tasa del montaje");
+        if need_fps && !decision.resample_rate {
+            missing.push("resample_rate to the assembly rate");
         }
-        if need_geo && !decision.escalar_recortar_geometria {
-            missing.push("escalar_recortar_geometria a la geometría del montaje");
+        if need_geo && !decision.scale_crop_geometry {
+            missing.push("scale_crop_geometry to the assembly geometry");
         }
-        if need_dur && !decision.ajustar_duracion {
-            missing.push("ajustar_duracion al hueco del plano");
+        if need_dur && !decision.adjust_duration {
+            missing.push("adjust_duration to the shot's slot");
         }
         if !missing.is_empty() {
-            return Err(MontajeError::new(
+            return Err(AssemblyError::new(
                 NORMALIZATION_REQUIRED,
                 format!(
-                    "La decisión declarada por {} no cubre: {} (incompatibilidades: {})",
+                    "The decision declared by {} does not cover: {} (incompatibilities: {})",
                     decision.declared_by,
                     missing.join(", "),
                     found
@@ -1189,12 +1188,12 @@ pub fn substitute(
             width_before: measured.width,
             height_before: measured.height,
             frames_before: measured.frames_counted,
-            frames_after_remuestreo: after_resample,
+            frames_after_resampling: after_resample,
             frames_after: seg.frames,
-            desplazamiento_resultante: 0,
-            remuestreo_tasa: need_fps,
-            geometria_normalizada: need_geo,
-            duracion_ajustada: need_dur,
+            resulting_shift: 0,
+            rate_resampled: need_fps,
+            geometry_normalized: need_geo,
+            duration_adjusted: need_dur,
         });
     }
     let previous_blake3 = hash_file(manifest_path)?.0;
@@ -1230,60 +1229,60 @@ pub fn substitute(
     })
 }
 
-/// Informe de una reversión: la versión restaurada recupera las
-/// fuentes (identidad y huella) del manifiesto anterior.
+/// Report of a reversion: the restored version recovers the previous
+/// manifest's sources (identity and hash).
 #[derive(Clone, Debug, Serialize)]
 pub struct RevertReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Versión que se abandona.
+    /// Version being abandoned.
     pub from_version: u32,
-    /// Versión nueva publicada con el contenido anterior.
+    /// New published version with the previous content.
     pub new_version: u32,
-    /// Ruta del manifiesto revertido (sin modificar).
+    /// Path of the reverted manifest (unmodified).
     pub restored_from: String,
-    /// Huella del manifiesto del que se restaura.
+    /// Hash of the manifest being restored from.
     pub restored_from_blake3: String,
-    /// Ruta del manifiesto nuevo publicado.
+    /// Path of the new published manifest.
     pub new_manifest: String,
-    /// Huella del fichero del manifiesto nuevo.
+    /// Hash of the new manifest file.
     pub new_manifest_blake3: String,
-    /// Revisión de contenido restaurada: la que tuvo esa versión.
+    /// Restored content revision: the one that version had.
     pub restored_revision: String,
 }
 
-/// Revierte la última sustitución (o reversión): publica una
-/// versión nueva cuyo contenido —segmentos, fuentes y sonido— es
-/// el del manifiesto anterior enlazado, verificando su huella. Ni
-/// el manifiesto anterior ni ninguna fuente se modifican: al
-/// re-exportar desde la versión revertida vuelven las huellas
+/// Reverts the last substitution (or reversion): publishes a new version
+/// whose content —segments, sources and sound— is the linked previous
+/// manifest's, verifying its hash. Neither the previous manifest nor any
+/// source is modified: re-exporting from the reverted version brings back
+/// the sources' previous hashes because the originals were never touched.
 /// previas de las fuentes porque los originales nunca se tocaron.
 pub fn revert(
     manifest_path: &Path,
     new_manifest_path: &Path,
-) -> Result<RevertReport, MontajeError> {
+) -> Result<RevertReport, AssemblyError> {
     let current = load_manifest(manifest_path)?;
     let Some(prev) = &current.previous_manifest else {
         return Err(invalid(
-            "Este manifiesto no enlaza una versión anterior: nada que revertir",
+            "This manifest links no previous version: nothing to revert",
         ));
     };
     let prev_path = PathBuf::from(&prev.path);
     let (prev_hash, _) = hash_file(&prev_path)?;
     if prev_hash != prev.blake3 {
-        return Err(MontajeError::new(
+        return Err(AssemblyError::new(
             HASH_MISMATCH,
             format!(
-                "El manifiesto anterior {} cambió desde que se enlazó; no se revierte sobre una huella distinta",
+                "The previous manifest {} changed since it was linked; no reverting onto a different hash",
                 prev.path
             ),
         ));
     }
     let previous = load_manifest(&prev_path)?;
     if previous.version != prev.version {
-        return Err(MontajeError::new(
+        return Err(AssemblyError::new(
             HASH_MISMATCH,
-            "El manifiesto anterior declara otra versión que la enlazada",
+            "The previous manifest declares a different version than the linked one",
         ));
     }
     let current_hash = hash_file(manifest_path)?.0;
@@ -1309,58 +1308,57 @@ pub fn revert(
     })
 }
 
-/// Una unión revisada del plano cambiado: fotogramas adyacentes a
-/// ambos lados del corte, comparados con el método de `recibida`
-/// (huella gris 48x27 y distancia MAE), con su umbral declarado.
+/// A reviewed junction of the changed shot: frames adjacent on both sides
+/// of the cut, compared with `received`'s method (48x27 gray hash and MAE
+/// distance), with its declared threshold.
 #[derive(Clone, Debug, Serialize)]
 pub struct JunctionReport {
-    /// Plano anterior al corte.
+    /// Shot before the cut.
     pub from_shot: String,
-    /// Plano posterior al corte.
+    /// Shot after the cut.
     pub to_shot: String,
-    /// Último fotograma del plano anterior en la exportación.
+    /// Last frame of the previous shot in the export.
     pub before_frame: u32,
-    /// Primer fotograma del plano posterior en la exportación.
+    /// First frame of the following shot in the export.
     pub after_frame: u32,
-    /// Distancia MAE entre ambas huellas (0..255).
+    /// MAE distance between both hashes (0..255).
     pub mae_adjacent: f64,
-    /// Umbral declarado de `recibida` contra el que se lee la MAE.
+    /// Declared `received` threshold against which the MAE is read.
     pub divergence_threshold: f64,
-    /// Si ambos fotogramas son idénticos (MAE 0): el corte no
-    /// introduce fotograma nuevo o hay una duplicación congelada.
+    /// Whether both frames are identical (MAE 0): the cut introduces no new
+    /// frame or there is a frozen duplication.
     pub identical_both_sides: bool,
-    /// Estado de la revisión: siempre `revisada` al estar en el informe.
+    /// Review state: always `revisada` when in the report.
     pub state: &'static str,
-    /// Lectura mecánica del valor, con el umbral a la vista.
+    /// Mechanical reading of the value, with the threshold in sight.
     pub note: String,
 }
 
-/// Revisa explícitamente las uniones del plano `shot` en un MP4 ya
-/// exportado: la de entrada (plano anterior → este) y la de salida
-/// (este → plano siguiente). Un plano en un extremo tiene una sola
-/// unión. Los fotogramas se comparan con el método de `recibida`
-/// (huellas 48x27 y `fingerprint_distance`), sin comparador nuevo;
-/// el corte entre planos distintos muestra por definición un salto
-/// de contenido, y lo que se afina es si hay fotograma nuevo a
-/// ambos lados y cuánto distan del umbral declarado.
+/// Explicitly reviews `shot`'s junctions in an already exported MP4: the
+/// incoming one (previous shot → this) and the outgoing one (this → next
+/// shot). A shot at an end has a single junction. Frames are compared
+/// with `received`'s method (48x27 hashes and `fingerprint_distance`), with
+/// no new comparator; the cut between different shots shows by definition
+/// a content jump, and what is refined is whether there is a new frame on
+/// both sides and how far from the declared threshold.
 pub fn review_junctions(
     exported: &Path,
     manifest: &MontageManifest,
     shot: &str,
-) -> Result<Vec<JunctionReport>, MontajeError> {
+) -> Result<Vec<JunctionReport>, AssemblyError> {
     let fingerprints = received::frame_fingerprints(exported).map_err(from_received)?;
     if fingerprints.len() as u32 != manifest.total_frames {
         return Err(invalid(format!(
-            "La exportación {} tiene {} fotogramas y el manifiesto declara {}; no se revisan uniones sobre otro conteo",
+            "The export {} has {} frames and the manifest declares {}; junctions are not reviewed over another count",
             exported.display(),
             fingerprints.len(),
             manifest.total_frames
         )));
     }
     let Some(idx) = manifest.segments.iter().position(|s| s.shot == shot) else {
-        return Err(MontajeError::new(
+        return Err(AssemblyError::new(
             SHOT_NOT_FOUND,
-            format!("El montaje {} no tiene el plano {shot}", manifest.id),
+            format!("The assembly {} has no shot {shot}", manifest.id),
         ));
     };
     let mut out = Vec::new();
@@ -1373,19 +1371,19 @@ pub fn review_junctions(
         let identical = mae == 0.0;
         let note = if identical {
             format!(
-                "Fotogramas adyacentes idénticos (MAE {mae:.4}): el corte no introduce fotograma nuevo en {}→{}; revísese una posible duplicación",
+                "Identical adjacent frames (MAE {mae:.4}): the cut introduces no new frame in {}→{}; check for a possible duplication",
                 from.shot, to.shot
             )
         } else if mae >= received::DIVERGENCE_THRESHOLD {
             format!(
-                "Salto de contenido en el corte {}→{} (MAE {mae:.4} ≥ umbral {}): fotograma nuevo a ambos lados, como corresponde a un corte directo",
+                "Content jump at the cut {}→{} (MAE {mae:.4} ≥ threshold {}): new frame on both sides, as befits a direct cut",
                 from.shot,
                 to.shot,
                 received::DIVERGENCE_THRESHOLD
             )
         } else {
             format!(
-                "Continuidad bajo el umbral en {}→{} (MAE {mae:.4} < {}): los fotogramas adyacentes se parecen casi como un avance dentro del plano",
+                "Continuity under the threshold in {}→{} (MAE {mae:.4} < {}): adjacent frames look almost like an advance within the shot",
                 from.shot,
                 to.shot,
                 received::DIVERGENCE_THRESHOLD
@@ -1412,82 +1410,82 @@ pub fn review_junctions(
     Ok(out)
 }
 
-/// Disposición de exportación de un segmento, con su motivo.
+/// Export disposition of a segment, with its reason.
 #[derive(Clone, Debug, Serialize)]
 pub struct SegmentExport {
-    /// Plano del segmento.
+    /// Shot of the segment.
     pub shot: String,
-    /// Primer fotograma en el reloj del montaje.
+    /// First frame on the assembly clock.
     pub start: u32,
-    /// Fin exclusivo.
+    /// Exclusive end.
     pub end: u32,
-    /// Fotogramas del hueco.
+    /// Frames of the slot.
     pub frames: u32,
-    /// Identidad de la fuente montada.
+    /// Identity of the assembled source.
     pub source_identity: String,
-    /// Huella de la fuente montada.
+    /// Hash of the assembled source.
     pub source_blake3: String,
-    /// `reutilizado` (copia de stream) o `recodificado`.
+    /// `reutilizado` (stream copy) or `recodificado` (published v1 values).
     pub disposition: &'static str,
-    /// Por qué: compatibilidad o normalización aplicada.
+    /// Why: compatibility or applied normalization.
     pub motive: String,
-    /// Normalización registrada, si la hubo.
+    /// Registered normalization, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub normalization: Option<NormalizationRecord>,
 }
 
-/// Sonido lateral exportado y verificado.
+/// Exported and verified sidecar sound.
 #[derive(Clone, Debug, Serialize)]
 pub struct SoundExport {
-    /// Pista de origen tal como la declara el manifiesto.
+    /// Origin track as declared by the manifest.
     pub source: String,
-    /// Hermano publicado junto a la exportación.
+    /// Sibling published next to the export.
     pub copied_to: String,
-    /// Huella de la pista (la de origen y la copia coinciden).
+    /// Hash of the track (origin and copy match).
     pub blake3: String,
-    /// Muestras por canal de la pista.
+    /// Samples per channel of the track.
     pub samples_per_channel: u64,
-    /// Marcas cuyo onset exacto se verificó en la copia.
+    /// Marks whose exact onset was verified in the copy.
     pub marks_verified: usize,
-    /// Marcas totales del manifiesto.
+    /// Total marks of the manifest.
     pub marks_total: usize,
-    /// Si todos los onsets cayeron en su muestra declarada.
+    /// Whether every onset fell on its declared sample.
     pub synchronized: bool,
 }
 
-/// Informe de exportación: destino, conteo real, disposición por
-/// segmento, uniones del plano cambiado si el manifiesto enlaza
-/// una versión anterior, y sonido verificado si lo hay.
+/// Export report: destination, real count, per-segment disposition,
+/// junctions of the changed shot if the manifest links a previous version,
+/// and verified sound if any.
 #[derive(Clone, Debug, Serialize)]
 pub struct ExportReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Ruta del manifiesto exportado, tal como se declaró.
+    /// Path of the exported manifest, as declared.
     pub manifest: String,
-    /// Huella del fichero del manifiesto.
+    /// Hash of the manifest file.
     pub manifest_blake3: String,
-    /// Destino MP4 publicado.
+    /// Published MP4 destination.
     pub destination: String,
-    /// Huella del MP4 publicado.
+    /// Hash of the published MP4.
     pub destination_blake3: String,
-    /// Fotogramas contados decodificando la exportación.
+    /// Frames counted by decoding the export.
     pub frames_counted: u32,
-    /// Fotogramas declarados por el manifiesto.
+    /// Frames declared by the manifest.
     pub total_frames: u32,
-    /// Disposición por segmento, en orden.
+    /// Disposition per segment, in order.
     pub segments: Vec<SegmentExport>,
-    /// Uniones revisadas del plano cambiado, si lo hubo.
+    /// Reviewed junctions of the changed shot, if any.
     pub junctions: Vec<JunctionReport>,
-    /// Sonido lateral copiado y verificado, si el montaje lo tiene.
+    /// Sidecar sound copied and verified, if the assembly has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound: Option<SoundExport>,
-    /// Informe lateral `<destino>.montaje-export.json` publicado.
+    /// Published sidecar report `<destination>.montaje-export.json`.
     pub report_file: String,
 }
 
-/// Resuelve una ruta declarada en el manifiesto: tal cual si es
-/// absoluta; si es relativa, primero junto al manifiesto y luego
-/// tal cual (respecto al directorio de trabajo).
+/// Resolves a path declared in the manifest: as is if absolute; if
+/// relative, first next to the manifest and then as is (with respect to
+/// the work directory).
 fn resolve_declared(manifest_path: &Path, declared: &str) -> PathBuf {
     let path = PathBuf::from(declared);
     if path.is_absolute() {
@@ -1501,18 +1499,18 @@ fn resolve_declared(manifest_path: &Path, declared: &str) -> PathBuf {
     path
 }
 
-/// Ejecuta FFmpeg (args sin el programa) y convierte un cierre con
-/// error en el código del módulo, con la cola del stderr a la vista.
-fn run_ffmpeg(args: &[std::ffi::OsString], context: &str) -> Result<(), MontajeError> {
+/// Runs FFmpeg (args without the program) and converts an error close
+/// into the module code, with the stderr tail in sight.
+fn run_ffmpeg(args: &[std::ffi::OsString], context: &str) -> Result<(), AssemblyError> {
     let out = Command::new("ffmpeg")
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
         .map_err(|e| {
-            MontajeError::new(
+            AssemblyError::new(
                 DECODER_UNAVAILABLE,
-                format!("No se puede lanzar el codificador externo: {e}"),
+                format!("Cannot launch the external encoder: {e}"),
             )
         })?;
     if out.status.success() {
@@ -1520,7 +1518,7 @@ fn run_ffmpeg(args: &[std::ffi::OsString], context: &str) -> Result<(), MontajeE
     }
     let err = String::from_utf8_lossy(&out.stderr);
     let tail: Vec<&str> = err.lines().rev().take(3).collect();
-    Err(MontajeError::new(
+    Err(AssemblyError::new(
         ENCODER_FAILED,
         format!(
             "{context}: {}",
@@ -1529,8 +1527,8 @@ fn run_ffmpeg(args: &[std::ffi::OsString], context: &str) -> Result<(), MontajeE
     ))
 }
 
-/// Hermano de sonido de una exportación: `montaje.mp4` →
-/// `montaje.sound.wav` (mismo precedente que la guía, SAI-015).
+/// Sound sibling of an export: `montaje.mp4` → `montaje.sound.wav` (same
+/// precedent as the guide, SAI-015).
 fn sound_path_for(dest: &Path) -> PathBuf {
     match dest.file_stem().and_then(|s| s.to_str()) {
         Some(stem) => dest.with_file_name(format!("{stem}.sound.wav")),
@@ -1538,7 +1536,7 @@ fn sound_path_for(dest: &Path) -> PathBuf {
     }
 }
 
-/// Informe lateral de una exportación: `<destino>.montaje-export.json`.
+/// Sidecar report of an export: `<destination>.montaje-export.json`.
 fn report_path_for(dest: &Path) -> PathBuf {
     match dest.file_stem().and_then(|s| s.to_str()) {
         Some(stem) => dest.with_file_name(format!("{stem}.montaje-export.json")),
@@ -1546,52 +1544,55 @@ fn report_path_for(dest: &Path) -> PathBuf {
     }
 }
 
-/// Copia la pista lateral a su hermano nuevo (lectura del origen,
-/// `create_new` en el destino) y verifica en la COPIA que cada
-/// marca empieza exactamente en su muestra: valor no nulo en el
-/// onset y nulo justo antes. La pista de origen no se toca.
+/// Copies the sidecar track to its new sibling (source read, `create_new`
+/// at the destination) and verifies in the COPY that each mark starts
+/// exactly at its sample: non-null value at the onset and null just
+/// before. The origin track is not touched.
 fn copy_and_verify_sound(
     manifest: &MontageManifest,
     manifest_path: &Path,
     dest: &Path,
-) -> Result<Option<SoundExport>, MontajeError> {
+) -> Result<Option<SoundExport>, AssemblyError> {
     let Some(sound) = &manifest.sound else {
         return Ok(None);
     };
     let source = resolve_declared(manifest_path, &sound.path);
     let copied_to = sound_path_for(dest);
-    let cleanup = |e: MontajeError| {
+    let cleanup = |e: AssemblyError| {
         let _ = fs::remove_file(&copied_to);
         e
     };
     let bytes = fs::read(&source).map_err(|e| {
-        cleanup(MontajeError::new(
+        cleanup(AssemblyError::new(
             INVALID_SOUND,
-            format!("No se puede leer la pista {}: {e}", source.display()),
+            format!("Cannot read the track {}: {e}", source.display()),
         ))
     })?;
     if blake3::hash(&bytes).to_hex().to_string() != sound.blake3 {
-        return Err(cleanup(MontajeError::new(
+        return Err(cleanup(AssemblyError::new(
             HASH_MISMATCH,
-            "La pista lateral ya no coincide con su huella del manifiesto",
+            "The sidecar track no longer matches its manifest hash",
         )));
     }
-    // Publicación sin parciales (SAI-040): si el destino ya existe
-    // se rechaza sin tocarlo —antes la limpieza de error lo borraba—.
+    // Publication with no partials (SAI-040): if the destination already exists
+    // it is rejected untouched —before, error cleanup deleted it—.
     crate::publish::publish_bytes(&copied_to, &bytes).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
-            MontajeError::new(
+            AssemblyError::new(
                 DESTINATION_EXISTS,
-                format!("El destino {} ya existe y no se toca", copied_to.display()),
+                format!(
+                    "The destination {} already exists and is not touched",
+                    copied_to.display()
+                ),
             )
         } else {
-            io_err(format!("Escribiendo {}: {e}", copied_to.display()))
+            io_err(format!("Writing {}: {e}", copied_to.display()))
         }
     })?;
     let info = read_wav_info(&copied_to).map_err(cleanup)?;
     let copied = fs::read(&copied_to).map_err(|e| {
         cleanup(io_err(format!(
-            "Releyendo la copia {} para verificarla: {e}",
+            "Re-reading the copy {} to verify it: {e}",
             copied_to.display()
         )))
     })?;
@@ -1612,10 +1613,10 @@ fn copy_and_verify_sound(
     }
     let synchronized = verified == sound.marks.len();
     if !synchronized {
-        return Err(cleanup(MontajeError::new(
+        return Err(cleanup(AssemblyError::new(
             INVALID_SOUND,
             format!(
-                "La copia de la pista no conserva la sincronía: {verified}/{} onsets en su muestra exacta",
+                "The track copy does not keep synchrony: {verified}/{} onsets at their exact sample",
                 sound.marks.len()
             ),
         )));
@@ -1631,56 +1632,59 @@ fn copy_and_verify_sound(
     }))
 }
 
-/// Exporta el montaje a un MP4 nuevo con FFmpeg, sin sobrescribir
-/// nunca el destino. Por segmento: copia de stream si la fuente ya
-/// es compatible (tasa, geometría, duración y códec H.264);
-/// recodificado si hay normalización registrada o el códec no es
-/// copiable — el motivo queda en el informe. El resultado se
-/// verifica contando fotogramas decodificados antes de publicar,
-/// y el informe lateral se publica sin sobrescribir. Ninguna
-/// fuente se abre en escritura: los temporales viven junto al
+/// Exports the assembly to a new MP4 with FFmpeg, never overwriting the
+/// destination. Per segment: stream copy if the source is already
+/// compatible (rate, geometry, duration and H.264 codec); re-encoded if
+/// there is registered normalization or the codec is not copyable — the
+/// reason stays in the report. The result is verified by counting decoded
+/// frames before publishing, and the sidecar report is published without
+/// overwriting. No source is opened for writing: temporaries live next to
+/// the destination and are always removed.
 /// destino y se retiran siempre.
 pub fn export_montage(
     manifest: &MontageManifest,
     manifest_path: &Path,
     dest: &Path,
-) -> Result<ExportReport, MontajeError> {
+) -> Result<ExportReport, AssemblyError> {
     manifest.validate()?;
     if dest.exists() {
-        return Err(MontajeError::new(
+        return Err(AssemblyError::new(
             DESTINATION_EXISTS,
-            format!("El destino {} ya existe y no se toca", dest.display()),
+            format!(
+                "The destination {} already exists and is not touched",
+                dest.display()
+            ),
         ));
     }
     let report_path = report_path_for(dest);
     if report_path.exists() {
-        return Err(MontajeError::new(
+        return Err(AssemblyError::new(
             DESTINATION_EXISTS,
             format!(
-                "El informe {} ya existe y no se toca",
+                "The report {} already exists and is not touched",
                 report_path.display()
             ),
         ));
     }
     if manifest.sound.is_some() && sound_path_for(dest).exists() {
-        return Err(MontajeError::new(
+        return Err(AssemblyError::new(
             DESTINATION_EXISTS,
             format!(
-                "El destino de sonido {} ya existe y no se toca",
+                "The sound destination {} already exists and is not touched",
                 sound_path_for(dest).display()
             ),
         ));
     }
-    // Verificar cada fuente contra su huella antes de codificar nada.
+    // Verify each source against its hash before encoding anything.
     let mut resolved: Vec<PathBuf> = Vec::with_capacity(manifest.segments.len());
     for seg in &manifest.segments {
         let path = resolve_declared(manifest_path, &seg.source.path);
         let (hash, _) = hash_file(&path)?;
         if hash != seg.source.blake3 {
-            return Err(MontajeError::new(
+            return Err(AssemblyError::new(
                 HASH_MISMATCH,
                 format!(
-                    "La fuente de {} ({}) ya no coincide con la huella del manifiesto",
+                    "The source of {} ({}) no longer matches the manifest hash",
                     seg.shot, seg.source.file_name
                 ),
             ));
@@ -1692,7 +1696,7 @@ pub fn export_montage(
         .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
     let mut tmp_dir: Option<PathBuf> = None;
     for i in 0..1000u32 {
-        let candidate = dest_dir.join(format!(".montaje-tmp-{}-{i}", std::process::id()));
+        let candidate = dest_dir.join(format!(".assembly-tmp-{}-{i}", std::process::id()));
         match fs::create_dir(&candidate) {
             Ok(()) => {
                 tmp_dir = Some(candidate);
@@ -1701,14 +1705,16 @@ pub fn export_montage(
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => {
                 return Err(io_err(format!(
-                    "Creando el temporal junto a {}: {e}",
+                    "Creating the temporary next to {}: {e}",
                     dest.display()
                 )));
             }
         }
     }
     let Some(tmp_dir) = tmp_dir else {
-        return Err(io_err("No queda un nombre temporal libre junto al destino"));
+        return Err(io_err(
+            "No free temporary name remains next to the destination",
+        ));
     };
     let outcome = export_inner(manifest, manifest_path, dest, &resolved, &tmp_dir);
     let _ = fs::remove_dir_all(&tmp_dir);
@@ -1725,16 +1731,16 @@ fn export_inner(
     dest: &Path,
     resolved: &[PathBuf],
     tmp_dir: &Path,
-) -> Result<ExportReport, MontajeError> {
+) -> Result<ExportReport, AssemblyError> {
     let mut seg_exports = Vec::with_capacity(manifest.segments.len());
     let mut list_lines: Vec<String> = Vec::with_capacity(manifest.segments.len());
     for (i, seg) in manifest.segments.iter().enumerate() {
         let found = incompatibilities(manifest, seg, &seg.measured);
         if seg.normalization.is_none() && !found.is_empty() {
-            return Err(MontajeError::new(
+            return Err(AssemblyError::new(
                 NORMALIZATION_REQUIRED,
                 format!(
-                    "El segmento {} incumple el montaje sin decisión de normalización registrada: {}",
+                    "Segment {} breaches the assembly with no registered normalization decision: {}",
                     seg.shot,
                     found
                         .iter()
@@ -1750,7 +1756,7 @@ fn export_inner(
             (
                 "reutilizado",
                 format!(
-                    "Stream copiado sin recodificar: {} {}x{} a {}/{} fps con {} fotogramas, compatibles con el hueco",
+                    "Stream copied without re-encoding: {} {}x{} at {}/{} fps with {} frames, compatible with the slot",
                     seg.measured.codec_name,
                     seg.measured.width,
                     seg.measured.height,
@@ -1761,28 +1767,28 @@ fn export_inner(
             )
         } else if let Some(n) = &seg.normalization {
             let mut parts: Vec<String> = Vec::new();
-            if n.remuestreo_tasa {
+            if n.rate_resampled {
                 parts.push(format!(
-                    "remuestreo de tasa {}/{}→{}/{}",
+                    "rate resampling {}/{}→{}/{}",
                     n.fps_before_num, n.fps_before_den, manifest.fps_num, manifest.fps_den
                 ));
             }
-            if n.geometria_normalizada {
+            if n.geometry_normalized {
                 parts.push(format!(
-                    "escalado y recorte centrado {}x{}→{}x{}",
+                    "centered scale and crop {}x{}→{}x{}",
                     n.width_before, n.height_before, manifest.width, manifest.height
                 ));
             }
-            if n.duracion_ajustada {
+            if n.duration_adjusted {
                 parts.push(format!(
-                    "ajuste de duración {}→{} fotogramas (recorte o relleno clonando el último)",
+                    "duration adjustment {}→{} frames (trim or fill cloning the last)",
                     n.frames_before, n.frames_after
                 ));
             }
             (
                 "recodificado",
                 format!(
-                    "Normalización aplicada según la decisión de {} ({}): {}",
+                    "Normalization applied per {}'s decision ({}): {}",
                     n.declared_by,
                     n.reason,
                     parts.join(", ")
@@ -1792,7 +1798,7 @@ fn export_inner(
             (
                 "recodificado",
                 format!(
-                    "Códec {} no copiable al MP4 H.264 del montaje; recodificado sin cambiar tasa, geometría ni duración",
+                    "Codec {} not copyable to the assembly's H.264 MP4; re-encoded without changing rate, geometry or duration",
                     seg.measured.codec_name
                 ),
             )
@@ -1804,10 +1810,10 @@ fn export_inner(
                 .map_err(from_received)?
                 .len() as u32;
             if counted != seg.frames {
-                return Err(MontajeError::new(
+                return Err(AssemblyError::new(
                     ENCODER_FAILED,
                     format!(
-                        "El segmento {} normalizado tiene {counted} fotogramas y el hueco exige {}",
+                        "The normalized segment {} has {counted} frames and the slot requires {}",
                         seg.shot, seg.frames
                     ),
                 ));
@@ -1818,7 +1824,7 @@ fn export_inner(
         };
         let absolute = fs::canonicalize(&input_path).map_err(|e| {
             io_err(format!(
-                "Resolviendo {} para el concatenado: {e}",
+                "Resolving {} for concatenation: {e}",
                 input_path.display()
             ))
         })?;
@@ -1840,7 +1846,7 @@ fn export_inner(
     }
     let list_path = tmp_dir.join("concat.txt");
     fs::write(&list_path, format!("{}\n", list_lines.join("\n")))
-        .map_err(|e| io_err(format!("Escribiendo la lista de concatenado: {e}")))?;
+        .map_err(|e| io_err(format!("Writing the concatenation list: {e}")))?;
     let tmp_final = tmp_dir.join("final.mp4");
     run_ffmpeg(
         &[
@@ -1857,22 +1863,22 @@ fn export_inner(
             "copy".into(),
             tmp_final.as_os_str().into(),
         ],
-        "Concatenando la exportación por copia de stream",
+        "Concatenating the export by stream copy",
     )?;
     let counted = received::frame_fingerprints(&tmp_final)
         .map_err(from_received)?
         .len() as u32;
     if counted != manifest.total_frames {
-        return Err(MontajeError::new(
+        return Err(AssemblyError::new(
             ENCODER_FAILED,
             format!(
-                "La exportación temporal tiene {counted} fotogramas y el manifiesto declara {}",
+                "The temporary export has {counted} frames and the manifest declares {}",
                 manifest.total_frames
             ),
         ));
     }
-    // Sonido antes de publicar el vídeo: si la copia pierde la
-    // sincronía, no queda ningún destino nuevo a medias.
+    // Sound before publishing the video: if the copy loses synchrony, no new
+    // destination is left half-done.
     let sound_export = copy_and_verify_sound(manifest, manifest_path, dest)?;
     let dest_hash = hash_file(&tmp_final)?.0;
     match fs::hard_link(&tmp_final, dest) {
@@ -1881,19 +1887,22 @@ fn export_inner(
             if let Some(s) = &sound_export {
                 let _ = fs::remove_file(&s.copied_to);
             }
-            return Err(MontajeError::new(
+            return Err(AssemblyError::new(
                 DESTINATION_EXISTS,
-                format!("El destino {} ya existe y no se toca", dest.display()),
+                format!(
+                    "The destination {} already exists and is not touched",
+                    dest.display()
+                ),
             ));
         }
         Err(e) => {
             if let Some(s) = &sound_export {
                 let _ = fs::remove_file(&s.copied_to);
             }
-            return Err(io_err(format!("Publicando {}: {e}", dest.display())));
+            return Err(io_err(format!("Publishing {}: {e}", dest.display())));
         }
     }
-    // Uniones del plano cambiado frente a la versión anterior.
+    // Junctions of the changed shot against the previous version.
     let mut junctions = Vec::new();
     if let Some(prev) = &manifest.previous_manifest {
         let prev_path = resolve_declared(manifest_path, &prev.path);
@@ -1924,54 +1933,54 @@ fn export_inner(
         report_file: report_path_for(dest).display().to_string(),
     };
     let report_path = report_path_for(dest);
-    let text = serde_json::to_string_pretty(&report).expect("informe serializable");
+    let text = serde_json::to_string_pretty(&report).expect("serializable report");
     let mut contenido = text.into_bytes();
     contenido.push(b'\n');
-    // Sin parciales (SAI-040): el informe se publica completo o no
-    // aparece; si falla, se retiran el vídeo y el sonido ya
-    // publicados para no anunciar un resultado a medias.
+    // With no partials (SAI-040): the report is published complete or does not
+    // appear; if it fails, the already published video and sound are removed
+    // so as not to announce a half-done result.
     if let Err(e) = crate::publish::publish_bytes(&report_path, &contenido) {
         let _ = fs::remove_file(dest);
         let _ = fs::remove_file(sound_path_for(dest));
         return Err(if e.kind() == std::io::ErrorKind::AlreadyExists {
-            MontajeError::new(
+            AssemblyError::new(
                 DESTINATION_EXISTS,
                 format!(
-                    "El informe {} ya existe y no se toca",
+                    "The report {} already exists and is not touched",
                     report_path.display()
                 ),
             )
         } else {
-            io_err(format!("Escribiendo {}: {e}", report_path.display()))
+            io_err(format!("Writing {}: {e}", report_path.display()))
         });
     }
     Ok(report)
 }
 
-/// Codifica un segmento normalizado a los parámetros del montaje
-/// (los mismos con los que se generan las fuentes compatibles, para
-/// que el concatenado por copia sea homogéneo).
+/// Encodes a normalized segment to the assembly parameters (the same ones
+/// compatible sources are generated with, so copy concatenation
+/// is homogeneous.
 fn normalize_segment(
     manifest: &MontageManifest,
     seg: &Segment,
     source: &Path,
     out_file: &Path,
-) -> Result<(), MontajeError> {
+) -> Result<(), AssemblyError> {
     let mut filters: Vec<String> = Vec::new();
     if let Some(n) = &seg.normalization {
-        if n.remuestreo_tasa {
+        if n.rate_resampled {
             filters.push(format!(
                 "fps={}",
                 rate_arg(manifest.fps_num, manifest.fps_den)
             ));
         }
-        if n.geometria_normalizada {
+        if n.geometry_normalized {
             filters.push(format!(
                 "scale={}:{}:force_original_aspect_ratio=increase,crop={}:{}",
                 manifest.width, manifest.height, manifest.width, manifest.height
             ));
         }
-        if n.duracion_ajustada && n.frames_after_remuestreo < seg.frames {
+        if n.duration_adjusted && n.frames_after_resampling < seg.frames {
             filters.push("tpad=stop_mode=clone:stop=-1".to_string());
         }
     }
@@ -2001,7 +2010,7 @@ fn normalize_segment(
         rate_arg(manifest.fps_num, manifest.fps_den).into(),
         out_file.as_os_str().into(),
     ]);
-    run_ffmpeg(&args, &format!("Normalizando {}", seg.shot))
+    run_ffmpeg(&args, &format!("Normalizing {}", seg.shot))
 }
 
 #[cfg(test)]
@@ -2015,7 +2024,7 @@ mod tests {
     fn tmpdir(name: &str) -> PathBuf {
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
         let dir =
-            std::env::temp_dir().join(format!("sai035-montaje-{name}-{}-{n}", std::process::id()));
+            std::env::temp_dir().join(format!("sai035-assembly-{name}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -2044,11 +2053,10 @@ mod tests {
         hash_file(path).unwrap().0
     }
 
-    /// Segmento sintético con patrón en movimiento (`testsrc2` con
-    /// rotación de tono): fotogramas adyacentes distintos y
-    /// segmentos distinguibles por su huella. Mismos parámetros de
-    /// codificación que `normalize_segment`, para que el
-    /// concatenado por copia sea homogéneo.
+    /// Synthetic segment with moving pattern (`testsrc2` with hue rotation):
+    /// distinct adjacent frames and segments distinguishable by their hash.
+    /// Same encoding parameters as `normalize_segment`, so copy concatenation
+    /// is homogeneous.
     fn gen_segment(
         dir: &Path,
         name: &str,
@@ -2085,13 +2093,13 @@ mod tests {
                 &fps,
                 dest.to_str().unwrap(),
             ],
-            "generate segmento sintético",
+            "generate synthetic segment",
         );
         dest
     }
 
-    /// Intervalos de El paso (fixtures/paso/guion.json): 13 planos,
-    /// 960 fotogramas a 24 fps; S09 ocupa [576, 648) con 72.
+    /// El paso intervals (fixtures/paso/guion.json): 13 shots, 960 frames at
+    /// 24 fps; S09 occupies [576, 648) with 72.
     const PASO: [(&str, u32); 13] = [
         ("S01", 72),
         ("S02", 72),
@@ -2114,9 +2122,9 @@ mod tests {
         sound_path: Option<PathBuf>,
     }
 
-    /// Maqueta sintética del montaje: un MP4 por plano (256x144),
-    /// manifiesto v1 y, si se pide, WAV lateral de `sonido` con
-    /// marcas en los cortes. Nada de esto toca `evidence/`.
+    /// Synthetic mockup of the assembly: one MP4 per shot (256x144), manifest
+    /// v1 and, if requested, `sound` sidecar WAV with marks at the cuts.
+    /// None of this touches `evidence/`.
     fn build_fixture(dir: &Path, id: &str, specs: &[(&str, u32)], with_sound: bool) -> Fixture {
         let mut seg_paths = Vec::new();
         let mut measured_specs = Vec::new();
@@ -2124,7 +2132,7 @@ mod tests {
             let hue = 15 * idx as i32 - 90;
             let path = gen_segment(dir, &format!("{shot}.mp4"), *frames, 24, 256, 144, hue);
             let candidate =
-                ApprovedSource::guide_clip(&path, format!("guia-paso-sintetica:{shot}")).unwrap();
+                ApprovedSource::guide_clip(&path, format!("synthetic-step-guide:{shot}")).unwrap();
             measured_specs.push((
                 shot.to_string(),
                 measure_approved_source(&candidate).unwrap(),
@@ -2160,7 +2168,7 @@ mod tests {
             .map(|path| sound_ref(path, 24, 1, total, &cut_marks).unwrap());
         let manifest = build_manifest(id, 24, 1, 256, 144, measured_specs, sound).unwrap();
         assert_eq!(manifest.total_frames, total);
-        let manifest_path = dir.join("montaje-v1.json");
+        let manifest_path = dir.join("assembly-v1.json");
         write_manifest(&manifest, &manifest_path).unwrap();
         Fixture {
             manifest_path,
@@ -2179,22 +2187,21 @@ mod tests {
 
     fn decision(remuestrear: bool, geometria: bool, duracion: bool) -> NormalizationDecision {
         NormalizationDecision {
-            declared_by: "prueba-sai035".to_string(),
-            reason: "ejercicio sintético SAI-035".to_string(),
-            remuestrear_tasa: remuestrear,
-            escalar_recortar_geometria: geometria,
-            ajustar_duracion: duracion,
+            declared_by: "test-sai035".to_string(),
+            reason: "synthetic exercise SAI-035".to_string(),
+            resample_rate: remuestrear,
+            scale_crop_geometry: geometria,
+            adjust_duration: duracion,
         }
     }
 
-    /// AC1+AC2+AC3 principales: sustituir S09 (72 fotogramas) por un
-    /// resultado local importado vía `recibida` conserva 960
-    /// fotogramas decodificados, los cortes y las otras doce
-    /// fuentes por huella; ambas uniones del plano cambiado se
-    /// revisan; el sonido lateral conserva sus onsets; todo stream
-    /// compatible se reutiliza por copia y ningún original cambia.
+    /// Main AC1+AC2+AC3: substituting S09 (72 frames) with a local result
+    /// imported via `received` keeps 960 decoded frames, the cuts and the
+    /// other twelve sources by hash; both junctions of the changed shot are
+    /// reviewed; the sidecar sound keeps its onsets; every compatible stream is
+    /// reused by copy and no original changes.
     #[test]
-    fn ac1_sustituir_s09_conserva_conteo_cortes_fuentes_y_sincronia() {
+    fn ac1_substituting_s09_keeps_count_cuts_sources_and_synchrony() {
         if !ffmpeg_present() {
             return;
         }
@@ -2209,14 +2216,14 @@ mod tests {
         let sound_path = fixture.sound_path.clone().unwrap();
         let sound_hash_before = hash_of(&sound_path);
 
-        // El resultado aprobado de entrada es una toma recibida:
-        // se importa con `recibida` y su registro manda.
-        let candidate_file = gen_segment(&dir, "sustituta-s09.mp4", 72, 24, 256, 144, 170);
+        // The incoming approved result is a received take: it is imported with
+        // `received` and its record rules.
+        let candidate_file = gen_segment(&dir, "substitute-s09.mp4", 72, 24, 256, 144, 170);
         let candidate_hash = hash_of(&candidate_file);
-        let record_dir = dir.join("registro-s09");
+        let record_dir = dir.join("record-s09");
         let provenance = received::DeclaredProvenance {
-            origin: "resultado local sintético SAI-035".to_string(),
-            declared_by: "prueba-sai035".to_string(),
+            origin: "synthetic local result SAI-035".to_string(),
+            declared_by: "test-sai035".to_string(),
         };
         let guide = received::GuideRef {
             clip: fixture.seg_paths[8].clone(),
@@ -2227,14 +2234,14 @@ mod tests {
         assert_eq!(imported.frames_counted, 72);
         let candidate = ApprovedSource::from_received_record(&record_dir).unwrap();
 
-        let v2_path = dir.join("montaje-v2.json");
+        let v2_path = dir.join("assembly-v2.json");
         let report = substitute(&fixture.manifest_path, "S09", &candidate, None, &v2_path).unwrap();
         assert_eq!(report.previous_version, 1);
         assert_eq!(report.new_version, 2);
         assert!(report.incompatibilities.is_empty());
         assert!(report.normalization.is_none());
         assert_eq!(report.previous_source.blake3, hashes_before[8]);
-        assert_eq!(report.new_source.kind, SourceKind::Recibida);
+        assert_eq!(report.new_source.kind, SourceKind::Received);
         assert_eq!(report.new_source.identity, imported.identity);
         assert_eq!(report.new_source.blake3, candidate_hash);
 
@@ -2247,7 +2254,7 @@ mod tests {
             } else {
                 assert_eq!(
                     seg.source.blake3, hashes_before[idx],
-                    "fuente de {}",
+                    "source of {}",
                     seg.shot
                 );
             }
@@ -2267,12 +2274,12 @@ mod tests {
         assert!(
             export.segments[8]
                 .motive
-                .contains("copiado sin recodificar")
+                .contains("copied without re-encoding")
         );
-        // Conteo independiente: decodificar la exportación.
+        // Independent count: decode the export.
         assert_eq!(received::frame_fingerprints(&dest).unwrap().len(), 960);
 
-        // AC2: ambas uniones de S09, explícitas en el informe.
+        // AC2: both S09 junctions, explicit in the report.
         assert_eq!(export.junctions.len(), 2);
         let entry = &export.junctions[0];
         assert_eq!(
@@ -2290,14 +2297,14 @@ mod tests {
         assert_eq!((exit.before_frame, exit.after_frame), (647, 648));
         assert_eq!(exit.state, "revisada");
         assert!(!exit.identical_both_sides);
-        // Y la revisión pública independiente coincide.
+        // And the independent public review matches.
         let again = review_junctions(&dest, &v2, "S09").unwrap();
         assert_eq!(again.len(), 2);
         assert_eq!(again[0].before_frame, 575);
         assert_eq!(again[1].after_frame, 648);
 
-        // AC1 (audio): el WAV lateral se copia y cada onset sigue
-        // en su muestra; el original no cambia.
+        // AC1 (audio): the sidecar WAV is copied and each onset stays at its
+        // sample; the original does not change.
         let sound = export.sound.as_ref().unwrap();
         assert!(sound.synchronized);
         assert_eq!(sound.marks_verified, 12);
@@ -2306,7 +2313,7 @@ mod tests {
         assert_eq!(hash_of(Path::new(&sound.copied_to)), sound_hash_before);
         assert_eq!(hash_of(&sound_path), sound_hash_before);
 
-        // Ningún original cambió (contenido sellado por huella).
+        // No original changed (content sealed by hash).
         for (path, before) in fixture.seg_paths.iter().zip(&hashes_before) {
             assert_eq!(&hash_of(path), before, "{}", path.display());
         }
@@ -2314,13 +2321,13 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// AC2: una fuente incompatible no se monta en silencio. Sin
-    /// decisión —o con decisión que no cubre— hay rechazo nombrando
-    /// el choque; con decisión declarada se registra con sus
-    /// números y al exportar el segmento consta recodificado con
+    /// AC2: an incompatible source is not assembled silently. With no decision
+    /// —or a decision not covering— there is rejection naming the clash; with a
+    /// declared decision it is registered with its numbers and on export the
+    /// segment stands re-encoded with the reason, keeping 960 frames.
     /// el motivo, conservando 960 fotogramas.
     #[test]
-    fn ac2_incompatible_sin_decision_rechaza_y_con_decision_normaliza() {
+    fn ac2_incompatible_without_decision_rejected_and_with_decision_normalizes() {
         if !ffmpeg_present() {
             return;
         }
@@ -2328,20 +2335,23 @@ mod tests {
         let fixture = build_fixture(&dir, "paso-40s", &PASO, false);
         let hashes_before: Vec<String> = fixture.seg_paths.iter().map(|p| hash_of(p)).collect();
 
-        // (c1) Otra tasa: 30 fps, 90 fotogramas (= 3 s).
+        // (c1) Another rate: 30 fps, 90 frames (= 3 s).
         let fps_candidate = gen_segment(&dir, "s09-30fps.mp4", 90, 30, 256, 144, 120);
         let fps_hash = hash_of(&fps_candidate);
         let src = ApprovedSource::local_clip(&fps_candidate);
-        let err_path = dir.join("montaje-fps-sin-decision.json");
+        let err_path = dir.join("assembly-fps-without-decision.json");
         let err = substitute(&fixture.manifest_path, "S09", &src, None, &err_path).unwrap_err();
         assert_eq!(err.code, NORMALIZATION_REQUIRED);
         assert!(
-            err.message.contains("tasa: la fuente mide 30/1 fps"),
+            err.message.contains("rate: the source measures 30/1 fps"),
             "{err}"
         );
-        assert!(err.message.contains("montaje es 24/1 fps"), "{err}");
-        assert!(err.message.contains("90 fotogramas"), "{err}");
-        assert!(!err_path.exists(), "sin decisión no se publica manifiesto");
+        assert!(err.message.contains("assembly is 24/1 fps"), "{err}");
+        assert!(err.message.contains("90 frames"), "{err}");
+        assert!(
+            !err_path.exists(),
+            "with no decision no manifest is published"
+        );
         let err = substitute(
             &fixture.manifest_path,
             "S09",
@@ -2351,9 +2361,9 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, NORMALIZATION_REQUIRED);
-        assert!(err.message.contains("remuestrear_tasa"), "{err}");
+        assert!(err.message.contains("resample_rate"), "{err}");
 
-        let v_fps_path = dir.join("montaje-v2-fps.json");
+        let v_fps_path = dir.join("assembly-v2-fps.json");
         let report = substitute(
             &fixture.manifest_path,
             "S09",
@@ -2365,10 +2375,10 @@ mod tests {
         let n = report.normalization.as_ref().unwrap();
         assert_eq!((n.fps_before_num, n.fps_before_den), (30, 1));
         assert_eq!(n.frames_before, 90);
-        assert_eq!(n.frames_after_remuestreo, 72);
+        assert_eq!(n.frames_after_resampling, 72);
         assert_eq!(n.frames_after, 72);
-        assert_eq!(n.desplazamiento_resultante, 0);
-        assert!(n.remuestreo_tasa && !n.duracion_ajustada && !n.geometria_normalizada);
+        assert_eq!(n.resulting_shift, 0);
+        assert!(n.rate_resampled && !n.duration_adjusted && !n.geometry_normalized);
         assert_eq!(report.incompatibilities.len(), 2);
 
         let v_fps = load_manifest(&v_fps_path).unwrap();
@@ -2383,7 +2393,7 @@ mod tests {
             seg.motive
         );
         assert!(
-            seg.motive.contains("decisión de prueba-sai035"),
+            seg.motive.contains("test-sai035's decision"),
             "{}",
             seg.motive
         );
@@ -2397,7 +2407,7 @@ mod tests {
         );
         assert_eq!(export.junctions.len(), 2);
 
-        // (c2) Otra duración: 60 fotogramas en un hueco de 72.
+        // (c2) Another duration: 60 frames in a 72 slot.
         let dur_candidate = gen_segment(&dir, "s09-60f.mp4", 60, 24, 256, 144, -120);
         let dur_hash = hash_of(&dur_candidate);
         let src = ApprovedSource::local_clip(&dur_candidate);
@@ -2415,10 +2425,10 @@ mod tests {
         .unwrap();
         let n = report.normalization.as_ref().unwrap();
         assert_eq!(
-            (n.frames_before, n.frames_after_remuestreo, n.frames_after),
+            (n.frames_before, n.frames_after_resampling, n.frames_after),
             (60, 60, 72)
         );
-        assert!(n.duracion_ajustada && !n.remuestreo_tasa);
+        assert!(n.duration_adjusted && !n.rate_resampled);
         let v_dur = load_manifest(&v_dur_path).unwrap();
         let dest = dir.join("export-dur.mp4");
         let export = export_montage(&v_dur, &v_dur_path, &dest).unwrap();
@@ -2426,12 +2436,12 @@ mod tests {
         let seg = export.segments.iter().find(|s| s.shot == "S09").unwrap();
         assert_eq!(seg.disposition, "recodificado");
         assert!(
-            seg.motive.contains("ajuste de duración 60→72"),
+            seg.motive.contains("duration adjustment 60→72"),
             "{}",
             seg.motive
         );
 
-        // (c3) Otra geometría: 128x72.
+        // (c3) Another geometry: 128x72.
         let geo_candidate = gen_segment(&dir, "s09-geo.mp4", 72, 24, 128, 72, 60);
         let src = ApprovedSource::local_clip(&geo_candidate);
         let v_geo_path = dir.join("montaje-v2-geo.json");
@@ -2449,7 +2459,7 @@ mod tests {
         .unwrap();
         let n = report.normalization.as_ref().unwrap();
         assert_eq!((n.width_before, n.height_before), (128, 72));
-        assert!(n.geometria_normalizada);
+        assert!(n.geometry_normalized);
         let v_geo = load_manifest(&v_geo_path).unwrap();
         let dest = dir.join("export-geo.mp4");
         let export = export_montage(&v_geo, &v_geo_path, &dest).unwrap();
@@ -2458,7 +2468,7 @@ mod tests {
         assert_eq!(seg.disposition, "recodificado");
         assert!(seg.motive.contains("128x72→256x144"), "{}", seg.motive);
 
-        // Las candidatas incompatibles tampoco se tocaron.
+        // The incompatible candidates were not touched either.
         assert_eq!(hash_of(&fps_candidate), fps_hash);
         assert_eq!(hash_of(&dur_candidate), dur_hash);
         for (path, before) in fixture.seg_paths.iter().zip(&hashes_before) {
@@ -2467,12 +2477,12 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// AC3 (reversión) y (f): revertir recupera la revisión y las
-    /// huellas previas de las fuentes sin tocar ningún original
-    /// (manifiestos anterior y posterior intactos por huella), y un
-    /// destino existente nunca se sobrescribe en ningún camino.
+    /// AC3 (reversion) and (f): reverting recovers the previous revision and
+    /// source hashes without touching any original (previous and following
+    /// manifests intact by hash), and an existing destination is never
+    /// overwritten on any path.
     #[test]
-    fn ac3_revertir_recupera_huellas_y_destino_existente_no_se_toca() {
+    fn ac3_reverting_recovers_hashes_and_existing_destination_untouched() {
         if !ffmpeg_present() {
             return;
         }
@@ -2482,13 +2492,13 @@ mod tests {
         let hashes_before: Vec<String> = fixture.seg_paths.iter().map(|p| hash_of(p)).collect();
         let v1_hash = hash_of(&fixture.manifest_path);
 
-        // Sin versión anterior no hay reversión.
+        // With no previous version there is no reversion.
         let err = revert(&fixture.manifest_path, &dir.join("montaje-x.json")).unwrap_err();
         assert_eq!(err.code, INVALID_ARGUMENT);
 
         let candidate = gen_segment(&dir, "sustituta-local.mp4", 72, 24, 256, 144, -60);
         let candidate_hash = hash_of(&candidate);
-        let v2_path = dir.join("montaje-v2.json");
+        let v2_path = dir.join("assembly-v2.json");
         substitute(
             &fixture.manifest_path,
             "S09",
@@ -2500,7 +2510,7 @@ mod tests {
         assert_eq!(
             hash_of(&fixture.manifest_path),
             v1_hash,
-            "v1 no se reescribió"
+            "v1 was not rewritten"
         );
         let v2_hash = hash_of(&v2_path);
 
@@ -2512,7 +2522,7 @@ mod tests {
         assert_eq!(
             hash_of(&v2_path),
             v2_hash,
-            "v2 no se reescribió al revertir"
+            "v2 was not rewritten when reverting"
         );
         let v3 = load_manifest(&v3_path).unwrap();
         assert_eq!(v3.revision, v1.revision);
@@ -2521,8 +2531,8 @@ mod tests {
             assert_eq!(seg.source.identity, v1.segments[idx].source.identity);
             assert!(seg.normalization.is_none());
         }
-        // Re-exportar la versión revertida: otra vez 960, todo
-        // reutilizado, y las uniones de S09 revisadas frente a v2.
+        // Re-exporting the reverted version: 960 again, all reused, and S09's
+        // junctions reviewed against v2.
         let dest = dir.join("export-v3.mp4");
         let export = export_montage(&v3, &v3_path, &dest).unwrap();
         assert_eq!(export.frames_counted, 960);
@@ -2534,10 +2544,9 @@ mod tests {
         );
         assert_eq!(export.junctions.len(), 2);
 
-        // (f) Destino existente: manifiesto, exportación y
-        // sustitución nunca sobrescriben.
-        let occupied = dir.join("ocupado.json");
-        fs::write(&occupied, b"contenido previo\n").unwrap();
+        // (f) Existing destination: manifest, export and substitution never overwrite.
+        let occupied = dir.join("occupied.json");
+        fs::write(&occupied, b"previous content\n").unwrap();
         let occupied_hash = hash_of(&occupied);
         let err = write_manifest(&v1, &occupied).unwrap_err();
         assert_eq!(err.code, DESTINATION_EXISTS);
@@ -2561,7 +2570,7 @@ mod tests {
         assert_eq!(hash_of(&occupied_mp4), occupied_mp4_hash);
         assert!(!report_path_for(&occupied_mp4).exists());
 
-        // Y ningún original cambió en todo el ejercicio.
+        // And no original changed in the whole exercise.
         for (path, before) in fixture.seg_paths.iter().zip(&hashes_before) {
             assert_eq!(&hash_of(path), before);
         }
@@ -2570,10 +2579,10 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// AC2 en los extremos: un plano primero o último tiene una
-    /// sola unión, y queda nombrada como tal en la revisión.
+    /// AC2 at the ends: a first or last shot has a single junction, and it
+    /// stays named as such in the review.
     #[test]
-    fn ac2_plano_en_extremo_tiene_una_sola_union() {
+    fn ac2_end_shot_has_single_junction() {
         if !ffmpeg_present() {
             return;
         }
@@ -2582,7 +2591,7 @@ mod tests {
         let fixture = build_fixture(&dir, "mini-3", &specs, false);
 
         let first = gen_segment(&dir, "p1-nuevo.mp4", 48, 24, 256, 144, 170);
-        let v2_path = dir.join("montaje-v2.json");
+        let v2_path = dir.join("assembly-v2.json");
         substitute(
             &fixture.manifest_path,
             "P1",
