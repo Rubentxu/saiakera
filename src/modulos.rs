@@ -3,8 +3,16 @@
 //! Una escena declara piezas opacas con su tamaño en metros, instancias que
 //! pueden compartir forma y uniones padre e hijo. Al resolver la escena cada
 //! baliza conserva la posición de su padre: mover la plataforma mueve también
-//! su luz y deja intacto su identificador. La vista previa es estática: aquí
-//! no hay animación, carga de GLB ni simulación.
+//! su luz y deja intacto su identificador.
+//!
+//! Una instancia puede declarar además una trayectoria rígida explícita:
+//! claves de posición local por fotograma del reloj del mundo ([`Clave`]).
+//! [`resolver_en`] muestrea la pose de un fotograma concreto como función
+//! pura de ese entero, sin estado acumulativo, así que el orden en que se
+//! lean las tomas no cambia ninguna pose; [`resolver`] conserva la pose
+//! estática v1 (`position`) para las escenas sin trayectorias. Aquí no hay
+//! motor de cuerpos rígidos, animación esquelética ni orientación animada:
+//! cada pieza solo se traslada, con su forma intacta.
 use crate::planner::Diagnostic;
 use crate::render::{Apariencia, Vista, agua_simplificada, graduar};
 use crate::scene::{H, W};
@@ -36,6 +44,8 @@ pub const UNKNOWN_INSTANCE: &str = "unknown_instance";
 pub const INVALID_ARGUMENT: &str = "invalid_argument";
 /// La cámara está dentro de un volumen sólido de la escena (SAI-013).
 pub const CAMERA_INSIDE_SOLID: &str = "camera_inside_solid";
+/// Dos claves declaran posiciones contradictorias en el mismo fotograma (SAI-012).
+pub const CONTRADICTORY_KEY: &str = "contradictory_key";
 
 /// Margen con el que dos impactos se consideran el mismo punto, en metros.
 const EMPATE: f32 = 1.0e-4;
@@ -131,6 +141,215 @@ pub struct Instance {
     /// Padre de la unión.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Trayectoria rígida en el reloj del mundo (SAI-012). Sin ella la
+    /// instancia conserva siempre `position`; con ella, [`resolver_en`]
+    /// interpola la posición local de cada fotograma y `position` queda
+    /// como la pose estática v1 que usa [`resolver`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trayectoria: Option<Trayectoria>,
+}
+
+/// Forma del segmento entre una clave y la siguiente (SAI-012).
+///
+/// La declara cada clave y gobierna el tramo que sale de ella hasta la
+/// siguiente; la de la última clave no gobierna ningún tramo. Con
+/// `u` entre 0 y 1 dentro del segmento, la posición avanza
+/// `desde + (hasta - desde) * forma(u)`:
+///
+/// - `lineal`: `u`; velocidad constante en el tramo.
+/// - `suave`: `u²(3-2u)`, el suavizado v1 de [`suave`]; arranca y frena en
+///   reposo (la convergencia de los módulos, con arranque y frenada suaves).
+/// - `acelera`: `u²`; aceleración uniforme desde el reposo (el carro al
+///   partir: velocidad cero en la clave y constante al final del tramo).
+/// - `frena`: `2u-u²`; frenada uniforme hasta el reposo (el carro al
+///   detenerse: velocidad constante al entrar y cero al final).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Interp {
+    /// Avance lineal en el fotograma.
+    #[default]
+    Lineal,
+    /// Suavizado v1: arranca y frena en reposo.
+    Suave,
+    /// Aceleración uniforme desde el reposo: `u²`.
+    Acelera,
+    /// Frenada uniforme hasta el reposo: `2u-u²`.
+    Frena,
+}
+impl Interp {
+    /// Fracción del tramo recorrida en `u` (0..=1).
+    fn forma(self, u: f32) -> f32 {
+        match self {
+            Interp::Lineal => u,
+            Interp::Suave => suave(u),
+            Interp::Acelera => u * u,
+            Interp::Frena => 2.0 * u - u * u,
+        }
+    }
+}
+fn es_lineal(interp: &Interp) -> bool {
+    *interp == Interp::Lineal
+}
+
+/// Una clave de la trayectoria: la posición local en un fotograma del
+/// reloj del mundo (SAI-012).
+///
+/// El fotograma es el índice entero del montaje completo (el mismo reloj
+/// que los `world_origin` de la película), no el de la toma ni el `u` de
+/// la cámara: por eso muestrear una toma suelta conserva velocidad y fase.
+/// Antes de la primera clave y tras la última, la pieza se mantiene en la
+/// posición de esa clave.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Clave {
+    /// Fotograma del reloj del mundo en que la pieza ocupa `posicion`.
+    pub fotograma: u32,
+    /// Posición local en metros, en [x, y, z]: sobre el padre si lo hay.
+    pub posicion: [f32; 3],
+    /// Forma del tramo hasta la clave siguiente; por defecto, lineal.
+    #[serde(default, skip_serializing_if = "es_lineal")]
+    pub interp: Interp,
+}
+
+/// Trayectoria rígida explícita de una instancia (SAI-012): solo traslada,
+/// nunca rota ni deforma, así que una baliza hija sigue a su plataforma
+/// conservando su desplazamiento relativo exacto.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Trayectoria {
+    /// Claves en el orden declarado; el muestreo las ordena por fotograma.
+    pub claves: Vec<Clave>,
+}
+
+/// Tope de claves por trayectoria: el guion completo usa ocho.
+const MAX_CLAVES: usize = 256;
+
+impl Trayectoria {
+    /// Claves ordenadas por fotograma y sin duplicados idénticos.
+    ///
+    /// El orden entre claves del mismo fotograma conserva el declarado
+    /// (ordenación estable) y el primer duplicado idéntico manda. Dos
+    /// claves contradictorias en el mismo fotograma las rechaza
+    /// [`Trayectoria::validar`] antes de certificar la escena; si aun así
+    /// se muestrea una escena sin validar, manda determinísticamente la
+    /// primera declarada.
+    fn ordenadas(&self) -> Vec<&Clave> {
+        let mut claves: Vec<&Clave> = self.claves.iter().collect();
+        claves.sort_by_key(|c| c.fotograma);
+        let mut salida: Vec<&Clave> = Vec::with_capacity(claves.len());
+        for clave in claves {
+            let repetida = salida.last().is_some_and(|previa: &&Clave| {
+                previa.fotograma == clave.fotograma
+                    && previa.posicion == clave.posicion
+                    && previa.interp == clave.interp
+            });
+            if !repetida {
+                salida.push(clave);
+            }
+        }
+        salida
+    }
+
+    /// Posición local en un fotograma del reloj del mundo.
+    ///
+    /// Función pura del entero recibido: busca el segmento que lo contiene
+    /// y lo interpola con la forma declarada en la clave de partida. Antes
+    /// de la primera clave devuelve su posición y tras la última, la suya.
+    /// Una trayectoria vacía no mueve nada: devuelve el origen, y quien
+    /// llama cae a la posición estática (validarla es trabajo de
+    /// [`Ensamblaje::validate`]).
+    pub fn posicion_en(&self, fotograma: u32) -> Vec3 {
+        let claves = self.ordenadas();
+        let Some(primera) = claves.first() else {
+            return Vec3::ZERO;
+        };
+        if fotograma <= primera.fotograma {
+            return Vec3::from_array(primera.posicion);
+        }
+        for par in claves.windows(2) {
+            let (desde, hasta) = (par[0], par[1]);
+            if fotograma <= hasta.fotograma {
+                let u = (fotograma - desde.fotograma) as f32
+                    / (hasta.fotograma - desde.fotograma) as f32;
+                return Vec3::from_array(desde.posicion)
+                    .lerp(Vec3::from_array(hasta.posicion), desde.interp.forma(u));
+            }
+        }
+        Vec3::from_array(claves.last().expect("hay claves").posicion)
+    }
+
+    /// Fotogramas declarados, en orden: los instantes que [`Ensamblaje::validate`]
+    /// comprueba además de la pose estática.
+    fn fotogramas(&self) -> impl Iterator<Item = u32> + '_ {
+        self.claves.iter().map(|c| c.fotograma)
+    }
+
+    /// Valida la trayectoria de la instancia `i` (SAI-012).
+    ///
+    /// Dos claves en el mismo fotograma con distinta posición —o distinta
+    /// interpolación, que cambia el tramo siguiente— se contradicen y se
+    /// rechazan con [`CONTRADICTORY_KEY`] y la ruta de la segunda clave;
+    /// un duplicado idéntico no contradice nada y el muestreo lo funde.
+    fn validar(&self, i: usize, id: &str) -> Result<(), MontajeError> {
+        let prefijo = format!("instances[{i}].trayectoria.claves");
+        if self.claves.is_empty() {
+            return Err(MontajeError::con_ruta(
+                INVALID_SCENE,
+                format!("La trayectoria de {id} no declara ninguna clave"),
+                &prefijo,
+            ));
+        }
+        if self.claves.len() > MAX_CLAVES {
+            return Err(MontajeError::con_ruta(
+                INVALID_SCENE,
+                format!(
+                    "La trayectoria de {id} declara {} claves; el máximo es {MAX_CLAVES}",
+                    self.claves.len()
+                ),
+                &prefijo,
+            ));
+        }
+        let mut vistas: BTreeMap<u32, (&[f32; 3], Interp)> = BTreeMap::new();
+        for (j, clave) in self.claves.iter().enumerate() {
+            for (k, v) in clave.posicion.iter().enumerate() {
+                if !v.is_finite() {
+                    return Err(MontajeError::con_ruta(
+                        INVALID_DIMENSION,
+                        "La posición de la clave no es un número finito",
+                        format!("{prefijo}[{j}].posicion[{k}]"),
+                    ));
+                }
+            }
+            if let Some((previa, interp_previa)) = vistas.get(&clave.fotograma)
+                && (*previa != &clave.posicion || *interp_previa != clave.interp)
+            {
+                return Err(MontajeError::con_ruta(
+                    CONTRADICTORY_KEY,
+                    format!(
+                        "Dos claves contradictorias para {id} en el fotograma {}",
+                        clave.fotograma
+                    ),
+                    format!("{prefijo}[{j}].fotograma"),
+                ));
+            }
+            vistas.insert(clave.fotograma, (&clave.posicion, clave.interp));
+        }
+        Ok(())
+    }
+}
+
+impl Instance {
+    /// Posición local de la instancia en un fotograma del reloj del mundo
+    /// (SAI-012): la interpolada por su trayectoria si la declara y tiene
+    /// claves, su `position` estática en caso contrario.
+    pub fn posicion_en(&self, fotograma: u32) -> Vec3 {
+        match &self.trayectoria {
+            Some(trayectoria) if !trayectoria.claves.is_empty() => {
+                trayectoria.posicion_en(fotograma)
+            }
+            _ => Vec3::from_array(self.position),
+        }
+    }
 }
 
 /// Calzada unida entre las dos costas.
@@ -365,6 +584,9 @@ impl Ensamblaje {
                 ));
             }
             self.validar_dimensions(i, inst)?;
+            if let Some(trayectoria) = &inst.trayectoria {
+                trayectoria.validar(i, &inst.id)?;
+            }
             for (k, v) in inst.position.iter().enumerate() {
                 if !v.is_finite() {
                     return Err(MontajeError::con_ruta(
@@ -425,13 +647,36 @@ impl Ensamblaje {
         if let Some(fin) = self.camera.eye_end {
             extremos.push((Vec3::from_array(fin), "camera.eye_end"));
         }
-        for (ojo, ruta) in extremos {
-            if let Some(id) = camara_en_solido(ojo, &resueltas) {
+        for (ojo, ruta) in &extremos {
+            if let Some(id) = camara_en_solido(*ojo, &resueltas) {
                 return Err(MontajeError::con_ruta(
                     CAMERA_INSIDE_SOLID,
                     format!("La cámara está dentro de {id}"),
-                    ruta,
+                    *ruta,
                 ));
+            }
+        }
+        // Con trayectorias (SAI-012) los instantes clave también son
+        // poses certificables: una pieza en marcha no puede tragarse el
+        // ojo entre la pose estática y su primer fotograma declarado.
+        let mut fotogramas: Vec<u32> = self
+            .instances
+            .iter()
+            .filter_map(|inst| inst.trayectoria.as_ref())
+            .flat_map(|trayectoria| trayectoria.fotogramas())
+            .collect();
+        fotogramas.sort_unstable();
+        fotogramas.dedup();
+        for fotograma in fotogramas {
+            let resueltas = resolver_en(self, fotograma);
+            for (ojo, ruta) in &extremos {
+                if let Some(id) = camara_en_solido(*ojo, &resueltas) {
+                    return Err(MontajeError::con_ruta(
+                        CAMERA_INSIDE_SOLID,
+                        format!("La cámara está dentro de {id} en el fotograma {fotograma}"),
+                        *ruta,
+                    ));
+                }
             }
         }
         Ok(())
@@ -555,7 +800,8 @@ pub struct Resuelta {
     pub size: Option<[f32; 3]>,
     /// Radio de la esfera en metros.
     pub radius: Option<f32>,
-    /// Posición local de la instancia.
+    /// Posición local de la instancia: la estática de [`resolver`] o la
+    /// muestreada en el fotograma de [`resolver_en`] (SAI-012).
     pub local: Vec3,
     /// Posición de la instancia en el mundo.
     pub world: Vec3,
@@ -588,8 +834,30 @@ pub struct Bounds {
 /// Resuelve la escena: cada instancia recibe su posición en el mundo.
 ///
 /// La posición local se suma a la del padre, de modo que la unión se
-/// conserva y las balizas siguen a su plataforma.
+/// conserva y las balizas siguen a su plataforma. Esta es la pose
+/// estática v1: usa `position` tal cual, también en escenas con
+/// trayectorias, y es el `resolver_en` de cualquier fotograma cuando
+/// ninguna instancia declara una.
 pub fn resolver(escena: &Ensamblaje) -> Vec<Resuelta> {
+    resolver_con(escena, None)
+}
+
+/// Resuelve la escena en un fotograma del reloj del mundo (SAI-012).
+///
+/// Cada instancia con trayectoria ocupa su posición interpolada en ese
+/// fotograma ([`Instance::posicion_en`]) y las demás, su `position`; la
+/// suma padre e hijo se rehace en cada llamada. La función es pura: no
+/// guarda ni acumula nada entre llamadas, así que muestrear tomas en
+/// cualquier orden —aislado, secuencial o reordenado— produce las mismas
+/// poses, y el resultado alimenta igual a [`camara_en`] que a
+/// [`dibujar_con`]. El fotograma es el índice entero del montaje, no el
+/// `u` de la cámara.
+pub fn resolver_en(escena: &Ensamblaje, fotograma: u32) -> Vec<Resuelta> {
+    resolver_con(escena, Some(fotograma))
+}
+
+/// Núcleo común de [`resolver`] y [`resolver_en`].
+fn resolver_con(escena: &Ensamblaje, fotograma: Option<u32>) -> Vec<Resuelta> {
     let index: BTreeMap<&str, usize> = escena
         .instances
         .iter()
@@ -599,8 +867,8 @@ pub fn resolver(escena: &Ensamblaje) -> Vec<Resuelta> {
     let mut cache: Vec<Option<Vec3>> = vec![None; escena.instances.len()];
     let mut resueltas = Vec::with_capacity(escena.instances.len());
     for (i, inst) in escena.instances.iter().enumerate() {
-        let local = Vec3::from_array(inst.position);
-        let world = mundo(escena, i, &index, &mut cache);
+        let local = local_en(inst, fotograma);
+        let world = mundo(escena, i, &index, &mut cache, fotograma);
         resueltas.push(Resuelta {
             id: inst.id.clone(),
             form: inst.form,
@@ -614,20 +882,29 @@ pub fn resolver(escena: &Ensamblaje) -> Vec<Resuelta> {
     resueltas
 }
 
+/// Posición local efectiva: la muestreada si hay fotograma, la estática si no.
+fn local_en(inst: &Instance, fotograma: Option<u32>) -> Vec3 {
+    match fotograma {
+        Some(f) => inst.posicion_en(f),
+        None => Vec3::from_array(inst.position),
+    }
+}
+
 /// Posición en el mundo de una instancia, siguiendo su cadena de uniones.
 fn mundo(
     escena: &Ensamblaje,
     i: usize,
     index: &BTreeMap<&str, usize>,
     cache: &mut Vec<Option<Vec3>>,
+    fotograma: Option<u32>,
 ) -> Vec3 {
     if let Some(v) = cache[i] {
         return v;
     }
     let inst = &escena.instances[i];
-    let local = Vec3::from_array(inst.position);
+    let local = local_en(inst, fotograma);
     let valor = match &inst.parent {
-        Some(p) => mundo(escena, index[p.as_str()], index, cache) + local,
+        Some(p) => mundo(escena, index[p.as_str()], index, cache, fotograma) + local,
         None => local,
     };
     cache[i] = Some(valor);
@@ -1444,6 +1721,9 @@ pub struct Report {
     pub measurement: Measurement,
     /// Desplazamiento aplicado, si lo hubo.
     pub move_applied: Option<MoveReport>,
+    /// Fotograma del reloj del mundo muestreado (SAI-012); `None` es la
+    /// pose estática v1, y sin trayectorias ambas coinciden.
+    pub fotograma: Option<u32>,
     /// Ruta de la vista previa escrita.
     pub preview: Option<String>,
     /// Apariencia aplicada a esta vista previa.
@@ -1467,15 +1747,20 @@ pub struct Options {
     pub appearance: Apariencia,
     /// Marcar la toma para revisión de legibilidad.
     pub legibilidad: bool,
+    /// Fotograma del reloj del mundo a muestrear (SAI-012); sin él se
+    /// usa la pose estática v1.
+    pub fotograma: Option<u32>,
 }
 
 /// Lee los argumentos del comando `modulos`.
 ///
 /// `ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista neutra|noche-azul]
 /// [--niebla 0..1] [--ambar R,G,B] [--semilla N] [--instante S]
-/// [--agua-simple] [--legibilidad]`. Sin opciones de apariencia la vista es
+/// [--agua-simple] [--legibilidad] [--fotograma N]`. Sin opciones de apariencia la vista es
 /// la neutra sin efectos de siempre. La vista de noche prepone niebla 0.35 y
-/// agua simplificada salvo que se pidan otras explícitamente.
+/// agua simplificada salvo que se pidan otras explícitamente. `--fotograma`
+/// (SAI-012) muestrea las trayectorias en ese fotograma del reloj del mundo
+/// y no se combina con `--move`, que desplaza la pose estática.
 pub fn parse(args: &[String]) -> Result<Options, MontajeError> {
     let mut scene: Option<String> = None;
     let mut preview: Option<String> = None;
@@ -1485,6 +1770,7 @@ pub fn parse(args: &[String]) -> Result<Options, MontajeError> {
     let mut niebla_explicita = false;
     let mut agua_explicita = false;
     let mut legibilidad = false;
+    let mut fotograma: Option<u32> = None;
     let mut rest = args.iter();
     // Valor de una opción `--nombre VALOR` o `--nombre=VALOR`.
     macro_rules! valor_de {
@@ -1563,6 +1849,15 @@ pub fn parse(args: &[String]) -> Result<Options, MontajeError> {
             agua_explicita = true;
         } else if arg == "--legibilidad" {
             legibilidad = true;
+        } else if arg == "--fotograma" || arg.starts_with("--fotograma=") {
+            let inline = arg.strip_prefix("--fotograma=");
+            let valor = valor_de!("--fotograma", inline);
+            fotograma = Some(valor.trim().parse::<u32>().map_err(|_| {
+                MontajeError::sin_ruta(
+                    INVALID_ARGUMENT,
+                    format!("El fotograma {valor} no es un entero mayor o igual que 0"),
+                )
+            })?);
         } else if scene.is_none() {
             scene = Some(arg.clone());
         } else {
@@ -1583,6 +1878,12 @@ pub fn parse(args: &[String]) -> Result<Options, MontajeError> {
     appearance
         .validar()
         .map_err(|causa| MontajeError::sin_ruta(INVALID_ARGUMENT, causa))?;
+    if fotograma.is_some() && move_id.is_some() {
+        return Err(MontajeError::sin_ruta(
+            INVALID_ARGUMENT,
+            "--fotograma y --move no se combinan: el fotograma ya fija la pose",
+        ));
+    }
     let scene = scene.ok_or_else(|| MontajeError::sin_ruta(INVALID_ARGUMENT, "Falta la escena"))?;
     Ok(Options {
         scene,
@@ -1591,6 +1892,7 @@ pub fn parse(args: &[String]) -> Result<Options, MontajeError> {
         move_delta,
         appearance,
         legibilidad,
+        fotograma,
     })
 }
 
@@ -1700,7 +2002,12 @@ pub fn run(opts: &Options) -> Result<Report, MontajeError> {
             })
         }
     };
-    let resueltas = resolver(&escena);
+    // Con --fotograma la pose sale del reloj del mundo (SAI-012); sin él,
+    // la pose estática v1 de siempre.
+    let resueltas = match opts.fotograma {
+        Some(fotograma) => resolver_en(&escena, fotograma),
+        None => resolver(&escena),
+    };
     // La vista previa se muestrea en u = 0, como siempre: para una cámara
     // fija es su única posición y viajando es el extremo inicial declarado.
     let camara = camara_en(&escena.camera, &resueltas, 0.0)?;
@@ -1776,6 +2083,7 @@ pub fn run(opts: &Options) -> Result<Report, MontajeError> {
         instances,
         measurement,
         move_applied,
+        fotograma: opts.fotograma,
         preview,
         appearance: AppearanceReport {
             vista: opts.appearance.vista.nombre().to_string(),
@@ -2450,5 +2758,366 @@ mod tests {
         let (_, despues) = dibujar(&resueltas2, &camara_a, &e.road, &e.subject);
         misma_medida(&antes, &despues);
         assert_eq!(camara_a.eye, Vec3::new(0.0, 24.0, 0.0));
+    }
+
+    /// Escena del paso con trayectorias: el fixture derivado de los
+    /// beats y actores del guion (convergencia F144→F576, seguro F648→F720
+    /// y marcha del carro F720→F920).
+    fn escena_paso() -> Ensamblaje {
+        serde_json::from_str(include_str!("../examples/paso-trayectorias.json")).unwrap()
+    }
+
+    /// Posición en el mundo de una instancia en un fotograma del mundo.
+    fn en(escena: &Ensamblaje, fotograma: u32, id: &str) -> Vec3 {
+        let resueltas = resolver_en(escena, fotograma);
+        resuelta(&resueltas, id).world
+    }
+
+    /// SAI-012 AC1: desde F144 los módulos convergen, en F576 sus tres
+    /// centros llegan a z = 0 con cada luz conservando el desplazamiento
+    /// de su módulo, y el seguro cierra por primera vez en F720
+    /// (tolerancia de cierre declarada: 1 mm sobre el centro cerrado).
+    #[test]
+    fn los_modulos_convergen_y_el_seguro_cierra_en_f720() {
+        let e = escena_paso();
+        e.validate().unwrap();
+        // Quietos en las posiciones iniciales hasta que arranca en F144.
+        for f in [0, 143, 144] {
+            assert!((en(&e, f, "M1").z - 9.0).abs() < 1e-6, "M1 F{f}");
+            assert!((en(&e, f, "M2").z + 9.0).abs() < 1e-6, "M2 F{f}");
+            assert!((en(&e, f, "M3").z - 12.0).abs() < 1e-6, "M3 F{f}");
+        }
+        // Aún convergiendo en F575 y juntos en F576, sobre la calzada.
+        assert!(en(&e, 575, "M1").z > 0.0 && en(&e, 575, "M1").z < 0.01);
+        for (id, x) in [("M1", -6.0), ("M2", 0.0), ("M3", 6.0)] {
+            let centro = en(&e, 576, id);
+            assert!(centro.z.abs() < 1e-6, "{id} F576 z={}", centro.z);
+            assert!((centro.x - x).abs() < 1e-6 && (centro.y + 0.3).abs() < 1e-6);
+            assert!(en(&e, 959, id).z.abs() < 1e-6, "{id} permanece");
+        }
+        // Cada luz conserva exactamente el desplazamiento de su módulo.
+        for f in [0, 144, 360, 575, 576, 720, 959] {
+            for (lente, modulo) in [("L1", "M1"), ("L2", "M2"), ("L3", "M3")] {
+                let desplazamiento_luz = en(&e, f, lente) - en(&e, 0, lente);
+                let desplazamiento_modulo = en(&e, f, modulo) - en(&e, 0, modulo);
+                assert!(
+                    (desplazamiento_luz - desplazamiento_modulo).length() < 1e-6,
+                    "{lente} no sigue a {modulo} en F{f}"
+                );
+            }
+        }
+        // El seguro (centro cerrado x = -9,05) cierra por primera vez en F720.
+        let cerrado = -9.05f32;
+        let primero = (0..=959).find(|&f| (en(&e, f, "seguro").x - cerrado).abs() <= 1e-3);
+        assert_eq!(primero, Some(720));
+        assert!((en(&e, 720, "seguro").x - cerrado).abs() < 1e-6);
+        assert!(
+            (en(&e, 719, "seguro").x - cerrado).abs() > 1e-3,
+            "F719 aún abierto: x={}",
+            en(&e, 719, "seguro").x
+        );
+    }
+
+    /// SAI-012 AC2: el centro del carro vale −0,625/−0,5/−0,375 m en
+    /// F815/F816/F817 (±1 mm) y permanece en x = 11 de F920 a F959. Los
+    /// puntos medios de aceleración y frenada confirman la aceleración
+    /// uniforme de los beats, no una cuerda lineal entre claves.
+    #[test]
+    fn el_carro_cruza_a_tres_metros_por_segundo_y_se_detiene_en_x_11() {
+        let e = escena_paso();
+        e.validate().unwrap();
+        let x = |f: u32| en(&e, f, "carro").x;
+        // Beats del guion, exactos en sus claves.
+        for (f, esperado) in [
+            (720, -11.0),
+            (744, -9.5),
+            (816, -0.5),
+            (888, 8.5),
+            (896, 9.5),
+            (920, 11.0),
+        ] {
+            assert!(
+                (x(f) - esperado).abs() < 1e-6,
+                "F{f}: {} != {esperado}",
+                x(f)
+            );
+        }
+        // El corte S11/S12 a velocidad constante: 3 m/s = 0,125 m/fotograma.
+        for (f, esperado) in [(815, -0.625), (816, -0.5), (817, -0.375)] {
+            assert!(
+                (x(f) - esperado).abs() < 1e-3,
+                "F{f}: {} fuera de ±1 mm de {esperado}",
+                x(f)
+            );
+        }
+        // Aceleración uniforme F720→F744 (u²) y frenada uniforme
+        // F896→F920 (2u−u²): en el punto medio ya va al 25 % / 75 %.
+        assert!((x(732) + 10.625).abs() < 1e-4, "F732: {}", x(732));
+        assert!((x(908) - 10.625).abs() < 1e-4, "F908: {}", x(908));
+        // Detenido en la costa este hasta el último fotograma.
+        for f in 920..=959 {
+            let centro = en(&e, f, "carro");
+            assert!((centro.x - 11.0).abs() < 1e-6, "F{f}: {}", centro.x);
+            assert!(centro.y.abs() < 1e-6 && centro.z.abs() < 1e-6, "F{f}");
+        }
+        // La pose muestreada alimenta la cámara de seguimiento (SAI-013)
+        // sin cambiar de reloj: en F816 mira al carro en x = −0,5.
+        let seguimiento = Camera {
+            eye: [-10.0, 4.0, 12.0],
+            eye_end: Some([10.0, 4.0, 12.0]),
+            target: [0.0, 0.0, 0.0],
+            target_actor: Some("carro".into()),
+            fov_deg: 38.0,
+            up: None,
+            modo: ModoCamara::Seguimiento,
+        };
+        let resueltas = resolver_en(&e, 816);
+        let camara = camara_en(&seguimiento, &resueltas, 0.0).unwrap();
+        let objetivo = en(&e, 816, "carro");
+        assert!(((objetivo - camara.eye).normalize() - camara.forward).length() < 1e-5);
+    }
+
+    /// SAI-012 AC3: el muestreo aislado (escena recién leída por llamada),
+    /// el secuencial y el reordenado conservan poses y orientación
+    /// (aquí: forma y cotas, pues el modelo solo traslada) dentro de la
+    /// tolerancia declarada de 1e-6 m; sin trayectorias, `resolver_en`
+    /// coincide con el `resolver` v1 en cualquier fotograma.
+    #[test]
+    fn el_muestreo_es_puro_en_aislado_secuencial_y_reordenado() {
+        let e = escena_paso();
+        e.validate().unwrap();
+        let fotogramas = [
+            0u32, 144, 360, 576, 648, 720, 732, 815, 816, 817, 888, 908, 920, 959,
+        ];
+        let poses = |rs: &[Resuelta]| {
+            rs.iter()
+                .map(|r| r.world.to_array())
+                .collect::<Vec<[f32; 3]>>()
+        };
+        // Aislado: cada fotograma se lee de una escena recién cargada.
+        let aislado: Vec<Vec<[f32; 3]>> = fotogramas
+            .iter()
+            .map(|&f| poses(&resolver_en(&escena_paso(), f)))
+            .collect();
+        // Secuencial: la misma escena, fotograma a fotograma.
+        let secuencial: Vec<Vec<[f32; 3]>> = fotogramas
+            .iter()
+            .map(|&f| poses(&resolver_en(&e, f)))
+            .collect();
+        assert_eq!(aislado, secuencial);
+        // Reordenado: descendente y con repeticiones entrelazadas; cada
+        // lectura debe repetir la pose aislada de su fotograma.
+        let por_fotograma: BTreeMap<u32, &Vec<[f32; 3]>> =
+            fotogramas.iter().copied().zip(aislado.iter()).collect();
+        let mut reorden: Vec<u32> = fotogramas.to_vec();
+        reorden.reverse();
+        reorden.extend([816, 0, 816, 576]);
+        for f in reorden {
+            let leida = poses(&resolver_en(&e, f));
+            assert_eq!(&leida, por_fotograma[&f], "F{f} reordenado");
+            // Y dentro de la tolerancia declarada, componente a componente.
+            for (a, b) in leida
+                .iter()
+                .flatten()
+                .zip(por_fotograma[&f].iter().flatten())
+            {
+                assert!((a - b).abs() <= 1e-6, "F{f}: {a} vs {b}");
+            }
+        }
+        // Rigidez: forma y tamaño de cotas no cambian al trasladar.
+        let base = resolver(&e);
+        for &f in &fotogramas {
+            for (r, b) in resolver_en(&e, f).iter().zip(base.iter()) {
+                assert_eq!(r.id, b.id);
+                assert_eq!((r.form, r.size, r.radius), (b.form, b.size, b.radius));
+                let lado = r.bounds();
+                let lado_base = b.bounds();
+                for k in 0..3 {
+                    assert!(
+                        ((lado.max[k] - lado.min[k]) - (lado_base.max[k] - lado_base.min[k])).abs()
+                            < 1e-6,
+                        "F{f} {} cota {k}",
+                        r.id
+                    );
+                }
+            }
+        }
+        // Sin trayectorias (ejemplo v1), muestrear nunca mueve nada.
+        let plana = escena();
+        let estatica = poses(&resolver(&plana));
+        for f in [0, 576, 816, 959] {
+            assert_eq!(
+                poses(&resolver_en(&plana, f)),
+                estatica,
+                "F{f} sin trayectorias"
+            );
+        }
+    }
+
+    /// SAI-012 AC3: dos claves contradictorias para una posición en el
+    /// mismo instante se rechazan con causa y ruta; un duplicado idéntico
+    /// se funde sin mover nada. El comando muestrea con `--fotograma`.
+    #[test]
+    fn dos_claves_contradictorias_se_rechazan_y_el_comando_muestrea() {
+        // Posición contradictoria en F576 para M1.
+        let mut mala = escena_paso();
+        let claves = &mut mala.instances[0]
+            .trayectoria
+            .as_mut()
+            .expect("M1 lleva trayectoria")
+            .claves;
+        let ruta = format!(
+            "instances[0].trayectoria.claves[{}].fotograma",
+            claves.len()
+        );
+        claves.push(Clave {
+            fotograma: 576,
+            posicion: [-6.0, -0.3, 5.0],
+            interp: Interp::Lineal,
+        });
+        let err = mala.validate().unwrap_err();
+        assert_eq!(err.code, CONTRADICTORY_KEY);
+        assert_eq!(err.path.as_deref(), Some(ruta.as_str()));
+        assert!(
+            err.message.contains("M1") && err.message.contains("576"),
+            "{}",
+            err.message
+        );
+        // Misma posición con otra interpolación también se contradice:
+        // la interpolación decide el tramo siguiente.
+        let mut otra = escena_paso();
+        let claves = &mut otra.instances[0]
+            .trayectoria
+            .as_mut()
+            .expect("M1 lleva trayectoria")
+            .claves;
+        let duplicada = claves[2].clone();
+        claves.push(Clave {
+            interp: Interp::Acelera,
+            ..duplicada
+        });
+        assert_eq!(otra.validate().unwrap_err().code, CONTRADICTORY_KEY);
+        // Duplicado idéntico: válido, y el muestreo no cambia.
+        let mut repetida = escena_paso();
+        let antes = en(&repetida, 576, "M1");
+        repetida.instances[0]
+            .trayectoria
+            .as_mut()
+            .expect("M1 lleva trayectoria")
+            .claves
+            .push(Clave {
+                fotograma: 576,
+                posicion: [-6.0, -0.3, 0.0],
+                interp: Interp::Lineal,
+            });
+        repetida.validate().unwrap();
+        assert_eq!(en(&repetida, 576, "M1"), antes);
+        // Trayectoria vacía y clave no finita, con su ruta.
+        let mut vacia = escena_paso();
+        vacia.instances[0]
+            .trayectoria
+            .as_mut()
+            .unwrap()
+            .claves
+            .clear();
+        let err = vacia.validate().unwrap_err();
+        assert_eq!(err.code, INVALID_SCENE);
+        assert_eq!(err.path.as_deref(), Some("instances[0].trayectoria.claves"));
+        let mut no_finita = escena_paso();
+        no_finita.instances[0].trayectoria.as_mut().unwrap().claves[1].posicion[1] = f32::NAN;
+        let err = no_finita.validate().unwrap_err();
+        assert_eq!(err.code, INVALID_DIMENSION);
+        assert_eq!(
+            err.path.as_deref(),
+            Some("instances[0].trayectoria.claves[1].posicion[1]")
+        );
+
+        // El comando: --fotograma fija la pose del informe en el reloj
+        // del mundo; sin él manda la pose estática (el carro en origen).
+        let opts = parse(&[
+            "examples/paso-trayectorias.json".into(),
+            "--fotograma=816".into(),
+        ])
+        .unwrap();
+        assert_eq!(opts.fotograma, Some(816));
+        let informe = run(&opts).unwrap();
+        assert_eq!(informe.fotograma, Some(816));
+        assert_eq!(informe.counts.instances, 8);
+        assert_eq!(informe.counts.boxes, 5);
+        assert_eq!(informe.counts.spheres, 3);
+        assert_eq!(informe.counts.shapes, 4);
+        assert_eq!(informe.counts.unions, 3);
+        let carro = informe
+            .instances
+            .iter()
+            .find(|i| i.id == "carro")
+            .expect("el carro está en el informe");
+        assert!((carro.world[0] + 0.5).abs() < 1e-6, "{}", carro.world[0]);
+        assert!(carro.world[1].abs() < 1e-6 && carro.world[2].abs() < 1e-6);
+        let estatica = parse(&["examples/paso-trayectorias.json".into()]).unwrap();
+        let informe = run(&estatica).unwrap();
+        assert_eq!(informe.fotograma, None);
+        let carro = informe
+            .instances
+            .iter()
+            .find(|i| i.id == "carro")
+            .expect("el carro está en el informe");
+        assert!((carro.world[0] + 11.0).abs() < 1e-6, "{}", carro.world[0]);
+        // Dominio de la opción y no combinación con --move.
+        for mala_opcion in ["--fotograma=-1", "--fotograma=816.5", "--fotograma=x"] {
+            assert!(
+                parse(&["examples/paso-trayectorias.json".into(), mala_opcion.into()]).is_err(),
+                "debía rechazarse {mala_opcion}"
+            );
+        }
+        assert!(
+            parse(&[
+                "examples/paso-trayectorias.json".into(),
+                "--fotograma=816".into(),
+                "--move=M1=0,0,1".into(),
+            ])
+            .is_err()
+        );
+    }
+
+    /// SAI-012: el orden en que se declaran las claves tampoco cambia el
+    /// muestreo, y fuera del intervalo declarado la pieza se mantiene en
+    /// la primera o la última clave.
+    #[test]
+    fn las_claves_desordenadas_muestrean_igual_y_los_extremos_se_mantienen() {
+        let mut desordenada = escena_paso();
+        for inst in &mut desordenada.instances {
+            if let Some(trayectoria) = &mut inst.trayectoria {
+                trayectoria.claves.reverse();
+            }
+        }
+        desordenada.validate().unwrap();
+        let ordenada = escena_paso();
+        for f in [0, 144, 360, 576, 720, 816, 920, 959] {
+            for id in ["M1", "M2", "M3", "seguro", "carro"] {
+                assert_eq!(en(&desordenada, f, id), en(&ordenada, f, id), "F{f} {id}");
+            }
+        }
+        // Clamp en los extremos de una trayectoria mínima.
+        let trayectoria = Trayectoria {
+            claves: vec![
+                Clave {
+                    fotograma: 100,
+                    posicion: [0.0, 0.0, 0.0],
+                    interp: Interp::Suave,
+                },
+                Clave {
+                    fotograma: 200,
+                    posicion: [10.0, 0.0, -4.0],
+                    interp: Interp::Lineal,
+                },
+            ],
+        };
+        assert_eq!(trayectoria.posicion_en(0), Vec3::ZERO);
+        assert_eq!(trayectoria.posicion_en(100), Vec3::ZERO);
+        // Punto medio suave: forma(0,5) = 0,5 en ambos ejes.
+        assert!((trayectoria.posicion_en(150) - vec3(5.0, 0.0, -2.0)).length() < 1e-6);
+        assert_eq!(trayectoria.posicion_en(200), vec3(10.0, 0.0, -4.0));
+        assert_eq!(trayectoria.posicion_en(u32::MAX), vec3(10.0, 0.0, -4.0));
     }
 }
