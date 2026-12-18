@@ -116,6 +116,215 @@
     "title": "Brief",
     "type": "object"
   },
+  "check_report": {
+    "$defs": {
+      "ActualMeasures": {
+        "description": "Medidas recomputadas al aplicar un parche, para contrastarlas con las\nesperadas. Sin reglas declaradas no hay evidencia de visibilidad y los\ncampos quedan a `None`: eso nunca cuenta como válido.",
+        "properties": {
+          "continuity_certified": {
+            "description": "Si el corte se certifica bajo la regla aplicada.",
+            "type": "boolean"
+          },
+          "continuity_verdict": {
+            "description": "Veredicto de continuidad del corte de entrada.",
+            "type": "string"
+          },
+          "failed_frames": {
+            "description": "Fotogramas que incumplen las reglas, si las hay.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "hidden_max_pct": {
+            "description": "Visibilidad máxima en la ventana oculta, si hay reglas.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "reveal_min_pct": {
+            "description": "Visibilidad mínima en la revelación, si hay reglas.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "visibility_passed": {
+            "description": "Si el montaje cumple las reglas, si las hay.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "continuity_verdict",
+          "continuity_certified"
+        ],
+        "type": "object"
+      },
+      "ExpectedMeasures": {
+        "additionalProperties": false,
+        "description": "Medidas que una candidata reparada debe reproducir al comprobarla.\n\nLas fija la búsqueda y la comprobación independiente las contrasta con\nlas que salen de aplicar el parche sobre la base: si difieren, el\nparche no vale aunque el documento sea legible.",
+        "properties": {
+          "continuity_certified": {
+            "description": "Si el corte se certifica bajo la regla aplicada.",
+            "type": "boolean"
+          },
+          "continuity_verdict": {
+            "description": "Veredicto de continuidad del corte de entrada: `preserved`,\n`inverted` o `indeterminate`.",
+            "type": "string"
+          },
+          "failed_frames": {
+            "description": "Fotogramas del montaje que incumplen las reglas.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hidden_max_pct": {
+            "description": "Visibilidad máxima en la ventana oculta, en porcentaje.",
+            "format": "double",
+            "type": "number"
+          },
+          "reveal_min_pct": {
+            "description": "Visibilidad mínima en la ventana de revelación, en porcentaje.",
+            "format": "double",
+            "type": "number"
+          },
+          "visibility_passed": {
+            "description": "Si el montaje reparado cumple las reglas declaradas.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "visibility_passed",
+          "failed_frames",
+          "reveal_min_pct",
+          "hidden_max_pct",
+          "continuity_verdict",
+          "continuity_certified"
+        ],
+        "type": "object"
+      },
+      "FailurePoint": {
+        "description": "Primer incumplimiento de las reglas, con sus tres coordenadas.",
+        "properties": {
+          "local_frame": {
+            "description": "Fotograma dentro del plano.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "montage_frame": {
+            "description": "Fotograma del montaje.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "description": "Motivo del incumplimiento.",
+            "type": "string"
+          },
+          "shot": {
+            "description": "Plano del fotograma.",
+            "type": "string"
+          },
+          "world_frame": {
+            "description": "Fotograma del mundo.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "montage_frame",
+          "shot",
+          "local_frame",
+          "world_frame",
+          "reason"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Resultado de comprobar un parche sobre la base por la vía del informe.",
+    "properties": {
+      "actual": {
+        "$ref": "#/$defs/ActualMeasures",
+        "description": "Medidas recomputadas sobre la película parcheada."
+      },
+      "base_revision": {
+        "description": "Revisión de la base comprobada.",
+        "type": "string"
+      },
+      "end_cm": {
+        "description": "Final de cámara aplicado, en centímetros.",
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "expected": {
+        "$ref": "#/$defs/ExpectedMeasures",
+        "description": "Medidas fijadas por el parche."
+      },
+      "film": {
+        "description": "Identificador de la película.",
+        "type": "string"
+      },
+      "first_failure": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/FailurePoint"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Primer incumplimiento de la película parcheada, si existe."
+      },
+      "measures_match": {
+        "description": "Si las medidas recomputadas reproducen las esperadas del parche.",
+        "type": "boolean"
+      },
+      "passed": {
+        "description": "Si la comprobación pasa: mismas medidas y candidata válida.",
+        "type": "boolean"
+      },
+      "schema": {
+        "description": "Identificador del esquema de la comprobación.",
+        "type": "string"
+      },
+      "selectable": {
+        "description": "Si la candidata satisface visibilidad y unión con evidencia.",
+        "type": "boolean"
+      },
+      "shot": {
+        "description": "Plano reparado por el parche.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "schema",
+      "film",
+      "base_revision",
+      "shot",
+      "end_cm",
+      "measures_match",
+      "selectable",
+      "passed",
+      "expected",
+      "actual"
+    ],
+    "title": "CheckReport",
+    "type": "object"
+  },
   "diagnose": {
     "$defs": {
       "FrameReport": {
@@ -587,6 +796,95 @@
     "title": "Film",
     "type": "object"
   },
+  "film_patch": {
+    "$defs": {
+      "ExpectedMeasures": {
+        "additionalProperties": false,
+        "description": "Medidas que una candidata reparada debe reproducir al comprobarla.\n\nLas fija la búsqueda y la comprobación independiente las contrasta con\nlas que salen de aplicar el parche sobre la base: si difieren, el\nparche no vale aunque el documento sea legible.",
+        "properties": {
+          "continuity_certified": {
+            "description": "Si el corte se certifica bajo la regla aplicada.",
+            "type": "boolean"
+          },
+          "continuity_verdict": {
+            "description": "Veredicto de continuidad del corte de entrada: `preserved`,\n`inverted` o `indeterminate`.",
+            "type": "string"
+          },
+          "failed_frames": {
+            "description": "Fotogramas del montaje que incumplen las reglas.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hidden_max_pct": {
+            "description": "Visibilidad máxima en la ventana oculta, en porcentaje.",
+            "format": "double",
+            "type": "number"
+          },
+          "reveal_min_pct": {
+            "description": "Visibilidad mínima en la ventana de revelación, en porcentaje.",
+            "format": "double",
+            "type": "number"
+          },
+          "visibility_passed": {
+            "description": "Si el montaje reparado cumple las reglas declaradas.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "visibility_passed",
+          "failed_frames",
+          "reveal_min_pct",
+          "hidden_max_pct",
+          "continuity_verdict",
+          "continuity_certified"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parche de reparación de un plano: solo su cámara.\n\nNo hay variantes para tocar otro plano, el reloj, las reglas o la\ncontinuidad, y los campos desconocidos se rechazan. El documento JSON\npuede ser válido como texto y aun así no ser un parche autorizado.",
+    "oneOf": [
+      {
+        "additionalProperties": false,
+        "description": "Fija el recorrido final de la cámara del plano autorizado.",
+        "properties": {
+          "base_revision": {
+            "description": "Revisión de la película sobre la que se propone el cambio.",
+            "type": "string"
+          },
+          "end_cm": {
+            "description": "Nuevo recorrido final de la cámara, en centímetros.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expected": {
+            "$ref": "#/$defs/ExpectedMeasures",
+            "description": "Medidas que la comprobación independiente debe reproducir."
+          },
+          "op": {
+            "const": "set_camera_end",
+            "type": "string"
+          },
+          "shot": {
+            "description": "Plano autorizado que se repara.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "shot",
+          "base_revision",
+          "end_cm",
+          "expected"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "FilmPatch"
+  },
   "modulos": {
     "$defs": {
       "Camera": {
@@ -868,5 +1166,526 @@
       }
     ],
     "title": "Patch"
+  },
+  "repair_report": {
+    "$defs": {
+      "ExpectedMeasures": {
+        "additionalProperties": false,
+        "description": "Medidas que una candidata reparada debe reproducir al comprobarla.\n\nLas fija la búsqueda y la comprobación independiente las contrasta con\nlas que salen de aplicar el parche sobre la base: si difieren, el\nparche no vale aunque el documento sea legible.",
+        "properties": {
+          "continuity_certified": {
+            "description": "Si el corte se certifica bajo la regla aplicada.",
+            "type": "boolean"
+          },
+          "continuity_verdict": {
+            "description": "Veredicto de continuidad del corte de entrada: `preserved`,\n`inverted` o `indeterminate`.",
+            "type": "string"
+          },
+          "failed_frames": {
+            "description": "Fotogramas del montaje que incumplen las reglas.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hidden_max_pct": {
+            "description": "Visibilidad máxima en la ventana oculta, en porcentaje.",
+            "format": "double",
+            "type": "number"
+          },
+          "reveal_min_pct": {
+            "description": "Visibilidad mínima en la ventana de revelación, en porcentaje.",
+            "format": "double",
+            "type": "number"
+          },
+          "visibility_passed": {
+            "description": "Si el montaje reparado cumple las reglas declaradas.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "visibility_passed",
+          "failed_frames",
+          "reveal_min_pct",
+          "hidden_max_pct",
+          "continuity_verdict",
+          "continuity_certified"
+        ],
+        "type": "object"
+      },
+      "FailurePoint": {
+        "description": "Primer incumplimiento de las reglas, con sus tres coordenadas.",
+        "properties": {
+          "local_frame": {
+            "description": "Fotograma dentro del plano.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "montage_frame": {
+            "description": "Fotograma del montaje.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "description": "Motivo del incumplimiento.",
+            "type": "string"
+          },
+          "shot": {
+            "description": "Plano del fotograma.",
+            "type": "string"
+          },
+          "world_frame": {
+            "description": "Fotograma del mundo.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "montage_frame",
+          "shot",
+          "local_frame",
+          "world_frame",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "FilmPatch": {
+        "description": "Parche de reparación de un plano: solo su cámara.\n\nNo hay variantes para tocar otro plano, el reloj, las reglas o la\ncontinuidad, y los campos desconocidos se rechazan. El documento JSON\npuede ser válido como texto y aun así no ser un parche autorizado.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Fija el recorrido final de la cámara del plano autorizado.",
+            "properties": {
+              "base_revision": {
+                "description": "Revisión de la película sobre la que se propone el cambio.",
+                "type": "string"
+              },
+              "end_cm": {
+                "description": "Nuevo recorrido final de la cámara, en centímetros.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expected": {
+                "$ref": "#/$defs/ExpectedMeasures",
+                "description": "Medidas que la comprobación independiente debe reproducir."
+              },
+              "op": {
+                "const": "set_camera_end",
+                "type": "string"
+              },
+              "shot": {
+                "description": "Plano autorizado que se repara.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "shot",
+              "base_revision",
+              "end_cm",
+              "expected"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "FrameCoords": {
+        "description": "Coordinadas de un fotograma: montaje, plano, local y mundo.",
+        "properties": {
+          "local_frame": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "montage_frame": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "world_frame": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "montage_frame",
+          "shot",
+          "local_frame",
+          "world_frame"
+        ],
+        "type": "object"
+      },
+      "RepairCandidate": {
+        "description": "Una candidata de cámara del plano reparado, con su descarte si lo hay.\n\n`eligible` solo es verdadero con evidencia suficiente: reglas\ndeclaradas y cumplidas y corte certificado. Un veredicto indeterminado\nde continuidad no es válido, aunque los desplazamientos brutos\nconserven el sentido.",
+        "properties": {
+          "continuity_certified": {
+            "description": "Si el corte se certifica bajo la regla aplicada.",
+            "type": "boolean"
+          },
+          "continuity_reason": {
+            "description": "Motivo del veredicto indeterminado, si lo hay.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "continuity_verdict": {
+            "description": "Veredicto de continuidad del corte de entrada.",
+            "type": "string"
+          },
+          "discard_code": {
+            "description": "Código estable del descarte, si la candidata no es válida.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "discard_detail": {
+            "description": "Detalle legible del descarte, si lo hay.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "displacement_after": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RepairDisplacement"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Desplazamiento interno del plano reparado junto al corte."
+          },
+          "displacement_before": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RepairDisplacement"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Desplazamiento interno del plano anterior."
+          },
+          "disposition": {
+            "description": "`selected`, `eligible` (válida pero no elegida) o `discarded`.",
+            "type": "string"
+          },
+          "eligible": {
+            "description": "Si la candidata satisface visibilidad y unión con evidencia.",
+            "type": "boolean"
+          },
+          "end_cm": {
+            "description": "Recorrido final de la cámara probado, en centímetros.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed_frames": {
+            "description": "Fotogramas que incumplen las reglas con esta cámara, si las hay.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "first_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FailurePoint"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Primer incumplimiento, con instante global y local."
+          },
+          "hidden_max_pct": {
+            "description": "Visibilidad máxima en la ventana oculta, si hay reglas.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "is_current": {
+            "description": "Si es el final ya declarado por el plano en la base.",
+            "type": "boolean"
+          },
+          "raw_dot_px2": {
+            "description": "Producto escalar bruto de ambos desplazamientos: su signo dice si\nlos sentidos internos se oponen, aunque sin evidencia suficiente\nel veredicto siga indeterminado.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "reveal_min_pct": {
+            "description": "Visibilidad mínima en la revelación, si hay reglas.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "visibility_passed": {
+            "description": "Si el montaje con esta cámara cumple las reglas (`None` sin reglas).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "end_cm",
+          "is_current",
+          "continuity_verdict",
+          "continuity_certified",
+          "eligible",
+          "disposition"
+        ],
+        "type": "object"
+      },
+      "RepairConflict": {
+        "description": "Conflicto localizado cuando ninguna candidata es válida: ambos planos\nse conservan intactos y no se propone parche.",
+        "properties": {
+          "candidates_considered": {
+            "description": "Candidatas consideradas y descartadas con su causa.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "locked_shots": {
+            "description": "Planos bloqueados, conservados tal cual.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "preserved_shots": {
+            "description": "Todos los planos de la película, sin tocar.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "target_shot": {
+            "description": "Plano que se buscó reparar.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_shot",
+          "locked_shots",
+          "preserved_shots",
+          "candidates_considered"
+        ],
+        "type": "object"
+      },
+      "RepairDiagnosis": {
+        "description": "Diagnóstico compacto de la base para el plano reparado: distingue\nplano, revisión e instante global y local del primer fallo, sin\nmuestras ni imágenes. Los dos lados del corte se recuperan con `frame`.",
+        "properties": {
+          "base_revision": {
+            "description": "Revisión de la película diagnosticada.",
+            "type": "string"
+          },
+          "cut_after": {
+            "$ref": "#/$defs/FrameCoords",
+            "description": "Primer fotograma del plano reparado tras el corte."
+          },
+          "cut_before": {
+            "$ref": "#/$defs/FrameCoords",
+            "description": "Último fotograma del plano anterior al corte."
+          },
+          "end_cm": {
+            "description": "Final de cámara declarado por el plano reparado en la base.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "local_frame": {
+            "description": "Fotograma dentro del plano del primer fallo, si existe.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "montage_frame": {
+            "description": "Fotograma del montaje del primer fallo, si existe.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "Motivo del primer fallo, si existe.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shot": {
+            "description": "Plano al que pertenece el primer fallo (o el reparado, si no hay).",
+            "type": "string"
+          },
+          "world_frame": {
+            "description": "Fotograma del mundo del primer fallo, si existe.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "shot",
+          "base_revision",
+          "end_cm",
+          "cut_before",
+          "cut_after"
+        ],
+        "type": "object"
+      },
+      "RepairDisplacement": {
+        "description": "Desplazamiento interno de un plano junto al corte, reproducido en el\ninforme de búsqueda sin las muestras completas.",
+        "properties": {
+          "dx_px": {
+            "format": "float",
+            "type": "number"
+          },
+          "dy_px": {
+            "format": "float",
+            "type": "number"
+          },
+          "from_frame": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "magnitude_px": {
+            "format": "float",
+            "type": "number"
+          },
+          "to_frame": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_frame",
+          "to_frame",
+          "dx_px",
+          "dy_px",
+          "magnitude_px"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Informe de la búsqueda de reparación del segundo plano.\n\nLa búsqueda no escribe la película: trabaja sobre copias y devuelve un\nparche tipado o un conflicto localizado. La única propiedad autorizada\ndel plano destino es `camera_end_cm`.",
+    "properties": {
+      "authorized_properties": {
+        "description": "Propiedades autorizadas del plano destino.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "base_revision": {
+        "description": "Revisión de la película buscada, sobre la que vale el parche.",
+        "type": "string"
+      },
+      "candidates": {
+        "description": "Candidatas probadas, con la causa del descarte de cada una.",
+        "items": {
+          "$ref": "#/$defs/RepairCandidate"
+        },
+        "type": "array"
+      },
+      "conflict": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RepairConflict"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Conflicto localizado, si ninguna candidata es válida."
+      },
+      "diagnosis": {
+        "$ref": "#/$defs/RepairDiagnosis",
+        "description": "Diagnóstico compacto de la base en el plano reparado."
+      },
+      "film": {
+        "description": "Identificador de la película.",
+        "type": "string"
+      },
+      "locked_shots": {
+        "description": "Planos bloqueados: no se proponen cambios en ellos.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "patch": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/FilmPatch"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Parche propuesto, si la búsqueda encontró candidata válida."
+      },
+      "schema": {
+        "description": "Identificador del esquema de la búsqueda.",
+        "type": "string"
+      },
+      "status": {
+        "description": "`proposed`, `already_valid` o `conflict`.",
+        "type": "string"
+      },
+      "target_shot": {
+        "description": "Plano autorizado para reparar.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "schema",
+      "film",
+      "base_revision",
+      "target_shot",
+      "locked_shots",
+      "authorized_properties",
+      "candidates",
+      "status",
+      "diagnosis"
+    ],
+    "title": "RepairReport",
+    "type": "object"
   }
 }
