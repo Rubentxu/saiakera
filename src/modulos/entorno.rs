@@ -1335,8 +1335,10 @@ fn export_path_for(dest: &Path) -> PathBuf {
     }
 }
 
-/// Copia a un destino nuevo con `create_new`: un destino que
-/// aparezca entre la comprobación y la copia tampoco se pisa.
+/// Copia a un destino nuevo sin parciales (SAI-040): copia sobre
+/// un temporal del mismo directorio y publicación por enlace
+/// (`crate::publicar`), así un fallo a mitad no deja una copia
+/// incompleta ocupando el nombre final.
 fn copy_create_new(src: &Path, dest: &Path) -> Result<(), EntornoError> {
     let mut input = fs::File::open(src).map_err(|e| {
         io_err(format!(
@@ -1344,42 +1346,40 @@ fn copy_create_new(src: &Path, dest: &Path) -> Result<(), EntornoError> {
             src.display()
         ))
     })?;
-    let mut out = fs::File::create_new(dest).map_err(|e| {
+    crate::publicar::publicar_nuevo(dest, |out| {
+        std::io::copy(&mut input, out)?;
+        Ok(())
+    })
+    .map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             EntornoError::new(
                 DESTINATION_EXISTS,
                 format!("El destino {} ya existe y no se toca", dest.display()),
             )
         } else {
-            io_err(format!("Creando {}: {e}", dest.display()))
+            io_err(format!("Escribiendo {}: {e}", dest.display()))
         }
-    })?;
-    std::io::copy(&mut input, &mut out)
-        .map_err(|e| io_err(format!("Escribiendo {}: {e}", dest.display())))?;
-    Ok(())
+    })
 }
 
-/// Publica un informe JSON en destino nuevo (`create_new`); si
-/// falla a mitad, retira el fichero parcial para no dejar un
-/// informe roto ocupando el nombre.
+/// Publica un informe JSON en destino nuevo sin parciales
+/// (SAI-040, vía `crate::publicar`): un fallo a mitad retira el
+/// temporal y nunca deja un informe roto ocupando el nombre.
 fn write_json_create_new(path: &Path, value: &impl Serialize) -> Result<(), EntornoError> {
-    let mut out = fs::File::create_new(path).map_err(|e| {
+    crate::publicar::publicar_nuevo(path, |out| {
+        serde_json::to_writer_pretty(&mut *out, value).map_err(std::io::Error::from)?;
+        out.write_all(b"\n")
+    })
+    .map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             EntornoError::new(
                 DESTINATION_EXISTS,
                 format!("El informe {} ya existe y no se toca", path.display()),
             )
         } else {
-            io_err(format!("Creando {}: {e}", path.display()))
+            io_err(format!("Escribiendo {}: {e}", path.display()))
         }
-    })?;
-    let written = serde_json::to_writer_pretty(&mut out, value)
-        .and_then(|()| out.write_all(b"\n").map_err(serde_json::Error::io))
-        .map_err(|e| io_err(format!("Escribiendo {}: {e}", path.display())));
-    if written.is_err() {
-        let _ = fs::remove_file(path);
-    }
-    written
+    })
 }
 
 /// Codifica fotogramas crudos RGB a un MP4 sin pérdida

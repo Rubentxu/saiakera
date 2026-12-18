@@ -56,7 +56,6 @@ use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -947,24 +946,24 @@ pub fn build_manifest(
 }
 
 /// Publica un manifiesto sin sobrescribir nunca un destino
-/// existente. Devuelve la huella Blake3 del fichero publicado.
+/// existente y sin dejar un parcial si la escritura falla
+/// (SAI-040, vía `crate::publicar`). Devuelve la huella Blake3 del
+/// fichero publicado.
 pub fn write_manifest(manifest: &MontageManifest, path: &Path) -> Result<String, MontajeError> {
     manifest.validate()?;
     let text = serde_json::to_string_pretty(manifest).expect("manifiesto serializable");
-    let mut out = fs::File::create_new(path).map_err(|e| {
+    let mut contenido = text.into_bytes();
+    contenido.push(b'\n');
+    crate::publicar::publicar_bytes(path, &contenido).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             MontajeError::new(
                 DESTINATION_EXISTS,
                 format!("El manifiesto {} ya existe y no se toca", path.display()),
             )
         } else {
-            io_err(format!("Creando {}: {e}", path.display()))
+            io_err(format!("Escribiendo {}: {e}", path.display()))
         }
     })?;
-    out.write_all(text.as_bytes())
-        .and_then(|_| out.write_all(b"\n"))
-        .map_err(|e| io_err(format!("Escribiendo {}: {e}", path.display())))?;
-    drop(out);
     Ok(hash_file(path)?.0)
 }
 
@@ -1577,20 +1576,18 @@ fn copy_and_verify_sound(
             "La pista lateral ya no coincide con su huella del manifiesto",
         )));
     }
-    {
-        let mut out = fs::File::create_new(&copied_to).map_err(|e| {
-            cleanup(if e.kind() == std::io::ErrorKind::AlreadyExists {
-                MontajeError::new(
-                    DESTINATION_EXISTS,
-                    format!("El destino {} ya existe y no se toca", copied_to.display()),
-                )
-            } else {
-                io_err(format!("Creando {}: {e}", copied_to.display()))
-            })
-        })?;
-        out.write_all(&bytes)
-            .map_err(|e| cleanup(io_err(format!("Escribiendo {}: {e}", copied_to.display()))))?;
-    }
+    // Publicación sin parciales (SAI-040): si el destino ya existe
+    // se rechaza sin tocarlo —antes la limpieza de error lo borraba—.
+    crate::publicar::publicar_bytes(&copied_to, &bytes).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            MontajeError::new(
+                DESTINATION_EXISTS,
+                format!("El destino {} ya existe y no se toca", copied_to.display()),
+            )
+        } else {
+            io_err(format!("Escribiendo {}: {e}", copied_to.display()))
+        }
+    })?;
     let info = read_wav_info(&copied_to).map_err(cleanup)?;
     let copied = fs::read(&copied_to).map_err(|e| {
         cleanup(io_err(format!(
@@ -1928,36 +1925,25 @@ fn export_inner(
     };
     let report_path = report_path_for(dest);
     let text = serde_json::to_string_pretty(&report).expect("informe serializable");
-    let mut out = match fs::File::create_new(&report_path) {
-        Ok(f) => f,
-        Err(e) => {
-            let _ = fs::remove_file(dest);
-            let _ = fs::remove_file(sound_path_for(dest));
-            return Err(if e.kind() == std::io::ErrorKind::AlreadyExists {
-                MontajeError::new(
-                    DESTINATION_EXISTS,
-                    format!(
-                        "El informe {} ya existe y no se toca",
-                        report_path.display()
-                    ),
-                )
-            } else {
-                io_err(format!("Creando {}: {e}", report_path.display()))
-            });
-        }
-    };
-    if let Err(e) = out
-        .write_all(text.as_bytes())
-        .and_then(|_| out.write_all(b"\n"))
-    {
-        drop(out);
-        let _ = fs::remove_file(&report_path);
+    let mut contenido = text.into_bytes();
+    contenido.push(b'\n');
+    // Sin parciales (SAI-040): el informe se publica completo o no
+    // aparece; si falla, se retiran el vídeo y el sonido ya
+    // publicados para no anunciar un resultado a medias.
+    if let Err(e) = crate::publicar::publicar_bytes(&report_path, &contenido) {
         let _ = fs::remove_file(dest);
         let _ = fs::remove_file(sound_path_for(dest));
-        return Err(io_err(format!(
-            "Escribiendo {}: {e}",
-            report_path.display()
-        )));
+        return Err(if e.kind() == std::io::ErrorKind::AlreadyExists {
+            MontajeError::new(
+                DESTINATION_EXISTS,
+                format!(
+                    "El informe {} ya existe y no se toca",
+                    report_path.display()
+                ),
+            )
+        } else {
+            io_err(format!("Escribiendo {}: {e}", report_path.display()))
+        });
     }
     Ok(report)
 }

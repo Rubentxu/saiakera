@@ -15,6 +15,7 @@ mod package;
 mod peticion;
 mod planner;
 mod presupuesto;
+mod publicar;
 mod recibida;
 mod render;
 mod scene;

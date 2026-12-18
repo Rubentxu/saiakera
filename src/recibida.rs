@@ -1591,15 +1591,15 @@ fn write_new_json(path: &Path, value: &serde_json::Value) -> Result<(), Recibida
             format!("El destino {} ya existe y no se toca", path.display()),
         ));
     }
-    let mut out = fs::File::create_new(path)
-        .map_err(|e| io_err(format!("Creando {}: {e}", path.display())))?;
-    out.write_all(
-        serde_json::to_string_pretty(value)
-            .expect("registro serializable")
-            .as_bytes(),
-    )
-    .and_then(|_| out.write_all(b"\n"))
-    .map_err(|e| io_err(format!("Escribiendo {}: {e}", path.display())))
+    // Sin parciales (SAI-040): temporal en el mismo directorio +
+    // enlace, vía `crate::publicar`; un fallo a mitad no deja un
+    // registro ocupando el nombre final.
+    let mut contenido = serde_json::to_string_pretty(value)
+        .expect("registro serializable")
+        .into_bytes();
+    contenido.push(b'\n');
+    crate::publicar::publicar_bytes(path, &contenido)
+        .map_err(|e| io_err(format!("Escribiendo {}: {e}", path.display())))
 }
 
 /// Clasifica el primer desvío de una toma registrada guardando un
@@ -1843,12 +1843,16 @@ pub fn write_viewer(
     let (head, tail) = include_str!("recibida.html")
         .split_once("/*PAYLOAD*/")
         .ok_or_else(|| io_err("La plantilla del visor no trae el marcador de datos"))?;
-    let mut out = fs::File::create_new(dest)
-        .map_err(|e| io_err(format!("Creando {}: {e}", dest.display())))?;
-    out.write_all(head.as_bytes())
-        .and_then(|_| serde_json::to_writer(&mut out, &payload).map_err(std::io::Error::from))
-        .and_then(|_| out.write_all(tail.as_bytes()))
-        .map_err(|e| io_err(format!("Escribiendo {}: {e}", dest.display())))?;
+    // Sin parciales (SAI-040): el visor se escribe sobre un
+    // temporal del mismo directorio y se publica por enlace
+    // (`crate::publicar`); un fallo a mitad no deja un visor roto
+    // ocupando el nombre final.
+    crate::publicar::publicar_nuevo(dest, |out| {
+        out.write_all(head.as_bytes())?;
+        serde_json::to_writer(&mut *out, &payload).map_err(std::io::Error::from)?;
+        out.write_all(tail.as_bytes())
+    })
+    .map_err(|e| io_err(format!("Escribiendo {}: {e}", dest.display())))?;
     Ok(ViewerReport {
         schema: VIEWER_SCHEMA,
         viewer: dest.display().to_string(),

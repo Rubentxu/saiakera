@@ -38,7 +38,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Identificador del esquema de la declaración de estilo.
@@ -860,7 +859,10 @@ fn manifiesto_desde(
     }
 }
 
-/// Escribe un JSON en destino nuevo, nunca sobre uno existente.
+/// Escribe un JSON en destino nuevo, nunca sobre uno existente y
+/// sin dejar un parcial si la escritura falla (SAI-040): el
+/// contenido, ya completo en memoria, se publica vía
+/// `crate::publicar` (temporal en el mismo directorio + enlace).
 fn escribir_nuevo(destino: &Path, contenido: &[u8]) -> Result<(), EstiloError> {
     if destino.exists() {
         return Err(EstiloError::new(
@@ -868,30 +870,19 @@ fn escribir_nuevo(destino: &Path, contenido: &[u8]) -> Result<(), EstiloError> {
             format!("El destino ya existe: {}", destino.display()),
         ));
     }
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destino)
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                EstiloError::new(
-                    DESTINATION_EXISTS,
-                    format!("El destino ya existe: {}", destino.display()),
-                )
-            } else {
-                EstiloError::new(
-                    IO_ERROR,
-                    format!("No se puede crear {}: {e}", destino.display()),
-                )
-            }
-        })?;
-    file.write_all(contenido).map_err(|e| {
-        EstiloError::new(
-            IO_ERROR,
-            format!("No se puede escribir {}: {e}", destino.display()),
-        )
-    })?;
-    Ok(())
+    crate::publicar::publicar_bytes(destino, contenido).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            EstiloError::new(
+                DESTINATION_EXISTS,
+                format!("El destino ya existe: {}", destino.display()),
+            )
+        } else {
+            EstiloError::new(
+                IO_ERROR,
+                format!("No se puede escribir {}: {e}", destino.display()),
+            )
+        }
+    })
 }
 
 /// Lee la declaración de un fichero; las imágenes se resuelven junto

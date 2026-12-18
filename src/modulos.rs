@@ -2122,8 +2122,21 @@ pub fn run(opts: &Options) -> Result<Report, MontajeError> {
                         format!("No se puede codificar la vista previa: {e}"),
                     )
                 })?;
-            fs::write(path, &buffer).map_err(|e| {
-                MontajeError::sin_ruta(INVALID_SCENE, format!("No se puede escribir {path}: {e}"))
+            // Sin parciales ni sobrescritura (SAI-040): la vista
+            // previa se publica vía `crate::publicar` —antes un
+            // `fs::write` directo truncaba un destino existente—.
+            crate::publicar::publicar_bytes(std::path::Path::new(path), &buffer).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    MontajeError::sin_ruta(
+                        montaje::DESTINATION_EXISTS,
+                        format!("El destino ya existe y no se toca: {path}"),
+                    )
+                } else {
+                    MontajeError::sin_ruta(
+                        INVALID_SCENE,
+                        format!("No se puede escribir {path}: {e}"),
+                    )
+                }
             })?;
             Some(path.clone())
         }
