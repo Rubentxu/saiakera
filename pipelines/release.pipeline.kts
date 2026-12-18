@@ -73,7 +73,11 @@ pipeline {
         stage("verify-candidate") {
             steps {
                 timeout(time = 45, unit = "MINUTES") {
-                    sh("./scripts/verify-clean-consumer.sh dist/release/saiakera-*.tar.gz")
+                    // The consumer simulation is per-run scratch under the
+                    // gitignored dist/: remove the previous run's sim first,
+                    // or guarantees that write fixed-name outputs (guide.mp4)
+                    // fail on the stale files instead of the candidate bytes.
+                    sh("rm -rf dist/consumer-sim && ./scripts/verify-clean-consumer.sh dist/release/saiakera-*.tar.gz")
                 }
             }
         }
