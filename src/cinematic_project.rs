@@ -6,7 +6,7 @@
 //! this file only wires arguments to them, plus the pre-existing
 //! proposal and continuity delegations, unchanged.
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +15,52 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let bytes = crate::cinematic_composition::read_document_bytes(path)?;
     Ok(crate::cinematic_composition::parse_document(&bytes)?)
+}
+
+fn impact_flags(
+    args: &[std::ffi::OsString],
+) -> Result<(
+    crate::cinematic_context::ImpactScope,
+    crate::cinematic_context::ImpactOptions,
+)> {
+    use crate::cinematic_context::{ImpactOptions, ImpactScope};
+    let mut scope = ImpactScope::Project;
+    let mut options = ImpactOptions::default();
+    let ids = |text: &str| -> Result<BTreeSet<String>> {
+        let mut set = BTreeSet::new();
+        for id in text.split(',') {
+            if id.is_empty() {
+                return Err("scope ids must be non-empty".into());
+            }
+            set.insert(id.to_owned());
+        }
+        Ok(set)
+    };
+    for arg in args {
+        let text = arg.to_str().ok_or("impact flags must be UTF-8")?;
+        if let Some(value) = text.strip_prefix("--scope=") {
+            scope = if value == "project" {
+                ImpactScope::Project
+            } else if let Some(list) = value.strip_prefix("instances:") {
+                ImpactScope::Instances(ids(list)?)
+            } else if let Some(list) = value.strip_prefix("shots:") {
+                ImpactScope::Shots(ids(list)?)
+            } else {
+                return Err(format!("unknown impact scope: {value}").into());
+            };
+        } else if let Some(value) = text.strip_prefix("--max-depth=") {
+            options.max_depth = value
+                .parse()
+                .map_err(|_| format!("invalid --max-depth value: {value}"))?;
+        } else if let Some(value) = text.strip_prefix("--max-nodes=") {
+            options.max_nodes = value
+                .parse()
+                .map_err(|_| format!("invalid --max-nodes value: {value}"))?;
+        } else {
+            return Err(format!("unknown impact flag: {text}").into());
+        }
+    }
+    Ok((scope, options))
 }
 
 pub fn run(args: &[std::ffi::OsString]) -> Result<bool> {
@@ -55,89 +101,43 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<bool> {
         return Ok(!conflict);
     }
     if args.len() == 3 && args[0] == "--context" {
+        // Revision-bound project context (SAI-061): scene,
+        // instances, referenced resources, provenance and exact
+        // coverage, derived on demand from the two documents.
+        // Missing references are reported inside the report,
+        // never silently dropped.
         let ctx = crate::operation::OperationContext::with_default_budget();
         let project = crate::cinematic_composition::load_catalog(&PathBuf::from(&args[1]), &ctx)?;
         let composition =
             crate::cinematic_composition::load_composition(&PathBuf::from(&args[2]), &ctx)?;
-        let characters: BTreeMap<_, _> = composition
-            .actors
-            .iter()
-            .map(|a| {
-                (
-                    a.character.as_str().to_owned(),
-                    project.characters.get(a.character.as_str()),
-                )
-            })
-            .collect();
-        let props: BTreeMap<_, _> = composition
-            .props
-            .iter()
-            .map(|a| {
-                (
-                    a.prop.as_str().to_owned(),
-                    project.props.get(a.prop.as_str()),
-                )
-            })
-            .collect();
-        let vehicles: BTreeMap<_, _> = composition
-            .vehicles
-            .iter()
-            .map(|a| {
-                (
-                    a.vehicle.as_str().to_owned(),
-                    project.vehicles.get(a.vehicle.as_str()),
-                )
-            })
-            .collect();
-        let mut actions: BTreeMap<String, Option<&crate::cinematic_composition::ActionDef>> =
-            BTreeMap::new();
-        for reference in composition
-            .actors
-            .iter()
-            .filter_map(|a| a.action.as_ref())
-            .chain(composition.props.iter().filter_map(|a| a.action.as_ref()))
-            .chain(
-                composition
-                    .vehicles
-                    .iter()
-                    .filter_map(|a| a.action.as_ref()),
-            )
-        {
-            actions
-                .entry(reference.as_str().to_owned())
-                .or_insert_with(|| project.actions.get(reference.as_str()));
-        }
-        let cameras: BTreeMap<_, _> = composition
-            .camera_refs
-            .iter()
-            .map(|(shot, id)| {
-                (
-                    shot.clone(),
-                    serde_json::json!({
-                        "reference": id.as_str(),
-                        "definition": project.cameras.get(id.as_str())
-                    }),
-                )
-            })
-            .collect();
-        let environment = composition.environment.as_ref().map(|reference| {
-            serde_json::json!({
-                "reference": reference.as_str(),
-                "definition": project.environments.get(reference.as_str())
-            })
-        });
-        let report = serde_json::json!({
-            "status": "declared",
-            "characters": characters,
-            "props": props,
-            "vehicles": vehicles,
-            "actions": actions,
-            "cameras": cameras,
-            "environment": environment,
-            "visual_intent": composition.visual_intent,
-            "narrative_state": "unknown",
-            "validation": "not_run"
-        });
+        let report = crate::cinematic_context::build_context(&project, &composition, &ctx)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(true);
+    }
+    if args.len() >= 4 && args[0] == "--impact" {
+        // Scoped impact query (SAI-061) over the same derived
+        // graph: TARGET is a qualified `kind:id` (or a bare id
+        // carried by exactly one node); optional flags are
+        // --scope=project|instances:ID,...|shots:ID,...,
+        // --max-depth=N and --max-nodes=N.
+        let ctx = crate::operation::OperationContext::with_default_budget();
+        let project = crate::cinematic_composition::load_catalog(&PathBuf::from(&args[1]), &ctx)?;
+        let composition =
+            crate::cinematic_composition::load_composition(&PathBuf::from(&args[2]), &ctx)?;
+        let target = args[3]
+            .to_str()
+            .ok_or("impact target must be UTF-8")?
+            .to_owned();
+        let (scope, options) = impact_flags(&args[4..])?;
+        let report = crate::cinematic_context::impact_for_documents(
+            &project,
+            &composition,
+            &target,
+            &scope,
+            &options,
+            None,
+            &ctx,
+        )?;
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(true);
     }
@@ -154,7 +154,7 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<bool> {
         return Ok(true);
     }
     if args.len() != 3 || args[0].to_string_lossy().starts_with("--") {
-        return Err("usage: cinematic PROJECT.json COMPOSITION.json OUTPUT.json, cinematic --catalog-folder DIR COMPOSITION.json OUTPUT.json or a documented option".into());
+        return Err("usage: cinematic PROJECT.json COMPOSITION.json OUTPUT.json, cinematic --context PROJECT.json COMPOSITION.json, cinematic --impact PROJECT.json COMPOSITION.json TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N], cinematic --catalog-folder DIR COMPOSITION.json OUTPUT.json or a documented option".into());
     }
     let ctx = crate::operation::OperationContext::with_default_budget();
     let project = crate::cinematic_composition::load_catalog(&PathBuf::from(&args[0]), &ctx)?;
@@ -257,5 +257,50 @@ mod tests {
         ];
         assert!(run(&args).unwrap());
         assert_eq!(instance_id_order(&output), "traveller,rival,column");
+    }
+
+    /// SAI-061 wiring: `--context` prints the revision-bound
+    /// report and `--impact` answers a qualified query; a bare
+    /// ambiguous target and an exceeded node cap are refused
+    /// with errors instead of partial results.
+    #[test]
+    fn cli_context_and_impact_arms() {
+        let project = example("docs/examples/action-cinema/project.json").into_os_string();
+        let composition =
+            example("docs/examples/action-cinema/04-station-duel/solution.composition.json")
+                .into_os_string();
+        let context_args: Vec<OsString> = vec![
+            OsString::from("--context"),
+            project.clone(),
+            composition.clone(),
+        ];
+        assert!(run(&context_args).unwrap());
+
+        let impact_args: Vec<OsString> = vec![
+            OsString::from("--impact"),
+            project.clone(),
+            composition.clone(),
+            OsString::from("character:traveller"),
+        ];
+        assert!(run(&impact_args).unwrap());
+
+        let ambiguous_args: Vec<OsString> = vec![
+            OsString::from("--impact"),
+            project.clone(),
+            composition.clone(),
+            OsString::from("traveller"),
+        ];
+        let error = run(&ambiguous_args).unwrap_err().to_string();
+        assert!(error.contains("ambiguous_reference"), "{error}");
+
+        let capped_args: Vec<OsString> = vec![
+            OsString::from("--impact"),
+            project,
+            composition,
+            OsString::from("character:traveller"),
+            OsString::from("--max-nodes=2"),
+        ];
+        let error = run(&capped_args).unwrap_err().to_string();
+        assert!(error.contains("traversal_bound_exceeded"), "{error}");
     }
 }

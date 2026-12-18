@@ -53,6 +53,11 @@
 //!   composition into a rehearsal document and bounded loaders;
 //!   [`cinematic_catalog`] is the optional folder layout and
 //!   deterministic reference resolver over the same catalog.
+//! - [`cinematic_context`] (SAI-061): the revision-bound project
+//!   context and scoped impact queries derived on demand from
+//!   explicit catalog/composition references — exact coverage,
+//!   missing references, declared-vs-inferred provenance, and
+//!   bounded traversal over the shared operation context.
 //! - [`project`] (SAI-053): portable `init`/`demo` scaffolding
 //!   from examples embedded in the binary (SAI-052's sibling
 //!   discovery surface, extended with `init` and `demo`).
@@ -66,6 +71,7 @@ pub mod authorization;
 pub mod budget;
 pub mod cinematic_catalog;
 pub mod cinematic_composition;
+pub mod cinematic_context;
 pub mod cinematic_project;
 pub mod creative_proposal;
 pub mod diagnose;
