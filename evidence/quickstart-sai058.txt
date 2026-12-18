@@ -1,0 +1,74 @@
+SAI-058 quickstart execution evidence (consumer manual)
+=========================================================
+Date: 2026-12-18. Candidate built locally with
+./scripts/package-release.sh --out dist-sai058 at base revision
+b0e54006fe0fad42c4465198666099ffd17ba3af (origin/main).
+Archive: saiakera-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+  2684740 bytes, sha256
+  f9985ea27b17ed174ab7ef22796fe459fa0aca21a0f0c036e6d3fc194988ee66
+NOT PUBLISHED: no GitHub Release exists (docs/DISTRIBUTION.md);
+git ls-remote --tags and gh release list returned no entries.
+
+Clean-consumer probe (env -i PATH=/usr/bin:/bin, HOME inside the
+simulation, cargo absent by construction: "cargo=absent"):
+
+  sha256sum -c SHA256SUMS (external, archive) .......... exit 0
+  tar -xzf <archive> .................................... exit 0
+  sha256sum -c SHA256SUMS (internal, 11 files) .......... exit 0
+  install to $HOME/.local/saiakera (--strip-components=1) exit 0
+  saiakera version --json ............................... exit 0
+    {"name":"saiakera","version":"0.1.0",
+     "build_revision":"b0e54006fe0fad42c4465198666099ffd17ba3af",
+     "schema":"saiakera.version.v1"}
+  saiakera capabilities --json .......................... exit 0
+    schema saiakera.capabilities.v1; 39 commands;
+    mcp.available=true; tools=saiakera_discover, saiakera_diagnose,
+    saiakera_film_report, saiakera_repair, saiakera_check_film,
+    saiakera_list_takes, saiakera_open_take, saiakera_read_frame
+  saiakera doctor --json ................................ exit 0
+    schema saiakera.doctor.v1, overall pass;
+    binary_version pass (required=true);
+    ffmpeg pass (9.0.2), ffprobe pass (9.0.2), both required=false;
+    mcp_configuration pass (8 tools), mcp_feature_enabled=true;
+    disk_space pass
+  saiakera init --template puerto <new dir> ............. exit 0
+    saiakera.init.v1; puerto.json, near.json, README.md,
+    .saiakera-complete
+  saiakera inspect puerto.json .......................... exit 2
+    passed=false, failed_frames=48, first_failure=[72,"occluded"],
+    reveal_min_pct=14.358873350403782 at frame 72
+  saiakera plan puerto.json ............................. exit 0
+    status="proposed"; selected candidate end_cm=550
+  saiakera check puerto.json near.json .................. exit 2
+    passed=false, failed_frames=1, first_failure=[72,"occluded"]
+  saiakera diagnose puerto.json near.json ............... exit 2
+    saiakera.diagnose.v1, first_failure frame=72 reason=occluded,
+    visible_pct=88.78865979381443, threshold_pct=90,
+    image_ref: saiakera still puerto.json 72 near.json
+  saiakera demo <new dir> ............................... exit 0
+    saiakera.demo.v1; puerto_inspect measured (first failure 72
+    occluded), puerto_plan measured (proposed, 550),
+    two_views_film measured (120 frames, 2 shots, 1 cut),
+    guide_video=encoded (ffmpeg 9.0.2 present in sim PATH);
+    frames_charged=1682 of budget 120000
+  saiakera lab puerto.json rehearsal.html ............... exit 0
+    rehearsal.html = 13438902 bytes
+  saiakera film <packaged two-views.json> ............... exit 0
+    saiakera.film.v1, 120 frames, shots A/B, 1 cut
+  saiakera frame <packaged two-views.json> 59 / 60 ...... exit 0 / 0
+  update: re-extract same archive over install prefix . exit 0
+    sentinel + init project intact; binary sha256 unchanged
+  uninstall: rm -rf install prefix only ................. exit 0
+    projects intact after uninstall
+
+Independent machinery: ./scripts/verify-clean-consumer.sh on the
+same archive (no --rollback supplied): 15 guarantees PASS
+(no_cargo_in_consumer_env, internal_sha256sums, layout_allowlist,
+help, version, doctor, schema_equality, init_inspect_plan,
+puerto_regression, lab, demo, guide_ffmpeg [903375 bytes, 120
+frames], mcp_handshake [protocol 2024-11-05, 8 tools,
+saiakera_discover ok], update_reinstall_preserves_projects,
+uninstall_preserves_projects) and rollback_restores_bytes NOT_RUN.
+Overall verify exit 0 ("PASS (no FAIL; NOT_RUN declared)").
+A two-archive A->B->A rollback run is recorded in the supervisor
+handoff for the final candidate, not here.

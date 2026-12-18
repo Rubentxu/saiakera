@@ -42,6 +42,15 @@ with Node and npm is `npx --yes backlog.md@1.57.4 task list --ready --plain`. Th
 
 ## User documentation
 
+Start here if you have no Rust: the
+[Manual de usuario (ES)](docs/MANUAL.es.md) covers downloading the
+prebuilt archive, verifying `SHA256SUMS`, installing into a user
+directory, and updating, rolling back or uninstalling without
+losing your projects. No GitHub Release is published yet — the
+manual describes the local candidate route (the published-release
+route is the same steps once a release exists) and never claims a
+release that does not exist.
+
 - [Manual de usuario (ES)](docs/MANUAL.es.md)
 - [Quickstart (prebuilt archive)](docs/QUICKSTART.md)
 - [Distribution and release candidate](docs/DISTRIBUTION.md)
