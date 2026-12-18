@@ -9,6 +9,7 @@ mod lab;
 #[cfg(feature = "mcp")]
 mod mcp;
 mod modulos;
+mod package;
 mod planner;
 mod render;
 mod scene;
@@ -93,6 +94,104 @@ fn split_store(args: &[String]) -> Result<(PathBuf, Vec<String>), Box<dyn Error>
         store.unwrap_or_else(|| PathBuf::from(DEFAULT_STORE_DIR)),
         positional,
     ))
+}
+
+/// Banderas del comando `package` (SAI-028), ya separadas de los
+/// posicionales. `--toma`, `--original` y `--patch` son excluyentes;
+/// `--validate` lleva su propio directorio y no admite las demás
+/// banderas de creación.
+struct PackageFlags {
+    store: PathBuf,
+    toma: Option<String>,
+    original: bool,
+    patch: Option<PathBuf>,
+    expected_revision: Option<String>,
+    sound: bool,
+    marks: Option<PathBuf>,
+    validate: Option<PathBuf>,
+    positional: Vec<String>,
+}
+
+fn split_package(args: &[String]) -> Result<PackageFlags, Box<dyn Error>> {
+    let mut flags = PackageFlags {
+        store: PathBuf::from(DEFAULT_STORE_DIR),
+        toma: None,
+        original: false,
+        patch: None,
+        expected_revision: None,
+        sound: false,
+        marks: None,
+        validate: None,
+        positional: Vec::new(),
+    };
+    let mut store_seen = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        let mut take_value = |name: &str| -> Result<String, Box<dyn Error>> {
+            if let Some(value) = arg.strip_prefix(&format!("{name}=")) {
+                if value.is_empty() {
+                    return Err(format!("Falta el valor en {name}=VALOR").into());
+                }
+                return Ok(value.to_string());
+            }
+            i += 1;
+            args.get(i)
+                .cloned()
+                .ok_or_else(|| format!("Falta el valor de {name}").into())
+        };
+        match arg.as_str() {
+            "--original" => flags.original = true,
+            "--sonido" => flags.sound = true,
+            _ if arg == "--store" || arg.starts_with("--store=") => {
+                if store_seen {
+                    return Err("La opción --store solo puede aparecer una vez".into());
+                }
+                store_seen = true;
+                if arg == "--store" {
+                    flags.store = PathBuf::from(DEFAULT_STORE_DIR);
+                } else {
+                    flags.store = PathBuf::from(take_value("--store")?);
+                }
+            }
+            _ if arg == "--toma" || arg.starts_with("--toma=") => {
+                if flags.toma.is_some() {
+                    return Err("La opción --toma solo puede aparecer una vez".into());
+                }
+                flags.toma = Some(take_value("--toma")?);
+            }
+            _ if arg == "--patch" || arg.starts_with("--patch=") => {
+                if flags.patch.is_some() {
+                    return Err("La opción --patch solo puede aparecer una vez".into());
+                }
+                flags.patch = Some(PathBuf::from(take_value("--patch")?));
+            }
+            _ if arg == "--expected-revision" || arg.starts_with("--expected-revision=") => {
+                if flags.expected_revision.is_some() {
+                    return Err("La opción --expected-revision solo puede aparecer una vez".into());
+                }
+                flags.expected_revision = Some(take_value("--expected-revision")?);
+            }
+            _ if arg == "--marcas" || arg.starts_with("--marcas=") => {
+                if flags.marks.is_some() {
+                    return Err("La opción --marcas solo puede aparecer una vez".into());
+                }
+                flags.marks = Some(PathBuf::from(take_value("--marcas")?));
+            }
+            _ if arg == "--validate" || arg.starts_with("--validate=") => {
+                if flags.validate.is_some() {
+                    return Err("La opción --validate solo puede aparecer una vez".into());
+                }
+                flags.validate = Some(PathBuf::from(take_value("--validate")?));
+            }
+            _ if arg.starts_with("--") => {
+                return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+            }
+            _ => flags.positional.push(arg.clone()),
+        }
+        i += 1;
+    }
+    Ok(flags)
 }
 
 /// Separa `--sonido` y `--marcas` / `--marcas=RUTA` de los posicionales
@@ -784,6 +883,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
             "film_patch": schemars::schema_for!(film::FilmPatch),
             "repair_report": schemars::schema_for!(film::RepairReport),
             "check_report": schemars::schema_for!(film::CheckReport),
+            "package_manifest": schemars::schema_for!(package::PackageManifest),
             "take": schemars::schema_for!(tomas::TakeRecord),
             "selection": schemars::schema_for!(tomas::Selection),
             "accept_report": schemars::schema_for!(tomas::AcceptReport),
@@ -815,7 +915,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual."
+            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer)."
         );
         return Ok(true);
     }
@@ -957,6 +1057,85 @@ fn run() -> Result<bool, Box<dyn Error>> {
         println!("{}", serde_json::to_string(&report)?);
         return Ok(report.passed);
     }
+    if command == "package" {
+        // SAI-028: paquete local de ensayo con manifiesto versionado.
+        // Crear devuelve 0 con el paquete sellado; validar devuelve 0
+        // solo si el paquete es íntegro y la vigencia, si se pidió,
+        // coincide (sin revisión esperada, `unverified` declarado).
+        let flags = split_package(&args[1..])?;
+        let modes = u8::from(flags.toma.is_some())
+            + u8::from(flags.original)
+            + u8::from(flags.patch.is_some());
+        if modes > 1 {
+            return Err(
+                "--toma, --original y --patch son excluyentes: elige un solo origen".into(),
+            );
+        }
+        if let Some(dir) = &flags.validate {
+            if !flags.positional.is_empty() || modes > 0 || flags.sound || flags.marks.is_some() {
+                return Err(
+                    "package --validate DIR no admite posicionales ni --toma/--original/--patch/--sonido/--marcas"
+                        .into(),
+                );
+            }
+            let report = package::run_validate(dir, flags.expected_revision.as_deref())?;
+            let valid = report.valid;
+            emit(&report)?;
+            return Ok(valid);
+        }
+        if flags.marks.is_some() && !flags.sound {
+            return Err(
+                "--marcas solo tiene efecto con --sonido en package; sin --sonido el paquete no lleva pista"
+                    .into(),
+            );
+        }
+        let source = if let Some(id) = &flags.toma {
+            package::SourceKind::Take(id.clone())
+        } else if flags.original {
+            package::SourceKind::Original
+        } else if let Some(patch_path) = &flags.patch {
+            let fines = flags
+                .positional
+                .get(3)
+                .ok_or("package --patch PARCHE exige PELICULA PLANO DESTINO FINES")?;
+            package::SourceKind::Patch {
+                patch_path: patch_path.clone(),
+                authorized_ends_cm: film::parse_candidate_ends(fines)?,
+            }
+        } else {
+            package::SourceKind::Auto
+        };
+        let (pelicula, plano, destino) = match (flags.patch.is_some(), flags.positional.len()) {
+            (false, 3) => (
+                flags.positional[0].clone(),
+                flags.positional[1].clone(),
+                flags.positional[2].clone(),
+            ),
+            (true, 4) => (
+                flags.positional[0].clone(),
+                flags.positional[1].clone(),
+                flags.positional[2].clone(),
+            ),
+            _ => {
+                return Err(
+                    "Comando o número de argumentos incorrecto. Prueba saiakera help".into(),
+                );
+            }
+        };
+        let opts = package::CreateOptions {
+            film_path: pelicula,
+            shot: plano,
+            dest: PathBuf::from(destino),
+            source,
+            store: flags.store.clone(),
+            expected_revision: flags.expected_revision.clone(),
+            sound: flags.sound.then_some(guide::SoundRequest {
+                marks: flags.marks.clone(),
+            }),
+        };
+        emit(&package::run_create(&opts)?)?;
+        return Ok(true);
+    }
     if command == "note" {
         let (recorded, budget, pos) = split_note_flags(&args[1..])?;
         if pos.len() != 2 {
@@ -1072,7 +1251,10 @@ fn main() -> std::process::ExitCode {
                                 Some(s) => json!(s),
                                 None => match e.downcast_ref::<tomas::TomasError>() {
                                     Some(t) => json!(t),
-                                    None => json!({"error": e.to_string()}),
+                                    None => match e.downcast_ref::<package::PackageError>() {
+                                        Some(p) => json!(p),
+                                        None => json!({"error": e.to_string()}),
+                                    },
                                 },
                             },
                         },
