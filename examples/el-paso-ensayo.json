@@ -1,0 +1,735 @@
+{
+  "version": 1,
+  "name": "el-paso-ensayo",
+  "escena": {
+    "version": 1,
+    "name": "paso-trayectorias",
+    "road": {
+      "x_limits": [
+        -9,
+        9
+      ],
+      "z_limits": [
+        -1.5,
+        1.5
+      ]
+    },
+    "camera": {
+      "eye": [
+        0,
+        24,
+        0
+      ],
+      "target": [
+        0,
+        0,
+        0
+      ],
+      "fov_deg": 38,
+      "up": [
+        0,
+        0,
+        -1
+      ]
+    },
+    "subject": "carro",
+    "instances": [
+      {
+        "id": "M1",
+        "form": "box",
+        "size": [
+          6,
+          0.6,
+          3
+        ],
+        "position": [
+          -6,
+          -0.3,
+          9
+        ],
+        "trayectoria": {
+          "claves": [
+            {
+              "fotograma": 0,
+              "posicion": [
+                -6,
+                -0.3,
+                9
+              ]
+            },
+            {
+              "fotograma": 144,
+              "posicion": [
+                -6,
+                -0.3,
+                9
+              ],
+              "interp": "suave"
+            },
+            {
+              "fotograma": 576,
+              "posicion": [
+                -6,
+                -0.3,
+                0
+              ]
+            },
+            {
+              "fotograma": 959,
+              "posicion": [
+                -6,
+                -0.3,
+                0
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "M2",
+        "form": "box",
+        "size": [
+          6,
+          0.6,
+          3
+        ],
+        "position": [
+          0,
+          -0.3,
+          -9
+        ],
+        "trayectoria": {
+          "claves": [
+            {
+              "fotograma": 0,
+              "posicion": [
+                0,
+                -0.3,
+                -9
+              ]
+            },
+            {
+              "fotograma": 144,
+              "posicion": [
+                0,
+                -0.3,
+                -9
+              ],
+              "interp": "suave"
+            },
+            {
+              "fotograma": 576,
+              "posicion": [
+                0,
+                -0.3,
+                0
+              ]
+            },
+            {
+              "fotograma": 959,
+              "posicion": [
+                0,
+                -0.3,
+                0
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "M3",
+        "form": "box",
+        "size": [
+          6,
+          0.6,
+          3
+        ],
+        "position": [
+          6,
+          -0.3,
+          12
+        ],
+        "trayectoria": {
+          "claves": [
+            {
+              "fotograma": 0,
+              "posicion": [
+                6,
+                -0.3,
+                12
+              ]
+            },
+            {
+              "fotograma": 144,
+              "posicion": [
+                6,
+                -0.3,
+                12
+              ],
+              "interp": "suave"
+            },
+            {
+              "fotograma": 576,
+              "posicion": [
+                6,
+                -0.3,
+                0
+              ]
+            },
+            {
+              "fotograma": 959,
+              "posicion": [
+                6,
+                -0.3,
+                0
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "L1",
+        "form": "sphere",
+        "radius": 0.11,
+        "position": [
+          0,
+          1.3,
+          1.25
+        ],
+        "parent": "M1"
+      },
+      {
+        "id": "L2",
+        "form": "sphere",
+        "radius": 0.11,
+        "position": [
+          0,
+          1.3,
+          1.25
+        ],
+        "parent": "M2"
+      },
+      {
+        "id": "L3",
+        "form": "sphere",
+        "radius": 0.11,
+        "position": [
+          0,
+          1.3,
+          1.25
+        ],
+        "parent": "M3"
+      },
+      {
+        "id": "seguro",
+        "form": "box",
+        "size": [
+          0.5,
+          0.12,
+          0.16
+        ],
+        "position": [
+          -9.35,
+          0.15,
+          1.25
+        ],
+        "trayectoria": {
+          "claves": [
+            {
+              "fotograma": 0,
+              "posicion": [
+                -9.35,
+                0.15,
+                1.25
+              ]
+            },
+            {
+              "fotograma": 648,
+              "posicion": [
+                -9.35,
+                0.15,
+                1.25
+              ],
+              "interp": "lineal"
+            },
+            {
+              "fotograma": 720,
+              "posicion": [
+                -9.05,
+                0.15,
+                1.25
+              ]
+            },
+            {
+              "fotograma": 959,
+              "posicion": [
+                -9.05,
+                0.15,
+                1.25
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "carro",
+        "form": "box",
+        "size": [
+          2.4,
+          1.4,
+          1.6
+        ],
+        "position": [
+          -11,
+          0,
+          0
+        ],
+        "trayectoria": {
+          "claves": [
+            {
+              "fotograma": 0,
+              "posicion": [
+                -11,
+                0,
+                0
+              ]
+            },
+            {
+              "fotograma": 720,
+              "posicion": [
+                -11,
+                0,
+                0
+              ],
+              "interp": "acelera"
+            },
+            {
+              "fotograma": 744,
+              "posicion": [
+                -9.5,
+                0,
+                0
+              ],
+              "interp": "lineal"
+            },
+            {
+              "fotograma": 816,
+              "posicion": [
+                -0.5,
+                0,
+                0
+              ],
+              "interp": "lineal"
+            },
+            {
+              "fotograma": 888,
+              "posicion": [
+                8.5,
+                0,
+                0
+              ],
+              "interp": "lineal"
+            },
+            {
+              "fotograma": 896,
+              "posicion": [
+                9.5,
+                0,
+                0
+              ],
+              "interp": "frena"
+            },
+            {
+              "fotograma": 920,
+              "posicion": [
+                11,
+                0,
+                0
+              ]
+            },
+            {
+              "fotograma": 959,
+              "posicion": [
+                11,
+                0,
+                0
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "pelicula": {
+    "version": 1,
+    "film": "el-paso",
+    "fps": 24,
+    "subject": "probe",
+    "shots": [
+      {
+        "id": "S01",
+        "start": 0,
+        "end": 72,
+        "world_origin": 0,
+        "camera_end_cm": 0
+      },
+      {
+        "id": "S02",
+        "start": 72,
+        "end": 144,
+        "world_origin": 72,
+        "camera_end_cm": 0
+      },
+      {
+        "id": "S03",
+        "start": 144,
+        "end": 192,
+        "world_origin": 144,
+        "camera_end_cm": 0
+      },
+      {
+        "id": "S04",
+        "start": 192,
+        "end": 288,
+        "world_origin": 192,
+        "camera_end_cm": 0
+      },
+      {
+        "id": "S05",
+        "start": 288,
+        "end": 360,
+        "world_origin": 288,
+        "camera_end_cm": 0
+      },
+      {
+        "id": "S06",
+        "start": 360,
+        "end": 432,
+        "world_origin": 360,
+        "camera_end_cm": 0
+      },
+      {
+        "id": "S07",
+        "start": 432,
+        "end": 480,
+        "world_origin": 432,
+        "camera_end_cm": 0
+      },
+      {
+        "id": "S08",
+        "start": 480,
+        "end": 576,
+        "world_origin": 480,
+        "camera_end_cm": 0
+      },
+      {
+        "id": "S09",
+        "start": 576,
+        "end": 648,
+        "world_origin": 576,
+        "camera_end_cm": 0
+      },
+      {
+        "id": "S10",
+        "start": 648,
+        "end": 720,
+        "world_origin": 648,
+        "camera_end_cm": 0
+      },
+      {
+        "id": "S11",
+        "start": 720,
+        "end": 816,
+        "world_origin": 720,
+        "camera_end_cm": 0
+      },
+      {
+        "id": "S12",
+        "start": 816,
+        "end": 888,
+        "world_origin": 816,
+        "camera_end_cm": 0
+      },
+      {
+        "id": "S13",
+        "start": 888,
+        "end": 960,
+        "world_origin": 888,
+        "camera_end_cm": 0
+      }
+    ],
+    "continuity": {
+      "preserve_direction": true,
+      "min_displacement_px": 1.0
+    }
+  },
+  "camaras": [
+    {
+      "id": "S01",
+      "nota": "Guion: fija en [-6, 0.2, 15] hacia -Z, primer plano de L1. Parametros: ojo y objetivo literales (el centro inicial de L1 en [-6, 1, 10.25]); fov 32 para que el encuadre recorte el tramo de 6 m y no se lea su contorno completo.",
+      "camera": {
+        "eye": [
+          -6,
+          0.2,
+          15
+        ],
+        "target": [
+          -6,
+          1,
+          10.25
+        ],
+        "fov_deg": 32
+      }
+    },
+    {
+      "id": "S02",
+      "nota": "Guion: desde [0, 0.3, -4] con breve deslizamiento hacia +X. Parametros: travelling de 1.2 m en +X con objetivo fijo en el centro inicial de L2; fov 30 (primer plano, tramo recortado a ambos lados).",
+      "camera": {
+        "eye": [
+          0,
+          0.3,
+          -4
+        ],
+        "target": [
+          0,
+          1,
+          -7.75
+        ],
+        "eye_end": [
+          1.2,
+          0.3,
+          -4
+        ],
+        "fov_deg": 30,
+        "modo": "travelling"
+      }
+    },
+    {
+      "id": "S03",
+      "nota": "Guion: fija en [6, 0.15, 17] hacia -Z, detalle del pie de L3. Parametros: ojo literal y objetivo en el centro inicial de L3; fov 28 recorta el tramo oriental.",
+      "camera": {
+        "eye": [
+          6,
+          0.15,
+          17
+        ],
+        "target": [
+          6,
+          1,
+          13.25
+        ],
+        "fov_deg": 28
+      }
+    },
+    {
+      "id": "S04",
+      "nota": "Guion: teleobjetivo fijo desde [0, 1, 68] hacia -Z, tres lentes con el borde inferior sobre las cubiertas. Parametros: fov 8 y objetivo elevado [0, 4.5, 0] para que el borde inferior caiga sobre la cubierta: se ven las lentes y no las juntas, separadas en profundidad (z = 9, -9, 12 al inicio).",
+      "camera": {
+        "eye": [
+          0,
+          1,
+          68
+        ],
+        "target": [
+          0,
+          4.5,
+          0
+        ],
+        "fov_deg": 8
+      }
+    },
+    {
+      "id": "S05",
+      "nota": "Guion: a 2 m de L1 hacia +Z y a 0.25 m, avance lento en -Z siguiendo el borde. Parametros: travelling de [-6, 0.25, 9.9] a [-6, 0.25, 7.75] con objetivo por actor en L1, que se mueve con M1 entre F288 y F360; fov 35.",
+      "camera": {
+        "eye": [
+          -6,
+          0.25,
+          9.9
+        ],
+        "target": [
+          -6,
+          0.8,
+          7
+        ],
+        "eye_end": [
+          -6,
+          0.25,
+          7.75
+        ],
+        "target_actor": "L1",
+        "fov_deg": 35,
+        "modo": "travelling"
+      }
+    },
+    {
+      "id": "S06",
+      "nota": "Guion: fija en [0, 0.6, 4] hacia -Z, plano corto de L2 con la base fuera de cuadro mientras se acerca. Parametros: objetivo [0, 1.6, -2] (el borde inferior queda sobre la cubierta al final) y fov 34; L2 entra de 7.25 m a 5.08 m.",
+      "camera": {
+        "eye": [
+          0,
+          0.6,
+          4
+        ],
+        "target": [
+          0,
+          1.6,
+          -2
+        ],
+        "fov_deg": 34
+      }
+    },
+    {
+      "id": "S07",
+      "nota": "Guion: detalle del carro detenido desde [-10.3, 0.4, 2.2]. Parametros: ojo literal, objetivo [ -10.5, 0.3, 0.5] sobre el lateral delantero y fov 30; el carro (quieto hasta F720) llena el encuadre sin verse la costa.",
+      "camera": {
+        "eye": [
+          -10.3,
+          0.4,
+          2.2
+        ],
+        "target": [
+          -10.5,
+          0.3,
+          0.5
+        ],
+        "fov_deg": 30
+      }
+    },
+    {
+      "id": "S08",
+      "nota": "Guion: desde [0, 1.3, 38] con lento avance hacia -Z y teleobjetivo, conjunto de lentes cortado por debajo de los aros. Parametros: travelling a z = 36, objetivo elevado [0, 4.1, 0] y fov 13: cubre las tres lentes (x = -6, 0, 6) y deja el borde inferior entre la lente y la cubierta, tambien en F575.",
+      "camera": {
+        "eye": [
+          0,
+          1.3,
+          38
+        ],
+        "target": [
+          0,
+          4.1,
+          0
+        ],
+        "eye_end": [
+          0,
+          1.3,
+          36
+        ],
+        "fov_deg": 13,
+        "modo": "travelling"
+      }
+    },
+    {
+      "id": "S09",
+      "nota": "Guion: cenital fijo desde [0, 24, 0] hacia -Y, -Z arriba y +X a la derecha, 30 m de ancho. Parametros literales: la misma camara de examples/modulos.json (fov 38 da ~29 m a ras de suelo). Es la primera vista del puente entero.",
+      "camera": {
+        "eye": [
+          0,
+          24,
+          0
+        ],
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "fov_deg": 38,
+        "up": [
+          0,
+          0,
+          -1
+        ]
+      }
+    },
+    {
+      "id": "S10",
+      "nota": "Guion: fija en [-9.2, 0.8, 2.3] en picado hacia el margen occidental. Parametros: objetivo en el centro del recorrido del seguro ([-9.2, 0.2, 1.25]) y fov 26; el pasador entra de F648 a F720.",
+      "camera": {
+        "eye": [
+          -9.2,
+          0.8,
+          2.3
+        ],
+        "target": [
+          -9.2,
+          0.2,
+          1.25
+        ],
+        "fov_deg": 26
+      }
+    },
+    {
+      "id": "S11",
+      "nota": "Guion: desde +Z a 1 m, abrir desde el seguro cerrado, desplazarse en +X mas despacio que el carro y terminar con su centro al 45 % del ancho. Parametros: travelling ojo [-9.5, 1, 14] -> [-3, 1, 14] (6.5 m frente a 10.4 m del carro) con objetivo fijo [-5, 0.5, 0] y fov 44. Limite declarado: sin objetivo con desfase, las primitivas no alcanzan el 45 % exacto a la vez que el seguro en F720; se conserva visibilidad total, avance en +X mas lento que el vehiculo y movimiento a la derecha en pantalla (medido F814 -> F815).",
+      "camera": {
+        "eye": [
+          -9.5,
+          1,
+          14
+        ],
+        "target": [
+          -5,
+          0.5,
+          0
+        ],
+        "eye_end": [
+          -3,
+          1,
+          14
+        ],
+        "fov_deg": 44,
+        "modo": "travelling"
+      }
+    },
+    {
+      "id": "S12",
+      "nota": "Guion: desde +Z a 0.7 m, plano lateral que acompana al carro en +X dejandolo ganar pantalla hacia la derecha. Parametros: travelling ojo [-0.5, 0.7, 11] -> [6, 0.7, 11] (6.5 m frente a 9 m del carro) con objetivo fijo [3.5, 0.4, 0] y fov 42: el carro gana pantalla a la derecha sin salir del cuadro (medido F816 -> F817) y continua el sentido de S11.",
+      "camera": {
+        "eye": [
+          -0.5,
+          0.7,
+          11
+        ],
+        "target": [
+          3.5,
+          0.4,
+          0
+        ],
+        "eye_end": [
+          6,
+          0.7,
+          11
+        ],
+        "fov_deg": 42,
+        "modo": "travelling"
+      }
+    },
+    {
+      "id": "S13",
+      "nota": "Guion: fija en [9, 3, 13] hacia -Z y ligeramente hacia abajo, extremo oriental y zona de parada. Parametros: ojo literal, objetivo [8, 0, 0] y fov 38; el carro frena y queda en la costa este hasta F959.",
+      "camera": {
+        "eye": [
+          9,
+          3,
+          13
+        ],
+        "target": [
+          8,
+          0,
+          0
+        ],
+        "fov_deg": 38
+      }
+    }
+  ],
+  "muestras": [
+    575,
+    576,
+    719,
+    720,
+    814,
+    815,
+    816,
+    817
+  ]
+}
