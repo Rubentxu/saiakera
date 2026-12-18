@@ -1,0 +1,3 @@
+{"row":"limitation","kind":"transparent_actor","status":"unsupported","actor":"pier","actor_id":2,"detail":"integer ID mask requires opaque actors; no verdict issued"}
+{"row":"limitation","kind":"device_absent","status":"simulated_absent","detail":"no rendering device (simulated probe); no verdict issued"}
+{"row":"limitations_done","mode":"limitations"}

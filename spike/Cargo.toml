@@ -3,7 +3,7 @@ name = "sai024-bevy-spike"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "SAI-024 spike: Bevy headless vs CPU Puerto verdict (isolated from the saiakera crate)"
+description = "SAI-025 spike: headless Bevy integer-ID occlusion vs CPU Puerto (isolated from the saiakera crate)"
 
 # Standalone workspace: this spike is deliberately NOT a member of any parent
 # workspace, so the default saiakera build/test/lockfile stay untouched.
