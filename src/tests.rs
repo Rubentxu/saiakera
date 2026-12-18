@@ -844,3 +844,75 @@ fn ac3_una_publicacion_interrumpida_no_cuenta_como_acierto() {
     assert_same_verdict(&second, &first);
     drop_scratch(&dir);
 }
+
+/// El plan con caché declara la suma de contadores de todas sus
+/// candidatas; sin caché el informe no gana ningún campo. La elección
+/// (estado, candidatas y parche) es la misma en ambos caminos: la
+/// caché solo cambia quién mide, no el juicio.
+#[test]
+fn el_plan_con_cache_suma_contadores_y_sin_cache_no_los_expone() {
+    let b = brief();
+    let dir = cache_scratch("plan-acumulado");
+    let cache = MeasureCache::open(&dir);
+    let cold = b.plan_cached(&cache);
+    let totals = cold.cache.expect("con caché el plan declara totales");
+    // Tres candidatas (0, 500 y 600 cm) por cuatro fotogramas. En frío
+    // alguna geometría puede repetirse entre candidatas, así que solo
+    // se exige el total y que algo se midiera de verdad.
+    assert_eq!(totals.computed_frames + totals.reused_frames, 12);
+    assert!(totals.computed_frames > 0, "la primera pasada mide en frío");
+    assert_eq!(totals.rejected_entries, 0);
+    let warm = b.plan_cached(&cache);
+    let totals = warm.cache.expect("con caché el plan declara totales");
+    assert_eq!(totals.computed_frames, 0);
+    assert_eq!(totals.reused_frames, 12);
+    assert_eq!(totals.rejected_entries, 0);
+    assert_eq!(cold.status, warm.status);
+    assert_eq!(
+        serde_json::to_value(&cold.candidates).unwrap(),
+        serde_json::to_value(&warm.candidates).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&cold.patch).unwrap(),
+        serde_json::to_value(&warm.patch).unwrap()
+    );
+    let plain = b.plan();
+    assert!(plain.cache.is_none());
+    assert!(
+        serde_json::to_value(&plain).unwrap().get("cache").is_none(),
+        "sin caché la salida del plan es la habitual"
+    );
+    assert!(serde_json::to_value(&cold).unwrap().get("cache").is_some());
+    drop_scratch(&dir);
+}
+
+/// La superficie CLI separa `--cache`/`--cache=DIR` de los posicionales
+/// sin tocar su orden; sin la opción no hay caché y un directorio vacío
+/// o una opción repetida son error, nunca una caché silenciosa.
+#[test]
+fn la_cli_separa_la_opcion_de_cache_de_los_posicionales() {
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_string()).collect()
+    }
+    let (cache, pos) = crate::split_cache(&args(&["examples/puerto.json"])).unwrap();
+    assert!(cache.is_none());
+    assert_eq!(pos, args(&["examples/puerto.json"]));
+    let (cache, pos) = crate::split_cache(&args(&["examples/puerto.json", "--cache"])).unwrap();
+    assert_eq!(
+        cache,
+        Some(std::path::PathBuf::from(".saiakera-cache")),
+        "--cache sin valor usa el directorio por defecto"
+    );
+    assert_eq!(pos, args(&["examples/puerto.json"]));
+    let (cache, pos) = crate::split_cache(&args(&["--cache=/tmp/x", "a.json", "p.json"])).unwrap();
+    assert_eq!(cache, Some(std::path::PathBuf::from("/tmp/x")));
+    assert_eq!(pos, args(&["a.json", "p.json"]));
+    assert!(
+        crate::split_cache(&args(&["a.json", "--cache", "--cache=/tmp/x"])).is_err(),
+        "repetir la opción es un error"
+    );
+    assert!(
+        crate::split_cache(&args(&["a.json", "--cache="])).is_err(),
+        "--cache= sin directorio es un error"
+    );
+}

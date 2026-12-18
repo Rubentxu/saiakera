@@ -12,16 +12,47 @@ mod render;
 mod scene;
 #[cfg(test)]
 mod tests;
-use planner::{Brief, Patch};
+use planner::{Brief, MeasureCache, Patch};
 use serde_json::json;
 use std::error::Error;
 use std::fs;
 use std::io::{self, Write};
+use std::path::PathBuf;
 
 fn emit(value: impl serde::Serialize) -> Result<(), Box<dyn Error>> {
     serde_json::to_writer_pretty(io::stdout().lock(), &value)?;
     println!();
     Ok(())
+}
+
+/// Directorio de la caché de medidas cuando `--cache` va sin valor.
+const DEFAULT_CACHE_DIR: &str = ".saiakera-cache";
+
+/// Separa `--cache` / `--cache=DIR` de los posicionales de `inspect`,
+/// `plan` y `check`. Sin la opción no hay caché (`None`) y la salida es
+/// la habitual; con ella, la evaluación reutiliza las medidas ya
+/// publicadas en ese directorio.
+fn split_cache(args: &[String]) -> Result<(Option<PathBuf>, Vec<String>), Box<dyn Error>> {
+    let mut cache: Option<PathBuf> = None;
+    let mut positional: Vec<String> = Vec::new();
+    for arg in args {
+        let dir = if arg == "--cache" {
+            Some(PathBuf::from(DEFAULT_CACHE_DIR))
+        } else if let Some(value) = arg.strip_prefix("--cache=") {
+            if value.is_empty() {
+                return Err("Falta el directorio en --cache=DIR".into());
+            }
+            Some(PathBuf::from(value))
+        } else {
+            positional.push(arg.clone());
+            continue;
+        };
+        if cache.is_some() {
+            return Err("La opción --cache solo puede aparecer una vez".into());
+        }
+        cache = dir;
+    }
+    Ok((cache, positional))
 }
 
 fn run() -> Result<bool, Box<dyn Error>> {
@@ -43,7 +74,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | inspect ESCENA | plan ESCENA | check ESCENA PARCHE | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | guide ESCENA DESTINO.mp4 [PARCHE] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad]"
+            "saiakera schema | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | guide ESCENA DESTINO.mp4 [PARCHE] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento."
         );
         return Ok(true);
     }
@@ -100,30 +131,63 @@ fn run() -> Result<bool, Box<dyn Error>> {
         return Ok(report.passed);
     }
     if command == "diagnose" {
+        // `diagnose` queda en frío en este incremento (su informe no
+        // declara contadores); pedírselo sería mentir en silencio.
+        if args[1..]
+            .iter()
+            .any(|a| a == "--cache" || a.starts_with("--cache="))
+        {
+            return Err(
+                "diagnose no admite --cache en este incremento; la caché está en inspect, plan y check"
+                    .into(),
+            );
+        }
         let opts = diagnose::parse(&args[1..])?;
         let report = diagnose::run(&opts)?;
         println!("{}", serde_json::to_string(&report)?);
         return Ok(report.passed);
     }
+    if matches!(command, "inspect" | "plan" | "check") {
+        let (cache_dir, pos) = split_cache(&args[1..])?;
+        let b: Brief = serde_json::from_slice(&fs::read(pos.first().ok_or("Falta la escena")?)?)?;
+        b.validate()?;
+        let cache = cache_dir.map(MeasureCache::open);
+        match (command, pos.len()) {
+            ("inspect", 1) => {
+                let result = match &cache {
+                    Some(c) => b.evaluate_cached(b.camera_end_cm, c),
+                    None => b.evaluate(b.camera_end_cm),
+                };
+                emit(json!({"base_revision":b.revision(),"evaluation":result}))?;
+                return Ok(result.passed);
+            }
+            ("plan", 1) => {
+                let plan = match &cache {
+                    Some(c) => b.plan_cached(c),
+                    None => b.plan(),
+                };
+                emit(&plan)?;
+                return Ok(plan.status != "unsatisfied");
+            }
+            ("check", 2) => {
+                let p: Patch = serde_json::from_slice(&fs::read(&pos[1])?)?;
+                let result = match &cache {
+                    Some(c) => b.check_cached(&p, c)?,
+                    None => b.check(&p)?,
+                };
+                emit(&result)?;
+                return Ok(result.passed);
+            }
+            _ => {
+                return Err(
+                    "Comando o número de argumentos incorrecto. Prueba saiakera help".into(),
+                );
+            }
+        }
+    }
     let b: Brief = serde_json::from_slice(&fs::read(args.get(1).ok_or("Falta la escena")?)?)?;
     b.validate()?;
     match (command, args.len()) {
-        ("inspect", 2) => {
-            let result = b.evaluate(b.camera_end_cm);
-            emit(json!({"base_revision":b.revision(),"evaluation":result}))?;
-            return Ok(result.passed);
-        }
-        ("plan", 2) => {
-            let plan = b.plan();
-            emit(&plan)?;
-            return Ok(plan.status != "unsatisfied");
-        }
-        ("check", 3) => {
-            let p: Patch = serde_json::from_slice(&fs::read(&args[2])?)?;
-            let result = b.check(&p)?;
-            emit(&result)?;
-            return Ok(result.passed);
-        }
         ("still", 3 | 4) => {
             let frame = args[2].parse::<u16>()?;
             if frame >= b.frames {

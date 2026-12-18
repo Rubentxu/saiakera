@@ -17,9 +17,11 @@
 //! autoridad: cualquier fallo al leer o escribir degrada a cálculo en frío
 //! y no interrumpe la evaluación.
 //!
-//! La CLI todavía no abre una caché (su cableado queda para la ola que
-//! toque `main.rs`): esta superficie la ejercen las pruebas y queda lista
-//! para integrarla sin cambiar el contrato v1.
+//! La CLI abre la caché solo si el operador pasa `--cache` o
+//! `--cache=DIR` a `inspect`, `plan` o `check` (ver `main.rs`): sin la
+//! opción no hay caché y la salida es la habitual. `plan` declara los
+//! totales sumados en el campo `cache` del informe; `diagnose` y `film`
+//! quedan en frío en este incremento.
 use crate::planner::{Diagnostic, Measurement, Occlusion};
 use crate::scene::{H, Layout, Surface, View, W};
 use glam::Vec3;
@@ -33,7 +35,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Versión del evaluador de medidas. Hay que subirla cuando cambia la
 /// semántica de `measure_counts` (qué píxeles cuentan y cómo se agregan):
 /// ninguna medida de una versión anterior se reutiliza.
-#[allow(dead_code)]
 pub const MEASURE_EVALUATOR_VERSION: u32 = 1;
 
 /// Versión del formato de entrada en disco.
@@ -319,7 +320,6 @@ pub struct MeasureCache {
 
 impl MeasureCache {
     /// Caché con la versión del evaluador vigente.
-    #[allow(dead_code)]
     pub fn open(dir: impl Into<PathBuf>) -> Self {
         Self::with_evaluator_version(dir, MEASURE_EVALUATOR_VERSION)
     }
@@ -327,7 +327,6 @@ impl MeasureCache {
     /// Caché que solo reutiliza entradas de la versión del evaluador
     /// indicada. Sirve para invalidar por completo las medidas guardadas
     /// al cambiar el evaluador y para comprobarlo en las pruebas.
-    #[allow(dead_code)]
     pub fn with_evaluator_version(dir: impl Into<PathBuf>, evaluator_version: u32) -> Self {
         Self {
             dir: dir.into(),

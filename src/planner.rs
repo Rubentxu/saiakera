@@ -173,6 +173,11 @@ pub struct Plan {
     pub patch: Option<Patch>,
     /// Mejor explicación de fallo cuando ninguna candidata cumple.
     pub failure: Option<Failure>,
+    /// Totales de reutilización de medidas sumados sobre todas las
+    /// candidatas. Solo aparece si el plan se pidió con caché; sin
+    /// ella el informe es el de siempre, sin este campo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache: Option<MeasureStats>,
 }
 /// Mejor explicación de fallo de un conjunto de candidatas sin solución.
 #[derive(Serialize)]
@@ -425,7 +430,6 @@ impl Brief {
     /// Como [`Brief::check`], reutilizando las medidas ya publicadas en la
     /// caché. La revisión se comprueba igual: un parche de la revisión
     /// anterior se rechaza antes de medir nada.
-    #[allow(dead_code)]
     pub fn check_cached(&self, p: &Patch, cache: &MeasureCache) -> Result<Evaluation, String> {
         self.check_with_cache(p, Some(cache))
     }
@@ -460,7 +464,6 @@ impl Brief {
     /// Como [`Brief::evaluate`], reutilizando las medidas geométricas ya
     /// publicadas en la caché. El juicio se deriva de las medidas con la
     /// regla vigente, igual que en frío.
-    #[allow(dead_code)]
     pub fn evaluate_cached(&self, end: u16, cache: &MeasureCache) -> Evaluation {
         self.evaluate_with_cache(end, Layout::puerto(), Some(cache))
     }
@@ -660,7 +663,6 @@ impl Brief {
     }
     /// Como [`Brief::plan`], reutilizando las medidas ya publicadas en la
     /// caché al evaluar cada candidata.
-    #[allow(dead_code)]
     pub fn plan_cached(&self, cache: &MeasureCache) -> Plan {
         self.plan_with_cache(Some(cache))
     }
@@ -672,10 +674,22 @@ impl Brief {
             .copied()
             .chain([self.camera_end_cm])
             .collect();
-        let candidates: Vec<_> = ends
+        let evaluations: Vec<_> = ends
             .into_iter()
-            .map(|end| Summary::from(&self.evaluate_with_cache(end, Layout::puerto(), cache)))
+            .map(|end| self.evaluate_with_cache(end, Layout::puerto(), cache))
             .collect();
+        // Con caché, el plan declara el total reutilizado y recalculado
+        // sumando las candidatas; sin ella no hay campo nuevo en la salida.
+        let cache_totals = cache.map(|_| {
+            let mut total = MeasureStats::default();
+            for e in &evaluations {
+                total.reused_frames += e.cache.reused_frames;
+                total.computed_frames += e.cache.computed_frames;
+                total.rejected_entries += e.cache.rejected_entries;
+            }
+            total
+        });
+        let candidates: Vec<_> = evaluations.iter().map(Summary::from).collect();
         let solution = self.select(&candidates);
         let (status, patch) = match solution {
             None => ("unsatisfied", None),
@@ -700,6 +714,7 @@ impl Brief {
             candidates,
             patch,
             failure,
+            cache: cache_totals,
         }
     }
 }
