@@ -122,6 +122,22 @@ impl View {
             up,
         }
     }
+    /// Proyección de un punto del mundo a píxeles del fotograma, con el
+    /// mismo origen que [`View::sample`]: (0, 0) es la esquina superior
+    /// izquierda y el centro cae en (W/2, H/2). Devuelve `None` si el punto
+    /// está tras la cámara; fuera del encuadre devuelve coordenadas fuera
+    /// de [0, W) × [0, H), para que quien llama decida si hay muestra.
+    pub fn project(&self, point: Vec3) -> Option<(f32, f32)> {
+        let v = point - self.eye;
+        let depth = v.dot(self.forward);
+        if depth <= 0.0 {
+            return None;
+        }
+        let k = (19.0_f32.to_radians()).tan();
+        let sx = v.dot(self.right.normalize()) / depth / (k * W as f32 / H as f32);
+        let sy = v.dot(self.up.normalize()) / depth / k;
+        Some(((sx + 1.0) * 0.5 * W as f32, (1.0 - sy) * 0.5 * H as f32))
+    }
     #[inline]
     pub fn sample(&self, x: usize, y: usize) -> Sample {
         let sx = (2 * x + 1) as f32 / W as f32 - 1.0;

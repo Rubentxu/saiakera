@@ -573,3 +573,484 @@ impl Brief {
         }
     }
 }
+
+/// Desplazamiento mínimo, en píxeles, para dar por comprobable el sentido
+/// del movimiento del centro proyectado entre dos fotogramas internos.
+pub const CUT_DISPLACEMENT_THRESHOLD_PX: f32 = 0.25;
+
+/// Posición proyectada de un punto, en píxeles del fotograma.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+pub struct ScreenPosition {
+    pub x_px: f32,
+    pub y_px: f32,
+}
+
+/// Muestra del sujeto en un fotograma cercano al corte, con la evidencia
+/// necesaria para reproducir la comparación de desplazamientos.
+#[derive(Clone, Debug, Serialize)]
+pub struct CutSample {
+    pub montage_frame: u32,
+    pub shot: String,
+    pub local_frame: u16,
+    pub world_frame: u32,
+    pub camera_end_cm: u16,
+    /// Posición proyectada del centro del sujeto, si está ante la cámara.
+    pub projected: Option<ScreenPosition>,
+    /// El rayo del píxel del centro proyectado encuentra primero al sujeto.
+    pub center_visible: bool,
+    pub isolated_px: u32,
+    pub visible_px: u32,
+}
+impl CutSample {
+    /// Muestra tomada de una vista ya medida con [`measure_view`].
+    pub fn from_view(
+        montage_frame: u32,
+        shot: &str,
+        local_frame: u16,
+        world_frame: u32,
+        camera_end_cm: u16,
+        view: &View,
+        measurement: &Measurement,
+    ) -> Self {
+        let projected = view
+            .project(view.drone)
+            .map(|(x_px, y_px)| ScreenPosition { x_px, y_px });
+        let center_visible = projected.is_some_and(|p| {
+            p.x_px >= 0.0
+                && p.x_px < W as f32
+                && p.y_px >= 0.0
+                && p.y_px < H as f32
+                && view
+                    .sample(
+                        (p.x_px.floor() as usize).min(W - 1),
+                        (p.y_px.floor() as usize).min(H - 1),
+                    )
+                    .visible()
+        });
+        Self {
+            montage_frame,
+            shot: shot.to_string(),
+            local_frame,
+            world_frame,
+            camera_end_cm,
+            projected,
+            center_visible,
+            isolated_px: measurement.isolated_px,
+            visible_px: measurement.visible_px,
+        }
+    }
+    /// Motivo por el que esta muestra no permite fijar la trayectoria.
+    fn unusable_reason(&self) -> Option<&'static str> {
+        let inside = self.projected.is_some_and(|p| {
+            p.x_px >= 0.0 && p.x_px < W as f32 && p.y_px >= 0.0 && p.y_px < H as f32
+        });
+        if !inside || self.isolated_px == 0 {
+            Some("missing_sample")
+        } else if self.visible_px == 0 {
+            Some("subject_covered")
+        } else if !self.center_visible {
+            Some("center_occluded")
+        } else {
+            None
+        }
+    }
+}
+
+/// Desplazamiento interno del centro proyectado entre dos fotogramas.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+pub struct Displacement {
+    pub from_frame: u32,
+    pub to_frame: u32,
+    pub dx_px: f32,
+    pub dy_px: f32,
+    pub magnitude_px: f32,
+}
+fn displacement(a: &CutSample, b: &CutSample) -> Option<Displacement> {
+    let (pa, pb) = (a.projected?, b.projected?);
+    let dx_px = pb.x_px - pa.x_px;
+    let dy_px = pb.y_px - pa.y_px;
+    Some(Displacement {
+        from_frame: a.montage_frame,
+        to_frame: b.montage_frame,
+        dx_px,
+        dy_px,
+        magnitude_px: (dx_px * dx_px + dy_px * dy_px).sqrt(),
+    })
+}
+
+/// Sentido del movimiento del sujeto a través de un corte, medido sobre
+/// los desplazamientos internos de ambos planos.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CutVerdict {
+    /// Ambos desplazamientos internos conservan el sentido.
+    Preserved,
+    /// El desplazamiento interno posterior invierte el anterior.
+    Inverted,
+    /// Sin evidencia suficiente: el motivo va en `reason`.
+    Indeterminate,
+}
+
+/// Informe de continuidad de un corte entre dos planos.
+///
+/// Compara el desplazamiento interno del plano anterior (penúltimo →
+/// último fotograma) con el del posterior (primero → segundo). El salto
+/// de encuadre entre el último fotograma de un plano y el primero del
+/// otro no cuenta: solo manda el sentido dentro de cada plano. La
+/// dirección solo se exige si se pidió conservarla; con dirección libre
+/// el corte se permite tal cual, sin juzgar si el salto es intencional.
+#[derive(Clone, Debug, Serialize)]
+pub struct CutContinuity {
+    pub from_shot: String,
+    pub to_shot: String,
+    /// Último fotograma del plano anterior, en el montaje.
+    pub frame_before_cut: Option<u32>,
+    /// Primer fotograma del plano posterior, en el montaje.
+    pub frame_after_cut: Option<u32>,
+    /// Posición proyectada del centro a la salida del plano anterior.
+    pub position_before_cut: Option<ScreenPosition>,
+    /// Posición proyectada del centro a la entrada del plano posterior.
+    pub position_after_cut: Option<ScreenPosition>,
+    /// Desplazamiento interno del plano anterior.
+    pub displacement_before: Option<Displacement>,
+    /// Desplazamiento interno del plano posterior.
+    pub displacement_after: Option<Displacement>,
+    /// Umbral de desplazamiento, en píxeles, aplicado a ambos lados.
+    pub threshold_px: f32,
+    /// Si se pidió conservar la dirección del movimiento.
+    pub direction_required: bool,
+    pub verdict: CutVerdict,
+    /// Motivo del resultado indeterminado, si lo hay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+    /// Si el corte se certifica: con dirección exigida solo lo certifica
+    /// un veredicto conservado; invertido o indeterminado no certifican.
+    /// Con dirección libre se permite el mismo corte.
+    pub certified: bool,
+    /// Muestras de los cuatro fotogramas internos, para reproducirla.
+    pub samples: Vec<CutSample>,
+}
+
+/// Compara los desplazamientos internos a ambos lados de un corte.
+///
+/// Recibe, en orden de montaje, el penúltimo y el último fotograma del
+/// plano anterior y el primero y el segundo del posterior; cada uno
+/// puede faltar si el plano no llega. Falta de muestras, sujeto tapado
+/// en su totalidad, centro tapado o movimiento bajo el umbral dan un
+/// resultado indeterminado, que no certifica el corte si la dirección
+/// se exigió conservarla.
+pub fn assess_cut(
+    before_prev: Option<CutSample>,
+    before_last: Option<CutSample>,
+    after_first: Option<CutSample>,
+    after_next: Option<CutSample>,
+    threshold_px: f32,
+    direction_required: bool,
+) -> CutContinuity {
+    let displacement_before = match (&before_prev, &before_last) {
+        (Some(a), Some(b)) => displacement(a, b),
+        _ => None,
+    };
+    let displacement_after = match (&after_first, &after_next) {
+        (Some(a), Some(b)) => displacement(a, b),
+        _ => None,
+    };
+    let position_before_cut = before_last.as_ref().and_then(|s| s.projected);
+    let position_after_cut = after_first.as_ref().and_then(|s| s.projected);
+    let frame_before_cut = before_last.as_ref().map(|s| s.montage_frame);
+    let frame_after_cut = after_first.as_ref().map(|s| s.montage_frame);
+
+    let present: Vec<&CutSample> = before_prev
+        .iter()
+        .chain(before_last.iter())
+        .chain(after_first.iter())
+        .chain(after_next.iter())
+        .collect();
+    let missing_argument = before_prev.is_none()
+        || before_last.is_none()
+        || after_first.is_none()
+        || after_next.is_none();
+    // Prioridad del motivo: primero la falta de evidencia, después la
+    // ocultación total, después el centro tapado.
+    let blocked = ["missing_sample", "subject_covered", "center_occluded"]
+        .into_iter()
+        .find(|reason| present.iter().any(|s| s.unusable_reason() == Some(*reason)));
+    let (verdict, reason) = if missing_argument {
+        (CutVerdict::Indeterminate, Some("missing_sample"))
+    } else if let Some(reason) = blocked {
+        (CutVerdict::Indeterminate, Some(reason))
+    } else {
+        let (before, after) = (displacement_before.unwrap(), displacement_after.unwrap());
+        if before.magnitude_px < threshold_px || after.magnitude_px < threshold_px {
+            (CutVerdict::Indeterminate, Some("below_threshold"))
+        } else {
+            let dot = before.dx_px * after.dx_px + before.dy_px * after.dy_px;
+            if dot > 0.0 {
+                (CutVerdict::Preserved, None)
+            } else if dot < 0.0 {
+                (CutVerdict::Inverted, None)
+            } else {
+                (CutVerdict::Indeterminate, Some("direction_ambiguous"))
+            }
+        }
+    };
+    let shot_of = |a: &Option<CutSample>, b: &Option<CutSample>| {
+        a.as_ref()
+            .or(b.as_ref())
+            .map_or_else(String::new, |s| s.shot.clone())
+    };
+    let from_shot = shot_of(&before_last, &before_prev);
+    let to_shot = shot_of(&after_first, &after_next);
+    let samples: Vec<CutSample> = [before_prev, before_last, after_first, after_next]
+        .into_iter()
+        .flatten()
+        .collect();
+    CutContinuity {
+        from_shot,
+        to_shot,
+        frame_before_cut,
+        frame_after_cut,
+        position_before_cut,
+        position_after_cut,
+        displacement_before,
+        displacement_after,
+        threshold_px,
+        direction_required,
+        verdict,
+        reason,
+        certified: !direction_required || verdict == CutVerdict::Preserved,
+        samples,
+    }
+}
+
+#[cfg(test)]
+mod continuity_tests {
+    use super::*;
+    use glam::vec3;
+
+    /// Vista como la construye el montaje: cámara del fotograma local del
+    /// plano y sujeto del reloj del mundo.
+    fn cut_view(local: u16, world: u32, shot_len: u16, end_cm: u16, layout: Layout) -> View {
+        let mut view = View::with_layout(local, shot_len, 24, end_cm, layout);
+        let world_view = View::with_layout(world as u16, shot_len, 24, end_cm, layout);
+        view.drone = world_view.drone;
+        view.seconds = world_view.seconds;
+        view
+    }
+    fn muestra(
+        montage: u32,
+        shot: &str,
+        local: u16,
+        world: u32,
+        end_cm: u16,
+        layout: Layout,
+    ) -> CutSample {
+        let view = cut_view(local, world, 60, end_cm, layout);
+        let m = measure_view(&view, world as u16);
+        CutSample::from_view(montage, shot, local, world, end_cm, &view, &m)
+    }
+    /// Pilar detrás de la sonda: el centro queda visible en los fotogramas.
+    fn pilar_detras() -> Layout {
+        Layout {
+            pier_lo: vec3(-0.45, -0.1, -5.0),
+            pier_hi: vec3(0.45, 6.4, -3.9),
+            drone: vec3(0., 2.34, -2.),
+            radius: 1.21,
+        }
+    }
+    fn assert_visibles(muestras: &[CutSample]) {
+        for m in muestras {
+            assert!(
+                m.center_visible && m.visible_px > 0,
+                "muestra no visible: {m:?}"
+            );
+        }
+    }
+    /// `true`: B entra en el mundo desfasado (80) y su tramo interno
+    /// invierte al de A; `false`: B entra en continuo (60) y solo salta
+    /// la cámara, de 200 a 400 cm.
+    fn muestras_clasicas(invertido: bool) -> [CutSample; 4] {
+        let layout = pilar_detras();
+        let (b60, b61) = if invertido { (80, 81) } else { (60, 61) };
+        [
+            muestra(58, "A", 58, 58, 200, layout),
+            muestra(59, "A", 59, 59, 200, layout),
+            muestra(60, "B", 0, b60, 400, layout),
+            muestra(61, "B", 1, b61, 400, layout),
+        ]
+    }
+
+    /// SAI-006 AC1: F58→59 frente a F60→61 detecta la inversión de B en
+    /// el corte F59/F60 cuando B entra desfasada del mundo.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "mide fotogramas completos; se ejecuta en release"
+    )]
+    fn ac1_detecta_la_inversion_en_el_corte_f59_f60() {
+        let muestras = muestras_clasicas(true);
+        assert_visibles(&muestras);
+        let [a58, a59, b60, b61] = muestras;
+        let informe = assess_cut(
+            Some(a58),
+            Some(a59),
+            Some(b60),
+            Some(b61),
+            CUT_DISPLACEMENT_THRESHOLD_PX,
+            true,
+        );
+        let antes = informe.displacement_before.unwrap();
+        let despues = informe.displacement_after.unwrap();
+        assert!(antes.magnitude_px >= CUT_DISPLACEMENT_THRESHOLD_PX);
+        assert!(despues.magnitude_px >= CUT_DISPLACEMENT_THRESHOLD_PX);
+        assert!(antes.dx_px * despues.dx_px + antes.dy_px * despues.dy_px < 0.0);
+        assert_eq!(informe.verdict, CutVerdict::Inverted);
+        assert!(!informe.certified);
+        eprintln!("{}", serde_json::to_string_pretty(&informe).unwrap());
+    }
+
+    /// SAI-006 AC1: un salto de encuadre que conserva el sentido en ambos
+    /// tramos no activa la incidencia.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "mide fotogramas completos; se ejecuta en release"
+    )]
+    fn ac1_salto_de_encuadre_sin_inversion_no_activa_la_incidencia() {
+        let muestras = muestras_clasicas(false);
+        assert_visibles(&muestras);
+        let [a58, a59, b60, b61] = muestras;
+        let informe = assess_cut(
+            Some(a58),
+            Some(a59),
+            Some(b60),
+            Some(b61),
+            CUT_DISPLACEMENT_THRESHOLD_PX,
+            true,
+        );
+        assert_eq!(informe.verdict, CutVerdict::Preserved);
+        assert!(informe.certified);
+    }
+
+    /// SAI-006 AC2: la salida nombra ambos planos, las posiciones
+    /// proyectadas a ambos lados del corte, el umbral y las muestras;
+    /// con dirección libre el mismo corte invertido se permite.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "mide fotogramas completos; se ejecuta en release"
+    )]
+    fn ac2_salida_completa_y_direccion_libre_permite_el_mismo_corte() {
+        let muestras = muestras_clasicas(true);
+        assert_visibles(&muestras);
+        let [a58, a59, b60, b61] = muestras;
+        let informe = assess_cut(
+            Some(a58),
+            Some(a59),
+            Some(b60),
+            Some(b61),
+            CUT_DISPLACEMENT_THRESHOLD_PX,
+            false,
+        );
+        assert_eq!(informe.verdict, CutVerdict::Inverted);
+        assert!(informe.certified);
+        let v = serde_json::to_value(&informe).unwrap();
+        assert_eq!(v["from_shot"], "A");
+        assert_eq!(v["to_shot"], "B");
+        assert_eq!(v["frame_before_cut"], 59);
+        assert_eq!(v["frame_after_cut"], 60);
+        assert!(v["position_before_cut"]["x_px"].is_number());
+        assert!(v["position_after_cut"]["x_px"].is_number());
+        assert_eq!(
+            v["threshold_px"].as_f64(),
+            Some(f64::from(CUT_DISPLACEMENT_THRESHOLD_PX))
+        );
+        assert_eq!(v["direction_required"], false);
+        assert_eq!(v["samples"].as_array().unwrap().len(), 4);
+        assert_eq!(v["samples"][2]["shot"], "B");
+        assert_eq!(v["samples"][2]["camera_end_cm"], 400);
+        assert_eq!(v["samples"][2]["world_frame"], 80);
+    }
+
+    /// SAI-006 AC3: movimiento bajo el umbral, falta de muestras y
+    /// ocultación total dan indeterminado, que no certifica el corte
+    /// cuando la regla se exige.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "mide fotogramas completos; se ejecuta en release"
+    )]
+    fn ac3_bajo_el_umbral_es_indeterminado_y_no_certifica() {
+        let muestras = muestras_clasicas(false);
+        assert_visibles(&muestras);
+        let [a58, a59, b60, b61] = muestras.clone().map(Some);
+        let informe = assess_cut(a58, a59, b60, b61, 5.0, true);
+        assert_eq!(informe.verdict, CutVerdict::Indeterminate);
+        assert_eq!(informe.reason, Some("below_threshold"));
+        assert!(!informe.certified);
+        assert!(
+            informe.displacement_before.unwrap().magnitude_px < 5.0
+                && informe.displacement_after.unwrap().magnitude_px < 5.0
+        );
+        // Sin exigir la dirección, el mismo umbral no bloquea el corte.
+        let [a58, a59, b60, b61] = muestras.map(Some);
+        let libre = assess_cut(a58, a59, b60, b61, 5.0, false);
+        assert_eq!(libre.verdict, CutVerdict::Indeterminate);
+        assert!(libre.certified);
+    }
+
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "mide fotogramas completos; se ejecuta en release"
+    )]
+    fn ac3_falta_de_muestras_es_indeterminado_y_no_certifica() {
+        let muestras = muestras_clasicas(false);
+        assert_visibles(&muestras);
+        let [a58, a59, b60, _] = muestras;
+        let informe = assess_cut(
+            Some(a58),
+            Some(a59),
+            Some(b60),
+            None,
+            CUT_DISPLACEMENT_THRESHOLD_PX,
+            true,
+        );
+        assert_eq!(informe.verdict, CutVerdict::Indeterminate);
+        assert_eq!(informe.reason, Some("missing_sample"));
+        assert!(!informe.certified);
+        assert!(informe.displacement_after.is_none());
+        assert_eq!(informe.samples.len(), 3);
+    }
+
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "mide fotogramas completos; se ejecuta en release"
+    )]
+    fn ac3_ocultacion_total_en_puerto_es_indeterminado_y_no_certifica() {
+        // Los dos planos de examples/two-views.json sobre la disposición
+        // de Puerto: al entrar en B el sujeto queda tapado entero.
+        let layout = Layout::puerto();
+        let muestras = [
+            muestra(58, "A", 58, 58, 200, layout),
+            muestra(59, "A", 59, 59, 200, layout),
+            muestra(60, "B", 0, 60, 400, layout),
+            muestra(61, "B", 1, 61, 400, layout),
+        ];
+        assert_eq!(muestras[2].visible_px, 0);
+        assert!(muestras[2].isolated_px > 0);
+        let [a58, a59, b60, b61] = muestras;
+        let informe = assess_cut(
+            Some(a58),
+            Some(a59),
+            Some(b60),
+            Some(b61),
+            CUT_DISPLACEMENT_THRESHOLD_PX,
+            true,
+        );
+        assert_eq!(informe.verdict, CutVerdict::Indeterminate);
+        assert_eq!(informe.reason, Some("subject_covered"));
+        assert!(!informe.certified);
+    }
+}

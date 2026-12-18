@@ -4,7 +4,10 @@
 //! intervalo [inicio, fin), su origen en el reloj del mundo y su cámara. La
 //! cámara puede cambiar al cortar; el mundo no se reinicia: el sujeto sigue
 //! el reloj del mundo y solo la cámara cambia de plano.
-use crate::planner::{Diagnostic, Measurement, Occlusion, failure_at, measure_view};
+use crate::planner::{
+    CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, Diagnostic, Measurement, Occlusion,
+    assess_cut, failure_at, measure_view,
+};
 use crate::scene::{Layout, View};
 use glam::Vec3;
 use schemars::JsonSchema;
@@ -42,6 +45,10 @@ pub const PROBE_SUBJECT: &str = "probe";
 
 fn default_subject() -> String {
     PROBE_SUBJECT.to_string()
+}
+
+fn default_min_displacement_px() -> f32 {
+    CUT_DISPLACEMENT_THRESHOLD_PX
 }
 
 /// Error de la película con código estable para el cliente.
@@ -107,6 +114,9 @@ pub struct Film {
     /// Acontecimientos anclados a un reloj identificado, si se declaran.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<FilmEvent>,
+    /// Conservación del sentido del movimiento en los cortes, si se pide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuity: Option<ContinuityRule>,
 }
 
 /// Reloj al que pertenece una regla o un acontecimiento.
@@ -142,6 +152,23 @@ pub struct FilmRules {
     /// Nota estética libre: no cambia el veredicto geométrico.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+/// Conservación de la dirección del movimiento a través de los cortes.
+///
+/// El sentido se comprueba comparando los desplazamientos internos de
+/// los planos vecinos: el salto de encuadre del corte no cuenta. Solo
+/// se exige si `preserve_direction` es verdadero; en caso contrario el
+/// informe mide el sentido pero permite el mismo corte, sin juzgar si
+/// un salto intencional es artístico.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContinuityRule {
+    /// Si se pide conservar el sentido del movimiento en los cortes.
+    pub preserve_direction: bool,
+    /// Desplazamiento mínimo comprobable, en píxeles del fotograma.
+    #[serde(default = "default_min_displacement_px")]
+    pub min_displacement_px: f32,
 }
 
 /// Acontecimiento vinculado a un reloj identificado y a un sujeto estable.
@@ -390,6 +417,10 @@ pub struct FilmReport {
     pub shots: Vec<ShotInfo>,
     /// Cortes entre planos, con la consulta de sus dos lados.
     pub cuts: Vec<Cut>,
+    /// Continuidad del movimiento en cada corte, si se declaró la regla.
+    /// Va en el mismo orden que `cuts`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub continuity: Vec<CutContinuity>,
     /// Reglas declaradas, si existen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rules: Option<FilmRules>,
@@ -521,6 +552,14 @@ impl Film {
         }
         if let Some(rules) = &self.rules {
             self.validate_rules(rules)?;
+        }
+        if let Some(rule) = &self.continuity
+            && (!rule.min_displacement_px.is_finite() || rule.min_displacement_px < 0.0)
+        {
+            return Err(FilmError::new(
+                INVALID_SCENE,
+                "$.continuity.min_displacement_px: el umbral debe ser un número no negativo",
+            ));
         }
         let mut event_ids: BTreeSet<&str> = BTreeSet::new();
         for (index, event) in self.events.iter().enumerate() {
@@ -864,9 +903,51 @@ impl Film {
         Ok(verdict)
     }
 
+    /// Muestra del sujeto en un fotograma del montaje, para la continuidad.
+    fn cut_sample(&self, montage_frame: u32) -> Result<CutSample, FilmError> {
+        let p = self.locate(montage_frame)?;
+        let view = self.view_of(&p);
+        let m = measure_view(&view, p.world_frame as u16);
+        Ok(CutSample::from_view(
+            montage_frame,
+            &p.shot.id,
+            p.local_frame,
+            p.world_frame,
+            p.shot.camera_end_cm,
+            &view,
+            &m,
+        ))
+    }
+
+    /// Continuidad del corte entre dos planos vecinos bajo la regla declarada.
+    fn continuity_of(
+        &self,
+        rule: &ContinuityRule,
+        from: &Shot,
+        to: &Shot,
+    ) -> Result<CutContinuity, FilmError> {
+        let before_prev = (from.end - from.start >= 2)
+            .then(|| self.cut_sample(u32::from(from.end - 2)))
+            .transpose()?;
+        let before_last = self.cut_sample(u32::from(from.end - 1))?;
+        let after_first = self.cut_sample(u32::from(to.start))?;
+        let after_next = (to.end - to.start >= 2)
+            .then(|| self.cut_sample(u32::from(to.start + 1)))
+            .transpose()?;
+        Ok(assess_cut(
+            before_prev,
+            Some(before_last),
+            Some(after_first),
+            after_next,
+            rule.min_displacement_px,
+            rule.preserve_direction,
+        ))
+    }
+
     /// Informe del montaje con la consulta de los dos lados de cada corte.
     pub fn report(&self) -> Result<FilmReport, FilmError> {
         let mut cuts = Vec::new();
+        let mut continuity = Vec::new();
         for pair in self.shots.windows(2) {
             cuts.push(Cut {
                 from: pair[0].id.clone(),
@@ -874,6 +955,9 @@ impl Film {
                 before: self.query(u32::from(pair[0].end - 1))?,
                 after: self.query(u32::from(pair[1].start))?,
             });
+            if let Some(rule) = &self.continuity {
+                continuity.push(self.continuity_of(rule, &pair[0], &pair[1])?);
+            }
         }
         let verdict = match &self.rules {
             Some(rules) => Some(self.evaluate_rules(rules)?),
@@ -892,6 +976,7 @@ impl Film {
             frames: self.frames(),
             shots: self.shots.iter().map(ShotInfo::from).collect(),
             cuts,
+            continuity,
             rules: self.rules.clone(),
             verdict,
             events,
@@ -1326,5 +1411,62 @@ mod tests {
         assert!(report.verdict.is_none());
         assert!(report.events.is_empty());
         assert_eq!(f.query(60).unwrap().failure, None);
+    }
+
+    /// SAI-006 en el montaje: con la regla declarada, el informe trae la
+    /// continuidad del corte con ambos planos y las cuatro muestras. En
+    /// Puerto el primer fotograma de B tapa entero al sujeto, así que el
+    /// veredicto es indeterminado y no certifica si se exigió dirección;
+    /// con dirección libre se permite el mismo corte.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "mide fotogramas completos; se ejecuta en release"
+    )]
+    fn la_continuidad_de_puerto_es_indeterminada_por_ocultacion() {
+        let mut exigir = film();
+        exigir.continuity = Some(ContinuityRule {
+            preserve_direction: true,
+            min_displacement_px: 0.25,
+        });
+        let informe = exigir.report().unwrap().continuity;
+        assert_eq!(informe.len(), 1);
+        let corte = &informe[0];
+        assert_eq!(corte.from_shot, "A");
+        assert_eq!(corte.to_shot, "B");
+        assert_eq!(corte.frame_before_cut, Some(59));
+        assert_eq!(corte.frame_after_cut, Some(60));
+        assert!(corte.position_before_cut.is_some());
+        assert!(corte.position_after_cut.is_some());
+        assert_eq!(corte.threshold_px, 0.25);
+        assert_eq!(corte.verdict, crate::planner::CutVerdict::Indeterminate);
+        assert_eq!(corte.reason, Some("subject_covered"));
+        assert!(!corte.certified);
+        assert_eq!(corte.samples.len(), 4);
+        let mut libre = exigir.clone();
+        libre.continuity.as_mut().unwrap().preserve_direction = false;
+        let corte = &libre.report().unwrap().continuity[0];
+        assert_eq!(corte.verdict, crate::planner::CutVerdict::Indeterminate);
+        assert!(corte.certified);
+    }
+
+    /// Sin regla declarada el informe no trae continuidad: se conserva la
+    /// lectura anterior del montaje.
+    #[test]
+    fn sin_regla_de_continuidad_no_hay_continuidad_en_el_informe() {
+        let report = film().report().unwrap();
+        assert!(report.continuity.is_empty());
+        let v = serde_json::to_value(&report).unwrap();
+        assert!(v.get("continuity").is_none());
+    }
+
+    #[test]
+    fn un_umbral_de_continuidad_negativo_no_valida() {
+        let mut f = film();
+        f.continuity = Some(ContinuityRule {
+            preserve_direction: true,
+            min_displacement_px: -1.0,
+        });
+        assert_eq!(f.validate().unwrap_err().code, INVALID_SCENE);
     }
 }
