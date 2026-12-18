@@ -64,7 +64,14 @@ fn by_id(responses: &[Value], id: i64) -> &Value {
 
 #[test]
 fn cliente_real_negocia_diagnostica_y_cancela() {
-    let revision = "9b425d0f336cc5e10cd61996a01d49a22465e6424884add52ce55b6244d4a4d1";
+    // Live revision of the fixed scene (SAI-048): a hardcoded string
+    // went stale at SAI-047 and no gate ran this `--features mcp`
+    // test, so the fixture now derives from the example itself.
+    let scene_path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/puerto.json");
+    let brief: saiakera::planner::Brief =
+        serde_json::from_reader(std::fs::File::open(scene_path).expect("fixed scene"))
+            .expect("readable fixed scene");
+    let revision = brief.revision();
     let ends: Vec<u16> = (400..424).collect();
     let messages = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "it", "version": "0"}}}),
