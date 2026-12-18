@@ -607,7 +607,6 @@ fn write_report_html(report: &CompareReport, path: &str) -> Result<(), Box<dyn E
 
 /// Compara dos revisiones de un montaje y escribe su hoja en un destino
 /// nuevo. Devuelve el informe calculado.
-#[allow(dead_code)]
 pub fn write_compare(
     before: &Film,
     after: &Film,
@@ -622,11 +621,6 @@ pub fn write_compare(
 }
 
 /// Argumentos de la comparación: dos películas y el informe de salida.
-///
-/// El parser vive aquí, junto al comando `lab` existente, para que la
-/// integración en `main` sea solo el cableado (`lab --compare ANTES
-/// DESPUES INFORME.html`); el texto de ayuda queda para esa integración.
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompareOptions {
     pub before: String,
@@ -635,7 +629,6 @@ pub struct CompareOptions {
 }
 
 /// Lee los argumentos: `[--compare] ANTES.json DESPUES.json INFORME.html`.
-#[allow(dead_code)]
 pub fn parse_compare(args: &[String]) -> Result<CompareOptions, Box<dyn Error>> {
     let mut positional: Vec<String> = Vec::new();
     for (i, arg) in args.iter().enumerate() {
@@ -658,16 +651,10 @@ pub fn parse_compare(args: &[String]) -> Result<CompareOptions, Box<dyn Error>> 
 }
 
 /// Carga las dos películas del disco, las compara y escribe la hoja.
-#[allow(dead_code)]
 pub fn run_compare(opts: &CompareOptions) -> Result<CompareReport, Box<dyn Error>> {
     let before = film::load(&opts.before)?;
     let after = film::load(&opts.after)?;
-    if std::path::Path::new(&opts.out).exists() {
-        return Err("El destino ya existe".into());
-    }
-    let report = compare_films(&before, &after)?;
-    write_report_html(&report, &opts.out)?;
-    Ok(report)
+    write_compare(&before, &after, &opts.out)
 }
 
 #[cfg(test)]
