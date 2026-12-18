@@ -12,3 +12,7 @@ Status: candidate, runtime NOT_RUN. The project is the authority; the skill inte
 Acceptance: missing references and duplicate actor IDs fail; no silent overrides; same input produces same output; legacy examples unchanged; compiled rehearsal validated by existing engine. Future work: typed assets, environments, props, actions, styles, state transitions and package licensing. No registry or database required.
 
 Planning authority remains saiakera-home. This document describes architecture, not a second tracker. Reconcile tasks through official Backlog.md CLI before execution; no task IDs invented.
+
+## Phase 3 initial slice
+
+The shared core narrative_continuity compares declared actor state in explicitly ordered scenes. Missing fields are unknown; changes to wardrobe or inventory require a nonempty declared reason; character identity changes conflict. Reports retain previous scene and values. This does not verify reasons, spatial continuity, world time, rendered appearance or approved takes. The experimental cargo example exposes --continuity TIMELINE.json; exit 2 signals conflict. Tests and runtime NOT_RUN.
