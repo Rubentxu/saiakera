@@ -1,5 +1,6 @@
 mod diagnose;
 mod film;
+mod guide;
 mod lab;
 mod modulos;
 mod planner;
@@ -35,7 +36,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | inspect ESCENA | plan ESCENA | check ESCENA PARCHE | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ]"
+            "saiakera schema | inspect ESCENA | plan ESCENA | check ESCENA PARCHE | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | guide ESCENA DESTINO.mp4 [PARCHE] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ]"
         );
         return Ok(true);
     }
@@ -45,6 +46,14 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
         let f = film::load(&args[1])?;
         emit(&f.report()?)?;
+        return Ok(true);
+    }
+    if command == "guide" {
+        if !(3..=4).contains(&args.len()) {
+            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+        }
+        let report = guide::run(&args[1], &args[2], args.get(3).map(String::as_str))?;
+        emit(&report)?;
         return Ok(true);
     }
     if command == "modulos" {
@@ -136,7 +145,10 @@ fn main() -> std::process::ExitCode {
                     Some(f) => json!(f),
                     None => match e.downcast_ref::<modulos::MontajeError>() {
                         Some(m) => json!(m),
-                        None => json!({"error": e.to_string()}),
+                        None => match e.downcast_ref::<guide::GuideError>() {
+                            Some(g) => json!(g),
+                            None => json!({"error": e.to_string()}),
+                        },
                     },
                 },
             };
