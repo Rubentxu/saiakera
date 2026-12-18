@@ -23,15 +23,20 @@ Abre el informe local con JavaScript activado. El visor se genera en una ruta nu
 
 | Comando tras el nombre del binario | Salida |
 |---|---|
-| `schema` | Dos esquemas JSON de estructura. La validación semántica se ejecuta en Rust |
+| `schema` | Esquemas JSON de estructura: escena, parche, diagnóstico y error del diagnóstico. La validación semántica se ejecuta en Rust |
 | `inspect ESCENA` | Revisión y medidas completas de la toma original |
 | `plan ESCENA` | Estado, resumen de candidatas y parche opcional |
 | `check ESCENA PARCHE` | Revisión de procedencia, permisos y nueva medición de la alternativa |
+| `diagnose ESCENA [PARCHE] [F]` | Diagnóstico compacto en una línea: primer fallo o fotograma pedido, con su referencia de imagen. Admite `--subject NOMBRE` |
 | `still ESCENA F [PARCHE]` | JPEG por salida estándar. Admite alternativas autorizadas que fallan la regla para poder ver la causa |
 | `rgb ESCENA [PARCHE]` | Flujo RGB24 a 576 × 324. Con parche exige que haya superado todas las comprobaciones |
 | `lab ESCENA DESTINO.html` | Informe interactivo local, sin dependencias externas |
 
 Códigos de salida. **0** indica éxito. **2** conserva el informe JSON de una evaluación fallida o de una búsqueda sin solución en el conjunto permitido. **1** indica entrada inválida, revisión desfasada, destino prohibido u otro error de ejecución. El error va a stderr. El fallo de la toma original es intencionado.
+
+El error de `diagnose` lleva dentro de `error` un código estable (`stale_revision`, `end_not_allowed`, `frame_out_of_range`, `invalid_scene`, `invalid_patch`, `invalid_argument`) y un mensaje legible, para que un cliente no tenga que interpretar el texto.
+
+`diagnose` responde con una sola línea JSON y sin incrustar imágenes ni la lista completa de muestras: la revisión, el sujeto, el primer fotograma que incumple con su motivo, el umbral, los píxeles visibles sobre los aislados y una referencia recuperable (`still ESCENA F [PARCHE]`) para obtener la imagen. El código de salida es el de la toma, **2** si la toma incumple y **0** si cumple. Con `F` se diagnostica un fotograma suelto y el orden entre el parche y el fotograma no importa. El sujeto es el identificador de plano de la escena, o el nombre recibido con `--subject`.
 
 El parche permite una sola operación, `set_camera_end`. La revisión vincula el documento deserializado y el código de geometría y planificación. Si modificas la escena o esos módulos, extrae el nuevo parche de `plan`. Es una ayuda de concurrencia, no una firma ni un mecanismo de aislamiento. Si se usa como herramienta de un agente, el anfitrión debe mantener la especificación original y los permisos fuera del control del agente.
 
@@ -41,6 +46,8 @@ El parche permite una sola operación, `set_camera_end`. La revisión vincula el
 bin=./target/release/saiakera
 "$bin" inspect examples/puerto.json > medidas.json || test "$?" -eq 2
 "$bin" check examples/puerto.json examples/near.json > casi.json || test "$?" -eq 2
+"$bin" diagnose examples/puerto.json examples/near.json || test "$?" -eq 2
+"$bin" diagnose examples/puerto.json examples/near.json 72
 "$bin" still examples/puerto.json 72 examples/near.json > casi.jpg
 "$bin" still examples/puerto.json 72 examples/camera.json > elegida.jpg
 "$bin" plan examples/fine.json
@@ -67,7 +74,7 @@ scene=examples/puerto.json
 
 ## Instrucción breve para un agente con acceso a la CLI
 
-> Analiza el plano de examples/puerto.json sin modificar el original. Ejecuta plan, identifica el primer fallo y explica qué alternativa cumple con el menor cambio autorizado. Verifica su parche con check. Pide con still el fotograma del fallo antes y después y evalúa si la composición se entiende. Distingue las medidas de tu opinión. Si no hay solución, enumera la restricción que lo impide y qué decisión necesita el director. No cambies los umbrales.
+> Analiza el plano de examples/puerto.json sin modificar el original. Ejecuta plan, identifica el primer fallo y explica qué alternativa cumple con el menor cambio autorizado. Verifica su parche con check. Usa diagnose para pedir el primer fallo en una línea, con su motivo y la referencia de la imagen, en lugar de leer el informe entero. Pide con still el fotograma del fallo antes y después y evalúa si la composición se entiende. Distingue las medidas de tu opinión. Si no hay solución, enumera la restricción que lo impide y qué decisión necesita el director. No cambies los umbrales.
 
 ## Alcance
 

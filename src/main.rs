@@ -1,3 +1,4 @@
+mod diagnose;
 mod lab;
 mod planner;
 mod render;
@@ -20,14 +21,25 @@ fn run() -> Result<bool, Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let command = args.first().map_or("help", String::as_str);
     if command == "schema" {
-        emit(json!({"brief":schemars::schema_for!(Brief),"patch":schemars::schema_for!(Patch)}))?;
+        emit(json!({
+            "brief": schemars::schema_for!(Brief),
+            "patch": schemars::schema_for!(Patch),
+            "diagnose": schemars::schema_for!(diagnose::Report),
+            "diagnose_error": schemars::schema_for!(diagnose::ErrorResponse),
+        }))?;
         return Ok(true);
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | inspect ESCENA | plan ESCENA | check ESCENA PARCHE | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html"
+            "saiakera schema | inspect ESCENA | plan ESCENA | check ESCENA PARCHE | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html"
         );
         return Ok(true);
+    }
+    if command == "diagnose" {
+        let opts = diagnose::parse(&args[1..])?;
+        let report = diagnose::run(&opts)?;
+        println!("{}", serde_json::to_string(&report)?);
+        return Ok(report.passed);
     }
     let b: Brief = serde_json::from_slice(&fs::read(args.get(1).ok_or("Falta la escena")?)?)?;
     b.validate()?;
@@ -91,7 +103,11 @@ fn main() -> std::process::ExitCode {
         Ok(true) => std::process::ExitCode::SUCCESS,
         Ok(false) => std::process::ExitCode::from(2),
         Err(e) => {
-            eprintln!("{}", json!({"error":e.to_string()}));
+            let value = match e.downcast_ref::<diagnose::DiagnoseError>() {
+                Some(d) => json!(d),
+                None => json!({"error": e.to_string()}),
+            };
+            eprintln!("{}", value);
             std::process::ExitCode::FAILURE
         }
     }
