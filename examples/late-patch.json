@@ -1,0 +1,6 @@
+{
+  "op": "set_camera_end",
+  "shot": "puerto-01",
+  "base_revision": "38af3f49bcd14cd1b5cec8cb48110617c61eebf4077ef7c9686925d86fd3cc5b",
+  "end_cm": 500
+}

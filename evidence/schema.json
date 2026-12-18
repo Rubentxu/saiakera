@@ -1,0 +1,125 @@
+{
+  "brief": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "camera_end_cm": {
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "candidate_ends_cm": {
+        "items": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "array"
+      },
+      "fps": {
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "frames": {
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "keep_hidden_until": {
+        "description": "Intervalo oculto [0, keep_hidden_until).",
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "max_visible_before_pct": {
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "min_screen_pct": {
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "min_visible_pct": {
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "shot": {
+        "type": "string"
+      },
+      "show_from": {
+        "description": "Intervalo de revelación [show_from, frames).",
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "version": {
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "version",
+      "shot",
+      "fps",
+      "frames",
+      "camera_end_cm",
+      "candidate_ends_cm",
+      "keep_hidden_until",
+      "max_visible_before_pct",
+      "show_from",
+      "min_visible_pct",
+      "min_screen_pct"
+    ],
+    "title": "Brief",
+    "type": "object"
+  },
+  "patch": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "oneOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "base_revision": {
+            "type": "string"
+          },
+          "end_cm": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "op": {
+            "const": "set_camera_end",
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "shot",
+          "base_revision",
+          "end_cm"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "Patch"
+  }
+}

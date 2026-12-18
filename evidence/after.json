@@ -1,0 +1,731 @@
+{
+  "end_cm": 550,
+  "passed": true,
+  "first_failure": null,
+  "failed_frames": 0,
+  "hidden_max_pct": 0.0,
+  "reveal_min_pct": 96.69728783902012,
+  "reveal_min_screen_pct": 4.235253772290809,
+  "samples": [
+    {
+      "frame": 0,
+      "isolated_px": 10312,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 1,
+      "isolated_px": 10322,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 2,
+      "isolated_px": 10316,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 3,
+      "isolated_px": 10306,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 4,
+      "isolated_px": 10320,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 5,
+      "isolated_px": 10320,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 6,
+      "isolated_px": 10322,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 7,
+      "isolated_px": 10320,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 8,
+      "isolated_px": 10320,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 9,
+      "isolated_px": 10310,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 10,
+      "isolated_px": 10306,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 11,
+      "isolated_px": 10318,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 12,
+      "isolated_px": 10320,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 13,
+      "isolated_px": 10316,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 14,
+      "isolated_px": 10314,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 15,
+      "isolated_px": 10314,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 16,
+      "isolated_px": 10318,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 17,
+      "isolated_px": 10314,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 18,
+      "isolated_px": 10306,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 19,
+      "isolated_px": 10302,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 20,
+      "isolated_px": 10306,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 21,
+      "isolated_px": 10280,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 22,
+      "isolated_px": 10308,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 23,
+      "isolated_px": 10276,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 24,
+      "isolated_px": 10294,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 25,
+      "isolated_px": 10286,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 26,
+      "isolated_px": 10280,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 27,
+      "isolated_px": 10278,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 28,
+      "isolated_px": 10262,
+      "visible_px": 0,
+      "clipped": false
+    },
+    {
+      "frame": 29,
+      "isolated_px": 10254,
+      "visible_px": 17,
+      "clipped": false
+    },
+    {
+      "frame": 30,
+      "isolated_px": 10252,
+      "visible_px": 118,
+      "clipped": false
+    },
+    {
+      "frame": 31,
+      "isolated_px": 10236,
+      "visible_px": 264,
+      "clipped": false
+    },
+    {
+      "frame": 32,
+      "isolated_px": 10232,
+      "visible_px": 443,
+      "clipped": false
+    },
+    {
+      "frame": 33,
+      "isolated_px": 10226,
+      "visible_px": 576,
+      "clipped": false
+    },
+    {
+      "frame": 34,
+      "isolated_px": 10208,
+      "visible_px": 719,
+      "clipped": false
+    },
+    {
+      "frame": 35,
+      "isolated_px": 10194,
+      "visible_px": 948,
+      "clipped": false
+    },
+    {
+      "frame": 36,
+      "isolated_px": 10174,
+      "visible_px": 1112,
+      "clipped": false
+    },
+    {
+      "frame": 37,
+      "isolated_px": 10178,
+      "visible_px": 1284,
+      "clipped": false
+    },
+    {
+      "frame": 38,
+      "isolated_px": 10158,
+      "visible_px": 1550,
+      "clipped": false
+    },
+    {
+      "frame": 39,
+      "isolated_px": 10132,
+      "visible_px": 1730,
+      "clipped": false
+    },
+    {
+      "frame": 40,
+      "isolated_px": 10114,
+      "visible_px": 1914,
+      "clipped": false
+    },
+    {
+      "frame": 41,
+      "isolated_px": 10096,
+      "visible_px": 2206,
+      "clipped": false
+    },
+    {
+      "frame": 42,
+      "isolated_px": 10082,
+      "visible_px": 2406,
+      "clipped": false
+    },
+    {
+      "frame": 43,
+      "isolated_px": 10066,
+      "visible_px": 2713,
+      "clipped": false
+    },
+    {
+      "frame": 44,
+      "isolated_px": 10040,
+      "visible_px": 2912,
+      "clipped": false
+    },
+    {
+      "frame": 45,
+      "isolated_px": 10020,
+      "visible_px": 3227,
+      "clipped": false
+    },
+    {
+      "frame": 46,
+      "isolated_px": 9984,
+      "visible_px": 3431,
+      "clipped": false
+    },
+    {
+      "frame": 47,
+      "isolated_px": 9960,
+      "visible_px": 3749,
+      "clipped": false
+    },
+    {
+      "frame": 48,
+      "isolated_px": 9943,
+      "visible_px": 3962,
+      "clipped": false
+    },
+    {
+      "frame": 49,
+      "isolated_px": 9930,
+      "visible_px": 4293,
+      "clipped": false
+    },
+    {
+      "frame": 50,
+      "isolated_px": 9882,
+      "visible_px": 4490,
+      "clipped": false
+    },
+    {
+      "frame": 51,
+      "isolated_px": 9876,
+      "visible_px": 4826,
+      "clipped": false
+    },
+    {
+      "frame": 52,
+      "isolated_px": 9836,
+      "visible_px": 5030,
+      "clipped": false
+    },
+    {
+      "frame": 53,
+      "isolated_px": 9816,
+      "visible_px": 5356,
+      "clipped": false
+    },
+    {
+      "frame": 54,
+      "isolated_px": 9778,
+      "visible_px": 5558,
+      "clipped": false
+    },
+    {
+      "frame": 55,
+      "isolated_px": 9752,
+      "visible_px": 5874,
+      "clipped": false
+    },
+    {
+      "frame": 56,
+      "isolated_px": 9706,
+      "visible_px": 6070,
+      "clipped": false
+    },
+    {
+      "frame": 57,
+      "isolated_px": 9670,
+      "visible_px": 6317,
+      "clipped": false
+    },
+    {
+      "frame": 58,
+      "isolated_px": 9638,
+      "visible_px": 6567,
+      "clipped": false
+    },
+    {
+      "frame": 59,
+      "isolated_px": 9610,
+      "visible_px": 6758,
+      "clipped": false
+    },
+    {
+      "frame": 60,
+      "isolated_px": 9582,
+      "visible_px": 7055,
+      "clipped": false
+    },
+    {
+      "frame": 61,
+      "isolated_px": 9540,
+      "visible_px": 7231,
+      "clipped": false
+    },
+    {
+      "frame": 62,
+      "isolated_px": 9510,
+      "visible_px": 7406,
+      "clipped": false
+    },
+    {
+      "frame": 63,
+      "isolated_px": 9478,
+      "visible_px": 7654,
+      "clipped": false
+    },
+    {
+      "frame": 64,
+      "isolated_px": 9442,
+      "visible_px": 7838,
+      "clipped": false
+    },
+    {
+      "frame": 65,
+      "isolated_px": 9396,
+      "visible_px": 7985,
+      "clipped": false
+    },
+    {
+      "frame": 66,
+      "isolated_px": 9356,
+      "visible_px": 8130,
+      "clipped": false
+    },
+    {
+      "frame": 67,
+      "isolated_px": 9316,
+      "visible_px": 8273,
+      "clipped": false
+    },
+    {
+      "frame": 68,
+      "isolated_px": 9282,
+      "visible_px": 8408,
+      "clipped": false
+    },
+    {
+      "frame": 69,
+      "isolated_px": 9248,
+      "visible_px": 8532,
+      "clipped": false
+    },
+    {
+      "frame": 70,
+      "isolated_px": 9208,
+      "visible_px": 8640,
+      "clipped": false
+    },
+    {
+      "frame": 71,
+      "isolated_px": 9174,
+      "visible_px": 8747,
+      "clipped": false
+    },
+    {
+      "frame": 72,
+      "isolated_px": 9144,
+      "visible_px": 8842,
+      "clipped": false
+    },
+    {
+      "frame": 73,
+      "isolated_px": 9092,
+      "visible_px": 8900,
+      "clipped": false
+    },
+    {
+      "frame": 74,
+      "isolated_px": 9058,
+      "visible_px": 8959,
+      "clipped": false
+    },
+    {
+      "frame": 75,
+      "isolated_px": 9012,
+      "visible_px": 8986,
+      "clipped": false
+    },
+    {
+      "frame": 76,
+      "isolated_px": 8952,
+      "visible_px": 8952,
+      "clipped": false
+    },
+    {
+      "frame": 77,
+      "isolated_px": 8926,
+      "visible_px": 8926,
+      "clipped": false
+    },
+    {
+      "frame": 78,
+      "isolated_px": 8898,
+      "visible_px": 8898,
+      "clipped": false
+    },
+    {
+      "frame": 79,
+      "isolated_px": 8858,
+      "visible_px": 8858,
+      "clipped": false
+    },
+    {
+      "frame": 80,
+      "isolated_px": 8812,
+      "visible_px": 8812,
+      "clipped": false
+    },
+    {
+      "frame": 81,
+      "isolated_px": 8786,
+      "visible_px": 8786,
+      "clipped": false
+    },
+    {
+      "frame": 82,
+      "isolated_px": 8746,
+      "visible_px": 8746,
+      "clipped": false
+    },
+    {
+      "frame": 83,
+      "isolated_px": 8706,
+      "visible_px": 8706,
+      "clipped": false
+    },
+    {
+      "frame": 84,
+      "isolated_px": 8664,
+      "visible_px": 8664,
+      "clipped": false
+    },
+    {
+      "frame": 85,
+      "isolated_px": 8618,
+      "visible_px": 8618,
+      "clipped": false
+    },
+    {
+      "frame": 86,
+      "isolated_px": 8596,
+      "visible_px": 8596,
+      "clipped": false
+    },
+    {
+      "frame": 87,
+      "isolated_px": 8556,
+      "visible_px": 8556,
+      "clipped": false
+    },
+    {
+      "frame": 88,
+      "isolated_px": 8528,
+      "visible_px": 8528,
+      "clipped": false
+    },
+    {
+      "frame": 89,
+      "isolated_px": 8492,
+      "visible_px": 8492,
+      "clipped": false
+    },
+    {
+      "frame": 90,
+      "isolated_px": 8446,
+      "visible_px": 8446,
+      "clipped": false
+    },
+    {
+      "frame": 91,
+      "isolated_px": 8426,
+      "visible_px": 8426,
+      "clipped": false
+    },
+    {
+      "frame": 92,
+      "isolated_px": 8396,
+      "visible_px": 8396,
+      "clipped": false
+    },
+    {
+      "frame": 93,
+      "isolated_px": 8358,
+      "visible_px": 8358,
+      "clipped": false
+    },
+    {
+      "frame": 94,
+      "isolated_px": 8314,
+      "visible_px": 8314,
+      "clipped": false
+    },
+    {
+      "frame": 95,
+      "isolated_px": 8290,
+      "visible_px": 8290,
+      "clipped": false
+    },
+    {
+      "frame": 96,
+      "isolated_px": 8262,
+      "visible_px": 8262,
+      "clipped": false
+    },
+    {
+      "frame": 97,
+      "isolated_px": 8240,
+      "visible_px": 8240,
+      "clipped": false
+    },
+    {
+      "frame": 98,
+      "isolated_px": 8208,
+      "visible_px": 8208,
+      "clipped": false
+    },
+    {
+      "frame": 99,
+      "isolated_px": 8182,
+      "visible_px": 8182,
+      "clipped": false
+    },
+    {
+      "frame": 100,
+      "isolated_px": 8160,
+      "visible_px": 8160,
+      "clipped": false
+    },
+    {
+      "frame": 101,
+      "isolated_px": 8137,
+      "visible_px": 8137,
+      "clipped": false
+    },
+    {
+      "frame": 102,
+      "isolated_px": 8112,
+      "visible_px": 8112,
+      "clipped": false
+    },
+    {
+      "frame": 103,
+      "isolated_px": 8092,
+      "visible_px": 8092,
+      "clipped": false
+    },
+    {
+      "frame": 104,
+      "isolated_px": 8072,
+      "visible_px": 8072,
+      "clipped": false
+    },
+    {
+      "frame": 105,
+      "isolated_px": 8042,
+      "visible_px": 8042,
+      "clipped": false
+    },
+    {
+      "frame": 106,
+      "isolated_px": 8026,
+      "visible_px": 8026,
+      "clipped": false
+    },
+    {
+      "frame": 107,
+      "isolated_px": 7996,
+      "visible_px": 7996,
+      "clipped": false
+    },
+    {
+      "frame": 108,
+      "isolated_px": 7990,
+      "visible_px": 7990,
+      "clipped": false
+    },
+    {
+      "frame": 109,
+      "isolated_px": 7970,
+      "visible_px": 7970,
+      "clipped": false
+    },
+    {
+      "frame": 110,
+      "isolated_px": 7956,
+      "visible_px": 7956,
+      "clipped": false
+    },
+    {
+      "frame": 111,
+      "isolated_px": 7954,
+      "visible_px": 7954,
+      "clipped": false
+    },
+    {
+      "frame": 112,
+      "isolated_px": 7920,
+      "visible_px": 7920,
+      "clipped": false
+    },
+    {
+      "frame": 113,
+      "isolated_px": 7934,
+      "visible_px": 7934,
+      "clipped": false
+    },
+    {
+      "frame": 114,
+      "isolated_px": 7918,
+      "visible_px": 7918,
+      "clipped": false
+    },
+    {
+      "frame": 115,
+      "isolated_px": 7924,
+      "visible_px": 7924,
+      "clipped": false
+    },
+    {
+      "frame": 116,
+      "isolated_px": 7906,
+      "visible_px": 7906,
+      "clipped": false
+    },
+    {
+      "frame": 117,
+      "isolated_px": 7914,
+      "visible_px": 7914,
+      "clipped": false
+    },
+    {
+      "frame": 118,
+      "isolated_px": 7904,
+      "visible_px": 7904,
+      "clipped": false
+    },
+    {
+      "frame": 119,
+      "isolated_px": 7916,
+      "visible_px": 7916,
+      "clipped": false
+    }
+  ]
+}

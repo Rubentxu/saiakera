@@ -1,0 +1,141 @@
+{
+  "base_revision": "b1be138f28b256fa1b229da280a5344575a177fc39af4c470cadb77d3d4a92c4",
+  "status": "proposed",
+  "candidates": [
+    {
+      "end_cm": 200,
+      "passed": false,
+      "failed_frames": 48,
+      "first_failure": [
+        72,
+        "occluded"
+      ],
+      "hidden_max_pct": 0.0,
+      "reveal_min_pct": 14.358873350403782,
+      "reveal_min_screen_pct": 0.78125
+    },
+    {
+      "end_cm": 250,
+      "passed": false,
+      "failed_frames": 48,
+      "first_failure": [
+        72,
+        "occluded"
+      ],
+      "hidden_max_pct": 0.0,
+      "reveal_min_pct": 26.93606036536934,
+      "reveal_min_screen_pct": 1.4537251371742113
+    },
+    {
+      "end_cm": 300,
+      "passed": false,
+      "failed_frames": 48,
+      "first_failure": [
+        72,
+        "occluded"
+      ],
+      "hidden_max_pct": 0.0,
+      "reveal_min_pct": 39.847128633209294,
+      "reveal_min_screen_pct": 2.1229852537722906
+    },
+    {
+      "end_cm": 350,
+      "passed": false,
+      "failed_frames": 31,
+      "first_failure": [
+        72,
+        "occluded"
+      ],
+      "hidden_max_pct": 0.0,
+      "reveal_min_pct": 53.41488277268094,
+      "reveal_min_screen_pct": 2.80778463648834
+    },
+    {
+      "end_cm": 400,
+      "passed": false,
+      "failed_frames": 16,
+      "first_failure": [
+        72,
+        "occluded"
+      ],
+      "hidden_max_pct": 0.0,
+      "reveal_min_pct": 67.02568351284175,
+      "reveal_min_screen_pct": 3.467935528120713
+    },
+    {
+      "end_cm": 450,
+      "passed": false,
+      "failed_frames": 7,
+      "first_failure": [
+        72,
+        "occluded"
+      ],
+      "hidden_max_pct": 0.0,
+      "reveal_min_pct": 78.94903117101937,
+      "reveal_min_screen_pct": 4.0171682098765435
+    },
+    {
+      "end_cm": 500,
+      "passed": false,
+      "failed_frames": 1,
+      "first_failure": [
+        72,
+        "occluded"
+      ],
+      "hidden_max_pct": 0.0,
+      "reveal_min_pct": 88.78865979381443,
+      "reveal_min_screen_pct": 4.415294924554184
+    },
+    {
+      "end_cm": 550,
+      "passed": true,
+      "failed_frames": 0,
+      "first_failure": null,
+      "hidden_max_pct": 0.0,
+      "reveal_min_pct": 96.69728783902012,
+      "reveal_min_screen_pct": 4.235253772290809
+    },
+    {
+      "end_cm": 600,
+      "passed": true,
+      "failed_frames": 0,
+      "first_failure": null,
+      "hidden_max_pct": 0.0,
+      "reveal_min_pct": 100.0,
+      "reveal_min_screen_pct": 4.051997599451303
+    },
+    {
+      "end_cm": 650,
+      "passed": true,
+      "failed_frames": 0,
+      "first_failure": null,
+      "hidden_max_pct": 0.0,
+      "reveal_min_pct": 100.0,
+      "reveal_min_screen_pct": 3.874099794238683
+    },
+    {
+      "end_cm": 700,
+      "passed": true,
+      "failed_frames": 0,
+      "first_failure": null,
+      "hidden_max_pct": 0.0,
+      "reveal_min_pct": 100.0,
+      "reveal_min_screen_pct": 3.6972736625514404
+    },
+    {
+      "end_cm": 800,
+      "passed": true,
+      "failed_frames": 0,
+      "first_failure": null,
+      "hidden_max_pct": 0.0,
+      "reveal_min_pct": 100.0,
+      "reveal_min_screen_pct": 3.3575531550068587
+    }
+  ],
+  "patch": {
+    "op": "set_camera_end",
+    "shot": "puerto-01",
+    "base_revision": "b1be138f28b256fa1b229da280a5344575a177fc39af4c470cadb77d3d4a92c4",
+    "end_cm": 550
+  }
+}

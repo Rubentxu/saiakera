@@ -1,0 +1,208 @@
+{
+  "title": "El paso",
+  "purpose": "Guion técnico de referencia para revisión humana. Carece de semántica ejecutable.",
+  "creative_intent": "Tres luces ámbar parecen boyas a la deriva en la noche azul. El espectador oye un mecanismo bajo el agua antes de entender qué se mueve. Al mirar desde arriba descubre que las tres luces han trazado el camino de un carro de rescate eléctrico.",
+  "fps": 24,
+  "start": 0,
+  "end": 960,
+  "units": {
+    "time": "Todos los índices son fotogramas desde cero. Cada intervalo incluye start y excluye end. F959 es la última imagen de los 40 segundos.",
+    "space": "Coordenadas y medidas en metros, en orden [x, y, z]. El eje +Y apunta hacia arriba. La calzada está en y = 0 y el carro avanza hacia +X.",
+    "anchors": "Las posiciones de los módulos y el seguro indican su centro geométrico. Las luces se miden en el centro de la lente y el carro en el centro de su huella sobre la calzada.",
+    "speed": "Metros por segundo."
+  },
+  "actors": {
+    "agua": {
+      "description": "Lámina azul entre ambas costas, con pequeñas ondulaciones.",
+      "x_limits": [-9, 9],
+      "surface_y": -0.55
+    },
+    "oeste": {
+      "description": "Costa de salida. La calzada se prolonga hacia −X.",
+      "edge_x": -9,
+      "deck_y": 0,
+      "road_z_limits": [-1.5, 1.5]
+    },
+    "este": {
+      "description": "Costa de llegada. La calzada se prolonga hacia +X.",
+      "edge_x": 9,
+      "deck_y": 0,
+      "road_z_limits": [-1.5, 1.5]
+    },
+    "M1": {
+      "description": "Tramo móvil occidental.",
+      "size": [6, 0.6, 3],
+      "initial": [-6, -0.3, 9],
+      "docked": [-6, -0.3, 0]
+    },
+    "M2": {
+      "description": "Tramo móvil central.",
+      "size": [6, 0.6, 3],
+      "initial": [0, -0.3, -9],
+      "docked": [0, -0.3, 0]
+    },
+    "M3": {
+      "description": "Tramo móvil oriental.",
+      "size": [6, 0.6, 3],
+      "initial": [6, -0.3, 12],
+      "docked": [6, -0.3, 0]
+    },
+    "L1": {
+      "description": "Lente ámbar sobre el borde de M1.",
+      "parent": "M1",
+      "offset": [0, 1.3, 1.25],
+      "diameter": 0.22
+    },
+    "L2": {
+      "description": "Lente ámbar sobre el borde de M2.",
+      "parent": "M2",
+      "offset": [0, 1.3, 1.25],
+      "diameter": 0.22
+    },
+    "L3": {
+      "description": "Lente ámbar sobre el borde de M3.",
+      "parent": "M3",
+      "offset": [0, 1.3, 1.25],
+      "diameter": 0.22
+    },
+    "seguro": {
+      "description": "Pasador de acero en el margen de la costa oeste. Dos trazos blancos grabados, uno fijo y otro móvil, coinciden al cerrar.",
+      "size": [0.5, 0.12, 0.16],
+      "initial": [-9.35, 0.15, 1.25],
+      "closed": [-9.05, 0.15, 1.25]
+    },
+    "carro": {
+      "description": "Carro eléctrico de rescate con cuatro ruedas, camilla plegada y una manta naranja sujeta por cinchas.",
+      "size": [2.4, 1.4, 1.6],
+      "initial": [-11, 0, 0],
+      "final": [11, 0, 0]
+    }
+  },
+  "hard_rules": [
+    "Mantener la noche azul y las tres luces ámbar encendidas. Prescindir de diálogos, voz en off, rótulos y marcas comerciales.",
+    "Entre F0 y F575 ocultar el perímetro completo de cada tramo. Reservar la primera vista del puente entero para el primer fotograma de S09.",
+    "Desplazar cada módulo solo en Z, con arranque y frenada suaves. Las lentes mantienen su posición relativa sin cabeceo independiente. En F576 los tres centros llegan a z = 0 y permanecen allí.",
+    "La calzada unida ocupa x de −9 a 9 y z de −1.5 a 1.5. Las juntas están en x = −3 y x = 3. Las lentes quedan en y = 1 y z = 1.25, fuera de la huella del carro.",
+    "El primer cierre completo del seguro ocurre en F720. Mantener el carro quieto hasta ese instante y el pasador cerrado durante todo el cruce.",
+    "Conservar z = 0 para el carro. En S11, S12 y S13 observar desde +Z, con +X hacia la derecha. Mantener la velocidad y la fase de giro de las ruedas en los cortes."
+  ],
+  "beats": [
+    {"frame": 0, "shot": "S01", "event": "Primera luz sobre el agua. Los módulos están en sus posiciones iniciales."},
+    {"frame": 144, "shot": "S03", "event": "Comienza el desplazamiento de los tres tramos. M1 y M3 retroceden en Z mientras M2 avanza."},
+    {"frame": 432, "shot": "S07", "event": "Primer indicio del carro detenido en la costa oeste."},
+    {"frame": 576, "shot": "S09", "event": "Los tres tramos llegan juntos. El cenital revela el puente continuo de 18 m."},
+    {"frame": 648, "shot": "S10", "event": "El pasador empieza a entrar en M1."},
+    {"frame": 720, "shot": "S11", "event": "Primer fotograma con el seguro cerrado. El carro parte del reposo y acelera uniformemente.", "car_x": -11, "speed": 0},
+    {"frame": 744, "shot": "S11", "event": "Comienza la marcha a velocidad constante.", "car_x": -9.5, "speed": 3},
+    {"frame": 816, "shot": "S12", "event": "Corte en movimiento. El eje delantero ya ha pasado el centro del puente.", "car_x": -0.5, "speed": 3},
+    {"frame": 888, "shot": "S13", "event": "El morro alcanza la costa este y las ruedas traseras siguen en M3.", "car_x": 8.5, "speed": 3},
+    {"frame": 896, "shot": "S13", "event": "Comienza la frenada uniforme.", "car_x": 9.5, "speed": 3},
+    {"frame": 920, "shot": "S13", "event": "El carro queda por completo en la costa este. Mantener el encuadre hasta F959.", "car_x": 11, "speed": 0}
+  ],
+  "shots": [
+    {
+      "id": "S01", "start": 0, "end": 72,
+      "camera": "Desde [−6, 0.2, 15], cámara fija a ras del agua mirando hacia −Z. Primer plano de una lente y su reflejo.",
+      "action": "La luz permanece quieta. Una onda alarga la mancha ámbar hasta el borde inferior.",
+      "sound": "Agua contra metal y un golpe hueco lejano.",
+      "check": "Una sola lente nítida. El reflejo se rompe mientras la lente mantiene la altura. La cubierta queda oculta por el borde.",
+      "actors": ["agua", "M1", "L1"]
+    },
+    {
+      "id": "S02", "start": 72, "end": 144,
+      "camera": "Desde [0, 0.3, −4], breve deslizamiento hacia +X. Plano corto de L2 a contraluz del agua azul.",
+      "action": "Una gota resbala por la segunda lente y cae junto al soporte.",
+      "sound": "La gota cae en una pausa del oleaje. Se oye un relé bajo el agua.",
+      "check": "La gota atraviesa el brillo ámbar. El fondo no permite medir la distancia entre las dos luces.",
+      "actors": ["agua", "M2", "L2"]
+    },
+    {
+      "id": "S03", "start": 144, "end": 192,
+      "camera": "Desde [6, 0.15, 17], posición fija hacia −Z. Plano detalle del pie de L3 y la línea de agua.",
+      "action": "El borde se aparta de cámara. Una pequeña estela abre una cuña en el reflejo.",
+      "sound": "Arranque grave y roce breve de una guía.",
+      "check": "El pie y la lente se alejan juntos. El encuadre corta ambos extremos del borde visible.",
+      "actors": ["agua", "M3", "L3"]
+    },
+    {
+      "id": "S04", "start": 192, "end": 288,
+      "camera": "Desde [0, 1, 68], teleobjetivo fijo hacia −Z. Encuadre horizontal de las tres lentes con el borde inferior por encima de las cubiertas.",
+      "action": "El foco viaja desde la luz de la derecha hasta la del centro, todavía lejana.",
+      "sound": "Tres motores de tono ligeramente distinto se superponen.",
+      "check": "Se distinguen tres puntos ámbar y sus diferencias de foco. Ninguna unión entre plataformas es visible.",
+      "actors": ["L1", "L2", "L3"]
+    },
+    {
+      "id": "S05", "start": 288, "end": 360,
+      "camera": "A 2 m de L1 hacia +Z y a 0.25 m de altura, avance lento en −Z siguiendo el borde. Plano detalle del agua bajo la luz.",
+      "action": "Una hebra de espuma queda atrás mientras el soporte mantiene su rumbo.",
+      "sound": "Agua aspirada bajo la chapa y pulso regular del motor.",
+      "check": "La espuma deriva respecto al soporte. Solo asoma una franja estrecha de metal.",
+      "actors": ["agua", "M1", "L1"]
+    },
+    {
+      "id": "S06", "start": 360, "end": 432,
+      "camera": "Desde [0, 0.6, 4], cámara fija hacia −Z, plano corto frontal de L2 con la base fuera de cuadro.",
+      "action": "La lente central se acerca y crece en cuadro. El agua se acumula contra su borde de avance.",
+      "sound": "El zumbido sube de intensidad y la ola golpea el frente.",
+      "check": "La lente aumenta de tamaño sin desplazarse hacia los lados. Ninguna esquina del tramo entra en cuadro.",
+      "actors": ["agua", "M2", "L2"]
+    },
+    {
+      "id": "S07", "start": 432, "end": 480,
+      "camera": "Desde [−10.3, 0.4, 2.2], leve inclinación ascendente desde la rueda delantera hasta la cincha de la camilla. Plano detalle.",
+      "action": "La cincha vibra con el rumor del mecanismo. La rueda espera inmóvil.",
+      "sound": "Tintineo de la hebilla sobre el grave de los motores.",
+      "check": "Se reconocen el neumático y la manta naranja. El borde de la costa queda fuera del encuadre.",
+      "actors": ["oeste", "carro"]
+    },
+    {
+      "id": "S08", "start": 480, "end": 576,
+      "camera": "Desde [0, 1.3, 38], lento avance hacia −Z con teleobjetivo. Plano conjunto de las tres lentes, cortado por debajo de sus aros.",
+      "action": "Las tres luces entran poco a poco en el mismo plano de foco. El desplazamiento se frena.",
+      "sound": "Los motores bajan de tono. El agua queda en primer término.",
+      "check": "En F575 aún se ignora qué sostiene las luces. Las tres siguen visibles al cortar.",
+      "actors": ["L1", "L2", "L3"]
+    },
+    {
+      "id": "S09", "start": 576, "end": 648,
+      "camera": "Cenital fijo desde [0, 24, 0] hacia −Y, con −Z arriba y +X a la derecha. Plano general de 30 m de ancho que incluye las dos costas.",
+      "action": "Aparecen las tres cubiertas ya unidas, el carro a la izquierda y la calzada vacía a la derecha. El agua sigue corriendo junto al puente.",
+      "sound": "Tres golpes de tope casi al unísono, seguidos de agua y silencio de motores.",
+      "check": "Desde F576 se leen dos juntas, tres luces sobre un mismo margen y un camino continuo entre ambas costas. El carro sigue en tierra.",
+      "actors": ["agua", "oeste", "este", "M1", "M2", "M3", "L1", "L2", "L3", "carro", "seguro"]
+    },
+    {
+      "id": "S10", "start": 648, "end": 720,
+      "camera": "Desde [−9.2, 0.8, 2.3], cámara fija en picado hacia el margen occidental. Plano detalle del pasador y la ranura de M1.",
+      "action": "El acero avanza hacia +X. Los dos trazos blancos se aproximan y queda un último salto de cierre.",
+      "sound": "Raspado de acero y tensión del muelle. Reservar el golpe seco para el corte.",
+      "check": "En F719 todavía se ve separación entre los trazos. El pasador sigue abierto.",
+      "actors": ["oeste", "M1", "seguro"]
+    },
+    {
+      "id": "S11", "start": 720, "end": 816,
+      "camera": "Desde +Z, a 1 m del suelo, abrir desde el seguro cerrado hasta un lateral del carro. Desplazarse en +X más despacio que el vehículo y terminar con su centro al 45 % del ancho.",
+      "action": "Los trazos encajan. El carro arranca en la costa oeste, entra en M1 y alcanza M2.",
+      "sound": "Clic seco en F720, silbido eléctrico en ascenso y golpes cortos de neumáticos en las juntas.",
+      "check": "F720 muestra los trazos unidos. En F815 el centro del carro está en x = −0.625 m, se mueve hacia la derecha y se ve la cincha naranja.",
+      "actors": ["oeste", "seguro", "M1", "M2", "L1", "L2", "carro"]
+    },
+    {
+      "id": "S12", "start": 816, "end": 888,
+      "camera": "Desde +Z a 0.7 m de altura, plano lateral más corto. Iniciar con el centro del carro al 45 % del ancho y acompañarlo en +X dejando que gane pantalla hacia la derecha.",
+      "action": "La cincha pasa por detrás de la luz central. El carro recorre M2 y M3 sin cambiar de velocidad.",
+      "sound": "Continuar el tono eléctrico a través del corte. Dos golpes de rueda al cruzar la junta oriental.",
+      "check": "El centro pasa de x = −0.5 m en F816 a −0.375 m en F817. Las ruedas conservan el giro y la cincha avanza hacia la derecha.",
+      "actors": ["M2", "M3", "L2", "L3", "carro", "este"]
+    },
+    {
+      "id": "S13", "start": 888, "end": 960,
+      "camera": "Desde [9, 3, 13], plano general fijo hacia −Z y ligeramente hacia abajo. Encuadrar el extremo oriental, la última luz y la zona de parada.",
+      "action": "El carro empieza a frenar. Las ruedas traseras abandonan el puente y el carro se detiene en tierra. El último reflejo ámbar tiembla en el agua.",
+      "sound": "El rodar cambia de metal a firme. El motor se apaga y regresa el golpe de agua del inicio.",
+      "check": "Desde F920 la trasera queda en x = 9.8 m. Hasta F959 solo se mueven el agua y su reflejo.",
+      "actors": ["agua", "M3", "L3", "este", "carro"]
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "shot": "puerto-01",
+  "fps": 24,
+  "frames": 120,
+  "camera_end_cm": 200,
+  "candidate_ends_cm": [
+    250,
+    300,
+    350,
+    400,
+    450,
+    500,
+    550,
+    600,
+    650,
+    700,
+    800
+  ],
+  "keep_hidden_until": 24,
+  "max_visible_before_pct": 5,
+  "show_from": 73,
+  "min_visible_pct": 90,
+  "min_screen_pct": 3
+}

@@ -1,0 +1,98 @@
+mod lab;
+mod planner;
+mod render;
+mod scene;
+#[cfg(test)]
+mod tests;
+use planner::{Brief, Patch};
+use serde_json::json;
+use std::error::Error;
+use std::fs;
+use std::io::{self, Write};
+
+fn emit(value: impl serde::Serialize) -> Result<(), Box<dyn Error>> {
+    serde_json::to_writer_pretty(io::stdout().lock(), &value)?;
+    println!();
+    Ok(())
+}
+
+fn run() -> Result<bool, Box<dyn Error>> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let command = args.first().map_or("help", String::as_str);
+    if command == "schema" {
+        emit(json!({"brief":schemars::schema_for!(Brief),"patch":schemars::schema_for!(Patch)}))?;
+        return Ok(true);
+    }
+    if matches!(command, "help" | "--help" | "-h") {
+        println!(
+            "saiakera schema | inspect ESCENA | plan ESCENA | check ESCENA PARCHE | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html"
+        );
+        return Ok(true);
+    }
+    let b: Brief = serde_json::from_slice(&fs::read(args.get(1).ok_or("Falta la escena")?)?)?;
+    b.validate()?;
+    match (command, args.len()) {
+        ("inspect", 2) => {
+            let result = b.evaluate(b.camera_end_cm);
+            emit(json!({"base_revision":b.revision(),"evaluation":result}))?;
+            return Ok(result.passed);
+        }
+        ("plan", 2) => {
+            let plan = b.plan();
+            emit(&plan)?;
+            return Ok(plan.status != "unsatisfied");
+        }
+        ("check", 3) => {
+            let p: Patch = serde_json::from_slice(&fs::read(&args[2])?)?;
+            let result = b.check(&p)?;
+            emit(&result)?;
+            return Ok(result.passed);
+        }
+        ("still", 3 | 4) => {
+            let frame = args[2].parse::<u16>()?;
+            if frame >= b.frames {
+                return Err("Fotograma fuera del plano".into());
+            }
+            // Permite ver el fallo incluso si la alternativa no cumple los umbrales.
+            let end = if let Some(path) = args.get(3) {
+                let p: Patch = serde_json::from_slice(&fs::read(path)?)?;
+                b.check(&p)?.end_cm
+            } else {
+                b.camera_end_cm
+            };
+            io::stdout()
+                .lock()
+                .write_all(&render::jpeg(&b.view(frame, end))?)?;
+        }
+        ("rgb", 2 | 3) => {
+            let end = if let Some(path) = args.get(2) {
+                let p: Patch = serde_json::from_slice(&fs::read(path)?)?;
+                let e = b.check(&p)?;
+                if !e.passed {
+                    return Err("El parche incumple las reglas".into());
+                }
+                e.end_cm
+            } else {
+                b.camera_end_cm
+            };
+            let mut out = io::stdout().lock();
+            for f in 0..b.frames {
+                out.write_all(&render::rgb(&b.view(f, end)))?;
+            }
+        }
+        ("lab", 3) => lab::write(&b, &args[2])?,
+        _ => return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into()),
+    }
+    Ok(true)
+}
+
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(true) => std::process::ExitCode::SUCCESS,
+        Ok(false) => std::process::ExitCode::from(2),
+        Err(e) => {
+            eprintln!("{}", json!({"error":e.to_string()}));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
