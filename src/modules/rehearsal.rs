@@ -6,7 +6,6 @@
 //! one SAI-013 camera per shot. When generating, each output frame
 //! resolves into its world frame, is sampled with `rough_resolve` + `camera_at` and drawn with `draw_with`: the world
 //! does not restart at cuts, only the camera changes.
-//! se reinicia en los cortes, solo cambia la cámara.
 //!
 //! `guide` does not serve for this: its source is Puerto (`Film`/`Brief`
 //! rendered with `render::View`) and it offers no API to inject
@@ -294,18 +293,18 @@ impl Rehearsal {
                 "pelicula.frame_rate",
             ));
         }
-        let mut declaradas: BTreeSet<&str> = BTreeSet::new();
-        for (i, plano) in self.cameras.iter().enumerate() {
-            if !declaradas.insert(plano.id.as_str()) {
+        let mut declared_ids: BTreeSet<&str> = BTreeSet::new();
+        for (i, shot_cam) in self.cameras.iter().enumerate() {
+            if !declared_ids.insert(shot_cam.id.as_str()) {
                 return Err(SceneError::with_path(
                     DUPLICATE_ID,
-                    format!("Camera of shot {} is duplicated", plano.id),
+                    format!("Camera of shot {} is duplicated", shot_cam.id),
                     format!("camaras[{i}].id"),
                 ));
             }
         }
         for shot in &self.film.shots {
-            if !declaradas.contains(shot.id.as_str()) {
+            if !declared_ids.contains(shot.id.as_str()) {
                 return Err(SceneError::with_path(
                     INVALID_SCENE,
                     format!("Shot {} declares no camera in the rehearsal", shot.id),
@@ -313,16 +312,16 @@ impl Rehearsal {
                 ));
             }
         }
-        for plano in &self.cameras {
-            if !self.film.shots.iter().any(|s| s.id == plano.id) {
+        for shot_cam in &self.cameras {
+            if !self.film.shots.iter().any(|s| s.id == shot_cam.id) {
                 let i = self
                     .cameras
                     .iter()
-                    .position(|p| p.id == plano.id)
+                    .position(|p| p.id == shot_cam.id)
                     .expect("declared shot");
                 return Err(SceneError::with_path(
                     INVALID_SCENE,
-                    format!("Camera {} corresponds to no montage shot", plano.id),
+                    format!("Camera {} corresponds to no montage shot", shot_cam.id),
                     format!("camaras[{i}].id"),
                 ));
             }
@@ -333,16 +332,16 @@ impl Rehearsal {
             .iter()
             .map(|inst| inst.id.as_str())
             .collect();
-        for (i, plano) in self.cameras.iter().enumerate() {
+        for (i, shot_cam) in self.cameras.iter().enumerate() {
             let shot = self
                 .film
                 .shots
                 .iter()
-                .find(|s| s.id == plano.id)
+                .find(|s| s.id == shot_cam.id)
                 .expect("coverage checked above");
             self.validate_camera(
                 i,
-                plano,
+                shot_cam,
                 shot.world_origin,
                 shot.end - shot.start,
                 &scene_ids,
@@ -368,13 +367,13 @@ impl Rehearsal {
     fn validate_camera(
         &self,
         i: usize,
-        plano: &ShotCamera,
+        shot_cam: &ShotCamera,
         world_origin: u32,
         frames: u32,
         scene_ids: &BTreeSet<&str>,
     ) -> Result<(), SceneError> {
         let base = format!("camaras[{i}].camera");
-        let cam = &plano.camera;
+        let cam = &shot_cam.camera;
         if !(1.0..=120.0).contains(&cam.fov_deg) {
             return Err(SceneError::with_path(
                 INVALID_DIMENSION,
@@ -442,13 +441,13 @@ impl Rehearsal {
         }
         let ultimo = world_origin + frames - 1;
         for (frame, u) in [(world_origin, 0.0f32), (ultimo, 1.0f32)] {
-            let resueltas = resolve_at(&self.scene, frame);
+            let resolved = resolve_at(&self.scene, frame);
             let mut ojos: Vec<([f32; 3], &str)> = vec![(cam.eye, "eye")];
             if let Some(fin) = cam.eye_end {
                 ojos.push((fin, "eye_end"));
             }
             for (ojo, field) in &ojos {
-                if let Some(id) = camera_inside_solid(glam::Vec3::from_array(*ojo), &resueltas) {
+                if let Some(id) = camera_inside_solid(glam::Vec3::from_array(*ojo), &resolved) {
                     return Err(SceneError::with_path(
                         CAMERA_INSIDE_SOLID,
                         format!("The camera is inside {id} at frame {frame}"),
@@ -456,14 +455,14 @@ impl Rehearsal {
                     ));
                 }
             }
-            camera_at(cam, &resueltas, u)
+            camera_at(cam, &resolved, u)
                 .map_err(|e| SceneError::with_path(e.code, e.message, base.clone()))?;
         }
         Ok(())
     }
 
     /// Declared camera for a montage shot.
-    fn camara_de(&self, id: &str) -> &Camera {
+    fn camera_of(&self, id: &str) -> &Camera {
         self.cameras
             .iter()
             .find(|p| p.id == id)
@@ -565,14 +564,14 @@ fn codec_info() -> CodecInfo {
 fn cut_sample(
     frame: u32,
     p: &crate::film::Placement,
-    resueltas: &[Resolved],
-    camara: &super::ResolvedCamera,
+    resolved: &[Resolved],
+    camera: &super::ResolvedCamera,
     subject: &str,
-    medida: &super::Measurement,
+    measure: &super::Measurement,
 ) -> CutSample {
-    let world = resueltas.iter().find(|r| r.id == subject).map(|r| r.world);
+    let world = resolved.iter().find(|r| r.id == subject).map(|r| r.world);
     let projected = world
-        .and_then(|p| camara.project(p))
+        .and_then(|p| camera.project(p))
         .map(|(x_px, y_px)| ScreenPosition { x_px, y_px });
     let center_visible = projected.is_some_and(|p| {
         if !(p.x_px >= 0.0 && p.x_px < W as f32 && p.y_px >= 0.0 && p.y_px < H as f32) {
@@ -580,10 +579,10 @@ fn cut_sample(
         }
         let px = (p.x_px.floor() as usize).min(W - 1);
         let py = (p.y_px.floor() as usize).min(H - 1);
-        let rayo = camara.ray(px, py);
+        let ray = camera.ray(px, py);
         let mut primero: Option<(f32, &str)> = None;
-        for r in resueltas {
-            if let Some((t, _)) = impact(r, camara.eye, rayo)
+        for r in resolved {
+            if let Some((t, _)) = impact(r, camera.eye, ray)
                 && primero.is_none_or(|(mejor, _)| t < mejor)
             {
                 primero = Some((t, r.id.as_str()));
@@ -599,8 +598,8 @@ fn cut_sample(
         camera_end_cm: p.shot.camera_end_cm,
         projected,
         center_visible,
-        isolated_px: medida.isolated_px,
-        visible_px: medida.visible_px,
+        isolated_px: measure.isolated_px,
+        visible_px: measure.visible_px,
     }
 }
 
@@ -684,12 +683,12 @@ fn encode(
         } else {
             p.local_frame as f32 / (len - 1) as f32
         };
-        let resueltas = resolve_at(&doc.scene, p.world_frame);
-        let camara = camera_at(doc.camara_de(&p.shot.id), &resueltas, u)?;
+        let resolved = resolve_at(&doc.scene, p.world_frame);
+        let camera = camera_at(doc.camera_of(&p.shot.id), &resolved, u)?;
         let mut ap = *apariencia;
         ap.instante = apariencia.instante + p.world_frame as f32 / fps as f32;
-        let (imagen, medida, _) =
-            draw_with(&resueltas, &camara, &doc.scene.road, subject, &ap, false);
+        let (imagen, measure, _) =
+            draw_with(&resolved, &camera, &doc.scene.road, subject, &ap, false);
         if let Err(e) = stdin.write_all(&imagen) {
             drop(stdin);
             let _ = child.kill();
@@ -719,20 +718,20 @@ fn encode(
         if boundary.contains(&frame) {
             cortes_muestra.insert(
                 frame,
-                cut_sample(frame, &p, &resueltas, &camara, subject, &medida),
+                cut_sample(frame, &p, &resolved, &camera, subject, &measure),
             );
         }
         if samples.contains(&frame) {
-            let subject_px = resueltas
+            let subject_px = resolved
                 .iter()
                 .find(|r| r.id == subject)
-                .and_then(|r| camara.project(r.world))
+                .and_then(|r| camera.project(r.world))
                 .map(|(x, y)| [x, y]);
             key_samples.push(KeySample {
                 frame,
                 shot: p.shot.id.to_string(),
                 world_frame: p.world_frame,
-                positions: resueltas
+                positions: resolved
                     .iter()
                     .map(|r| SamplePosition {
                         id: r.id.clone(),
@@ -873,7 +872,7 @@ fn generate_with_program(
         .shots
         .iter()
         .map(|s| {
-            let plano = doc
+            let shot_cam = doc
                 .cameras
                 .iter()
                 .find(|p| p.id == s.id)
@@ -885,8 +884,8 @@ fn generate_with_program(
                 frames: s.end - s.start,
                 world_origin: s.world_origin,
                 world_end: s.world_origin + (s.end - s.start),
-                mode: plano.camera.mode.name().to_string(),
-                note: plano.note.clone(),
+                mode: shot_cam.camera.mode.name().to_string(),
+                note: shot_cam.note.clone(),
             }
         })
         .collect();
@@ -906,8 +905,8 @@ fn generate_with_program(
             .shots
             .iter()
             .map(|s| {
-                let cam = doc.camara_de(&s.id);
-                let plano = doc
+                let cam = doc.camera_of(&s.id);
+                let shot_cam = doc
                     .cameras
                     .iter()
                     .find(|p| p.id == s.id)
@@ -926,7 +925,7 @@ fn generate_with_program(
                     target: cam.target,
                     up: cam.up,
                     fov_deg: cam.fov_deg,
-                    note: plano.note.clone(),
+                    note: shot_cam.note.clone(),
                 }
             })
             .collect(),
@@ -943,8 +942,7 @@ fn generate_with_program(
              escena.subject."
                 .to_string(),
             "Cut and sample measures come from the pre-codec \
-             geometry; decoded video is not used to measure. \
-             for measuring."
+             geometry; decoded video is not used to measure."
                 .to_string(),
         ],
     };
@@ -1082,7 +1080,7 @@ mod tests {
     }
 
     /// Subject center projected in an output frame of the document.
-    fn pantalla(doc: &Rehearsal, frame: u32) -> Option<(f32, f32)> {
+    fn screen_point(doc: &Rehearsal, frame: u32) -> Option<(f32, f32)> {
         let p = doc.film.locate(frame).unwrap();
         let len = p.shot.end - p.shot.start;
         let u = if len <= 1 {
@@ -1090,13 +1088,13 @@ mod tests {
         } else {
             p.local_frame as f32 / (len - 1) as f32
         };
-        let resueltas = resolve_at(&doc.scene, p.world_frame);
-        let camara = camera_at(doc.camara_de(&p.shot.id), &resueltas, u).unwrap();
-        let subject = resueltas
+        let resolved = resolve_at(&doc.scene, p.world_frame);
+        let camera = camera_at(doc.camera_of(&p.shot.id), &resolved, u).unwrap();
+        let subject = resolved
             .iter()
             .find(|r| r.id == doc.scene.subject)
             .expect("resolved subject");
-        camara.project(subject.world)
+        camera.project(subject.world)
     }
 
     #[test]
@@ -1144,18 +1142,18 @@ mod tests {
             // Screen direction checks the same without encoding.
             let mut doc = mini();
             doc.cameras[1].camera.eye = [0.0, 1.0, -8.0];
-            let en_a = pantalla(&doc, 2).unwrap().0 < pantalla(&doc, 3).unwrap().0;
-            let en_b = pantalla(&doc, 4).unwrap().0 > pantalla(&doc, 5).unwrap().0;
+            let en_a = screen_point(&doc, 2).unwrap().0 < screen_point(&doc, 3).unwrap().0;
+            let en_b = screen_point(&doc, 4).unwrap().0 > screen_point(&doc, 5).unwrap().0;
             assert!(
                 en_a && en_b,
-                "A debe ir a la derecha y B invertido a la izquierda"
+                "A debe ir a la derecha y B inverted a la izquierda"
             );
             return;
         }
         let mut doc = mini();
         doc.cameras[1].camera.eye = [0.0, 1.0, -8.0];
-        let dir = tmpdir("invertido");
-        let destination = dir.join("invertido.mp4");
+        let dir = tmpdir("inverted");
+        let destination = dir.join("inverted.mp4");
         let report = generate_with_program(
             &doc,
             destination.to_str().unwrap(),
@@ -1289,10 +1287,10 @@ mod tests {
         // At F576 the three modules and the cart fall inside the overhead.
         for id in ["M1", "M2", "M3", "carro"] {
             let p = doc.film.locate(576).unwrap();
-            let resueltas = resolve_at(&doc.scene, p.world_frame);
-            let camara = camera_at(doc.camara_de("S09"), &resueltas, 0.0).unwrap();
-            let centro = resueltas.iter().find(|r| r.id == id).unwrap().world;
-            let (px, py) = camara.project(centro).expect("centro ante la cámara");
+            let resolved = resolve_at(&doc.scene, p.world_frame);
+            let camera = camera_at(doc.camera_of("S09"), &resolved, 0.0).unwrap();
+            let center = resolved.iter().find(|r| r.id == id).unwrap().world;
+            let (px, py) = camera.project(center).expect("center before the camera");
             assert!(
                 (0.0..W as f32).contains(&px) && (0.0..H as f32).contains(&py),
                 "{id} dentro del cenital en F576: ({px}, {py})"
@@ -1310,25 +1308,26 @@ mod tests {
         }
         // AC3 (screen): the center advances rightward inside S11 and
         // inside S12; inverting only S12 sends it leftward.
-        let dx_s11 = pantalla(&doc, 815).unwrap().0 - pantalla(&doc, 814).unwrap().0;
-        let dx_s12 = pantalla(&doc, 817).unwrap().0 - pantalla(&doc, 816).unwrap().0;
+        let dx_s11 = screen_point(&doc, 815).unwrap().0 - screen_point(&doc, 814).unwrap().0;
+        let dx_s12 = screen_point(&doc, 817).unwrap().0 - screen_point(&doc, 816).unwrap().0;
         assert!(dx_s11 > 0.25, "S11 derecha en F815: {dx_s11}");
         assert!(dx_s12 > 0.25, "S12 derecha en F816: {dx_s12}");
-        let mut invertido = doc.clone();
-        for plano in invertido.cameras.iter_mut().filter(|p| p.id == "S12") {
-            plano.camera.eye[2] = -11.0;
-            if let Some(fin) = plano.camera.eye_end.as_mut() {
+        let mut inverted = doc.clone();
+        for shot_cam in inverted.cameras.iter_mut().filter(|p| p.id == "S12") {
+            shot_cam.camera.eye[2] = -11.0;
+            if let Some(fin) = shot_cam.camera.eye_end.as_mut() {
                 fin[2] = -11.0;
             }
         }
-        let dx_inv = pantalla(&invertido, 817).unwrap().0 - pantalla(&invertido, 816).unwrap().0;
+        let dx_inv =
+            screen_point(&inverted, 817).unwrap().0 - screen_point(&inverted, 816).unwrap().0;
         assert!(dx_inv < -0.25, "S12 invertida a la izquierda: {dx_inv}");
         // The cart is also seen (not cropped) on both sides of the cut.
         for frame in [815u32, 816] {
-            let (px, py) = pantalla(&doc, frame).expect("carro ante la cámara");
+            let (px, py) = screen_point(&doc, frame).expect("cart before the camera");
             assert!(
                 (0.0..W as f32).contains(&px) && (0.0..H as f32).contains(&py),
-                "carro en pantalla en F{frame}: ({px}, {py})"
+                "carro en screen_point en F{frame}: ({px}, {py})"
             );
         }
     }
@@ -1346,11 +1345,11 @@ mod tests {
             let p = doc.film.locate(frame).unwrap();
             let len = p.shot.end - p.shot.start;
             let u = p.local_frame as f32 / (len - 1) as f32;
-            let resueltas = resolve_at(&doc.scene, p.world_frame);
-            let camara = camera_at(doc.camara_de(&p.shot.id), &resueltas, u).unwrap();
+            let resolved = resolve_at(&doc.scene, p.world_frame);
+            let camera = camera_at(doc.camera_of(&p.shot.id), &resolved, u).unwrap();
             let (imagen, _, _) = draw_with(
-                &resueltas,
-                &camara,
+                &resolved,
+                &camera,
                 &doc.scene.road,
                 &doc.scene.subject,
                 &Apariencia::sin_efectos(),
