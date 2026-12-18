@@ -653,6 +653,7 @@ mod tests {
         let f = film();
         // El plano A es una escena v1 de 60 fotogramas con la misma cámara.
         let b = Brief {
+            preference: None,
             version: 1,
             shot: "puerto-01".into(),
             fps: 24,

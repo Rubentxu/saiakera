@@ -8,7 +8,11 @@
   "failed_frames": 1,
   "hidden_max_pct": 0.0,
   "reveal_min_pct": 88.78865979381443,
+  "reveal_min_pct_frame": 72,
   "reveal_min_screen_pct": 4.415294924554184,
+  "reveal_min_screen_pct_frame": 117,
+  "margin_frames": 0,
+  "viable_from": 73,
   "first_failure_occlusion": {
     "by": "pier",
     "depth_cm": 549,

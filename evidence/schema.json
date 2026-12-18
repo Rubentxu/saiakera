@@ -1,5 +1,22 @@
 {
   "brief": {
+    "$defs": {
+      "Preference": {
+        "description": "Preferencia que la dirección declara al elegir entre candidatas válidas.",
+        "oneOf": [
+          {
+            "const": "minimal_travel",
+            "description": "Recorrido mínimo: la candidata válida más cercana al final original.",
+            "type": "string"
+          },
+          {
+            "const": "one_frame_margin",
+            "description": "Margen de un fotograma: la candidata válida que conserva la revelación\naunque la revelación se adelante un fotograma.",
+            "type": "string"
+          }
+        ]
+      }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "properties": {
@@ -54,6 +71,17 @@
         "maximum": 255,
         "minimum": 0,
         "type": "integer"
+      },
+      "preference": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Preference"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Preferencia de selección entre las candidatas válidas. Si no se declara,\nse aplica el desempate v1: la válida más cercana al final original."
       },
       "shot": {
         "type": "string"
@@ -298,6 +326,92 @@
       "error"
     ],
     "title": "ErrorResponse",
+    "type": "object"
+  },
+  "film": {
+    "$defs": {
+      "Shot": {
+        "additionalProperties": false,
+        "description": "Un plano del montaje.",
+        "properties": {
+          "camera_end_cm": {
+            "description": "Recorrido final de la cámara del plano, en centímetros.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "end": {
+            "description": "Último fotograma del plano en el montaje, exclusivo.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "description": "Identificador único del plano.",
+            "type": "string"
+          },
+          "start": {
+            "description": "Primer fotograma del plano en el montaje.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "world_origin": {
+            "description": "Fotograma del mundo en el que arranca el plano.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "start",
+          "end",
+          "world_origin",
+          "camera_end_cm"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Una película: planos en orden sobre un mundo compartido.",
+    "properties": {
+      "film": {
+        "description": "Identificador de la película.",
+        "type": "string"
+      },
+      "fps": {
+        "description": "Fotogramas por segundo del montaje.",
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "shots": {
+        "description": "Planos del montaje, en orden de salida.",
+        "items": {
+          "$ref": "#/$defs/Shot"
+        },
+        "type": "array"
+      },
+      "version": {
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "version",
+      "film",
+      "fps",
+      "shots"
+    ],
+    "title": "Film",
     "type": "object"
   },
   "patch": {

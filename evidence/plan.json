@@ -1,6 +1,7 @@
 {
-  "base_revision": "7b8aca27d036ebc31fa073daf957c01b77558669628185eae74282be84d7e05d",
+  "base_revision": "ad81c2445b976786d93d084427a6e4d5e9c04253d52e7b1e72b83e6756ba24fc",
   "status": "proposed",
+  "preference": null,
   "candidates": [
     {
       "end_cm": 200,
@@ -12,7 +13,11 @@
       ],
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 14.358873350403782,
+      "reveal_min_pct_frame": 72,
       "reveal_min_screen_pct": 0.78125,
+      "reveal_min_screen_pct_frame": 72,
+      "margin_frames": 0,
+      "viable_from": null,
       "first_failure_occlusion": {
         "by": "pier",
         "depth_cm": 466,
@@ -29,7 +34,11 @@
       ],
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 26.93606036536934,
+      "reveal_min_pct_frame": 72,
       "reveal_min_screen_pct": 1.4537251371742113,
+      "reveal_min_screen_pct_frame": 72,
+      "margin_frames": 0,
+      "viable_from": null,
       "first_failure_occlusion": {
         "by": "pier",
         "depth_cm": 470,
@@ -46,7 +55,11 @@
       ],
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 39.847128633209294,
+      "reveal_min_pct_frame": 72,
       "reveal_min_screen_pct": 2.1229852537722906,
+      "reveal_min_screen_pct_frame": 72,
+      "margin_frames": 0,
+      "viable_from": null,
       "first_failure_occlusion": {
         "by": "pier",
         "depth_cm": 475,
@@ -63,7 +76,11 @@
       ],
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 53.41488277268094,
+      "reveal_min_pct_frame": 72,
       "reveal_min_screen_pct": 2.80778463648834,
+      "reveal_min_screen_pct_frame": 72,
+      "margin_frames": 0,
+      "viable_from": 103,
       "first_failure_occlusion": {
         "by": "pier",
         "depth_cm": 483,
@@ -80,7 +97,11 @@
       ],
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 67.02568351284175,
+      "reveal_min_pct_frame": 72,
       "reveal_min_screen_pct": 3.467935528120713,
+      "reveal_min_screen_pct_frame": 72,
+      "margin_frames": 0,
+      "viable_from": 88,
       "first_failure_occlusion": {
         "by": "pier",
         "depth_cm": 493,
@@ -97,7 +118,11 @@
       ],
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 78.94903117101937,
+      "reveal_min_pct_frame": 72,
       "reveal_min_screen_pct": 4.0171682098765435,
+      "reveal_min_screen_pct_frame": 72,
+      "margin_frames": 0,
+      "viable_from": 79,
       "first_failure_occlusion": {
         "by": "pier",
         "depth_cm": 505,
@@ -114,7 +139,11 @@
       ],
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 88.78865979381443,
+      "reveal_min_pct_frame": 72,
       "reveal_min_screen_pct": 4.415294924554184,
+      "reveal_min_screen_pct_frame": 117,
+      "margin_frames": 0,
+      "viable_from": 73,
       "first_failure_occlusion": {
         "by": "pier",
         "depth_cm": 549,
@@ -128,7 +157,11 @@
       "first_failure": null,
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 96.69728783902012,
+      "reveal_min_pct_frame": 72,
       "reveal_min_screen_pct": 4.235253772290809,
+      "reveal_min_screen_pct_frame": 118,
+      "margin_frames": 4,
+      "viable_from": null,
       "first_failure_occlusion": null
     },
     {
@@ -138,7 +171,11 @@
       "first_failure": null,
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 100.0,
+      "reveal_min_pct_frame": 72,
       "reveal_min_screen_pct": 4.051997599451303,
+      "reveal_min_screen_pct_frame": 119,
+      "margin_frames": 8,
+      "viable_from": null,
       "first_failure_occlusion": null
     },
     {
@@ -148,7 +185,11 @@
       "first_failure": null,
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 100.0,
+      "reveal_min_pct_frame": 72,
       "reveal_min_screen_pct": 3.874099794238683,
+      "reveal_min_screen_pct_frame": 118,
+      "margin_frames": 11,
+      "viable_from": null,
       "first_failure_occlusion": null
     },
     {
@@ -158,7 +199,11 @@
       "first_failure": null,
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 100.0,
+      "reveal_min_pct_frame": 72,
       "reveal_min_screen_pct": 3.6972736625514404,
+      "reveal_min_screen_pct_frame": 117,
+      "margin_frames": 14,
+      "viable_from": null,
       "first_failure_occlusion": null
     },
     {
@@ -168,14 +213,19 @@
       "first_failure": null,
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 100.0,
+      "reveal_min_pct_frame": 72,
       "reveal_min_screen_pct": 3.3575531550068587,
+      "reveal_min_screen_pct_frame": 117,
+      "margin_frames": 19,
+      "viable_from": null,
       "first_failure_occlusion": null
     }
   ],
   "patch": {
     "op": "set_camera_end",
     "shot": "puerto-01",
-    "base_revision": "7b8aca27d036ebc31fa073daf957c01b77558669628185eae74282be84d7e05d",
+    "base_revision": "ad81c2445b976786d93d084427a6e4d5e9c04253d52e7b1e72b83e6756ba24fc",
     "end_cm": 550
-  }
+  },
+  "failure": null
 }

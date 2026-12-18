@@ -93,6 +93,7 @@ bin=./target/release/saiakera
 - `fine.json` permite extremos entre 500 y 520 cm en pasos de 1 cm, más el original. Mantiene el plazo. La cámara válida más próxima de este conjunto termina a 506 cm.
 - `late.json` es otra decisión editorial. Permite mostrar la sonda desde F73 en vez de F72. Sirve un recorrido de 500 cm. Las tres revisiones son incompatibles por diseño.
 - `valida.json`, `agotada.json` y `temprana.json` son escenas de ensayo del visor: una toma que ya cumple todas las reglas, una búsqueda agotada por el mínimo de pantalla al 100 % y una toma que falla antes de su plazo de revelación.
+- `margen.json` enfrenta tres finales de cámara (500, 506 y 550 cm) con el plazo en F72. Sin preferencia el planificador elige 506 cm, el cambio mínimo; con `"preference": "one_frame_margin"` en la escena elige 550 cm, que conserva la revelación si el plazo se adelanta un fotograma. La preferencia es un campo opcional del documento de escena y su ausencia conserva el desempate anterior. El plan informa del peor valor de cada candidata, del fotograma donde ocurre y de los fotogramas de margen disponibles, y señala desde qué fotograma sería viable una alternativa que hoy falla.
 - `evidence/` incluye los informes generados, el esquema, mediciones, tres JPEG y un MP4 sin audio. El visor se genera con `lab`.
 
 Para generar un parche nuevo con jq y exportar la guía de este ejemplo con FFmpeg, usa la frecuencia declarada en la escena.
@@ -114,6 +115,6 @@ scene=examples/puerto.json
 
 ## Alcance
 
-La geometría está definida en Rust para esta escena. El JSON modifica duración, frecuencia, límites y candidatos. No admite todavía actores arbitrarios, edición multipista, interpretación directa de texto, GPU, gestión de créditos, MCP o generación externa. El análisis compara rayos contra una esfera y un pilar opaco; en cada rayo manda el objeto más cercano bajo una convención de empate explícita, y el informe nombra el obstáculo y su profundidad. No evalúa oclusiones de geometría genérica, reflejos ni intención artística.
+La geometría está definida en Rust para esta escena. El JSON modifica duración, frecuencia, límites y candidatos. El montaje de dos planos con un reloj de mundo común vive en la entrada `film`, descrita en «Montaje de dos vistas»; todavía no admite actores arbitrarios, más de dos planos, interpretación directa de texto, GPU, gestión de créditos, MCP o generación externa. El análisis compara rayos contra una esfera y un pilar opaco; en cada rayo manda el objeto más cercano bajo una convención de empate explícita, y el informe nombra el obstáculo y su profundidad. No evalúa oclusiones de geometría genérica, reflejos ni intención artística.
 
-Se han probado veintinueve casos con `cargo test --release --locked` y se ha ejecutado Clippy con advertencias tratadas como errores. El test de barrido completo se omite en modo debug. La reproducibilidad bit a bit entre arquitecturas distintas queda fuera del alcance.
+Se han probado treinta y dos casos con `cargo test --release --locked` y se ha ejecutado Clippy con advertencias tratadas como errores. El test de barrido completo se omite en modo debug. La reproducibilidad bit a bit entre arquitecturas distintas queda fuera del alcance.

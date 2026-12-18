@@ -1,5 +1,5 @@
 {
-  "base_revision": "7b8aca27d036ebc31fa073daf957c01b77558669628185eae74282be84d7e05d",
+  "base_revision": "ad81c2445b976786d93d084427a6e4d5e9c04253d52e7b1e72b83e6756ba24fc",
   "evaluation": {
     "end_cm": 200,
     "failed_frames": 48,
@@ -13,11 +13,14 @@
       "px": 8696
     },
     "hidden_max_pct": 0.0,
+    "margin_frames": 0,
     "occluder": "pier",
     "occluder_px": 1058219,
     "passed": false,
     "reveal_min_pct": 14.358873350403782,
+    "reveal_min_pct_frame": 72,
     "reveal_min_screen_pct": 0.78125,
+    "reveal_min_screen_pct_frame": 72,
     "samples": [
       {
         "clipped": false,
@@ -1459,6 +1462,7 @@
         },
         "visible_px": 4184
       }
-    ]
+    ],
+    "viable_from": null
   }
 }
