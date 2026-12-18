@@ -53,3 +53,7 @@ cargo run --release --locked --example cinematic_project -- --context docs/examp
 ```
 
 A null definition means unresolved, not permission to invent it. The projection is not a validation result. Compose with the existing three-path command and then rehearse. Try changing a camera reference rather than duplicating its definition. Narrative state remains unknown. Runtime NOT_RUN.
+
+## Advanced lab: narrative continuity
+
+[06 — Continuidad narrativa](06-narrative-continuity/README.md) (25 minutos adicionales). Compare declared identity, wardrobe and inventory across scenes. This is separate from visual validation.
