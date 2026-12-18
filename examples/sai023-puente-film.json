@@ -1,0 +1,24 @@
+{
+  "film": "puente-sai023",
+  "version": 1,
+  "subject": "probe",
+  "fps": 24,
+  "frame_rate": { "denominator": 1001, "numerator": 24000 },
+  "events": [
+    { "subject": "probe", "at": 72, "clock": "world", "id": "mundo-72" },
+    { "shot": "camara-puente-b", "subject": "probe", "at": 60, "clock": "montage", "id": "montaje-60" }
+  ],
+  "rules": {
+    "min_screen_pct": 3,
+    "min_visible_pct": 90,
+    "show_from": 72,
+    "max_visible_before_pct": 5,
+    "keep_hidden_until": 24,
+    "clock": "world"
+  },
+  "shots": [
+    { "camera_end_cm": 200, "world_origin": 0, "end": 60, "start": 0, "id": "camara-puente-a" },
+    { "camera_end_cm": 400, "world_origin": 30, "end": 120, "start": 60, "id": "camara-puente-b" },
+    { "camera_end_cm": 550, "world_origin": 90, "end": 180, "start": 120, "id": "camara-puente-c" }
+  ]
+}
