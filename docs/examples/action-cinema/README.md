@@ -1,6 +1,6 @@
 # Saiakera Film Academy — Action Cinema
 
-Nueve lecciones con ejercicios originales inspirados en técnicas de Matrix, sin recursos de la película. Empieza por Puerto, luego tiempo, continuidad, tensión y persecución abstracta. Cada carpeta tiene guía, entrada editable y solución candidata. Requiere Saiakera instalado y FFmpeg/FFprobe para vídeo. Ejecuta desde la raíz; usa destinos nuevos. No se incluyen vídeos generados ni se acredita ejecución: NOT_RUN. Los ejercicios 02–05 usan el contrato de rehearsal observado en examples/el-paso-ensayo.json; no son recreaciones fotorrealistas ni certifican percepción humana. No requieren IA ni servicios externos.
+Nueve lecciones con ejercicios originales inspirados en técnicas de Matrix, sin recursos de la película. Empieza por Puerto, luego tiempo, continuidad, tensión y persecución abstracta. Cada carpeta tiene guía, entrada editable y solución candidata. Requiere Saiakera instalado y FFmpeg/FFprobe para vídeo. Ejecuta desde la raíz; usa destinos nuevos. No se incluyen vídeos generados ni se acredita ejecución: NOT_RUN. Los ejercicios 02–05 usan el contrato de rehearsal observado en examples/el-paso-ensayo.json; no son recreaciones fotorrealistas ni certifican percepción humana. Las lecciones 01–07 pueden realizarse sin IA; 08–09 utilizan la skill con un agente. No requieren proveedores de vídeo externos.
 
 1. [01-pillar-reveal](01-pillar-reveal/README.md)
 2. [02-time-study](02-time-study/README.md)
