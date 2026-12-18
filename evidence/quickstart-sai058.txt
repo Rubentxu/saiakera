@@ -70,5 +70,14 @@ frames], mcp_handshake [protocol 2024-11-05, 8 tools,
 saiakera_discover ok], update_reinstall_preserves_projects,
 uninstall_preserves_projects) and rollback_restores_bytes NOT_RUN.
 Overall verify exit 0 ("PASS (no FAIL; NOT_RUN declared)").
-A two-archive A->B->A rollback run is recorded in the supervisor
-handoff for the final candidate, not here.
+
+Final candidate (manual committed, e97bf7a): rebuilt with
+./scripts/package-release.sh; archive 2693708 bytes, sha256
+f9e3d41d251b5d2bd1719e9bf21ddd6df3c5f1b15e09bcb1673e50b4c066ca4f;
+packaged docs/MANUAL.es.md byte-identical to the repo file.
+verify-clean-consumer.sh with --rollback <b0e5400 archive>:
+all 16 guarantees PASS, including rollback_restores_bytes
+(A=f5a3ab3b... binary sha256, B=8c7643c4..., reinstall-A=A
+exactly). Direct spot check of the final binary: init exit 0,
+diagnose exit 2 (frame 72 occluded, 88.79 %), capabilities
+39 commands / mcp available / 8 tools, doctor overall pass.
