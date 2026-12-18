@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Saiakera · Toma recibida frente a la guía</title>
+<style>
+:root{color-scheme:dark;--ink:#f2f4ef;--muted:#a9b5b8;--line:#364247;--base:#ffad6e;--pass:#72e0c3;--bg:#10191e}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.48 system-ui,sans-serif}
+main{width:min(1168px,93%);margin:0 auto 60px}h1,h2,p{margin:0}header,.row,.pair,nav{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{height:60px;font:600 12px monospace;letter-spacing:1.75px;text-transform:uppercase;border-bottom:1px solid var(--line);color:var(--muted)}
+mark{color:var(--pass);background:none}h1{font-size:clamp(29px,4.2vw,52px);font-weight:550;letter-spacing:-.047em;line-height:1.12;margin:26px 0 12px}
+h2{font-size:clamp(21px,3vw,30px);letter-spacing:-.03em;font-weight:550;margin-bottom:8px}p{color:var(--muted);max-width:85ch}
+.pair{gap:16px;margin-top:22px;align-items:flex-start}figure{margin:0;flex:1;min-width:0}figcaption{padding:8px 0 9px;display:flex;align-items:center;justify-content:space-between;gap:5px;font-weight:500}
+b,output,code,pre{font-variant-numeric:tabular-nums}figcaption b{font-size:22px}.a{color:var(--base)}.b{color:var(--pass)}
+img{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#20313b;border-radius:4px}small,.tiny,footer{font:13px/1.5 ui-monospace,monospace;color:var(--muted)}
+small{display:block;padding:7px 0}nav{margin:12px 0 10px;justify-content:flex-start;flex-wrap:wrap}
+button,summary,input,select{font:inherit;cursor:pointer}button{background:#1b292f;color:var(--ink);border:1px solid #49595e;border-radius:5px;padding:8px 13px;font-size:14px}button:hover:not(:disabled){border-color:var(--pass)}button:disabled{opacity:.45;cursor:default}
+#previous{background:var(--pass);color:#08261f;border:none;font-weight:650}
+input[type=text]{width:100%;cursor:text;background:#1b292f;color:var(--ink);border:1px solid #49595e;border-radius:5px;padding:8px 10px}
+select{background:#1b292f;color:var(--ink);border:1px solid #49595e;border-radius:5px;padding:8px 10px}
+section,footer{margin-top:30px;border-top:1px solid var(--line);padding-top:24px}
+pre{padding:16px;background:#1a2930;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:6px;font-size:14px;color:var(--pass)}
+#annotation{border-left:3px solid var(--pass);padding-left:12px;color:var(--ink)}
+footer{display:flex;justify-content:space-between;gap:20px}
+.note{color:var(--muted);font-size:14px;margin-top:8px}
+@media(max-width:670px){.pair{gap:10px}figcaption{flex-wrap:wrap}figcaption b{font-size:18px}footer{flex-wrap:wrap}}
+</style>
+<main>
+<header><span><mark>◈</mark> &nbsp; Saiakera &nbsp; / &nbsp; Toma recibida</span><span id="meta"></span></header>
+<h1>Toma recibida frente a la guía</h1>
+<p id="summary"></p>
+<p id="annotation" aria-live="polite"></p>
+<div class="pair">
+<figure id="fig-guide"><figcaption><span>Guía</span><b id="gframe" class="a"></b></figcaption><img id="im-guide" alt="Fotograma de la guía"><small id="gcap"></small></figure>
+<figure id="fig-received"><figcaption><span>Recibida</span><b id="rframe" class="b"></b></figcaption><img id="im-received" alt="Fotograma de la toma recibida"><small id="rcap"></small></figure>
+</div>
+<nav aria-label="Instantes adyacentes">
+<button id="prev" aria-label="Instante anterior">−1 instante</button>
+<button id="next" aria-label="Instante siguiente">+1 instante</button>
+<output id="instant"></output>
+<button id="previous">Volver a la toma anterior (guía)</button>
+<button id="pair-btn" hidden>Ver la pareja otra vez</button>
+</nav>
+<section>
+<h2>Clasificar el desvío</h2>
+<p>Taxonomía mínima declarada. La clase se guarda con la huella de ambas piezas; este visor no escribe en el registro ni genera ninguna toma.</p>
+<div class="row" style="justify-content:flex-start;margin-top:14px">
+<label for="kind">Clase</label><select id="kind"></select>
+<input type="text" id="free-text" placeholder="Texto libre (obligatorio en «otro»)" aria-label="Texto libre">
+<button id="classify-btn">Clasificar</button>
+<button id="reject-btn">Rechazar esta toma</button>
+<a id="download" hidden>Descargar registro JSON</a>
+</div>
+<pre id="record" aria-live="polite">Sin registro todavía.</pre>
+<p class="note" id="record-note">Rechazar es un estado local: no se genera ninguna toma nueva.</p>
+</section>
+<section>
+<h2>Toma anterior enlazada</h2>
+<p id="previous-note"></p>
+</section>
+<footer><span>Rust · sin conexión · destino nuevo</span><span id="hash"></span></footer>
+<noscript>Activa JavaScript para explorar la comparación generada en Rust.</noscript>
+</main>
+<script>
+const data=/*PAYLOAD*/;
+const $=id=>document.getElementById(id);
+const c=data.compare, samples=data.samples;
+const fmt=(n,d=2)=>n.toFixed(d).replace('.',',');
+const pad=n=>'F'+String(n).padStart(3,'0');
+const labels={desfase_temporal:'Desfase temporal',sujeto_ausente:'Sujeto ausente',sujeto_duplicado:'Sujeto duplicado',camara_distinta:'Cámara distinta',otro:'Otro'};
+let idx=Math.max(0,samples.findIndex(s=>s.offset===0));
+function show(id,text){$(id).textContent=text;}
+function paint(){
+ const s=samples[idx];
+ const src=v=>v?'data:image/jpeg;base64,'+v:'';
+ $('im-guide').src=src(s.guide_image);
+ $('im-received').src=src(s.received_image);
+ show('gframe',s.guide_frame===undefined?'—':pad(s.guide_frame));
+ show('rframe',s.received_frame===undefined?'—':pad(s.received_frame));
+ show('gcap',s.guide_frame===undefined?'Fuera de rango en la guía':pad(s.guide_frame)+' · '+fmt(s.guide_seconds)+' s en la escala de la guía');
+ show('rcap',s.received_frame===undefined?'Fuera de rango en la recibida':pad(s.received_frame)+' · '+fmt(s.received_seconds)+' s en la escala de la recibida');
+ show('instant',(s.offset>0?'+':'')+s.offset+' instante · guía '+(s.guide_frame===undefined?'—':pad(s.guide_frame))+' · recibida '+(s.received_frame===undefined?'—':pad(s.received_frame)));
+ $('prev').disabled=idx<=0;
+ $('next').disabled=idx>=samples.length-1;
+}
+$('prev').onclick=()=>{if(idx>0){idx--;paint();}};
+$('next').onclick=()=>{if(idx<samples.length-1){idx++;paint();}};
+show('meta',c.guide.file_name+' · '+c.guide.frames_counted+' F · recibida '+c.received.file_name+' · '+c.received.frames_counted+' F');
+if(c.first_divergence){
+ const f=c.first_divergence;
+ show('summary','Primer desvío ('+f.kind+'): guía '+pad(f.guide_frame)+' · '+fmt(f.guide_seconds)+' s — recibida '+pad(f.received_frame)+' · '+fmt(f.received_seconds)+' s. Estado: '+c.status+'.');
+}else{
+ show('summary','Sin primer desvío mecánico con el método declarado. Estado: '+c.status+'.');
+}
+if(c.annotation){
+ show('annotation','Anotación independiente ('+c.annotation.kind+', firma '+c.annotation.signed_by+'): se esperaba «'+c.annotation.expected+'» y se ve «'+c.annotation.observed+'» en '+pad(c.annotation.frame)+'.');
+}else{
+ show('annotation','Pendiente de inspección: no hay anotación independiente y este informe no hereda ningún veredicto del ensayo geométrico.');
+}
+const p=data.previous;
+show('previous-note','Guía enlazada por identidad '+p.guide_identity.slice(0,12)+' ('+p.guide_file_name+', huella '+p.guide_blake3.slice(0,12)+'). Recibida '+p.received_identity.slice(0,12)+'. Volver a la toma anterior muestra solo la guía y no sobrescribe ningún fichero.');
+show('hash','Guía '+c.guide.blake3.slice(0,12)+' · Recibida '+c.received.blake3.slice(0,12));
+$('previous').onclick=()=>{
+ $('fig-received').style.display='none';
+ $('pair-btn').hidden=false;
+ show('previous-note','Estás en la toma anterior (la guía '+p.guide_identity.slice(0,12)+'). La recibida queda oculta, sin tocar ningún fichero.');
+};
+$('pair-btn').onclick=()=>{
+ $('fig-received').style.display='';
+ $('pair-btn').hidden=true;
+ show('previous-note','Guía enlazada por identidad '+p.guide_identity.slice(0,12)+' ('+p.guide_file_name+').');
+};
+for(const kind of data.taxonomy){
+ const opt=document.createElement('option');
+ opt.value=kind; opt.textContent=labels[kind]||kind;
+ $('kind').append(opt);
+}
+function offerDownload(name,obj){
+ const blob=new Blob([JSON.stringify(obj,null,2)+'\n'],{type:'application/json'});
+ const a=$('download');
+ a.href=URL.createObjectURL(blob); a.download=name; a.hidden=false;
+}
+$('classify-btn').onclick=()=>{
+ const kind=$('kind').value, text=$('free-text').value.trim();
+ if(kind==='otro'&&!text){show('record-note','La clase «otro» exige un texto que describa el desvío.');return;}
+ const record={schema:'saiakera.recibida-classification.v1',received_identity:c.received.identity,received_blake3:c.received.blake3,guide_identity:c.guide.identity,guide_blake3:c.guide.blake3,kind:kind,free_text:text,first_divergence:c.first_divergence||null,effect:'solo_registro_local'};
+ show('record',JSON.stringify(record,null,2));
+ show('record-note','Registro de clasificación listo para descargar; guardarlo en el registro se hace con la operación de clasificar.');
+ offerDownload('clasificacion.json',record);
+};
+$('reject-btn').onclick=()=>{
+ const record={schema:'saiakera.recibida-rejection.v1',received_identity:c.received.identity,received_blake3:c.received.blake3,guide_identity:c.guide.identity,guide_blake3:c.guide.blake3,reason:$('free-text').value.trim()||'Rechazada desde el visor',effect:'sin_generacion',note:'Rechazo local: no se genera ninguna toma nueva.'};
+ show('record',JSON.stringify(record,null,2));
+ show('record-note','Toma rechazada en local. No se ha generado ninguna toma nueva ni se lanzará ninguna generación.');
+ offerDownload('rechazo.json',record);
+};
+paint();
+</script>
+</html>

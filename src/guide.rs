@@ -19,6 +19,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// SAI-034: toma recibida comparada con la guía. Se declara aquí
+/// porque el cableado en `main.rs` espera a integrar SAI-031; la
+/// superficie es la del módulo y no depende de esta declaración.
+#[path = "recibida.rs"]
+#[allow(dead_code)]
+pub mod recibida;
+
 /// Identificador del esquema de la guía y su manifiesto.
 pub const SCHEMA: &str = "saiakera.guide.v1";
 /// El destino o el manifiesto ya existen y no se tocan.
