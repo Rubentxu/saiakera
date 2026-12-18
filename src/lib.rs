@@ -61,6 +61,7 @@ pub mod lab;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod modules;
+pub mod narrative_continuity;
 pub mod operation;
 pub mod package;
 pub mod planner;
