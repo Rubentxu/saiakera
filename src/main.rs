@@ -5191,7 +5191,7 @@ mod glb_wiring_tests {
         assert!(m0.joint_positions.is_empty());
         let err = run_glb_at(&decl_carro, 1.0, None).unwrap_err();
         let texto = err.to_string();
-        assert!(texto.contains("no declara el clip 0"), "{texto}");
+        assert!(texto.contains("declares no clip 0"), "{texto}");
         assert!(texto.contains("0 clips"), "{texto}");
 
         // Un sujeto caja con `--at` es `subject_invalid`.

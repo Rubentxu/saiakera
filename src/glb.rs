@@ -1,54 +1,47 @@
-//! Importación local de un único GLB autocontenido (SAI-026) con
-//! extensión de pose articulada (SAI-027).
+//! Local import of a single self-contained GLB (SAI-026) with articulated
+//! pose extension (SAI-027).
 //!
-//! Alcance cerrado del encargo: un solo `.glb` binario, con sus buffers
-//! embebidos en el chunk BIN, varias primitivas opacas en triángulos y
-//! anclaje en la base. SAI-027 añade pieles (skins) con articulaciones
-//! y UN clip muestreado a la vez ([`GlbGeometry::pose_at`]): subconjunto
-//! explícito de interpolación `LINEAR` y `STEP` sobre rutas
-//! `translation`/`rotation`/`scale`; `CUBICSPLINE`, la ruta `weights`
-//! (morph targets) y las rotaciones no `F32` se guardan como canales no
-//! admitidos y solo fallan al muestrear ESE clip, nunca certifican la
-//! pose de reposo como pose del instante. Quedan fuera, con error
-//! localizado: cualquier recurso externo (buffer o imagen con `uri`,
-//! incluido otro `.gltf`), las primitivas no opacas o no triangulares,
-//! el morphing sobre primitivas con piel y cualquier presupuesto
-//! (geometría o de clip) excedido. Nunca se descarga nada: la única
-//! entrada es un fichero local leído por quien llama o los bytes ya en
-//! memoria.
+//! Closed scope of the commission: a single binary `.glb`, with its buffers
+//! embedded in the BIN chunk, several opaque primitives in triangles and base
+//! anchoring. SAI-027 adds skins with joints and ONE sampled clip at a time
+//! ([`GlbGeometry::pose_at`]): explicit interpolation subset `LINEAR` and `STEP`
+//! over `translation`/`rotation`/`scale` paths; `CUBICSPLINE`, the `weights` path
+//! (morph targets) and non-`F32` rotations are stored as unsupported channels and
+//! only fail when sampling THAT clip, never certifying the rest pose as the instant pose.
+//! Out of scope, with located error: any external resource (buffer or image with `uri`,
+//! including another `.gltf`), non-opaque or non-triangular primitives, morphing over
+//! skinned primitives and any exceeded budget (geometry or clip). Nothing is ever
+//! downloaded: the only input is a local file read by the caller or bytes already in memory.
 //!
-//! El presupuesto se aplica en dos tiempos, antes de medir: primero una
-//! pasada sobre la cabecera GLB y el JSON declarado (conteos de
-//! primitivas, vértices y triángulos, referencias externas) y después,
-//! ya con el documento parseado, una comprobación de lo realmente leído.
-//! Un recurso rechazado no produce geometría parcial: la función
-//! devuelve `Err` y ningún resultado.
+//! The budget applies in two stages, before measuring: first a pass over the GLB header
+//! and the declared JSON (primitive, vertex and triangle counts, external references) and
+//! then, with the document parsed, a check of what was actually read. A rejected resource
+//! produces no partial geometry: the function returns `Err` and no result.
 //!
-//! Unidades: glTF declara metros y eje Y hacia arriba, igual que el
-//! mundo de Saiakera ([`crate::scene`]); no hay conversión de ejes ni de
+//! Units: glTF declares meters and Y axis up, like Saiakera's world ([`crate::scene`]); there
+//! is no axis nor unit conversion between resource and subject.
 //! unidades entre el recurso y el sujeto.
 
 use glam::{Mat4, Quat, Vec3};
 use serde_json::Value;
 use std::fmt;
 
-/// Presupuesto de geometría de un recurso importado. Se comprueba sobre
-/// lo declarado en el JSON antes de leer posiciones (ver el módulo).
+/// Geometry budget of an imported resource. Checked over what the JSON declares before
+/// reading positions (see the module).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GlbBudget {
-    /// Primitivas (mesh/primitive) como máximo en todo el recurso.
+    /// Primitives (mesh/primitive) at most in the whole resource.
     pub max_primitives: usize,
-    /// Vértices POSITION sumados de todas las primitivas.
+    /// POSITION vertices summed over all primitives.
     pub max_vertices: usize,
-    /// Triángulos (índices/3, o vértices/3 si no hay índices).
+    /// Triangles (indices/3, or vertices/3 if no indices).
     pub max_triangles: usize,
-    /// Tamaño del fichero GLB en bytes.
+    /// Size of the GLB file in bytes.
     pub max_bytes: usize,
-    /// Canales de animación sumados de todos los clips (SAI-027).
+    /// Animation channels summed over all clips (SAI-027).
     pub max_animation_channels: usize,
-    /// Keyframes sumados: por cada canal, el `count` del accesor de
-    /// entrada (tiempos) de su sampler (SAI-027). Un clip enorme se
-    /// rechaza sobre lo declarado, antes de leer ningún valor.
+    /// Keyframes summed: per channel, the `count` of its sampler's input accessor (times)
+    /// (SAI-027). A huge clip is rejected over what is declared, before reading any value.
     pub max_animation_keys: usize,
 }
 
@@ -65,35 +58,33 @@ impl Default for GlbBudget {
     }
 }
 
-/// Código estable de un rechazo de importación.
+/// Stable code of an import rejection.
 pub const GLB_CORRUPT: &str = "glb_corrupt";
-/// El recurso referencia algo externo (buffer/imagen con `uri`).
+/// The resource references something external (buffer/image with `uri`).
 pub const GLB_EXTERNAL: &str = "glb_external_resource";
-/// El presupuesto de geometría declarado o leído se excedió.
+/// The declared or read geometry budget was exceeded.
 pub const GLB_OVER_BUDGET: &str = "glb_over_budget";
-/// Geometría válida como GLB pero fuera del alcance rígido/opaco.
+/// Geometry valid as GLB but outside the rigid/opaque scope.
 pub const GLB_UNSUPPORTED: &str = "glb_unsupported";
-/// No se pudo leer el fichero local.
+/// The local file could not be read.
 pub const GLB_IO: &str = "glb_io";
-/// La declaración del sujeto no es válida.
+/// The subject declaration is not valid.
 pub const SUBJECT_INVALID: &str = "subject_invalid";
 
-/// Error localizado de importación: nombra al sujeto y la causa.
-///
-/// Nunca acompaña a una salida parcial: quien lo recibe no tiene
-/// ninguna medida aprobada del sujeto.
+/// Located import error: names the subject and the cause. It never accompanies a partial
+/// output: whoever receives it has no approved measure of the subject.
 #[derive(Clone, Debug)]
 pub struct GlbError {
-    /// Identificador del sujeto cuyo recurso se rechazó.
+    /// Identifier of the subject whose resource was rejected.
     pub subject: String,
-    /// Código estable del rechazo.
+    /// Stable code of the rejection.
     pub code: &'static str,
-    /// Causa legible, sin interpretar el mensaje.
+    /// Readable cause, without interpreting the message.
     pub message: String,
 }
 
 impl GlbError {
-    /// Construye el rechazo para `subject` con `code` y `message`.
+    /// Builds the rejection for `subject` with `code` and `message`.
     pub fn new(subject: impl Into<String>, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             subject: subject.into(),
@@ -118,42 +109,40 @@ impl fmt::Display for GlbError {
 }
 impl std::error::Error for GlbError {}
 
-/// Identificación del recurso usado: ruta declarada y huella del
-/// contenido. Dos ficheros con el mismo nombre y bytes distintos tienen
-/// huellas distintas (AC2), así que la medida depende del contenido,
+/// Identification of the used resource: declared path and content hash. Two files with the
+/// same name and different bytes have different hashes (AC2), so the measure depends on content,
+/// not on the name.
 /// no del nombre.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ResourceRef {
-    /// Ruta local declarada en el guion (solo identificación).
+    /// Local path declared in the script (identification only).
     pub path: String,
-    /// blake3 hex de los bytes exactos del fichero.
+    /// blake3 hex of the file's exact bytes.
     pub hash: String,
-    /// Tamaño del fichero en bytes.
+    /// Size of the file in bytes.
     pub bytes: usize,
 }
 
-/// Huella blake3 hex de unos bytes: la misma que usa el resto del
-/// producto para revisiones y cachés.
+/// blake3 hex hash of some bytes: the same one the rest of the product uses for revisions and caches.
 pub fn content_hash(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
-/// Una primitiva opaca del recurso, ya en el espacio del recurso
-/// (transformación de nodo y padres aplicada).
+/// An opaque primitive of the resource, already in resource space (node and parent transformation applied).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PrimitiveInfo {
-    /// Esquina mínima de la caja envolvente de la primitiva, en metros.
+    /// Minimum corner of the primitive's bounding box, in meters.
     pub min: Vec3,
-    /// Esquina máxima de la misma caja, en metros.
+    /// Maximum corner of the same box, in meters.
     pub max: Vec3,
-    /// Vértices POSITION leídos.
+    /// POSITION vertices read.
     pub vertices: usize,
-    /// Triángulos de la primitiva.
+    /// Triangles of the primitive.
     pub triangles: usize,
 }
 
-/// Transformación local en reposo de un nodo: TRS descompuesto o
-/// matriz tal cual. Un canal que apunta a un nodo `Matrix` no se puede
+/// Rest local transformation of a node: decomposed TRS or matrix as is. A channel pointing at a
+/// `Matrix` node cannot be sampled (there is no TRS to overwrite) and fails when sampling.
 /// muestrear (no hay TRS que sobrescribir) y falla al muestrear.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum LocalRest {
@@ -165,37 +154,34 @@ enum LocalRest {
     Matrix(Mat4),
 }
 
-/// Nodo del recurso con su padre en la jerarquía y su transformación
-/// local en reposo (SAI-027): lo que el muestreo de pose sobrescribe
-/// por canal y compone hacia la raíz sin estado entre llamadas.
+/// Resource node with its hierarchy parent and its rest local transformation (SAI-027): what pose
+/// sampling overwrites per channel and composes toward the root with no state between calls.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct NodeRest {
     parent: Option<usize>,
     local: LocalRest,
 }
 
-/// Piel leída y validada (SAI-027): articulaciones como índices de nodo
-/// en el orden de la lista `joints` (el que indexan `JOINTS_0`) y las
-/// inversas de ligadura por articulación; sin accesor de inversas,
-/// identidad, como manda glTF.
+/// Read and validated skin (SAI-027): joints as node indices in the order of the `joints` list (the one
+/// `JOINTS_0` indexes) and bind inverses per joint; with no inverse accessor, identity, as glTF mandates.
 #[derive(Clone, Debug, PartialEq)]
 struct SkinData {
     joints: Vec<usize>,
     inverse_bind: Vec<Mat4>,
 }
 
-/// Ruta de destino de un canal de animación.
+/// Destination path of an animation channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChannelPath {
     Translation,
     Rotation,
     Scale,
-    /// Morph targets: ruta declarada pero fuera del subconjunto.
+    /// Morph targets: declared path but outside the subset.
     Weights,
 }
 
 impl ChannelPath {
-    fn nombre(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             ChannelPath::Translation => "translation",
             ChannelPath::Rotation => "rotation",
@@ -205,7 +191,7 @@ impl ChannelPath {
     }
 }
 
-/// Interpolación de un sampler: solo `Linear` y `Step` se muestrean.
+/// Interpolation of a sampler: only `Linear` and `Step` are sampled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChannelInterp {
     Linear,
@@ -214,7 +200,7 @@ enum ChannelInterp {
 }
 
 impl ChannelInterp {
-    fn nombre(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             ChannelInterp::Linear => "LINEAR",
             ChannelInterp::Step => "STEP",
@@ -223,8 +209,8 @@ impl ChannelInterp {
     }
 }
 
-/// Valor de un keyframe ya leído: vector para traslación/escala,
-/// cuaternión crudo `[x, y, z, w]` para rotación (se normaliza al
+/// Value of an already read keyframe: vector for translation/scale, raw quaternion `[x, y, z, w]` for
+/// rotation (normalized when sampling).
 /// muestrear).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ChannelValue {
@@ -232,11 +218,9 @@ enum ChannelValue {
     Rotation([f32; 4]),
 }
 
-/// Canal leído de un clip (SAI-027). Lo estructuralmente ilegible se
-/// rechaza al cargar; lo declaradamente no admitido (ruta `weights`,
-/// `CUBICSPLINE`, rotación no `F32`) queda en `unsupported` y solo
-/// falla al muestrear ese clip: la medida en reposo sigue siendo
-/// honesta y ningún instante se certifica por error.
+/// Read channel of a clip (SAI-027). Structurally unreadable is rejected on load; declaredly unsupported
+/// (path `weights`, `CUBICSPLINE`, non-`F32` rotation) stays in `unsupported` and only fails when sampling
+/// that clip: the rest measure stays honest and no instant is certified by mistake.
 #[derive(Clone, Debug, PartialEq)]
 struct ChannelData {
     node: usize,
@@ -247,15 +231,14 @@ struct ChannelData {
     unsupported: Option<String>,
 }
 
-/// Clip de animación: canales en el orden declarado.
+/// Animation clip: channels in declared order.
 #[derive(Clone, Debug, PartialEq)]
 struct ClipData {
     channels: Vec<ChannelData>,
 }
 
-/// Vértices ligados de una primitiva (SAI-027): posiciones en el
-/// espacio de la malla, nodo de malla y piel si la hay. En rígidas las
-/// listas de articulación/peso quedan vacías.
+/// Bound vertices of a primitive (SAI-027): positions in mesh space, mesh node and skin if any. In rigid ones
+/// the joint/weight lists stay empty.
 #[derive(Clone, Debug, PartialEq)]
 struct PrimitiveData {
     mesh_node: usize,
@@ -265,79 +248,72 @@ struct PrimitiveData {
     weights: Vec<[f32; 4]>,
 }
 
-/// Muestra de pose pura en un instante (SAI-027): envolventes posadas,
-/// posiciones de articulaciones en el mundo del recurso, posiciones
-/// posadas de todos los vértices (en el orden de las primitivas) y
-/// huella del contenido posado. Sin estado: dos llamadas con el mismo
-/// clip e instante devuelven valores bit a bit idénticos en cualquier
-/// orden de consulta.
+/// Pure pose sample at an instant (SAI-027): posed envelopes, joint positions in resource world, posed positions
+/// of all vertices (in primitives order) and hash of the posed content. Stateless: two calls with the same clip
+/// and instant return bit-for-bit identical values in any query order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PoseSample {
-    /// Clip muestreado; `None` es la pose de reposo (solo instante 0).
+    /// Sampled clip; `None` is the rest pose (only instant 0).
     pub clip: Option<usize>,
-    /// Instante pedido en segundos (el de la llamada, sin recortar).
+    /// Requested instant in seconds (the call's, unclamped).
     pub time: f32,
-    /// Envolvente conjunta posada, en metros del recurso.
+    /// Joint posed envelope, in resource meters.
     pub min: Vec3,
-    /// Esquina máxima de la misma envolvente.
+    /// Maximum corner of the same envelope.
     pub max: Vec3,
-    /// Envolventes posadas por primitiva, en el orden de lectura.
+    /// Posed envelopes per primitive, in read order.
     pub primitives: Vec<PrimitiveInfo>,
-    /// Vértices totales: los mismos que en reposo.
+    /// Total vertices: the same as at rest.
     pub vertices: usize,
-    /// Triángulos totales: los mismos que en reposo.
+    /// Total triangles: the same as at rest.
     pub triangles: usize,
-    /// Por piel, posición en el mundo de cada articulación (origen del
-    /// nodo de la articulación) en el orden de la lista `joints`.
+    /// Per skin, world position of each joint (its node's origin) in the order of the `joints` list.
     pub joint_positions: Vec<Vec<Vec3>>,
-    /// Posiciones posadas de todos los vértices, concatenadas en el
-    /// orden de las primitivas: el marcador de una extremidad es la
-    /// posición posada del vértice ligado que la designa.
+    /// Posed positions of all vertices, concatenated in primitives order: a limb-end marker is the posed position
+    /// of the bound vertex designating it.
     pub vertex_positions: Vec<Vec3>,
-    /// Huella blake3 del contenido posado: recurso completo, clip,
-    /// bits del instante, matrices de articulación y envolventes.
+    /// blake3 hash of the posed content: full resource, clip, instant bits, joint matrices and envelopes.
+    /// Different clip or different instant, different hash.
     /// Distinto clip o distinto instante, distinta huella.
     pub content_hash: String,
 }
 
-/// Geometría nativa de un GLB autocontenido aceptado: todas sus
-/// primitivas medidas como un solo conjunto, en metros del recurso.
-/// En reposo: con piel, las posiciones ligadas en la pose de ligadura
-/// (las articulaciones en su transformación declarada).
+/// Native geometry of an accepted self-contained GLB: all its primitives measured as a single set, in resource meters.
+/// At rest: with skin, bound positions in bind pose (joints at their declared transformation).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlbGeometry {
-    /// Recurso identificado (ruta + huella de contenido).
+    /// Identified resource (path + content hash).
     pub resource: ResourceRef,
-    /// Esquina mínima de la envolvente conjunta, en metros.
+    /// Minimum corner of the joint envelope, in meters.
     pub min: Vec3,
-    /// Esquina máxima de la envolvente conjunta, en metros.
+    /// Maximum corner of the joint envelope, in meters.
     pub max: Vec3,
-    /// Primitivas opacas del recurso, en el orden leído.
+    /// Opaque primitives of the resource, in read order.
     pub primitives: Vec<PrimitiveInfo>,
-    /// Vértices POSITION totales leídos.
+    /// Total POSITION vertices read.
     pub vertices: usize,
-    /// Triángulos totales leídos.
+    /// Total triangles read.
     pub triangles: usize,
-    /// Sujeto al que se atribuyen los errores de pose posteriores.
+    /// Subject later pose errors are attributed to.
     subject: String,
-    /// Jerarquía completa del documento (padre y reposo por nodo).
+    /// Full hierarchy of the document (parent and rest per node).
     nodes: Vec<NodeRest>,
-    /// Pieles en el orden declarado.
+    /// Skins in declared order.
     skins: Vec<SkinData>,
-    /// Clips en el orden declarado.
+    /// Clips in declared order.
     animations: Vec<ClipData>,
-    /// Vértices ligados, paralelo a `primitives`.
+    /// Bound vertices, parallel to `primitives`.
     primitive_data: Vec<PrimitiveData>,
 }
 
 impl GlbGeometry {
-    /// Tamaño de la envolvente conjunta por eje, en metros.
+    /// Size of the joint envelope per axis, in meters.
     pub fn size(&self) -> Vec3 {
         self.max - self.min
     }
 
-    /// Identificación corta del recurso para mensajes de pose.
-    fn recurso(&self) -> String {
+    /// Short identification of the resource for pose messages.
+    fn resource_label(&self) -> String {
         format!(
             "recurso {} (hash {})",
             self.resource.path,
@@ -345,17 +321,13 @@ impl GlbGeometry {
         )
     }
 
-    /// Muestrea la pose del recurso en un instante (SAI-027).
+    /// Samples the resource pose at an instant (SAI-027).
     ///
-    /// Pura y sin memoria entre llamadas: saltar, rebobinar o
-    /// reproducir hasta el mismo instante devuelve la misma muestra
-    /// bit a bit. `clip: None` es el reposo y solo certifica `t == 0`:
-    /// pedir `t > 0` sin clip es error, jamás la pose de reposo
-    /// disfrazada de pose del instante. Con clip, los instantes fuera
-    /// del rango de cada canal se recortan al primer/último keyframe
-    /// (comportamiento glTF) y cada canal no admitido de ESE clip
-    /// (ruta `weights`, `CUBICSPLINE`, rotación no `F32`, canal
-    /// duplicado, nodo `Matrix` animado) es un error que nombra al
+    /// Pure and memoryless between calls: skipping, rewinding or playing to the same instant returns the same sample
+    /// bit by bit. `clip: None` is rest and only certifies `t == 0`: asking for `t > 0` with no clip is an error, never
+    /// the rest pose disguised as the instant pose. With a clip, instants outside each channel's range clamp to the
+    /// first/last keyframe (glTF behavior) and each unsupported channel of THAT clip (`weights` path, `CUBICSPLINE`,
+    /// non-`F32` rotation, duplicated channel, animated `Matrix` node) is an error naming the resource and the exact channel.
     /// recurso y al canal exacto.
     pub fn pose_at(&self, clip: Option<usize>, time: f32) -> Result<PoseSample, GlbError> {
         let unsupported = |m: String| GlbError::new(&self.subject, GLB_UNSUPPORTED, m);
@@ -363,7 +335,7 @@ impl GlbGeometry {
         if !time.is_finite() {
             return Err(corrupt(format!(
                 "{}: instante de pose no finito ({time})",
-                self.recurso()
+                self.resource_label()
             )));
         }
         let mut overrides: std::collections::HashMap<usize, TrsOverride> =
@@ -372,60 +344,60 @@ impl GlbGeometry {
             None => {
                 if time != 0.0 {
                     return Err(unsupported(format!(
-                        "{}: sin clip solo se certifica la pose de reposo en t=0; el instante {time} exige un clip",
-                        self.recurso()
+                        "{}: with no clip only the rest pose at t=0 is certified; instant {time} requires a clip",
+                        self.resource_label()
                     )));
                 }
             }
             Some(ci) => {
                 let Some(clip_data) = self.animations.get(ci) else {
                     return Err(unsupported(format!(
-                        "{}: no declara el clip {ci} (tiene {} clips)",
-                        self.recurso(),
+                        "{}: declares no clip {ci} (has {} clips)",
+                        self.resource_label(),
                         self.animations.len()
                     )));
                 };
                 let mut seen: std::collections::HashSet<(usize, &'static str)> =
                     std::collections::HashSet::new();
                 for (hi, channel) in clip_data.channels.iter().enumerate() {
-                    let donde = format!("animations[{ci}].channels[{hi}]");
+                    let location = format!("animations[{ci}].channels[{hi}]");
                     if channel.path == ChannelPath::Weights {
                         return Err(unsupported(format!(
-                            "{}: {donde} (nodo {}) declara la ruta weights (morph targets); fuera del subconjunto admitido (translation/rotation/scale)",
-                            self.recurso(),
+                            "{}: {location} (node {}) declares the weights path (morph targets); outside the admitted subset (translation/rotation/scale)",
+                            self.resource_label(),
                             channel.node
                         )));
                     }
                     if let Some(reason) = &channel.unsupported {
                         return Err(unsupported(format!(
-                            "{}: {donde} (nodo {}, ruta {}): {reason}",
-                            self.recurso(),
+                            "{}: {location} (node {}, path {}): {reason}",
+                            self.resource_label(),
                             channel.node,
-                            channel.path.nombre()
+                            channel.path.name()
                         )));
                     }
                     if channel.interpolation == ChannelInterp::CubicSpline {
                         return Err(unsupported(format!(
-                            "{}: {donde} (nodo {}, ruta {}) declara interpolación CUBICSPLINE; solo se admiten LINEAR y STEP",
-                            self.recurso(),
+                            "{}: {location} (node {}, path {}) declares CUBICSPLINE interpolation; only LINEAR and STEP are admitted",
+                            self.resource_label(),
                             channel.node,
-                            channel.path.nombre()
+                            channel.path.name()
                         )));
                     }
                     if matches!(self.nodes[channel.node].local, LocalRest::Matrix(_)) {
                         return Err(unsupported(format!(
-                            "{}: {donde} anima el nodo {} (ruta {}), declarado con matriz en vez de TRS; fuera del subconjunto admitido",
-                            self.recurso(),
+                            "{}: {location} animates node {} (path {}), declared with a matrix instead of TRS; outside the admitted subset",
+                            self.resource_label(),
                             channel.node,
-                            channel.path.nombre()
+                            channel.path.name()
                         )));
                     }
-                    if !seen.insert((channel.node, channel.path.nombre())) {
+                    if !seen.insert((channel.node, channel.path.name())) {
                         return Err(unsupported(format!(
-                            "{}: {donde} repite el destino nodo {} ruta {}; dos canales en el mismo clip no pueden escribir la misma propiedad",
-                            self.recurso(),
+                            "{}: {location} repeats destination node {} path {}; two channels in the same clip cannot write the same property",
+                            self.resource_label(),
                             channel.node,
-                            channel.path.nombre()
+                            channel.path.name()
                         )));
                     }
                     let value = self.sample_channel(ci, hi, channel, time)?;
@@ -443,8 +415,8 @@ impl GlbGeometry {
                         }
                         _ => {
                             return Err(corrupt(format!(
-                                "{}: {donde} produjo un valor de tipo inesperado",
-                                self.recurso()
+                                "{}: {location} produced a value of unexpected type",
+                                self.resource_label()
                             )));
                         }
                     }
@@ -474,8 +446,8 @@ impl GlbGeometry {
             for p in &posed {
                 if !p.is_finite() {
                     return Err(corrupt(format!(
-                        "{}: posición posada no finita al muestrear la pose",
-                        self.recurso()
+                        "{}: non-finite posed position when sampling the pose",
+                        self.resource_label()
                     )));
                 }
                 lo = lo.min(*p);
@@ -491,9 +463,8 @@ impl GlbGeometry {
                 triangles: rest.triangles,
             });
         }
-        // Huella del contenido posado: recurso completo (el hash ya
-        // cubre el clip byte a byte), clip, bits del instante,
-        // matrices de articulación y envolventes posadas.
+        // Hash of the posed content: full resource (the hash already covers the clip byte by byte), clip, instant bits,
+        // joint matrices and posed envelopes.
         let mut hasher = blake3::Hasher::new();
         let mut push = |bytes: &[u8]| {
             hasher.update(bytes);
@@ -529,9 +500,8 @@ impl GlbGeometry {
         })
     }
 
-    /// Valor de un canal en un instante: recorte a los extremos,
-    /// `STEP` retiene el keyframe anterior y `LINEAR` interpola
-    /// (lerp en TRS, slerp corto en rotación).
+    /// Value of a channel at an instant: clamping at the ends, `STEP` keeps the previous keyframe and `LINEAR` interpolates
+    /// (lerp in TRS, short slerp in rotation).
     fn sample_channel(
         &self,
         clip_index: usize,
@@ -540,7 +510,7 @@ impl GlbGeometry {
         time: f32,
     ) -> Result<ChannelValue, GlbError> {
         let corrupt = |m: String| GlbError::new(&self.subject, GLB_CORRUPT, m);
-        let donde = format!("animations[{clip_index}].channels[{channel_index}]");
+        let location = format!("animations[{clip_index}].channels[{channel_index}]");
         let times = &channel.times;
         let values = &channel.values;
         let at = |i: usize| -> Result<ChannelValue, GlbError> {
@@ -550,8 +520,8 @@ impl GlbGeometry {
                     let quat = Quat::from_xyzw(q[0], q[1], q[2], q[3]);
                     if quat.length() < 1e-6 || !quat.is_finite() {
                         return Err(corrupt(format!(
-                            "{}: {donde} keyframe {i} con rotación degenerada",
-                            self.recurso()
+                            "{}: {location} keyframe {i} with degenerate rotation",
+                            self.resource_label()
                         )));
                     }
                     Ok(ChannelValue::Rotation(quat.normalize().to_array()))
@@ -585,14 +555,14 @@ impl GlbGeometry {
                 Ok(ChannelValue::Rotation(slerp(qa, qb, u).to_array()))
             }
             _ => Err(corrupt(format!(
-                "{}: {donde} mezcla tipos de valor entre keyframes",
-                self.recurso()
+                "{}: {location} mixes value types across keyframes",
+                self.resource_label()
             ))),
         }
     }
 }
 
-/// Conteos declarados en el JSON, antes de leer ninguna posición.
+/// Counts declared in the JSON, before reading any position.
 struct Declared {
     primitives: usize,
     vertices: usize,
@@ -605,14 +575,13 @@ fn over(subject: &str, what: &str, have: usize, max: usize) -> GlbError {
     GlbError::new(
         subject,
         GLB_OVER_BUDGET,
-        format!("{what} declarados {have} superan el presupuesto de {max}"),
+        format!("{what} declared {have} exceed the budget of {max}"),
     )
 }
 
-/// Extrae y valida el JSON que declara el recurso, sin tocar el BIN.
+/// Extracts and validates the JSON declaring the resource, without touching the BIN.
 ///
-/// Rechaza lo externo y lo que excede el presupuesto usando solo lo
-/// declarado: es la primera barrera, anterior a cualquier medición.
+/// Rejects the external and the over-budget using only what is declared: it is the first barrier, prior to any measurement.
 fn preflight(subject: &str, bytes: &[u8], budget: &GlbBudget) -> Result<Value, GlbError> {
     let corrupt = |m: String| GlbError::new(subject, GLB_CORRUPT, m);
     if bytes.len() > budget.max_bytes {
@@ -633,16 +602,16 @@ fn preflight(subject: &str, bytes: &[u8], budget: &GlbBudget) -> Result<Value, G
     let total = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     if version != 2 {
         return Err(corrupt(format!(
-            "versión GLB {version} no soportada; se exige la 2"
+            "GLB version {version} unsupported; version 2 required"
         )));
     }
     if total != bytes.len() {
         return Err(corrupt(format!(
-            "cabecera truncada o con bytes de más: declara {total} y el fichero tiene {}",
+            "truncated header or extra bytes: declares {total} and the file has {}",
             bytes.len()
         )));
     }
-    // Primer chunk: debe ser el JSON.
+    // First chunk: must be the JSON.
     if bytes.len() < 20 {
         return Err(corrupt("GLB truncado antes del chunk JSON".into()));
     }
@@ -655,7 +624,7 @@ fn preflight(subject: &str, bytes: &[u8], budget: &GlbBudget) -> Result<Value, G
     let json: Value = serde_json::from_slice(&bytes[20..20 + json_len])
         .map_err(|e| corrupt(format!("JSON del GLB ilegible: {e}")))?;
 
-    // Nada de referencias externas: buffers e imágenes solo embebidos.
+    // No external references: buffers and images only embedded.
     if let Some(buffers) = json.get("buffers").and_then(Value::as_array) {
         for (i, buffer) in buffers.iter().enumerate() {
             if let Some(uri) = buffer.get("uri").and_then(Value::as_str) {
@@ -663,7 +632,7 @@ fn preflight(subject: &str, bytes: &[u8], budget: &GlbBudget) -> Result<Value, G
                     subject,
                     GLB_EXTERNAL,
                     format!(
-                        "buffers[{i}] referencia un recurso externo ({uri}); solo se admite el buffer embebido en el BIN"
+                        "buffers[{i}] references an external resource ({uri}); only the buffer embedded in the BIN is admitted"
                     ),
                 ));
             }
@@ -680,7 +649,7 @@ fn preflight(subject: &str, bytes: &[u8], budget: &GlbBudget) -> Result<Value, G
             }
         }
     }
-    // Materiales: solo opacos (sin alphaMode o alphaMode OPAQUE).
+    // Materials: opaque only (no alphaMode or alphaMode OPAQUE).
     if let Some(materials) = json.get("materials").and_then(Value::as_array) {
         for (i, material) in materials.iter().enumerate() {
             if let Some(mode) = material.get("alphaMode").and_then(Value::as_str)
@@ -690,7 +659,7 @@ fn preflight(subject: &str, bytes: &[u8], budget: &GlbBudget) -> Result<Value, G
                     subject,
                     GLB_UNSUPPORTED,
                     format!(
-                        "materials[{i}] declara alphaMode {mode}; solo se admiten primitivas opacas"
+                        "materials[{i}] declares alphaMode {mode}; only opaque primitives are admitted"
                     ),
                 ));
             }
@@ -699,10 +668,10 @@ fn preflight(subject: &str, bytes: &[u8], budget: &GlbBudget) -> Result<Value, G
     Ok(json)
 }
 
-/// Cuenta lo declarado: primitivas, vértices POSITION y triángulos.
+/// Counts what is declared: primitives, POSITION vertices and triangles.
 ///
-/// Los triángulos salen del accesor de índices (`count / 3`) o, sin
-/// índices, del de posiciones. Un conteo ausente o no entero es un GLB
+/// Triangles come from the index accessor (`count / 3`) or, with no indices, from positions. A missing or non-integer
+/// count is a corrupt GLB, not a silent zero.
 /// corrupto, no un cero silencioso.
 fn declared_counts(subject: &str, json: &Value) -> Result<Declared, GlbError> {
     let corrupt = |m: String| GlbError::new(subject, GLB_CORRUPT, m);
@@ -739,7 +708,7 @@ fn declared_counts(subject: &str, json: &Value) -> Result<Declared, GlbError> {
                     return Err(GlbError::new(
                         subject,
                         GLB_UNSUPPORTED,
-                        format!("primitiva con mode {mode}; solo se admiten triángulos (mode 4)"),
+                        format!("primitive with mode {mode}; only triangles (mode 4) are admitted"),
                     ));
                 }
                 let Some(positions) = primitive
@@ -747,7 +716,9 @@ fn declared_counts(subject: &str, json: &Value) -> Result<Declared, GlbError> {
                     .and_then(|a| a.get("POSITION"))
                     .and_then(Value::as_u64)
                 else {
-                    return Err(corrupt("primitiva sin atributo POSITION declarado".into()));
+                    return Err(corrupt(
+                        "primitive with no declared POSITION attribute".into(),
+                    ));
                 };
                 let vertices = count_of(positions)?;
                 declared.vertices += vertices;
@@ -759,10 +730,8 @@ fn declared_counts(subject: &str, json: &Value) -> Result<Declared, GlbError> {
             }
         }
     }
-    // SAI-027: canales y keyframes declarados, solo con el JSON. Los
-    // keyframes se cuentan por canal (el `count` del accesor de
-    // tiempos de su sampler); un canal sin sampler o sampler sin
-    // entrada es corrupto, no cero silencioso.
+    // SAI-027: declared channels and keyframes, from the JSON alone. Keyframes are counted per channel (the `count` of its
+    // sampler's times accessor); a channel with no sampler or sampler with no input is corrupt, not a silent zero.
     if let Some(animations) = json.get("animations").and_then(Value::as_array) {
         for animation in animations {
             let samplers = animation
@@ -774,7 +743,7 @@ fn declared_counts(subject: &str, json: &Value) -> Result<Declared, GlbError> {
                 for channel in channels {
                     declared.animation_channels += 1;
                     let Some(sampler_index) = channel.get("sampler").and_then(Value::as_u64) else {
-                        return Err(corrupt("canal de animación sin sampler declarado".into()));
+                        return Err(corrupt("animation channel with no declared sampler".into()));
                     };
                     let Some(input) = samplers
                         .get(sampler_index as usize)
@@ -782,7 +751,7 @@ fn declared_counts(subject: &str, json: &Value) -> Result<Declared, GlbError> {
                         .and_then(Value::as_u64)
                     else {
                         return Err(corrupt(format!(
-                            "sampler {sampler_index} de animación sin entrada (input) declarada"
+                            "animation sampler {sampler_index} with no declared input"
                         )));
                     };
                     declared.animation_keys += count_of(input)?;
@@ -793,7 +762,7 @@ fn declared_counts(subject: &str, json: &Value) -> Result<Declared, GlbError> {
     Ok(declared)
 }
 
-/// Aplica el presupuesto a lo declarado, antes de cargar el documento.
+/// Applies the budget to what is declared, before loading the document.
 fn check_budget(subject: &str, declared: &Declared, budget: &GlbBudget) -> Result<(), GlbError> {
     if declared.primitives > budget.max_primitives {
         return Err(over(
@@ -806,7 +775,7 @@ fn check_budget(subject: &str, declared: &Declared, budget: &GlbBudget) -> Resul
     if declared.vertices > budget.max_vertices {
         return Err(over(
             subject,
-            "vértices",
+            "vertices",
             declared.vertices,
             budget.max_vertices,
         ));
@@ -814,7 +783,7 @@ fn check_budget(subject: &str, declared: &Declared, budget: &GlbBudget) -> Resul
     if declared.triangles > budget.max_triangles {
         return Err(over(
             subject,
-            "triángulos",
+            "triangles",
             declared.triangles,
             budget.max_triangles,
         ));
@@ -822,7 +791,7 @@ fn check_budget(subject: &str, declared: &Declared, budget: &GlbBudget) -> Resul
     if declared.animation_channels > budget.max_animation_channels {
         return Err(over(
             subject,
-            "canales de animación",
+            "animation channels",
             declared.animation_channels,
             budget.max_animation_channels,
         ));
@@ -830,7 +799,7 @@ fn check_budget(subject: &str, declared: &Declared, budget: &GlbBudget) -> Resul
     if declared.animation_keys > budget.max_animation_keys {
         return Err(over(
             subject,
-            "keyframes de animación",
+            "animation keyframes",
             declared.animation_keys,
             budget.max_animation_keys,
         ));
@@ -838,14 +807,13 @@ fn check_budget(subject: &str, declared: &Declared, budget: &GlbBudget) -> Resul
     Ok(())
 }
 
-/// Matriz del crate `gltf` como [`Mat4`] de glam (misma conversión que
-/// usaba la medición rígida de SAI-026 para las matrices de nodo).
+/// Matrix of the `gltf` crate as glam [`Mat4`] (same conversion the SAI-026 rigid measurement used for node matrices).
 fn mat4_from_crate(m: [[f32; 4]; 4]) -> Mat4 {
     let flat: [f32; 16] = std::array::from_fn(|i| m[i / 4][i % 4]);
     Mat4::from_cols_array(&flat)
 }
 
-/// Transformación local en reposo de un nodo del documento.
+/// Rest local transformation of a document node.
 fn local_rest_of(node: &gltf::scene::Node<'_>) -> LocalRest {
     match node.transform() {
         gltf::scene::Transform::Matrix { matrix } => LocalRest::Matrix(mat4_from_crate(matrix)),
@@ -861,7 +829,7 @@ fn local_rest_of(node: &gltf::scene::Node<'_>) -> LocalRest {
     }
 }
 
-/// Lee y valida las pieles del documento (conteos, inversas finitas).
+/// Reads and validates document skins (counts, finite inverses).
 fn parse_skins<'s, F>(
     subject: &str,
     document: &gltf::Document,
@@ -875,7 +843,7 @@ where
     for (i, skin) in document.skins().enumerate() {
         let joints: Vec<usize> = skin.joints().map(|n| n.index()).collect();
         if joints.is_empty() {
-            return Err(corrupt(format!("skins[{i}] no declara articulaciones")));
+            return Err(corrupt(format!("skins[{i}] declares no joints")));
         }
         let inverse_bind = match skin.inverse_bind_matrices() {
             None => vec![Mat4::IDENTITY; joints.len()],
@@ -901,7 +869,7 @@ where
                     .collect::<Result<_, _>>()?;
                 if mats.len() != joints.len() {
                     return Err(corrupt(format!(
-                        "skins[{i}] declara {} articulaciones pero {} inversas de ligadura",
+                        "skins[{i}] declares {} joints but {} bind inverses",
                         joints.len(),
                         mats.len()
                     )));
@@ -917,9 +885,8 @@ where
     Ok(skins)
 }
 
-/// Lee los clips del documento: lo ilegible o incoherente se rechaza
-/// aquí; lo no admitido (ruta, interpolación, codificación) se guarda
-/// marcado en el canal para fallar solo al muestrear ese clip.
+/// Reads document clips: unreadable or incoherent is rejected here; unsupported (path, interpolation, encoding) is stored
+/// marked on the channel to fail only when sampling that clip.
 fn parse_animations<'s, F>(
     subject: &str,
     document: &gltf::Document,
@@ -933,7 +900,7 @@ where
     for (ci, animation) in document.animations().enumerate() {
         let mut channels = Vec::new();
         for (hi, channel) in animation.channels().enumerate() {
-            let donde = format!("animations[{ci}].channels[{hi}]");
+            let location = format!("animations[{ci}].channels[{hi}]");
             let target = channel.target();
             let path = match target.property() {
                 gltf::animation::Property::Translation => ChannelPath::Translation,
@@ -950,19 +917,17 @@ where
             let reader = channel.reader(get_buffer.clone());
             let Some(inputs) = reader.read_inputs() else {
                 return Err(corrupt(format!(
-                    "{donde}: tiempos de animación ilegibles en el buffer embebido"
+                    "{location}: unreadable animation times in the embedded buffer"
                 )));
             };
             let times: Vec<f32> = inputs.collect();
             if times.is_empty() || times.iter().any(|t| !t.is_finite()) {
                 return Err(corrupt(format!(
-                    "{donde}: tiempos de animación vacíos o no finitos"
+                    "{location}: empty or non-finite animation times"
                 )));
             }
             if times.windows(2).any(|w| w[1] <= w[0]) {
-                return Err(corrupt(format!(
-                    "{donde}: los tiempos no crecen de forma estricta"
-                )));
+                return Err(corrupt(format!("{location}: times do not grow strictly")));
             }
             let expected = if interpolation == ChannelInterp::CubicSpline {
                 times.len() * 3
@@ -971,10 +936,10 @@ where
             };
             if sampler.output().count() != expected {
                 return Err(corrupt(format!(
-                    "{donde}: declara {} salidas para {} tiempos con interpolación {}",
+                    "{location}: declares {} outputs for {} times with interpolation {}",
                     sampler.output().count(),
                     times.len(),
-                    interpolation.nombre()
+                    interpolation.name()
                 )));
             }
             let mut values = Vec::new();
@@ -982,14 +947,14 @@ where
             match path {
                 ChannelPath::Weights => {
                     unsupported = Some(
-                        "la ruta weights (morph targets) está fuera del subconjunto admitido"
+                        "the weights path (morph targets) is outside the admitted subset"
                             .to_string(),
                     );
                 }
                 ChannelPath::Translation | ChannelPath::Scale => {
                     let Some(outputs) = reader.read_outputs() else {
                         return Err(corrupt(format!(
-                            "{donde}: salidas de animación ilegibles en el buffer embebido"
+                            "{location}: unreadable animation outputs in the embedded buffer"
                         )));
                     };
                     let iter = match outputs {
@@ -999,13 +964,15 @@ where
                     };
                     let Some(iter) = iter else {
                         return Err(corrupt(format!(
-                            "{donde}: salidas de animación de tipo inesperado"
+                            "{location}: animation outputs of unexpected type"
                         )));
                     };
                     for v in iter {
                         let vec = Vec3::from_array(v);
                         if !vec.is_finite() {
-                            return Err(corrupt(format!("{donde}: salida de animación no finita")));
+                            return Err(corrupt(format!(
+                                "{location}: non-finite animation output"
+                            )));
                         }
                         values.push(ChannelValue::Vector(vec));
                     }
@@ -1013,7 +980,7 @@ where
                 ChannelPath::Rotation => {
                     let Some(outputs) = reader.read_outputs() else {
                         return Err(corrupt(format!(
-                            "{donde}: rotaciones ilegibles en el buffer embebido"
+                            "{location}: unreadable rotations in the embedded buffer"
                         )));
                     };
                     match outputs {
@@ -1023,13 +990,13 @@ where
                             for q in it {
                                 if !q.iter().all(|v| v.is_finite()) {
                                     return Err(corrupt(format!(
-                                        "{donde}: rotación no finita en el recurso"
+                                        "{location}: non-finite rotation in the resource"
                                     )));
                                 }
                                 let norm = Quat::from_xyzw(q[0], q[1], q[2], q[3]).length();
                                 if norm < 1e-6 {
                                     return Err(corrupt(format!(
-                                        "{donde}: rotación de norma cero en el recurso"
+                                        "{location}: zero-norm rotation in the resource"
                                     )));
                                 }
                                 values.push(ChannelValue::Rotation(q));
@@ -1037,7 +1004,7 @@ where
                         }
                         _ => {
                             unsupported = Some(
-                                "las rotaciones con codificación distinta de F32 están fuera del subconjunto admitido"
+                                "rotations encoded other than F32 are outside the admitted subset"
                                     .to_string(),
                             );
                         }
@@ -1046,7 +1013,7 @@ where
             }
             if unsupported.is_none() && values.len() != expected {
                 return Err(corrupt(format!(
-                    "{donde}: {} valores leídos para {} tiempos",
+                    "{location}: {} values read for {} times",
                     values.len(),
                     times.len()
                 )));
@@ -1065,7 +1032,7 @@ where
     Ok(animations)
 }
 
-/// Sobrescritura TRS muestreada de un nodo en un instante.
+/// Sampled TRS overwrite of a node at an instant.
 #[derive(Clone, Copy, Debug, Default)]
 struct TrsOverride {
     translation: Option<Vec3>,
@@ -1073,8 +1040,7 @@ struct TrsOverride {
     scale: Option<Vec3>,
 }
 
-/// Slerp corto entre dos rotaciones unitarias (hemisferio: el signo se
-/// voltea si el producto escalar es negativo). Determinista y puro.
+/// Short slerp between two unit rotations (hemisphere: the sign flips if the scalar product is negative). Deterministic and pure.
 fn slerp(a: Quat, b: Quat, t: f32) -> Quat {
     let mut b = b;
     let mut dot = a.dot(b);
@@ -1092,9 +1058,7 @@ fn slerp(a: Quat, b: Quat, t: f32) -> Quat {
     (a * wa + b * wb).normalize()
 }
 
-/// Matrices de mundo de todos los nodos con las sobrescrituras del
-/// instante aplicadas sobre el reposo. Pura: mismo mapa de
-/// sobrescrituras, mismas matrices, en cualquier orden de llamada.
+/// World matrices of all nodes with the instant's overwrites applied over rest. Pure: same overwrite map, same matrices, in any call order.
 fn compute_worlds(
     subject: &str,
     nodes: &[NodeRest],
@@ -1122,7 +1086,7 @@ fn compute_worlds(
         if worlds[start].is_some() {
             continue;
         }
-        // Cadena del nodo a la raíz, hasta uno ya resuelto.
+        // Chain of the node to the root, until one already resolved.
         let mut chain: Vec<usize> = Vec::new();
         let mut cursor = Some(start);
         while let Some(index) = cursor {
@@ -1131,9 +1095,7 @@ fn compute_worlds(
             }
             chain.push(index);
             if chain.len() > 128 {
-                return Err(corrupt(
-                    "jerarquía de nodos demasiado profunda o con ciclo".into(),
-                ));
+                return Err(corrupt("node hierarchy too deep or with a cycle".into()));
             }
             cursor = nodes[index].parent;
         }
@@ -1148,7 +1110,7 @@ fn compute_worlds(
     Ok(worlds.into_iter().map(Option::unwrap).collect())
 }
 
-/// Matrices de piel: por cada piel, `mundo(articulación) * inversa`.
+/// Skin matrices: per skin, `world(joint) * inverse`.
 fn skin_matrices(skins: &[SkinData], worlds: &[Mat4]) -> Vec<Vec<Mat4>> {
     skins
         .iter()
@@ -1162,10 +1124,8 @@ fn skin_matrices(skins: &[SkinData], worlds: &[Mat4]) -> Vec<Vec<Mat4>> {
         .collect()
 }
 
-/// Posiciones posadas de los vértices de una primitiva dados los
-/// mundos y las matrices de piel del instante. Rígida: mundo del nodo
-/// de malla. Con piel: mezcla lineal por pesos y, después, el mundo
-/// del nodo de malla (identidad en los recursos habituales).
+/// Posed positions of a primitive's vertices given the instant's worlds and skin matrices. Rigid: mesh node world.
+/// With skin: linear blend by weights and, afterwards, the mesh node world (identity in usual resources).
 fn posed_positions(data: &PrimitiveData, worlds: &[Mat4], skins_mats: &[Vec<Mat4>]) -> Vec<Vec3> {
     let mesh_world = worlds[data.mesh_node];
     match data.skin {
@@ -1194,15 +1154,12 @@ fn posed_positions(data: &PrimitiveData, worlds: &[Mat4], skins_mats: &[Vec<Mat4
     }
 }
 
-/// Carga y mide un GLB autocontenido ya en memoria.
+/// Loads and measures a self-contained GLB already in memory.
 ///
-/// `path_label` es la ruta declarada en el guion: solo se guarda como
-/// identificación junto a la huella del contenido; nunca se abre.
-/// Orden de rechazo (todo antes de devolver geometría): cabecera y
-/// referencias externas sobre lo declarado, presupuesto sobre los
-/// conteos declarados, parseo con el crate `gltf` (también sin la
-/// feature `import`, así que jamás resuelve URIs), aceptabilidad
-/// rígida/opaca por primitiva y, al final, presupuesto sobre lo leído.
+/// `path_label` is the path declared in the script: only stored as identification next to the content hash; never opened.
+/// Rejection order (all before returning geometry): header and external references over what is declared, budget over declared
+/// counts, parsing with the `gltf` crate (also without the `import` feature, so it never resolves URIs), rigid/opaque acceptability
+/// per primitive and, at the end, budget over what was read.
 pub fn load_glb_bytes(
     subject: &str,
     path_label: &str,
@@ -1222,7 +1179,8 @@ pub fn load_glb_bytes(
     let blob: &[u8] = gltf.blob.as_deref().unwrap_or(&[]);
     if blob.is_empty() {
         return Err(corrupt(
-            "el GLB no trae chunk BIN; sin buffer embebido no hay geometría que medir".into(),
+            "the GLB brings no BIN chunk; with no embedded buffer there is no geometry to measure"
+                .into(),
         ));
     }
     let get_buffer = move |buffer: gltf::Buffer<'_>| match buffer.source() {
@@ -1238,10 +1196,8 @@ pub fn load_glb_bytes(
         return Err(corrupt("el GLB no declara ninguna escena".into()));
     };
 
-    // Jerarquía completa y lecturas estructurales (SAI-027): nodos con
-    // padre, pieles y clips se validan antes de medir primitivas. Los
-    // mundos en reposo salen de la misma composición que usa el
-    // muestreo de pose sin sobrescrituras.
+    // Full hierarchy and structural reads (SAI-027): nodes with parent, skins and clips are validated before measuring primitives.
+    // Rest worlds come from the same composition pose sampling uses with no overwrites.
     let node_count = document.nodes().count();
     let mut parents: Vec<Option<usize>> = vec![None; node_count];
     let mut locals: Vec<LocalRest> = vec![LocalRest::Matrix(Mat4::IDENTITY); node_count];
@@ -1265,11 +1221,11 @@ pub fn load_glb_bytes(
     let mut primitive_data: Vec<PrimitiveData> = Vec::new();
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
-    // (nodo, profundidad): pila explícita, sin recursión.
+    // (node, depth): explicit stack, no recursion.
     let mut stack: Vec<(gltf::scene::Node<'_>, usize)> = scene.nodes().map(|n| (n, 0)).collect();
     while let Some((node, depth)) = stack.pop() {
         if depth > 128 {
-            return Err(corrupt("jerarquía de nodos demasiado profunda".into()));
+            return Err(corrupt("node hierarchy too deep".into()));
         }
         if let Some(mesh) = node.mesh() {
             for primitive in mesh.primitives() {
@@ -1288,7 +1244,7 @@ pub fn load_glb_bytes(
                 let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
                 for p in &posed {
                     if !p.is_finite() {
-                        return Err(corrupt("posición no finita en el recurso".into()));
+                        return Err(corrupt("non-finite position in the resource".into()));
                     }
                     lo = lo.min(*p);
                     hi = hi.max(*p);
@@ -1310,7 +1266,7 @@ pub fn load_glb_bytes(
     }
     if primitives.is_empty() {
         return Err(corrupt(
-            "ningún nodo de la escena alcanza una primitiva con POSITION".into(),
+            "no scene node reaches a primitive with POSITION".into(),
         ));
     }
     let geometry = GlbGeometry {
@@ -1330,7 +1286,7 @@ pub fn load_glb_bytes(
         animations,
         primitive_data,
     };
-    // Segunda barrera de presupuesto, sobre lo realmente leído.
+    // Second budget barrier, over what was actually read.
     let read = Declared {
         primitives: geometry.primitives.len(),
         vertices: geometry.vertices,
@@ -1347,11 +1303,10 @@ pub fn load_glb_bytes(
     Ok(geometry)
 }
 
-/// Lee el fichero local declarado y lo importa con [`load_glb_bytes`].
+/// Reads the declared local file and imports it with [`load_glb_bytes`].
 ///
-/// La ruta es siempre un fichero local: un esquema (`https://…`) o una
-/// ruta sin extensión `.glb` se rechaza antes de tocar el disco. El
-/// error de lectura nombra al sujeto; jamás se escribe nada.
+/// The path is always a local file: a scheme (`https://…`) or a path with no `.glb` extension is rejected before touching disk. The
+/// read error names the subject; nothing is ever written.
 pub fn load_glb_path(
     subject: &str,
     path_label: &str,
@@ -1381,40 +1336,30 @@ pub fn load_glb_path(
     load_glb_bytes(subject, path_label, &bytes, budget)
 }
 
-/// Medida posada de un sujeto (SAI-027): la medida del sujeto con las
-/// envolventes del instante, más el marcador de la extremidad y las
-/// posiciones de las articulaciones en el mundo. Vive en este módulo
-/// (y no como campos nuevos de `SubjectMeasure` en `scene`) porque
-/// `Brief::revision` hashea `scene.rs` byte a byte: tocar ese fichero
-/// rotaría la revisión base y los parches vigentes. La integración
-/// podrá elevar estos campos a la medida cuando regenere evidencias.
+/// Posed measure of a subject (SAI-027): the subject's measure with the instant's envelopes, plus the limb-end marker and joint
+/// positions in the world. It lives in this module (and not as new `SubjectMeasure` fields in `scene`) because
+/// `Brief::revision` hashes `scene.rs` byte by byte: touching that file would rotate the base revision and current patches. Integration
+/// may elevate these fields to the measure when it regenerates evidences.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PosedSubjectMeasure {
-    /// Medida del sujeto con envolventes posadas y huella posada.
+    /// Measure of the subject with posed envelopes and posed hash.
     pub measure: crate::scene::SubjectMeasure,
-    /// Clip muestreado; `None` es el reposo en t=0.
+    /// Sampled clip; `None` is rest at t=0.
     pub clip: Option<usize>,
-    /// Instante muestreado en segundos.
+    /// Sampled instant in seconds.
     pub time: f32,
-    /// Marcador posado: última articulación de la primera piel, en el
-    /// mundo; `None` si el recurso no tiene piel.
+    /// Posed marker: last joint of the first skin, in the world; `None` if the resource has no skin.
     pub marker: Option<Vec3>,
-    /// Posiciones posadas de todas las articulaciones (pieles en
-    /// orden, articulaciones en su orden), en el mundo.
+    /// Posed positions of all joints (skins in order, joints in their order), in the world.
     pub joint_positions: Vec<Vec3>,
 }
 
 impl crate::scene::Subject {
-    /// Mide la vista detallada posada de un sujeto GLB (SAI-027): el
-    /// mismo ajuste afín que `measure_with_glb` —escala y anclaje
-    /// derivados de la envolvente EN REPOSO, para que la pose mueva
-    /// al actor sin reescalarlo— aplicado a las envolventes muestreadas
-    /// con [`GlbGeometry::pose_at`]. La huella incluye el recurso
-    /// completo, el clip, los bits del instante y la huella del
-    /// contenido posado: cambiar solo el clip la invalida y pedir el
-    /// mismo instante en otro orden la reproduce. Un canal no admitido
-    /// o un instante sin clip es un [`GlbError`] localizado y ninguna
-    /// medida: jamás el reposo certificado como pose.
+    /// Measures a GLB subject's posed detailed view (SAI-027): the same affine fit as `measure_with_glb` —scale and anchor derived
+    /// from the REST envelope, so the pose moves the actor without rescaling it— applied to envelopes sampled with
+    /// [`GlbGeometry::pose_at`]. The hash includes the full resource, the clip, the instant bits and the posed content hash:
+    /// changing only the clip invalidates it and asking the same instant in another order reproduces it. An unsupported channel
+    /// or a clipless instant is a located [`GlbError`] and no measure: never rest certified as pose.
     pub fn measure_with_glb_at_time(
         &self,
         bytes: &[u8],
@@ -1442,7 +1387,7 @@ impl crate::scene::Subject {
             return Err(GlbError::new(
                 self.id.clone(),
                 GLB_UNSUPPORTED,
-                "envolvente nativa degenerada (tamaño cero en algún eje)",
+                "degenerate native envelope (zero size on some axis)",
             ));
         }
         let pose = geometry.pose_at(clip, time)?;
@@ -1502,9 +1447,8 @@ impl crate::scene::Subject {
     }
 }
 
-/// Lee una primitiva: aceptabilidad, posiciones ligadas y, con piel,
-/// articulaciones y pesos validados por vértice. Devuelve los datos
-/// ligados y el recuento de triángulos; la envolvente la calcula el
+/// Reads a primitive: acceptability, bound positions and, with skin, joints and weights validated per vertex. Returns the bound
+/// data and triangle count; the envelope is computed by the caller with the proper worlds (rest or an instant).
 /// llamante con los mundos adecuados (reposo o un instante).
 #[allow(clippy::too_many_arguments)]
 fn read_primitive_data<'s, F>(
@@ -1524,7 +1468,7 @@ where
         return Err(GlbError::new(
             subject,
             GLB_UNSUPPORTED,
-            "primitiva que no es de triángulos; la silueta medida exige mode TRIANGLES",
+            "primitive that is not triangles; the measured silhouette requires mode TRIANGLES",
         ));
     }
     if primitive.material().alpha_mode() != gltf::material::AlphaMode::Opaque {
@@ -1544,12 +1488,12 @@ where
     for p in positions {
         let v = Vec3::from_array(p);
         if !v.is_finite() {
-            return Err(corrupt("posición no finita en el recurso".into()));
+            return Err(corrupt("non-finite position in the resource".into()));
         }
         bound.push(v);
     }
     if bound.is_empty() {
-        return Err(corrupt("primitiva sin vértices".into()));
+        return Err(corrupt("primitive with no vertices".into()));
     }
     let triangles = match primitive.indices() {
         Some(indices) => indices.count() / 3,
@@ -1562,7 +1506,7 @@ where
                 subject,
                 GLB_UNSUPPORTED,
                 format!(
-                    "primitiva {ordinal} con morph targets y piel {skin}; el morphing sobre pieles está fuera del subconjunto admitido"
+                    "primitive {ordinal} with morph targets and skin {skin}; morphing over skins is outside the admitted subset"
                 ),
             ));
         }
@@ -1591,15 +1535,14 @@ where
                 weights_f32.len()
             )));
         }
-        // Pesos válidos: finitos, en [0, 1] y suma 1 (±0.01, que cubre
-        // la cuantización de los formatos enteros normalizados). Una
-        // articulación fuera de la lista de la piel también rechaza.
+        // Valid weights: finite, in [0, 1] and summing to 1 (±0.01, covering normalized integer formats quantization). A joint outside
+        // the skin's list also rejects.
         let joint_count = skin_data.joints.len();
         for (vertex, (js, ws)) in joints_u16.iter().zip(&weights_f32).enumerate() {
             for (slot, joint) in js.iter().enumerate() {
                 if *joint as usize >= joint_count {
                     return Err(corrupt(format!(
-                        "primitiva {ordinal} con piel {skin}: el vértice {vertex} referencia en JOINTS_0 la articulación {} (componente {slot}), fuera de la lista de {joint_count} articulaciones",
+                        "primitive {ordinal} with skin {skin}: vertex {vertex} references joint {} in JOINTS_0 (component {slot}), outside the list of {joint_count} joints",
                         *joint as usize
                     )));
                 }
@@ -1610,12 +1553,12 @@ where
                 .any(|w| !w.is_finite() || *w < -1e-6 || *w > 1.0 + 1e-6)
             {
                 return Err(corrupt(format!(
-                    "primitiva {ordinal} con piel {skin}: el vértice {vertex} tiene un peso fuera de rango en WEIGHTS_0 ({ws:?})"
+                    "primitive {ordinal} with skin {skin}: vertex {vertex} has an out-of-range weight in WEIGHTS_0 ({ws:?})"
                 )));
             }
             if (sum - 1.0).abs() > 0.01 {
                 return Err(corrupt(format!(
-                    "primitiva {ordinal} con piel {skin}: el vértice {vertex} tiene pesos sin normalizar en WEIGHTS_0 (suman {sum})"
+                    "primitive {ordinal} with skin {skin}: vertex {vertex} has unnormalized weights in WEIGHTS_0 (summing {sum})"
                 )));
             }
             joints.push([
@@ -1644,10 +1587,8 @@ where
     ))
 }
 
-/// Escritor GLB mínimo para pruebas (SAI-026): una caja por malla, un
-/// material opaco compartido y `mutate` sobre el JSON declarado para
-/// fabricar recursos corruptos, externos o sobre presupuesto sin tocar
-/// los bytes del BIN. Sin descargas ni assets externos.
+/// Minimal GLB writer for tests (SAI-026): one box per mesh, a shared opaque material and `mutate` over the declared JSON to
+/// fabricate corrupt, external or over-budget resources without touching BIN bytes. No downloads nor external assets.
 #[cfg(any(test, feature = "test-support"))]
 pub fn write_test_glb(
     boxes: &[([f32; 3], [f32; 3])],
@@ -1760,19 +1701,14 @@ pub fn write_test_glb(
     out
 }
 
-/// Vértice marcador del brazo de prueba: el extremo (2, 0, 0) ligado a
-/// la segunda articulación (índice 18 de 19; 24 triángulos).
+/// Marker vertex of the test arm: the end (2, 0, 0) bound to the second joint (index 18 of 19; 24 triangles).
 #[cfg(any(test, feature = "test-support"))]
 pub const ARM_TIP_VERTEX: usize = 18;
 
-/// Escritor GLB del brazo articulado de prueba (SAI-027): dos
-/// segmentos de caja a lo largo de +X con piel de dos articulaciones
-/// (hombro en el origen, codo a x=1), cada segmento ponderado a su
-/// articulación, y un clip con rotaciones sobre Z del hombro y el codo.
-/// `keys` son (instante, grados sobre Z) con los mismos instantes en
-/// ambos canales. Los parámetros extra fabrican los recursos de error:
-/// interpolación no admitida, canal `weights`, pesos sin normalizar o
-/// articulación fuera de la lista.
+/// GLB writer of the articulated test arm (SAI-027): two box segments along +X with a two-joint skin (shoulder at the origin,
+/// elbow at x=1), each segment weighted to its joint, and a clip with Z rotations of shoulder and elbow. `keys` are
+/// (instant, degrees over Z) with the same instants in both channels. Extra parameters fabricate the error resources:
+/// unsupported interpolation, `weights` channel, unnormalized weights or joint outside the list.
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub fn write_test_glb_arm(
@@ -1806,7 +1742,7 @@ pub fn write_test_glb_arm(
     let mut bin: Vec<u8> = Vec::new();
     let mut buffer_views = Vec::new();
     let mut accessors = Vec::new();
-    // Bloque alineado a 4 con su bufferView y accesor ya escritos.
+    // Block aligned to 4 with its bufferView and accessor already written.
     fn block(
         bin: &mut Vec<u8>,
         views: &mut Vec<Value>,
@@ -1845,7 +1781,7 @@ pub fn write_test_glb_arm(
     fn f32_bytes(values: &[f32]) -> Vec<u8> {
         values.iter().flat_map(|v| v.to_le_bytes()).collect()
     }
-    // Posiciones: dos cajas + la línea central (origen, codo, extremo).
+    // Positions: two boxes plus the central line (origin, elbow, end).
     let mut verts: Vec<[f32; 3]> = Vec::new();
     verts.extend(corners([0.0, -0.05, -0.05], [1.0, 0.05, 0.05]));
     verts.extend(corners([1.0, -0.05, -0.05], [2.0, 0.05, 0.05]));
@@ -1862,17 +1798,15 @@ pub fn write_test_glb_arm(
         "VEC3",
         Some((lo, hi)),
     );
-    // JOINTS_0 / WEIGHTS_0: segmento 1 al hombro, segmento 2 al codo.
+    // JOINTS_0 / WEIGHTS_0: segment 1 to the shoulder, segment 2 to the elbow.
     let mut joint_bytes: Vec<u8> = Vec::new();
     let mut weight_values: Vec<f32> = Vec::new();
     for i in 0..verts.len() {
-        // Segmento superior y la línea central hasta el codo van al
-        // hombro; el resto (antebrazo y extremo) va al codo.
+        // Upper segment and the central line to the elbow go to the shoulder; the rest (forearm and end) goes to the elbow.
         let upper = i < 8 || i == 16 || i == 17;
         let joint = joint_override.unwrap_or(if upper { 0 } else { 1 });
         joint_bytes.extend_from_slice(&[joint, 0, 0, 0]);
-        // El peso activo va en el primer componente, junto a su
-        // articulación en JOINTS_0 (0 en el hombro, 1 en el codo).
+        // The active weight goes in the first component, next to its joint in JOINTS_0 (0 at the shoulder, 1 at the elbow).
         let w = [weight_scale, 0.0, 0.0, 0.0];
         weight_values.extend_from_slice(&w);
     }
@@ -1896,7 +1830,7 @@ pub fn write_test_glb_arm(
         "VEC4",
         None,
     );
-    // Índices de las dos cajas (la línea central no se dibuja).
+    // Indices of the two boxes (the central line is not drawn).
     let mut indices: Vec<u16> = INDICES.to_vec();
     indices.extend(INDICES.iter().map(|i| i + 8));
     let idx_acc = block(
@@ -1912,8 +1846,7 @@ pub fn write_test_glb_arm(
         "SCALAR",
         None,
     );
-    // Inversas de ligadura: identidad y traslación (-1, 0, 0), en
-    // column-major como manda el formato MAT4.
+    // Bind inverses: identity and translation (-1, 0, 0), in column-major as the MAT4 format mandates.
     let ibm: [f32; 32] = [
         1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0,
         0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 1.0,
@@ -1928,7 +1861,7 @@ pub fn write_test_glb_arm(
         "MAT4",
         None,
     );
-    // Clip: tiempos compartidos y dos salidas de rotación.
+    // Clip: shared times and two rotation outputs.
     let times: Vec<f32> = elbow.iter().map(|k| k.0).collect();
     let time_acc = block(
         &mut bin,
@@ -2072,7 +2005,7 @@ pub fn write_test_glb_arm(
 mod tests {
     use super::*;
 
-    fn dos_cajas() -> Vec<u8> {
+    fn two_boxes_glb() -> Vec<u8> {
         write_test_glb(
             &[
                 ([-1.0, 0.0, -1.0], [1.0, 1.0, 1.0]),
@@ -2084,8 +2017,8 @@ mod tests {
     }
 
     #[test]
-    fn dos_primitivas_se_miden_como_un_conjunto_con_traslacion_de_nodo() {
-        let bytes = dos_cajas();
+    fn two_primitives_measured_as_set_with_node_translation() {
+        let bytes = two_boxes_glb();
         let g = load_glb_bytes("carro", "carro.glb", &bytes, &GlbBudget::default()).unwrap();
         assert_eq!(g.primitives.len(), 2);
         assert_eq!(g.vertices, 16);
@@ -2102,7 +2035,7 @@ mod tests {
     }
 
     #[test]
-    fn corrupto_no_glb_y_truncado() {
+    fn corrupt_non_glb_and_truncated() {
         let budget = GlbBudget::default();
         let texto = load_glb_bytes(
             "carro",
@@ -2113,7 +2046,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(texto.code, GLB_CORRUPT);
         assert_eq!(texto.subject, "carro");
-        let mut truncado = dos_cajas();
+        let mut truncado = two_boxes_glb();
         truncado.truncate(truncado.len() - 10);
         let corte = load_glb_bytes("carro", "carro.glb", &truncado, &budget).unwrap_err();
         assert_eq!(corte.code, GLB_CORRUPT);
@@ -2121,7 +2054,7 @@ mod tests {
     }
 
     #[test]
-    fn externo_buffer_e_imagen_sin_descargas() {
+    fn external_buffer_and_image_no_downloads() {
         let budget = GlbBudget::default();
         let buffer = write_test_glb(&[([-1.0, 0.0, -1.0], [1.0, 1.0, 1.0])], &[[0.0; 3]], &|j| {
             j["buffers"][0]["uri"] = Value::String("externo.bin".into())
@@ -2138,26 +2071,26 @@ mod tests {
     }
 
     #[test]
-    fn presupuesto_sobre_lo_declarado_y_sobre_lo_leido() {
-        // Conteo POSITION declarado imposible: se rechaza antes de parsear.
+    fn budget_over_declared_and_over_read() {
+        // Impossible declared POSITION count: rejected before parsing.
         let forjado = write_test_glb(&[([-1.0, 0.0, -1.0], [1.0, 1.0, 1.0])], &[[0.0; 3]], &|j| {
             j["accessors"][0]["count"] = Value::from(999_999)
         });
         let e = load_glb_bytes("carro", "carro.glb", &forjado, &GlbBudget::default()).unwrap_err();
         assert_eq!(e.code, GLB_OVER_BUDGET);
-        assert!(e.message.contains("999999") || e.message.contains("vértices"));
-        // Presupuesto diminuto sobre un GLB válido.
+        assert!(e.message.contains("999999") || e.message.contains("vertices"));
+        // Tiny budget over a valid GLB.
         let mini = GlbBudget {
             max_vertices: 2,
             ..GlbBudget::default()
         };
-        let e = load_glb_bytes("carro", "carro.glb", &dos_cajas(), &mini).unwrap_err();
+        let e = load_glb_bytes("carro", "carro.glb", &two_boxes_glb(), &mini).unwrap_err();
         assert_eq!(e.code, GLB_OVER_BUDGET);
         assert_eq!(e.subject, "carro");
     }
 
     #[test]
-    fn no_opaco_es_unsupported() {
+    fn non_opaque_is_unsupported() {
         let bytes = write_test_glb(&[([-1.0, 0.0, -1.0], [1.0, 1.0, 1.0])], &[[0.0; 3]], &|j| {
             j["materials"][0]["alphaMode"] = Value::String("BLEND".into())
         });
@@ -2167,7 +2100,7 @@ mod tests {
     }
 
     #[test]
-    fn ruta_loader_rechaza_uri_gltf_y_ausente() {
+    fn loader_path_rejects_uri_gltf_and_missing() {
         let budget = GlbBudget::default();
         let uri = load_glb_path("carro", "https://ejemplo.test/carro.glb", &budget).unwrap_err();
         assert_eq!(uri.code, GLB_EXTERNAL);
@@ -2178,21 +2111,26 @@ mod tests {
         assert_eq!(ausente.subject, "carro");
     }
 
-    // --- SAI-027: pose articulada sobre el brazo de prueba ---
+    // --- SAI-027: articulated pose over the test arm ---
 
-    /// Tolerancia declarada del marcador frente a la cinemática directa
-    /// analítica de las pruebas, en metros.
+    /// Declared tolerance of the marker against analytic forward kinematics of the tests, in meters.
     const POSE_TOL: f32 = 1e-4;
     const HOMBRO: [(f32, f32); 3] = [(0.0, 0.0), (1.0, 0.0), (2.0, 90.0)];
     const CODO: [(f32, f32); 3] = [(0.0, 0.0), (1.0, 90.0), (2.0, 90.0)];
 
-    fn brazo(interpolation: &str) -> GlbGeometry {
+    fn arm_fixture(interpolation: &str) -> GlbGeometry {
         let bytes = write_test_glb_arm(&HOMBRO, &CODO, interpolation, false, 1.0, None);
-        load_glb_bytes("brazo", "brazo.glb", &bytes, &GlbBudget::default()).unwrap()
+        load_glb_bytes(
+            "arm_fixture",
+            "arm_fixture.glb",
+            &bytes,
+            &GlbBudget::default(),
+        )
+        .unwrap()
     }
 
-    /// Ángulo (grados) por interpolación lineal a mano de los keyframes.
-    fn fk_angulo(keys: &[(f32, f32)], t: f32) -> f32 {
+    /// Angle (degrees) by hand linear interpolation of the keyframes.
+    fn fk_angle(keys: &[(f32, f32)], t: f32) -> f32 {
         if t <= keys[0].0 {
             return keys[0].1;
         }
@@ -2205,108 +2143,107 @@ mod tests {
         keys.last().unwrap().1
     }
 
-    /// Extremo (2, 0, 0) por cinemática directa a mano: hombro sobre
-    /// +X, codo sumando su giro sobre Z.
-    fn fk_extremo(grados_hombro: f32, grados_codo: f32) -> Vec3 {
-        let s = grados_hombro.to_radians();
-        let e = grados_codo.to_radians();
+    /// End (2, 0, 0) by hand forward kinematics: shoulder over +X, elbow adding its Z twist.
+    fn fk_end(shoulder_degrees: f32, elbow_degrees: f32) -> Vec3 {
+        let s = shoulder_degrees.to_radians();
+        let e = elbow_degrees.to_radians();
         Vec3::new(s.cos() + (s + e).cos(), s.sin() + (s + e).sin(), 0.0)
     }
 
-    fn fk_codo(grados_hombro: f32) -> Vec3 {
-        let s = grados_hombro.to_radians();
+    fn fk_elbow(shoulder_degrees: f32) -> Vec3 {
+        let s = shoulder_degrees.to_radians();
         Vec3::new(s.cos(), s.sin(), 0.0)
     }
 
-    fn cerca_pose(actual: Vec3, esperado: Vec3, que: &str) {
-        let d = actual.distance(esperado);
+    fn close_pose(current: Vec3, expected: Vec3, que: &str) {
+        let d = current.distance(expected);
         assert!(
             d < POSE_TOL,
-            "{que}: {actual:?} lejos de la referencia {esperado:?} (d={d}, tol={POSE_TOL})"
+            "{que}: {current:?} lejos de la referencia {expected:?} (d={d}, tol={POSE_TOL})"
         );
     }
 
     #[test]
-    fn ac1_inicio_mitad_y_final_el_marcador_sigue_al_clip() {
-        let g = brazo("LINEAR");
-        // Reposo = ligadura: caja de 0..2 en X y ±0.05 en Y/Z.
+    fn ac1_start_mid_and_end_marker_follows_clip() {
+        let g = arm_fixture("LINEAR");
+        // Rest = bind: box of 0..2 in X and ±0.05 in Y/Z.
         assert_eq!(g.vertices, 19);
         assert_eq!(g.triangles, 24);
         assert_eq!(g.primitives.len(), 1);
-        cerca_pose(g.min, Vec3::new(0.0, -0.05, -0.05), "reposo min");
-        cerca_pose(g.max, Vec3::new(2.0, 0.05, 0.05), "reposo max");
+        close_pose(g.min, Vec3::new(0.0, -0.05, -0.05), "reposo min");
+        close_pose(g.max, Vec3::new(2.0, 0.05, 0.05), "reposo max");
         let mut poses = Vec::new();
         for t in [0.0f32, 1.0, 2.0] {
             let pose = g.pose_at(Some(0), t).unwrap();
-            cerca_pose(
+            close_pose(
                 pose.vertex_positions[ARM_TIP_VERTEX],
-                fk_extremo(fk_angulo(&HOMBRO, t), fk_angulo(&CODO, t)),
+                fk_end(fk_angle(&HOMBRO, t), fk_angle(&CODO, t)),
                 "extremidad",
             );
-            cerca_pose(
+            close_pose(
                 pose.joint_positions[0][1],
-                fk_codo(fk_angulo(&HOMBRO, t)),
+                fk_elbow(fk_angle(&HOMBRO, t)),
                 "codo",
             );
-            cerca_pose(pose.joint_positions[0][0], Vec3::ZERO, "hombro");
+            close_pose(pose.joint_positions[0][0], Vec3::ZERO, "hombro");
             assert_eq!(pose.vertices, 19);
             assert_eq!(pose.triangles, 24);
             assert_eq!(pose.primitives.len(), 1);
             poses.push(pose);
         }
-        // Valores conocidos a mano: (2,0) → (1,1) → (-1,1).
-        cerca_pose(
+        // Values known by hand: (2,0) → (1,1) → (-1,1).
+        close_pose(
             poses[0].vertex_positions[ARM_TIP_VERTEX],
             Vec3::new(2.0, 0.0, 0.0),
             "t=0",
         );
-        cerca_pose(
+        close_pose(
             poses[1].vertex_positions[ARM_TIP_VERTEX],
             Vec3::new(1.0, 1.0, 0.0),
             "t=T/2",
         );
-        cerca_pose(
+        close_pose(
             poses[2].vertex_positions[ARM_TIP_VERTEX],
             Vec3::new(-1.0, 1.0, 0.0),
             "t=T",
         );
-        // La máscara sigue la pose: el antebrazo se repliega y la
-        // envolvente pierde alcance en X y gana altura en Y.
+        // The mask follows the pose: the forearm folds back and the envelope loses
+        // reach in X and gains height in Y.
         assert!(poses[0].max.x > 1.9, "reposo max.x {}", poses[0].max.x);
         assert!(
             poses[2].max.x < poses[0].max.x - 1.0,
-            "final max.x {} no se replegó desde {}",
+            "end max.x {} did not fold back from {}",
             poses[2].max.x,
             poses[0].max.x
         );
         assert!(
             poses[2].max.y > poses[0].max.y + 0.5,
-            "final max.y {} no subió desde {}",
+            "end max.y {} did not rise from {}",
             poses[2].max.y,
             poses[0].max.y
         );
     }
 
     #[test]
-    fn ac1_segmentos_intermedios_linear_step_y_recorte() {
-        let g = brazo("LINEAR");
+    fn ac1_intermediate_segments_linear_step_and_clamp() {
+        let g = arm_fixture("LINEAR");
         for t in [0.5f32, 1.5] {
             let pose = g.pose_at(Some(0), t).unwrap();
-            cerca_pose(
+            close_pose(
                 pose.vertex_positions[ARM_TIP_VERTEX],
-                fk_extremo(fk_angulo(&HOMBRO, t), fk_angulo(&CODO, t)),
+                fk_end(fk_angle(&HOMBRO, t), fk_angle(&CODO, t)),
                 "segmento",
             );
         }
-        // Más allá del final se recorta al último keyframe, sin error.
+        // Beyond the end it clamps to the last keyframe, with no error.
         let largo = g.pose_at(Some(0), 99.0).unwrap();
         let fin = g.pose_at(Some(0), 2.0).unwrap();
         assert_eq!(
             largo.vertex_positions[ARM_TIP_VERTEX],
             fin.vertex_positions[ARM_TIP_VERTEX]
         );
-        // STEP retiene el keyframe anterior hasta el siguiente.
-        let step = brazo("STEP");
+        // STEP keeps the previous keyframe until the next.
+        let step = arm_fixture("STEP");
         let antes = step.pose_at(Some(0), 0.5).unwrap();
         let inicio = step.pose_at(Some(0), 0.0).unwrap();
         assert_eq!(
@@ -2314,16 +2251,16 @@ mod tests {
             inicio.vertex_positions[ARM_TIP_VERTEX]
         );
         let casi = step.pose_at(Some(0), 1.999).unwrap();
-        cerca_pose(
+        close_pose(
             casi.vertex_positions[ARM_TIP_VERTEX],
-            fk_extremo(0.0, 90.0),
+            fk_end(0.0, 90.0),
             "step antes del salto",
         );
     }
 
     #[test]
-    fn ac2_saltar_rebobinar_y_reproducir_da_la_misma_pose_bit_a_bit() {
-        let g = brazo("LINEAR");
+    fn ac2_skip_rewind_and_replay_give_same_pose_bit_by_bit() {
+        let g = arm_fixture("LINEAR");
         let mut vistas: Vec<(f32, PoseSample)> = Vec::new();
         for t in [0.0f32, 2.0, 1.0, 0.0, 1.5, 0.5, 2.0, 1.0, 0.25, 2.0, 0.0] {
             vistas.push((t, g.pose_at(Some(0), t).unwrap()));
@@ -2340,11 +2277,10 @@ mod tests {
             assert_eq!(pose.triangles, g.triangles);
             assert_eq!(pose.primitives.len(), g.primitives.len());
         }
-        // Reposo y clip en t=0 coinciden (los keyframes iniciales son
-        // la ligadura), pero el sin-clip no certifica otros instantes.
+        // Rest and clip at t=0 coincide (initial keyframes are the bind), but clipless certifies no other instants.
         let reposo = g.pose_at(None, 0.0).unwrap();
         let clip0 = g.pose_at(Some(0), 0.0).unwrap();
-        cerca_pose(
+        close_pose(
             reposo.vertex_positions[ARM_TIP_VERTEX],
             clip0.vertex_positions[ARM_TIP_VERTEX],
             "reposo t=0",
@@ -2352,8 +2288,8 @@ mod tests {
     }
 
     #[test]
-    fn ac2_cambiar_solo_el_clip_invalida_la_vista_posada() {
-        let original = brazo("LINEAR");
+    fn ac2_changing_only_clip_invalidates_posed_view() {
+        let original = arm_fixture("LINEAR");
         let variante_bytes = write_test_glb_arm(
             &HOMBRO,
             &[(0.0, 0.0), (1.0, 90.0), (2.0, 45.0)],
@@ -2362,8 +2298,13 @@ mod tests {
             1.0,
             None,
         );
-        let variante =
-            load_glb_bytes("brazo", "brazo.glb", &variante_bytes, &GlbBudget::default()).unwrap();
+        let variante = load_glb_bytes(
+            "arm_fixture",
+            "arm_fixture.glb",
+            &variante_bytes,
+            &GlbBudget::default(),
+        )
+        .unwrap();
         assert_ne!(original.resource.hash, variante.resource.hash);
         let a = original.pose_at(Some(0), 2.0).unwrap();
         let b = variante.pose_at(Some(0), 2.0).unwrap();
@@ -2371,17 +2312,17 @@ mod tests {
             a.content_hash, b.content_hash,
             "mismo instante, otro clip: otra huella"
         );
-        // La variante sigue su propia referencia analítica en t=T.
-        cerca_pose(
+        // The variant follows its own analytic reference at t=T.
+        close_pose(
             b.vertex_positions[ARM_TIP_VERTEX],
-            fk_extremo(90.0, 45.0),
+            fk_end(90.0, 45.0),
             "variante t=T",
         );
-        // Sin t=0 no hay pose sin clip; clip inexistente, error nombrado.
+        // With no t=0 there is no clipless pose; nonexistent clip, named error.
         let sin_clip = original.pose_at(None, 0.5).unwrap_err();
         assert_eq!(sin_clip.code, GLB_UNSUPPORTED);
-        assert_eq!(sin_clip.subject, "brazo");
-        assert!(sin_clip.message.contains("brazo.glb"));
+        assert_eq!(sin_clip.subject, "arm_fixture");
+        assert!(sin_clip.message.contains("arm_fixture.glb"));
         assert!(sin_clip.message.contains("hash"));
         let sin_existente = original.pose_at(Some(3), 0.0).unwrap_err();
         assert_eq!(sin_existente.code, GLB_UNSUPPORTED);
@@ -2389,14 +2330,19 @@ mod tests {
     }
 
     #[test]
-    fn ac3_canal_e_interpolacion_no_admitidos_nombran_el_recurso() {
-        // CUBICSPLINE carga en reposo pero no se certifica ningún instante.
+    fn ac3_unsupported_channel_and_interpolation_name_resource() {
+        // CUBICSPLINE loads at rest but certifies no instant.
         let cubic_bytes = write_test_glb_arm(&HOMBRO, &CODO, "CUBICSPLINE", false, 1.0, None);
-        let cubic =
-            load_glb_bytes("brazo", "brazo.glb", &cubic_bytes, &GlbBudget::default()).unwrap();
-        cerca_pose(cubic.max, Vec3::new(2.0, 0.05, 0.05), "reposo cubic");
+        let cubic = load_glb_bytes(
+            "arm_fixture",
+            "arm_fixture.glb",
+            &cubic_bytes,
+            &GlbBudget::default(),
+        )
+        .unwrap();
+        close_pose(cubic.max, Vec3::new(2.0, 0.05, 0.05), "reposo cubic");
         let e = cubic.pose_at(Some(0), 1.0).unwrap_err();
-        assert_eq!(e.subject, "brazo");
+        assert_eq!(e.subject, "arm_fixture");
         assert_eq!(e.code, GLB_UNSUPPORTED);
         assert!(e.message.contains("CUBICSPLINE"), "{}", e.message);
         assert!(
@@ -2404,70 +2350,88 @@ mod tests {
             "{}",
             e.message
         );
-        assert!(e.message.contains("brazo.glb"), "{}", e.message);
-        assert!(e.to_string().contains("brazo"));
-        // Canal weights: el reposo no lo ejerce; muestrear el clip sí falla.
+        assert!(e.message.contains("arm_fixture.glb"), "{}", e.message);
+        assert!(e.to_string().contains("arm_fixture"));
+        // Weights channel: rest does not exercise it; sampling the clip does fail.
         let pesos_bytes = write_test_glb_arm(&HOMBRO, &CODO, "LINEAR", true, 1.0, None);
-        let pesos =
-            load_glb_bytes("brazo", "brazo.glb", &pesos_bytes, &GlbBudget::default()).unwrap();
+        let pesos = load_glb_bytes(
+            "arm_fixture",
+            "arm_fixture.glb",
+            &pesos_bytes,
+            &GlbBudget::default(),
+        )
+        .unwrap();
         let e = pesos.pose_at(Some(0), 1.0).unwrap_err();
         assert_eq!(e.code, GLB_UNSUPPORTED);
         assert!(e.message.contains("weights"), "{}", e.message);
         assert!(e.message.contains("channels[2]"), "{}", e.message);
-        assert!(e.message.contains("brazo.glb"), "{}", e.message);
+        assert!(e.message.contains("arm_fixture.glb"), "{}", e.message);
     }
 
     #[test]
-    fn ac3_pesos_y_articulaciones_invalidas_se_rechazan_al_cargar() {
-        let sin_normalizar = write_test_glb_arm(&HOMBRO, &CODO, "LINEAR", false, 0.5, None);
-        let e = load_glb_bytes("brazo", "brazo.glb", &sin_normalizar, &GlbBudget::default())
-            .unwrap_err();
+    fn ac3_invalid_weights_and_joints_rejected_on_load() {
+        let unnormalized_bytes = write_test_glb_arm(&HOMBRO, &CODO, "LINEAR", false, 0.5, None);
+        let e = load_glb_bytes(
+            "arm_fixture",
+            "arm_fixture.glb",
+            &unnormalized_bytes,
+            &GlbBudget::default(),
+        )
+        .unwrap_err();
         assert_eq!(e.code, GLB_CORRUPT);
-        assert_eq!(e.subject, "brazo");
+        assert_eq!(e.subject, "arm_fixture");
         assert!(e.message.contains("WEIGHTS_0"), "{}", e.message);
-        assert!(e.message.contains("sin normalizar"), "{}", e.message);
+        assert!(e.message.contains("unnormalized"), "{}", e.message);
         let fuera = write_test_glb_arm(&HOMBRO, &CODO, "LINEAR", false, 1.0, Some(7));
-        let e = load_glb_bytes("brazo", "brazo.glb", &fuera, &GlbBudget::default()).unwrap_err();
+        let e = load_glb_bytes(
+            "arm_fixture",
+            "arm_fixture.glb",
+            &fuera,
+            &GlbBudget::default(),
+        )
+        .unwrap_err();
         assert_eq!(e.code, GLB_CORRUPT);
         assert!(e.message.contains("JOINTS_0"), "{}", e.message);
-        assert!(e.message.contains("articulación 7"), "{}", e.message);
+        assert!(e.message.contains("joint 7"), "{}", e.message);
     }
 
     #[test]
-    fn presupuesto_de_clip_sobre_lo_declarado_antes_de_medir() {
+    fn clip_budget_over_declared_before_measuring() {
         let bytes = write_test_glb_arm(&HOMBRO, &CODO, "LINEAR", false, 1.0, None);
-        // 2 canales × 3 tiempos = 6 keyframes declarados.
+        // 2 channels × 3 times = 6 declared keyframes.
         let pocos_keys = GlbBudget {
             max_animation_keys: 5,
             ..GlbBudget::default()
         };
-        let e = load_glb_bytes("brazo", "brazo.glb", &bytes, &pocos_keys).unwrap_err();
+        let e = load_glb_bytes("arm_fixture", "arm_fixture.glb", &bytes, &pocos_keys).unwrap_err();
         assert_eq!(e.code, GLB_OVER_BUDGET);
-        assert_eq!(e.subject, "brazo");
+        assert_eq!(e.subject, "arm_fixture");
         assert!(e.message.contains("keyframes"), "{}", e.message);
-        let pocos_canales = GlbBudget {
+        let few_channels = GlbBudget {
             max_animation_channels: 1,
             ..GlbBudget::default()
         };
-        let e = load_glb_bytes("brazo", "brazo.glb", &bytes, &pocos_canales).unwrap_err();
+        let e =
+            load_glb_bytes("arm_fixture", "arm_fixture.glb", &bytes, &few_channels).unwrap_err();
         assert_eq!(e.code, GLB_OVER_BUDGET);
-        assert!(e.message.contains("canales"), "{}", e.message);
-        // Y el presupuesto de geometría de SAI-026 sigue antes de medir.
-        let pocos_vertices = GlbBudget {
+        assert!(e.message.contains("channels"), "{}", e.message);
+        // And the SAI-026 geometry budget still comes before measuring.
+        let few_vertices = GlbBudget {
             max_vertices: 2,
             ..GlbBudget::default()
         };
-        let e = load_glb_bytes("brazo", "brazo.glb", &bytes, &pocos_vertices).unwrap_err();
+        let e =
+            load_glb_bytes("arm_fixture", "arm_fixture.glb", &bytes, &few_vertices).unwrap_err();
         assert_eq!(e.code, GLB_OVER_BUDGET);
     }
 
-    // --- SAI-027 a nivel de sujeto: medida posada ---
+    // --- SAI-027 at subject level: posed measure ---
 
-    fn sujeto_brazo() -> crate::scene::Subject {
+    fn arm_subject() -> crate::scene::Subject {
         serde_json::from_str(
             r#"{
-              "id": "brazo",
-              "shape": { "glb": { "path": "brazo.glb", "fallback_size": [2.0, 0.1, 0.1] } },
+              "id": "arm_fixture",
+              "shape": { "glb": { "path": "arm_fixture.glb", "fallback_size": [2.0, 0.1, 0.1] } },
               "position": [0, 0, 0],
               "anchor": "bottom"
             }"#,
@@ -2476,12 +2440,11 @@ mod tests {
     }
 
     #[test]
-    fn ac1_ac2_la_pose_del_sujeto_sigue_al_clip_y_se_reproduce() {
-        let sujeto = sujeto_brazo();
+    fn ac1_ac2_subject_pose_follows_clip_and_reproduces() {
+        let sujeto = arm_subject();
         let budget = GlbBudget::default();
-        // Ajuste identidad (la caja de reserva es la envolvente
-        // nativa): fit(p) = (p.x-1, p.y+0.05, p.z); el marcador es
-        // el codo, última articulación de la piel.
+        // Identity fit (the fallback box is the native envelope): fit(p) = (p.x-1, p.y+0.05, p.z); the marker is
+        // the elbow, last joint of the skin.
         let m0 = sujeto
             .measure_with_glb_at_time(
                 &write_test_glb_arm(&HOMBRO, &CODO, "LINEAR", false, 1.0, None),
@@ -2492,18 +2455,18 @@ mod tests {
             .unwrap();
         assert_eq!(m0.time, 0.0);
         assert_eq!(m0.clip, Some(0));
-        cerca_pose(
+        close_pose(
             m0.marker.unwrap(),
             Vec3::new(0.0, 0.05, 0.0),
             "marcador t=0",
         );
         assert_eq!(m0.joint_positions.len(), 2);
-        cerca_pose(
+        close_pose(
             m0.joint_positions[0],
             Vec3::new(-1.0, 0.05, 0.0),
             "hombro mundo",
         );
-        cerca_pose(
+        close_pose(
             Vec3::from_array(m0.measure.world_max),
             Vec3::new(1.0, 0.1, 0.05),
             "envolvente t=0",
@@ -2515,26 +2478,26 @@ mod tests {
         let m2 = sujeto
             .measure_with_glb_at_time(&bytes, &budget, Some(0), 2.0)
             .unwrap();
-        cerca_pose(
+        close_pose(
             m2.marker.unwrap(),
             Vec3::new(-1.0, 1.05, 0.0),
             "marcador t=T",
         );
         assert!(
             m2.measure.world_max[0] < m0.measure.world_max[0] - 1.0,
-            "la envolvente no se replegó"
+            "the envelope did not fold back"
         );
         let m1 = sujeto
             .measure_with_glb_at_time(&bytes, &budget, Some(0), 1.0)
             .unwrap();
-        cerca_pose(
+        close_pose(
             m1.marker.unwrap(),
             Vec3::new(0.0, 0.05, 0.0),
             "marcador t=T/2",
         );
         assert!(
             m1.measure.world_max[1] > m0.measure.world_max[1] + 0.5,
-            "la envolvente no subió a mitad de clip"
+            "the envelope did not rise mid-clip"
         );
         assert_eq!(m1.measure.vertices, 19);
         assert_eq!(m1.measure.triangles, 24);
@@ -2548,7 +2511,7 @@ mod tests {
         assert_ne!(m0.measure.fingerprint, m1.measure.fingerprint);
         assert_ne!(m1.measure.fingerprint, m2.measure.fingerprint);
 
-        // Reposo y simplificada no son la vista posada en t=0.
+        // Rest and simplified are not the posed view at t=0.
         let reposo = sujeto.measure_with_glb(&bytes, &budget).unwrap();
         assert_ne!(reposo.fingerprint, m0.measure.fingerprint);
         let simple = sujeto
@@ -2558,8 +2521,8 @@ mod tests {
     }
 
     #[test]
-    fn ac2_cambiar_solo_el_clip_invalida_la_medida_del_sujeto() {
-        let sujeto = sujeto_brazo();
+    fn ac2_changing_only_clip_invalidates_subject_measure() {
+        let sujeto = arm_subject();
         let budget = GlbBudget::default();
         let a = sujeto
             .measure_with_glb_at_time(
@@ -2585,33 +2548,32 @@ mod tests {
             b.measure.resource.clone().unwrap().hash
         );
         assert_ne!(a.measure.fingerprint, b.measure.fingerprint);
-        // El marcador (codo, gobernado por el hombro) coincide; lo que
-        // invalida la vista es el contenido del clip, no el marcador.
-        cerca_pose(a.marker.unwrap(), b.marker.unwrap(), "marcador común");
+        // The marker (elbow, governed by the shoulder) coincides; what invalidates the view is the clip content, not the marker.
+        close_pose(a.marker.unwrap(), b.marker.unwrap(), "common marker");
     }
 
     #[test]
-    fn ac3_errores_de_pose_del_sujeto_sin_medida_aprobada() {
-        let sujeto = sujeto_brazo();
+    fn ac3_subject_pose_errors_without_approved_measure() {
+        let sujeto = arm_subject();
         let budget = GlbBudget::default();
         let cubic = write_test_glb_arm(&HOMBRO, &CODO, "CUBICSPLINE", false, 1.0, None);
         let e = sujeto
             .measure_with_glb_at_time(&cubic, &budget, Some(0), 1.0)
             .unwrap_err();
-        assert_eq!(e.subject, "brazo");
+        assert_eq!(e.subject, "arm_fixture");
         assert_eq!(e.code, GLB_UNSUPPORTED);
         assert!(e.message.contains("CUBICSPLINE"), "{}", e.message);
-        assert!(e.message.contains("brazo.glb"), "{}", e.message);
-        // En reposo el mismo recurso sí se mide, sin pose certificada.
+        assert!(e.message.contains("arm_fixture.glb"), "{}", e.message);
+        // At rest the same resource is measured, with no certified pose.
         assert!(sujeto.measure_with_glb(&cubic, &budget).is_ok());
-        // Sin clip no hay instante que certificar.
+        // With no clip there is no instant to certify.
         let bytes = write_test_glb_arm(&HOMBRO, &CODO, "LINEAR", false, 1.0, None);
         let e = sujeto
             .measure_with_glb_at_time(&bytes, &budget, None, 0.5)
             .unwrap_err();
         assert_eq!(e.code, GLB_UNSUPPORTED);
         assert!(e.message.contains("t=0"), "{}", e.message);
-        // Un sujeto caja no tiene pose de recurso.
+        // A box subject has no resource pose.
         let caja: crate::scene::Subject = serde_json::from_str(
             r#"{ "id": "caja", "shape": { "box": { "size": [1.0, 1.0, 1.0] } },
                  "position": [0, 0, 0] }"#,
