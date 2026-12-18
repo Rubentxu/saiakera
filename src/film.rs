@@ -2088,17 +2088,25 @@ fn verdict_name(verdict: CutVerdict) -> &'static str {
 }
 
 impl Film {
-    /// Revision of the full film: measurement code and serialized document, rules
-    /// included. Touching a locked shot, a clock or a rule produces another revision
-    /// and invalidates patches.
+    /// Document revision of the full film (SAI-047): Blake3 of the
+    /// declared film alone (`domain + DOCUMENT_REVISION_VERSION +
+    /// canonical JSON`), rules included. Touching a locked shot, a
+    /// clock or a rule — any declared content — produces another
+    /// revision and invalidates patches; source-text edits, input
+    /// formatting, cache state and appearance never do. Published as
+    /// `base_revision` keeping the field name with the new semantics:
+    /// pre-SAI-047 revisions mixed `scene.rs`/`planner.rs`/`film.rs`
+    /// source bytes in, so they never match now and old film patches
+    /// are rejected as `stale_revision`. Old evidence and stored
+    /// takes keep their historical revisions: take identifiers
+    /// derived from a base revision stay meaningful as records, and
+    /// reading old evidence JSON still works (the revision is an
+    /// opaque string on read).
     pub fn revision(&self) -> String {
-        let mut h = blake3::Hasher::new();
-        h.update(b"saiakera:film:v1");
-        h.update(include_bytes!("scene.rs"));
-        h.update(include_bytes!("planner.rs"));
-        h.update(include_bytes!("film.rs"));
-        h.update(&serde_json::to_vec(self).expect("Film serialization"));
-        h.finalize().to_hex().to_string()
+        crate::planner::hash_document_revision(
+            b"saiakera:film-document:v1",
+            &serde_json::to_vec(self).expect("Film serialization"),
+        )
     }
 
     /// Continuity rule applied when searching: the declared one or, failing that, keeping
@@ -2577,6 +2585,29 @@ mod tests {
         assert_eq!(report.cuts[0].to, "B");
         assert_eq!(report.cuts[0].before.local_frame, 59);
         assert_eq!(report.cuts[0].after.local_frame, 0);
+    }
+
+    /// SAI-047: the film revision hashes the declared film alone
+    /// (domain + document version + canonical JSON). The inline
+    /// recipe is the oracle pinning out source bytes; a round trip
+    /// through a differently formatted serialization keeps the
+    /// revision, and a declared-content edit rotates it.
+    #[test]
+    fn document_revision_hashes_only_the_film_content() {
+        let f = film();
+        let mut h = blake3::Hasher::new();
+        h.update(b"saiakera:film-document:v1");
+        h.update(&crate::planner::DOCUMENT_REVISION_VERSION.to_le_bytes());
+        h.update(&serde_json::to_vec(&f).unwrap());
+        assert_eq!(h.finalize().to_hex().to_string(), f.revision());
+
+        let reparsed: Film =
+            serde_json::from_str(&serde_json::to_string_pretty(&f).unwrap()).unwrap();
+        assert_eq!(reparsed.revision(), f.revision());
+
+        let mut changed = f.clone();
+        changed.shots[0].camera_end_cm += 1;
+        assert_ne!(changed.revision(), f.revision());
     }
 
     #[test]

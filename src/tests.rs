@@ -1,9 +1,11 @@
 use crate::planner::measure_cache::{
-    MEASURE_EVALUATOR_VERSION, decode_entry, encode_entry, measure_key,
+    MEASURE_EVALUATOR_VERSION, decode_entry, encode_entry, key_for_view, measure_key,
 };
 use crate::planner::{
-    Brief, CandidateObservation, Diagnostic, Evaluation, MeasureCache, Measurement, Patch,
-    PlanDecision, Preference, best_failure_candidate, decide_plan, select_candidate,
+    Brief, CandidateObservation, DOCUMENT_REVISION_VERSION, Diagnostic, EVALUATOR_SEMANTIC_VERSION,
+    Evaluation, MEASURER_SEMANTIC_VERSION, MeasureCache, Measurement, Patch, PlanDecision,
+    Preference, RENDERER_SEMANTIC_VERSION, best_failure_candidate, build_provenance, decide_plan,
+    evaluation_fingerprint_for, render_fingerprint_for, select_candidate,
 };
 use crate::render;
 use crate::scene::{H, Layout, Sample, Surface, W};
@@ -903,5 +905,317 @@ fn the_plan_with_cache_sums_counters_and_without_cache_does_not_expose_them() {
         "sin caché la salida del plan es la habitual"
     );
     assert!(serde_json::to_value(&cold).unwrap().get("cache").is_some());
+    drop_scratch(&dir);
+}
+
+fn hex_of(key: &[u8; 32]) -> String {
+    key.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// SAI-047: the document revision is the Blake3 of the declared brief
+/// alone (domain + document version + canonical JSON). Recomputing
+/// that recipe here is the oracle: if source bytes ever re-enter the
+/// recipe, this equality breaks. Reformatting the input (key order,
+/// whitespace, omitting the defaulted preference) parses to the same
+/// brief and keeps the revision; a content change rotates the
+/// revision but not the geometry fingerprint.
+#[test]
+fn document_revision_hashes_only_the_document_content() {
+    let b = brief();
+    let mut h = blake3::Hasher::new();
+    h.update(b"saiakera:brief-document:v1");
+    h.update(&DOCUMENT_REVISION_VERSION.to_le_bytes());
+    h.update(&serde_json::to_vec(&b).unwrap());
+    assert_eq!(h.finalize().to_hex().to_string(), b.revision());
+
+    let shuffled: Brief = serde_json::from_str(
+        r#"{
+            "min_screen_pct": 3, "show_from": 3, "min_visible_pct": 90,
+            "max_visible_before_pct": 0, "keep_hidden_until": 1,
+            "candidate_ends_cm": [600, 500], "camera_end_cm": 0,
+            "frames": 4, "fps": 24, "shot": "prueba", "version": 1
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(shuffled.revision(), b.revision());
+
+    let mut stricter = b.clone();
+    stricter.min_visible_pct = 99;
+    assert_ne!(b.revision(), stricter.revision());
+    let view = b.view(3, 500);
+    assert_eq!(
+        b.geometry_fingerprint(&view, Layout::puerto()),
+        stricter.geometry_fingerprint(&view, Layout::puerto())
+    );
+}
+
+/// SAI-047: the geometry fingerprint is the measure-cache key over
+/// semantic inputs only (measurer version, raster, eye, subject,
+/// layout). The inline recipe is the oracle pinning out source bytes;
+/// camera motion rotates it, thresholds and appearance never enter.
+#[test]
+fn geometry_fingerprint_hashes_only_semantic_geometry() {
+    let b = brief();
+    let layout = Layout::puerto();
+    let view = b.view(3, 500);
+    let mut h = blake3::Hasher::new();
+    h.update(b"saiakera:geometry:v1");
+    h.update(&MEASURER_SEMANTIC_VERSION.to_le_bytes());
+    h.update(&(W as u32).to_le_bytes());
+    h.update(&(H as u32).to_le_bytes());
+    for v in [view.eye, view.drone, layout.pier_lo, layout.pier_hi] {
+        for c in [v.x, v.y, v.z] {
+            h.update(&c.to_bits().to_le_bytes());
+        }
+    }
+    h.update(&layout.radius.to_bits().to_le_bytes());
+    let expected = h.finalize().to_hex().to_string();
+    assert_eq!(b.geometry_fingerprint(&view, layout), expected);
+    assert_eq!(
+        hex_of(&key_for_view(&view, layout, MEASURER_SEMANTIC_VERSION)),
+        expected
+    );
+    assert_ne!(
+        b.geometry_fingerprint(&b.view(3, 600), layout),
+        expected,
+        "moving the camera changes the geometry of frame 3"
+    );
+}
+
+/// SAI-047 AC2: a semantic evaluator bump (simulated through the
+/// explicit version seam) rotates the evaluation fingerprint, and a
+/// threshold change rotates it through the constraints; neither
+/// rotates the geometry fingerprint. Measurer bumps invalidating the
+/// cache itself are covered by `ac2_otra_version_del_evaluador_*`.
+#[test]
+fn evaluator_version_bump_rotates_evaluation_fingerprint_only() {
+    let b = brief();
+    let e = b.evaluate(500);
+    let at = |version: u32| {
+        evaluation_fingerprint_for(
+            &e.samples,
+            u32::from(b.keep_hidden_until),
+            b.max_visible_before_pct,
+            u32::from(b.show_from),
+            b.min_visible_pct,
+            b.min_screen_pct,
+            b.preference,
+            version,
+        )
+    };
+    assert_eq!(
+        b.evaluation_fingerprint(&e.samples),
+        at(EVALUATOR_SEMANTIC_VERSION)
+    );
+    assert_ne!(
+        at(EVALUATOR_SEMANTIC_VERSION),
+        at(EVALUATOR_SEMANTIC_VERSION + 1)
+    );
+    let mut stricter = b.clone();
+    stricter.min_visible_pct = 99;
+    assert_ne!(
+        b.evaluation_fingerprint(&e.samples),
+        stricter.evaluation_fingerprint(&e.samples)
+    );
+}
+
+/// SAI-047 AC1/AC2 (visual side): an appearance change rotates the
+/// render fingerprint (and a renderer bump through its seam) while
+/// the geometry fingerprint of the same frame stays put. The cached
+/// measures surviving a regrade are covered by
+/// `ac2_la_luz_decorativa_no_invalida_las_medidas`.
+#[test]
+fn visual_change_rotates_render_fingerprint_not_geometry() {
+    let b = brief();
+    let view = b.view(3, 500);
+    let layout = Layout::puerto();
+    let neutral = render::Appearance::no_effects();
+    let night = render::Appearance::night(42, 12.5, 0.35);
+    let render_of = |ap: &render::Appearance| {
+        b.render_fingerprint(
+            &view,
+            layout,
+            ap.view.name(),
+            ap.seed,
+            ap.instant,
+            ap.fog,
+            ap.amber,
+            ap.simple_water,
+        )
+    };
+    let geometry_before = b.geometry_fingerprint(&view, layout);
+    assert_ne!(render_of(&neutral), render_of(&night));
+    assert_eq!(b.geometry_fingerprint(&view, layout), geometry_before);
+    let key = key_for_view(&view, layout, MEASURER_SEMANTIC_VERSION);
+    assert_eq!(
+        render_of(&neutral),
+        render_fingerprint_for(
+            &key,
+            neutral.view.name(),
+            neutral.seed,
+            neutral.instant,
+            neutral.fog,
+            neutral.amber,
+            neutral.simple_water,
+            RENDERER_SEMANTIC_VERSION,
+        )
+    );
+    assert_ne!(
+        render_of(&neutral),
+        render_fingerprint_for(
+            &key,
+            neutral.view.name(),
+            neutral.seed,
+            neutral.instant,
+            neutral.fog,
+            neutral.amber,
+            neutral.simple_water,
+            RENDERER_SEMANTIC_VERSION + 1,
+        )
+    );
+}
+
+/// SAI-047 AC2 (refactor side): every semantic fingerprint is a pure
+/// function of semantic inputs, so an equivalent refactor — simulated
+/// here through the seams (reparsed/reformatted document, rebuilt
+/// inputs, recomputation) — preserves all of them. A compile-time
+/// source edit cannot be replayed inside one binary; the oracle
+/// tests above pin each recipe to semantic inputs only, which is
+/// what makes a source-only edit unable to rotate them. Build
+/// provenance is the separate traceability record: it carries the
+/// version constants and a source hash, and enters no fingerprint.
+#[test]
+fn semantic_fingerprints_preserve_across_equivalent_refactor_seams() {
+    let b = brief();
+    let reparsed: Brief = serde_json::from_str(&serde_json::to_string_pretty(&b).unwrap()).unwrap();
+    let view = b.view(3, 500);
+    let layout = Layout::puerto();
+    let e = b.evaluate(500);
+    assert_eq!(reparsed.revision(), b.revision());
+    assert_eq!(
+        reparsed.geometry_fingerprint(&view, layout),
+        b.geometry_fingerprint(&view, layout)
+    );
+    assert_eq!(
+        reparsed.evaluation_fingerprint(&e.samples),
+        b.evaluation_fingerprint(&e.samples)
+    );
+    let ap = render::Appearance::no_effects();
+    let render_of = |brief: &Brief| {
+        brief.render_fingerprint(
+            &view,
+            layout,
+            ap.view.name(),
+            ap.seed,
+            ap.instant,
+            ap.fog,
+            ap.amber,
+            ap.simple_water,
+        )
+    };
+    assert_eq!(render_of(&reparsed), render_of(&b));
+
+    let provenance = build_provenance();
+    assert_eq!(
+        provenance.document_revision_version,
+        DOCUMENT_REVISION_VERSION
+    );
+    assert_eq!(
+        provenance.measurer_semantic_version,
+        MEASURER_SEMANTIC_VERSION
+    );
+    assert_eq!(
+        provenance.evaluator_semantic_version,
+        EVALUATOR_SEMANTIC_VERSION
+    );
+    assert_eq!(
+        provenance.renderer_semantic_version,
+        RENDERER_SEMANTIC_VERSION
+    );
+    assert_eq!(provenance.source_fingerprint.len(), 64);
+    assert_eq!(build_provenance(), provenance);
+}
+
+/// SAI-047 AC3 (migration): a patch minted under the pre-decoupling
+/// revision (which mixed `scene.rs`/`planner.rs` bytes into the
+/// Puerto hash) is stale under the document revision and rejected
+/// with the same `stale_revision` code, before measuring anything.
+#[test]
+fn pre_decoupling_puerto_revision_is_stale() {
+    let b: Brief = serde_json::from_str(include_str!("../examples/puerto.json")).unwrap();
+    let old = Patch::SetCameraEnd {
+        shot: b.shot.clone(),
+        base_revision: "ace02257565aade8c0218c1bbc2c654cdf59a1bb938292ad8fb5e549fead7e33"
+            .to_string(),
+        end_cm: 500,
+    };
+    assert_ne!(old_base(&old), b.revision());
+    assert_eq!(b.check(&old).unwrap_err(), "stale_revision");
+}
+
+fn old_base(p: &Patch) -> &str {
+    let Patch::SetCameraEnd { base_revision, .. } = p;
+    base_revision
+}
+
+/// SAI-047 AC4: on the real Puerto brief, cold-cache, warm-cache and
+/// uncached plans produce identical candidates, status and patch;
+/// only the cache counters differ. The F72 counts of the 500 cm
+/// candidate (9312 isolated, 8268 visible) are unchanged.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "measures the full Puerto plan; runs in release"
+)]
+fn puerto_cold_warm_and_uncached_plan_results_are_identical() {
+    let b: Brief = serde_json::from_str(include_str!("../examples/puerto.json")).unwrap();
+    let dir = cache_scratch("sai047-puerto");
+    let cache = MeasureCache::open(&dir);
+
+    let cold = b.plan_cached(&cache);
+    let totals = cold.cache.expect("cold plan declares cache totals");
+    assert_eq!(
+        u32::from(totals.computed_frames) + u32::from(totals.reused_frames),
+        1440
+    );
+    assert_eq!(
+        (
+            totals.reused_frames,
+            totals.computed_frames,
+            totals.rejected_entries
+        ),
+        (11, 1429, 0)
+    );
+    assert_eq!(MEASURE_EVALUATOR_VERSION, MEASURER_SEMANTIC_VERSION);
+
+    let warm = b.plan_cached(&cache);
+    let totals = warm.cache.expect("warm plan declares cache totals");
+    assert_eq!(
+        (
+            totals.reused_frames,
+            totals.computed_frames,
+            totals.rejected_entries
+        ),
+        (1440, 0, 0)
+    );
+
+    let plain = b.plan();
+    assert!(plain.cache.is_none());
+    let candidates = |plan: &crate::planner::Plan| serde_json::to_value(&plan.candidates).unwrap();
+    assert_eq!(candidates(&cold), candidates(&warm));
+    assert_eq!(candidates(&warm), candidates(&plain));
+    assert_eq!(cold.status, warm.status);
+    assert_eq!(cold.status, plain.status);
+    assert_eq!(
+        serde_json::to_value(&cold.patch).unwrap(),
+        serde_json::to_value(&plain.patch).unwrap()
+    );
+    assert_eq!(cold.base_revision, b.revision());
+
+    let warm500 = b.evaluate_cached(500, &cache);
+    let cold500 = b.evaluate(500);
+    assert_same_verdict(&warm500, &cold500);
+    assert_eq!(warm500.samples[72].isolated_px, 9312);
+    assert_eq!(warm500.samples[72].visible_px, 8268);
     drop_scratch(&dir);
 }

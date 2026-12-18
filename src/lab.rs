@@ -8,8 +8,9 @@
 use crate::film::{self, ContinuityRule, Film, Shot};
 use crate::planner::measure_cache::{self, MEASURE_EVALUATOR_VERSION};
 use crate::planner::{
-    Brief, CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, CutVerdict, Evaluation,
-    Measurement, Patch, assess_cut, measure_view,
+    Brief, BuildProvenance, CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, CutVerdict,
+    Evaluation, Measurement, Patch, RENDERER_SEMANTIC_VERSION, assess_cut, build_provenance,
+    measure_view, render_fingerprint_for,
 };
 use crate::render;
 use crate::scene::{Layout, View};
@@ -77,8 +78,10 @@ pub fn write(b: &Brief, path: &str) -> Result<(), Box<dyn Error>> {
         let frame = diagnostic_frame(b, e);
         options.push(json!({"frame": frame, "image": still(b, frame, e.end_cm)?}));
     }
-    let data =
-        json!({"b":b,"plan":plan,"before":before,"after":after,"images":images,"options":options});
+    // Build provenance travels separately from the plan's document
+    // revision (SAI-047): it records which binary produced this
+    // report without ever invalidating the revision or a patch.
+    let data = json!({"b":b,"plan":plan,"before":before,"after":after,"images":images,"options":options,"build":build_provenance()});
     let (a, z) = include_str!("lab.html")
         .split_once("/*PAYLOAD*/")
         .expect("Plantilla de informe");
@@ -147,9 +150,14 @@ fn frame_keys(f: &Film, shot: &Shot) -> Result<HashMap<u32, [u8; 32]>, Box<dyn E
     Ok(keys)
 }
 
-/// Hash of a shot in a revision: its declaration (interval, world origin and camera), the assembly
-/// rate and the succession of observation keys of its frames. Visibility rules do not enter:
-/// changing only a threshold creates a new judgment over the same measures, invalidating no image.
+/// Geometry fingerprint of a shot in a revision (SAI-047): its
+/// declaration (interval, world origin and camera), the assembly rate
+/// and the succession of geometry fingerprints of its frames (the
+/// SAI-019 observation keys, measurer semantic version included).
+/// Visibility rules, appearance and source bytes do not enter:
+/// changing only a threshold creates a new judgment over the same
+/// measures, invalidating no image, and a source-only refactor
+/// preserves the fingerprint.
 fn shot_fingerprint(f: &Film, shot: &Shot, keys: &HashMap<u32, [u8; 32]>) -> String {
     let mut h = blake3::Hasher::new();
     h.update(b"saiakera:shot-compare:v1");
@@ -337,6 +345,11 @@ pub struct SampleCompare {
     pub delta_visible_px: i64,
     /// Frame in JPEG, in base64.
     pub image: String,
+    /// Render fingerprint of the sample image (SAI-047): geometry,
+    /// neutral appearance and renderer semantic version. Equal
+    /// fingerprints mean the same image inputs; a visual-only change
+    /// rotates it without rotating any geometry fingerprint.
+    pub render_fingerprint: String,
 }
 
 /// Report comparing two revisions of an assembly.
@@ -356,6 +369,10 @@ pub struct CompareReport {
     /// Reusable frames without recomputing, over the following revision's total.
     pub reused_frames: u32,
     pub computed_frames: u32,
+    /// Build provenance of the comparing binary (SAI-047): recorded
+    /// separately from both document revisions; traceability only,
+    /// it invalidates no revision, patch or cached measure.
+    pub build: BuildProvenance,
 }
 
 fn visible_pct(m: &film::ShotMeasurement) -> f64 {
@@ -418,6 +435,10 @@ fn make_sample(
             i64::from(qo.measurement.visible_px),
         )
     };
+    let view = view_of(owner, frame)?;
+    let appearance = render::Appearance::no_effects();
+    let geometry_key =
+        measure_cache::key_for_view(&view, Layout::puerto(), MEASURE_EVALUATOR_VERSION);
     Ok(SampleCompare {
         revision: label,
         revision_hash: hash.to_string(),
@@ -431,7 +452,17 @@ fn make_sample(
         visible_pct: visible_pct(&q.measurement),
         delta_visible_pct: after_pct - before_pct,
         delta_visible_px: after_px - before_px,
-        image: STANDARD.encode(render::jpeg(&view_of(owner, frame)?)?),
+        image: STANDARD.encode(render::jpeg(&view)?),
+        render_fingerprint: render_fingerprint_for(
+            &geometry_key,
+            appearance.view.name(),
+            appearance.seed,
+            appearance.instant,
+            appearance.fog,
+            appearance.amber,
+            appearance.simple_water,
+            RENDERER_SEMANTIC_VERSION,
+        ),
         measurement: q.measurement,
     })
 }
@@ -712,6 +743,7 @@ pub fn compare_films(before: &Film, after: &Film) -> Result<CompareReport, Box<d
         samples,
         reused_frames,
         computed_frames,
+        build: build_provenance(),
     })
 }
 
@@ -1041,7 +1073,15 @@ mod tests {
             assert!(!s.revision_hash.is_empty(), "F{}", s.montage_frame);
             assert!(!s.shot.is_empty(), "F{}", s.montage_frame);
             assert!(!s.image.is_empty(), "F{}", s.montage_frame);
+            // SAI-047: each sample also carries its render fingerprint,
+            // and the report records build provenance separately.
+            assert_eq!(s.render_fingerprint.len(), 64, "F{}", s.montage_frame);
         }
+        assert_eq!(
+            report.build.measurer_semantic_version,
+            MEASURE_EVALUATOR_VERSION
+        );
+        assert_eq!(report.build.source_fingerprint.len(), 64);
         assert!(html.contains("abc-022"));
         assert!(html.contains(&report.before_revision));
         assert!(html.contains(&report.after_revision));

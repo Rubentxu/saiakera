@@ -11,6 +11,10 @@
 //!   [`best_failure_candidate`] are pure over observations (SAI-037).
 //! - Repair: [`Brief::plan`] turns a decision into the proposed [`Patch`];
 //!   a proposal is not an approval (see [`Provenance`]).
+//! - Identity (SAI-047): document revision, geometry, evaluation and
+//!   render fingerprints are separate semantic hashes; see the
+//!   fingerprint constants below. None of them mixes source bytes, so
+//!   a comment-only or rename-only refactor rotates none of them.
 //!
 //! The contract does not accept threshold changes through a patch.
 use crate::scene::{H, Layout, Surface, View, W};
@@ -22,7 +26,7 @@ use std::collections::BTreeSet;
 /// (SAI-019): geometric key separate from the authorship revision and
 /// the rule hash.
 pub mod measure_cache;
-pub use measure_cache::{MeasureCache, MeasureStats};
+pub use measure_cache::{MEASURER_SEMANTIC_VERSION, MeasureCache, MeasureStats};
 
 /// Epistemic provenance of a value in the shot/assembly pipeline (SAI-046).
 ///
@@ -81,6 +85,173 @@ impl<T> Inferred<T> {
     /// Provenance of every `Inferred` value.
     pub fn provenance(self) -> Provenance {
         Provenance::Inferred
+    }
+}
+
+/// Semantic version of the declared documents (SAI-047): bump it ONLY
+/// when the meaning of a declared field changes (reinterpretation or
+/// removal), not when a document's values change — values already
+/// rotate the document revision by content. A source-only refactor
+/// never bumps it.
+pub const DOCUMENT_REVISION_VERSION: u32 = 1;
+
+/// Semantic version of the evaluator (SAI-047): bump it ONLY when the
+/// judgment semantics change — `failure_at`, `assess_samples`, margin /
+/// viable computation or candidate selection. Equivalent refactors
+/// (comments, renames, internal restructuring) must not bump it: they
+/// preserve every evaluation fingerprint.
+pub const EVALUATOR_SEMANTIC_VERSION: u32 = 1;
+
+/// Semantic version of the renderer (SAI-047): bump it ONLY when the
+/// image pipeline semantics change — shading, grading, grain or JPEG
+/// encoding choices. Appearance values are fingerprint inputs, not
+/// version bumps; a comment-only edit never bumps it.
+pub const RENDERER_SEMANTIC_VERSION: u32 = 1;
+
+fn hex32(key: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(64);
+    for b in key {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+/// Document revision recipe (SAI-047): Blake3 of the domain separator,
+/// [`DOCUMENT_REVISION_VERSION`] and the canonical document bytes.
+/// Shared by `Brief` and `Film` so both documents follow one policy.
+pub(crate) fn hash_document_revision(domain: &[u8], document_json: &[u8]) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(domain);
+    h.update(&DOCUMENT_REVISION_VERSION.to_le_bytes());
+    h.update(document_json);
+    h.finalize().to_hex().to_string()
+}
+
+/// Evaluation fingerprint (SAI-047) over already taken measurements:
+/// the samples, the declared constraints (windows, percentages and
+/// selection preference), the raster size and the evaluator semantic
+/// version. A semantic evaluator change (version bump) or a threshold
+/// change (constraints) rotates the fingerprint; a measurer or
+/// appearance change alone does not — those rotate, respectively, the
+/// geometry and render fingerprints instead. The explicit
+/// `evaluator_version` parameter is the seam tests use to simulate a
+/// bump without mutating the constant.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluation_fingerprint_for(
+    samples: &[Measurement],
+    keep_hidden_until: u32,
+    max_visible_before_pct: u8,
+    show_from: u32,
+    min_visible_pct: u8,
+    min_screen_pct: u8,
+    preference: Option<Preference>,
+    evaluator_version: u32,
+) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"saiakera:evaluation:v1");
+    h.update(&evaluator_version.to_le_bytes());
+    h.update(&(W as u32).to_le_bytes());
+    h.update(&(H as u32).to_le_bytes());
+    h.update(&keep_hidden_until.to_le_bytes());
+    h.update(&[max_visible_before_pct]);
+    h.update(&show_from.to_le_bytes());
+    h.update(&[min_visible_pct, min_screen_pct]);
+    h.update(&[match preference {
+        None => 0,
+        Some(Preference::MinimalTravel) => 1,
+        Some(Preference::OneFrameMargin) => 2,
+    }]);
+    for m in samples {
+        h.update(&m.frame.to_le_bytes());
+        h.update(&m.isolated_px.to_le_bytes());
+        h.update(&m.visible_px.to_le_bytes());
+        h.update(&[u8::from(m.clipped)]);
+        h.update(&[match m.diagnostic {
+            Diagnostic::NoSubject => 0,
+            Diagnostic::Covered => 1,
+            Diagnostic::Clipped => 2,
+            Diagnostic::Partial => 3,
+            Diagnostic::Clear => 4,
+        }]);
+        match &m.occlusion {
+            None => {
+                h.update(&[0]);
+            }
+            Some(o) => {
+                h.update(&[1]);
+                h.update(o.by.as_bytes());
+                h.update(&[0]);
+                h.update(&o.depth_cm.to_le_bytes());
+                h.update(&o.px.to_le_bytes());
+            }
+        }
+    }
+    h.finalize().to_hex().to_string()
+}
+
+/// Render fingerprint (SAI-047): the geometry being imaged, the
+/// appearance grade (view, seed, instant, fog, amber, simplified
+/// water) and the renderer semantic version. A visual-only change
+/// rotates this fingerprint and never the geometry fingerprint: the
+/// same measured frame can be regraded without remeasuring. The
+/// explicit `renderer_version` parameter is the bump seam for tests.
+#[allow(clippy::too_many_arguments)]
+pub fn render_fingerprint_for(
+    geometry_key: &[u8; 32],
+    appearance_view: &str,
+    seed: u64,
+    instant: f32,
+    fog: f32,
+    amber: [f32; 3],
+    simple_water: bool,
+    renderer_version: u32,
+) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"saiakera:render:v1");
+    h.update(&renderer_version.to_le_bytes());
+    h.update(geometry_key);
+    h.update(appearance_view.as_bytes());
+    h.update(&[0]);
+    h.update(&seed.to_le_bytes());
+    h.update(&instant.to_bits().to_le_bytes());
+    h.update(&fog.to_bits().to_le_bytes());
+    for c in amber {
+        h.update(&c.to_bits().to_le_bytes());
+    }
+    h.update(&[u8::from(simple_water)]);
+    h.finalize().to_hex().to_string()
+}
+
+/// Build provenance (SAI-047), recorded separately where evidence is
+/// produced (lab reports): the semantic version constants plus a hash
+/// of the `planner`/`scene`/`film` source bytes at compile time, for
+/// traceability of which binary produced an artifact. It never
+/// invalidates anything: any source edit rotates
+/// `source_fingerprint` and no document revision, cache key,
+/// evaluation or render fingerprint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BuildProvenance {
+    pub document_revision_version: u32,
+    pub measurer_semantic_version: u32,
+    pub evaluator_semantic_version: u32,
+    pub renderer_semantic_version: u32,
+    /// Blake3 of the participating source bytes. Traceability only.
+    pub source_fingerprint: String,
+}
+
+/// Provenance of the running binary, without shelling out to git.
+pub fn build_provenance() -> BuildProvenance {
+    let mut h = blake3::Hasher::new();
+    h.update(b"saiakera:build-provenance:v1");
+    h.update(include_bytes!("scene.rs"));
+    h.update(include_bytes!("planner.rs"));
+    h.update(include_bytes!("film.rs"));
+    BuildProvenance {
+        document_revision_version: DOCUMENT_REVISION_VERSION,
+        measurer_semantic_version: MEASURER_SEMANTIC_VERSION,
+        evaluator_semantic_version: EVALUATOR_SEMANTIC_VERSION,
+        renderer_semantic_version: RENDERER_SEMANTIC_VERSION,
+        source_fingerprint: h.finalize().to_hex().to_string(),
     }
 }
 
@@ -751,18 +922,85 @@ impl Brief {
         }
         Ok(())
     }
+    /// Document revision (SAI-047): Blake3 of the declared brief alone
+    /// (`domain + DOCUMENT_REVISION_VERSION + canonical JSON`).
+    ///
+    /// Content edits rotate it (including thresholds: a threshold is
+    /// declared content, so the previous patch goes stale), but
+    /// source-text edits, input formatting (key order, whitespace),
+    /// cache state and appearance never do. It is the value published
+    /// as `base_revision` in plan/check/diagnose outputs — the field
+    /// name is kept with the new semantics: revisions minted before
+    /// SAI-047 mixed the `scene.rs`/`planner.rs` source bytes in, so
+    /// they never match a new revision and old patches are rejected
+    /// as `stale_revision`. Old evidence JSON remains readable as a
+    /// historical record: its revision fields are opaque strings on
+    /// read and nothing regenerates them to hide a regression.
     pub fn revision(&self) -> String {
-        let mut h = blake3::Hasher::new();
-        h.update(b"saiakera:puerto:v1");
-        h.update(include_bytes!("scene.rs"));
-        h.update(include_bytes!("planner.rs"));
-        h.update(&serde_json::to_vec(self).expect("Brief serialization"));
-        h.finalize().to_hex().to_string()
+        hash_document_revision(
+            b"saiakera:brief-document:v1",
+            &serde_json::to_vec(self).expect("Brief serialization"),
+        )
+    }
+    /// Geometry fingerprint of one frame of this brief (SAI-047):
+    /// the measure-cache key as hex. Thresholds, appearance and
+    /// source bytes are not inputs; camera, subject, layout,
+    /// resolution and the measurer semantic version are.
+    pub fn geometry_fingerprint(&self, view: &View, layout: Layout) -> String {
+        hex32(&measure_cache::key_for_view(
+            view,
+            layout,
+            MEASURER_SEMANTIC_VERSION,
+        ))
+    }
+    /// Evaluation fingerprint of measurements under this brief's
+    /// declared constraints (SAI-047, see [`evaluation_fingerprint_for`]
+    /// with [`EVALUATOR_SEMANTIC_VERSION`]).
+    pub fn evaluation_fingerprint(&self, samples: &[Measurement]) -> String {
+        evaluation_fingerprint_for(
+            samples,
+            u32::from(self.keep_hidden_until),
+            self.max_visible_before_pct,
+            u32::from(self.show_from),
+            self.min_visible_pct,
+            self.min_screen_pct,
+            self.preference,
+            EVALUATOR_SEMANTIC_VERSION,
+        )
+    }
+    /// Render fingerprint of imaging `view` under an appearance grade
+    /// given by its fields (SAI-047, see [`render_fingerprint_for`]
+    /// with [`RENDERER_SEMANTIC_VERSION`]). The caller supplies the
+    /// `render::Appearance` fields so `planner` does not depend on
+    /// the renderer module.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_fingerprint(
+        &self,
+        view: &View,
+        layout: Layout,
+        appearance_view: &str,
+        seed: u64,
+        instant: f32,
+        fog: f32,
+        amber: [f32; 3],
+        simple_water: bool,
+    ) -> String {
+        render_fingerprint_for(
+            &measure_cache::key_for_view(view, layout, MEASURER_SEMANTIC_VERSION),
+            appearance_view,
+            seed,
+            instant,
+            fog,
+            amber,
+            simple_water,
+            RENDERER_SEMANTIC_VERSION,
+        )
     }
     /// Visibility rule hash: windows, percentages and selection preference.
-    /// Changing it produces a new judgment (and a new revision, rejecting the
-    /// previous patch), but invalidates no geometric measure: the observation key
-    /// of [`measure_cache`] does not include it.
+    /// Changing it produces a new judgment (and a new document revision,
+    /// rejecting the previous patch), but invalidates no geometric
+    /// measure: the geometry fingerprint does not include it. It is
+    /// the constraints part of [`Brief::evaluation_fingerprint`].
     #[allow(dead_code)]
     pub fn rule_fingerprint(&self) -> String {
         let mut h = blake3::Hasher::new();

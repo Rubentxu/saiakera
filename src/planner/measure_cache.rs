@@ -5,10 +5,21 @@ use serde::Serialize;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const MEASURE_EVALUATOR_VERSION: u32 = 1;
+/// Semantic version of the geometric measurer (SAI-047): bump it ONLY
+/// when what a measurement means changes — sampling, projection,
+/// occlusion or clipping rules, resolution handling. A comment-only or
+/// rename-only refactor must not bump it: the geometry fingerprint
+/// hashes semantic inputs plus this constant, never source bytes, so an
+/// equivalent refactor preserves every cache key. Thresholds and
+/// appearance are not measurement semantics and never enter the key.
+pub const MEASURER_SEMANTIC_VERSION: u32 = 1;
+
+/// Back-compatible alias of [`MEASURER_SEMANTIC_VERSION`] (the name the
+/// cache carried before SAI-047 split the identities). New code should
+/// use the measurer name; both constants are the same value.
+pub const MEASURE_EVALUATOR_VERSION: u32 = MEASURER_SEMANTIC_VERSION;
 
 const FORMAT_VERSION: u32 = 1;
 const MAGIC: &[u8; 8] = b"SAIMEAS1";
@@ -36,17 +47,21 @@ pub enum Lookup {
     Rejected,
 }
 
-fn scene_hash() -> [u8; 32] {
-    static HASH: OnceLock<[u8; 32]> = OnceLock::new();
-    *HASH.get_or_init(|| {
-        let mut h = blake3::Hasher::new();
-        h.update(include_bytes!("../scene.rs"));
-        *h.finalize().as_bytes()
-    })
-}
-
+/// Geometry fingerprint of one frame (SAI-047): the measure cache key.
+///
+/// Hashes only semantic geometry — measurer semantic version,
+/// resolution, camera eye, subject position and the opaque layout —
+/// so a threshold-only change (a new judgment over the same measures),
+/// a visual-only change (appearance recolors after measuring) and any
+/// source-text edit (comments, renames, refactors) all keep the key.
+/// The camera orientation is a fixed function of the eye in
+/// `View::build` (look-at target and field of view are measurer
+/// semantics covered by the version constant, not extra inputs).
+/// Before SAI-047 the key also mixed the `scene.rs` source bytes;
+/// entries published under those keys are simply never looked up
+/// again (a miss recomputes and republishes), never served stale.
 pub fn measure_key(
-    evaluator_version: u32,
+    measurer_version: u32,
     width: u32,
     height: u32,
     eye: Vec3,
@@ -54,8 +69,8 @@ pub fn measure_key(
     layout: Layout,
 ) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
-    h.update(b"saiakera:measure:v1");
-    h.update(&evaluator_version.to_le_bytes());
+    h.update(b"saiakera:geometry:v1");
+    h.update(&measurer_version.to_le_bytes());
     h.update(&width.to_le_bytes());
     h.update(&height.to_le_bytes());
     for v in [eye, drone, layout.pier_lo, layout.pier_hi] {
@@ -64,14 +79,14 @@ pub fn measure_key(
         }
     }
     h.update(&layout.radius.to_bits().to_le_bytes());
-    h.update(&scene_hash());
     *h.finalize().as_bytes()
 }
 
-/// plano v1.
-pub fn key_for_view(view: &View, layout: Layout, evaluator_version: u32) -> [u8; 32] {
+/// Geometry fingerprint of an already built view, in the shot's
+/// 576×324 raster (see [`measure_key`]).
+pub fn key_for_view(view: &View, layout: Layout, measurer_version: u32) -> [u8; 32] {
     measure_key(
-        evaluator_version,
+        measurer_version,
         W as u32,
         H as u32,
         view.eye,
@@ -256,10 +271,15 @@ pub struct MeasureCache {
 }
 
 impl MeasureCache {
+    /// Cache keyed by [`MEASURER_SEMANTIC_VERSION`] geometry fingerprints.
     pub fn open(dir: impl Into<PathBuf>) -> Self {
-        Self::with_evaluator_version(dir, MEASURE_EVALUATOR_VERSION)
+        Self::with_evaluator_version(dir, MEASURER_SEMANTIC_VERSION)
     }
 
+    /// Opens the cache under an explicit measurer semantic version —
+    /// the seam tests use to simulate a measurer bump: entries stored
+    /// under another version are never hit (the lookup rejects a
+    /// version mismatch instead of serving the old measure).
     pub fn with_evaluator_version(dir: impl Into<PathBuf>, evaluator_version: u32) -> Self {
         Self {
             dir: dir.into(),
@@ -268,6 +288,8 @@ impl MeasureCache {
         }
     }
 
+    /// Measurer semantic version this cache publishes and accepts
+    /// (named `evaluator_version` for back compatibility).
     pub fn evaluator_version(&self) -> u32 {
         self.evaluator_version
     }

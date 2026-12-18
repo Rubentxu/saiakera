@@ -92,6 +92,55 @@ seconds —; `TimeFraction::to_f64` is only for feeding the view
 and the legacy field, never for comparing times (proven at 24/1,
 25/1 and 24000/1001 and 30000/1001).
 
+## Provenance and fingerprints (SAI-047)
+
+Five identities that used to be conflated are now hashed separately.
+Each is a pure function of its semantic inputs plus a version
+constant; none mixes source bytes, so a comment-only or rename-only
+refactor rotates none of them.
+
+| Identity | Hashes | Rotates when |
+|---|---|---|
+| Document revision (`Brief::revision`, `Film::revision`) | domain + `DOCUMENT_REVISION_VERSION` + canonical document JSON | Declared content changes (shots, clocks, rules, thresholds) |
+| Geometry fingerprint (`measure_cache::measure_key`, the SAI-019 cache key; aggregated per shot by `lab::shot_fingerprint`) | measurer semantic version + resolution + camera eye + subject + opaque layout | Geometry or measurer semantics change |
+| Evaluation fingerprint (`Brief::evaluation_fingerprint`) | Samples + declared constraints + raster + evaluator semantic version | Observations, thresholds or evaluator semantics change |
+| Render fingerprint (`render_fingerprint_for`) | Geometry fingerprint + appearance fields + renderer semantic version | Imaged geometry, visual grade or renderer semantics change |
+| Build provenance (`build_provenance`) | The four version constants + hash of the participating source bytes | Any source edit — traceability only, invalidates nothing |
+
+Consequences, by construction:
+
+- A **threshold-only** change rotates the document revision and the
+  evaluation fingerprint (a new judgment, so the previous patch
+  goes stale) but reuses every cached measure and image.
+- A **geometry** change (camera, subject, layout, resolution)
+  invalidates exactly the affected cache entries; a **visual-only**
+  change (appearance grade) rotates only the render fingerprint.
+- A semantic **measurer** bump (`MEASURER_SEMANTIC_VERSION` in
+  `src/planner/measure_cache.rs`) invalidates cached measures; a
+  semantic **evaluator** bump (`EVALUATOR_SEMANTIC_VERSION`) rotates
+  evaluation fingerprints over the same measures. Version constants
+  bump **only** on semantic change — never for comments, renames or
+  equivalent restructuring.
+- `Brief::rule_fingerprint` is the constraints part of the
+  evaluation fingerprint. Content hashes that identify files or
+  artifacts (take files, package manifest entries, GLB resources
+  and posed-pose hashes) are a different layer and are unchanged.
+
+**Migration stance.** The published `base_revision` field keeps its
+name with the new document-only semantics. Revisions minted before
+SAI-047 ("`saiakera:puerto:v1`" / "`saiakera:film:v1`" plus source
+bytes) never match a new revision: old single-shot and film patches
+are rejected with `stale_revision`, and old cache entries are
+orphaned (a miss recomputes and republishes). Old evidence JSON
+stays readable as a historical record — its revision fields are
+opaque strings on read — and is never regenerated to hide a
+regression. Stored takes keep the identifiers derived from their
+historical base revisions; accepting a new patch over the new
+revision derives a new take identifier. The example patches in
+`examples/` were refreshed to the new document revisions through
+`plan`; `examples/diagnose-stale.json` deliberately keeps a stale
+revision.
+
 ## What stays out
 
 - `planner::Brief` and its `shot: String` intact: the parallel
@@ -134,6 +183,10 @@ contract is preserved instead of translated:
   domain separators** (`b"saiakera:estilo-camara:v1"`,
   `b"saiakera:puerto:v1"`, …) are published bytes: renaming them
   would rotate hashes and break stored records, so they stay.
+  SAI-047 is the deliberate exception for the brief, film and
+  measure separators (see *Provenance and fingerprints* above):
+  old revisions, patches and cache keys become stale historical
+  values — rejected or ignored, never silently accepted.
 - **Stable error codes** are values, not prose: Spanish codes
   (`fondos_insuficientes`, `permiso_denegado`, …) keep their
   spelling; free-text messages are English. Exit codes never
