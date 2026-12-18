@@ -13,7 +13,7 @@
 //! incurrido por esa oferta.
 //!
 //! **Seam con `peticion` (SAI-031).** El `Presupuesto` de
-//! `PlanPeticion` cuenta unidades de la operación (referencias,
+//! `RequestPlan` cuenta unidades de la operación (referencias,
 //! fotogramas, segundos), sin precios ni unidad monetaria: convertir
 //! esos conteos en importes exigiría la tarifa de un proveedor, y
 //! estimarla requeriría consultar al proveedor, fuera del límite de
@@ -21,7 +21,7 @@
 //! oferta autónomo (importado de fichero o simulado como fixture),
 //! cuyos importes llevan siempre unidad exacta declarada. La
 //! identidad cotizada (resolución, prompt, referencias, calidad)
-//! espeja como dato los campos que `PlanPeticion` ya declara
+//! espeja como dato los campos que `RequestPlan` ya declara
 //! (`resolucion_objetivo`, referencias por rol, modo), sin
 //! duplicar el catálogo: quien tenga un plan puede volcar su
 //! resolución y sus referencias en la identidad actual a comparar,
@@ -194,7 +194,7 @@ impl Importe {
 }
 
 /// Resolución declarada, en píxeles: el mismo par que
-/// `peticion::Resolucion`, repetido porque este incremento no cablea
+/// `request::Resolution`, repetido porque este incremento no cablea
 /// módulos entre sí (ver cabecera).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -495,7 +495,7 @@ impl Escenario {
     }
 }
 
-/// Solicitud de comparación: el trabajo declarado (secuencia y
+/// Request de comparación: el trabajo declarado (secuencia y
 /// plano a sustituir), la identidad actual a cotejar con la
 /// cotizada, el gasto previo y lo reservado declarados por el
 /// operador, el límite total opcional y el escenario elegido.

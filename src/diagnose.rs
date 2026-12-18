@@ -95,7 +95,7 @@ pub struct ImageRef {
     pub hint: String,
 }
 
-/// Veredicto de un fotograma.
+/// Verdict de un fotograma.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct FrameReport {
     /// Número de fotograma, contando desde cero.

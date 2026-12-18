@@ -96,11 +96,11 @@ use crate::autorizacion::{
     AlmacenAutorizacion, EstadoOperacion, IdentidadIntencion, MaterialAutorizado, ProveedorFalso,
     RespuestaProgramada, RespuestaProveedor, ResultadoEnvio, Vigencia,
 };
-use crate::peticion::{CatalogoProveedor, PlanPeticion, Ritmo, Solicitud, Veredicto};
 use crate::presupuesto::{
     Importe, InformeComparacion, OfertaPresupuesto, SolicitudComparacion, comparar,
 };
 use crate::received::{DeclaredProvenance, GuideRef};
+use crate::request::{ProviderCatalog, Rate, Request, RequestPlan, Verdict};
 use crate::style::Classification;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -286,8 +286,8 @@ pub struct RefMovimientoSobre {
     pub tamano_bytes: u64,
     /// Fotogramas declarados de la referencia.
     pub fotogramas: u64,
-    /// Ritmo declarado de la referencia.
-    pub ritmo: Ritmo,
+    /// Rate declarado de la referencia.
+    pub ritmo: Rate,
 }
 
 /// Una referencia de aspecto tal como sale en el sobre, con su rol
@@ -316,9 +316,9 @@ pub struct SobreTransporte {
     pub operacion_id: String,
     /// Trabajo declarado.
     pub trabajo_id: String,
-    /// Modo de la petición preparada, nombre estable.
+    /// Mode de la petición preparada, nombre estable.
     pub modo: String,
-    /// Catálogo aplicado al preparar (identificador y versión).
+    /// Catálogo aplicado al prepare (identificador y versión).
     pub catalogo_id: String,
     /// Versión del catálogo aplicado.
     pub catalogo_version: u32,
@@ -328,8 +328,8 @@ pub struct SobreTransporte {
     pub resolucion_alto: u32,
     /// Fotogramas de la fuente declarada.
     pub fotogramas_fuente: u64,
-    /// Ritmo de la fuente declarada.
-    pub ritmo_fuente: Ritmo,
+    /// Rate de la fuente declarada.
+    pub ritmo_fuente: Rate,
     /// Fotogramas resultantes tras el ajuste del plan.
     pub fotogramas_resultantes: u64,
     /// Segundos resultantes (numerador de la fracción exacta).
@@ -679,14 +679,14 @@ pub struct EntradasTramite {
     /// Fecha inyectada del trámite (`AAAA-MM-DD`); nunca el reloj.
     pub fecha: String,
     /// Catálogo de proveedor contra el que se prepara.
-    pub catalogo: CatalogoProveedor,
-    /// Solicitud de preparación.
-    pub solicitud: Solicitud,
+    pub catalogo: ProviderCatalog,
+    /// Request de preparación.
+    pub solicitud: Request,
     /// Fecha de referencia de la preparación.
     pub fecha_referencia: String,
     /// Oferta de presupuesto a cotejar.
     pub oferta: OfertaPresupuesto,
-    /// Solicitud de comparación (su identidad actual se cruza
+    /// Request de comparación (su identidad actual se cruza
     /// además contra el plan antes de comparar).
     pub comparacion: SolicitudComparacion,
     /// Fecha de evaluación de la oferta.
@@ -920,9 +920,9 @@ pub struct EstadoPersistido {
     pub fecha: String,
     /// Trabajo declarado.
     pub trabajo_id: String,
-    /// Catálogo aplicado al preparar (identificador declarado).
+    /// Catálogo aplicado al prepare (identificador declarado).
     pub catalogo_id: String,
-    /// Veredicto de la preparación, si ya se preparó.
+    /// Verdict de la preparación, si ya se preparó.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub veredicto: Option<String>,
     /// Motivos de la preparación, si los hubo.
@@ -1016,7 +1016,7 @@ pub struct EstadoPersistido {
 pub struct TramoPreparacion {
     /// Catálogo aplicado (identificador).
     pub catalogo_id: String,
-    /// Veredicto (`compatible`, `incompatible`, `sin_verificar`), si hubo.
+    /// Verdict (`compatible`, `incompatible`, `sin_verificar`), si hubo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub veredicto: Option<String>,
     /// Motivos nombrados, si los hubo.
@@ -1024,7 +1024,7 @@ pub struct TramoPreparacion {
     pub motivos: Vec<String>,
     /// Efectos declarados de la preparación (siempre cero por SAI-031;
     /// se leen del plan cuando existe y si no se declaran cero aquí
-    /// porque preparar no ha llamado a nada todavía).
+    /// porque prepare no ha llamado a nada todavía).
     pub efectos_cargas: u64,
     /// Generaciones declaradas por la preparación: siempre cero.
     pub efectos_generaciones: u64,
@@ -1146,14 +1146,14 @@ pub struct InformeTramite {
 /// declaradas en memoria y el plan ya preparado si lo hubo.
 /// Tras `abrir`, las entradas no están en memoria y solo los
 /// pasos que no las necesitan (informe, consultar, recibir,
-/// certificar) pueden continuar; preparar/autorizar/enviar desde
+/// certificar) pueden continuar; prepare/autorizar/enviar desde
 /// cero exigen las entradas de `nuevo`.
 #[derive(Clone, Debug)]
 pub struct Tramite {
     directorio: PathBuf,
     estado: EstadoPersistido,
     entradas: Option<EntradasTramite>,
-    plan: Option<PlanPeticion>,
+    plan: Option<RequestPlan>,
     #[allow(dead_code)]
     comparacion: Option<InformeComparacion>,
 }
@@ -1357,7 +1357,7 @@ impl Tramite {
         let (efectos_cargas, efectos_generaciones) = self
             .plan
             .as_ref()
-            .map(|p| (p.efectos.cargas, p.efectos.generaciones))
+            .map(|p| (p.effects.uploads, p.effects.generations))
             .unwrap_or((0, 0));
         InformeTramite {
             schema: SCHEMA_INFORME.to_string(),
@@ -1422,25 +1422,25 @@ impl Tramite {
     /// Un veredicto que no sea `compatible` detiene el trámite aquí
     /// sin llamar a nada (ni al libro ni al adaptador). Los errores
     /// estructurales de `peticion` salen como `Err` con su código.
-    pub fn preparar(&mut self) -> Result<InformeTramite, TramiteError> {
-        self.exigir_fase(&[FASE_INICIAL], "preparar")?;
+    pub fn prepare(&mut self) -> Result<InformeTramite, TramiteError> {
+        self.exigir_fase(&[FASE_INICIAL], "prepare")?;
         let entradas = self.entradas()?;
-        let plan = crate::peticion::preparar(
+        let plan = crate::request::prepare(
             &entradas.catalogo,
             &entradas.solicitud,
             &entradas.fecha_referencia,
         )
         .map_err(|e| TramiteError::new(e.code, e.message))?;
-        self.estado.veredicto = Some(plan.veredicto.nombre().to_string());
-        self.estado.motivos_preparacion = plan.motivos.clone();
-        self.estado.catalogo_id = plan.catalogo_id.clone();
-        let veredicto = plan.veredicto;
+        self.estado.veredicto = Some(plan.verdict.name().to_string());
+        self.estado.motivos_preparacion = plan.reasons.clone();
+        self.estado.catalogo_id = plan.catalog_id.clone();
+        let veredicto = plan.verdict;
         self.plan = Some(plan);
-        if veredicto != Veredicto::Compatible {
+        if veredicto != Verdict::Compatible {
             let motivo = match veredicto {
-                Veredicto::Incompatible => "preparacion_incompatible".to_string(),
-                Veredicto::SinVerificar => "preparacion_sin_verificar".to_string(),
-                Veredicto::Compatible => unreachable!(),
+                Verdict::Incompatible => "preparacion_incompatible".to_string(),
+                Verdict::Unverified => "preparacion_sin_verificar".to_string(),
+                Verdict::Compatible => unreachable!(),
             };
             return self.detener(FASE_DETENIDA_PREPARACION, motivo);
         }
@@ -1459,14 +1459,14 @@ impl Tramite {
         let entradas = self.entradas()?;
         let plan = self.plan.as_ref().expect("preparada implica plan");
         let refs_plan: Vec<String> = plan
-            .referencias_movimiento
+            .motion_references
             .iter()
             .map(|r| r.id.clone())
-            .chain(plan.referencias_aspecto.iter().map(|r| r.id.clone()))
+            .chain(plan.aspect_references.iter().map(|r| r.id.clone()))
             .collect();
         let actual = &entradas.comparacion.identidad_actual;
-        if actual.resolucion.ancho != plan.resolucion_objetivo.ancho
-            || actual.resolucion.alto != plan.resolucion_objetivo.alto
+        if actual.resolucion.ancho != plan.target_resolution.width
+            || actual.resolucion.alto != plan.target_resolution.height
             || actual.referencias != refs_plan
         {
             return Err(TramiteError::con_ruta(
@@ -1528,38 +1528,38 @@ impl Tramite {
         let plan = self.plan.as_ref().expect("presupuesto_ok implica plan");
         let material = |id: &str| entradas.materiales.iter().find(|m| m.identificador == id);
         let mut movimiento = Vec::new();
-        for referencia in &plan.referencias_movimiento {
-            let m = material(&referencia.id).ok_or_else(|| {
+        for reference in &plan.motion_references {
+            let m = material(&reference.id).ok_or_else(|| {
                 TramiteError::new(
                     "material_no_declarado",
                     format!(
                         "La referencia de movimiento «{}» no tiene material declarado",
-                        referencia.id
+                        reference.id
                     ),
                 )
             })?;
             movimiento.push(RefMovimientoSobre {
-                id: referencia.id.clone(),
+                id: reference.id.clone(),
                 blake3_hex: m.blake3_hex.clone(),
                 tamano_bytes: m.tamano_bytes,
-                fotogramas: referencia.duracion.fotogramas,
-                ritmo: referencia.duracion.ritmo,
+                fotogramas: reference.duration.frames,
+                ritmo: reference.duration.rate,
             });
         }
         let mut aspecto = Vec::new();
-        for referencia in &plan.referencias_aspecto {
-            let m = material(&referencia.id).ok_or_else(|| {
+        for reference in &plan.aspect_references {
+            let m = material(&reference.id).ok_or_else(|| {
                 TramiteError::new(
                     "material_no_declarado",
                     format!(
                         "La referencia de aspecto «{}» no tiene material declarado",
-                        referencia.id
+                        reference.id
                     ),
                 )
             })?;
             aspecto.push(RefAspectoSobre {
-                id: referencia.id.clone(),
-                rol: referencia.rol,
+                id: reference.id.clone(),
+                rol: reference.role,
                 blake3_hex: m.blake3_hex.clone(),
                 tamano_bytes: m.tamano_bytes,
             });
@@ -1567,20 +1567,20 @@ impl Tramite {
         Ok(SobreTransporte {
             operacion_id: operacion_id.to_string(),
             trabajo_id: entradas.oferta.trabajo_id.clone(),
-            modo: plan.modo.nombre().to_string(),
-            catalogo_id: plan.catalogo_id.clone(),
-            catalogo_version: plan.catalogo_version,
-            resolucion_ancho: plan.resolucion_objetivo.ancho,
-            resolucion_alto: plan.resolucion_objetivo.alto,
-            fotogramas_fuente: plan.duracion_fuente.fotogramas,
-            ritmo_fuente: plan.duracion_fuente.ritmo,
-            fotogramas_resultantes: plan.fotogramas_resultantes,
-            segundos_resultantes_numerador: plan.segundos_resultantes.numerador,
-            segundos_resultantes_denominador: plan.segundos_resultantes.denominador,
+            modo: plan.mode.name().to_string(),
+            catalogo_id: plan.catalog_id.clone(),
+            catalogo_version: plan.catalog_version,
+            resolucion_ancho: plan.target_resolution.width,
+            resolucion_alto: plan.target_resolution.height,
+            fotogramas_fuente: plan.source_duration.frames,
+            ritmo_fuente: plan.source_duration.rate,
+            fotogramas_resultantes: plan.resulting_frames,
+            segundos_resultantes_numerador: plan.resulting_seconds.numerator,
+            segundos_resultantes_denominador: plan.resulting_seconds.denominator,
             referencias_movimiento: movimiento,
             referencias_aspecto: aspecto,
-            fotograma_inicial: plan.fotograma_inicial.clone(),
-            fotograma_final: plan.fotograma_final.clone(),
+            fotograma_inicial: plan.initial_frame.clone(),
+            fotograma_final: plan.final_frame.clone(),
             prompt_id: entradas.oferta.identidad.prompt_id.clone(),
             calidad_final: entradas.oferta.identidad.calidad_final.clone(),
             importe_reservado: entradas.importe.clone(),
@@ -1600,10 +1600,10 @@ impl Tramite {
         let entradas = self.entradas()?;
         let plan = self.plan.as_ref().expect("presupuesto_ok implica plan");
         let ids_plan: Vec<&str> = plan
-            .referencias_movimiento
+            .motion_references
             .iter()
             .map(|r| r.id.as_str())
-            .chain(plan.referencias_aspecto.iter().map(|r| r.id.as_str()))
+            .chain(plan.aspect_references.iter().map(|r| r.id.as_str()))
             .collect();
         let mut vistos: Vec<&str> = Vec::new();
         let mut sin_clasificar: Vec<String> = Vec::new();
@@ -2079,7 +2079,7 @@ impl Tramite {
         adaptador: &mut dyn AdaptadorTransporte,
         max_consultas: u32,
     ) -> Result<InformeTramite, TramiteError> {
-        let informe = self.preparar()?;
+        let informe = self.prepare()?;
         if informe.fase != FASE_PREPARADA {
             return Ok(informe);
         }
@@ -2110,11 +2110,11 @@ fn compared_status(report: &crate::received::CompareReport) -> String {
 mod tests {
     use super::*;
     use crate::autorizacion::{RespuestaProveedor as RespProv, ResultadoProveedor};
-    use crate::peticion::{
-        Control, DuracionDeclarada, Modo, PoliticaFraccionario, RefAspecto, RefMovimiento,
-        Resolucion as ResolucionPeticion, catalogo_referencia,
-    };
     use crate::presupuesto::{Concepto, Escenario, oferta_simulada};
+    use crate::request::{
+        AspectReference, Control, DeclaredDuration, FractionPolicy, Mode, MotionReference,
+        Resolution as ResolucionPeticion, reference_catalog,
+    };
     use crate::style::Role;
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -2185,35 +2185,35 @@ mod tests {
         blake3::hash(etiqueta.as_bytes()).to_hex().to_string()
     }
 
-    fn solicitud_referencia(ancho: u32, alto: u32) -> Solicitud {
-        Solicitud {
-            modo: Modo::Referencia,
-            fuente: DuracionDeclarada {
-                fotogramas: 72,
-                ritmo: Ritmo {
-                    numerador: 24,
-                    denominador: 1,
+    fn solicitud_referencia(width: u32, height: u32) -> Request {
+        Request {
+            mode: Mode::Reference,
+            source: DeclaredDuration {
+                frames: 72,
+                rate: Rate {
+                    numerator: 24,
+                    denominator: 1,
                 },
             },
-            resolucion_objetivo: ResolucionPeticion { ancho, alto },
-            referencias_movimiento: vec![RefMovimiento {
+            target_resolution: ResolucionPeticion { width, height },
+            motion_references: vec![MotionReference {
                 id: "guia-movimiento-paso".to_string(),
-                duracion: DuracionDeclarada {
-                    fotogramas: 72,
-                    ritmo: Ritmo {
-                        numerador: 24,
-                        denominador: 1,
+                duration: DeclaredDuration {
+                    frames: 72,
+                    rate: Rate {
+                        numerator: 24,
+                        denominator: 1,
                     },
                 },
             }],
-            referencias_aspecto: vec![RefAspecto {
+            aspect_references: vec![AspectReference {
                 id: "aspecto-puerto-escena".to_string(),
-                rol: Role::Scene,
+                role: Role::Scene,
             }],
-            fotograma_inicial: None,
-            fotograma_final: None,
-            controles_exigidos: vec![Control::Camara, Control::Movimiento],
-            politica_fraccionario: PoliticaFraccionario::Conservar,
+            initial_frame: None,
+            final_frame: None,
+            required_controls: vec![Control::Camera, Control::Motion],
+            fraction_policy: FractionPolicy::Keep,
         }
     }
 
@@ -2228,7 +2228,7 @@ mod tests {
         EntradasTramite {
             cliente_id: "cliente-tramite-036".to_string(),
             fecha: "2026-12-18".to_string(),
-            catalogo: catalogo_referencia().unwrap(),
+            catalogo: reference_catalog().unwrap(),
             solicitud: solicitud_referencia(1920, 1080),
             fecha_referencia: "2026-12-18".to_string(),
             oferta: oferta.clone(),
@@ -2297,7 +2297,7 @@ mod tests {
     }
 
     fn hasta_autorizada(tramite: &mut Tramite, almacen: &AlmacenAutorizacion) {
-        let informe = tramite.preparar().unwrap();
+        let informe = tramite.prepare().unwrap();
         assert_eq!(informe.fase, FASE_PREPARADA, "{informe:?}");
         let informe = tramite.evaluar_presupuesto().unwrap();
         assert_eq!(informe.fase, FASE_PRESUPUESTO_OK, "{informe:?}");
@@ -2357,7 +2357,7 @@ mod tests {
         );
         assert_eq!(sobre.fotogramas_fuente, 72);
         assert_eq!(
-            (sobre.ritmo_fuente.numerador, sobre.ritmo_fuente.denominador),
+            (sobre.ritmo_fuente.numerator, sobre.ritmo_fuente.denominator),
             (24, 1)
         );
         assert_eq!(sobre.fotogramas_resultantes, 72);
@@ -2374,7 +2374,7 @@ mod tests {
         assert_eq!(mov.blake3_hex, hash_de("material-guia-movimiento-paso"));
         assert_eq!(mov.tamano_bytes, 2048);
         assert_eq!(mov.fotogramas, 72);
-        assert_eq!((mov.ritmo.numerador, mov.ritmo.denominador), (24, 1));
+        assert_eq!((mov.ritmo.numerator, mov.ritmo.denominator), (24, 1));
         assert_eq!(sobre.referencias_aspecto.len(), 1);
         let asp = &sobre.referencias_aspecto[0];
         assert_eq!(asp.id, "aspecto-puerto-escena");
@@ -2618,7 +2618,7 @@ mod tests {
         let mut entradas = entradas_base(&dir, &guia);
         entradas.fecha_evaluacion = "2027-01-15".to_string();
         let mut tramite = Tramite::nuevo(dir.join("tramite"), entradas).unwrap();
-        let informe = tramite.preparar().unwrap();
+        let informe = tramite.prepare().unwrap();
         assert_eq!(informe.fase, FASE_PREPARADA);
         let informe = tramite.evaluar_presupuesto().unwrap();
         assert_eq!(informe.fase, FASE_DETENIDA_PRESUPUESTO, "{informe:?}");
@@ -2668,7 +2668,7 @@ mod tests {
             entradas.solicitud = solicitud_referencia(ancho, alto);
             entradas.fecha_referencia = fecha_ref.to_string();
             let mut tramite = Tramite::nuevo(dir.join("tramite"), entradas).unwrap();
-            let informe = tramite.preparar().unwrap();
+            let informe = tramite.prepare().unwrap();
             assert_eq!(informe.fase, FASE_DETENIDA_PREPARACION, "{informe:?}");
             assert_eq!(informe.motivo_detenido.as_deref(), Some(motivo));
             assert_eq!(informe.preparacion.veredicto.as_deref(), Some(veredicto));
@@ -2901,7 +2901,7 @@ mod tests {
         let mut entradas = entradas_base(&dir, &guia);
         entradas.materiales[1].clasificacion = Classification::Revealing;
         let mut tramite = Tramite::nuevo(dir.join("tramite"), entradas).unwrap();
-        tramite.preparar().unwrap();
+        tramite.prepare().unwrap();
         tramite.evaluar_presupuesto().unwrap();
         let informe = tramite.autorizar(&almacen).unwrap();
         assert_eq!(informe.fase, FASE_DETENIDA_GUARDIAN, "{informe:?}");

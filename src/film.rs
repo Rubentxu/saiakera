@@ -778,7 +778,7 @@ pub struct RevealStart {
     pub world_frame: u32,
 }
 
-/// Veredicto geométrico del montaje bajo las reglas declaradas.
+/// Verdict geométrico del montaje bajo las reglas declaradas.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct FilmVerdict {
     /// Reloj en el que se evaluaron las ventanas.
@@ -852,7 +852,7 @@ pub struct FilmReport {
     /// Reglas declaradas, si existen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rules: Option<FilmRules>,
-    /// Veredicto geométrico, si hay reglas declaradas.
+    /// Verdict geométrico, si hay reglas declaradas.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<FilmVerdict>,
     /// Acontecimientos resueltos, si se declararon.
@@ -1405,7 +1405,7 @@ impl Film {
         })
     }
 
-    /// Veredicto geométrico del montaje bajo las reglas declaradas.
+    /// Verdict geométrico del montaje bajo las reglas declaradas.
     ///
     /// Cada fotograma de salida se clasifica con el valor del reloj
     /// declarado en las reglas: mover un corte no desplaza una ventana de
@@ -1568,7 +1568,7 @@ pub struct ExpectedMeasures {
     pub reveal_min_pct: f64,
     /// Visibilidad máxima en la ventana oculta, en porcentaje.
     pub hidden_max_pct: f64,
-    /// Veredicto de continuidad del corte de entrada: `preserved`,
+    /// Verdict de continuidad del corte de entrada: `preserved`,
     /// `inverted` o `indeterminate`.
     pub continuity_verdict: String,
     /// Si el corte se certifica bajo la regla aplicada.
@@ -1609,7 +1609,7 @@ pub struct ActualMeasures {
     pub reveal_min_pct: Option<f64>,
     /// Visibilidad máxima en la ventana oculta, si hay reglas.
     pub hidden_max_pct: Option<f64>,
-    /// Veredicto de continuidad del corte de entrada.
+    /// Verdict de continuidad del corte de entrada.
     pub continuity_verdict: String,
     /// Si el corte se certifica bajo la regla aplicada.
     pub continuity_certified: bool,
@@ -1659,7 +1659,7 @@ pub struct RepairCandidate {
     pub reveal_min_pct: Option<f64>,
     /// Visibilidad máxima en la ventana oculta, si hay reglas.
     pub hidden_max_pct: Option<f64>,
-    /// Veredicto de continuidad del corte de entrada.
+    /// Verdict de continuidad del corte de entrada.
     pub continuity_verdict: String,
     /// Motivo del veredicto indeterminado, si lo hay.
     #[serde(skip_serializing_if = "Option::is_none")]

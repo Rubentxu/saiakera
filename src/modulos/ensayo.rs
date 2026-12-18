@@ -104,7 +104,7 @@ pub struct EnsayoShot {
     pub world_origin: u32,
     /// Fotograma del mundo en que termina, exclusivo.
     pub world_end: u32,
-    /// Modo de cámara declarado: fija, travelling o seguimiento.
+    /// Mode de cámara declarado: fija, travelling o seguimiento.
     pub modo: String,
     /// Traducción del guion declarada en el documento, si la hay.
     #[serde(skip_serializing_if = "Option::is_none")]

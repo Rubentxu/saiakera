@@ -55,7 +55,7 @@ pub struct Apariencia {
 }
 
 impl Apariencia {
-    /// Modo sin efectos: vista neutra que reproduce `rgb` píxel a píxel.
+    /// Mode sin efectos: vista neutra que reproduce `rgb` píxel a píxel.
     pub fn sin_efectos() -> Self {
         Self {
             vista: Vista::Neutra,
