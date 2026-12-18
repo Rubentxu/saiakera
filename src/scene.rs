@@ -6,10 +6,61 @@ const R: f32 = 1.21;
 const LO: Vec3 = vec3(-0.99, -0.1, 2.50);
 const HI: Vec3 = vec3(0.99, 6.4, 3.35);
 
+/// Primitivas opacas del plano. Ninguna lleva cableado su lugar en el
+/// espacio: lo decide la distancia de cada impacto a lo largo del rayo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Pier,
+    Drone,
+}
+
+impl Surface {
+    /// Identificador estable en el informe.
+    pub fn id(self) -> &'static str {
+        match self {
+            Surface::Pier => "pier",
+            Surface::Drone => "drone",
+        }
+    }
+    /// Posición estable para acumular recuentos por primitiva.
+    pub fn index(self) -> usize {
+        match self {
+            Surface::Pier => 0,
+            Surface::Drone => 1,
+        }
+    }
+}
+
+/// Disposición de las dos primitivas opacas del plano, en metros.
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    /// Esquina inferior del pilar.
+    pub pier_lo: Vec3,
+    /// Esquina superior del pilar.
+    pub pier_hi: Vec3,
+    /// Centro de la esfera en reposo.
+    pub drone: Vec3,
+    /// Radio de la esfera.
+    pub radius: f32,
+}
+
+impl Layout {
+    /// Disposición del plano Puerto: el pilar corta la línea de visión.
+    pub fn puerto() -> Self {
+        Self {
+            pier_lo: LO,
+            pier_hi: HI,
+            drone: vec3(0., 2.34, -2.),
+            radius: R,
+        }
+    }
+}
+
 pub struct View {
     pub eye: Vec3,
     pub drone: Vec3,
     pub seconds: f32,
+    layout: Layout,
     forward: Vec3,
     right: Vec3,
     up: Vec3,
@@ -20,18 +71,43 @@ pub struct Sample {
     pub pier_t: Option<f32>,
 }
 impl Sample {
+    /// Primitiva opaca más cercana a lo largo del rayo.
+    /// Empate: el pilar gana siempre, de forma explícita y sin excepción.
+    pub fn nearest(&self) -> Option<(Surface, f32)> {
+        match (self.drone_t, self.pier_t) {
+            (None, None) => None,
+            (Some(d), None) => Some((Surface::Drone, d)),
+            (None, Some(p)) => Some((Surface::Pier, p)),
+            (Some(d), Some(p)) => Some(if p <= d {
+                (Surface::Pier, p)
+            } else {
+                (Surface::Drone, d)
+            }),
+        }
+    }
+    /// Primitiva que tapa al sujeto en este rayo, si alguna lo tapa.
+    pub fn occluder(&self) -> Option<(Surface, f32)> {
+        match (self.nearest(), self.drone_t) {
+            (Some((Surface::Drone, _)), _) => None,
+            (Some((surface, t)), Some(_)) => Some((surface, t)),
+            _ => None,
+        }
+    }
+    /// El sujeto es el objeto más cercano del rayo.
     pub fn visible(&self) -> bool {
-        // El pilar está siempre delante de la esfera en el eje Z.
-        self.drone_t.is_some() && self.pier_t.is_none()
+        matches!(self.nearest(), Some((Surface::Drone, _)))
     }
 }
 impl View {
     pub fn new(frame: u16, count: u16, fps: u16, end_cm: u16) -> Self {
+        Self::with_layout(frame, count, fps, end_cm, Layout::puerto())
+    }
+    pub fn with_layout(frame: u16, count: u16, fps: u16, end_cm: u16, layout: Layout) -> Self {
         let u = frame as f32 / (count - 1) as f32;
         let seconds = frame as f32 / fps as f32;
         let x = end_cm as f32 * 0.01 * u * u * (3.0 - 2.0 * u);
         let eye = vec3(x, 2.0 + 0.55 * u, 8.0);
-        let drone = vec3(0., 2.34 + 0.12 * (seconds * 2.7).sin(), -2.);
+        let drone = layout.drone + vec3(0., 0.12 * (seconds * 2.7).sin(), 0.);
         let forward = (vec3(0., 2.32, -2.) - eye).normalize();
         let k = (19.0_f32.to_radians()).tan();
         let right = forward.cross(Vec3::Y).normalize();
@@ -40,6 +116,7 @@ impl View {
             eye,
             drone,
             seconds,
+            layout,
             forward,
             right: right * k * W as f32 / H as f32,
             up,
@@ -52,9 +129,10 @@ impl View {
         let dir = (self.forward + sx * self.right + sy * self.up).normalize();
         let oc = self.drone - self.eye;
         let b = dir.dot(oc);
-        let disc = b * b - (oc.length_squared() - R * R);
+        let r = self.layout.radius;
+        let disc = b * b - (oc.length_squared() - r * r);
         let drone_t = (disc >= 0.0 && b > 0.0).then(|| b - disc.sqrt());
-        let pier_t = hit_box(self.eye, dir, LO, HI);
+        let pier_t = hit_box(self.eye, dir, self.layout.pier_lo, self.layout.pier_hi);
         Sample {
             dir,
             drone_t,

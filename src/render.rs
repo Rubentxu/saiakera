@@ -1,6 +1,6 @@
 //! Color de previsualización. El cielo, la costa y el agua son fondo escénico.
 //! Las reglas miden la geometría opaca antes de la iluminación y la compresión.
-use crate::scene::{H, View, W, hit_box};
+use crate::scene::{H, Surface, View, W, hit_box};
 use glam::{Vec3, vec3};
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
 type C = Vec3;
@@ -198,12 +198,13 @@ pub fn rgb(v: &View) -> Vec<u8> {
         for x in 0..W {
             let ray = v.sample(x, y);
             let d = ray.dir;
-            let c = if let Some(t) = ray.pier_t {
-                pier(v.eye + d * t)
-            } else if let Some(t) = ray.drone_t {
-                drone((v.eye + d * t - v.drone).normalize(), d, v.seconds)
-            } else {
-                background(v, d)
+            // El color sale del mismo objeto más cercano que usa la medición.
+            let c = match ray.nearest() {
+                Some((Surface::Pier, t)) => pier(v.eye + d * t),
+                Some((Surface::Drone, t)) => {
+                    drone((v.eye + d * t - v.drone).normalize(), d, v.seconds)
+                }
+                None => background(v, d),
             };
             let vx = x as f32 / W as f32 - 0.5;
             let vy = y as f32 / H as f32 - 0.5;
