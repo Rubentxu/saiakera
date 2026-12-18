@@ -866,9 +866,9 @@ fn ac2_la_luz_decorativa_no_invalida_las_medidas() {
     // La imagen cambia de verdad entre la vista neutra y la noche azul.
     let view = b.view(3, 500);
     let neutral = render::rgb(&view);
-    let night = render::Apariencia::noche(42, 12.5, 0.35);
-    night.validar().unwrap();
-    let night_img = render::rgb_con(&view, &night);
+    let night = render::Appearance::night(42, 12.5, 0.35);
+    night.validate().unwrap();
+    let night_img = render::rgb_with(&view, &night);
     assert_ne!(neutral, night_img);
     // Las medidas se reutilizan enteras.
     let again = b.evaluate_cached(500, &cache);

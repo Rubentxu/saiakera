@@ -62,7 +62,7 @@ use super::SceneError;
 use super::rehearsal::{self, Rehearsal};
 use crate::film::FilmError;
 use crate::package::DurationSeconds;
-use crate::render::Apariencia;
+use crate::render::Appearance;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -801,7 +801,7 @@ fn encode_span(
     trabajo: &Path,
     name: &str,
     expected: u32,
-    apariencia: &Apariencia,
+    apariencia: &Appearance,
 ) -> Result<PathBuf, BlindError> {
     let origen = trabajo.join(format!("{name}.source.mp4"));
     let limpio = trabajo.join(format!("{name}.mp4"));
@@ -846,7 +846,7 @@ pub fn build(
     doc: &Rehearsal,
     destination: &Path,
     cut: u32,
-    apariencia: &Apariencia,
+    apariencia: &Appearance,
 ) -> Result<BuildReport, BlindError> {
     doc.validate().map_err(BlindError::from_montaje)?;
     if destination.exists() {
@@ -926,7 +926,7 @@ pub fn generate_revelation(
     doc: &Rehearsal,
     video_destination: &Path,
     cut: u32,
-    apariencia: &Apariencia,
+    apariencia: &Appearance,
 ) -> Result<GenerateRestReport, BlindError> {
     doc.validate().map_err(BlindError::from_montaje)?;
     if video_destination.exists() {
@@ -1558,7 +1558,7 @@ mod tests {
         }
         let directory = tmpdir("frontera");
         let package = directory.join("paquete");
-        let report = build(&mini(), &package, 4, &Apariencia::sin_efectos()).unwrap();
+        let report = build(&mini(), &package, 4, &Appearance::no_effects()).unwrap();
         assert_eq!(report.frames, 4);
         assert_eq!(report.last_frame, 3);
         // No rest, no script, no rehearsal manifest: only the
@@ -1593,12 +1593,12 @@ mod tests {
         }
         let directory = tmpdir("corte");
         let package = directory.join("paquete");
-        let err = build(&mini(), &package, 3, &Apariencia::sin_efectos()).unwrap_err();
+        let err = build(&mini(), &package, 3, &Appearance::no_effects()).unwrap_err();
         assert_eq!(err.code, CUT_NOT_ALIGNED, "{err}");
         assert!(!package.exists(), "a bad cut leaves no partial package");
-        build(&mini(), &package, 4, &Apariencia::sin_efectos()).unwrap();
+        build(&mini(), &package, 4, &Appearance::no_effects()).unwrap();
         let (huella, _) = hash_file(&package.join(FIRST_VIDEO_NAME)).unwrap();
-        let err = build(&mini(), &package, 4, &Apariencia::sin_efectos()).unwrap_err();
+        let err = build(&mini(), &package, 4, &Appearance::no_effects()).unwrap_err();
         assert_eq!(err.code, DESTINATION_EXISTS, "{err}");
         let (after, _) = hash_file(&package.join(FIRST_VIDEO_NAME)).unwrap();
         assert_eq!(huella, after, "the occupied destination stays intact");
@@ -1614,7 +1614,7 @@ mod tests {
         let directory = tmpdir("flujo");
         let package = directory.join("paquete");
         let custodia = directory.join("custodia").join("resto.mp4");
-        build(&mini(), &package, 4, &Apariencia::sin_efectos()).unwrap();
+        build(&mini(), &package, 4, &Appearance::no_effects()).unwrap();
         let t1 = || "2026-12-18T10:00:00Z".to_string();
         let t_temprano = || "2026-12-18T09:00:00Z".to_string();
         let t2 = || "2026-12-18T10:05:00Z".to_string();
@@ -1663,7 +1663,7 @@ mod tests {
         assert_eq!(err.code, REVELATION_NOT_DELIVERED, "{err}");
 
         // The rest is generated outside the package, in custody.
-        let rest = generate_revelation(&mini(), &custodia, 4, &Apariencia::sin_efectos()).unwrap();
+        let rest = generate_revelation(&mini(), &custodia, 4, &Appearance::no_effects()).unwrap();
         assert_eq!(rest.frames, 4);
         assert_eq!(rest.first_frame, 4);
         assert!(!package.join(REST_VIDEO_NAME).exists());
@@ -1728,7 +1728,7 @@ mod tests {
         let directory = tmpdir("separacion");
         let package = directory.join("paquete");
         let custodia = directory.join("resto.mp4");
-        build(&mini(), &package, 4, &Apariencia::sin_efectos()).unwrap();
+        build(&mini(), &package, 4, &Appearance::no_effects()).unwrap();
         assert_eq!(film.revision(), before);
         let t1 = || "2026-12-18T10:00:00Z".to_string();
         let t2 = || "2026-12-18T10:05:00Z".to_string();
@@ -1741,7 +1741,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(film.revision(), before);
-        generate_revelation(&mini(), &custodia, 4, &Apariencia::sin_efectos()).unwrap();
+        generate_revelation(&mini(), &custodia, 4, &Appearance::no_effects()).unwrap();
         deliver_revelation(&package, &custodia, &t2).unwrap();
         save_comparison(&package, "afterwards also correct", None, &synthetic(), &t2).unwrap();
         // The film review (check-film base) does not move:
@@ -1759,7 +1759,7 @@ mod tests {
         }
         let directory = tmpdir("validar");
         let package = directory.join("paquete");
-        build(&mini(), &package, 4, &Apariencia::sin_efectos()).unwrap();
+        build(&mini(), &package, 4, &Appearance::no_effects()).unwrap();
         let movido = directory.join("movido");
         fs::rename(&package, &movido).unwrap();
         let validacion = validate_package(&movido).unwrap();
@@ -1804,7 +1804,7 @@ mod tests {
         let _ = fs::remove_dir_all(&package);
         remove_quiet(&custodia);
         fs::create_dir_all(&base).unwrap();
-        let ap = Apariencia::sin_efectos();
+        let ap = Appearance::no_effects();
 
         let film: Film =
             serde_json::from_str(include_str!("../../examples/film-repara.json")).unwrap();

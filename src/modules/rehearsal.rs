@@ -25,7 +25,7 @@ use crate::guide::{TOLERANCE_MAX_MEAN_ABS_ERROR, TOLERANCE_MIN_PSNR_DB};
 use crate::planner::{
     CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, CutVerdict, ScreenPosition, assess_cut,
 };
-use crate::render::Apariencia;
+use crate::render::Appearance;
 use crate::scene::{H, W};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -618,7 +618,7 @@ fn encode(
     doc: &Rehearsal,
     temp: &Path,
     program: &Path,
-    apariencia: &Apariencia,
+    apariencia: &Appearance,
     boundary: &BTreeSet<u32>,
     samples: &BTreeSet<u32>,
 ) -> Result<Codificado, SceneError> {
@@ -686,7 +686,7 @@ fn encode(
         let resolved = resolve_at(&doc.scene, p.world_frame);
         let camera = camera_at(doc.camera_of(&p.shot.id), &resolved, u)?;
         let mut ap = *apariencia;
-        ap.instante = apariencia.instante + p.world_frame as f32 / fps as f32;
+        ap.instant = apariencia.instant + p.world_frame as f32 / fps as f32;
         let (imagen, measure, _) =
             draw_with(&resolved, &camera, &doc.scene.road, subject, &ap, false);
         if let Err(e) = stdin.write_all(&imagen) {
@@ -775,7 +775,7 @@ fn encode(
 pub fn generate(
     doc: &Rehearsal,
     destination: &str,
-    apariencia: &Apariencia,
+    apariencia: &Appearance,
 ) -> Result<RehearsalReport, SceneError> {
     generate_with_program(doc, destination, apariencia, Path::new("ffmpeg"))
 }
@@ -783,7 +783,7 @@ pub fn generate(
 fn generate_with_program(
     doc: &Rehearsal,
     destination: &str,
-    apariencia: &Apariencia,
+    apariencia: &Appearance,
     program: &Path,
 ) -> Result<RehearsalReport, SceneError> {
     doc.validate()?;
@@ -1108,7 +1108,7 @@ mod tests {
         let report = generate_with_program(
             &mini(),
             destination.to_str().unwrap(),
-            &Apariencia::sin_efectos(),
+            &Appearance::no_effects(),
             Path::new("ffmpeg"),
         )
         .unwrap();
@@ -1157,7 +1157,7 @@ mod tests {
         let report = generate_with_program(
             &doc,
             destination.to_str().unwrap(),
-            &Apariencia::sin_efectos(),
+            &Appearance::no_effects(),
             Path::new("ffmpeg"),
         )
         .unwrap();
@@ -1183,7 +1183,7 @@ mod tests {
         let err = generate_with_program(
             &mini(),
             destination.to_str().unwrap(),
-            &Apariencia::sin_efectos(),
+            &Appearance::no_effects(),
             Path::new("ffmpeg"),
         )
         .unwrap_err();
@@ -1197,7 +1197,7 @@ mod tests {
         let err = generate_with_program(
             &mini(),
             destination.to_str().unwrap(),
-            &Apariencia::sin_efectos(),
+            &Appearance::no_effects(),
             Path::new("/nonexistent/ffmpeg-sai014-xyz"),
         )
         .unwrap_err();
@@ -1352,7 +1352,7 @@ mod tests {
                 &camera,
                 &doc.scene.road,
                 &doc.scene.subject,
-                &Apariencia::sin_efectos(),
+                &Appearance::no_effects(),
                 false,
             );
             fs::write(Path::new(&dir).join(format!("F{frame}.rgb")), imagen).unwrap();

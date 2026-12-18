@@ -29,7 +29,7 @@
 use crate::film::{Film, Shot};
 use crate::modules::rehearsal::Rehearsal;
 use crate::modules::{Camera, SceneError, camera_at, draw_with, resolve_at};
-use crate::render::Apariencia;
+use crate::render::Appearance;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use jpeg_encoder::{ColorType, Encoder};
 use schemars::JsonSchema;
@@ -1296,7 +1296,7 @@ fn guide_sample(doc: &Rehearsal, shot: &Shot) -> Result<(u32, Vec<u8>), StyleErr
         &resolved_camera,
         &doc.scene.road,
         &doc.scene.subject,
-        &Apariencia::sin_efectos(),
+        &Appearance::no_effects(),
         false,
     );
     let mut jpeg = Vec::new();

@@ -976,7 +976,7 @@ fn ahora_utc_iso8601() -> String {
 /// suboperación ni las demás banderas, como en `package`.
 struct CiegoFlags {
     corte: Option<u32>,
-    vista: Option<render::Vista>,
+    vista: Option<render::AppearanceView>,
     instante: Option<String>,
     procedencia_kind: Option<String>,
     procedencia_desc: Option<String>,
@@ -1026,8 +1026,8 @@ fn split_ciego(args: &[String]) -> Result<CiegoFlags, Box<dyn Error>> {
                 }
                 let valor = take_value("--vista")?;
                 flags.vista = Some(match valor.as_str() {
-                    "neutra" => render::Vista::Neutra,
-                    "noche-azul" => render::Vista::NocheAzul,
+                    "neutra" => render::AppearanceView::Neutral,
+                    "noche-azul" => render::AppearanceView::BlueNight,
                     _ => {
                         return Err(
                             format!("--vista debe ser neutra o noche-azul, no `{valor}`").into(),
@@ -1089,15 +1089,15 @@ fn ciego_procedencia(flags: &CiegoFlags) -> modules::blind::Provenance {
     modules::blind::Provenance { kind, description }
 }
 
-/// Apariencia de codificación del paquete ciego: la neutra sin
+/// Appearance de codificación del paquete ciego: la neutra sin
 /// efectos de siempre, o la noche azul por defecto de `modulos`
 /// (semilla 0, instante 0, niebla 0.35, agua simplificada).
-fn ciego_apariencia(flags: &CiegoFlags) -> Result<render::Apariencia, Box<dyn Error>> {
+fn ciego_apariencia(flags: &CiegoFlags) -> Result<render::Appearance, Box<dyn Error>> {
     let apariencia = match flags.vista {
-        Some(render::Vista::NocheAzul) => render::Apariencia::noche(0, 0.0, 0.35),
-        _ => render::Apariencia::sin_efectos(),
+        Some(render::AppearanceView::BlueNight) => render::Appearance::night(0, 0.0, 0.35),
+        _ => render::Appearance::no_effects(),
     };
-    apariencia.validar()?;
+    apariencia.validate()?;
     Ok(apariencia)
 }
 

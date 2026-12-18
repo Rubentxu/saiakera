@@ -14,7 +14,7 @@
 //! skeletal animation or animated orientation here: each piece only translates,
 //! with its shape intact.
 use crate::planner::Diagnostic;
-use crate::render::{Apariencia, Vista, agua_simplificada, graduar};
+use crate::render::{Appearance, AppearanceView, grade, simplified_water};
 use crate::scene::{H, W};
 use glam::{Vec3, vec3};
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
@@ -1336,7 +1336,7 @@ pub fn draw(
         camera,
         road,
         subject,
-        &Apariencia::sin_efectos(),
+        &Appearance::no_effects(),
         false,
     );
     (image, measure)
@@ -1354,7 +1354,7 @@ pub fn draw_with(
     camera: &ResolvedCamera,
     road: &Road,
     subject: &str,
-    ap: &Apariencia,
+    ap: &Appearance,
     legibility_mark: bool,
 ) -> (Vec<u8>, Measurement, Legibility) {
     let subject_index = resolved.iter().position(|r| r.id == subject);
@@ -1429,18 +1429,18 @@ pub fn draw_with(
                 }
                 (None, None) => (background(), 120.0, None),
             };
-            if let Some(p) = water_point.filter(|_| ap.agua_simple) {
-                c = agua_simplificada(p, ap);
+            if let Some(p) = water_point.filter(|_| ap.simple_water) {
+                c = simplified_water(p, ap);
             }
             for (hx, hy, hr) in &halos {
                 let dist = ((x as f32 + 0.5 - hx).powi(2) + (y as f32 + 0.5 - hy).powi(2)).sqrt();
                 let reach = (hr * 2.0).max(3.0);
                 if dist < reach {
                     let brillo = (1.0 - dist / reach).powi(2);
-                    c += ap.ambar_vec() * brillo * 0.5;
+                    c += ap.amber_vec() * brillo * 0.5;
                 }
             }
-            let c = graduar(c, depth, ap);
+            let c = grade(c, depth, ap);
             image.extend_from_slice(
                 &c.clamp(Vec3::ZERO, Vec3::splat(255.))
                     .to_array()
@@ -1588,11 +1588,11 @@ fn normal(r: &Resolved, o: Vec3, d: Vec3) -> Vec3 {
 }
 
 /// Color of an impacted piece, with scene light.
-fn shade(r: &Resolved, d: Vec3, normal: Vec3, ap: &Apariencia) -> Vec3 {
+fn shade(r: &Resolved, d: Vec3, normal: Vec3, ap: &Appearance) -> Vec3 {
     let luz = vec3(0.25, 0.9, 0.35).normalize();
     let base = match r.form {
         Form::Box => vec3(96., 104., 112.),
-        Form::Sphere => ap.ambar_vec(),
+        Form::Sphere => ap.amber_vec(),
     };
     let difuso = 0.30 + 0.70 * normal.dot(luz).max(0.0);
     let mut color = base * difuso;
@@ -1813,7 +1813,7 @@ pub struct Options {
     /// Displacement in meters, over [x, y, z].
     pub move_delta: [f32; 3],
     /// Appearance of the preview; by default, no effects.
-    pub appearance: Apariencia,
+    pub appearance: Appearance,
     /// Mark the take for legibility review.
     pub legibility: bool,
     /// World-clock frame to sample (SAI-012); without it the static v1 pose is used.
@@ -1841,7 +1841,7 @@ pub fn parse(args: &[String]) -> Result<Options, SceneError> {
     let mut preview: Option<String> = None;
     let mut move_id: Option<String> = None;
     let mut move_delta = [0.0; 3];
-    let mut appearance = Apariencia::sin_efectos();
+    let mut appearance = Appearance::no_effects();
     let mut explicit_fog = false;
     let mut explicit_water = false;
     let mut legibility = false;
@@ -1884,9 +1884,9 @@ pub fn parse(args: &[String]) -> Result<Options, SceneError> {
                 .strip_prefix("--vista=")
                 .or_else(|| arg.strip_prefix("--view="));
             let value = value_of!("--vista", inline);
-            appearance.vista = match value.as_str() {
-                "neutra" | "neutral" => Vista::Neutra,
-                "noche-azul" | "noche_azul" | "noche" | "blue-night" => Vista::NocheAzul,
+            appearance.view = match value.as_str() {
+                "neutra" | "neutral" => AppearanceView::Neutral,
+                "noche-azul" | "noche_azul" | "noche" | "blue-night" => AppearanceView::BlueNight,
                 other => {
                     return Err(SceneError::without_path(
                         INVALID_ARGUMENT,
@@ -1903,7 +1903,7 @@ pub fn parse(args: &[String]) -> Result<Options, SceneError> {
                 .strip_prefix("--niebla=")
                 .or_else(|| arg.strip_prefix("--fog="));
             let value = value_of!("--niebla", inline);
-            appearance.niebla = value.trim().parse::<f32>().map_err(|_| {
+            appearance.fog = value.trim().parse::<f32>().map_err(|_| {
                 SceneError::without_path(
                     INVALID_ARGUMENT,
                     format!("The fog density {value} is not a number between 0 and 1"),
@@ -1919,7 +1919,7 @@ pub fn parse(args: &[String]) -> Result<Options, SceneError> {
                 .strip_prefix("--ambar=")
                 .or_else(|| arg.strip_prefix("--amber="));
             let value = value_of!("--ambar", inline);
-            appearance.ambar = parse_amber(&value)?;
+            appearance.amber = parse_amber(&value)?;
         } else if arg == "--semilla"
             || arg == "--seed"
             || arg.starts_with("--semilla=")
@@ -1929,7 +1929,7 @@ pub fn parse(args: &[String]) -> Result<Options, SceneError> {
                 .strip_prefix("--semilla=")
                 .or_else(|| arg.strip_prefix("--seed="));
             let value = value_of!("--semilla", inline);
-            appearance.semilla = value.trim().parse::<u64>().map_err(|_| {
+            appearance.seed = value.trim().parse::<u64>().map_err(|_| {
                 SceneError::without_path(
                     INVALID_ARGUMENT,
                     format!("The seed {value} is not an integer greater than or equal to 0"),
@@ -1944,14 +1944,14 @@ pub fn parse(args: &[String]) -> Result<Options, SceneError> {
                 .strip_prefix("--instante=")
                 .or_else(|| arg.strip_prefix("--instant="));
             let value = value_of!("--instante", inline);
-            appearance.instante = value.trim().parse::<f32>().map_err(|_| {
+            appearance.instant = value.trim().parse::<f32>().map_err(|_| {
                 SceneError::without_path(
                     INVALID_ARGUMENT,
                     format!("The instant {value} is not a valid number of seconds"),
                 )
             })?;
         } else if arg == "--agua-simple" || arg == "--simple-water" {
-            appearance.agua_simple = true;
+            appearance.simple_water = true;
             explicit_water = true;
         } else if arg == "--legibilidad" || arg == "--legibility" {
             legibility = true;
@@ -1988,16 +1988,16 @@ pub fn parse(args: &[String]) -> Result<Options, SceneError> {
             ));
         }
     }
-    if appearance.vista == Vista::NocheAzul {
+    if appearance.view == AppearanceView::BlueNight {
         if !explicit_fog {
-            appearance.niebla = 0.35;
+            appearance.fog = 0.35;
         }
         if !explicit_water {
-            appearance.agua_simple = true;
+            appearance.simple_water = true;
         }
     }
     appearance
-        .validar()
+        .validate()
         .map_err(|cause| SceneError::without_path(INVALID_ARGUMENT, cause))?;
     if frame.is_some() && move_id.is_some() {
         return Err(SceneError::without_path(
@@ -2251,12 +2251,12 @@ pub fn run(opts: &Options) -> Result<Report, SceneError> {
         frame: opts.frame,
         preview,
         appearance: AppearanceReport {
-            view: opts.appearance.vista.nombre().to_string(),
-            seed: opts.appearance.semilla,
-            instant: opts.appearance.instante,
-            fog: opts.appearance.niebla,
-            amber: opts.appearance.ambar,
-            simple_water: opts.appearance.agua_simple,
+            view: opts.appearance.view.name().to_string(),
+            seed: opts.appearance.seed,
+            instant: opts.appearance.instant,
+            fog: opts.appearance.fog,
+            amber: opts.appearance.amber,
+            simple_water: opts.appearance.simple_water,
             legibility_marked: opts.legibility,
         },
         legibility,
@@ -2546,7 +2546,7 @@ mod tests {
         let camera = ResolvedCamera::new(&e.camera).unwrap();
         let resolved = resolve(&e);
         let (neutral_img, neutral_meas) = draw(&resolved, &camera, &e.road, &e.subject);
-        let night = Apariencia::noche(9, 4.0, 0.35);
+        let night = Appearance::night(9, 4.0, 0.35);
         let (night_img, night_meas, _) =
             draw_with(&resolved, &camera, &e.road, &e.subject, &night, false);
         same_measure(&neutral_meas, &night_meas);
@@ -2588,7 +2588,7 @@ mod tests {
             &camera,
             &e.road,
             &e.subject,
-            &Apariencia::noche(5, 2.0, 0.0),
+            &Appearance::night(5, 2.0, 0.0),
             false,
         );
         let espesa = draw_with(
@@ -2596,7 +2596,7 @@ mod tests {
             &camera,
             &e.road,
             &e.subject,
-            &Apariencia::noche(5, 2.0, 0.85),
+            &Appearance::night(5, 2.0, 0.85),
             false,
         );
         assert!(clara.2.lens_px > 0);
@@ -2614,7 +2614,7 @@ mod tests {
             &camera,
             &e.road,
             &e.subject,
-            &Apariencia::noche(5, 2.0, 0.85),
+            &Appearance::night(5, 2.0, 0.85),
             true,
         );
         same_measure(&espesa.1, &marked.1);
@@ -2631,11 +2631,11 @@ mod tests {
         let e = scene();
         let camera = ResolvedCamera::new(&e.camera).unwrap();
         let resolved = resolve(&e);
-        let ap = Apariencia::noche(11, 8.25, 0.5);
+        let ap = Appearance::night(11, 8.25, 0.5);
         let (a, _, _) = draw_with(&resolved, &camera, &e.road, &e.subject, &ap, false);
         let (b, _, _) = draw_with(&resolved, &camera, &e.road, &e.subject, &ap, false);
         assert_eq!(a, b);
-        let other = Apariencia::noche(12, 8.25, 0.5);
+        let other = Appearance::night(12, 8.25, 0.5);
         let (c, _, _) = draw_with(&resolved, &camera, &e.road, &e.subject, &other, false);
         assert_ne!(a, c);
         let (sin, _) = draw(&resolved, &camera, &e.road, &e.subject);
@@ -2644,7 +2644,7 @@ mod tests {
             &camera,
             &e.road,
             &e.subject,
-            &Apariencia::sin_efectos(),
+            &Appearance::no_effects(),
             false,
         );
         assert_eq!(sin, con);
@@ -2674,12 +2674,12 @@ mod tests {
             "--legibilidad".into(),
         ])
         .unwrap();
-        assert_eq!(o.appearance.vista, Vista::NocheAzul);
-        assert_eq!(o.appearance.niebla, 0.2);
-        assert_eq!(o.appearance.ambar, [10.0, 20.0, 30.0]);
-        assert_eq!(o.appearance.semilla, 3);
-        assert_eq!(o.appearance.instante, 1.5);
-        assert!(o.appearance.agua_simple);
+        assert_eq!(o.appearance.view, AppearanceView::BlueNight);
+        assert_eq!(o.appearance.fog, 0.2);
+        assert_eq!(o.appearance.amber, [10.0, 20.0, 30.0]);
+        assert_eq!(o.appearance.seed, 3);
+        assert_eq!(o.appearance.instant, 1.5);
+        assert!(o.appearance.simple_water);
         assert!(o.legibility);
     }
 

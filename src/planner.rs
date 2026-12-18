@@ -543,7 +543,6 @@ impl Brief {
     /// Changing it produces a new judgment (and a new revision, rejecting the
     /// previous patch), but invalidates no geometric measure: the observation key
     /// of [`measure_cache`] does not include it.
-    /// [`measure_cache`] no la incluye.
     #[allow(dead_code)]
     pub fn rule_fingerprint(&self) -> String {
         let mut h = blake3::Hasher::new();

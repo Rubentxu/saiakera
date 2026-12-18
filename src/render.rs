@@ -1,5 +1,5 @@
-//! Color de previsualización. El cielo, la costa y el agua son fondo escénico.
-//! Las reglas miden la geometría opaca antes de la iluminación y la compresión.
+//! Preview color. Sky, shore and water are scenic background. Rules measure opaque
+//! geometry before lighting and compression.
 use crate::scene::{H, Layout, Surface, View, W, hit_box};
 use glam::{Vec3, vec3};
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
@@ -11,95 +11,91 @@ fn noise(x: f32) -> f32 {
     (x.sin() * 1345.535).rem_euclid(1.)
 }
 
-/// Vista de apariencia: el mismo mundo y la misma cámara, otra luz (SAI-016).
+/// Appearance view: same world and same camera, different light (SAI-016).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Vista {
-    /// Maqueta neutra: el aspecto actual de `rgb`, sin efectos.
-    Neutra,
-    /// Noche azul con balizas ámbar sobre niebla y agua simplificada.
-    NocheAzul,
+pub enum AppearanceView {
+    /// Neutral mockup: `rgb`'s current look, with no effects.
+    Neutral,
+    /// Blue night with amber beacons over fog and simplified water.
+    BlueNight,
 }
 
-impl Vista {
-    /// Nombre estable de la vista en informes y argumentos.
-    pub fn nombre(self) -> &'static str {
+impl AppearanceView {
+    /// Stable name of the view in reports and arguments (published v1 values).
+    pub fn name(self) -> &'static str {
         match self {
-            Vista::Neutra => "neutra",
-            Vista::NocheAzul => "noche-azul",
+            AppearanceView::Neutral => "neutra",
+            AppearanceView::BlueNight => "noche-azul",
         }
     }
 }
 
-/// Ámbar de las balizas por defecto, en RGB 0..=255.
-pub const AMBAR_DEFECTO: [f32; 3] = [252.0, 176.0, 58.0];
+/// Default beacon amber, in RGB 0..=255.
+pub const DEFAULT_AMBER: [f32; 3] = [252.0, 176.0, 58.0];
 
-/// Apariencia controlable (SAI-016): grado lumínico y atmosférico aplicado
-/// tras medir la geometría. Nunca altera impactos, cobertura ni trayectoria;
-/// solo recolorea píxeles ya clasificados. Todo efecto deriva de campos
-/// explícitos (semilla e instante incluidos): sin reloj ni aleatoriedad del
+/// Controllable appearance (SAI-016): light and atmosphere grade applied after measuring
+/// geometry. It never alters impacts, coverage or trajectory; it only recolors already
+/// classified pixels. Every effect derives from explicit fields (seed and instant included):
+/// with no system clock nor randomness, the same appearance reproduces the same image.
 /// sistema, la misma apariencia reproduce la misma imagen.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Apariencia {
-    /// Vista neutra o noche azul.
-    pub vista: Vista,
-    /// Semilla del grano y del agua simplificada.
-    pub semilla: u64,
-    /// Instante del efecto, en segundos; solo entra en el agua y el grano.
-    pub instante: f32,
-    /// Densidad de niebla en 0..=1; 0 es sin niebla.
-    pub niebla: f32,
-    /// Color ámbar de las balizas, RGB 0..=255 por canal.
-    pub ambar: [f32; 3],
-    /// Si el agua se dibuja con la lámina simplificada y determinista.
-    pub agua_simple: bool,
+pub struct Appearance {
+    /// Neutral view or blue night.
+    pub view: AppearanceView,
+    /// Seed of the grain and simplified water.
+    pub seed: u64,
+    /// Instant of the effect, in seconds; only enters water and grain.
+    pub instant: f32,
+    /// Fog density in 0..=1; 0 is no fog.
+    pub fog: f32,
+    /// Beacon amber color, RGB 0..=255 per channel.
+    pub amber: [f32; 3],
+    /// Whether water is drawn with the simplified deterministic sheet.
+    pub simple_water: bool,
 }
 
-impl Apariencia {
-    /// Mode sin efectos: vista neutra que reproduce `rgb` píxel a píxel.
-    pub fn sin_efectos() -> Self {
+impl Appearance {
+    /// No-effects mode: neutral view reproducing `rgb` pixel by pixel.
+    pub fn no_effects() -> Self {
         Self {
-            vista: Vista::Neutra,
-            semilla: 0,
-            instante: 0.0,
-            niebla: 0.0,
-            ambar: AMBAR_DEFECTO,
-            agua_simple: false,
+            view: AppearanceView::Neutral,
+            seed: 0,
+            instant: 0.0,
+            fog: 0.0,
+            amber: DEFAULT_AMBER,
+            simple_water: false,
         }
     }
 
-    /// Noche azul con la densidad, semilla e instante dados; el agua va
-    /// simplificada por defecto en esta vista.
-    // Superficie para el operador vía `modules::parse` y para las pruebas.
+    /// Blue night with the given density, seed and instant; water goes simplified by default in this view.
+    /// Surface for the operator via `modules::parse` and for tests.
     #[allow(dead_code)]
-    pub fn noche(semilla: u64, instante: f32, niebla: f32) -> Self {
+    pub fn night(seed: u64, instant: f32, fog: f32) -> Self {
         Self {
-            vista: Vista::NocheAzul,
-            semilla,
-            instante,
-            niebla,
-            ambar: AMBAR_DEFECTO,
-            agua_simple: true,
+            view: AppearanceView::BlueNight,
+            seed,
+            instant,
+            fog,
+            amber: DEFAULT_AMBER,
+            simple_water: true,
         }
     }
 
-    /// Rechaza los valores fuera de dominio, con la causa en el mensaje.
-    pub fn validar(&self) -> Result<(), String> {
-        if !self.niebla.is_finite() || !(0.0..=1.0).contains(&self.niebla) {
+    /// Rejects out-of-domain values, with the cause in the message.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.fog.is_finite() || !(0.0..=1.0).contains(&self.fog) {
+            return Err(format!("Fog density {} must be between 0 and 1", self.fog));
+        }
+        if !self.instant.is_finite() || self.instant < 0.0 {
             return Err(format!(
-                "La densidad de niebla {} debe estar entre 0 y 1",
-                self.niebla
+                "Instant {} must be a finite number greater than or equal to 0",
+                self.instant
             ));
         }
-        if !self.instante.is_finite() || self.instante < 0.0 {
-            return Err(format!(
-                "El instante {} debe ser un número finito mayor o igual que 0",
-                self.instante
-            ));
-        }
-        for canal in self.ambar {
+        for canal in self.amber {
             if !canal.is_finite() || !(0.0..=255.0).contains(&canal) {
                 return Err(format!(
-                    "El color ámbar {} sale del dominio RGB 0..=255",
+                    "Amber color {} leaves the RGB domain 0..=255",
                     canal
                 ));
             }
@@ -107,15 +103,15 @@ impl Apariencia {
         Ok(())
     }
 
-    /// El ámbar como vector de color 0..=255.
-    pub fn ambar_vec(&self) -> C {
-        vec3(self.ambar[0], self.ambar[1], self.ambar[2])
+    /// Amber as a 0..=255 color vector.
+    pub fn amber_vec(&self) -> C {
+        vec3(self.amber[0], self.amber[1], self.amber[2])
     }
 }
 
-/// Hash determinista en 0..1 (splitmix64): misma entrada, mismo valor.
-fn hashf(semilla: u64, a: i64, b: i64) -> f32 {
-    let mut z = semilla
+/// Deterministic hash in 0..1 (splitmix64): same input, same value.
+fn hashf(seed: u64, a: i64, b: i64) -> f32 {
+    let mut z = seed
         ^ (a as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
         ^ (b as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -124,81 +120,81 @@ fn hashf(semilla: u64, a: i64, b: i64) -> f32 {
     ((z >> 40) as f32) / (1u64 << 24) as f32
 }
 
-/// Fracción de niebla a la profundidad `t`: crece con densidad y distancia.
-pub fn factor_niebla(densidad: f32, t: f32) -> f32 {
-    let d = sat(densidad);
+/// Fog fraction at depth `t`: grows with density and distance.
+pub fn fog_factor(density: f32, t: f32) -> f32 {
+    let d = sat(density);
     1.0 - (-d * 0.08 * t.min(120.0)).exp()
 }
 
-/// Color de la niebla según la vista.
-fn color_niebla(ap: &Apariencia) -> C {
-    match ap.vista {
-        Vista::Neutra => vec3(168., 178., 188.),
-        Vista::NocheAzul => vec3(18., 28., 52.),
+/// Fog color per view.
+fn fog_color(ap: &Appearance) -> C {
+    match ap.view {
+        AppearanceView::Neutral => vec3(168., 178., 188.),
+        AppearanceView::BlueNight => vec3(18., 28., 52.),
     }
 }
 
-/// Lámina de agua simplificada: gradiente plano con una ondulación cuya fase
-/// fija la semilla y cuyo avance fija el instante. Sin `View::seconds`.
-pub fn agua_simplificada(p: C, ap: &Apariencia) -> C {
-    let fase = hashf(ap.semilla, 7919, 104729) * std::f32::consts::TAU;
-    let ripple = (p.z * 4.0 + p.x * 1.3 + ap.instante * 2.0 + fase).sin();
+/// Simplified water sheet: flat gradient with a ripple whose phase is fixed by the seed and
+/// whose advance is fixed by the instant. No `View::seconds`.
+pub fn simplified_water(p: C, ap: &Appearance) -> C {
+    let fase = hashf(ap.seed, 7919, 104729) * std::f32::consts::TAU;
+    let ripple = (p.z * 4.0 + p.x * 1.3 + ap.instant * 2.0 + fase).sin();
     let dist = sat(p.length() * 0.012);
     vec3(10., 22., 44.).lerp(vec3(26., 46., 78.), dist) + vec3(14., 18., 26.) * ripple * 0.5
 }
 
-/// Grado lumínico y atmosférico sobre un color ya medido. En la vista neutra
-/// sin niebla devuelve el color intacto, así que `sin_efectos` es la identidad.
-pub fn graduar(c: C, t: f32, ap: &Apariencia) -> C {
-    if ap.vista == Vista::Neutra && ap.niebla <= 0.0 {
+/// Light and atmosphere grade over an already measured color. In the neutral view with no fog it
+/// returns the color intact, so `no_effects` is the identity.
+pub fn grade(c: C, t: f32, ap: &Appearance) -> C {
+    if ap.view == AppearanceView::Neutral && ap.fog <= 0.0 {
         return c;
     }
     let mut out = c;
-    if ap.vista == Vista::NocheAzul {
-        // Noche azul: oscurece hacia el azul y refuerza los acentos cálidos
-        // con el ámbar elegido; la lente brillante conserva su sitio.
+    if ap.view == AppearanceView::BlueNight {
+        // Blue night: darkens toward blue and reinforces warm accents with the chosen amber;
+        // the bright lens keeps its place.
         let calido = sat((c.x - c.z - 24.0) / 128.0) * sat(c.x / 180.0);
         out = out * vec3(0.30, 0.40, 0.72) + vec3(3., 5., 12.);
-        out = out.lerp(ap.ambar_vec() * sat(c.x / 255.0), 0.35 * calido);
+        out = out.lerp(ap.amber_vec() * sat(c.x / 255.0), 0.35 * calido);
     }
-    if ap.niebla > 0.0 {
-        out = out.lerp(color_niebla(ap), factor_niebla(ap.niebla, t));
+    if ap.fog > 0.0 {
+        out = out.lerp(fog_color(ap), fog_factor(ap.fog, t));
     }
     out
 }
 
-/// Contraste de la imagen de la lente del dron frente al pilar (SAI-016 AC2).
-// Medido por las pruebas y disponible para quien integre el visor.
+/// Contrast of the drone lens image against the pillar (SAI-016 AC2). Measured by tests and
+// available to whoever integrates the viewer.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ContrasteLente {
-    /// Píxeles de la lente (zona central que mira a cámara).
-    pub lente_px: u32,
-    /// Luminancia media de la lente, 0..255.
-    pub lente_luminancia: f32,
-    /// Luminancia media del pilar visible, 0..255.
-    pub entorno_luminancia: f32,
-    /// Diferencia absoluta entre ambas luminancias.
-    pub contraste: f32,
+pub struct LensContrast {
+    /// Lens pixels (central zone looking at camera).
+    pub lens_px: u32,
+    /// Mean luminance of the lens, 0..255.
+    pub lens_luminance: f32,
+    /// Mean luminance of the visible pillar, 0..255.
+    pub environment_luminance: f32,
+    /// Absolute difference between both luminances.
+    pub contrast: f32,
 }
 
 #[allow(dead_code)]
-fn luminancia(r: u8, g: u8, b: u8) -> f32 {
+fn luminance(r: u8, g: u8, b: u8) -> f32 {
     0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32
 }
 
-/// Dirección que mira la lente del dron en el instante `t`: una sola
-/// definición para el sombreado del dron y para medir su contraste.
-fn facing_lente(t: f32) -> C {
+/// Direction the drone lens looks at at instant `t`: a single definition for drone shading and
+/// for measuring its contrast.
+fn lens_facing(t: f32) -> C {
     vec3(0.24 + 0.08 * (t * 1.2).sin(), 0.02, 1.).normalize()
 }
 
-/// Los mismos impactos de la medición sirven para medir el contraste: la
-/// lente es la zona central del dron y el entorno es el pilar visible.
+/// The same measurement impacts serve to measure contrast: the lens is the drone's central zone and
+/// the environment is the visible pillar.
 #[allow(dead_code)]
-pub fn medir_contraste_lente(v: &View, imagen: &[u8]) -> ContrasteLente {
-    let facing = facing_lente(v.seconds);
-    let (mut lente_px, mut lente_suma) = (0u32, 0f32);
+pub fn measure_lens_contrast(v: &View, imagen: &[u8]) -> LensContrast {
+    let facing = lens_facing(v.seconds);
+    let (mut lens_px, mut lente_suma) = (0u32, 0f32);
     let (mut entorno_px, mut entorno_suma) = (0u32, 0f32);
     for y in 0..H {
         for x in 0..W {
@@ -207,7 +203,7 @@ pub fn medir_contraste_lente(v: &View, imagen: &[u8]) -> ContrasteLente {
             if i + 2 >= imagen.len() {
                 continue;
             }
-            let lum = luminancia(imagen[i], imagen[i + 1], imagen[i + 2]);
+            let lum = luminance(imagen[i], imagen[i + 1], imagen[i + 2]);
             match ray.nearest() {
                 Some((Surface::Pier, _)) => {
                     entorno_px += 1;
@@ -216,7 +212,7 @@ pub fn medir_contraste_lente(v: &View, imagen: &[u8]) -> ContrasteLente {
                 Some((Surface::Drone, t)) => {
                     let n = (v.eye + ray.dir * t - v.drone).normalize();
                     if (n - facing).length() < 0.30 {
-                        lente_px += 1;
+                        lens_px += 1;
                         lente_suma += lum;
                     }
                 }
@@ -224,8 +220,8 @@ pub fn medir_contraste_lente(v: &View, imagen: &[u8]) -> ContrasteLente {
             }
         }
     }
-    let lente = if lente_px > 0 {
-        lente_suma / lente_px as f32
+    let lente = if lens_px > 0 {
+        lente_suma / lens_px as f32
     } else {
         0.0
     };
@@ -234,11 +230,11 @@ pub fn medir_contraste_lente(v: &View, imagen: &[u8]) -> ContrasteLente {
     } else {
         0.0
     };
-    ContrasteLente {
-        lente_px,
-        lente_luminancia: lente,
-        entorno_luminancia: entorno,
-        contraste: (lente - entorno).abs(),
+    LensContrast {
+        lens_px,
+        lens_luminance: lente,
+        environment_luminance: entorno,
+        contrast: (lente - entorno).abs(),
     }
 }
 fn sky(d: C) -> C {
@@ -286,9 +282,8 @@ fn ocean(o: C, d: C, t: f32, layout: Layout) -> C {
     if reflected.abs() < 1.0 && (p.z - 0.58).abs() < 2.4 + ripple * 1.9 + 0.1 * current {
         c = c.lerp(vec3(216., 92., 42.), 0.36 * sat(0.8 + ripple));
     }
-    // El reflejo bajo el pilar se ve oscuro: la huella es la del pilar
-    // medido, ensanchada por el margen del sombreado; 6.7 es el alcance
-    // de la sombra hacia la cámara, no una cota del pilar.
+    // The reflection under the pillar looks dark: the footprint is the measured pillar's,
+    // widened by the shading margin; 6.7 is the shadow's reach toward the camera, not a pillar bound.
     if p.x > layout.pier_lo.x - 0.06 - 0.18 * ripple
         && p.x < layout.pier_hi.x + 0.06 + 0.18 * ripple
         && p.z > layout.pier_lo.z - 0.05
@@ -298,10 +293,10 @@ fn ocean(o: C, d: C, t: f32, layout: Layout) -> C {
     }
     c
 }
-fn background(v: &View, d: C, ap: &Apariencia) -> (C, f32) {
+fn background(v: &View, d: C, ap: &Appearance) -> (C, f32) {
     let mut best = if d.y < 0. { -v.eye.y / d.y } else { 1.0e6 };
     let mut hit = None;
-    // Estructuras lejanas, siempre por detrás del sujeto.
+    // Far structures, always behind the subject.
     for &(x, z, w, h) in &[
         (-13., -11., 1.5, 6.6),
         (-16., -11., 0.4, 8.0),
@@ -338,8 +333,8 @@ fn background(v: &View, d: C, ap: &Apariencia) -> (C, f32) {
         None => {
             if d.y < 0. {
                 let t = -v.eye.y / d.y;
-                let c = if ap.agua_simple {
-                    agua_simplificada(v.eye + d * t, ap)
+                let c = if ap.simple_water {
+                    simplified_water(v.eye + d * t, ap)
                 } else {
                     ocean(v.eye, d, v.seconds, v.layout())
                 };
@@ -350,10 +345,8 @@ fn background(v: &View, d: C, ap: &Apariencia) -> (C, f32) {
         }
     }
 }
-/// Sombreado del pilar en el punto de impacto `p`. Las cotas del
-/// frente, los bordes y la franja lateral salen de la misma `Layout`
-/// que midió el impacto (SAI-041); el resto son motivos del material
-/// anclados a esas caras, no dimensiones del pilar.
+/// Shading of the pillar at impact point `p`. The front faces, edges and side strip bounds come from the same
+/// `Layout` that measured the impact (SAI-041); the rest are material motifs anchored to those faces, not pillar dimensions.
 fn pier(p: C, layout: Layout) -> C {
     let front = p.z > layout.pier_hi.z - 0.001;
     let u = if front { p.x } else { p.z - layout.pier_hi.z };
@@ -399,7 +392,7 @@ fn pier(p: C, layout: Layout) -> C {
 }
 fn drone(n: C, d: C, t: f32) -> C {
     let lamp = vec3(-0.71, 0.68, 0.28).normalize();
-    let facing = facing_lente(t);
+    let facing = lens_facing(t);
     let radius = (n - facing).length();
     let mut c = vec3(252., 97., 35.);
     let dark = vec3(24., 37., 49.);
@@ -445,19 +438,18 @@ fn drone(n: C, d: C, t: f32) -> C {
     c
 }
 pub fn rgb(v: &View) -> Vec<u8> {
-    rgb_con(v, &Apariencia::sin_efectos())
+    rgb_with(v, &Appearance::no_effects())
 }
 
-/// Como `rgb`, con la apariencia elegida. Los impactos son los mismos de la
-/// medición; la apariencia solo recolorea (SAI-016). `sin_efectos` reproduce
-/// `rgb` píxel a píxel. Valide antes con `Apariencia::validar` en la frontera.
-pub fn rgb_con(v: &View, ap: &Apariencia) -> Vec<u8> {
+/// Like `rgb`, with the chosen appearance. Impacts are the same as measurement's; appearance only recolors (SAI-016).
+/// `no_effects` reproduces `rgb` pixel by pixel. Validate first with `Appearance::validate` at the boundary.
+pub fn rgb_with(v: &View, ap: &Appearance) -> Vec<u8> {
     let mut out = Vec::with_capacity(W * H * 3);
     for y in 0..H {
         for x in 0..W {
             let ray = v.sample(x, y);
             let d = ray.dir;
-            // El color sale del mismo objeto más cercano que usa la medición.
+            // Color comes from the same closest object measurement uses.
             let (c0, t) = match ray.nearest() {
                 Some((Surface::Pier, t)) => (pier(v.eye + d * t, v.layout()), t),
                 Some((Surface::Drone, t)) => (
@@ -466,12 +458,12 @@ pub fn rgb_con(v: &View, ap: &Apariencia) -> Vec<u8> {
                 ),
                 None => background(v, d, ap),
             };
-            let c = graduar(c0, t, ap);
+            let c = grade(c0, t, ap);
             let vx = x as f32 / W as f32 - 0.5;
             let vy = y as f32 / H as f32 - 0.5;
-            let grano = if ap.vista == Vista::NocheAzul {
-                let semilla = ap.semilla ^ ap.instante.to_bits() as u64;
-                (hashf(semilla, x as i64, y as i64) - 0.5) * 6.
+            let grano = if ap.view == AppearanceView::BlueNight {
+                let seed = ap.seed ^ ap.instant.to_bits() as u64;
+                (hashf(seed, x as i64, y as i64) - 0.5) * 6.
             } else {
                 (noise((x + y * W) as f32) - 0.5) * 3.
             };
@@ -493,59 +485,55 @@ mod tests {
     use super::*;
     use crate::scene::{Layout, Sample, View};
 
-    fn vista() -> View {
+    fn view() -> View {
         View::new(120, 960, 24, 500)
     }
 
-    /// SAI-016 AC3: el modo sin efectos reproduce `rgb` y la misma semilla e
-    /// instante reproducen la imagen; otra semilla la cambia.
+    /// SAI-016 AC3: no-effects mode reproduces `rgb` and the same seed and instant reproduce the image; another seed changes it.
     #[test]
     fn sin_efectos_es_identidad_y_la_noche_es_determinista() {
-        let v = vista();
-        assert_eq!(rgb(&v), rgb_con(&v, &Apariencia::sin_efectos()));
-        let noche = Apariencia::noche(42, 12.5, 0.35);
-        let a = rgb_con(&v, &noche);
-        let b = rgb_con(&v, &noche);
+        let v = view();
+        assert_eq!(rgb(&v), rgb_with(&v, &Appearance::no_effects()));
+        let night = Appearance::night(42, 12.5, 0.35);
+        let a = rgb_with(&v, &night);
+        let b = rgb_with(&v, &night);
         assert_eq!(a, b);
-        let otra = rgb_con(&v, &Apariencia::noche(43, 12.5, 0.35));
+        let otra = rgb_with(&v, &Appearance::night(43, 12.5, 0.35));
         assert_ne!(a, otra);
         assert_ne!(a, rgb(&v));
     }
 
-    /// SAI-016 AC1/AC2: la apariencia no toca los impactos y la niebla reduce
-    /// el contraste de la lente frente a su entorno.
+    /// SAI-016 AC1/AC2: appearance does not touch impacts and fog reduces lens contrast against its environment.
     #[test]
     fn la_apariencia_conserva_impactos_y_la_niebla_reduce_el_contraste() {
-        // El fotograma se elige donde la lente se ve en neutro: allí la
-        // niebla debe bajar su contraste sin cambiar qué píxeles son lente.
+        // The frame is chosen where the lens is seen in neutral: there fog must lower its contrast without changing which pixels are lens.
         let mut elegida = None;
         for frame in [0u16, 240, 480, 720, 900, 959] {
             let v = View::new(frame, 960, 24, 500);
-            let img = rgb_con(&v, &Apariencia::noche(7, 3.0, 0.0));
-            let c = medir_contraste_lente(&v, &img);
-            if c.lente_px > 0 && c.entorno_luminancia > 0.0 {
+            let img = rgb_with(&v, &Appearance::night(7, 3.0, 0.0));
+            let c = measure_lens_contrast(&v, &img);
+            if c.lens_px > 0 && c.environment_luminance > 0.0 {
                 elegida = Some((v, c));
                 break;
             }
         }
-        let (v, _) = elegida.expect("algún fotograma muestra la lente");
-        let clara = Apariencia::noche(7, 3.0, 0.0);
-        let img_clara = rgb_con(&v, &clara);
-        let c_clara = medir_contraste_lente(&v, &img_clara);
-        assert!(c_clara.lente_px > 0);
-        assert!(c_clara.entorno_luminancia > 0.0);
-        let espesa = Apariencia::noche(7, 3.0, 0.85);
-        let img_espesa = rgb_con(&v, &espesa);
-        let c_espesa = medir_contraste_lente(&v, &img_espesa);
-        assert_eq!(c_espesa.lente_px, c_clara.lente_px);
+        let (v, _) = elegida.expect("some frame shows the lens");
+        let clara = Appearance::night(7, 3.0, 0.0);
+        let img_clara = rgb_with(&v, &clara);
+        let c_clara = measure_lens_contrast(&v, &img_clara);
+        assert!(c_clara.lens_px > 0);
+        assert!(c_clara.environment_luminance > 0.0);
+        let espesa = Appearance::night(7, 3.0, 0.85);
+        let img_espesa = rgb_with(&v, &espesa);
+        let c_espesa = measure_lens_contrast(&v, &img_espesa);
+        assert_eq!(c_espesa.lens_px, c_clara.lens_px);
         assert!(
-            c_espesa.contraste < c_clara.contraste,
-            "niebla 0.85 debe contrastar menos que sin niebla: {} vs {}",
-            c_espesa.contraste,
-            c_clara.contraste
+            c_espesa.contrast < c_clara.contrast,
+            "fog 0.85 must contrast less than no fog: {} vs {}",
+            c_espesa.contrast,
+            c_clara.contrast
         );
-        // Los impactos se muestrean antes de graduar: la misma vista los da
-        // para cualquier apariencia, con el dron y el pilar presentes.
+        // Impacts are sampled before grading: the same view gives them for any appearance, with drone and pillar present.
         let (mut dron, mut pilar) = (0u32, 0u32);
         for y in (0..H).step_by(17) {
             for x in (0..W).step_by(13) {
@@ -559,43 +547,41 @@ mod tests {
         assert!(dron > 0 && pilar > 0);
     }
 
-    /// SAI-016 AC3: fuera de dominio se rechaza con causa.
+    /// SAI-016 AC3: out of domain is rejected with cause.
     #[test]
     fn los_valores_fuera_de_dominio_se_rechazan() {
-        assert!(Apariencia::sin_efectos().validar().is_ok());
-        assert!(Apariencia::noche(1, 0.0, 1.0).validar().is_ok());
+        assert!(Appearance::no_effects().validate().is_ok());
+        assert!(Appearance::night(1, 0.0, 1.0).validate().is_ok());
         for mala in [
-            Apariencia {
-                niebla: 1.5,
-                ..Apariencia::sin_efectos()
+            Appearance {
+                fog: 1.5,
+                ..Appearance::no_effects()
             },
-            Apariencia {
-                niebla: -0.1,
-                ..Apariencia::sin_efectos()
+            Appearance {
+                fog: -0.1,
+                ..Appearance::no_effects()
             },
-            Apariencia {
-                niebla: f32::NAN,
-                ..Apariencia::sin_efectos()
+            Appearance {
+                fog: f32::NAN,
+                ..Appearance::no_effects()
             },
-            Apariencia {
-                instante: -1.0,
-                ..Apariencia::sin_efectos()
+            Appearance {
+                instant: -1.0,
+                ..Appearance::no_effects()
             },
-            Apariencia {
-                ambar: [300.0, 0.0, 0.0],
-                ..Apariencia::sin_efectos()
+            Appearance {
+                amber: [300.0, 0.0, 0.0],
+                ..Appearance::no_effects()
             },
         ] {
-            let err = mala.validar().unwrap_err();
+            let err = mala.validate().unwrap_err();
             assert!(!err.is_empty());
         }
     }
 
-    /// SAI-041 AC1: las cotas que el sombreado del pilar usaba como
-    /// literales (plano del frente, bordes en x y franja lateral) salen
-    /// ahora de la `Layout` recibida. Cambiar la disposición por la
-    /// API pública mueve el motivo con el pilar; con literales, los
-    /// pares `custom`/`puerto` de abajo divergirían.
+    /// SAI-041 AC1: bounds pillar shading used as literals (front plane, x edges and side strip) now come from the received
+    /// `Layout`. Changing the arrangement via the public API moves the motif with the pillar; with literals, the `custom`/`puerto` pairs
+    /// below would diverge.
     #[test]
     fn el_sombreado_del_pilar_sigue_las_cotas_de_la_disposicion() {
         let puerto = Layout::puerto();
@@ -604,12 +590,12 @@ mod tests {
             pier_hi: vec3(0.45, 6.4, 2.8),
             ..Layout::puerto()
         };
-        // Borde del frente: cada disposición destaca su propio borde.
+        // Front edge: each arrangement highlights its own edge.
         let borde_puerto = pier(vec3(puerto.pier_hi.x, 3.0, puerto.pier_hi.z), puerto);
         let borde_custom = pier(vec3(custom.pier_hi.x, 3.0, custom.pier_hi.z), custom);
         assert_eq!(borde_puerto, borde_custom);
         assert_eq!(borde_puerto, vec3(119., 148., 149.));
-        // El mismo punto deja de ser borde con la otra disposición.
+        // The same point stops being an edge under the other arrangement.
         assert_ne!(
             pier(vec3(puerto.pier_hi.x, 3.0, puerto.pier_hi.z), custom),
             borde_puerto
@@ -618,18 +604,16 @@ mod tests {
             pier(vec3(custom.pier_hi.x, 3.0, custom.pier_hi.z), puerto),
             borde_custom
         );
-        // Plano del frente: el punto de cada frente se sombrea como
-        // frente en su disposición y como lateral en la otra.
+        // Front plane: the point of each front is shaded as front in its arrangement and as side in the other.
         let frente_custom = pier(vec3(0., 3.0, custom.pier_hi.z), custom);
         assert_eq!(frente_custom, pier(vec3(0., 3.0, puerto.pier_hi.z), puerto));
         assert_ne!(pier(vec3(0., 3.0, custom.pier_hi.z), puerto), frente_custom);
-        // Lateral: el origen en `pier_hi.z` da el mismo motivo a igual
-        // desplazamiento del frente, aunque la cota absoluta cambie.
+        // Side: the origin at `pier_hi.z` gives the same motif at equal front displacement, although the absolute bound changes.
         assert_eq!(
             pier(vec3(0., 3.0, custom.pier_hi.z - 0.5), custom),
             pier(vec3(0., 3.0, puerto.pier_hi.z - 0.5), puerto)
         );
-        // Franja lateral: a 0,09 de `pier_lo.z` en cada disposición.
+        // Side strip: at 0.09 from `pier_lo.z` in each arrangement.
         let franja_puerto = pier(vec3(0., 3.0, puerto.pier_lo.z + 0.09), puerto);
         assert_eq!(
             pier(vec3(0., 3.0, custom.pier_lo.z + 0.09), custom),
@@ -641,10 +625,8 @@ mod tests {
         );
     }
 
-    /// SAI-041 AC2: una sola resolución de profundidad para medir y
-    /// para colorear. `Sample::nearest` es la función que comparten
-    /// `visible`/`occluder` (medición) y el `match` de `rgb_con`
-    /// (color); aquí se fijan sus casos borde.
+    /// SAI-041 AC2: a single depth resolution for measuring and for coloring. `Sample::nearest` is the function shared by
+    /// `visible`/`occluder` (measurement) and the `rgb_with` match (color); its edge cases are pinned here.
     #[test]
     fn el_empate_y_el_pilar_detras_se_resuelven_una_sola_vez() {
         let muestra = |drone_t, pier_t| Sample {
@@ -652,17 +634,17 @@ mod tests {
             drone_t,
             pier_t,
         };
-        // Empate en igual profundidad: gana el pilar y tapa la sonda.
+        // Tie at equal depth: the pillar wins and covers the probe.
         let empate = muestra(Some(4.), Some(4.));
         assert_eq!(empate.nearest(), Some((Surface::Pier, 4.)));
         assert!(!empate.visible());
         assert_eq!(empate.occluder(), Some((Surface::Pier, 4.)));
-        // Objeto detrás de la sonda: manda la sonda, sin oclusor.
+        // Object behind the probe: the probe rules, with no occluder.
         let detras = muestra(Some(4.), Some(6.));
         assert_eq!(detras.nearest(), Some((Surface::Drone, 4.)));
         assert!(detras.visible());
         assert_eq!(detras.occluder(), None);
-        // Pilar delante y casos de una sola primitiva o ninguna.
+        // Pillar in front and single-primitive or none cases.
         assert_eq!(
             muestra(Some(6.), Some(4.)).nearest(),
             Some((Surface::Pier, 4.))
@@ -675,9 +657,8 @@ mod tests {
         assert_eq!(muestra(None, None).nearest(), None);
     }
 
-    /// SAI-041 AC2 (integración): con el pilar detrás el color muestra
-    /// la sonda entera; con el pilar delante, el píxel solo coincide
-    /// con el de detrás donde la medición la da por visible.
+    /// SAI-041 AC2 (integration): with the pillar behind, color shows the whole probe; with the pillar in front, the pixel only
+    /// coincides with the behind one where measurement deems it visible.
     #[test]
     fn el_color_sigue_a_la_medida_con_el_pilar_en_ambos_lados() {
         let detras = Layout {
@@ -714,8 +695,11 @@ mod tests {
         }
         assert_eq!(iguales, visibles_p);
         assert!(distintos > 0, "delante debe tapar parte de la sonda");
-        assert!(visibles_p > 0, "delante aún deja ver parte de la sonda");
-        // Y detrás no se tapa nada: visibles = aislados en todo el frame.
+        assert!(
+            visibles_p > 0,
+            "in front still lets part of the probe be seen"
+        );
+        // And behind, nothing is covered: visible = isolated across the whole frame.
         let (mut aislados_d, mut visibles_d) = (0u32, 0u32);
         for y in 0..H {
             for x in 0..W {
@@ -731,10 +715,8 @@ mod tests {
         assert_eq!(visibles_d, aislados_d);
     }
 
-    /// SAI-041 AC3: los recuentos de referencia de Puerto en F72 (con
-    /// el final de 500 cm de `near.json`) no cambian. La medición del
-    /// planificador cuenta `drone_t.is_some()` como aislados y
-    /// `visible()` como visibles; este recuento usa la misma muestra.
+    /// SAI-041 AC3: Puerto reference counts at F72 (with `near.json`'s 500 cm end) do not change. The planner's measurement
+    /// counts `drone_t.is_some()` as isolated and `visible()` as visible; this count uses the same sample.
     #[test]
     fn recuentos_de_puerto_f72_sin_cambios() {
         let v = View::new(72, 120, 24, 500);
