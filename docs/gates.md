@@ -1,9 +1,14 @@
-# Quality and cost gates (SAI-038)
+# Quality and cost gates (SAI-038; measured and tuned in SAI-050)
 
 Reproducible mechanism: [`scripts/gates.sh`](../scripts/gates.sh).
 Each gate prints `STEP-RESULT`/`GATE-RESULT` lines with `cold`,
 `duration_s` (clock `date +%s%N`, nothing invented) and
 `result`. Exit: `0` PASS, `1` FAIL, `3` NOT_RUN.
+Each `cargo test` step also prints one `TEST-RESULT` line per
+target (`lib`, `bin`, `sai023_sdk`, `mcp_stdio`, `doc`) with
+`passed/failed/ignored/measured/filtered_out` and `exec_s`
+(cargo's own `finished in`, pure execution; compile time stays
+in the step's `duration_s`).
 `CARGO_TARGET_DIR` is set to `$PWD/target` and `TMPDIR` to
 `target/.tmp` (with `/tmp` full, `cc` dies writing temporaries).
 
@@ -30,10 +35,16 @@ artifacts already present. The method to reproduce cold is
 | `g3` Multimedia | Release build + `film two-views` + `guide --sound` + `sound` with artifact verification (ffprobe/WAV) | If ffmpeg exists; else NOT_RUN |
 | `all` | g0 + g2 + g3 | Full pre-delivery |
 
-Declared trap: 24 tests carry `cfg_attr(debug_assertions, ignore)`
-(`src/film.rs`, `src/planner.rs`): they measure full frames and
-only run in release. g0 (debug) is fast but **not** the full
-suite; g2 is.
+Filtered `g1` examples (filters are test-name substrings):
+`g1 f72` (frame-72 integration tests), `g1 scene::`,
+`g1 film::`, `g1 planner` (planner sweep in release).
+Unfiltered `g1` repeats the `g2` test step exactly; prefer
+`g2` then, which adds the Puerto regression.
+
+Declared trap: tests with `cfg_attr(debug_assertions, ignore)`
+(`src/film.rs`, `src/planner.rs`, `src/takes.rs`) measure full
+frames/assemblies and only run in release. g0 (debug) is fast
+but **not** the full suite; g2 is.
 
 ### Puerto regression (g2, AC3)
 
@@ -47,45 +58,279 @@ Against the `PUERTO.md` contract, with the release binary:
 - `film examples/two-views.json` → **0**; `frame ... 59` and `frame ... 60` → **0**
 - `still examples/puerto.json 72 examples/near.json` → non-empty JPEG
 
-## Real measurements
+## Real measurements (SAI-050, 2026-12-18)
 
-2026-12-18, Linux x86_64, `rustc 1.99.0 (b940084d7 2026-09-28)`, on
-the script commit (`0a63828`); this document is added in the
-next commit without changing the script. Durations are the
-script's own clock, not the harness's.
+Method: before = commit `72787ad` (unchanged `gates.sh`),
+after = the SAI-050 script, same machine and commands.
+Linux x86_64, 64 cores, `rustc 1.99.0 (b940084d7 2026-09-28)`,
+`cargo 1.99.0`. Cold = `rm -rf target` first; warm = immediate
+rerun. Durations are the script's clock. The machine was
+shared and loaded during the whole session (1-minute
+`loadavg` between 27 and 83 on 64 cores, falling over the
+session), so cold-compile figures vary widely between runs;
+execution counts are exact and identical before/after.
+Antecedents: SAI-038 measured on `0a63828` (g0 cold 47.95 s /
+warm 7.80 s; g2 cold 168.39 s / warm 81.87 s, before the
+SAI-044 single-core unification); see
+[core-baseline.md](core-baseline.md) for the SAI-044 counts.
 
-| Gate | Mode | duration_s | Result (evidence) |
+### Before / after per gate
+
+| Gate | Mode | Before | After |
 |---|---|---|---|
-| g0 | Cold (`rm -rf target`) | 47.95 | PASS — fmt 1.25, clippy 21.88, tests 24.80; 64 passed, 13 ignored |
-| g0 | Warm | 7.80 | PASS — fmt 1.24, clippy 0.23, tests 6.30 |
-| g2 | Cold release | 168.39 | PASS — suite 163.95 (lib 146 + bin 266 + sai023_sdk 3, 2 ignored), build 0.10, Puerto regression ≈4.1 |
-| g2 | Warm | 81.87 | PASS — same suite without compiling |
-| g1 `f72` (usage example) | Warm | 18.37 | PASS — 6 tests with `f72` filter in release |
-| g3 | Warm | 6.77 | PASS — guide 5.74 s; MP4 120 frames/5.0 s (ffprobe), WAV 240000 PCM s16le 48 kHz stereo samples |
+| g0 | Cold | 109.27 s PASS — fmt 0.92, clippy 51.85, tests 56.47; lib 60 passed / 10 ignored / 178 filtered | 64.91 s PASS — fmt 0.79, clippy 23.70, tests 40.33; lib **82 passed** / 14 ignored / 152 filtered |
+| g0 | Warm | 6.97 s, 6.85 s PASS (exec 5.51, 5.30) | 6.32 s, 6.42 s PASS (exec 4.96, 5.12) |
+| g1 `f72` | Warm | 18.01 s PASS — lib 3 + bin 2 tests, lib exec 13.40 s | 11.45 s PASS — same 5 tests, lib exec 9.02 s |
+| g1 `scene::` | Warm | 5.62 s PASS — lib 26 tests, exec 0.00 s | — (same selection; TEST-RESULT lines added) |
+| g2 | Cold | 230.66 s PASS — tests 174.59 (compile ≈110 + exec ≈61), build 50.83, Puerto ≈4.9 | 145.41 s PASS — tests 120.62 (exec lib 47.83 + bin 4.89 + sdk 0.42), build 20.17, Puerto ≈4.6 |
+| g2 | Warm | 100.06 s, 80.51 s PASS (lib exec 64.11, 66.79) | 66.98 s, 59.67 s PASS (lib exec 54.09, 46.01) |
+| g3 | Warm | 8.27 s PASS — guide 6.63 s; MP4 120 frames / 5.0 s, WAV 240000 samples | 6.72 s PASS — guide 5.69 s, same artifacts |
+| MCP target* | First / warm | 52.01 s wall (compile 51.66 + exec 0.26), 1 passed | unchanged by SAI-050; warm rerun 0.40 s wall |
 
-Discarded with measurement: the full debug suite as g0 — cold it
-cost 339.65 s in PASS (lib 127 passed/20 ignored in 100.22 s;
-bin 243/24 in 146.25 s). That is why g0 selects the pure subset
+\* Not part of g0–g3: `cargo test --release --locked
+--features mcp --test mcp_stdio`, measured directly.
+
+The after-cold figures are lower, but the change cannot claim
+that: it only widens the g0 filter and adds output plumbing.
+Load fell during the session and page caches warmed; treat
+cold compile time on this machine as variable (±40%) and
+execution time as the comparable figure — g0 exec is
+unchanged (5.51 s before, 5.51 s cold / 4.96–5.12 s warm
+after) despite 22 more tests.
+
+### Per-target counts and execution (release, g2)
+
+| Target | Passed | Ignored | exec_s (before cold / warm) | exec_s (after cold / warm) |
+|---|---|---|---|---|
+| lib (`src/lib.rs`) | 247 | 1 | 55.42 / 64.11, 66.79 | 47.83 / 54.09, 46.01 |
+| bin (`src/main.rs`) | 84 | 0 | 5.13 / 17.30, 4.96 | 4.89 / 4.73, 5.51 |
+| `sai023_sdk` | 3 | 0 | 0.44 / 0.71, 0.46 | 0.42 / 0.42, 0.43 |
+| `mcp_stdio` (no feature) | 0 | 0 | 0.00 / 0.00 | 0.00 / 0.00 |
+| doc-tests | 0 | 0 | 0.00 / 0.00 | 0.00 / 0.00 |
+
+Unique executed set, identical before and after: **334
+passed + 1 ignored** (207+84+3 = 294 in the SAI-044
+post-unification baseline; the lib has grown by 40 tests
+since then, to today's 247). With `--features mcp`,
+`mcp_stdio` adds **1 passed** (exec 0.26–0.27 s).
+
+### g0 subset attribution (debug, warm, per module)
+
+Measured module by module on 2026-12-18 (SAI-050):
+
+| Filter | Passed | Ignored | exec_s | In g0 before SAI-050? |
+|---|---|---|---|---|
+| `scene::` | 26 | 0 | 0.01 | yes |
+| `film::` | 27 | 10 | 5.50 | yes |
+| `style::` | 4 | 0 | 0.80 | no — filter was `estilo::` (0 tests) |
+| `sound::` | 7 | 0 | 1.33 | no — filter was `sonido::` (0 tests) |
+| `render::` | 7 | 0 | 1.67 | yes |
+| `processing::` | 10 | 0 | 5.13 | no — filter was `tramite::` (0 tests) |
+| `takes::` | 1 | 4 | 0.06 | no — filter was `tomas::` (0 tests) |
+
+Debug lib listing is 248 tests both before and after
+(70 selected = 60+10 ignored, 178 filtered out → 96 selected
+= 82+14 ignored, 152 filtered out). The restored 22 passed
+tests already ran in g2 (release lib 247 includes them; the
+4 debug-ignored `takes::` tests run in release), so the
+unique set across g0+g1+g2 is unchanged — only g0's own
+coverage was repaired.
+
+### Tuning decisions, tied to the measurements
+
+- **g0 filters fixed to the real module names.**
+  `estilo:: sonido:: tramite:: tomas::` matched 0 tests
+  each (verified by running them), so g0 silently covered
+  60 tests instead of the documented 82. Warm cost of the
+  restoration: none measurable (tests run in parallel;
+  `film::`/`processing::` at ~5 s dominate the wall).
+- **TEST-RESULT instrumentation added.** Cargo already
+  prints per-target results, but nothing in the gate output
+  contract attributed cost/counts per target; the parsing
+  was redone by hand from logs for this measurement. Test
+  steps now tee cargo output and emit one `TEST-RESULT` per
+  target (see header). Gate semantics, exit codes and
+  selection unchanged except the g0 fix above.
+- **No `Cargo.toml` profile change.** Warm targets are met
+  without one (below); a profile change taxes every cold
+  compile for all users. Revisit only if warm g0 exec —
+  dominated by `film::` (5.50 s) and `processing::` (5.13 s)
+  in debug — grows past target.
+- **g2 structure left alone.** Warm g2 is execution-bound
+  (lib exec 46–67 s of a 55–90 s test step; build step
+  0.11–1.65 s, Puerto regression ≈4–6 s of which `plan`
+  ≈3–5 s). Cold g2 is compile-bound (~110 s test compile +
+  ~51 s plain-binary recompile before). The plain
+  `cargo build --release` recompiles the `saiakera` crate
+  because the test build enables `test-support` through
+  the dev-dependency (SAI-044) — a different fingerprint,
+  inherent and cold-only. Removing it would mean touching
+  the SAI-044 design, out of scope here.
+- **g0 cold clippy duplication kept.** Cold g0 compiles
+  twice (clippy `--all-targets` 23.70–51.85 s, then the
+  test profile 40.33–56.47 s) because clippy artifacts are
+  not reused by `cargo test`. Warm clippy is 0.20–0.24 s,
+  so this costs nothing where the target applies;
+  dropping `--all-targets` would weaken lint coverage of
+  tests and binary.
+
+### Warm targets (initial budget)
+
+| Gate | Target (warm) | Measured warm (this session) | Verdict |
+|---|---|---|---|
+| g0 | 15 s | 6.32–6.42 s after (6.85–6.97 s before, with less coverage) | met |
+| g1 (filtered) | 60 s | 11.45 s (`f72`); 5.62 s (`scene::`, before) | met for filtered runs |
+| g2 | 180 s | 59.67–100.06 s across before/after warm runs | met |
+
+Unfiltered `g1` equals the g2 test step (55–90 s warm here)
+and can exceed 60 s on a loaded machine; that is the full
+suite's execution cost, not overhead to trim. Use filters
+for task runs, `g2` for the full pass. No coverage was cut
+to meet any target.
+
+Discarded with measurement (SAI-038, still valid): the full
+debug suite as g0 — cold it cost 339.65 s in PASS (lib 127
+passed/20 ignored in 100.22 s; bin 243/24 in 146.25 s on the
+pre-SAI-044 tree). That is why g0 selects the pure subset
 above: `guide` (61.42 s), `package` (71.53 s), `modules`
-(30.60 s) and `received` (28.40 s) in debug generate media or
-sweep full rehearsals and belong to g2/g3.
+(30.60 s) and `received` (28.40 s) in debug generate media
+or sweep full rehearsals and belong to g2/g3.
 
-`repetir-sai020.sh` stays green as is (with `TMPDIR` redirected
-to the target and `SAIAKERA_BIN` to the release binary): the
-precedent is not replaced.
+## Dependency audit (SAI-050)
+
+Sources actually inspected on 2026-12-18: `Cargo.lock`
+(38 locked packages), `cargo tree --locked`, and
+`cargo metadata --locked` (license/source fields), all
+offline against the local lockfile; plus `cargo audit`
+against the RustSec advisory DB (below). Nothing here
+invents advisories: items that could not be checked offline
+are listed as such.
+
+**Counts:** 38 locked packages = `saiakera` itself + 37
+external. Direct external dependencies: **8**. Transitive
+only: **29**. Every registry package in the lock carries a
+checksum. One crate resolves in two major versions:
+`syn` 2.0.119 (via `gltf-derive`) and `syn` 3.0.10 (via
+`serde_derive`/`schemars_derive`/`ref-cast-impl`) — the
+usual proc-macro duplication; it costs compile time, not
+runtime surface.
+
+Direct dependencies at their locked versions:
+
+| Crate | Locked | Role here |
+|---|---|---|
+| `blake3` | 1.8.9 | content hashing (revisions) |
+| `glam` | 0.30.10 | vectors/matrices |
+| `serde` | 1.0.230 | (de)serialization, `derive` |
+| `serde_json` | 1.0.157 | JSON reading/writing |
+| `schemars` | 1.2.3 | JSON Schema generation |
+| `gltf` | 1.4.1 | GLB loading, `default-features = false`, `utils` only |
+| `jpeg-encoder` | 0.6.1 | JPEG `still` output |
+| `base64` | 0.22.1 | base64 transport |
+
+Transitive only (29): `arrayvec` 0.7.9, `byteorder` 1.5.1,
+`cc` 1.14.0, `cfg-if` 1.0.5, `constant_time_eq` 0.6.2,
+`cpufeatures` 0.3.2, `dyn-clone` 1.0.20, `find-msvc-tools`
+0.1.18, `gltf-derive` 1.4.1, `gltf-json` 1.4.1,
+`inflections` 1.1.1, `itoa` 1.0.19, `lazy_static` 1.5.1,
+`libc` 0.2.191, `memchr` 2.8.4, `proc-macro2` 1.0.107,
+`quote` 1.0.47, `ref-cast` 1.0.27, `ref-cast-impl` 1.0.27,
+`rustversion` 1.0.23, `schemars_derive` 1.2.3,
+`serde_core` 1.0.230, `serde_derive` 1.0.230,
+`serde_derive_internals` 0.30.0, `shlex` 2.0.1,
+`syn` 2.0.119, `syn` 3.0.10, `unicode-ident` 1.0.27,
+`zmij` 1.0.23.
+
+Risk notes from the inspected metadata only:
+
+- **Licenses:** every `cargo metadata` license field is in
+  the permissive MIT/Apache-2.0 family; no GPL/copyleft
+  appears in the resolved set. Non-standard spellings to
+  keep in view: `jpeg-encoder` `(MIT OR Apache-2.0) AND
+  IJG`, `unicode-ident` `(MIT OR Apache-2.0) AND
+  Unicode-3.0`, `blake3` `CC0-1.0 OR Apache-2.0 OR
+  Apache-2.0 WITH LLVM-exception`. License *texts* were not
+  read crate by crate.
+- **Build-time surface:** `cc` (compiles C/asm for `blake3`
+  via `cpufeatures`/`libc`) and the proc-macro set
+  (`serde_derive`, `schemars_derive`, `gltf-derive`,
+  `ref-cast-impl`, `syn`×2, `proc-macro2`, `quote`,
+  `unicode-ident`, `rustversion`) execute at compile time;
+  that is the normal Rust build model, listed here so the
+  trusted-build set is explicit.
+- **Network surface:** none in the runtime tree — no HTTP
+  client crate is resolved, and `gltf` is taken without its
+  default features (`utils` only: no network loaders, no
+  image/data-URI import), matching the local-files-only
+  design. `find-msvc-tools`/`shlex`/`cc` are build-only.
+- **Advisories:** `cargo audit` run 2026-12-18 against the
+  RustSec DB (1662 advisories loaded, fetched that day)
+  scanned the 38 locked packages and exited 0 with no
+  vulnerabilities reported. Offline reruns need a local
+  advisory DB present (`~/.cargo/advisory-db`); without
+  one, the audit is NOT_RUN, never implicitly clean.
+- **Not checked:** yanked status, maintainer activity and
+  release cadence, each crate's MSRV, and full license
+  texts — none are determinable from the lockfile offline.
+  `zmij` (via `serde_json`) and the duplicated `syn`
+  majors are the entries to re-examine first if a future
+  update touches them; no defect is claimed for either.
+- Guard is informative only and CogniCode is on demand:
+  neither was run for SAI-050; the gates above are the
+  evidence for this change.
+
+## When to run which gate
+
+- **g0** — every work-loop iteration: formatting, clippy
+  with `-D warnings`, and the pure debug subset (rule/clock/
+  parsing tests that need no rendering; render-heavy and
+  media-generating modules stay out by selection, not by
+  execution cost tricks).
+- **g1 with filters** — the task-affected release subset
+  while working on a task (e.g. `g1 f72`, `g1 scene::`).
+  Always name the filters; unfiltered `g1` is the full
+  suite and belongs to `g2`.
+- **g2** — before closing any change to lib/bin behavior,
+  CLI/SDK contracts or the planner/film/scene core: full
+  CPU suite **and** the Puerto/F72 regression. A missing
+  `g2` means the CPU-integration ACs are NOT_RUN.
+- **g3** — only when multimedia guarantees change
+  (`guide`/`sound`/`film` artifact formats, encoders, WAV/
+  MP4 structure). Without `ffmpeg`/`ffprobe` on PATH it
+  prints `NOT_RUN` and exits 3 — explicit, never PASS.
+  Routine logic changes do not need it.
+- **MCP target** — only when the MCP surface changes
+  (`src/mcp.rs`, its tests, or cancellation plumbing
+  exercised through MCP):
+  `cargo test --release --locked --features mcp --test mcp_stdio`.
+  It is not wired into g0–g3; until run, MCP ACs are
+  NOT_RUN (the no-feature build compiles it empty, 0 tests).
+- **GPU / provider gates:** none exist — the product is
+  CPU-only with no AI-provider calls. If a future task
+  adds one, its gate must report explicit NOT_RUN until
+  actually run; there is no closure with a missing AC.
 
 ## Limits and NOT_RUN
 
 - g3 without `ffmpeg`/`ffprobe` on PATH: `NOT_RUN` (exit 3),
-  never PASS.
-- No gate runs with `--features mcp`: `tests/mcp_stdio.rs`
-  compiles empty without the feature and stays out of these
-  measurements.
+  never PASS. The MCP `#[cfg(feature)]` test target is
+  empty (0 tests) in g0–g3 as designed; see above.
 - The Puerto regression verifies codes,
   `first_failure.frame == 72` and that `still` emits a JPEG; it
   does not compare pixels against `evidence/*.jpg`.
 - Cold/warm is per profile and per `.fingerprint`: after g0 in
   debug, g2 is still cold in release inside the same target (as
   measured).
-- Durations depend on the machine; they serve as observed cost
-  here, not as a portable budget across teams.
+- A `cargo test` step that fails to compile emits no
+  `TEST-RESULT` lines; its `STEP-RESULT ... result=FAIL` is
+  the evidence.
+- Durations depend on the machine and its load; they serve
+  as observed cost here, not as a portable budget across
+  teams. Re-measure cold with `rm -rf target` and warm with
+  an immediate rerun, and record load when quoting figures.
+
+`repetir-sai020.sh` stays green as is (with `TMPDIR` redirected
+to the target and `SAIAKERA_BIN` to the release binary): the
+precedent is not replaced.
+
+
