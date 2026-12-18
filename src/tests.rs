@@ -1,7 +1,10 @@
 use crate::planner::measure_cache::{
     MEASURE_EVALUATOR_VERSION, decode_entry, encode_entry, measure_key,
 };
-use crate::planner::{Brief, Diagnostic, Evaluation, MeasureCache, Measurement, Patch, Preference};
+use crate::planner::{
+    Brief, CandidateObservation, Diagnostic, Evaluation, MeasureCache, Measurement, Patch,
+    PlanDecision, Preference, best_failure_candidate, decide_plan, select_candidate,
+};
 use crate::render;
 use crate::scene::{H, Layout, Sample, Surface, W};
 use glam::{Vec3, vec3};
@@ -463,6 +466,123 @@ fn barajar_candidatas_conserva_la_eleccion_y_sin_solucion_explica_el_fallo() {
     assert_eq!(falla["frame"], 72);
     assert_eq!(falla["reason"], "occluded");
     assert_eq!(falla["viable_from"], 73);
+}
+
+/// Observación sintética de candidata (SAI-037): sin vista, sin barrido
+/// de píxeles y sin render. Una candidata que cumple no tiene fallos ni
+/// primer fallo; una que no cumple lleva los que se le indiquen.
+fn observacion(
+    end_cm: u16,
+    passed: bool,
+    margin_frames: u16,
+    failed_frames: u16,
+    first_failure: Option<(u16, &'static str)>,
+    viable_from: Option<u16>,
+) -> CandidateObservation {
+    CandidateObservation {
+        end_cm,
+        passed,
+        failed_frames,
+        first_failure,
+        margin_frames,
+        viable_from,
+    }
+}
+
+/// SAI-037 AC1: la selección por política opera sobre observaciones
+/// sintéticas, sin medir ningún fotograma. Replica el escenario de
+/// `margen.json` (500 falla en F72, 506 cumple sin margen, 550 cumple
+/// con margen; base 200) a partir de valores escritos a mano.
+#[test]
+fn seleccion_sintetica_sin_renderizar_minimo_y_margen() {
+    let observaciones = [
+        observacion(500, false, 0, 1, Some((72, "occluded")), Some(73)),
+        observacion(506, true, 0, 0, None, None),
+        observacion(550, true, 2, 0, None, None),
+    ];
+    let elegida = |preference: Option<Preference>| {
+        let i = select_candidate(preference, 200, &observaciones).expect("hay válida");
+        observaciones[i].end_cm
+    };
+    // Desempate v1 y recorrido mínimo eligen la válida más cercana.
+    assert_eq!(elegida(None), 506);
+    assert_eq!(elegida(Some(Preference::MinimalTravel)), 506);
+    // Margen de un fotograma solo admite a 550.
+    assert_eq!(elegida(Some(Preference::OneFrameMargin)), 550);
+    assert_eq!(
+        decide_plan(None, 200, &observaciones),
+        PlanDecision::Proposed { end_cm: 506 }
+    );
+    assert_eq!(
+        decide_plan(Some(Preference::OneFrameMargin), 200, &observaciones),
+        PlanDecision::Proposed { end_cm: 550 }
+    );
+    // Barajar el orden no cambia la elección.
+    let barajadas = [observaciones[2], observaciones[0], observaciones[1]];
+    let i = select_candidate(Some(Preference::OneFrameMargin), 200, &barajadas).unwrap();
+    assert_eq!(barajadas[i].end_cm, 550);
+}
+
+/// SAI-037 AC1: conservar el original cuando es la elegida, desempatar
+/// por el menor final y volver al recorrido mínimo si ninguna válida
+/// conserva el margen. Todo sobre observaciones sintéticas.
+#[test]
+fn seleccion_sintetica_conserva_el_original_y_desempata() {
+    let con_original = [
+        observacion(550, true, 3, 0, None, None),
+        observacion(500, true, 0, 0, None, None),
+    ];
+    // El original cumple y está a distancia cero: se conserva.
+    assert_eq!(
+        decide_plan(None, 500, &con_original),
+        PlanDecision::AlreadyValid { end_cm: 500 }
+    );
+    assert_eq!(
+        decide_plan(Some(Preference::MinimalTravel), 500, &con_original),
+        PlanDecision::AlreadyValid { end_cm: 500 }
+    );
+    // Con margen exigido solo entra la de 550, aunque el original cumpla.
+    assert_eq!(
+        decide_plan(Some(Preference::OneFrameMargin), 500, &con_original),
+        PlanDecision::Proposed { end_cm: 550 }
+    );
+    // Empate a distancia: gana el menor final.
+    let empate = [
+        observacion(550, true, 0, 0, None, None),
+        observacion(450, true, 0, 0, None, None),
+    ];
+    let i = select_candidate(None, 500, &empate).unwrap();
+    assert_eq!(empate[i].end_cm, 450);
+    // Sin margen en ninguna válida, la política de margen retrocede al
+    // desempate v1 (la más cercana).
+    let i = select_candidate(Some(Preference::OneFrameMargin), 500, &empate).unwrap();
+    assert_eq!(empate[i].end_cm, 450);
+}
+
+/// SAI-037 AC1: sin válidas, la decisión sintética declara insatisfecho
+/// y explica el mejor fallo con los mismos criterios que el plan real.
+#[test]
+fn seleccion_sintetica_sin_validas_explica_el_mejor_fallo() {
+    let observaciones = [
+        observacion(200, false, 0, 10, Some((30, "occluded")), None),
+        observacion(400, false, 0, 1, Some((50, "occluded")), Some(88)),
+        observacion(500, false, 0, 1, Some((72, "occluded")), Some(73)),
+    ];
+    assert_eq!(select_candidate(None, 200, &observaciones), None);
+    assert_eq!(
+        decide_plan(None, 200, &observaciones),
+        PlanDecision::Unsatisfied
+    );
+    let fallo = best_failure_candidate(200, &observaciones).expect("hay explicación");
+    // Empate a un fotograma fallido: gana quien aguanta hasta F72.
+    assert_eq!(fallo.end_cm, 500);
+    assert_eq!(fallo.frame, 72);
+    assert_eq!(fallo.reason, "occluded");
+    assert_eq!(fallo.viable_from, Some(73));
+    // Sin observaciones no hay elección ni explicación.
+    assert_eq!(select_candidate(None, 200, &[]), None);
+    assert_eq!(decide_plan(None, 200, &[]), PlanDecision::Unsatisfied);
+    assert!(best_failure_candidate(200, &[]).is_none());
 }
 
 /// Directorio de caché aislado por prueba, bajo el directorio de

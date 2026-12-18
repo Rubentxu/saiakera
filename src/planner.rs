@@ -231,6 +231,147 @@ impl From<&Evaluation> for Summary {
         }
     }
 }
+/// Observación de una candidata a efectos de la decisión de selección
+/// (SAI-037): lo que la política necesita saber de una alternativa sin
+/// mirar píxeles. La medición geométrica produce [`Measurement`] por
+/// fotograma y el juicio agrega [`Evaluation`]; esta proyección es la
+/// única entrada de la decisión, así que en pruebas puede construirse
+/// sintéticamente, sin invocar el barrido de `measure_counts` ni
+/// renderizar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CandidateObservation {
+    pub end_cm: u16,
+    pub passed: bool,
+    pub failed_frames: u16,
+    pub first_failure: Option<(u16, &'static str)>,
+    pub margin_frames: u16,
+    pub viable_from: Option<u16>,
+}
+impl From<&Evaluation> for CandidateObservation {
+    fn from(e: &Evaluation) -> Self {
+        Self {
+            end_cm: e.end_cm,
+            passed: e.passed,
+            failed_frames: e.failed_frames,
+            first_failure: e.first_failure,
+            margin_frames: e.margin_frames,
+            viable_from: e.viable_from,
+        }
+    }
+}
+impl From<&Summary> for CandidateObservation {
+    fn from(s: &Summary) -> Self {
+        Self {
+            end_cm: s.end_cm,
+            passed: s.passed,
+            failed_frames: s.failed_frames,
+            first_failure: s.first_failure,
+            margin_frames: s.margin_frames,
+            viable_from: s.viable_from,
+        }
+    }
+}
+
+/// Índice de la candidata válida que prefiere la política, o `None` si
+/// ninguna cumple. Decisión pura sobre observaciones: no mide nada.
+///
+/// Sin preferencia declarada (y con [`Preference::MinimalTravel`]) gana
+/// la válida más cercana al final original y, en caso de empate, la
+/// menor. Con [`Preference::OneFrameMargin`] solo entran las válidas que
+/// conservan la revelación aunque se adelante un fotograma; si ninguna
+/// conserva ese margen, se vuelve al desempate anterior.
+pub fn select_candidate(
+    preference: Option<Preference>,
+    camera_end_cm: u16,
+    candidates: &[CandidateObservation],
+) -> Option<usize> {
+    let valid: Vec<usize> = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.passed)
+        .map(|(i, _)| i)
+        .collect();
+    if valid.is_empty() {
+        return None;
+    }
+    let pool: Vec<usize> = match preference {
+        Some(Preference::OneFrameMargin) => {
+            let con_margen: Vec<usize> = valid
+                .iter()
+                .copied()
+                .filter(|&i| candidates[i].margin_frames >= 1)
+                .collect();
+            if con_margen.is_empty() {
+                valid
+            } else {
+                con_margen
+            }
+        }
+        _ => valid,
+    };
+    pool.into_iter().min_by_key(|&i| {
+        (
+            candidates[i].end_cm.abs_diff(camera_end_cm),
+            candidates[i].end_cm,
+        )
+    })
+}
+
+/// Mejor explicación de fallo entre observaciones que incumplen: la que
+/// menos incumple y, en empate, la que aguanta más fotogramas antes del
+/// primer fallo. Decisión pura, como [`select_candidate`].
+pub fn best_failure_candidate(
+    camera_end_cm: u16,
+    candidates: &[CandidateObservation],
+) -> Option<Failure> {
+    candidates
+        .iter()
+        .filter(|c| !c.passed)
+        .min_by_key(|c| {
+            (
+                c.failed_frames,
+                c.first_failure.map_or(u16::MAX, |(f, _)| u16::MAX - f),
+                c.end_cm.abs_diff(camera_end_cm),
+                c.end_cm,
+            )
+        })
+        .and_then(|c| {
+            let (frame, reason) = c.first_failure?;
+            Some(Failure {
+                end_cm: c.end_cm,
+                frame,
+                reason,
+                viable_from: c.viable_from,
+            })
+        })
+}
+
+/// Decisión del plan sobre las observaciones de las candidatas: conservar
+/// el final original si es la elegida, proponer otra cámara o declarar
+/// que ninguna candidata cumple. Pura: el parche y el estado del informe
+/// se derivan de ella en `plan`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanDecision {
+    AlreadyValid { end_cm: u16 },
+    Proposed { end_cm: u16 },
+    Unsatisfied,
+}
+pub fn decide_plan(
+    preference: Option<Preference>,
+    camera_end_cm: u16,
+    candidates: &[CandidateObservation],
+) -> PlanDecision {
+    match select_candidate(preference, camera_end_cm, candidates) {
+        None => PlanDecision::Unsatisfied,
+        Some(i) if candidates[i].end_cm == camera_end_cm => PlanDecision::AlreadyValid {
+            end_cm: candidates[i].end_cm,
+        },
+        Some(i) => PlanDecision::Proposed {
+            end_cm: candidates[i].end_cm,
+        },
+    }
+}
+
 /// Primitiva que tapa más píxeles. Empate: la más cercana y, si también empata,
 /// la primera del catálogo.
 fn dominant(px: &[u32; 2], depth: &[f32; 2]) -> Option<(Surface, u32, f32)> {
@@ -603,61 +744,6 @@ impl Brief {
         }
         e
     }
-    /// Candidata válida que prefiere el planificador.
-    ///
-    /// Sin preferencia declarada se aplica el desempate v1: la válida más
-    /// cercana al final original y, en caso de empate, la menor. Al preferir
-    /// margen de un fotograma solo entran las válidas que conservan la
-    /// revelación aunque la revelación se adelante un fotograma; si ninguna
-    /// conserva ese margen, se vuelve al desempate v1.
-    fn select<'a>(&self, candidates: &'a [Summary]) -> Option<&'a Summary> {
-        let valid: Vec<&Summary> = candidates.iter().filter(|c| c.passed).collect();
-        if valid.is_empty() {
-            return None;
-        }
-        let pool = match self.preference {
-            Some(Preference::OneFrameMargin) => {
-                let con_margen: Vec<&Summary> = valid
-                    .iter()
-                    .copied()
-                    .filter(|c| c.margin_frames >= 1)
-                    .collect();
-                if con_margen.is_empty() {
-                    valid
-                } else {
-                    con_margen
-                }
-            }
-            _ => valid,
-        };
-        pool.into_iter()
-            .min_by_key(|c| (c.end_cm.abs_diff(self.camera_end_cm), c.end_cm))
-    }
-    /// Mejor explicación de fallo: entre las candidatas que incumplen, la que
-    /// más se acerca a cumplir, es decir, la que menos incumple y, en empate,
-    /// la que aguanta más fotogramas antes del primer fallo.
-    fn best_failure(&self, candidates: &[Summary]) -> Option<Failure> {
-        candidates
-            .iter()
-            .filter(|c| !c.passed)
-            .min_by_key(|c| {
-                (
-                    c.failed_frames,
-                    c.first_failure.map_or(u16::MAX, |(f, _)| u16::MAX - f),
-                    c.end_cm.abs_diff(self.camera_end_cm),
-                    c.end_cm,
-                )
-            })
-            .and_then(|c| {
-                let (frame, reason) = c.first_failure?;
-                Some(Failure {
-                    end_cm: c.end_cm,
-                    frame,
-                    reason,
-                    viable_from: c.viable_from,
-                })
-            })
-    }
     pub fn plan(&self) -> Plan {
         self.plan_with_cache(None)
     }
@@ -690,22 +776,27 @@ impl Brief {
             total
         });
         let candidates: Vec<_> = evaluations.iter().map(Summary::from).collect();
-        let solution = self.select(&candidates);
-        let (status, patch) = match solution {
-            None => ("unsatisfied", None),
-            Some(v) if v.end_cm == self.camera_end_cm => ("already_valid", None),
-            Some(v) => (
+        // La decisión consume solo observaciones: medir y juzgar arriba ya
+        // produjo las evaluaciones; elegir entre ellas no vuelve a mirar
+        // píxeles (SAI-037).
+        let observations: Vec<CandidateObservation> =
+            evaluations.iter().map(CandidateObservation::from).collect();
+        let decision = decide_plan(self.preference, self.camera_end_cm, &observations);
+        let (status, patch) = match decision {
+            PlanDecision::Unsatisfied => ("unsatisfied", None),
+            PlanDecision::AlreadyValid { .. } => ("already_valid", None),
+            PlanDecision::Proposed { end_cm } => (
                 "proposed",
                 Some(Patch::SetCameraEnd {
                     shot: self.shot.clone(),
                     base_revision: base_revision.clone(),
-                    end_cm: v.end_cm,
+                    end_cm,
                 }),
             ),
         };
-        let failure = match solution {
-            Some(_) => None,
-            None => self.best_failure(&candidates),
+        let failure = match decision {
+            PlanDecision::Unsatisfied => best_failure_candidate(self.camera_end_cm, &observations),
+            _ => None,
         };
         Plan {
             base_revision,
