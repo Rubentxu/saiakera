@@ -1,0 +1,85 @@
+//! Experimental local composition adapter. No new runtime dependencies.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::{BTreeMap, BTreeSet}, error::Error, fs::File, io::{Read, Write}, path::{Path, PathBuf}};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+const MAX_BYTES: u64 = 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Project { version: u32, characters: BTreeMap<String, Character> }
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Character { size: [f64; 3], description: String }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Composition { rehearsal: Value, actors: Vec<Actor> }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Actor { id: String, character: String, position: [f64; 3], trajectory: Option<Value> }
+
+fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    let mut bytes = Vec::new();
+    File::open(path)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES { return Err("document exceeds byte limit".into()); }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn compose(project: &Project, composition: Composition) -> Result<Value> {
+    if project.version != 1 { return Err("unsupported project version".into()); }
+    let mut rehearsal = composition.rehearsal;
+    let instances = rehearsal.pointer_mut("/scene/instances")
+        .and_then(Value::as_array_mut).ok_or("missing scene instances")?;
+    let mut ids = BTreeSet::new();
+    for instance in instances.iter() {
+        let id = instance.get("id").and_then(Value::as_str).ok_or("missing instance id")?;
+        if !ids.insert(id.to_owned()) { return Err(format!("duplicate instance: {id}").into()); }
+    }
+    for actor in composition.actors {
+        if actor.id.is_empty() || !ids.insert(actor.id.clone()) { return Err(format!("invalid or duplicate actor: {}", actor.id).into()); }
+        let character = project.characters.get(&actor.character)
+            .ok_or_else(|| format!("unknown character: {}", actor.character))?;
+        if character.size.iter().any(|v| !v.is_finite() || *v <= 0.0) ||
+            actor.position.iter().any(|v| !v.is_finite()) { return Err("invalid actor geometry".into()); }
+        let mut instance = serde_json::json!({"id": actor.id, "form":"box", "size":character.size, "position":actor.position});
+        if let Some(trajectory) = actor.trajectory { instance["trajectory"] = trajectory; }
+        instances.push(instance);
+    }
+    // Existing engine remains the authority for rehearsal semantics.
+    let typed: saiakera::modules::rehearsal::Rehearsal = serde_json::from_value(rehearsal.clone())?;
+    typed.validate()?;
+    Ok(rehearsal)
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() != 3 { return Err("usage: cinematic_project PROJECT.json COMPOSITION.json OUTPUT.json".into()); }
+    let project = read::<Project>(&PathBuf::from(&args[0]))?;
+    let composition = read::<Composition>(&PathBuf::from(&args[1]))?;
+    let result = compose(&project, composition)?;
+    let bytes = serde_json::to_vec_pretty(&result)?;
+    let mut output = File::options().write(true).create_new(true).open(PathBuf::from(&args[2]))?;
+    output.write_all(&bytes)?;
+    output.write_all(b"\n")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_unknown_character() {
+        let project = Project { version: 1, characters: BTreeMap::new() };
+        let composition = Composition { rehearsal: serde_json::json!({"scene":{"instances":[]}}),
+            actors: vec![Actor { id:"actor".into(), character:"missing".into(), position:[0.0;3], trajectory:None }] };
+        assert!(compose(&project, composition).unwrap_err().to_string().contains("unknown character"));
+    }
+    #[test]
+    fn rejects_duplicate_actor() {
+        let project = Project { version: 1, characters: BTreeMap::new() };
+        let composition = Composition { rehearsal: serde_json::json!({"scene":{"instances":[{"id":"actor"}]}}),
+            actors: vec![Actor { id:"actor".into(), character:"missing".into(), position:[0.0;3], trajectory:None }] };
+        assert!(compose(&project, composition).unwrap_err().to_string().contains("duplicate actor"));
+    }
+}
