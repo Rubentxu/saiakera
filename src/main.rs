@@ -25,7 +25,7 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn emit(value: impl serde::Serialize) -> Result<(), Box<dyn Error>> {
     serde_json::to_writer_pretty(io::stdout().lock(), &value)?;
@@ -465,6 +465,107 @@ fn split_note_flags(args: &[String]) -> Result<NoteFlags, Box<dyn Error>> {
         i += 1;
     }
     Ok((recorded, budget, positional))
+}
+
+/// Separa `--vista` / `--vista=detallada|simplificada` de los
+/// posicionales de `glb` (SAI-026). Sin la opción la vista es la
+/// detallada: es la vista natural de un sujeto GLB (mide el recurso
+/// declarado, no su caja de reserva); la simplificada recupera la
+/// caja sin leer el `.glb`. Un sujeto caja mide igual en ambas.
+fn split_glb_flags(args: &[String]) -> Result<(scene::SubjectView, Vec<String>), Box<dyn Error>> {
+    let mut view = scene::SubjectView::Detailed;
+    let mut seen = false;
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--vista" || arg.starts_with("--vista=") {
+            if seen {
+                return Err("La opción --vista solo puede aparecer una vez".into());
+            }
+            seen = true;
+            let value: String = if arg == "--vista" {
+                i += 1;
+                args.get(i)
+                    .ok_or("Falta el valor en --vista (detallada|simplificada)")?
+                    .clone()
+            } else {
+                let value = arg.strip_prefix("--vista=").unwrap_or("");
+                if value.is_empty() {
+                    return Err("Falta el valor en --vista=detallada|simplificada".into());
+                }
+                value.to_string()
+            };
+            view = match value.as_str() {
+                "detallada" => scene::SubjectView::Detailed,
+                "simplificada" => scene::SubjectView::Simplified,
+                _ => {
+                    return Err(
+                        format!("--vista debe ser detallada o simplificada, no `{value}`").into(),
+                    );
+                }
+            };
+        } else if arg.starts_with("--") {
+            return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
+        } else {
+            positional.push(arg.clone());
+        }
+        i += 1;
+    }
+    Ok((view, positional))
+}
+
+/// Lee la declaración de un sujeto, la valida y la mide en la vista
+/// pedida (SAI-026). La ruta del `.glb` declarada se resuelve
+/// RELATIVA al directorio del fichero de declaración (una ruta
+/// absoluta se usa tal cual); en la vista simplificada no se toca el
+/// disco del recurso. Cualquier rechazo es un `GlbError` localizado
+/// que nombra al sujeto y no produce medida alguna.
+fn run_glb(
+    declaracion: &Path,
+    view: scene::SubjectView,
+) -> Result<scene::SubjectMeasure, Box<dyn Error>> {
+    let bytes = fs::read(declaracion).map_err(|e| {
+        format!(
+            "No se puede leer la declaración del sujeto {}: {e}",
+            declaracion.display()
+        )
+    })?;
+    let subject: scene::Subject = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("La declaración del sujeto no cumple el contrato: {e}"))?;
+    subject.validate()?;
+    if view == scene::SubjectView::Simplified {
+        return Ok(subject.measure(scene::SubjectView::Simplified)?);
+    }
+    match &subject.shape {
+        scene::SubjectShape::Box { .. } => Ok(subject.measure(scene::SubjectView::Detailed)?),
+        scene::SubjectShape::Glb { path, .. } => {
+            let declared = Path::new(path);
+            let resolved = if declared.is_absolute() {
+                declared.to_path_buf()
+            } else {
+                match declaracion.parent() {
+                    Some(dir) => dir.join(declared),
+                    None => declared.to_path_buf(),
+                }
+            };
+            let glb_bytes = fs::read(&resolved).map_err(|e| {
+                scene::glb::GlbError::new(
+                    subject.id.clone(),
+                    scene::glb::GLB_IO,
+                    format!(
+                        "no se puede leer el recurso local {} (declarado {path:?} junto a {}): {e}",
+                        resolved.display(),
+                        declaracion.display()
+                    ),
+                )
+            })?;
+            // `measure_with_glb` conserva la ruta declarada en el
+            // recurso y en la huella: la medida depende del contenido
+            // y del nombre declarado, no de la ruta de la máquina.
+            Ok(subject.measure_with_glb(&glb_bytes, &scene::glb::GlbBudget::default())?)
+        }
+    }
 }
 
 fn clock_name(clock: film::Clock) -> &'static str {
@@ -915,7 +1016,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer)."
+            "saiakera schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (solo con --features mcp; superficie MCP local por stdio) | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | lab --compare ANTES.json DESPUES.json INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] [--ensayo DESTINO.mp4] | note PELICULA NOTA [--recorded=R] [--budget=N] | glb SUJETO.json [--vista=detallada|simplificada]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza.\nlab --compare ANTES.json DESPUES.json INFORME.html compara dos revisiones del mismo montaje, escribe la hoja en un destino nuevo (nunca sobrescribe uno existente) y publica el informe JSON de la comparación por stdout; devuelve 0 si la hoja se generó, aunque las revisiones comparadas tengan fallos, y 1 si el uso es incorrecto, falta una entrada o el destino ya existe. Sin --compare, lab ESCENA INFORME.html conserva su comportamiento habitual.\npackage PELICULA PLANO DESTINO [--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sonido] [--marcas=RUTA] | package PELICULA PLANO DESTINO FINES --patch PARCHE [--expected-revision=R] | package --validate DIR [--expected-revision=R]\npackage escribe un paquete local nuevo (nunca sobrescribe un destino existente) con la guía del montaje efectivo, tres imágenes clave reales del intervalo del plano, las mediciones y un manifiesto versionado (saiakera.package.v1) con película, revisión, plano, toma, frecuencia, intervalo, cámara, permisos de uso, procedencia sin rutas de máquina y huella Blake3 de cada fichero; el audio va como canal lateral opcional con --sonido y se declara presente o ausente con motivo, igual que los mapas. Con --toma el paquete se declara aprobada solo si la toma del almacén se reproduce; --original, --patch (una propuesta comprobada con check-film, sin aceptar) y el modo por defecto sin toma seleccionada se declaran ensayo, nunca aprobada. --expected-revision, si no coincide con la revisión del paquete, rechaza la creación o la validación; sin ella, la validación declara la vigencia sin verificar (freshness unverified). package --validate DIR no necesita la película: sobre el paquete ya movido comprueba el manifiesto, que ninguna ruta salga del paquete y que todas las huellas coinciden (0 si es válido, incluido unverified; 2 si hay un problema de integridad o la revisión esperada no coincide; 1 si el manifiesto no se puede leer).\nglb SUJETO.json [--vista=detallada|simplificada] mide un sujeto declarado (caja o GLB local autocontenido) y publica su medida por stdout (0 si la medida se emite; 1 si el uso, la declaración o el recurso no son válidos, con un error que nombra al sujeto y sin medida parcial). Sin --vista la medida es la detallada, la natural de un sujeto GLB (importa el recurso con el presupuesto por defecto, acotado antes de medir); --vista=simplificada mide la caja de reserva sin leer el .glb, con la misma pose y una sola primitiva. Un sujeto caja mide igual en ambas vistas. La ruta del .glb declarada en el JSON se resuelve relativa al directorio del fichero de declaración (una ruta absoluta se usa tal cual): declaración y recurso pueden vivir juntos en el mismo directorio y el comando ejecutarse desde otro. La medida detallada conserva la ruta declarada e identifica el recurso por su huella blake3 del contenido: sustituir los bytes con el mismo nombre cambia la huella. La silueta renderizada del recurso sigue fuera de este comando (NOT_RUN)."
         );
         return Ok(true);
     }
@@ -1146,6 +1247,18 @@ fn run() -> Result<bool, Box<dyn Error>> {
         emit(&report)?;
         return Ok(passed);
     }
+    if command == "glb" {
+        // SAI-026: medir un sujeto declarado (caja o GLB local). La
+        // medida va a stdout; cualquier rechazo nombra al sujeto y
+        // sale con 1 sin medida parcial.
+        let (view, pos) = split_glb_flags(&args[1..])?;
+        if pos.len() != 1 {
+            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+        }
+        let measure = run_glb(Path::new(&pos[0]), view)?;
+        emit(&measure)?;
+        return Ok(true);
+    }
     if matches!(command, "inspect" | "plan" | "check") {
         let (cache_dir, pos) = split_cache(&args[1..])?;
         let b: Brief = serde_json::from_slice(&fs::read(pos.first().ok_or("Falta la escena")?)?)?;
@@ -1253,7 +1366,12 @@ fn main() -> std::process::ExitCode {
                                     Some(t) => json!(t),
                                     None => match e.downcast_ref::<package::PackageError>() {
                                         Some(p) => json!(p),
-                                        None => json!({"error": e.to_string()}),
+                                        None => match e.downcast_ref::<scene::glb::GlbError>() {
+                                            Some(g) => {
+                                                json!({"error": {"subject": g.subject, "code": g.code, "message": g.message}})
+                                            }
+                                            None => json!({"error": e.to_string()}),
+                                        },
                                     },
                                 },
                             },
@@ -1463,5 +1581,129 @@ mod sound_wiring_tests {
         assert!(split_sound(&args(&["--marcas"]), true).is_err());
         assert!(split_sound(&args(&["--marcas="]), true).is_err());
         assert!(split_sound(&args(&["--otra"]), true).is_err());
+    }
+}
+
+#[cfg(test)]
+mod glb_wiring_tests {
+    use super::{run_glb, split_glb_flags};
+    use std::path::PathBuf;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// SAI-026: `--vista` se separa en ambas formas, la detallada es
+    /// el defecto y se rechazan duplicados, valores ajenos y opciones
+    /// desconocidas.
+    #[test]
+    fn split_glb_separa_vista_y_posicionales() {
+        let (view, pos) = split_glb_flags(&args(&["sujeto.json"])).unwrap();
+        assert_eq!(view, super::scene::SubjectView::Detailed);
+        assert_eq!(pos, args(&["sujeto.json"]));
+        let (view, pos) = split_glb_flags(&args(&["sujeto.json", "--vista=simplificada"])).unwrap();
+        assert_eq!(view, super::scene::SubjectView::Simplified);
+        assert_eq!(pos, args(&["sujeto.json"]));
+        let (view, _) = split_glb_flags(&args(&["--vista", "detallada", "sujeto.json"])).unwrap();
+        assert_eq!(view, super::scene::SubjectView::Detailed);
+        assert!(split_glb_flags(&args(&["--vista="])).is_err());
+        assert!(split_glb_flags(&args(&["--vista"])).is_err());
+        assert!(split_glb_flags(&args(&["--vista=otra"])).is_err());
+        assert!(split_glb_flags(&args(&["--vista=detallada", "--vista=simplificada"])).is_err());
+        assert!(split_glb_flags(&args(&["--otra"])).is_err());
+    }
+
+    fn carro_glb(cabina_alta: f32) -> Vec<u8> {
+        super::scene::glb::write_test_glb(
+            &[
+                ([-2.0, 0.0, -1.0], [2.0, 0.6, 1.0]),
+                ([-1.0, 0.6, -0.8], [1.0, cabina_alta, 0.8]),
+            ],
+            &[[0.0; 3], [0.0; 3]],
+            &|_| {},
+        )
+    }
+
+    const CARRO_JSON: &str = r#"{
+      "id": "carro",
+      "shape": { "glb": { "path": "carro.glb", "fallback_size": [2.4, 1.4, 1.6] } },
+      "position": [-11, 0, 0],
+      "anchor": "bottom"
+    }"#;
+
+    /// SAI-026: la ruta del `.glb` se resuelve junto a la declaración
+    /// (el cwd del proceso de pruebas no es ese directorio), la
+    /// simplificada no toca el recurso y lo corrupto nombra al sujeto.
+    #[test]
+    fn run_glb_resuelve_junto_a_la_declaracion_y_localiza_errores() {
+        let dir = std::env::temp_dir().join(format!("saiakera-sai026-glb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let glb = dir.join("carro.glb");
+        let decl = dir.join("sujeto.json");
+        std::fs::write(&glb, carro_glb(1.0)).unwrap();
+        std::fs::write(&decl, CARRO_JSON).unwrap();
+
+        let detallada = run_glb(&decl, super::scene::SubjectView::Detailed).unwrap();
+        assert_eq!(detallada.id, "carro");
+        assert_eq!(detallada.primitives.len(), 2);
+        let recurso = detallada
+            .resource
+            .as_ref()
+            .expect("vista detallada con recurso");
+        assert_eq!(recurso.path, "carro.glb");
+        for (got, want) in detallada.world_min.iter().zip([-12.2, 0.0, -0.8]) {
+            assert!((got - want).abs() < 1e-4, "world_min {got} lejos de {want}");
+        }
+        for (got, want) in detallada.world_max.iter().zip([-9.8, 1.4, 0.8]) {
+            assert!((got - want).abs() < 1e-4, "world_max {got} lejos de {want}");
+        }
+
+        let simple = run_glb(&decl, super::scene::SubjectView::Simplified).unwrap();
+        assert_eq!(simple.position, detallada.position);
+        assert_eq!(simple.rotation, detallada.rotation);
+        assert_eq!(simple.primitives.len(), 1);
+        assert!(simple.resource.is_none());
+
+        // Mismo nombre, bytes nuevos: otra huella.
+        std::fs::write(&glb, carro_glb(1.6)).unwrap();
+        let variante = run_glb(&decl, super::scene::SubjectView::Detailed).unwrap();
+        assert_ne!(variante.fingerprint, detallada.fingerprint);
+        assert_ne!(variante.resource.expect("recurso").hash, recurso.hash);
+
+        // Corrupto: error localizado con el sujeto y sin medida; la
+        // simplificada ni siquiera abre el recurso.
+        std::fs::write(&glb, b"basura no glb").unwrap();
+        let err = run_glb(&decl, super::scene::SubjectView::Detailed).unwrap_err();
+        let texto = err.to_string();
+        assert!(texto.contains("carro"), "{texto}");
+        assert!(texto.contains("glb_corrupt"), "{texto}");
+        assert!(run_glb(&decl, super::scene::SubjectView::Simplified).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-026: un sujeto caja mide en ambas vistas sin recurso.
+    #[test]
+    fn run_glb_sujeto_caja_en_ambas_vistas() {
+        let dir = std::env::temp_dir().join(format!("saiakera-sai026-box-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let decl: PathBuf = dir.join("caja.json");
+        std::fs::write(
+            &decl,
+            r#"{ "id": "carro", "shape": { "box": { "size": [2.4, 1.4, 1.6] } },
+                 "position": [-11, 0, 0], "anchor": "bottom" }"#,
+        )
+        .unwrap();
+        for view in [
+            super::scene::SubjectView::Detailed,
+            super::scene::SubjectView::Simplified,
+        ] {
+            let m = run_glb(&decl, view).unwrap();
+            assert_eq!(m.primitives.len(), 1);
+            assert!(m.resource.is_none());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
