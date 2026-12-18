@@ -1,5 +1,15 @@
 # 02 — Tiempo y perspectiva
 
+**Duración orientativa:** 30 min
+
+## Objetivos de aprendizaje
+Al terminar podrás explicar la técnica, modificar una entrada JSON y justificar el resultado con evidencia.
+
+## Conceptos previos
+Un fotograma es una muestra temporal. A 24 FPS, 48 fotogramas equivalen a dos segundos. world_origin indica dónde comienza la acción de cada plano.
+
+## Laboratorio guiado
+
 Compara world_origin 48 frente a 24: repetición temporal deliberada, no cámara lenta continua. El travelling es recto, no una órbita. No hay animación humana ni bullet time certificado.
 
 Desde la raíz del repositorio, usa destinos nuevos:
@@ -10,3 +20,16 @@ saiakera modules docs/examples/action-cinema/02-time-study/solution.json --rehea
 ```
 
 Abre ambos vídeos y sus manifiestos. Si falla la validación, consulta help y schema; conserva el error. Estas escenas son candidatas no ejecutadas. Pista: cambia una sola variable cada vez. Reto: Identifica el salto temporal y explica cuándo sería un recurso expresivo.
+
+## Práctica autónoma
+Compara los orígenes 48 y 24. Dibuja la correspondencia entre montaje y mundo; después cambia únicamente el travelling.
+
+## Evaluación formativa
+Explica por qué repetir tiempo no equivale a ralentizarlo.
+
+Registra predicción, cambio realizado, comando, resultado observado y conclusión. Si el motor no ejecuta la escena, marca NOT_RUN o FAIL según corresponda; no inventes una evidencia.
+
+## Pistas y solución
+Primero revisa los nombres de campos y la ayuda del motor. Después compara starter.json y solution.json. La solución es candidata, no un resultado certificado.
+
+[Volver al índice](../README.md)
