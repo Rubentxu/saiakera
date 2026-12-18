@@ -594,7 +594,7 @@
         "description": "Cámara de la vista previa.",
         "properties": {
           "eye": {
-            "description": "Posición de la cámara en metros.",
+            "description": "Posición de la cámara en metros. En travelling y seguimiento es el\nextremo inicial, en `u = 0`.",
             "items": {
               "format": "float",
               "type": "number"
@@ -602,6 +602,19 @@
             "maxItems": 3,
             "minItems": 3,
             "type": "array"
+          },
+          "eye_end": {
+            "description": "Extremo final del ojo, en `u = 1`. Solo con `modo` travelling o\nseguimiento; en fija sobra y se rechaza.",
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "fov_deg": {
             "default": 38.0,
@@ -609,8 +622,13 @@
             "format": "float",
             "type": "number"
           },
+          "modo": {
+            "$ref": "#/$defs/ModoCamara",
+            "default": "fija",
+            "description": "Movimiento de la cámara; por defecto, fija."
+          },
           "target": {
-            "description": "Punto que mira la cámara, en metros.",
+            "description": "Punto que mira la cámara, en metros. Objetivo por punto: manda si\nno se declara `target_actor`.",
             "items": {
               "format": "float",
               "type": "number"
@@ -619,8 +637,15 @@
             "minItems": 3,
             "type": "array"
           },
+          "target_actor": {
+            "description": "Actor objetivo: instancia cuya posición en el mundo es el objetivo.\nPrevalece sobre `target` cuando se declara.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "up": {
-            "description": "Eje vertical de la cámara; por defecto, el eje Y del mundo.",
+            "description": "Eje vertical de la cámara; por defecto, el eje Y del mundo. Si es\nparalelo a la mirada se aplica la reserva documentada de\n[`Camara::nueva`] y el informe la señala.",
             "items": {
               "format": "float",
               "type": "number"
@@ -711,6 +736,26 @@
           "position"
         ],
         "type": "object"
+      },
+      "ModoCamara": {
+        "description": "Movimiento de la cámara en el ensayo (SAI-013). Solo estos tres, sobre\ncuerpos rígidos: la declaración no anima el mundo, solo elige de dónde\nse mira al muestrear el instante `u` con [`camara_en`].",
+        "oneOf": [
+          {
+            "const": "fija",
+            "description": "La cámara no se mueve: `eye` y el objetivo constantes.",
+            "type": "string"
+          },
+          {
+            "const": "travelling",
+            "description": "El ojo viaja de `eye` a `eye_end` con objetivo constante (punto o actor).",
+            "type": "string"
+          },
+          {
+            "const": "seguimiento",
+            "description": "El ojo viaja de `eye` a `eye_end` mirando siempre al actor objetivo.\nExige `target_actor`.",
+            "type": "string"
+          }
+        ]
       },
       "Road": {
         "additionalProperties": false,
