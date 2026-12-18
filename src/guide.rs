@@ -6,10 +6,11 @@
 //! un manifiesto existentes. Las medidas del manifiesto (cortes) proceden
 //! de la geometría previa al códec (`film::query`); nunca del vídeo
 //! decodificado, que solo sirve para comparar píxeles con tolerancia.
-use crate::film::{Film, Placement};
+use crate::film::{Film, FrameRate, Placement};
 use crate::planner::{Brief, Patch};
 use crate::render;
 use crate::scene::{H, Layout, View, W};
+use crate::sonido;
 use serde::Serialize;
 use std::error::Error;
 use std::fmt;
@@ -113,6 +114,9 @@ pub struct GuideReport {
     pub duration_seconds: f64,
     /// Planos de la secuencia, en orden de salida.
     pub shots: Vec<ManifestShot>,
+    /// Ruta de la pista guía publicada; ausente sin `--sonido`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<String>,
 }
 
 /// Un plano de la secuencia en el manifiesto.
@@ -191,6 +195,34 @@ struct Manifest {
     frame_attribution: Vec<FrameAttribution>,
     cuts: Vec<ManifestCut>,
     measurement_note: &'static str,
+    /// Pista guía hermana; ausente sin `--sonido` (manifiesto v1 intacto).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sound: Option<ManifestSound>,
+}
+
+/// Pista guía PCM publicada junto al MP4 (SAI-015, `--sonido`).
+#[derive(Clone, Debug, Serialize)]
+struct ManifestSound {
+    /// Nombre del fichero WAV hermano.
+    track: String,
+    /// Muestras por segundo.
+    sample_rate: u32,
+    /// Canales.
+    channels: u16,
+    /// Bits por muestra.
+    bits_per_sample: u16,
+    /// Muestras por canal de la pista completa.
+    samples_per_channel: u64,
+    /// Política de redondeo fotograma → muestra.
+    rounding_policy: &'static str,
+    /// Eventos: marca en fotograma de montaje y su muestra de onset.
+    events: Vec<ManifestSoundEvent>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct ManifestSoundEvent {
+    frame: u32,
+    sample: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -294,10 +326,56 @@ impl Source {
         }
         Ok(cuts)
     }
+    /// Tasa, fotogramas y marcas para la pista guía (SAI-015). Una
+    /// película usa su tasa racional exacta y, sin fichero, sus cortes;
+    /// una escena v1 usa su `fps` entero y sin fichero no trae marcas.
+    fn sound_source(
+        &self,
+        marks_path: Option<&Path>,
+    ) -> Result<(FrameRate, u32, Vec<u32>), GuideError> {
+        match self {
+            Source::Film(film) => {
+                let marks = match marks_path {
+                    Some(path) => {
+                        sonido::parse_marks_file(path, film.frames()).map_err(sound_err)?
+                    }
+                    None => sonido::cuts_marks(film),
+                };
+                Ok((film.rate(), film.frames(), marks))
+            }
+            Source::Brief { brief, .. } => {
+                let frames = u32::from(brief.frames);
+                let marks = match marks_path {
+                    Some(path) => sonido::parse_marks_file(path, frames).map_err(sound_err)?,
+                    None => Vec::new(),
+                };
+                Ok((
+                    FrameRate {
+                        numerator: u32::from(brief.fps.max(1)),
+                        denominator: 1,
+                    },
+                    frames,
+                    marks,
+                ))
+            }
+        }
+    }
 }
 
 fn film_err(e: crate::film::FilmError) -> GuideError {
     GuideError::new(e.code, e.message)
+}
+
+fn sound_err(e: sonido::SoundError) -> GuideError {
+    GuideError::new(e.code, e.message)
+}
+
+/// Pista hermana de la guía: `guia.mp4` → `guia.sound.wav`.
+fn sound_path_for(dest: &Path) -> PathBuf {
+    match dest.file_stem().and_then(|s| s.to_str()) {
+        Some(stem) => dest.with_file_name(format!("{stem}.sound.wav")),
+        None => dest.with_extension("sound.wav"),
+    }
 }
 
 /// Vista de un fotograma del montaje. Replica `Film::view_of` con la API
@@ -482,6 +560,12 @@ fn remove_quiet(path: &Path) {
     let _ = fs::remove_file(path);
 }
 
+fn remove_quiet_opt(path: &Option<PathBuf>) {
+    if let Some(path) = path {
+        remove_quiet(path);
+    }
+}
+
 /// Codifica la secuencia en el temporal. Devuelve la correspondencia solo
 /// si el codificador cierra sin error tras recibir todos los fotogramas.
 fn encode(
@@ -614,6 +698,12 @@ fn codec_info() -> CodecInfo {
     }
 }
 
+/// Petición opcional de pista guía hermana (SAI-015, `--sonido`).
+pub struct SoundRequest {
+    /// Fichero JSON de marcas; sin él mandan los cortes del montaje.
+    pub marks: Option<PathBuf>,
+}
+
 /// Genera la guía MP4 de `source` en `dest` y su manifiesto
 /// (`<dest sin .mp4>.manifest.json`). Nunca sobrescribe destinos ni
 /// manifiestos existentes; ante cualquier fallo no publica nada.
@@ -621,10 +711,33 @@ pub fn run(source_path: &str, dest: &str, patch: Option<&str>) -> Result<GuideRe
     run_with_program(source_path, dest, patch, Path::new("ffmpeg"))
 }
 
+/// Como [`run`], con la petición opcional de sonido. Sin petición la
+/// guía es la de siempre: MP4 sin audio (la pista `-an` no cambia) y
+/// manifiesto sin campo de sonido. Con petición se publica además la
+/// pista WAV hermana `<guía>.sound.wav`, nunca muxada en el MP4.
+pub fn run_with_sound(
+    source_path: &str,
+    dest: &str,
+    patch: Option<&str>,
+    sound: Option<&SoundRequest>,
+) -> Result<GuideReport, GuideError> {
+    run_impl(source_path, dest, patch, sound, Path::new("ffmpeg"))
+}
+
 fn run_with_program(
     source_path: &str,
     dest: &str,
     patch: Option<&str>,
+    program: &Path,
+) -> Result<GuideReport, GuideError> {
+    run_impl(source_path, dest, patch, None, program)
+}
+
+fn run_impl(
+    source_path: &str,
+    dest: &str,
+    patch: Option<&str>,
+    sound: Option<&SoundRequest>,
     program: &Path,
 ) -> Result<GuideReport, GuideError> {
     let dest_path = Path::new(dest);
@@ -642,12 +755,83 @@ fn run_with_program(
             format!("El manifiesto ya existe: {}", manifest_path.display()),
         ));
     }
+    let sound_path = sound.map(|_| sound_path_for(dest_path));
+    if let Some(path) = &sound_path
+        && path.exists()
+    {
+        return Err(GuideError::new(
+            DESTINATION_EXISTS,
+            format!("La pista de sonido ya existe: {}", path.display()),
+        ));
+    }
     let source = load_source(source_path, patch)?;
-    let temp_video = reserve_temp(dest_path, ".mp4.part")?;
+    // La pista hermana se escribe y valida antes de codificar: una marca
+    // fuera de rango aborta sin gastar la codificación ni publicar nada.
+    let mut temp_sound: Option<PathBuf> = None;
+    let mut manifest_sound: Option<ManifestSound> = None;
+    if let Some(request) = sound {
+        let (rate, sound_frames, marks) = source.sound_source(request.marks.as_deref())?;
+        let temp = reserve_temp(dest_path, ".sound.wav.part")?;
+        let written = (|| -> Result<(u64, Vec<sonido::ResolvedMark>), GuideError> {
+            let mut file = fs::File::create(&temp).map_err(|e| {
+                GuideError::new(
+                    IO_ERROR,
+                    format!("No se puede crear el temporal de sonido: {e}"),
+                )
+            })?;
+            let outcome =
+                sonido::write_wav(&mut file, rate, sound_frames, &marks).map_err(sound_err);
+            let synced = file.sync_all().map_err(|e| {
+                GuideError::new(
+                    IO_ERROR,
+                    format!("No se puede cerrar la pista de sonido: {e}"),
+                )
+            });
+            match (outcome, synced) {
+                (Ok(pair), Ok(())) => Ok(pair),
+                (Err(e), _) => Err(e),
+                (Ok(_), Err(e)) => Err(e),
+            }
+        })();
+        match written {
+            Ok((total, resolved)) => {
+                temp_sound = Some(temp);
+                manifest_sound = Some(ManifestSound {
+                    track: sound_path_for(dest_path)
+                        .file_name()
+                        .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                    sample_rate: sonido::SAMPLE_RATE,
+                    channels: sonido::CHANNELS,
+                    bits_per_sample: sonido::BITS_PER_SAMPLE,
+                    samples_per_channel: total,
+                    rounding_policy: sonido::ROUNDING_POLICY,
+                    events: resolved
+                        .iter()
+                        .map(|mark| ManifestSoundEvent {
+                            frame: mark.frame,
+                            sample: mark.sample,
+                        })
+                        .collect(),
+                });
+            }
+            Err(e) => {
+                remove_quiet(&temp);
+                return Err(e);
+            }
+        }
+    }
+    let temp_video = match reserve_temp(dest_path, ".mp4.part") {
+        Ok(p) => p,
+        Err(e) => {
+            remove_quiet_opt(&temp_sound);
+            return Err(e);
+        }
+    };
     let attribution = match encode(&source, &temp_video, program) {
         Ok(a) => a,
         Err(e) => {
             remove_quiet(&temp_video);
+            remove_quiet_opt(&temp_sound);
             return Err(e);
         }
     };
@@ -668,11 +852,13 @@ fn run_with_program(
         cuts: Vec::new(),
         measurement_note: "Las medidas de los cortes proceden de la geometría \
             previa al códec; el vídeo decodificado no se usa para medir",
+        sound: manifest_sound.clone(),
     };
     let manifest = match source.cuts() {
         Ok(cuts) => Manifest { cuts, ..manifest },
         Err(e) => {
             remove_quiet(&temp_video);
+            remove_quiet_opt(&temp_sound);
             return Err(e);
         }
     };
@@ -680,6 +866,7 @@ fn run_with_program(
         Ok(p) => p,
         Err(e) => {
             remove_quiet(&temp_video);
+            remove_quiet_opt(&temp_sound);
             return Err(e);
         }
     };
@@ -704,11 +891,13 @@ fn run_with_program(
     if let Err(e) = written {
         remove_quiet(&temp_video);
         remove_quiet(&temp_manifest);
+        remove_quiet_opt(&temp_sound);
         return Err(e);
     }
     if let Err(e) = publish(&temp_video, dest_path) {
         remove_quiet(&temp_video);
         remove_quiet(&temp_manifest);
+        remove_quiet_opt(&temp_sound);
         return Err(e);
     }
     if let Err(e) = publish(&temp_manifest, &manifest_path) {
@@ -717,6 +906,19 @@ fn run_with_program(
         remove_quiet(dest_path);
         remove_quiet(&temp_video);
         remove_quiet(&temp_manifest);
+        remove_quiet_opt(&temp_sound);
+        return Err(e);
+    }
+    if let (Some(temp), Some(dest_sound)) = (&temp_sound, &sound_path)
+        && let Err(e) = publish(temp, dest_sound)
+    {
+        // Guía y manifiesto ya están publicados pero la pista no:
+        // retirar ambos para no anunciar un resultado a medias.
+        remove_quiet(dest_path);
+        remove_quiet(&manifest_path);
+        remove_quiet(&temp_video);
+        remove_quiet(&temp_manifest);
+        remove_quiet_opt(&temp_sound);
         return Err(e);
     }
     Ok(GuideReport {
@@ -731,6 +933,7 @@ fn run_with_program(
         height: H,
         duration_seconds: f64::from(frames) / f64::from(fps),
         shots: source.shots(),
+        sound: sound_path.as_ref().map(|path| path.display().to_string()),
     })
 }
 
@@ -941,6 +1144,74 @@ mod tests {
                 "F{frame} PSNR {psnr} < {TOLERANCE_MIN_PSNR_DB}"
             );
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-015: sin petición no hay pista ni campo de sonido; con
+    /// `SoundRequest` se publica el WAV hermano; una marca fuera de
+    /// rango aborta sin publicar nada. Codificador stub que traga la
+    /// entrada y sale bien, para no depender de FFmpeg aquí.
+    #[cfg(unix)]
+    #[test]
+    fn sonido_opcional_solo_con_peticion() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmpdir("sonido");
+        let stub = dir.join("ffmpeg-stub");
+        fs::write(&stub, "#!/bin/sh\ncat >/dev/null\nexit 0\n").unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let dest = dir.join("sin.mp4");
+        let report = run_impl(
+            "examples/two-views.json",
+            dest.to_str().unwrap(),
+            None,
+            None,
+            &stub,
+        )
+        .unwrap();
+        assert_eq!(report.sound, None);
+        assert!(!dir.join("sin.sound.wav").exists());
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&report.manifest).unwrap()).unwrap();
+        assert!(manifest.get("sound").is_none());
+
+        let marks = dir.join("marcas.json");
+        fs::write(&marks, "[120]").unwrap();
+        let dest = dir.join("fuera.mp4");
+        let err = run_impl(
+            "examples/two-views.json",
+            dest.to_str().unwrap(),
+            None,
+            Some(&SoundRequest {
+                marks: Some(marks.clone()),
+            }),
+            &stub,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, sonido::MARK_OUT_OF_RANGE, "{err}");
+        assert!(!dest.exists());
+        assert!(!dir.join("fuera.sound.wav").exists());
+        assert!(!dir.join("fuera.manifest.json").exists());
+
+        let dest = dir.join("con.mp4");
+        let report = run_impl(
+            "examples/two-views.json",
+            dest.to_str().unwrap(),
+            None,
+            Some(&SoundRequest { marks: None }),
+            &stub,
+        )
+        .unwrap();
+        let sound = report.sound.clone().unwrap();
+        assert!(Path::new(&sound).exists());
+        let bytes = fs::read(&sound).unwrap();
+        assert_eq!(bytes.len(), 44 + 240_000 * 4);
+        assert_eq!(&bytes[36..40], b"data");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&report.manifest).unwrap()).unwrap();
+        assert_eq!(manifest["sound"]["samples_per_channel"], 240_000);
+        assert_eq!(manifest["sound"]["events"][0]["frame"], 60);
+        assert_eq!(manifest["sound"]["events"][0]["sample"], 120_000);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -10,6 +10,7 @@ mod modulos;
 mod planner;
 mod render;
 mod scene;
+mod sonido;
 #[cfg(test)]
 mod tests;
 mod tomas;
@@ -90,6 +91,54 @@ fn split_store(args: &[String]) -> Result<(PathBuf, Vec<String>), Box<dyn Error>
         store.unwrap_or_else(|| PathBuf::from(DEFAULT_STORE_DIR)),
         positional,
     ))
+}
+
+/// Separa `--sonido` y `--marcas` / `--marcas=RUTA` de los posicionales
+/// de `sonido` y `guide` (SAI-015). Sin `--sonido`, `guide` no publica
+/// pista alguna y su salida es la habitual sin audio; `--marcas` exige
+/// `--sonido` en `guide` y en `sonido` manda por sí sola.
+type SoundSplit = (bool, Option<PathBuf>, Vec<String>);
+
+fn split_sound(args: &[String], allow_sonido: bool) -> Result<SoundSplit, Box<dyn Error>> {
+    let mut sonido_flag = false;
+    let mut marks: Option<PathBuf> = None;
+    let mut positional: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "--sonido" {
+            if !allow_sonido {
+                return Err("La opción --sonido no aplica a este comando".into());
+            }
+            if sonido_flag {
+                return Err("La opción --sonido solo puede aparecer una vez".into());
+            }
+            sonido_flag = true;
+        } else if arg == "--marcas" {
+            if marks.is_some() {
+                return Err("La opción --marcas solo puede aparecer una vez".into());
+            }
+            index += 1;
+            let value = args
+                .get(index)
+                .ok_or("Falta la ruta en --marcas".to_string())?;
+            marks = Some(PathBuf::from(value));
+        } else if let Some(value) = arg.strip_prefix("--marcas=") {
+            if marks.is_some() {
+                return Err("La opción --marcas solo puede aparecer una vez".into());
+            }
+            if value.is_empty() {
+                return Err("Falta la ruta en --marcas=RUTA".into());
+            }
+            marks = Some(PathBuf::from(value));
+        } else if arg.starts_with("--") {
+            return Err(format!("Opción no reconocida: {arg}").into());
+        } else {
+            positional.push(arg.clone());
+        }
+        index += 1;
+    }
+    Ok((sonido_flag, marks, positional))
 }
 
 /// Intención declarada de una nota del director (SAI-020).
@@ -747,7 +796,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "help" | "--help" | "-h") {
         println!(
-            "saiakera schema | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] | note PELICULA NOTA [--recorded=R] [--budget=N]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe."
+            "saiakera schema | inspect ESCENA [--cache[=DIR]] | plan ESCENA [--cache[=DIR]] | check ESCENA PARCHE [--cache[=DIR]] | diagnose ESCENA [PARCHE] [F] | still ESCENA F [PARCHE] | rgb ESCENA [PARCHE] | lab ESCENA INFORME.html | film ESCENA | frame ESCENA F | repair PELICULA PLANO FINES | check-film PELICULA PARCHE PLANO FINES | accept PELICULA PARCHE PLANO FINES [--store[=DIR]] | takes PELICULA [--store[=DIR]] | open-take PELICULA TOMA [--store[=DIR]] | select PELICULA TOMA|--original [--store[=DIR]] | guide ESCENA DESTINO.mp4 [PARCHE] [--sonido] [--marcas=RUTA] | sonido PELICULA DESTINO.wav [--marcas=RUTA] | modulos ESCENA [--preview RUTA] [--move ID=DX,DY,DZ] [--vista=neutra|noche-azul] [--niebla=0..1] [--ambar=R,G,B] [--semilla=N] [--instante=S] [--agua-simple] [--legibilidad] [--fotograma=N] | note PELICULA NOTA [--recorded=R] [--budget=N]\n--cache activa la caché local de medidas en inspect, plan y check; sin valor usa .saiakera-cache en el directorio actual y sin la opción no hay caché. diagnose y film no la admiten en este incremento.\n--store fija el almacén local de tomas de accept, takes, open-take y select; sin valor usa .saiakera-takes en el directorio actual. accept vuelve durable una propuesta ya comprobada con check-film (0 si se guarda o si ya estaba guardada, 1 si se rechaza sin tocar el almacén); el documento original nunca se escribe. open-take devuelve 0 solo si la comprobación guardada se reproduce, y 2 si ya no.\nnote PELICULA NOTA [--recorded=R] [--budget=N] transforma una nota del director en datos y devuelve opciones acotadas verificadas con check-film (0 si hay opciones o una propuesta registrada pasa, 2 si no hay opciones, si la nota exige mover el instante bloqueado —pide una decisión editorial sin emitir parche— o si el bucle se detiene por repetición o presupuesto, 1 si la nota o las respuestas no cumplen el contrato). --recorded repite propuestas registradas de un fichero local, sin red ni agente; la película nunca se escribe.\nsonido PELICULA DESTINO.wav [--marcas=RUTA] publica una pista guía WAV PCM s16le a 48 kHz estéreo con un pulso de 20 ms en cada marca; sin --marcas las marcas son los cortes (inicios de plano salvo el primero) y con --marcas mandan los fotogramas del reloj de montaje de un JSON [576, 720] o {{\"marks\": [576, 720]}}, validados contra la duración. El onset de cada fotograma es round-half-even exacto (sin flotantes ni acumulación) de fotograma*48000*tasa inversa: a 24 fps, F576→1152000 y F720→1440000. guide admite [--sonido] [--marcas=RUTA] y publica además <guía>.sound.wav junto al MP4, nunca muxado dentro (un AAC desplazaría el onset); sin --sonido la guía es la de siempre, sin audio ni pista, y --marcas sin --sonido se rechaza."
         );
         return Ok(true);
     }
@@ -760,10 +809,35 @@ fn run() -> Result<bool, Box<dyn Error>> {
         return Ok(true);
     }
     if command == "guide" {
-        if !(3..=4).contains(&args.len()) {
+        let (sound, marks, pos) = split_sound(&args[1..], true)?;
+        if !(2..=3).contains(&pos.len()) {
             return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
         }
-        let report = guide::run(&args[1], &args[2], args.get(3).map(String::as_str))?;
+        if marks.is_some() && !sound {
+            return Err(
+                "--marcas solo tiene efecto con --sonido en guide; sin --sonido la guía no lleva pista"
+                    .into(),
+            );
+        }
+        let request = sound.then_some(guide::SoundRequest { marks });
+        let report = match &request {
+            Some(request) => guide::run_with_sound(
+                &pos[0],
+                &pos[1],
+                pos.get(2).map(String::as_str),
+                Some(request),
+            )?,
+            None => guide::run(&pos[0], &pos[1], pos.get(2).map(String::as_str))?,
+        };
+        emit(&report)?;
+        return Ok(true);
+    }
+    if command == "sonido" {
+        let (_, marks, pos) = split_sound(&args[1..], false)?;
+        if pos.len() != 2 {
+            return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
+        }
+        let report = sonido::run(&pos[0], &pos[1], marks.as_deref())?;
         emit(&report)?;
         return Ok(true);
     }
@@ -966,9 +1040,12 @@ fn main() -> std::process::ExitCode {
                         Some(m) => json!(m),
                         None => match e.downcast_ref::<guide::GuideError>() {
                             Some(g) => json!(g),
-                            None => match e.downcast_ref::<tomas::TomasError>() {
-                                Some(t) => json!(t),
-                                None => json!({"error": e.to_string()}),
+                            None => match e.downcast_ref::<sonido::SoundError>() {
+                                Some(s) => json!(s),
+                                None => match e.downcast_ref::<tomas::TomasError>() {
+                                    Some(t) => json!(t),
+                                    None => json!({"error": e.to_string()}),
+                                },
                             },
                         },
                     },
@@ -1133,5 +1210,48 @@ mod note_tests {
             Some("end_not_authorized")
         );
         assert_eq!(report.attempts[0].check_passed, None);
+    }
+}
+
+#[cfg(test)]
+mod sound_wiring_tests {
+    use super::split_sound;
+    use std::path::PathBuf;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// SAI-015: las opciones de sonido se separan de los posicionales
+    /// en cualquier posición y no admiten duplicados ni huérfanas.
+    #[test]
+    fn split_sound_separa_banderas_y_posicionales() {
+        let (sound, marks, pos) = split_sound(
+            &args(&["escena.json", "guia.mp4", "--sonido", "--marcas=m.json"]),
+            true,
+        )
+        .unwrap();
+        assert!(sound);
+        assert_eq!(marks, Some(PathBuf::from("m.json")));
+        assert_eq!(pos, args(&["escena.json", "guia.mp4"]));
+        let (sound, marks, pos) = split_sound(
+            &args(&["--marcas", "m.json", "pelicula.json", "pista.wav"]),
+            false,
+        )
+        .unwrap();
+        assert!(!sound);
+        assert_eq!(marks, Some(PathBuf::from("m.json")));
+        assert_eq!(pos, args(&["pelicula.json", "pista.wav"]));
+        // guide sin banderas conserva sus posicionales de siempre.
+        let (sound, marks, pos) =
+            split_sound(&args(&["escena.json", "guia.mp4", "parche.json"]), true).unwrap();
+        assert!(!sound);
+        assert_eq!(marks, None);
+        assert_eq!(pos, args(&["escena.json", "guia.mp4", "parche.json"]));
+        assert!(split_sound(&args(&["--sonido"]), false).is_err());
+        assert!(split_sound(&args(&["--sonido", "--sonido"]), true).is_err());
+        assert!(split_sound(&args(&["--marcas"]), true).is_err());
+        assert!(split_sound(&args(&["--marcas="]), true).is_err());
+        assert!(split_sound(&args(&["--otra"]), true).is_err());
     }
 }
