@@ -1,12 +1,12 @@
-//! Geometría de puerto v1. El mismo rayo determina el color y la evidencia.
+//! Puerto v1 geometry. The same ray determines color and evidence.
 //!
-//! SAI-026: además de la escena v1, este módulo declara el sujeto
-//! medible (`Subject`) que puede sustituir su caja por un GLB local sin
-//! cambiar de identidad (ver [`Subject`]).
+//! SAI-026: besides the v1 scene, this module declares the measurable
+//! subject (`Subject`) that can substitute its box with a local GLB without
+//! changing identity (see [`Subject`]).
 use glam::{Quat, Vec3, vec3};
 
-// `src/glb.rs` cuelga de aquí para no tocar el cableado de `main.rs` en
-// esta ola; la integración lo moverá al `mod` raíz cuando corresponda.
+// `src/glb.rs` hangs from here so as not to touch `main.rs` wiring in
+// this wave; integration will move it to the root `mod` when due.
 #[path = "glb.rs"]
 #[allow(dead_code)]
 pub mod glb;
@@ -16,8 +16,8 @@ const R: f32 = 1.21;
 const LO: Vec3 = vec3(-0.99, -0.1, 2.50);
 const HI: Vec3 = vec3(0.99, 6.4, 3.35);
 
-/// Primitivas opacas del plano. Ninguna lleva cableado su lugar en el
-/// espacio: lo decide la distancia de cada impacto a lo largo del rayo.
+/// Opaque primitives of the shot. None carries its place in space wired:
+/// each impact's distance along the ray decides it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
     Pier,
@@ -25,14 +25,14 @@ pub enum Surface {
 }
 
 impl Surface {
-    /// Identificador estable en el informe.
+    /// Stable identifier in the report.
     pub fn id(self) -> &'static str {
         match self {
             Surface::Pier => "pier",
             Surface::Drone => "drone",
         }
     }
-    /// Posición estable para acumular recuentos por primitiva.
+    /// Stable position to accumulate counts per primitive.
     pub fn index(self) -> usize {
         match self {
             Surface::Pier => 0,
@@ -41,21 +41,21 @@ impl Surface {
     }
 }
 
-/// Disposición de las dos primitivas opacas del plano, en metros.
+/// Arrangement of the shot's two opaque primitives, in meters.
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
-    /// Esquina inferior del pilar.
+    /// Lower corner of the pillar.
     pub pier_lo: Vec3,
-    /// Esquina superior del pilar.
+    /// Upper corner of the pillar.
     pub pier_hi: Vec3,
-    /// Centro de la esfera en reposo.
+    /// Center of the sphere at rest.
     pub drone: Vec3,
-    /// Radio de la esfera.
+    /// Radius of the sphere.
     pub radius: f32,
 }
 
 impl Layout {
-    /// Disposición del plano Puerto: el pilar corta la línea de visión.
+    /// Puerto shot arrangement: the pillar cuts the line of sight.
     pub fn puerto() -> Self {
         Self {
             pier_lo: LO,
@@ -81,8 +81,8 @@ pub struct Sample {
     pub pier_t: Option<f32>,
 }
 impl Sample {
-    /// Primitiva opaca más cercana a lo largo del rayo.
-    /// Empate: el pilar gana siempre, de forma explícita y sin excepción.
+    /// Closest opaque primitive along the ray.
+    /// Tie: the pillar always wins, explicitly and without exception.
     pub fn nearest(&self) -> Option<(Surface, f32)> {
         match (self.drone_t, self.pier_t) {
             (None, None) => None,
@@ -95,7 +95,7 @@ impl Sample {
             }),
         }
     }
-    /// Primitiva que tapa al sujeto en este rayo, si alguna lo tapa.
+    /// Primitive covering the subject on this ray, if any covers it.
     pub fn occluder(&self) -> Option<(Surface, f32)> {
         match (self.nearest(), self.drone_t) {
             (Some((Surface::Drone, _)), _) => None,
@@ -103,14 +103,14 @@ impl Sample {
             _ => None,
         }
     }
-    /// El sujeto es el objeto más cercano del rayo.
+    /// The subject is the ray's closest object.
     pub fn visible(&self) -> bool {
         matches!(self.nearest(), Some((Surface::Drone, _)))
     }
 }
-/// Índice de fotograma aceptado por la vista. La superficie v1 de la
-/// escena (`Brief`) sigue en `u16`; el montaje y el reloj trabajan en
-/// `u32` y comparten este constructor sin cambiar sus llamadas.
+/// Frame index accepted by the view. The v1 scene surface (`Brief`) stays
+/// in `u16`; the assembly and the clock work in `u32` and share this
+/// constructor without changing their calls.
 pub trait FrameIndex {
     fn frame_index(self) -> u32;
 }
@@ -130,21 +130,21 @@ impl FrameIndex for usize {
     }
 }
 
-/// Longitud en centímetros: la unidad declarada de la cámara v1
-/// (`camera_end_cm`, `end_cm`) y de la profundidad medida en el plano.
-/// En JSON v1 sigue siendo un entero de centímetros; este envoltorio
-/// es la costura con los metros del mundo (ver [`Meter`]).
+/// Length in centimeters: the declared unit of the v1 camera
+/// (`camera_end_cm`, `end_cm`) and of depth measured in the shot.
+/// In v1 JSON it stays an integer number of centimeters; this wrapper is
+/// the seam with the world's meters (see [`Meter`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Centimeter(pub u32);
 impl Centimeter {
-    /// Metros correspondientes: `cm × 0,01`, la conversión que la
-    /// vista v1 ya aplicaba al recorrido de la cámara.
+    /// Corresponding meters: `cm × 0.01`, the conversion the v1 view already
+    /// applied to the camera travel.
     pub fn to_meters(self) -> f32 {
         self.0 as f32 * 0.01
     }
-    /// Centímetros de unos metros: redondea al centímetro entero más
-    /// cercano y satura en cero por debajo (una longitud declarada no
-    /// es negativa; el molde de `f32` a `u32` ya satura en el techo).
+    /// Centimeters of some meters: rounds to the nearest whole centimeter and
+    /// saturates at zero below (a declared length is not negative; the `f32` to
+    /// `u32` cast already saturates at the ceiling).
     pub fn from_meters(meters: f32) -> Self {
         Self((meters * 100.0).round().max(0.0) as u32)
     }
@@ -160,17 +160,17 @@ impl From<Centimeter> for u32 {
     }
 }
 
-/// Longitud en metros: la unidad del mundo (posiciones, tamaños y
-/// el recorrido de la cámara ya resuelto a la vista).
+/// Length in meters: the world's unit (positions, sizes and the camera
+/// travel already resolved to the view).
 #[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
 pub struct Meter(pub f32);
 impl Meter {
-    /// Centímetros correspondientes, redondeados (ver
+    /// Corresponding centimeters, rounded (see [`Centimeter::from_meters`]).
     /// [`Centimeter::from_meters`]).
     pub fn to_centimeters(self) -> Centimeter {
         Centimeter::from_meters(self.0)
     }
-    /// Metros de unos centímetros declarados.
+    /// Meters of some declared centimeters.
     pub fn from_centimeters(cm: Centimeter) -> Self {
         Self(cm.to_meters())
     }
@@ -205,9 +205,9 @@ impl View {
             layout,
         )
     }
-    /// Vista con el instante ya resuelto al reloj exacto declarado por
-    /// el montaje: los segundos llegan reducidos de la fracción de
-    /// fotograma, sin pasar por la tasa entera de la superficie v1.
+    /// View with the instant already resolved to the exact clock declared by
+    /// the assembly: seconds arrive reduced from the frame fraction, without
+    /// going through the v1 surface's whole rate.
     pub fn with_layout_clock(
         frame: u32,
         count: u32,
@@ -236,11 +236,11 @@ impl View {
             up,
         }
     }
-    /// Proyección de un punto del mundo a píxeles del fotograma, con el
-    /// mismo origen que [`View::sample`]: (0, 0) es la esquina superior
-    /// izquierda y el centro cae en (W/2, H/2). Devuelve `None` si el punto
-    /// está tras la cámara; fuera del encuadre devuelve coordenadas fuera
-    /// de [0, W) × [0, H), para que quien llama decida si hay muestra.
+    /// Projection of a world point to frame pixels, with the same origin as
+    /// [`View::sample`]: (0, 0) is the upper-left corner and the center falls at
+    /// (W/2, H/2). Returns `None` if the point is behind the camera; outside the
+    /// frame it returns coordinates outside [0, W) × [0, H), so the caller decides
+    /// whether there is a sample.
     pub fn project(&self, point: Vec3) -> Option<(f32, f32)> {
         let v = point - self.eye;
         let depth = v.dot(self.forward);
@@ -252,10 +252,10 @@ impl View {
         let sy = v.dot(self.up.normalize()) / depth / k;
         Some(((sx + 1.0) * 0.5 * W as f32, (1.0 - sy) * 0.5 * H as f32))
     }
-    /// Disposición opaca con la que se construyó la vista: la misma
-    /// que [`View::sample`] usa para medir. Quien colorea un impacto
-    /// de esta vista deriva de aquí las cotas del pilar, sin repetir
-    /// las de [`Layout::puerto`] ni las de una disposición a medida.
+    /// Opaque arrangement the view was built with: the same one [`View::sample`]
+    /// uses to measure. Whoever colors an impact from this view derives the
+    /// pillar bounds from here, without repeating [`Layout::puerto`]'s nor a custom
+    /// arrangement's.
     pub fn layout(&self) -> Layout {
         self.layout
     }
@@ -279,8 +279,8 @@ impl View {
 }
 #[inline]
 pub fn hit_box(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> Option<f32> {
-    // Los rayos paralelos a un eje se desplazan una cantidad subpíxel
-    // para evitar 0/0 si el origen cae justo en una cara.
+    // Rays parallel to an axis shift by a subpixel amount so as to avoid 0/0 if
+    // the origin falls just on a face.
     let inv = d.signum() / d.abs().max(Vec3::splat(1e-12));
     let a = (lo - o) * inv;
     let b = (hi - o) * inv;
@@ -290,65 +290,65 @@ pub fn hit_box(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> Option<f32> {
 }
 
 // ---------------------------------------------------------------------
-// SAI-026: sujeto medible con sustitución GLB.
+// SAI-026: measurable subject with GLB substitution.
 //
-// Un `Subject` es la unidad que se mide como un solo sujeto: identidad,
-// pose (posición y rotación Euler XYZ en radianes), anclaje y forma.
-// La forma puede ser la caja histórica o un GLB local autocontenido
-// cuya envolvente se ajusta a la caja de reserva `fallback_size`.
+// A `Subject` is the unit measured as a single subject: identity, pose
+// (position and XYZ Euler rotation in radians), anchor and shape. The
+// shape can be the historical box or a self-contained local GLB whose
+// envelope fits the fallback box `fallback_size`.
 // ---------------------------------------------------------------------
 
-/// Forma declarada de un [`Subject`].
+/// Declared shape of a [`Subject`].
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[allow(dead_code)]
 pub enum SubjectShape {
-    /// Caja opaca de lados en metros, como la maqueta histórica.
+    /// Opaque box with sides in meters, like the historical mockup.
     Box {
-        /// Lados de la caja en [x, y, z], en metros.
+        /// Box sides in [x, y, z], in meters.
         size: [f32; 3],
     },
-    /// Recurso GLB local autocontenido que sustituye a la caja.
+    /// Self-contained local GLB resource substituting the box.
     Glb {
-        /// Ruta local del `.glb` (nunca una URI ni una descarga).
+        /// Local path of the `.glb` (never a URI nor a download).
         path: String,
-        /// Caja de reserva en metros: es la vista simplificada y el
-        /// tamaño físico que la envolvente del GLB conserva al
-        /// sustituirla (regla de ajuste en [`Subject::measure_with_glb`]).
+        /// Fallback box in meters: it is the simplified view and the physical size
+        /// the GLB envelope keeps when substituting it (fit rule in
+        /// [`Subject::measure_with_glb`]).
         fallback_size: [f32; 3],
     },
 }
 
-/// Punto del sujeto al que se ancla la pose declarada.
+/// Point of the subject the declared pose anchors to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Anchor {
-    /// El centro de la envolvente está en `position`.
+    /// The envelope center is at `position`.
     Center,
-    /// La base de la envolvente (XZ centrado, Y mínima) está en
-    /// `position`: el anclaje en la base del encargo para el carro.
+    /// The envelope base (XZ centered, minimum Y) is at `position`: the
+    /// base anchor of the commission for the cart.
     #[default]
     Bottom,
 }
 
-/// Vista con la que se mide un sujeto. Es un parámetro de medida, no
-/// de declaración: la misma declaración —recurso más caja de reserva—
-/// se recupera en detalle o simplificada sin editar el guion, y ambas
-/// comparten pose (posición, rotación y anclaje son los del sujeto).
+/// View a subject is measured with. It is a measurement parameter, not a
+/// declaration one: the same declaration —resource plus fallback box— is
+/// recovered detailed or simplified without editing the script, and both share
+/// pose (position, rotation and anchor are the subject's).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(dead_code)]
 pub enum SubjectView {
-    /// El recurso GLB tal cual, medido como sujeto único.
+    /// The GLB resource as is, measured as a single subject.
     #[default]
     Detailed,
-    /// La caja de reserva: la maqueta anterior, recuperable tal cual.
+    /// The fallback box: the previous mockup, recoverable as is.
     Simplified,
 }
 
 impl SubjectView {
-    /// Nombre estable de la vista en informes y huellas.
+    /// Stable name of the view in reports and hashes.
     #[allow(dead_code)]
-    pub fn nombre(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             SubjectView::Detailed => "detailed",
             SubjectView::Simplified => "simplified",
@@ -356,9 +356,9 @@ impl SubjectView {
     }
 }
 
-/// Sujeto medible de la escena: identidad, pose, anclaje y forma.
+/// Measurable subject of the scene: identity, pose, anchor and shape.
 ///
-/// Declaración de guion (JSON):
+/// Script declaration (JSON):
 /// `{ "id": "carro", "shape": { "glb": { "path": "carro.glb",
 /// "fallback_size": [2.4, 1.4, 1.6] } }, "position": [-11, 0, 0],
 /// "rotation": [0, 0, 0], "anchor": "bottom" }`.
@@ -366,86 +366,86 @@ impl SubjectView {
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
 pub struct Subject {
-    /// Identificador estable del sujeto (no cambia al sustituir la caja).
+    /// Stable identifier of the subject (does not change when substituting the box).
     pub id: String,
-    /// Forma declarada: caja o GLB con su caja de reserva.
+    /// Declared shape: box or GLB with its fallback box.
     pub shape: SubjectShape,
-    /// Pose: posición en metros del punto de anclaje.
+    /// Pose: position in meters of the anchor point.
     pub position: [f32; 3],
-    /// Pose: rotación Euler XYZ en radianes sobre el punto de anclaje.
+    /// Pose: XYZ Euler rotation in radians about the anchor point.
     #[serde(default)]
     pub rotation: [f32; 3],
-    /// Anclaje de la pose sobre la envolvente.
+    /// Anchor of the pose over the envelope.
     #[serde(default)]
     pub anchor: Anchor,
 }
 
-/// Una primitiva medida dentro del sujeto, ya en el mundo: evidencia
-/// de que la silueta detallada difiere de la caja única aunque la pose
-/// y la envolvente exterior coincidan.
+/// A primitive measured inside the subject, already in the world: evidence
+/// that the detailed silhouette differs from the single box although pose and
+/// outer envelope coincide.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[allow(dead_code)]
 pub struct PrimitiveMeasure {
-    /// Esquina mínima de la caja envolvente de la primitiva, en el mundo.
+    /// Minimum corner of the primitive's bounding box, in the world.
     pub min: [f32; 3],
-    /// Esquina máxima, en el mundo.
+    /// Maximum corner, in the world.
     pub max: [f32; 3],
-    /// Vértices de la primitiva (8 en la caja simplificada).
+    /// Vertices of the primitive (8 in the simplified box).
     pub vertices: usize,
-    /// Triángulos de la primitiva (12 en la caja simplificada).
+    /// Triangles of the primitive (12 in the simplified box).
     pub triangles: usize,
 }
 
-/// Medida de un sujeto en una vista: un solo sujeto, una huella.
+/// Measure of a subject in a view: a single subject, one hash.
 ///
-/// La huella incluye el contenido del recurso en la vista detallada,
-/// así que reemplazar los bytes manteniendo el nombre la invalida
-/// (AC2). La vista simplificada no depende de esos bytes: su huella
+/// The hash includes the resource content in the detailed view, so replacing
+/// the bytes keeping the name invalidates it (AC2). The simplified view does not
+/// depend on those bytes: its hash is the fallback box's.
 /// es la de la caja de reserva.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[allow(dead_code)]
 pub struct SubjectMeasure {
-    /// Identificador del sujeto medido.
+    /// Identifier of the measured subject.
     pub id: String,
-    /// Vista medida.
+    /// Measured view.
     pub view: &'static str,
-    /// Anclaje aplicado.
+    /// Applied anchor.
     pub anchor: Anchor,
-    /// Pose aplicada: posición del punto de anclaje, en metros.
+    /// Applied pose: position of the anchor point, in meters.
     pub position: [f32; 3],
-    /// Pose aplicada: rotación Euler XYZ en radianes.
+    /// Applied pose: XYZ Euler rotation in radians.
     pub rotation: [f32; 3],
-    /// Envolvente local (antes de rotar) mínima, en metros.
+    /// Minimum local envelope (before rotating), in meters.
     pub local_min: [f32; 3],
-    /// Envolvente local máxima.
+    /// Maximum local envelope.
     pub local_max: [f32; 3],
-    /// AABB del mundo que envuelve la envolvente rotada.
+    /// World AABB enclosing the rotated envelope.
     pub world_min: [f32; 3],
-    /// AABB del mundo máxima.
+    /// Maximum world AABB.
     pub world_max: [f32; 3],
-    /// Huella sobre el suelo: [min_x, min_z] del AABB del mundo.
+    /// Footprint on the ground: [min_x, min_z] of the world AABB.
     pub footprint_min: [f32; 2],
-    /// Huella sobre el suelo: [max_x, max_z] del AABB del mundo.
+    /// Footprint on the ground: [max_x, max_z] of the world AABB.
     pub footprint_max: [f32; 2],
-    /// Ocho esquinas de la caja envolvente orientada (OBB) en el mundo.
+    /// Eight corners of the oriented bounding box (OBB) in the world.
     pub obb_corners: [[f32; 3]; 8],
-    /// Escala aplicada al recurso por eje en la vista detallada
-    /// (`[1, 1, 1]` en la simplificada y en sujetos caja).
+    /// Scale applied to the resource per axis in the detailed view
+    /// (`[1, 1, 1]` in the simplified and in box subjects).
     pub scale: [f32; 3],
-    /// Primitivas medidas dentro del sujeto.
+    /// Primitives measured inside the subject.
     pub primitives: Vec<PrimitiveMeasure>,
-    /// Vértices totales.
+    /// Total vertices.
     pub vertices: usize,
-    /// Triángulos totales.
+    /// Total triangles.
     pub triangles: usize,
-    /// Recurso usado, solo en la vista detallada de un GLB: ruta
-    /// declarada más huella blake3 del contenido exacto.
+    /// Resource used, only in a GLB's detailed view: declared path plus blake3
+    /// hash of the exact content.
     pub resource: Option<glb::ResourceRef>,
-    /// Huella de la medida (ver el tipo): cambia con el contenido.
+    /// Hash of the measure (see the type): changes with the content.
     pub fingerprint: String,
 }
 
-/// Esquinas de una caja local `[min, max]` en un orden estable.
+/// Corners of a local box `[min, max]` in a stable order.
 #[allow(dead_code)]
 fn box_corners(min: Vec3, max: Vec3) -> [Vec3; 8] {
     [
@@ -460,9 +460,9 @@ fn box_corners(min: Vec3, max: Vec3) -> [Vec3; 8] {
     ]
 }
 
-/// Desplazamiento que lleva una caja `[0, size]` al espacio local del
-/// anclaje: centrado en XZ siempre; en Y, base en el origen si el
-/// anclaje es `Bottom` y centro en el origen si es `Center`.
+/// Displacement taking a `[0, size]` box to the anchor's local space: always
+/// centered in XZ; in Y, base at the origin if the anchor is `Bottom` and center
+/// at the origin if `Center`.
 #[allow(dead_code)]
 fn anchor_offset(size: Vec3, anchor: Anchor) -> Vec3 {
     match anchor {
@@ -481,8 +481,8 @@ fn bits3(v: [f32; 3]) -> String {
 
 #[allow(dead_code)]
 impl Subject {
-    /// Valida la declaración: identidad, pose finita y tamaños sanos.
-    /// Todo rechazo nombra al sujeto ([`glb::GlbError`]).
+    /// Validates the declaration: identity, finite pose and sound sizes.
+    /// Every rejection names the subject ([`glb::GlbError`]).
     pub fn validate(&self) -> Result<(), glb::GlbError> {
         let bad = |m: String| glb::GlbError::new(self.id.clone(), glb::SUBJECT_INVALID, m);
         let id_ok = !self.id.is_empty()
@@ -492,10 +492,7 @@ impl Subject {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
         if !id_ok {
-            return Err(bad(format!(
-                "identificador de sujeto incorrecto: {:?}",
-                self.id
-            )));
+            return Err(bad(format!("incorrect subject identifier: {:?}", self.id)));
         }
         if !self
             .position
@@ -503,14 +500,12 @@ impl Subject {
             .chain(self.rotation.iter())
             .all(|v| v.is_finite())
         {
-            return Err(bad("la pose declara un número no finito".into()));
+            return Err(bad("the pose declares a non-finite number".into()));
         }
         let size_ok = |s: &[f32; 3]| s.iter().all(|v| v.is_finite() && *v > 0.0);
         match &self.shape {
             SubjectShape::Box { size } if !size_ok(size) => {
-                return Err(bad(
-                    "los lados de la caja deben ser finitos y positivos".into()
-                ));
+                return Err(bad("the box sides must be finite and positive".into()));
             }
             SubjectShape::Glb {
                 path,
@@ -518,16 +513,16 @@ impl Subject {
             } => {
                 if !size_ok(fallback_size) {
                     return Err(bad(
-                        "fallback_size debe ser finito y positivo: es la escala física que se conserva".into(),
+                        "fallback_size must be finite and positive: it is the physical scale that is kept".into(),
                     ));
                 }
                 if path.is_empty() || path.contains("://") || path.starts_with("data:") {
-                    return Err(bad(format!(
-                        "la ruta del GLB no es un fichero local: {path:?}"
-                    )));
+                    return Err(bad(format!("the GLB path is not a local file: {path:?}")));
                 }
                 if !path.to_ascii_lowercase().ends_with(".glb") {
-                    return Err(bad(format!("el recurso declarado no es un .glb: {path:?}")));
+                    return Err(bad(format!(
+                        "the declared resource is not a .glb: {path:?}"
+                    )));
                 }
             }
             _ => {}
@@ -535,17 +530,17 @@ impl Subject {
         Ok(())
     }
 
-    /// Punto del mundo al que se ancla la pose (el origen local).
+    /// World point the pose anchors to (the local origin).
     #[allow(dead_code)]
     pub fn anchor_point(&self) -> Vec3 {
         Vec3::from_array(self.position)
     }
 
-    /// Mide la caja (sujeto `Box`, en cualquier vista) o la vista
-    /// simplificada de un sujeto GLB (su caja de reserva).
+    /// Measures the box (a `Box` subject, in any view) or the simplified view
+    /// of a GLB subject (its fallback box).
     ///
-    /// La vista detallada de un GLB necesita el recurso:
-    /// [`Self::measure_with_glb`] o [`Self::measure_from_path`].
+    /// A GLB's detailed view needs the resource: [`Self::measure_with_glb`] or
+    /// [`Self::measure_from_path`].
     pub fn measure(&self, view: SubjectView) -> Result<SubjectMeasure, glb::GlbError> {
         self.validate()?;
         match &self.shape {
@@ -582,27 +577,27 @@ impl Subject {
             SubjectShape::Glb { .. } => Err(glb::GlbError::new(
                 self.id.clone(),
                 glb::SUBJECT_INVALID,
-                "la vista detallada de un GLB exige los bytes o la ruta: measure_with_glb / measure_from_path",
+                "a GLB's detailed view requires the bytes or the path: measure_with_glb / measure_from_path",
             )),
         }
     }
 
-    /// Mide la vista detallada de un sujeto GLB desde sus bytes.
+    /// Measures a GLB subject's detailed view from its bytes.
     ///
-    /// Regla de ajuste a la caja que sustituye (determinista): escala
-    /// anisotrópica por eje `fallback_size / tamaño nativo`, aplicada a
-    /// cada punto como `(p − min_nativo) · escala + desplazamiento del
-    /// anclaje`. La envolvente ajustada ocupa exactamente la caja de
-    /// reserva, así que ID, pose, anclaje y tamaño físico se conservan;
-    /// la escala por eje queda registrada en la medida. El GLB viene
-    /// en metros (estándar glTF) y no se convierte ninguna unidad.
-    /// Todas las primitivas comparten el mismo ajuste afín, así que
+    /// Fit rule to the substituted box (deterministic): anisotropic scale per
+    /// axis `fallback_size / native size`, applied to each point as
+    /// `(p − native_min) · scale + anchor displacement`. The fitted envelope
+    /// occupies exactly the fallback box, so ID, pose, anchor and physical size are
+    /// kept; the per-axis scale is recorded in the measure. The GLB comes in meters
+    /// (glTF standard) and no unit is converted. All primitives share the same affine
+    /// fit, so their relative proportions and joint envelope as a single subject are
+    /// kept.
     /// sus proporciones relativas y su envolvente conjunta como un
     /// solo sujeto se conservan.
     ///
-    /// Un recurso corrupto, externo o sobre presupuesto produce un
-    /// [`glb::GlbError`] localizado y ninguna medida: esta función no
-    /// escribe nada ni devuelve resultados parciales.
+    /// A corrupt, external or over-budget resource produces a located
+    /// [`glb::GlbError`] and no measure: this function writes nothing nor returns
+    /// partial results.
     pub fn measure_with_glb(
         &self,
         bytes: &[u8],
@@ -618,7 +613,7 @@ impl Subject {
                 return Err(glb::GlbError::new(
                     self.id.clone(),
                     glb::SUBJECT_INVALID,
-                    "measure_with_glb sobre un sujeto caja: sobran los bytes del recurso",
+                    "measure_with_glb on a box subject: the resource bytes are surplus",
                 ));
             }
         };
@@ -628,7 +623,7 @@ impl Subject {
             return Err(glb::GlbError::new(
                 self.id.clone(),
                 glb::GLB_UNSUPPORTED,
-                "envolvente nativa degenerada (tamaño cero en algún eje)",
+                "degenerate native envelope (zero size on some axis)",
             ));
         }
         let fallback = Vec3::from_array(fallback_size);
@@ -661,11 +656,11 @@ impl Subject {
         ))
     }
 
-    /// Mide un sujeto GLB leyendo su fichero local declarado.
+    /// Measures a GLB subject reading its declared local file.
     ///
-    /// En la vista simplificada no se toca el disco (la caja de reserva
-    /// basta); en la detallada cualquier fallo de lectura o de
-    /// importación es un error localizado sin salida parcial.
+    /// In the simplified view disk is not touched (the fallback box suffices); in
+    /// the detailed one any read or import failure is a located error with no partial output.
+    /// partial output.
     pub fn measure_from_path(
         &self,
         view: SubjectView,
@@ -683,13 +678,13 @@ impl Subject {
             glb::GlbError::new(
                 self.id.clone(),
                 glb::GLB_IO,
-                format!("no se puede leer el recurso local {path}: {e}"),
+                format!("cannot read the local resource {path}: {e}"),
             )
         })?;
         self.measure_with_glb(&bytes, budget)
     }
 
-    /// Aplica pose y anclaje a una envolvente local y sus primitivas.
+    /// Applies pose and anchor to a local envelope and its primitives.
     #[allow(clippy::too_many_arguments)]
     fn build(
         &self,
@@ -742,7 +737,7 @@ impl Subject {
         for line in [
             "sai026:subject-measure:v1".to_string(),
             format!("id:{}", self.id),
-            format!("view:{}", view.nombre()),
+            format!("view:{}", view.name()),
             format!("anchor:{:?}", self.anchor),
             format!("position:{}", bits3(self.position)),
             format!("rotation:{}", bits3(self.rotation)),
@@ -753,7 +748,7 @@ impl Subject {
         }
         SubjectMeasure {
             id: self.id.clone(),
-            view: view.nombre(),
+            view: view.name(),
             anchor: self.anchor,
             position: self.position,
             rotation: self.rotation,
@@ -780,10 +775,10 @@ mod subject_tests {
     use super::*;
     use std::f32::consts::FRAC_PI_2;
 
-    /// Carro GLB mínimo: carrocería y cabina como dos primitivas en un
-    /// nativo de 4.0 × 1.0 × 2.0 m (distinto aspecto que la caja).
-    /// Unidades v1 (SAI-043): cm declarados ↔ metros del mundo, en
-    /// los límites del carril de cámara de Puerto (0..=900 cm).
+    /// Minimal GLB cart: bodywork and cabin as two primitives in a native
+    /// of 4.0 × 1.0 × 2.0 m (different look than the box).
+    /// V1 units (SAI-043): declared cm ↔ world meters, at Puerto's camera lane
+    /// limits (0..=900 cm).
     #[test]
     fn centimetros_y_metros_en_los_limites() {
         assert_eq!(Centimeter(0).to_meters(), 0.0);
@@ -799,7 +794,7 @@ mod subject_tests {
             assert_eq!(
                 Centimeter::from_meters(Centimeter(cm).to_meters()),
                 Centimeter(cm),
-                "ida y vuelta de {cm} cm"
+                "round trip of {cm} cm"
             );
         }
     }
@@ -829,7 +824,7 @@ mod subject_tests {
 
     fn cerca(a: [f32; 3], b: [f32; 3]) {
         let d = Vec3::from_array(a).distance(Vec3::from_array(b));
-        assert!(d < 1e-4, "{a:?} lejos de {b:?} (d={d})");
+        assert!(d < 1e-4, "{a:?} far from {b:?} (d={d})");
     }
 
     #[test]
@@ -841,23 +836,23 @@ mod subject_tests {
             .unwrap();
         assert_eq!(m.id, "carro");
         assert_eq!(m.anchor, Anchor::Bottom);
-        // Base en la posición declarada y tamaño físico exacto de la caja.
+        // Base at the declared position and exact physical size of the box.
         cerca(m.world_min, [-12.2, 0.0, -0.8]);
         cerca(m.world_max, [-9.8, 1.4, 0.8]);
         assert_eq!(m.footprint_min, [-12.2, -0.8]);
         assert_eq!(m.footprint_max, [-9.8, 0.8]);
-        // Un solo sujeto, dos primitivas, recurso identificado por contenido.
+        // A single subject, two primitives, resource identified by content.
         assert_eq!(m.primitives.len(), 2);
         assert_eq!(m.vertices, 16);
         assert_eq!(m.triangles, 24);
         let recurso = m.resource.as_ref().unwrap();
         assert_eq!(recurso.path, "carro.glb");
         assert_eq!(recurso.hash, glb::content_hash(&bytes));
-        // Ajuste anisotrópico registrado: 2.4/4, 1.4/1, 1.6/2.
+        // Registered anisotropic fit: 2.4/4, 1.4/1, 1.6/2.
         cerca(m.scale, [0.6, 1.4, 0.8]);
-        // La cabina está sobre la carrocería: silueta interna distinta
-        // de la caja única, con la misma envolvente exterior. La cabina
-        // es la primitiva alta (el orden de recorrido no es el declarado).
+        // The cabin sits over the bodywork: different internal silhouette from the
+        // single box, with the same outer envelope. The cabin is the tall primitive
+        // (the traversal order is not the declared one).
         let cabina = m
             .primitives
             .iter()
@@ -876,12 +871,12 @@ mod subject_tests {
             .measure_with_glb(&bytes, &GlbBudget::default())
             .unwrap();
         let simple = sujeto.measure(SubjectView::Simplified).unwrap();
-        // Misma pose en ambas vistas: cambiar de vista no mueve al carro.
+        // Same pose in both views: changing view does not move the cart.
         assert_eq!(simple.position, detallada.position);
         assert_eq!(simple.rotation, detallada.rotation);
         assert_eq!(sujeto.anchor_point(), Vec3::from_array(detallada.position));
-        // Misma envolvente exterior (la escala física conservada) pero
-        // una sola primitiva y sin recurso: la caja histórica.
+        // Same outer envelope (kept physical scale) but a single primitive and no
+        // resource: the historical box.
         cerca(simple.world_min, detallada.world_min);
         cerca(simple.world_max, detallada.world_max);
         assert_eq!(simple.primitives.len(), 1);
@@ -899,12 +894,12 @@ mod subject_tests {
             .measure_with_glb(&bytes, &GlbBudget::default())
             .unwrap();
         let simple = sujeto.measure(SubjectView::Simplified).unwrap();
-        // Con yaw de 90° la huella intercambia los ejes en ambas vistas.
+        // With 90° yaw the footprint swaps axes in both views.
         for m in [&detallada, &simple] {
-            let ancho_x = m.footprint_max[0] - m.footprint_min[0];
-            let ancho_z = m.footprint_max[1] - m.footprint_min[1];
-            assert!((ancho_x - 1.6).abs() < 1e-4, "ancho X {ancho_x}");
-            assert!((ancho_z - 2.4).abs() < 1e-4, "ancho Z {ancho_z}");
+            let width_x = m.footprint_max[0] - m.footprint_min[0];
+            let width_z = m.footprint_max[1] - m.footprint_min[1];
+            assert!((width_x - 1.6).abs() < 1e-4, "width X {width_x}");
+            assert!((width_z - 2.4).abs() < 1e-4, "width Z {width_z}");
         }
         assert_eq!(detallada.position, simple.position);
     }
@@ -915,8 +910,8 @@ mod subject_tests {
         let budget = GlbBudget::default();
         let a = sujeto.measure_with_glb(&carro_glb(), &budget).unwrap();
         let b = sujeto.measure_with_glb(&carro_glb(), &budget).unwrap();
-        assert_eq!(a.fingerprint, b.fingerprint, "mismos bytes, misma huella");
-        // Variante: cabina más alta, mismo nombre declarado.
+        assert_eq!(a.fingerprint, b.fingerprint, "same bytes, same hash");
+        // Variant: taller cabin, same declared name.
         let variante = glb::write_test_glb(
             &[
                 ([-2.0, 0.0, -1.0], [2.0, 0.6, 1.0]),
@@ -929,13 +924,13 @@ mod subject_tests {
         assert_ne!(c.resource.unwrap().hash, a.resource.clone().unwrap().hash);
         assert_ne!(
             c.fingerprint, a.fingerprint,
-            "bytes nuevos invalidan la huella"
+            "new bytes invalidate the hash"
         );
-        // La vista simplificada no depende del contenido: misma huella
-        // aunque cambie la ruta declarada del recurso.
+        // The simplified view does not depend on the content: same hash even if the
+        // declared resource path changes.
         let mut otro = carro_declarado();
         otro.shape = SubjectShape::Glb {
-            path: "otro.glb".into(),
+            path: "other.glb".into(),
             fallback_size: [2.4, 1.4, 1.6],
         };
         assert_eq!(
@@ -957,7 +952,7 @@ mod subject_tests {
 
         let externo =
             glb::write_test_glb(&[([-1.0, 0.0, -1.0], [1.0, 1.0, 1.0])], &[[0.0; 3]], &|j| {
-                j["buffers"][0]["uri"] = serde_json::Value::String("externo.bin".into())
+                j["buffers"][0]["uri"] = serde_json::Value::String("external.bin".into())
             });
         let e = sujeto.measure_with_glb(&externo, &budget).unwrap_err();
         assert_eq!(e.code, glb::GLB_EXTERNAL);
@@ -996,8 +991,8 @@ mod subject_tests {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(antes, despues, "ninguna salida parcial aprobada");
-        // La simplificada ni siquiera toca el disco con el recurso corrupto.
+        assert_eq!(antes, despues, "no partial approved output");
+        // The simplified one does not even touch disk with the corrupt resource.
         assert!(
             sujeto
                 .measure_from_path(SubjectView::Simplified, &GlbBudget::default())
@@ -1021,21 +1016,21 @@ mod subject_tests {
     }
 }
 
-/// SAI-041: la disposición viaja con la vista construida, para que el
-/// color derive sus cotas de la misma fuente que la medición.
+/// SAI-041: the arrangement travels with the built view, so color derives its
+/// bounds from the same source as measurement.
 #[cfg(test)]
 mod layout_tests {
     use super::*;
 
     #[test]
     fn la_vista_expone_la_disposicion_con_la_que_se_mide() {
-        // La disposición de Puerto es la declarada en este módulo.
+        // Puerto's arrangement is the one declared in this module.
         let puerto = View::new(72, 120, 24, 500);
         assert_eq!(puerto.layout().pier_lo, LO);
         assert_eq!(puerto.layout().pier_hi, HI);
         assert_eq!(puerto.layout().radius, R);
-        // Una disposición a medida llega intacta a la vista: mutar el
-        // pilar por la API pública cambia lo que `layout()` devuelve.
+        // A custom arrangement reaches the view intact: mutating the pillar via the
+        // public API changes what `layout()` returns.
         let custom = Layout {
             pier_lo: vec3(-0.45, -0.1, 1.9),
             pier_hi: vec3(0.45, 6.4, 2.8),
