@@ -1,30 +1,27 @@
-//! Paquete local de ensayo: toma aprobada o propuesta, con guía,
-//! imágenes clave y mediciones (SAI-028).
+//! Local rehearsal package: approved or proposed take, with guide, key
+//! images and measurements (SAI-028).
 //!
-//! Un paquete es un directorio nuevo con esta forma:
+//! A package is a new directory with this shape:
 //!
 //! ```text
 //! <destino>/
-//!   package.json          manifiesto versionado, con huellas
-//!   guide.mp4             guía del montaje efectivo (vía `guide`)
-//!   guide.manifest.json   manifiesto de la guía
-//!   guide.sound.wav       pista lateral, solo con `--sonido`
-//!   key-first.jpg         primer fotograma del intervalo del plano
-//!   key-critical.jpg      primer fallo en el plano, o punto medio
-//!   key-last.jpg          último fotograma del intervalo
-//!   mediciones.json       comprobación o informe geométrico
+//!   package.json          versioned manifest, with hashes
+//!   guide.mp4             guide of the effective assembly (via `guide`)
+//!   guide.manifest.json   guide manifest
+//!   guide.sound.wav       sidecar track, only with `--sonido` (published v1 flag)
+//!   key-first.jpg         first frame of the shot interval
+//!   key-critical.jpg      first failure in the shot, or midpoint
+//!   key-last.jpg          last frame of the interval
+//!   mediciones.json       check or geometric report
 //! ```
 //!
-//! El manifiesto no guarda rutas de máquina: todas las referencias son
-//! relativas al paquete, así que el directorio se puede mover y seguir
-//! validando con `package --validate`. Cada fichero del paquete lleva
-//! su huella Blake3; una huella que no coincide o una ruta que sale
-//! del paquete invalida la integridad. La vigencia es otra cosa: solo
-//! se verifica si se aporta `--expected-revision`; sin ella el
-//! resultado lo declara sin verificar, nunca en silencio. Una toma
-//! aceptada del almacén se declara `aprobada` con su huella; cualquier
-//! otra procedencia (original o parche sin aceptar) se declara
-//! `ensayo`, nunca como aprobada.
+//! The manifest stores no machine paths: all references are relative to the
+//! package, so the directory can be moved and still validated with `package --validate`.
+//! Each package file carries its Blake3 hash; a mismatching hash or a path leaving the
+//! package invalidates integrity. Freshness is another thing: only verified if
+//! `--expected-revision` is provided; without it the result declares it unverified, never silently.
+//! An accepted store take is declared `aprobada` (published v1 value) with its hash; any other
+//! provenance (original or unaccepted patch) is declared `ensayo` (published v1 value), never as approved.
 
 use crate::film::{self, Film, FilmPatch, FrameRate, Placement, TimeFraction};
 use crate::guide;
@@ -39,51 +36,51 @@ use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
-/// Identificador del esquema del manifiesto del paquete.
+/// Identifier of the package manifest schema.
 pub const SCHEMA: &str = "saiakera.package.v1";
-/// Versión del manifiesto que este código escribe y acepta.
+/// Version of the manifest this code writes and accepts.
 pub const VERSION: u32 = 1;
-/// El directorio destino ya existe y no se toca.
+/// The destination directory already exists and is not touched.
 pub const DESTINATION_EXISTS: &str = "destination_exists";
-/// Los argumentos del comando no son utilizables.
+/// The command arguments are not usable.
 pub const INVALID_ARGUMENT: &str = "invalid_argument";
-/// El manifiesto no se puede leer o no cumple el contrato.
+/// The manifest cannot be read or does not meet the contract.
 pub const INVALID_MANIFEST: &str = "invalid_manifest";
-/// El manifiesto declara una versión no soportada.
+/// The manifest declares an unsupported version.
 pub const UNSUPPORTED_VERSION: &str = "unsupported_version";
-/// Una ruta del manifiesto es absoluta o sale del paquete.
+/// A manifest path is absolute or leaves the package.
 pub const PATH_OUTSIDE_PACKAGE: &str = "path_outside_package";
-/// La huella de un fichero no coincide con la del manifiesto.
+/// A file's hash does not match the manifest's.
 pub const HASH_MISMATCH: &str = "hash_mismatch";
-/// Un fichero declarado en el manifiesto no está en el paquete.
+/// A file declared in the manifest is not in the package.
 pub const MISSING_FILE: &str = "missing_file";
-/// La revisión esperada no es la del paquete: no se entrega.
+/// The expected revision is not the package's: it is not delivered.
 pub const REVISION_MISMATCH: &str = "revision_mismatch";
-/// Una imagen clave apunta fuera del intervalo del plano.
+/// A key image points outside the shot interval.
 pub const KEYFRAME_OUT_OF_RANGE: &str = "keyframe_out_of_range";
-/// Fallo de entrada/salida al publicar el paquete.
+/// Input/output failure publishing the package.
 pub const IO_ERROR: &str = "io_error";
 
-/// Temporal con la película efectiva que consume `guide`; se retira
-/// antes de sellar el manifiesto y nunca forma parte del paquete.
+/// Temporary with the effective film `guide` consumes; removed before sealing the manifest
+/// and never part of the package.
 const TEMP_SOURCE_NAME: &str = ".package-source.json";
-/// Nombre del manifiesto del paquete dentro del directorio.
+/// Name of the package manifest inside the directory.
 pub const MANIFEST_NAME: &str = "package.json";
-/// Nombre de la guía dentro del paquete.
+/// Name of the guide inside the package.
 const VIDEO_NAME: &str = "guide.mp4";
-/// Nombre del manifiesto de la guía dentro del paquete.
+/// Name of the guide manifest inside the package.
 const GUIDE_MANIFEST_NAME: &str = "guide.manifest.json";
-/// Nombre de la pista lateral dentro del paquete.
+/// Name of the sidecar track inside the package.
 const SOUND_NAME: &str = "guide.sound.wav";
-/// Nombre de las mediciones dentro del paquete.
+/// Name of the measurements inside the package.
 const MEASURES_NAME: &str = "mediciones.json";
 
-/// Error del paquete con código estable para el cliente.
+/// Package error with stable client code.
 #[derive(Debug, Clone)]
 pub struct PackageError {
-    /// Código estable, legible sin interpretar texto humano.
+    /// Stable code, readable without interpreting human text.
     pub code: &'static str,
-    /// Explicación para la persona que lee el error.
+    /// Explanation for the person reading the error.
     pub message: String,
 }
 impl PackageError {
@@ -139,14 +136,14 @@ impl Serialize for PackageError {
     }
 }
 
-/// Duración exacta en segundos, como fracción reducida; la copia
-/// serializable del manifiesto, porque `TimeFraction` no se lee.
+/// Exact duration in seconds, as a reduced fraction; the manifest's serializable copy,
+/// since `TimeFraction` is not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DurationSeconds {
-    /// Numerador de los segundos.
+    /// Numerator of the seconds.
     pub numerator: u128,
-    /// Denominador de los segundos.
+    /// Denominator of the seconds.
     pub denominator: u64,
 }
 impl From<TimeFraction> for DurationSeconds {
@@ -158,272 +155,269 @@ impl From<TimeFraction> for DurationSeconds {
     }
 }
 
-/// Intervalo del plano empaquetado, en los tres relojes conocidos.
+/// Interval of the packaged shot, on the three known clocks.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PackageInterval {
-    /// Primer fotograma del plano en el montaje.
+    /// First frame of the shot in the assembly.
     pub start: u32,
-    /// Último fotograma del plano en el montaje, exclusivo.
+    /// Last frame of the shot in the assembly, exclusive.
     pub end: u32,
-    /// Fotogramas del plano (`end - start`).
+    /// Frames of the shot (`end - start`).
     pub frames: u32,
-    /// Fotograma del mundo en el que arranca el plano.
+    /// World frame where the shot starts.
     pub world_origin: u32,
-    /// Fotograma del mundo en el que termina el plano, exclusivo.
+    /// World frame where the shot ends, exclusive.
     pub world_end: u32,
-    /// Duración exacta del plano a la tasa declarada.
+    /// Exact duration of the shot at the declared rate.
     pub duration_seconds: DurationSeconds,
 }
 
-/// Cámara del plano: la efectiva en el paquete y la de la base.
+/// Camera of the shot: the effective one in the package and the base one.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PackageCamera {
-    /// Recorrido final efectivo, en centímetros.
+    /// Effective final travel, in centimeters.
     pub end_cm: u16,
-    /// Recorrido final en la película base, en centímetros.
+    /// Final travel in the base film, in centimeters.
     pub base_end_cm: u16,
 }
 
-/// Permisos de uso declarados del paquete: ensayo local, sin envío
-/// externo ni credenciales. Es una declaración del contenido, no un
+/// Declared use permissions of the package: local rehearsal, no external delivery
+/// nor credentials. It is a declaration of content, not an access control: the package is a copyable local directory.
 /// control de acceso: el paquete es un directorio local copiable.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PackagePermissions {
-    /// Uso permitido al que se destina el paquete.
+    /// Permitted use the package is destined for.
     pub usage: String,
-    /// Si el paquete está pensado para enviarse fuera. Nunca aquí.
+    /// Whether the package is meant to be sent outside. Never here.
     pub external_delivery: bool,
-    /// Si el paquete incluye credenciales. Nunca aquí.
+    /// Whether the package includes credentials. Never here.
     pub contains_credentials: bool,
-    /// Nota legible del alcance local del paquete.
+    /// Readable note of the package's local scope.
     pub note: String,
 }
 
-/// Procedencia sin rutas de máquina: solo el nombre del fichero de
+/// Provenance with no machine paths: only the origin file name, never its full absolute nor relative path.
 /// origen, nunca su ruta absoluta ni relativa completa.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PackageProvenance {
-    /// Herramienta que generó el paquete.
+    /// Tool that generated the package.
     pub generated_by: String,
-    /// Origen del montaje: `take`, `original` o `patch`.
+    /// Origin of the assembly: `take`, `original` or `patch`.
     pub source_kind: String,
-    /// Nombre del fichero de película del operador, sin directorios.
+    /// Name of the operator's film file, no directories.
     pub source_file_name: String,
 }
 
-/// Una imagen clave del paquete, siempre dentro del intervalo.
+/// A key image of the package, always inside the interval.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PackageKeyframe {
-    /// Papel de la imagen: `first`, `critical` o `last`.
+    /// Role of the image: `first`, `critical` or `last`.
     pub role: String,
-    /// Fotograma del montaje del que sale la muestra.
+    /// Assembly frame the sample comes from.
     pub frame: u32,
-    /// Fotograma dentro del plano.
+    /// Frame inside the shot.
     pub local_frame: u32,
-    /// Fotograma del mundo.
+    /// World frame.
     pub world_frame: u32,
-    /// Ruta relativa al paquete.
+    /// Path relative to the package.
     pub path: String,
-    /// Por qué ese fotograma: primer fallo en el plano o punto medio.
+    /// Why that frame: first failure in the shot or midpoint.
     pub reason: String,
 }
 
-/// Un canal opcional: presente con huella, o ausente con motivo.
+/// An optional channel: present with hash, or absent with reason.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PackageChannel {
-    /// `present` o `absent`; nunca se omite el canal en silencio.
+    /// `present` or `absent`; the channel is never silently omitted.
     pub presence: String,
-    /// Ruta relativa al paquete, si está presente.
+    /// Path relative to the package, if present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// Huella Blake3 del contenido, si está presente.
+    /// Blake3 hash of the content, if present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blake3: Option<String>,
-    /// Motivo de la ausencia, si no está presente.
+    /// Reason of the absence, if not present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
-/// Canales opcionales del paquete y su declaración explícita.
+/// Optional channels of the package and their explicit declaration.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PackageChannels {
-    /// Pista de sonido lateral de la guía.
+    /// Sidecar sound track of the guide.
     pub audio: PackageChannel,
-    /// Mapas: esta versión no genera ninguno y lo dice.
+    /// Maps: this version generates none and says so.
     pub maps: PackageChannel,
 }
 
-/// Un fichero del paquete con su huella. El manifiesto no se lista a
-/// sí mismo: se sella después de calcular todas las demás huellas.
+/// A package file with its hash. The manifest does not list itself: it is sealed after computing all other hashes.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PackageFile {
-    /// Ruta relativa al paquete.
+    /// Path relative to the package.
     pub path: String,
-    /// Huella Blake3 del contenido.
+    /// Blake3 hash of the content.
     pub blake3: String,
-    /// Tamaño en bytes.
+    /// Size in bytes.
     pub bytes: u64,
 }
 
-/// Manifiesto versionado del paquete (`package.json`).
+/// Versioned manifest of the package (`package.json`).
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PackageManifest {
-    /// Identificador del esquema del manifiesto.
+    /// Identifier of the manifest schema.
     pub schema: String,
-    /// Versión del formato del manifiesto.
+    /// Version of the manifest format.
     pub version: u32,
-    /// `aprobada` solo con toma aceptada del almacén; `ensayo` en
-    /// cualquier otro caso. Nunca una propuesta como aprobada.
+    /// `aprobada` only with an accepted store take; `ensayo` (published v1 values) in any other case. Never a proposal as approved.
     pub status: String,
-    /// Identificador de la película.
+    /// Identifier of the film.
     pub film: String,
-    /// Revisión del montaje efectivo empaquetado: la que contrasta
-    /// `--expected-revision` al validar.
+    /// Revision of the packaged effective assembly: the one `--expected-revision` contrasts when validating.
     pub revision: String,
-    /// Revisión de la película base sobre la que valen los parches.
+    /// Revision of the base film patches are valid over.
     pub base_revision: String,
-    /// Plano empaquetado.
+    /// Packaged shot.
     pub shot: String,
-    /// Toma aceptada empaquetada, o `null` en un ensayo.
+    /// Packaged accepted take, or `null` in a rehearsal.
     pub take_id: Option<String>,
-    /// Toma padre de la cadena, si la hay.
+    /// Parent take of the chain, if any.
     pub parent_take_id: Option<String>,
-    /// Huella Blake3 del fichero de la toma en el almacén, si aplica.
+    /// Blake3 hash of the take file in the store, if applicable.
     pub take_file_blake3: Option<String>,
-    /// Parche efectivo (toma o propuesta), o `null` para el original.
+    /// Effective patch (take or proposal), or `null` for the original.
     pub patch: Option<serde_json::Value>,
-    /// Fotogramas por segundo de la superficie v1.
+    /// Frames per second of the v1 surface.
     pub fps: u16,
-    /// Tasa racional efectiva del montaje.
+    /// Effective rational rate of the assembly.
     pub frame_rate: FrameRate,
-    /// Intervalo del plano en montaje y mundo.
+    /// Interval of the shot in assembly and world.
     pub interval: PackageInterval,
-    /// Cámara del plano en la base y en el montaje efectivo.
+    /// Camera of the shot in the base and in the effective assembly.
     pub camera: PackageCamera,
-    /// Permisos de uso declarados del paquete.
+    /// Declared use permissions of the package.
     pub permissions: PackagePermissions,
-    /// Procedencia sin rutas de máquina.
+    /// Provenance with no machine paths.
     pub provenance: PackageProvenance,
-    /// Guía del montaje efectivo, relativa al paquete.
+    /// Guide of the effective assembly, relative to the package.
     pub video_path: String,
-    /// Imágenes clave reales, dentro del intervalo.
+    /// Real key images, inside the interval.
     pub keyframes: Vec<PackageKeyframe>,
-    /// Canales opcionales con presencia o motivo de ausencia.
+    /// Optional channels with presence or absence reason.
     pub channels: PackageChannels,
-    /// Mediciones del plano, relativas al paquete.
+    /// Measurements of the shot, relative to the package.
     pub measurements_path: String,
-    /// Huella de cada fichero del paquete salvo el manifiesto.
+    /// Hash of each package file except the manifest.
     pub files: Vec<PackageFile>,
 }
 
-/// Informe de creación (`package`).
+/// Creation report (`package`).
 #[derive(Clone, Debug, Serialize)]
 pub struct PackageReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Directorio del paquete creado, tal como lo pidió el operador.
+    /// Created package directory, as requested by the operator.
     pub package: String,
-    /// Manifiesto publicado, tal como lo pidió el operador.
+    /// Published manifest, as requested by the operator.
     pub manifest: String,
-    /// `aprobada` o `ensayo`.
+    /// `aprobada` or `ensayo` (published v1 values).
     pub status: &'static str,
-    /// Identificador de la película.
+    /// Identifier of the film.
     pub film: String,
-    /// Plano empaquetado.
+    /// Packaged shot.
     pub shot: String,
-    /// Revisión del montaje efectivo empaquetado.
+    /// Revision of the packaged effective assembly.
     pub revision: String,
-    /// Toma aceptada, si el paquete la incluye.
+    /// Accepted take, if the package includes one.
     pub take_id: Option<String>,
-    /// Ficheros sellados en el manifiesto, el manifiesto no cuenta.
+    /// Files sealed in the manifest, the manifest does not count.
     pub files: usize,
-    /// Audio presente en el paquete.
+    /// Audio present in the package.
     pub audio_present: bool,
 }
 
-/// Un problema de integridad o de vigencia al validar un paquete.
+/// An integrity or freshness problem when validating a package.
 #[derive(Clone, Debug, Serialize)]
 pub struct ValidationIssue {
-    /// Código estable del problema.
+    /// Stable code of the problem.
     pub code: &'static str,
-    /// Explicación legible del problema.
+    /// Readable explanation of the problem.
     pub message: String,
 }
 
-/// Informe de validación (`package --validate`).
+/// Validation report (`package --validate`).
 #[derive(Clone, Debug, Serialize)]
 pub struct ValidateReport {
-    /// Identificador del esquema del informe.
+    /// Identifier of the report schema.
     pub schema: &'static str,
-    /// Directorio validado, tal como lo pidió el operador.
+    /// Validated directory, as requested by the operator.
     pub package: String,
-    /// Estado declarado en el manifiesto: `aprobada` o `ensayo`.
+    /// State declared in the manifest: `aprobada` or `ensayo`.
     pub status: String,
-    /// Identificador de la película del manifiesto.
+    /// Identifier of the film of the manifest.
     pub film: String,
-    /// Plano del manifiesto.
+    /// Shot of the manifest.
     pub shot: String,
-    /// Revisión del montaje efectivo según el manifiesto.
+    /// Revision of the effective assembly per the manifest.
     pub revision: String,
-    /// Si estructura, rutas, huellas e imágenes clave son íntegras.
+    /// Whether structure, paths, hashes and key images are intact.
     pub integrity_valid: bool,
-    /// `current` con revisión esperada que coincide, `mismatch` si
-    /// no coincide, `unverified` si no se aportó revisión esperada.
+    /// `current` with a matching expected revision, `mismatch` if it does not match,
+    /// `unverified` if no expected revision was provided.
     pub freshness: &'static str,
-    /// Revisión esperada aportada por el operador, si la hubo.
+    /// Expected revision provided by the operator, if any.
     pub expected_revision: Option<String>,
-    /// Válido solo con integridad y sin discrepancia de revisión.
+    /// Valid only with integrity and no revision discrepancy.
     pub valid: bool,
-    /// Problemas encontrados; vacío cuando no hay ninguno.
+    /// Problems found; empty when there are none.
     pub errors: Vec<ValidationIssue>,
 }
 
-/// Origen del montaje efectivo que se empaqueta.
+/// Origin of the effective assembly being packaged.
 #[derive(Clone, Debug)]
 pub enum SourceKind {
-    /// La toma seleccionada del almacén, o el original si no hay.
+    /// The selected store take, or the original if none.
     Auto,
-    /// La película tal como está, siempre como ensayo.
+    /// The film as is, always as rehearsal.
     Original,
-    /// Una toma aceptada concreta del almacén.
+    /// A concrete accepted store take.
     Take(String),
-    /// Un parche sin aceptar: se comprueba y se declara ensayo.
+    /// An unaccepted patch: checked and declared rehearsal.
     Patch {
-        /// Fichero JSON del parche propuesto.
+        /// JSON file of the proposed patch.
         patch_path: PathBuf,
-        /// Finales autorizados para la comprobación, como en `accept`.
+        /// Authorized ends for checking, as in `accept`.
         authorized_ends_cm: Vec<u16>,
     },
 }
 
-/// Opciones de creación del paquete (`package`).
+/// Creation options of the package (`package`).
 pub struct CreateOptions {
-    /// Ruta de la película que lee el operador.
+    /// Path of the film the operator reads.
     pub film_path: String,
-    /// Plano que se empaqueta.
+    /// Shot being packaged.
     pub shot: String,
-    /// Directorio destino nuevo; si ya existe, error sin tocarlo.
+    /// New destination directory; if it already exists, error untouched.
     pub dest: PathBuf,
-    /// Origen del montaje efectivo.
+    /// Origin of the effective assembly.
     pub source: SourceKind,
-    /// Almacén local de tomas para `Auto` y `Take`.
+    /// Local take store for `Auto` and `Take`.
     pub store: PathBuf,
-    /// Revisión que el operador espera; si no coincide, no se crea.
+    /// Revision the operator expects; if it does not match, nothing is created.
     pub expected_revision: Option<String>,
-    /// Petición de pista lateral para la guía, si se pidió sonido.
+    /// Sidecar track request for the guide, if sound was requested.
     pub sound: Option<guide::SoundRequest>,
 }
 
-/// Montaje ya resuelto y todo lo que el manifiesto debe declarar de él.
+/// Assembly already resolved and everything the manifest must declare of it.
 struct Resolved {
     effective: Film,
     status: &'static str,
@@ -440,7 +434,7 @@ fn io_err(message: impl Into<String>) -> PackageError {
     PackageError::new(IO_ERROR, message)
 }
 
-/// Partes útiles de un parche: plano y final de cámara.
+/// Useful parts of a patch: shot and camera end.
 fn patch_parts(patch: &FilmPatch) -> (&str, &str, u16) {
     let FilmPatch::SetCameraEnd {
         shot,
@@ -451,7 +445,7 @@ fn patch_parts(patch: &FilmPatch) -> (&str, &str, u16) {
     (shot, base_revision, *end_cm)
 }
 
-/// Huella Blake3 de un fichero ya escrito dentro del paquete.
+/// Blake3 hash of an already written file inside the package.
 fn hash_file(path: &Path) -> Result<(String, u64), PackageError> {
     let bytes = fs::read(path).map_err(|e| {
         io_err(format!(
@@ -465,9 +459,8 @@ fn hash_file(path: &Path) -> Result<(String, u64), PackageError> {
     ))
 }
 
-/// Ruta relativa y contenida: sin absolutos, sin `..`, sin anclas.
-/// Es la primera barrera; la validación añade la comprobación
-/// canónica sobre el directorio ya movido, por si hay enlaces.
+/// Relative contained path: no absolutes, no `..`, no anchors. It is the first barrier; validation adds the
+/// canonical check over the already moved directory, in case of links.
 fn safe_relative(raw: &str) -> Result<PathBuf, PackageError> {
     let path = Path::new(raw);
     let contained = !raw.is_empty()
@@ -478,14 +471,13 @@ fn safe_relative(raw: &str) -> Result<PathBuf, PackageError> {
     } else {
         Err(PackageError::new(
             PATH_OUTSIDE_PACKAGE,
-            format!("La ruta {raw:?} no es una ruta relativa dentro del paquete"),
+            format!("Path {raw:?} is not a relative path inside the package"),
         ))
     }
 }
 
-/// Vista de un fotograma del montaje, con la misma semántica que
-/// `Film::view_of`: la cámara avanza con el fotograma local y el
-/// sujeto con el reloj del mundo, a la fracción exacta de la tasa.
+/// View of an assembly frame, with the same semantics as `Film::view_of`: the camera advances with the local frame
+/// and the subject with the world clock, at the rate's exact fraction.
 fn package_view(film: &Film, p: &Placement) -> View {
     let frames = p.shot.end - p.shot.start;
     let layout = Layout::puerto();
@@ -512,9 +504,8 @@ fn package_view(film: &Film, p: &Placement) -> View {
     view
 }
 
-/// Reconstruye el montaje de una toma recorriendo su cadena con la
-/// superficie pública de `tomas` (`open-take` ya recomputa la
-/// comprobación guardada sobre la base reconstruida en cada eslabón).
+/// Rebuilds a take's assembly walking its chain with `takes`' public surface (`open-take` already recomputes the
+/// saved check over the rebuilt base at each link).
 fn resolve_take(film: &Film, store: &Path, take_id: &str) -> Result<Resolved, PackageError> {
     let mut patches: Vec<FilmPatch> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -524,7 +515,7 @@ fn resolve_take(film: &Film, store: &Path, take_id: &str) -> Result<Resolved, Pa
         if patches.len() >= 64 || !seen.insert(id.clone()) {
             return Err(PackageError::new(
                 takes::TAKE_CORRUPT,
-                format!("La cadena de la toma {take_id} es demasiado larga o circular"),
+                format!("The chain of take {take_id} is too long or circular"),
             ));
         }
         let report = takes::open_take(film, &id, store).map_err(PackageError::from_takes)?;
@@ -538,8 +529,8 @@ fn resolve_take(film: &Film, store: &Path, take_id: &str) -> Result<Resolved, Pa
                 return Err(PackageError::new(
                     takes::CHECK_FAILED,
                     format!(
-                        "La toma {id} ya no se reproduce sobre su base; \
-                         no se empaqueta como aprobada"
+                        "Take {id} no longer reproduces over its base; \
+                         it is not packaged as approved"
                     ),
                 ));
             }
@@ -548,7 +539,7 @@ fn resolve_take(film: &Film, store: &Path, take_id: &str) -> Result<Resolved, Pa
         patches.push(report.patch.clone());
         current = report.parent_take_id.as_ref().map(|t| t.to_string());
     }
-    let newest = newest.expect("cadena no vacía");
+    let newest = newest.expect("non-empty chain");
     let mut effective = film.clone();
     for patch in patches.iter().rev() {
         let (shot, _, end_cm) = patch_parts(patch);
@@ -570,7 +561,7 @@ fn resolve_take(film: &Film, store: &Path, take_id: &str) -> Result<Resolved, Pa
         PackageError::new(
             e.code,
             format!(
-                "La toma {take_id} no se puede sellar desde {}: {}",
+                "Take {take_id} cannot be sealed from {}: {}",
                 take_path.display(),
                 e.message
             ),
@@ -589,8 +580,7 @@ fn resolve_take(film: &Film, store: &Path, take_id: &str) -> Result<Resolved, Pa
     })
 }
 
-/// El original tal cual: siempre un ensayo, con el informe completo
-/// del montaje como mediciones.
+/// The original as is: always a rehearsal, with the full assembly report as measurements.
 fn resolve_original(film: &Film) -> Result<Resolved, PackageError> {
     let report = film.report().map_err(PackageError::from_film)?;
     let measurements = serde_json::json!({
@@ -611,8 +601,7 @@ fn resolve_original(film: &Film) -> Result<Resolved, PackageError> {
     })
 }
 
-/// Un parche todavía no aceptado: se comprueba por la misma vía que
-/// `check-film` y, aunque pase, solo se presenta como ensayo.
+/// A not-yet-accepted patch: checked by the same route as `check-film` and, although it passes, only presented as rehearsal.
 fn resolve_patch(
     film: &Film,
     shot: &str,
@@ -622,7 +611,7 @@ fn resolve_patch(
     let patch = film::load_patch(
         patch_path
             .to_str()
-            .ok_or_else(|| io_err("La ruta del parche no es UTF-8"))?,
+            .ok_or_else(|| io_err("The patch path is not UTF-8"))?,
     )
     .map_err(PackageError::from_film)?;
     let check = film
@@ -653,7 +642,7 @@ fn resolve_patch(
     })
 }
 
-/// Resuelve el origen pedido al montaje efectivo que se empaqueta.
+/// Resolves the requested origin to the effective assembly being packaged.
 fn resolve_source(
     film: &Film,
     shot: &str,
@@ -677,10 +666,8 @@ fn resolve_source(
     }
 }
 
-/// Fotogramas clave del plano con su motivo: el primero, el instante
-/// crítico y el último, siempre dentro del intervalo. El crítico es
-/// el primer fallo del veredicto cuando cae en este plano; sin fallo
-/// en el plano, el punto medio del intervalo, y el motivo lo dice.
+/// Key frames of the shot with their reason: the first, the critical instant and the last, always inside the interval. The critical one is
+/// the verdict's first failure when it falls in this shot; with no failure in the shot, the interval midpoint, and the reason says so.
 fn keyframe_plan(
     effective: &Film,
     shot: &film::Shot,
@@ -716,7 +703,7 @@ fn keyframe_plan(
             return Err(PackageError::new(
                 KEYFRAME_OUT_OF_RANGE,
                 format!(
-                    "El fotograma {frame} de la imagen {role} no cae en el plano {}",
+                    "Frame {frame} of image {role} does not fall in shot {}",
                     shot.id
                 ),
             ));
@@ -733,7 +720,7 @@ fn keyframe_plan(
     Ok(keyframes)
 }
 
-/// Escribe un fichero del paquete dentro del directorio recién creado.
+/// Writes a package file inside the just-created directory.
 fn write_inside(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), PackageError> {
     let path = dir.join(name);
     let mut file = fs::File::create(&path).map_err(|e| {
@@ -756,9 +743,8 @@ fn write_inside(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), PackageError
     })
 }
 
-/// Crea el paquete en un directorio nuevo. Si el destino ya existe se
-/// rechaza sin tocarlo; si algo falla a mitad, el directorio creado
-/// se retira entero para no dejar un paquete a medias.
+/// Creates the package in a new directory. If the destination already exists it is rejected untouched; if something fails midway, the created
+/// directory is removed whole so as not to leave a half-done package.
 pub fn run_create(opts: &CreateOptions) -> Result<PackageReport, PackageError> {
     let film = film::load(&opts.film_path).map_err(PackageError::from_film)?;
     let base_shot = film
@@ -768,10 +754,7 @@ pub fn run_create(opts: &CreateOptions) -> Result<PackageReport, PackageError> {
         .ok_or_else(|| {
             PackageError::new(
                 INVALID_ARGUMENT,
-                format!(
-                    "El plano {} no existe en la película {}",
-                    opts.shot, film.film
-                ),
+                format!("Shot {} does not exist in film {}", opts.shot, film.film),
             )
         })?
         .clone();
@@ -783,8 +766,8 @@ pub fn run_create(opts: &CreateOptions) -> Result<PackageReport, PackageError> {
         return Err(PackageError::new(
             REVISION_MISMATCH,
             format!(
-                "La revisión esperada {expected} no es la del montaje a empaquetar \
-                 ({revision}); no se crea el paquete"
+                "Expected revision {expected} is not the one of the assembly to package \
+                 ({revision}); the package is not created"
             ),
         ));
     }
@@ -802,7 +785,10 @@ pub fn run_create(opts: &CreateOptions) -> Result<PackageReport, PackageError> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             return Err(PackageError::new(
                 DESTINATION_EXISTS,
-                format!("El destino ya existe y no se toca: {}", dest.display()),
+                format!(
+                    "The destination already exists and is not touched: {}",
+                    dest.display()
+                ),
             ));
         }
         Err(e) => {
@@ -823,7 +809,7 @@ pub fn run_create(opts: &CreateOptions) -> Result<PackageReport, PackageError> {
     }
 }
 
-/// Escribe el contenido dentro del directorio ya creado y lo sella.
+/// Writes the content inside the already created directory and seals it.
 fn build_package(
     opts: &CreateOptions,
     base_shot: &film::Shot,
@@ -834,30 +820,29 @@ fn build_package(
     let dest = &opts.dest;
     let status = resolved.status;
     let source_kind = resolved.source_kind;
-    // La guía consume un documento de película: el montaje efectivo
-    // serializado en un temporal que no entra en el paquete.
+    // The guide consumes a film document: the effective assembly serialized to a temporary not entering the package.
     let temp_source = dest.join(TEMP_SOURCE_NAME);
     {
         let mut file = fs::File::create(&temp_source).map_err(|e| {
             io_err(format!(
-                "No se puede crear el temporal de la película en {}: {e}",
+                "Cannot create the film temporary at {}: {e}",
                 dest.display()
             ))
         })?;
         serde_json::to_writer_pretty(&mut file, &resolved.effective)
-            .map_err(|e| io_err(format!("No se puede serializar la película efectiva: {e}")))?;
+            .map_err(|e| io_err(format!("Cannot serialize the effective film: {e}")))?;
         file.write_all(b"\n")
             .map_err(|e| io_err(format!("No se puede escribir el temporal: {e}")))?;
         file.sync_all()
             .map_err(|e| io_err(format!("No se puede cerrar el temporal: {e}")))?;
     }
     let temp_text = temp_source.to_str().ok_or_else(|| {
-        io_err("La ruta temporal del paquete no es UTF-8; la guía la necesita como texto")
+        io_err("The package temporary path is not UTF-8; the guide needs it as text")
     })?;
     let guide_dest = dest.join(VIDEO_NAME);
-    let guide_text = guide_dest.to_str().ok_or_else(|| {
-        io_err("La ruta de la guía no es UTF-8; el codificador la necesita como texto")
-    })?;
+    let guide_text = guide_dest
+        .to_str()
+        .ok_or_else(|| io_err("The guide path is not UTF-8; the encoder needs it as text"))?;
     let guide_report = match &opts.sound {
         Some(request) => guide::run_with_sound(temp_text, guide_text, None, Some(request)),
         None => guide::run(temp_text, guide_text, None),
@@ -865,8 +850,7 @@ fn build_package(
     .map_err(PackageError::from_guide)?;
     let _ = fs::remove_file(&temp_source);
     let audio_present = guide_report.sound.is_some();
-    // Imágenes clave: muestras reales del intervalo, con el render de
-    // siempre sobre la vista del montaje efectivo.
+    // Key images: real samples of the interval, with the usual render over the effective assembly's view.
     for keyframe in &keyframes {
         let placement = resolved
             .effective
@@ -884,7 +868,7 @@ fn build_package(
     let measures_text = serde_json::to_string_pretty(&resolved.measurements)
         .map_err(|e| io_err(format!("No se pueden serializar las mediciones: {e}")))?;
     write_inside(dest, MEASURES_NAME, format!("{measures_text}\n").as_bytes())?;
-    // Sello: huella de cada fichero salvo el propio manifiesto.
+    // Seal: hash of each file except the manifest itself.
     let mut names: Vec<String> = vec![VIDEO_NAME.to_string(), GUIDE_MANIFEST_NAME.to_string()];
     if audio_present {
         names.push(SOUND_NAME.to_string());
@@ -940,8 +924,8 @@ fn build_package(
             usage: "ensayo local".to_string(),
             external_delivery: false,
             contains_credentials: false,
-            note: "Paquete local de ensayo: ningún fichero incluye credenciales \
-                   ni rutas de máquina, y no está pensado para envío externo"
+            note: "Local rehearsal package: no file includes credentials \
+                   nor machine paths, and it is not meant for external delivery"
                 .to_string(),
         },
         provenance: PackageProvenance {
@@ -976,8 +960,8 @@ fn build_package(
                 path: None,
                 blake3: None,
                 reason: Some(
-                    "sin canal de mapas en esta versión: el paquete solo declara \
-                     vídeo, imágenes clave y mediciones"
+                    "no maps channel in this version: the package only declares \
+                     video, key images and measurements"
                         .to_string(),
                 ),
             },
@@ -1009,8 +993,7 @@ fn issue(code: &'static str, message: impl Into<String>) -> ValidationIssue {
     }
 }
 
-/// Lee el manifiesto de un paquete ya situado donde sea: sin
-/// manifiesto legible no hay informe, solo el error.
+/// Reads the manifest of a package already situated wherever: with no readable manifest there is no report, only the error.
 fn load_manifest(dir: &Path) -> Result<PackageManifest, PackageError> {
     let path = dir.join(MANIFEST_NAME);
     let raw = fs::read(&path).map_err(|e| {
@@ -1022,7 +1005,7 @@ fn load_manifest(dir: &Path) -> Result<PackageManifest, PackageError> {
     let value: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| {
         PackageError::new(
             INVALID_MANIFEST,
-            format!("El manifiesto no es JSON legible: {e}"),
+            format!("The manifest is not readable JSON: {e}"),
         )
     })?;
     let schema = value.get("schema").and_then(|v| v.as_str());
@@ -1031,23 +1014,21 @@ fn load_manifest(dir: &Path) -> Result<PackageManifest, PackageError> {
         return Err(PackageError::new(
             UNSUPPORTED_VERSION,
             format!(
-                "El manifiesto declara schema={schema:?} version={version:?}; \
-                 se soporta schema={SCHEMA} version={VERSION}"
+                "The manifest declares schema={schema:?} version={version:?}; \
+                 schema={SCHEMA} version={VERSION} are supported"
             ),
         ));
     }
     serde_json::from_slice(&raw).map_err(|e| {
         PackageError::new(
             INVALID_MANIFEST,
-            format!("El manifiesto no cumple el contrato: {e}"),
+            format!("The manifest does not meet the contract: {e}"),
         )
     })
 }
 
-/// Valida un paquete ya movido a otro directorio: manifiesto y
-/// versión, rutas relativas y contenidas, huellas de todos los
-/// ficheros e imágenes clave dentro del intervalo. La vigencia solo
-/// se contrasta si se aporta la revisión esperada.
+/// Validates a package already moved to another directory: manifest and version, relative contained paths, hashes of all files
+/// and key images inside the interval. Freshness is only contrasted if the expected revision is provided.
 pub fn run_validate(
     dir: &Path,
     expected_revision: Option<&str>,
@@ -1058,7 +1039,7 @@ pub fn run_validate(
         errors.push(issue(
             INVALID_MANIFEST,
             format!(
-                "El manifiesto declara el estado {:?}; solo cabe aprobada o ensayo",
+                "The manifest declares state {:?}; only aprobada or ensayo fit",
                 manifest.status
             ),
         ));
@@ -1067,10 +1048,10 @@ pub fn run_validate(
     if interval.end <= interval.start || interval.frames != interval.end - interval.start {
         errors.push(issue(
             INVALID_MANIFEST,
-            "El intervalo del manifiesto no cuadra con sus fotogramas",
+            "The manifest interval does not match its frames",
         ));
     }
-    // Rutas referenciadas que deben estar selladas en `files`.
+    // Referenced paths that must be sealed in `files`.
     let listed: HashSet<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
     let mut referenced: Vec<&str> = vec![
         manifest.video_path.as_str(),
@@ -1088,23 +1069,23 @@ pub fn run_validate(
         if safe_relative(path).is_err() {
             errors.push(issue(
                 PATH_OUTSIDE_PACKAGE,
-                format!("La ruta {path:?} no es relativa dentro del paquete"),
+                format!("Path {path:?} is not relative inside the package"),
             ));
         } else if !listed.contains(path) {
             errors.push(issue(
                 MISSING_FILE,
-                format!("La ruta {path:?} no tiene huella declarada en el manifiesto"),
+                format!("Path {path:?} has no hash declared in the manifest"),
             ));
         }
     }
-    // Huellas, con contención canónica sobre el directorio actual.
+    // Hashes, with canonical containment over the current directory.
     let dir_canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let mut seen_paths: HashSet<&str> = HashSet::new();
     for entry in &manifest.files {
         if !seen_paths.insert(entry.path.as_str()) {
             errors.push(issue(
                 INVALID_MANIFEST,
-                format!("La ruta {:?} está sellada dos veces", entry.path),
+                format!("Path {:?} is sealed twice", entry.path),
             ));
             continue;
         }
@@ -1121,7 +1102,7 @@ pub fn run_validate(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 errors.push(issue(
                     MISSING_FILE,
-                    format!("Falta el fichero {} del paquete", entry.path),
+                    format!("Package file {} is missing", entry.path),
                 ));
                 continue;
             }
@@ -1137,7 +1118,7 @@ pub fn run_validate(
             errors.push(issue(
                 PATH_OUTSIDE_PACKAGE,
                 format!(
-                    "La ruta {:?} resuelve fuera del paquete ({})",
+                    "Path {:?} resolves outside the package ({})",
                     entry.path,
                     canon.display()
                 ),
@@ -1150,8 +1131,8 @@ pub fn run_validate(
                     errors.push(issue(
                         HASH_MISMATCH,
                         format!(
-                            "La huella de {} no coincide con el manifiesto \
-                             (declarada {}, recalculada {})",
+                            "The hash of {} does not match the manifest \
+                             (declared {}, recomputed {})",
                             entry.path, entry.blake3, digest
                         ),
                     ));
@@ -1163,7 +1144,7 @@ pub fn run_validate(
             )),
         }
     }
-    // Imágenes clave dentro del intervalo declarado.
+    // Key images inside the declared interval.
     for keyframe in &manifest.keyframes {
         let local_ok = keyframe.frame >= interval.start
             && keyframe.frame < interval.end
@@ -1173,14 +1154,14 @@ pub fn run_validate(
             errors.push(issue(
                 KEYFRAME_OUT_OF_RANGE,
                 format!(
-                    "La imagen {} (fotograma {}) no cuadra con el intervalo \
-                     [{}, {}) del plano {}",
+                    "Image {} (frame {}) does not match shot {}'s interval \
+                     [{}, {})",
                     keyframe.role, keyframe.frame, interval.start, interval.end, manifest.shot
                 ),
             ));
         }
     }
-    // Validity: sin revisión esperada queda declarada sin verificar.
+    // Validity: with no expected revision it stays declared unverified.
     let freshness = match expected_revision {
         None => "unverified",
         Some(expected) if expected == manifest.revision => "current",
@@ -1188,8 +1169,8 @@ pub fn run_validate(
             errors.push(issue(
                 REVISION_MISMATCH,
                 format!(
-                    "La revisión esperada {expected} no es la del paquete ({}); \
-                     la entrega se rechaza",
+                    "Expected revision {expected} is not the package's ({}); \
+                     delivery is rejected",
                     manifest.revision
                 ),
             ));
@@ -1237,8 +1218,7 @@ mod tests {
         )
     }
 
-    /// Parche verificable para B a 500 cm, construido desde `repair`
-    /// igual que hace la búsqueda; todavía sin aceptar en el almacén.
+    /// Verifiable patch for B at 500 cm, built from `repair` as the search does; still unaccepted in the store.
     fn parche_500() -> FilmPatch {
         let film = film::load(&film_path()).unwrap();
         let report = film.repair("B", &[400, 500, 550, 900]).unwrap();
@@ -1301,14 +1281,14 @@ mod tests {
         for keyframe in &manifest.keyframes {
             assert!(
                 keyframe.frame >= 60 && keyframe.frame < 120,
-                "la clave {} sale del intervalo",
+                "key {} leaves the interval",
                 keyframe.role
             );
         }
         let first = fs::read(dest.join("key-first.jpg")).unwrap();
         let critical = fs::read(dest.join("key-critical.jpg")).unwrap();
         assert_ne!(first, critical, "las muestras son fotogramas distintos");
-        // Movido a otro directorio sigue validando, sin verificar vigencia.
+        // Moved to another directory it still validates, freshness unverified.
         let moved = dir.join("movido").join("paquete");
         fs::create_dir_all(moved.parent().unwrap()).unwrap();
         fs::rename(&dest, &moved).unwrap();
@@ -1450,7 +1430,7 @@ mod tests {
             validation.expected_revision.as_deref(),
             Some(wrong.as_str())
         );
-        // Al crear: sin directorio y con error claro.
+        // On creation: no directory and a clear error.
         let blocked = dir.join("bloqueado");
         let mut opts = opciones(blocked.clone(), SourceKind::Original, dir.join("store"));
         opts.expected_revision = Some(wrong.clone());
