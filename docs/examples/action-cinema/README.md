@@ -1,0 +1,31 @@
+# Saiakera Film Academy — Action Cinema
+
+Cinco ejercicios originales inspirados en técnicas de Matrix, sin recursos de la película. Empieza por Puerto, luego tiempo, continuidad, tensión y persecución abstracta. Cada carpeta tiene guía, entrada editable y solución candidata. Requiere Saiakera instalado y FFmpeg/FFprobe para vídeo. Ejecuta desde la raíz; usa destinos nuevos. No se incluyen vídeos generados ni se acredita ejecución: NOT_RUN. Los ejercicios 02–05 usan el contrato de rehearsal observado en examples/el-paso-ensayo.json; no son recreaciones fotorrealistas ni certifican percepción humana. No requieren IA ni servicios externos.
+
+1. [01-pillar-reveal](01-pillar-reveal/README.md)
+2. [02-time-study](02-time-study/README.md)
+3. [03-dojo-continuity](03-dojo-continuity/README.md)
+4. [04-station-duel](04-station-duel/README.md)
+5. [05-road-chase](05-road-chase/README.md)
+
+Tutor: explica intención, deja probar, ofrece una pista, compara solución solo a petición. Registra comandos, revisión, resultados y límites. No modifiques originales.
+
+## Guía docente
+
+**Nivel:** inicial, sin conocimientos de cine ni Rust. **Duración:** aproximadamente 3 horas, más instalación. **Resultados:** interpretar JSON, distinguir mundo y montaje, evaluar visibilidad, comparar encuadres y justificar cambios con evidencia.
+
+### Preparación (15 minutos)
+Instala Saiakera siguiendo [el manual](../../MANUAL.es.md). Comprueba `saiakera help`, `saiakera schema`, `ffmpeg -version` y `ffprobe -version`. Trabaja desde la raíz del checkout. Copia las escenas antes de modificarlas. Usa un directorio de trabajo propio y destinos nuevos; no sobrescribas originales. JSON usa comillas dobles, números y listas; no admite comentarios.
+
+### Método de aprendizaje
+1. Lee el objetivo y predice el resultado.
+2. Ejecuta el ejemplo inicial y observa el informe o vídeo.
+3. Cambia una variable, ejecuta de nuevo y compara.
+4. Explica el resultado antes de consultar la solución.
+5. Completa el reto y registra evidencia.
+
+### Evaluación final
+Entrega una escena editable, dos variantes, comandos reproducibles, revisión del motor, evidencia visual si se generó y una explicación de continuidad, encuadre y limitaciones. Rúbrica: comprensión 25%, edición reproducible 25%, evidencia 30%, reflexión 20%. No se penaliza una limitación del motor correctamente identificada. No se acredita un resultado no ejecutado.
+
+### Glosario
+Actor: entidad de escena. Cámara: punto de vista. Plano: intervalo de montaje. Toma: variante de un plano. Fotograma: muestra temporal. Oclusión: objeto que tapa a otro. Travelling: desplazamiento de cámara. FOV: campo visual. Restricción: intención verificable. Evidencia: resultado observado, no una suposición.
