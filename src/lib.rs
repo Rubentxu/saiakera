@@ -56,6 +56,11 @@
 //! - [`project`] (SAI-053): portable `init`/`demo` scaffolding
 //!   from examples embedded in the binary (SAI-052's sibling
 //!   discovery surface, extended with `init` and `demo`).
+//! - [`geometry`] (SAI-069): procedural shape descriptors
+//!   (box/sphere v1 plus capsule, cylinder, cone/frustum,
+//!   ellipsoid and bounded indexed mesh) with typed units and
+//!   deterministic bounded mesh generation, rod/extrusion and
+//!   repeat/mirror operations.
 pub mod academy;
 pub mod authorization;
 pub mod budget;
@@ -66,6 +71,7 @@ pub mod creative_proposal;
 pub mod diagnose;
 pub mod discovery;
 pub mod film;
+pub mod geometry;
 #[allow(clippy::useless_conversion)]
 pub mod guide;
 pub mod lab;
