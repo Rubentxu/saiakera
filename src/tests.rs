@@ -1,4 +1,7 @@
-use crate::planner::{Brief, Diagnostic, Measurement, Patch, Preference};
+use crate::planner::measure_cache::{
+    MEASURE_EVALUATOR_VERSION, decode_entry, encode_entry, measure_key,
+};
+use crate::planner::{Brief, Diagnostic, Evaluation, MeasureCache, Measurement, Patch, Preference};
 use crate::render;
 use crate::scene::{H, Layout, Sample, Surface, W};
 use glam::{Vec3, vec3};
@@ -460,4 +463,384 @@ fn barajar_candidatas_conserva_la_eleccion_y_sin_solucion_explica_el_fallo() {
     assert_eq!(falla["frame"], 72);
     assert_eq!(falla["reason"], "occluded");
     assert_eq!(falla["viable_from"], 73);
+}
+
+/// Directorio de caché aislado por prueba, bajo el directorio de
+/// compilación si Cargo lo declara y si no en el temporal del sistema.
+fn cache_scratch(tag: &str) -> std::path::PathBuf {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let base = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = base.join(format!("sai019-cache-{tag}-{}-{seq}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn drop_scratch(dir: &std::path::Path) {
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Entradas publicadas en una caché, en orden estable.
+fn entry_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut v: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| {
+            let p = e.ok()?.path();
+            (p.extension().is_some_and(|x| x == "bin")).then_some(p)
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Clave de observación guardada en el nombre de una entrada.
+fn key_from_file_name(path: &std::path::Path) -> [u8; 32] {
+    let stem = path.file_stem().unwrap().to_str().unwrap();
+    assert_eq!(stem.len(), 64);
+    let mut key = [0u8; 32];
+    for (i, slot) in key.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&stem[2 * i..2 * i + 2], 16).unwrap();
+    }
+    key
+}
+
+/// Dos evaluaciones coinciden en veredicto si coinciden en qué pasa, qué
+/// falla primero, los extremos de la revelación y cada medida.
+fn assert_same_verdict(a: &Evaluation, b: &Evaluation) {
+    assert_eq!(a.passed, b.passed);
+    assert_eq!(a.failed_frames, b.failed_frames);
+    assert_eq!(a.first_failure, b.first_failure);
+    let occ = |e: &Evaluation| e.first_failure_occlusion.map(|o| (o.by, o.depth_cm, o.px));
+    assert_eq!(occ(a), occ(b));
+    assert_eq!(a.occluder, b.occluder);
+    assert_eq!(a.occluder_px, b.occluder_px);
+    for (x, y) in [
+        (a.hidden_max_pct, b.hidden_max_pct),
+        (a.reveal_min_pct, b.reveal_min_pct),
+        (a.reveal_min_screen_pct, b.reveal_min_screen_pct),
+    ] {
+        assert!((x - y).abs() < 1e-9, "{x} frente a {y}");
+    }
+    assert_eq!(a.samples.len(), b.samples.len());
+    for (x, y) in a.samples.iter().zip(&b.samples) {
+        assert_eq!(
+            (
+                x.frame,
+                x.isolated_px,
+                x.visible_px,
+                x.clipped,
+                x.diagnostic
+            ),
+            (
+                y.frame,
+                y.isolated_px,
+                y.visible_px,
+                y.clipped,
+                y.diagnostic
+            )
+        );
+        assert_eq!(
+            x.occlusion.map(|o| (o.by, o.depth_cm, o.px)),
+            y.occlusion.map(|o| (o.by, o.depth_cm, o.px))
+        );
+    }
+}
+
+/// SAI-019 AC1: con el mismo mundo y otra regla de visibilidad, la segunda
+/// evaluación da el veredicto del cálculo en frío sin recalcular ninguna
+/// muestra geométrica, y el parche de la revisión anterior queda
+/// rechazado como obsoleto.
+#[test]
+fn ac1_otra_regla_reusa_las_medidas_y_rechaza_el_parche_anterior() {
+    let dir = cache_scratch("ac1");
+    let cache = MeasureCache::open(&dir);
+    let b = brief();
+    let first = b.evaluate_cached(500, &cache);
+    assert_eq!(first.cache.computed_frames, 4);
+    assert_eq!(first.cache.reused_frames, 0);
+    assert_eq!(first.cache.rejected_entries, 0);
+
+    let mut stricter = b.clone();
+    stricter.min_visible_pct = 99;
+    assert_ne!(b.rule_fingerprint(), stricter.rule_fingerprint());
+    assert_ne!(b.revision(), stricter.revision());
+
+    let warm = stricter.evaluate_cached(500, &cache);
+    assert_eq!(warm.cache.computed_frames, 0);
+    assert_eq!(warm.cache.reused_frames, 4);
+    assert_eq!(warm.cache.rejected_entries, 0);
+    // El veredicto reutilizado es el del cálculo en frío con la regla nueva.
+    let cold = stricter.evaluate(500);
+    assert_eq!(cold.cache.computed_frames, 4);
+    assert_eq!(cold.cache.reused_frames, 0);
+    assert_same_verdict(&warm, &cold);
+
+    // El parche emitido con la regla anterior es obsoleto, con y sin caché.
+    let old_patch = patch(&b, 500);
+    assert_eq!(stricter.check(&old_patch).unwrap_err(), "stale_revision");
+    assert_eq!(
+        stricter.check_cached(&old_patch, &cache).unwrap_err(),
+        "stale_revision"
+    );
+    // El parche de la regla vigente sí se comprueba, reutilizando medidas.
+    let own = stricter
+        .check_cached(&patch(&stricter, 500), &cache)
+        .unwrap();
+    assert_eq!(own.cache.computed_frames, 0);
+    assert_same_verdict(&own, &cold);
+    drop_scratch(&dir);
+}
+
+/// SAI-019 AC2: mover la cámara recalcula los fotogramas afectados y
+/// conserva el primero, donde el ojo no se ha movido todavía.
+#[test]
+fn ac2_mover_la_camara_recalcula_solo_lo_afectado() {
+    let dir = cache_scratch("ac2-camara");
+    let cache = MeasureCache::open(&dir);
+    let b = brief();
+    b.evaluate_cached(500, &cache);
+    let moved = b.evaluate_cached(600, &cache);
+    assert_eq!(moved.cache.reused_frames, 1);
+    assert_eq!(moved.cache.computed_frames, 3);
+    assert_eq!(moved.cache.rejected_entries, 0);
+    assert_same_verdict(&moved, &b.evaluate(600));
+    drop_scratch(&dir);
+}
+
+/// SAI-019 AC2: cambiar la geometría opaca —el pilar pasa de detrás a
+/// delante de la sonda— recalcula todas las medidas del plano.
+#[test]
+fn ac2_cambiar_la_geometria_opaca_recalcula_todo() {
+    let dir = cache_scratch("ac2-geometria");
+    let cache = MeasureCache::open(&dir);
+    let b = brief();
+    let behind = b.evaluate_with_layout_cached(0, pilar_detras(), &cache);
+    assert_eq!(behind.cache.computed_frames, 4);
+    let ahead = b.evaluate_with_layout_cached(0, pilar_delante(), &cache);
+    assert_eq!(ahead.cache.computed_frames, 4);
+    assert_eq!(ahead.cache.reused_frames, 0);
+    assert_eq!(ahead.cache.rejected_entries, 0);
+    assert_same_verdict(&ahead, &b.evaluate_with_layout(0, pilar_delante()));
+    // La medida cambia de verdad: delante se pierde parte de la sonda.
+    assert_ne!(behind.samples[0].visible_px, ahead.samples[0].visible_px);
+    drop_scratch(&dir);
+}
+
+/// SAI-019 AC2 (clave): la resolución y la versión del evaluador entran en
+/// la clave de observación; sin cambios, la clave se repite.
+#[test]
+fn ac2_la_resolucion_y_la_version_del_evaluador_entran_en_la_clave() {
+    let eye = vec3(0., 2., 8.);
+    let drone = vec3(0., 2.34, -2.);
+    let layout = Layout::puerto();
+    let base = measure_key(
+        MEASURE_EVALUATOR_VERSION,
+        W as u32,
+        H as u32,
+        eye,
+        drone,
+        layout,
+    );
+    assert_eq!(
+        base,
+        measure_key(
+            MEASURE_EVALUATOR_VERSION,
+            W as u32,
+            H as u32,
+            eye,
+            drone,
+            layout
+        )
+    );
+    assert_ne!(
+        base,
+        measure_key(
+            MEASURE_EVALUATOR_VERSION,
+            W as u32 + 1,
+            H as u32,
+            eye,
+            drone,
+            layout
+        )
+    );
+    assert_ne!(
+        base,
+        measure_key(
+            MEASURE_EVALUATOR_VERSION,
+            W as u32,
+            H as u32 + 1,
+            eye,
+            drone,
+            layout
+        )
+    );
+    assert_ne!(
+        base,
+        measure_key(
+            MEASURE_EVALUATOR_VERSION + 1,
+            W as u32,
+            H as u32,
+            eye,
+            drone,
+            layout
+        )
+    );
+    assert_ne!(
+        base,
+        measure_key(
+            MEASURE_EVALUATOR_VERSION,
+            W as u32,
+            H as u32,
+            eye + vec3(0.01, 0., 0.),
+            drone,
+            layout
+        )
+    );
+    let thicker = Layout {
+        radius: layout.radius + 0.01,
+        ..layout
+    };
+    assert_ne!(
+        base,
+        measure_key(
+            MEASURE_EVALUATOR_VERSION,
+            W as u32,
+            H as u32,
+            eye,
+            drone,
+            thicker
+        )
+    );
+}
+
+/// SAI-019 AC2: una caché abierta con otra versión del evaluador no
+/// reutiliza ninguna medida guardada por la versión vigente: la versión
+/// entra en la clave, así que las entradas anteriores ni se encuentran.
+#[test]
+fn ac2_otra_version_del_evaluador_no_reutiliza_nada() {
+    let dir = cache_scratch("ac2-version");
+    let b = brief();
+    let v1 = MeasureCache::open(&dir);
+    b.evaluate_cached(500, &v1);
+    let v2 = MeasureCache::with_evaluator_version(&dir, MEASURE_EVALUATOR_VERSION + 1);
+    let next = b.evaluate_cached(500, &v2);
+    assert_eq!(next.cache.reused_frames, 0);
+    assert_eq!(next.cache.computed_frames, 4);
+    assert_eq!(next.cache.rejected_entries, 0);
+    assert_same_verdict(&next, &b.evaluate(500));
+    drop_scratch(&dir);
+}
+
+/// SAI-019 AC2: la luz decorativa cambia la imagen y no invalida ninguna
+/// medida geométrica.
+#[test]
+fn ac2_la_luz_decorativa_no_invalida_las_medidas() {
+    let dir = cache_scratch("ac2-luz");
+    let cache = MeasureCache::open(&dir);
+    let b = brief();
+    let first = b.evaluate_cached(500, &cache);
+    assert_eq!(first.cache.computed_frames, 4);
+    // La imagen cambia de verdad entre la vista neutra y la noche azul.
+    let view = b.view(3, 500);
+    let neutral = render::rgb(&view);
+    let night = render::Apariencia::noche(42, 12.5, 0.35);
+    night.validar().unwrap();
+    let night_img = render::rgb_con(&view, &night);
+    assert_ne!(neutral, night_img);
+    // Las medidas se reutilizan enteras.
+    let again = b.evaluate_cached(500, &cache);
+    assert_eq!(again.cache.computed_frames, 0);
+    assert_eq!(again.cache.reused_frames, 4);
+    assert_eq!(again.cache.rejected_entries, 0);
+    assert_same_verdict(&again, &first);
+    drop_scratch(&dir);
+}
+
+/// SAI-019 AC3: una entrada cortada a la mitad no cuenta como acierto: su
+/// fotograma se recalcula, las demás se reutilizan y el veredicto es el
+/// del cálculo en frío. La entrada rehecha vuelve a ser reutilizable.
+#[test]
+fn ac3_una_entrada_truncada_no_cuenta_como_acierto() {
+    let dir = cache_scratch("ac3-truncada");
+    let cache = MeasureCache::open(&dir);
+    let b = brief();
+    b.evaluate_cached(500, &cache);
+    let files = entry_files(&dir);
+    assert_eq!(files.len(), 4);
+    let bytes = std::fs::read(&files[0]).unwrap();
+    assert!(bytes.len() > 32);
+    std::fs::write(&files[0], &bytes[..bytes.len() / 2]).unwrap();
+
+    let after = b.evaluate_cached(500, &cache);
+    assert_eq!(after.cache.rejected_entries, 1);
+    assert_eq!(after.cache.computed_frames, 1);
+    assert_eq!(after.cache.reused_frames, 3);
+    assert_same_verdict(&after, &b.evaluate(500));
+
+    let healed = b.evaluate_cached(500, &cache);
+    assert_eq!(healed.cache.computed_frames, 0);
+    assert_eq!(healed.cache.reused_frames, 4);
+    assert_eq!(healed.cache.rejected_entries, 0);
+    drop_scratch(&dir);
+}
+
+/// SAI-019 AC3: una entrada con versión de formato desconocida (y suma
+/// válida para esa versión) tampoco cuenta como acierto.
+#[test]
+fn ac3_una_version_desconocida_no_cuenta_como_acierto() {
+    let dir = cache_scratch("ac3-version");
+    let cache = MeasureCache::open(&dir);
+    let b = brief();
+    b.evaluate_cached(500, &cache);
+    let files = entry_files(&dir);
+    assert_eq!(files.len(), 4);
+    let key = key_from_file_name(&files[0]);
+    let bytes = std::fs::read(&files[0]).unwrap();
+    let stored = decode_entry(&bytes, &key, MEASURE_EVALUATOR_VERSION)
+        .expect("la entrada recién publicada decodifica");
+    let forged = encode_entry(&key, MEASURE_EVALUATOR_VERSION, 99, &stored);
+    std::fs::write(&files[0], forged).unwrap();
+
+    let after = b.evaluate_cached(500, &cache);
+    assert_eq!(after.cache.rejected_entries, 1);
+    assert_eq!(after.cache.computed_frames, 1);
+    assert_eq!(after.cache.reused_frames, 3);
+    assert_same_verdict(&after, &b.evaluate(500));
+    drop_scratch(&dir);
+}
+
+/// SAI-019 AC3: una publicación interrumpida a mitad de escritura deja un
+/// temporal huérfano que no cuenta como acierto. La evaluación mide en
+/// frío, publica las entradas completas y la siguiente reutiliza.
+#[test]
+fn ac3_una_publicacion_interrumpida_no_cuenta_como_acierto() {
+    let b = brief();
+    // Se cosecha una entrada válida para simular el corte real.
+    let harvest_dir = cache_scratch("ac3-cosecha");
+    let harvest = MeasureCache::open(&harvest_dir);
+    b.evaluate_cached(500, &harvest);
+    let harvested = std::fs::read(&entry_files(&harvest_dir)[0]).unwrap();
+    drop_scratch(&harvest_dir);
+
+    let dir = cache_scratch("ac3-interrumpida");
+    let orphan = dir.join("0000.tmp-99999-0");
+    std::fs::write(&orphan, &harvested[..harvested.len() / 2]).unwrap();
+    assert!(entry_files(&dir).is_empty());
+
+    let cache = MeasureCache::open(&dir);
+    let first = b.evaluate_cached(500, &cache);
+    assert_eq!(first.cache.computed_frames, 4);
+    assert_eq!(first.cache.reused_frames, 0);
+    assert_eq!(first.cache.rejected_entries, 0);
+    assert_same_verdict(&first, &b.evaluate(500));
+    // Las entradas quedaron publicadas completas tras el renombrado.
+    assert_eq!(entry_files(&dir).len(), 4);
+    let second = b.evaluate_cached(500, &cache);
+    assert_eq!(second.cache.computed_frames, 0);
+    assert_eq!(second.cache.reused_frames, 4);
+    assert_same_verdict(&second, &first);
+    drop_scratch(&dir);
 }

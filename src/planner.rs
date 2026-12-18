@@ -4,6 +4,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// Reutilización local de medidas opacas por escena, vista y fotograma
+/// (SAI-019): clave geométrica separada de la revisión de autoría y de la
+/// huella de la regla.
+pub mod measure_cache;
+pub use measure_cache::{MeasureCache, MeasureStats};
+
 /// Preferencia que la dirección declara al elegir entre candidatas válidas.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -152,6 +158,9 @@ pub struct Evaluation {
     pub occluder: Option<&'static str>,
     /// Píxeles tapados por esa primitiva en todo el plano.
     pub occluder_px: u32,
+    /// Reutilización de medidas en esta evaluación. Sin caché, todo el
+    /// plano cuenta como recalculado y nada como reutilizado.
+    pub cache: MeasureStats,
     pub samples: Vec<Measurement>,
 }
 #[derive(Serialize)]
@@ -384,7 +393,47 @@ impl Brief {
         h.update(&serde_json::to_vec(self).expect("Serialización de Brief"));
         h.finalize().to_hex().to_string()
     }
+    /// Huella de la regla de visibilidad: ventanas, porcentajes y
+    /// preferencia de selección. Cambiarla produce un juicio nuevo (y una
+    /// revisión nueva, que rechaza el parche anterior), pero no invalida
+    /// ninguna medida geométrica: la clave de observación de
+    /// [`measure_cache`] no la incluye.
+    #[allow(dead_code)]
+    pub fn rule_fingerprint(&self) -> String {
+        let mut h = blake3::Hasher::new();
+        h.update(b"saiakera:rule:v1");
+        for v in [self.keep_hidden_until, self.show_from] {
+            h.update(&v.to_le_bytes());
+        }
+        for v in [
+            self.max_visible_before_pct,
+            self.min_visible_pct,
+            self.min_screen_pct,
+        ] {
+            h.update(&[v]);
+        }
+        h.update(&[match self.preference {
+            None => 0,
+            Some(Preference::MinimalTravel) => 1,
+            Some(Preference::OneFrameMargin) => 2,
+        }]);
+        h.finalize().to_hex().to_string()
+    }
     pub fn check(&self, p: &Patch) -> Result<Evaluation, String> {
+        self.check_with_cache(p, None)
+    }
+    /// Como [`Brief::check`], reutilizando las medidas ya publicadas en la
+    /// caché. La revisión se comprueba igual: un parche de la revisión
+    /// anterior se rechaza antes de medir nada.
+    #[allow(dead_code)]
+    pub fn check_cached(&self, p: &Patch, cache: &MeasureCache) -> Result<Evaluation, String> {
+        self.check_with_cache(p, Some(cache))
+    }
+    fn check_with_cache(
+        &self,
+        p: &Patch,
+        cache: Option<&MeasureCache>,
+    ) -> Result<Evaluation, String> {
         let Patch::SetCameraEnd {
             shot,
             base_revision,
@@ -396,7 +445,7 @@ impl Brief {
         if !self.candidate_ends_cm.contains(end_cm) {
             return Err("end_not_allowed".into());
         }
-        Ok(self.evaluate(*end_cm))
+        Ok(self.evaluate_with_cache(*end_cm, Layout::puerto(), cache))
     }
     pub fn view(&self, f: u16, end: u16) -> View {
         View::new(f, self.frames, self.fps, end)
@@ -408,8 +457,33 @@ impl Brief {
     pub fn evaluate(&self, end: u16) -> Evaluation {
         self.evaluate_with_layout(end, Layout::puerto())
     }
+    /// Como [`Brief::evaluate`], reutilizando las medidas geométricas ya
+    /// publicadas en la caché. El juicio se deriva de las medidas con la
+    /// regla vigente, igual que en frío.
+    #[allow(dead_code)]
+    pub fn evaluate_cached(&self, end: u16, cache: &MeasureCache) -> Evaluation {
+        self.evaluate_with_cache(end, Layout::puerto(), Some(cache))
+    }
     /// Evalúa el plano con una disposición alternativa de las primitivas opacas.
     pub fn evaluate_with_layout(&self, end: u16, layout: Layout) -> Evaluation {
+        self.evaluate_with_cache(end, layout, None)
+    }
+    /// Como [`Brief::evaluate_with_layout`], con reutilización de medidas.
+    #[allow(dead_code)]
+    pub fn evaluate_with_layout_cached(
+        &self,
+        end: u16,
+        layout: Layout,
+        cache: &MeasureCache,
+    ) -> Evaluation {
+        self.evaluate_with_cache(end, layout, Some(cache))
+    }
+    fn evaluate_with_cache(
+        &self,
+        end: u16,
+        layout: Layout,
+        cache: Option<&MeasureCache>,
+    ) -> Evaluation {
         let mut e = Evaluation {
             end_cm: end,
             passed: true,
@@ -425,6 +499,7 @@ impl Brief {
             first_failure_occlusion: None,
             occluder: None,
             occluder_px: 0,
+            cache: MeasureStats::default(),
             samples: Vec::new(),
         };
         // Píxeles tapados por cada primitiva en todo el plano.
@@ -432,7 +507,53 @@ impl Brief {
         let mut total_depth = [f32::INFINITY; 2];
         for f in 0..self.frames {
             let view = self.view_with_layout(f, end, layout);
-            let (m, blocked_px, blocked_depth) = measure_counts(&view, f);
+            // La medida de un fotograma se reutiliza solo si la clave
+            // geométrica coincide; la regla se aplica después, sobre la
+            // medida, igual que en frío. Una entrada rechazada se mide de
+            // nuevo en esta misma evaluación y se vuelve a publicar.
+            let measured = cache.map(|c| {
+                let key = measure_cache::key_for_view(&view, layout, c.evaluator_version());
+                (key, c.lookup(&key))
+            });
+            let (m, blocked_px, blocked_depth) = match measured {
+                Some((_, measure_cache::Lookup::Hit(cm))) => {
+                    e.cache.reused_frames += 1;
+                    let mut m = cm.measurement;
+                    m.frame = f;
+                    (m, cm.blocked_px, cm.blocked_depth)
+                }
+                Some((key, measure_cache::Lookup::Miss)) => {
+                    e.cache.computed_frames += 1;
+                    let r = measure_counts(&view, f);
+                    cache.expect("hay caché si hay clave").store(
+                        &key,
+                        &measure_cache::CachedMeasure {
+                            measurement: r.0,
+                            blocked_px: r.1,
+                            blocked_depth: r.2,
+                        },
+                    );
+                    r
+                }
+                Some((key, measure_cache::Lookup::Rejected)) => {
+                    e.cache.rejected_entries += 1;
+                    e.cache.computed_frames += 1;
+                    let r = measure_counts(&view, f);
+                    cache.expect("hay caché si hay clave").store(
+                        &key,
+                        &measure_cache::CachedMeasure {
+                            measurement: r.0,
+                            blocked_px: r.1,
+                            blocked_depth: r.2,
+                        },
+                    );
+                    r
+                }
+                None => {
+                    e.cache.computed_frames += 1;
+                    measure_counts(&view, f)
+                }
+            };
             for i in 0..2 {
                 total_px[i] += blocked_px[i];
                 total_depth[i] = total_depth[i].min(blocked_depth[i]);
@@ -535,6 +656,15 @@ impl Brief {
             })
     }
     pub fn plan(&self) -> Plan {
+        self.plan_with_cache(None)
+    }
+    /// Como [`Brief::plan`], reutilizando las medidas ya publicadas en la
+    /// caché al evaluar cada candidata.
+    #[allow(dead_code)]
+    pub fn plan_cached(&self, cache: &MeasureCache) -> Plan {
+        self.plan_with_cache(Some(cache))
+    }
+    fn plan_with_cache(&self, cache: Option<&MeasureCache>) -> Plan {
         let base_revision = self.revision();
         let ends: BTreeSet<_> = self
             .candidate_ends_cm
@@ -544,7 +674,7 @@ impl Brief {
             .collect();
         let candidates: Vec<_> = ends
             .into_iter()
-            .map(|end| Summary::from(&self.evaluate(end)))
+            .map(|end| Summary::from(&self.evaluate_with_cache(end, Layout::puerto(), cache)))
             .collect();
         let solution = self.select(&candidates);
         let (status, patch) = match solution {
