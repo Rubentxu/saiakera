@@ -71,7 +71,7 @@ const MAX_SAMPLES: u64 = 240 * 24;
 /// con la misma forma serializada que los errores de módulo:
 /// `{"error": {"code", "message", "path"}}` por stderr, salida 1.
 #[derive(Debug, Clone)]
-struct EntradaError {
+struct InputError {
     /// Código estable, legible sin interpretar texto humano.
     code: &'static str,
     /// Explicación para la persona que lee el error.
@@ -79,8 +79,8 @@ struct EntradaError {
     /// Ruta del dato que falla (fichero o campo JSON).
     path: Option<String>,
 }
-impl EntradaError {
-    fn en(code: &'static str, message: String, path: impl Into<String>) -> Self {
+impl InputError {
+    fn with_path(code: &'static str, message: String, path: impl Into<String>) -> Self {
         Self {
             code,
             message,
@@ -88,7 +88,7 @@ impl EntradaError {
         }
     }
 }
-impl std::fmt::Display for EntradaError {
+impl std::fmt::Display for InputError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.path {
             Some(p) => write!(f, "{}: {} ({})", self.code, self.message, p),
@@ -96,8 +96,8 @@ impl std::fmt::Display for EntradaError {
         }
     }
 }
-impl Error for EntradaError {}
-impl Serialize for EntradaError {
+impl Error for InputError {}
+impl Serialize for InputError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct Body<'a> {
@@ -124,9 +124,9 @@ impl Serialize for EntradaError {
 /// del límite y, si hay más, rechaza con [`INPUT_TOO_LARGE`] sin
 /// haber deserializado nada (SAI-039 AC1). Un fallo de lectura se
 /// nombra [`INVALID_INPUT`], nunca como presupuesto.
-fn leer_bytes_acotado(ruta: &Path, max_bytes: u64) -> Result<Vec<u8>, EntradaError> {
+fn read_bytes_bounded(ruta: &Path, max_bytes: u64) -> Result<Vec<u8>, InputError> {
     let en_fichero =
-        |mensaje: String| EntradaError::en(INVALID_INPUT, mensaje, ruta.display().to_string());
+        |mensaje: String| InputError::with_path(INVALID_INPUT, mensaje, ruta.display().to_string());
     let mut fichero = fs::File::open(ruta)
         .map_err(|e| en_fichero(format!("No se puede leer {}: {e}", ruta.display())))?;
     let mut bytes = Vec::new();
@@ -134,7 +134,7 @@ fn leer_bytes_acotado(ruta: &Path, max_bytes: u64) -> Result<Vec<u8>, EntradaErr
         .read_to_end(&mut bytes)
         .map_err(|e| en_fichero(format!("No se puede leer {}: {e}", ruta.display())))?;
     if bytes.len() as u64 > max_bytes {
-        return Err(EntradaError::en(
+        return Err(InputError::with_path(
             INPUT_TOO_LARGE,
             format!(
                 "{} supera el máximo de {max_bytes} bytes de entrada",
@@ -147,21 +147,21 @@ fn leer_bytes_acotado(ruta: &Path, max_bytes: u64) -> Result<Vec<u8>, EntradaErr
 }
 
 /// Lee un fichero de entrada con el tope general [`MAX_INPUT_BYTES`].
-fn leer_bytes(ruta: &Path) -> Result<Vec<u8>, EntradaError> {
-    leer_bytes_acotado(ruta, MAX_INPUT_BYTES)
+fn read_bytes(ruta: &Path) -> Result<Vec<u8>, InputError> {
+    read_bytes_bounded(ruta, MAX_INPUT_BYTES)
 }
 
-/// Lee y deserializa un JSON ya acotado por [`leer_bytes_acotado`]:
+/// Lee y deserializa un JSON ya acotado por [`read_bytes_bounded`]:
 /// el tamaño se comprueba antes de parsear, así que un fichero
 /// sobredimensionado se rechaza como [`INPUT_TOO_LARGE`] aunque su
 /// contenido tampoco fuera JSON válido.
-fn leer_json_acotado<T: serde::de::DeserializeOwned>(
+fn read_json_bounded<T: serde::de::DeserializeOwned>(
     ruta: &Path,
     max_bytes: u64,
-) -> Result<T, EntradaError> {
-    let bytes = leer_bytes_acotado(ruta, max_bytes)?;
+) -> Result<T, InputError> {
+    let bytes = read_bytes_bounded(ruta, max_bytes)?;
     serde_json::from_slice(&bytes).map_err(|e| {
-        EntradaError::en(
+        InputError::with_path(
             INVALID_INPUT,
             format!("{} no cumple el contrato: {e}", ruta.display()),
             ruta.display().to_string(),
@@ -170,8 +170,8 @@ fn leer_json_acotado<T: serde::de::DeserializeOwned>(
 }
 
 /// Lee y deserializa un JSON con el tope general [`MAX_INPUT_BYTES`].
-fn leer_json<T: serde::de::DeserializeOwned>(ruta: &Path) -> Result<T, EntradaError> {
-    leer_json_acotado(ruta, MAX_INPUT_BYTES)
+fn read_json<T: serde::de::DeserializeOwned>(ruta: &Path) -> Result<T, InputError> {
+    read_json_bounded(ruta, MAX_INPUT_BYTES)
 }
 
 /// Presupuesto explícito de muestras de un plano v1 (SAI-039 AC2):
@@ -180,10 +180,10 @@ fn leer_json<T: serde::de::DeserializeOwned>(ruta: &Path) -> Result<T, EntradaEr
 /// exceso de cómputo se nombra como presupuesto y no como
 /// restricción; dentro del presupuesto, `validate` sigue siendo
 /// quien nombra las restricciones incumplidas.
-fn presupuesto_muestras(b: &Brief) -> Result<(), EntradaError> {
+fn budget_samples_check(b: &Brief) -> Result<(), InputError> {
     let muestras = u64::from(b.frames) * b.candidate_ends_cm.len() as u64;
     if muestras > MAX_SAMPLES {
-        return Err(EntradaError::en(
+        return Err(InputError::with_path(
             SAMPLE_BUDGET_EXCEEDED,
             format!(
                 "la operación exige {muestras} muestras ({} fotogramas × {} candidatas) \
@@ -200,11 +200,11 @@ fn presupuesto_muestras(b: &Brief) -> Result<(), EntradaError> {
 /// Carga un plano v1 acotado (SAI-039): bytes antes de deserializar,
 /// presupuesto de muestras antes de evaluar y restricciones con su
 /// código estable [`CONSTRAINT_VIOLATION`] en vez del mensaje suelto.
-fn cargar_brief(ruta: &Path) -> Result<Brief, Box<dyn Error>> {
-    let b: Brief = leer_json(ruta)?;
-    presupuesto_muestras(&b)?;
+fn load_brief(ruta: &Path) -> Result<Brief, Box<dyn Error>> {
+    let b: Brief = read_json(ruta)?;
+    budget_samples_check(&b)?;
     b.validate()
-        .map_err(|e| EntradaError::en(CONSTRAINT_VIOLATION, e, ruta.display().to_string()))?;
+        .map_err(|e| InputError::with_path(CONSTRAINT_VIOLATION, e, ruta.display().to_string()))?;
     Ok(b)
 }
 
@@ -277,7 +277,7 @@ fn split_store(args: &[String]) -> Result<(PathBuf, Vec<String>), Box<dyn Error>
 /// banderas de creación.
 struct PackageFlags {
     store: PathBuf,
-    toma: Option<String>,
+    take_id_flag: Option<String>,
     original: bool,
     patch: Option<PathBuf>,
     expected_revision: Option<String>,
@@ -290,7 +290,7 @@ struct PackageFlags {
 fn split_package(args: &[String]) -> Result<PackageFlags, Box<dyn Error>> {
     let mut flags = PackageFlags {
         store: PathBuf::from(DEFAULT_STORE_DIR),
-        toma: None,
+        take_id_flag: None,
         original: false,
         patch: None,
         expected_revision: None,
@@ -330,10 +330,10 @@ fn split_package(args: &[String]) -> Result<PackageFlags, Box<dyn Error>> {
                 }
             }
             _ if arg == "--toma" || arg.starts_with("--toma=") => {
-                if flags.toma.is_some() {
+                if flags.take_id_flag.is_some() {
                     return Err("La opción --toma solo puede aparecer una vez".into());
                 }
-                flags.toma = Some(take_value("--toma")?);
+                flags.take_id_flag = Some(take_value("--toma")?);
             }
             _ if arg == "--patch" || arg.starts_with("--patch=") => {
                 if flags.patch.is_some() {
@@ -651,7 +651,7 @@ struct GlbFlags {
     /// Instante de pose en segundos; sin `--at` no hay muestreo.
     at: Option<f32>,
     /// Clip pedido explícitamente; sin `--clip` lo resuelve
-    /// [`resolver_clip_glb`].
+    /// [`resolve_glb_clip`].
     clip: Option<usize>,
     positional: Vec<String>,
 }
@@ -700,8 +700,8 @@ fn split_glb_flags(args: &[String]) -> Result<GlbFlags, Box<dyn Error>> {
                 view_seen = true;
                 let value = take_value("--vista")?;
                 flags.view = match value.as_str() {
-                    "detallada" => scene::SubjectView::Detailed,
-                    "simplificada" => scene::SubjectView::Simplified,
+                    "detallada" | "detailed" => scene::SubjectView::Detailed,
+                    "simplificada" | "simplified" => scene::SubjectView::Simplified,
                     _ => {
                         return Err(format!(
                             "--vista debe ser detallada o simplificada, no `{value}`"
@@ -763,7 +763,7 @@ fn split_glb_flags(args: &[String]) -> Result<GlbFlags, Box<dyn Error>> {
 /// Si el recurso no declara clips, [`scene::glb::GlbGeometry::pose_at`]
 /// lo nombra como error; si declara varios, el defecto es siempre
 /// el primero y `--clip=N` elige otro.
-fn resolver_clip_glb(time: f32, clip: Option<usize>) -> Option<usize> {
+fn resolve_glb_clip(time: f32, clip: Option<usize>) -> Option<usize> {
     match clip {
         Some(explicito) => Some(explicito),
         None => {
@@ -779,10 +779,10 @@ fn resolver_clip_glb(time: f32, clip: Option<usize>) -> Option<usize> {
 /// Lee la declaración de un sujeto y la valida (SAI-026). El
 /// rechazo de lectura o de contrato no nombra a ningún recurso: la
 /// declaración todavía no es un sujeto del que hablar.
-fn leer_declaracion(declaracion: &Path) -> Result<scene::Subject, Box<dyn Error>> {
-    let bytes = leer_bytes(declaracion)?;
+fn read_subject_declaration(declaracion: &Path) -> Result<scene::Subject, Box<dyn Error>> {
+    let bytes = read_bytes(declaracion)?;
     let subject: scene::Subject = serde_json::from_slice(&bytes).map_err(|e| {
-        EntradaError::en(
+        InputError::with_path(
             INVALID_INPUT,
             format!("La declaración del sujeto no cumple el contrato: {e}"),
             declaracion.display().to_string(),
@@ -797,14 +797,14 @@ fn leer_declaracion(declaracion: &Path) -> Result<scene::Subject, Box<dyn Error>
 /// declaración (una ruta absoluta se usa tal cual). Solo se llama
 /// con un sujeto GLB: un fallo de lectura es un `GlbError` que
 /// nombra al sujeto.
-fn leer_recurso_glb(
+fn read_glb_resource(
     subject: &scene::Subject,
     declaracion: &Path,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     let path = match &subject.shape {
         scene::SubjectShape::Glb { path, .. } => path,
         scene::SubjectShape::Box { .. } => {
-            unreachable!("leer_recurso_glb solo se llama con un sujeto GLB")
+            unreachable!("read_glb_resource solo se llama con un sujeto GLB")
         }
     };
     let declared = Path::new(path);
@@ -820,7 +820,7 @@ fn leer_recurso_glb(
     // del propio importador GLB, antes de parsear nada; el exceso se
     // nombra con el código de presupuesto ya existente.
     let max_bytes = scene::glb::GlbBudget::default().max_bytes as u64;
-    match leer_bytes_acotado(&resolved, max_bytes) {
+    match read_bytes_bounded(&resolved, max_bytes) {
         Ok(bytes) => Ok(bytes),
         Err(e) if e.code == INPUT_TOO_LARGE => Err(scene::glb::GlbError::new(
             subject.id.clone(),
@@ -855,14 +855,14 @@ fn run_glb(
     declaracion: &Path,
     view: scene::SubjectView,
 ) -> Result<scene::SubjectMeasure, Box<dyn Error>> {
-    let subject = leer_declaracion(declaracion)?;
+    let subject = read_subject_declaration(declaracion)?;
     if view == scene::SubjectView::Simplified {
         return Ok(subject.measure(scene::SubjectView::Simplified)?);
     }
     match &subject.shape {
         scene::SubjectShape::Box { .. } => Ok(subject.measure(scene::SubjectView::Detailed)?),
         scene::SubjectShape::Glb { .. } => {
-            let glb_bytes = leer_recurso_glb(&subject, declaracion)?;
+            let glb_bytes = read_glb_resource(&subject, declaracion)?;
             // `measure_with_glb` conserva la ruta declarada en el
             // recurso y en la huella: la medida depende del contenido
             // y del nombre declarado, no de la ruta de la máquina.
@@ -873,7 +873,7 @@ fn run_glb(
 
 /// Lee la declaración de un sujeto GLB, la valida y mide su pose
 /// articulada en el instante pedido (SAI-027). El clip lo resuelve
-/// [`resolver_clip_glb`] salvo petición explícita. Cualquier
+/// [`resolve_glb_clip`] salvo petición explícita. Cualquier
 /// rechazo del muestreo (canal no admitido, instante sin clip,
 /// índice inexistente, recurso corrupto o ausente) es el `GlbError`
 /// localizado de la API y no produce medida alguna: quien llama no
@@ -883,8 +883,8 @@ fn run_glb_at(
     time: f32,
     clip: Option<usize>,
 ) -> Result<scene::glb::PosedSubjectMeasure, Box<dyn Error>> {
-    let subject = leer_declaracion(declaracion)?;
-    let resolved = resolver_clip_glb(time, clip);
+    let subject = read_subject_declaration(declaracion)?;
+    let resolved = resolve_glb_clip(time, clip);
     let budget = scene::glb::GlbBudget::default();
     match &subject.shape {
         // La API responde `subject_invalid` sin tocar bytes: un
@@ -901,7 +901,7 @@ fn run_glb_at(
             }
         }
         scene::SubjectShape::Glb { .. } => {
-            let glb_bytes = leer_recurso_glb(&subject, declaracion)?;
+            let glb_bytes = read_glb_resource(&subject, declaracion)?;
             Ok(subject.measure_with_glb_at_time(&glb_bytes, &budget, resolved, time)?)
         }
     }
@@ -930,13 +930,13 @@ fn glb_pose_json(posed: &scene::glb::PosedSubjectMeasure) -> serde_json::Value {
 /// F576 de El paso (último fotograma incluido, F575). Otro ensayo
 /// exige `--corte` explícito alineado con su montaje; un corte
 /// desalineado lo rechaza la API (`cut_not_aligned`).
-const CIEGO_CORTE_DEFECTO: u32 = 576;
+const BLIND_DEFAULT_CUT: u32 = 576;
 
 /// Formatea segundos desde la época Unix como instante UTC
 /// ISO-8601 `AAAA-MM-DDTHH:MM:SSZ`, de ancho fijo: la comparación
 /// léxica de estos textos es la comparación cronológica, que es
 /// la que el protocolo ciego necesita (guardada ≤ entregada).
-fn formatear_instante_utc(segundos: u64) -> String {
+fn format_utc_instant(segundos: u64) -> String {
     let dias = (segundos / 86_400) as i64;
     let resto = segundos % 86_400;
     let (hora, minuto, segundo) = (resto / 3600, (resto % 3600) / 60, resto % 60);
@@ -961,12 +961,12 @@ fn formatear_instante_utc(segundos: u64) -> String {
 /// Hora real UTC para el reloj que la CLI inyecta en la API ciega.
 /// El módulo `ciego` nunca lee el reloj del sistema: este es el
 /// único punto donde la pared pasa a ser un texto comparable.
-fn ahora_utc_iso8601() -> String {
+fn now_utc_iso8601() -> String {
     let segundos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    formatear_instante_utc(segundos)
+    format_utc_instant(segundos)
 }
 
 /// Banderas del comando `ciego` (SAI-017), ya separadas de los
@@ -974,23 +974,23 @@ fn ahora_utc_iso8601() -> String {
 /// (`build`, `resto`, `respuesta`, `entregar`, `compare`);
 /// `--validate` lleva su propio directorio y no admite
 /// suboperación ni las demás banderas, como en `package`.
-struct CiegoFlags {
-    corte: Option<u32>,
-    vista: Option<render::AppearanceView>,
-    instante: Option<String>,
-    procedencia_kind: Option<String>,
-    procedencia_desc: Option<String>,
+struct BlindFlags {
+    cut: Option<u32>,
+    view: Option<render::AppearanceView>,
+    instant: Option<String>,
+    provenance_kind: Option<String>,
+    provenance_desc: Option<String>,
     validate: Option<PathBuf>,
     positional: Vec<String>,
 }
 
-fn split_ciego(args: &[String]) -> Result<CiegoFlags, Box<dyn Error>> {
-    let mut flags = CiegoFlags {
-        corte: None,
-        vista: None,
-        instante: None,
-        procedencia_kind: None,
-        procedencia_desc: None,
+fn split_blind(args: &[String]) -> Result<BlindFlags, Box<dyn Error>> {
+    let mut flags = BlindFlags {
+        cut: None,
+        view: None,
+        instant: None,
+        provenance_kind: None,
+        provenance_desc: None,
         validate: None,
         positional: Vec::new(),
     };
@@ -1011,21 +1011,21 @@ fn split_ciego(args: &[String]) -> Result<CiegoFlags, Box<dyn Error>> {
         };
         match arg.as_str() {
             _ if arg == "--corte" || arg.starts_with("--corte=") => {
-                if flags.corte.is_some() {
+                if flags.cut.is_some() {
                     return Err("La opción --corte solo puede aparecer una vez".into());
                 }
                 let valor = take_value("--corte")?;
-                flags.corte =
+                flags.cut =
                     Some(valor.parse::<u32>().map_err(|_| {
                         format!("--corte debe ser un fotograma entero, no `{valor}`")
                     })?);
             }
             _ if arg == "--vista" || arg.starts_with("--vista=") => {
-                if flags.vista.is_some() {
+                if flags.view.is_some() {
                     return Err("La opción --vista solo puede aparecer una vez".into());
                 }
                 let valor = take_value("--vista")?;
-                flags.vista = Some(match valor.as_str() {
+                flags.view = Some(match valor.as_str() {
                     "neutra" => render::AppearanceView::Neutral,
                     "noche-azul" => render::AppearanceView::BlueNight,
                     _ => {
@@ -1036,22 +1036,22 @@ fn split_ciego(args: &[String]) -> Result<CiegoFlags, Box<dyn Error>> {
                 });
             }
             _ if arg == "--instante" || arg.starts_with("--instante=") => {
-                if flags.instante.is_some() {
+                if flags.instant.is_some() {
                     return Err("La opción --instante solo puede aparecer una vez".into());
                 }
-                flags.instante = Some(take_value("--instante")?);
+                flags.instant = Some(take_value("--instante")?);
             }
             _ if arg == "--procedencia-kind" || arg.starts_with("--procedencia-kind=") => {
-                if flags.procedencia_kind.is_some() {
+                if flags.provenance_kind.is_some() {
                     return Err("La opción --procedencia-kind solo puede aparecer una vez".into());
                 }
-                flags.procedencia_kind = Some(take_value("--procedencia-kind")?);
+                flags.provenance_kind = Some(take_value("--procedencia-kind")?);
             }
             _ if arg == "--procedencia-desc" || arg.starts_with("--procedencia-desc=") => {
-                if flags.procedencia_desc.is_some() {
+                if flags.provenance_desc.is_some() {
                     return Err("La opción --procedencia-desc solo puede aparecer una vez".into());
                 }
-                flags.procedencia_desc = Some(take_value("--procedencia-desc")?);
+                flags.provenance_desc = Some(take_value("--procedencia-desc")?);
             }
             _ if arg == "--validate" || arg.starts_with("--validate=") => {
                 if flags.validate.is_some() {
@@ -1074,12 +1074,12 @@ fn split_ciego(args: &[String]) -> Result<CiegoFlags, Box<dyn Error>> {
 /// descripción lo dice; `humano` solo entra si el operador lo
 /// pasa explícito con `--procedencia-kind=humano`. La API valida
 /// clase y etiqueta (`invalid_provenance`).
-fn ciego_procedencia(flags: &CiegoFlags) -> modules::blind::Provenance {
+fn blind_provenance(flags: &BlindFlags) -> modules::blind::Provenance {
     let kind = flags
-        .procedencia_kind
+        .provenance_kind
         .clone()
         .unwrap_or_else(|| "sintetico".to_string());
-    let description = flags.procedencia_desc.clone().unwrap_or_else(|| {
+    let description = flags.provenance_desc.clone().unwrap_or_else(|| {
         if kind == "humano" {
             "humano declarado por el operador via CLI ciego".to_string()
         } else {
@@ -1092,8 +1092,8 @@ fn ciego_procedencia(flags: &CiegoFlags) -> modules::blind::Provenance {
 /// Appearance de codificación del paquete ciego: la neutra sin
 /// efectos de siempre, o la noche azul por defecto de `modulos`
 /// (semilla 0, instante 0, niebla 0.35, agua simplificada).
-fn ciego_apariencia(flags: &CiegoFlags) -> Result<render::Appearance, Box<dyn Error>> {
-    let apariencia = match flags.vista {
+fn blind_appearance(flags: &BlindFlags) -> Result<render::Appearance, Box<dyn Error>> {
+    let apariencia = match flags.view {
         Some(render::AppearanceView::BlueNight) => render::Appearance::night(0, 0.0, 0.35),
         _ => render::Appearance::no_effects(),
     };
@@ -1103,10 +1103,10 @@ fn ciego_apariencia(flags: &CiegoFlags) -> Result<render::Appearance, Box<dyn Er
 
 /// Lee el documento de ensayo de `build`/`resto`; su contrato
 /// lo valida la API al build (`invalid_scene` y afines).
-fn cargar_ensayo(ruta: &str) -> Result<modules::rehearsal::Rehearsal, Box<dyn Error>> {
-    let bytes = leer_bytes(Path::new(ruta))?;
+fn load_rehearsal(ruta: &str) -> Result<modules::rehearsal::Rehearsal, Box<dyn Error>> {
+    let bytes = read_bytes(Path::new(ruta))?;
     let ensayo: modules::rehearsal::Rehearsal = serde_json::from_slice(&bytes).map_err(|e| {
-        EntradaError::en(
+        InputError::with_path(
             INVALID_INPUT,
             format!("El ensayo {ruta} no cumple el contrato: {e}"),
             ruta.to_string(),
@@ -1116,16 +1116,16 @@ fn cargar_ensayo(ruta: &str) -> Result<modules::rehearsal::Rehearsal, Box<dyn Er
 }
 
 /// Lee el texto libre de `respuesta`/`compare` desde un fichero.
-fn leer_texto_ciego(ruta: &str, que: &str) -> Result<String, Box<dyn Error>> {
-    let bytes = leer_bytes(Path::new(ruta))?;
-    let texto = String::from_utf8(bytes).map_err(|e| {
-        EntradaError::en(
+fn read_blind_text(ruta: &str, que: &str) -> Result<String, Box<dyn Error>> {
+    let bytes = read_bytes(Path::new(ruta))?;
+    let text = String::from_utf8(bytes).map_err(|e| {
+        InputError::with_path(
             INVALID_INPUT,
             format!("{que} {ruta} no es texto UTF-8: {e}"),
             ruta.to_string(),
         )
     })?;
-    Ok(texto)
+    Ok(text)
 }
 
 fn clock_name(clock: film::Clock) -> &'static str {
@@ -1232,8 +1232,8 @@ fn run_note(
 ) -> Result<NoteReport, Box<dyn Error>> {
     let f = film::load(pelicula)?;
     let note: DirectorNote =
-        serde_json::from_slice(&leer_bytes(Path::new(nota_path))?).map_err(|e| {
-            EntradaError::en(
+        serde_json::from_slice(&read_bytes(Path::new(nota_path))?).map_err(|e| {
+            InputError::with_path(
                 INVALID_INPUT,
                 format!("La nota no cumple el contrato: {e}"),
                 nota_path.to_string(),
@@ -1392,8 +1392,8 @@ fn run_note(
     }
     if let Some(path) = recorded_path {
         let recorded: RecordedProposals =
-            serde_json::from_slice(&leer_bytes(path)?).map_err(|e| {
-                EntradaError::en(
+            serde_json::from_slice(&read_bytes(path)?).map_err(|e| {
+                InputError::with_path(
                     INVALID_INPUT,
                     format!("Las respuestas registradas no cumplen el contrato: {e}"),
                     path.display().to_string(),
@@ -1547,14 +1547,14 @@ fn run_note(
 /// (SAI-029). Sin la opción manda el corte por defecto de la
 /// revelación en El paso (F576, el mismo que `ciego`); otro ensayo
 /// pide su corte alineado explícito y la API lo comprueba.
-fn split_estilo(args: &[String]) -> Result<(Option<u32>, Vec<String>), Box<dyn Error>> {
-    let mut corte: Option<u32> = None;
+fn split_style(args: &[String]) -> Result<(Option<u32>, Vec<String>), Box<dyn Error>> {
+    let mut cut: Option<u32> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
         if arg == "--corte" || arg.starts_with("--corte=") {
-            if corte.is_some() {
+            if cut.is_some() {
                 return Err("La opción --corte solo puede aparecer una vez".into());
             }
             let valor: String = if arg == "--corte" {
@@ -1567,7 +1567,7 @@ fn split_estilo(args: &[String]) -> Result<(Option<u32>, Vec<String>), Box<dyn E
                 }
                 valor.to_string()
             };
-            corte = Some(
+            cut = Some(
                 valor
                     .parse::<u32>()
                     .map_err(|_| format!("--corte debe ser un fotograma entero, no `{valor}`"))?,
@@ -1579,20 +1579,20 @@ fn split_estilo(args: &[String]) -> Result<(Option<u32>, Vec<String>), Box<dyn E
         }
         i += 1;
     }
-    Ok((corte, positional))
+    Ok((cut, positional))
 }
 
 /// Separa `--fecha` / `--fecha=AAAA-MM-DD` de los posicionales de
 /// `peticion` (SAI-031). Sin la opción manda la fecha UTC real de
 /// la CLI; la API de preparación nunca lee el reloj del sistema.
-fn split_peticion(args: &[String]) -> Result<(Option<String>, Vec<String>), Box<dyn Error>> {
-    let mut fecha: Option<String> = None;
+fn split_request(args: &[String]) -> Result<(Option<String>, Vec<String>), Box<dyn Error>> {
+    let mut date: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
         if arg == "--fecha" || arg.starts_with("--fecha=") {
-            if fecha.is_some() {
+            if date.is_some() {
                 return Err("La opción --fecha solo puede aparecer una vez".into());
             }
             let valor: String = if arg == "--fecha" {
@@ -1607,7 +1607,7 @@ fn split_peticion(args: &[String]) -> Result<(Option<String>, Vec<String>), Box<
                 }
                 valor.to_string()
             };
-            fecha = Some(valor);
+            date = Some(valor);
         } else if arg.starts_with("--") {
             return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
         } else {
@@ -1615,7 +1615,7 @@ fn split_peticion(args: &[String]) -> Result<(Option<String>, Vec<String>), Box<
         }
         i += 1;
     }
-    Ok((fecha, positional))
+    Ok((date, positional))
 }
 
 /// Separa `--fecha` / `--fecha=AAAA-MM-DD` y `--simulada` de los
@@ -1623,10 +1623,10 @@ fn split_peticion(args: &[String]) -> Result<(Option<String>, Vec<String>), Box<
 /// oferta es la simulada empaquetada y solo queda la solicitud;
 /// sin ella van oferta y solicitud. Sin `--fecha` manda la fecha
 /// UTC real de la CLI; la API de comparación nunca lee el reloj.
-type PresupuestoSplit = (Option<String>, bool, Vec<String>);
+type BudgetSplit = (Option<String>, bool, Vec<String>);
 
-fn split_presupuesto(args: &[String]) -> Result<PresupuestoSplit, Box<dyn Error>> {
-    let mut fecha: Option<String> = None;
+fn split_budget(args: &[String]) -> Result<BudgetSplit, Box<dyn Error>> {
+    let mut date: Option<String> = None;
     let mut simulada = false;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0;
@@ -1638,7 +1638,7 @@ fn split_presupuesto(args: &[String]) -> Result<PresupuestoSplit, Box<dyn Error>
             }
             simulada = true;
         } else if arg == "--fecha" || arg.starts_with("--fecha=") {
-            if fecha.is_some() {
+            if date.is_some() {
                 return Err("La opción --fecha solo puede aparecer una vez".into());
             }
             let valor: String = if arg == "--fecha" {
@@ -1653,7 +1653,7 @@ fn split_presupuesto(args: &[String]) -> Result<PresupuestoSplit, Box<dyn Error>
                 }
                 valor.to_string()
             };
-            fecha = Some(valor);
+            date = Some(valor);
         } else if arg.starts_with("--") {
             return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
         } else {
@@ -1661,37 +1661,37 @@ fn split_presupuesto(args: &[String]) -> Result<PresupuestoSplit, Box<dyn Error>
         }
         i += 1;
     }
-    Ok((fecha, simulada, positional))
+    Ok((date, simulada, positional))
 }
 
 /// Banderas del comando `autorizacion` (SAI-033), ya separadas de
 /// los posicionales. La primera posicional es la suboperación
 /// (`abrir`, `autorizar`, `enviar`, `conciliar`, `cancelar` o
 /// `estado`); el despacho admite en cada una solo sus banderas.
-struct AutorizacionFlags {
-    tope: Option<budget::Amount>,
-    fecha: Option<String>,
-    cliente: String,
-    proveedor: Option<String>,
-    motivo: Option<String>,
-    resultado: Option<String>,
-    respuesta: Option<String>,
+struct AuthorizationFlags {
+    limit: Option<budget::Amount>,
+    date: Option<String>,
+    client: String,
+    provider: Option<String>,
+    reason: Option<String>,
+    result: Option<String>,
+    response: Option<String>,
     positional: Vec<String>,
 }
 
 /// Lee `CANTIDAD:UNIDAD` (p. ej. `20:creditos`) como el tope del
 /// libro. Sin dos puntos, con cantidad no numérica o unidad vacía
 /// es uso inválido (1), nunca un número pelado silencioso.
-fn parse_tope_autorizacion(texto: &str) -> Result<budget::Amount, Box<dyn Error>> {
-    let (cantidad, unidad) = texto.split_once(':').ok_or_else(|| {
-        format!("El tope «{texto}» no tiene la forma CANTIDAD:UNIDAD (p. ej. 20:creditos)")
+fn parse_authorization_limit(text: &str) -> Result<budget::Amount, Box<dyn Error>> {
+    let (cantidad, unidad) = text.split_once(':').ok_or_else(|| {
+        format!("El tope «{text}» no tiene la forma CANTIDAD:UNIDAD (p. ej. 20:creditos)")
     })?;
     let cantidad: u64 = cantidad
         .trim()
         .parse()
-        .map_err(|_| format!("La cantidad del tope «{texto}» no es un entero no negativo"))?;
+        .map_err(|_| format!("La cantidad del tope «{text}» no es un entero no negativo"))?;
     if unidad.is_empty() || unidad.chars().any(|c| c.is_whitespace()) {
-        return Err(format!("La unidad del tope «{texto}» está vacía o contiene espacios").into());
+        return Err(format!("La unidad del tope «{text}» está vacía o contiene espacios").into());
     }
     Ok(budget::Amount {
         amount_value: cantidad,
@@ -1699,15 +1699,15 @@ fn parse_tope_autorizacion(texto: &str) -> Result<budget::Amount, Box<dyn Error>
     })
 }
 
-fn split_autorizacion(args: &[String]) -> Result<AutorizacionFlags, Box<dyn Error>> {
-    let mut flags = AutorizacionFlags {
-        tope: None,
-        fecha: None,
-        cliente: "cli".to_string(),
-        proveedor: None,
-        motivo: None,
-        resultado: None,
-        respuesta: None,
+fn split_authorization(args: &[String]) -> Result<AuthorizationFlags, Box<dyn Error>> {
+    let mut flags = AuthorizationFlags {
+        limit: None,
+        date: None,
+        client: "cli".to_string(),
+        provider: None,
+        reason: None,
+        result: None,
+        response: None,
         positional: Vec::new(),
     };
     let mut i = 0;
@@ -1747,23 +1747,23 @@ fn split_autorizacion(args: &[String]) -> Result<AutorizacionFlags, Box<dyn Erro
         };
         let destino = match *nombre {
             "--tope" => {
-                if flags.tope.is_some() {
+                if flags.limit.is_some() {
                     return Err("La opción --tope solo puede aparecer una vez".into());
                 }
-                flags.tope = Some(parse_tope_autorizacion(&valor)?);
+                flags.limit = Some(parse_authorization_limit(&valor)?);
                 i += 1;
                 continue;
             }
-            "--fecha" => &mut flags.fecha,
+            "--fecha" => &mut flags.date,
             "--cliente" => {
-                flags.cliente = valor;
+                flags.client = valor;
                 i += 1;
                 continue;
             }
-            "--proveedor" => &mut flags.proveedor,
-            "--motivo" => &mut flags.motivo,
-            "--resultado" => &mut flags.resultado,
-            _ => &mut flags.respuesta,
+            "--proveedor" => &mut flags.provider,
+            "--motivo" => &mut flags.reason,
+            "--resultado" => &mut flags.result,
+            _ => &mut flags.response,
         };
         if destino.is_some() {
             return Err(format!("La opción {nombre} solo puede aparecer una vez").into());
@@ -1778,7 +1778,7 @@ fn split_autorizacion(args: &[String]) -> Result<AutorizacionFlags, Box<dyn Erro
 /// `enviar --proveedor=`. Es un simulador local: la respuesta se
 /// programa por bandera porque el proveedor vive en proceso y
 /// ningún proceso CLI conserva estado del doble entre llamadas.
-fn proveedor_programado(nombre: &str) -> Result<authorization::ProgrammedResponse, Box<dyn Error>> {
+fn programmed_provider(nombre: &str) -> Result<authorization::ProgrammedResponse, Box<dyn Error>> {
     match nombre {
         "ok" => Ok(authorization::ProgrammedResponse::Success),
         "timeout" => Ok(authorization::ProgrammedResponse::TimeoutAfterSend),
@@ -1793,12 +1793,12 @@ fn proveedor_programado(nombre: &str) -> Result<authorization::ProgrammedRespons
 /// envío aceptado de esta operación (`fake-<operacion>-1`, el
 /// esquema de `FakeProvider::registrar_envio`): es la misma
 /// respuesta siempre, y conciliar dos veces es un no-op.
-fn respuesta_autorizacion_cli(
+fn authorization_response_cli(
     operacion_id: &str,
-    respuesta: Option<&str>,
-    resultado: Option<&str>,
+    response: Option<&str>,
+    result: Option<&str>,
 ) -> Result<authorization::ProviderResponse, Box<dyn Error>> {
-    let resultado = match resultado.unwrap_or("confirmada") {
+    let result = match result.unwrap_or("confirmada") {
         "confirmada" => authorization::ProviderOutcome::Confirmed,
         "rechazada" => authorization::ProviderOutcome::Rejected,
         otro => {
@@ -1806,11 +1806,11 @@ fn respuesta_autorizacion_cli(
         }
     };
     Ok(authorization::ProviderResponse {
-        response_id: respuesta
+        response_id: response
             .map(str::to_string)
             .unwrap_or_else(|| format!("fake-{operacion_id}-1")),
         operation_id: operacion_id.to_string(),
-        outcome: resultado,
+        outcome: result,
     })
 }
 
@@ -1835,12 +1835,12 @@ fn authorization_is_outcome(codigo: &str) -> bool {
 /// lo declara (y debe coincidir con el libro si ya existe, como
 /// exige la API); sin él se lee el tope del libro existente, y si
 /// no hay libro todavía se exige declararlo en `abrir`.
-fn abrir_autorizacion(
+fn open_authorization(
     directorio: &Path,
-    tope: Option<&budget::Amount>,
+    limit: Option<&budget::Amount>,
 ) -> Result<authorization::AuthorizationStore, Box<dyn Error>> {
-    let tope = match tope {
-        Some(tope) => tope.clone(),
+    let limit = match limit {
+        Some(limit) => limit.clone(),
         None => {
             let ruta = directorio.join(authorization::STATE_FILE);
             if !ruta.exists() {
@@ -1855,7 +1855,7 @@ fn abrir_autorizacion(
                 }
                 .into());
             }
-            let libro_bytes = leer_bytes_acotado(&ruta, MAX_INPUT_BYTES).map_err(|e| {
+            let libro_bytes = read_bytes_bounded(&ruta, MAX_INPUT_BYTES).map_err(|e| {
                 authorization::AuthorizationError {
                     code: if e.code == INPUT_TOO_LARGE {
                         INPUT_TOO_LARGE
@@ -1883,14 +1883,14 @@ fn abrir_autorizacion(
     };
     Ok(authorization::AuthorizationStore::open(
         directorio.to_path_buf(),
-        tope,
+        limit,
     )?)
 }
 
 /// Publica por stdout el informe público (sin secretos: la cuenta
 /// de destino solo viaja como huella opaca) con los campos extra
 /// de la suboperación ya ejecutada o denegada.
-fn emitir_autorizacion(
+fn emit_authorization(
     almacen: &authorization::AuthorizationStore,
     extras: serde_json::Value,
 ) -> Result<(), Box<dyn Error>> {
@@ -1924,7 +1924,7 @@ const TRAMITE_MAX_CONSULTAS: u32 = 10;
 /// propia forma y la CLI la traduce.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TramiteGuiaDeclarada {
+struct DeclaredGuideRef {
     clip: PathBuf,
     #[serde(default)]
     manifest: Option<PathBuf>,
@@ -1935,7 +1935,7 @@ struct TramiteGuiaDeclarada {
 /// documento JSON y la CLI traduce esta forma declarada.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TramiteProcedenciaDeclarada {
+struct DeclaredProvenanceDecl {
     origin: String,
     declared_by: String,
 }
@@ -1952,30 +1952,43 @@ struct TramiteProcedenciaDeclarada {
 /// defecto es `cli`, como en `autorizacion`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TramiteDeclaracion {
+struct ProcessingDeclaration {
     schema: String,
-    #[serde(default)]
-    cliente_id: Option<String>,
-    catalogo: request::ProviderCatalog,
-    solicitud: request::Request,
-    oferta: budget::BudgetOffer,
-    comparacion: budget::ComparisonRequest,
+    #[serde(default, rename = "cliente_id", alias = "client_id")]
+    client_id: Option<String>,
+    #[serde(rename = "catalogo", alias = "catalog")]
+    catalog: request::ProviderCatalog,
+    #[serde(rename = "solicitud", alias = "request")]
+    request: request::Request,
+    #[serde(rename = "oferta", alias = "offer")]
+    offer: budget::BudgetOffer,
+    #[serde(rename = "comparacion", alias = "comparison")]
+    comparison: budget::ComparisonRequest,
     base_revision: String,
-    materiales: Vec<processing::DeclaredMaterial>,
-    importe: budget::Amount,
-    cuenta_destino_id: String,
-    vigencia: authorization::Validity,
-    permiso_envio: bool,
-    credenciales_declaradas: bool,
-    guia: TramiteGuiaDeclarada,
-    destino_recibida: PathBuf,
-    procedencia: TramiteProcedenciaDeclarada,
+    #[serde(rename = "materiales", alias = "materials")]
+    materials: Vec<processing::DeclaredMaterial>,
+    #[serde(rename = "importe", alias = "amount")]
+    amount: budget::Amount,
+    #[serde(rename = "cuenta_destino_id", alias = "destination_account_id")]
+    destination_account_id: String,
+    #[serde(rename = "vigencia", alias = "validity")]
+    validity: authorization::Validity,
+    #[serde(rename = "permiso_envio", alias = "send_permission")]
+    send_permission: bool,
+    #[serde(rename = "credenciales_declaradas", alias = "credentials_declared")]
+    credentials_declared: bool,
+    #[serde(rename = "guia", alias = "guide")]
+    guide: DeclaredGuideRef,
+    #[serde(rename = "destino_recibida", alias = "received_destination")]
+    received_destination: PathBuf,
+    #[serde(rename = "procedencia", alias = "provenance")]
+    provenance: DeclaredProvenanceDecl,
 }
 
 /// Resuelve una ruta de la declaración contra su directorio: una
 /// ruta absoluta se usa tal cual y una relativa cuelga del
 /// directorio del fichero de declaración, como en `entorno`.
-fn tramite_ruta_resuelta(base: &Path, ruta: &Path) -> PathBuf {
+fn processing_resolved_path(base: &Path, ruta: &Path) -> PathBuf {
     if ruta.is_absolute() {
         ruta.to_path_buf()
     } else {
@@ -1986,11 +1999,11 @@ fn tramite_ruta_resuelta(base: &Path, ruta: &Path) -> PathBuf {
 /// Lee la declaración de `tramite ejecutar` y comprueba su
 /// esquema, con el `ProcessingError` estructurado (1) si el fichero
 /// no se puede leer o no cumple el contrato.
-fn tramite_leer_declaracion(
+fn read_processing_declaration(
     ruta: &Path,
-) -> Result<TramiteDeclaracion, processing::ProcessingError> {
+) -> Result<ProcessingDeclaration, processing::ProcessingError> {
     let bytes =
-        leer_bytes_acotado(ruta, MAX_INPUT_BYTES).map_err(|e| processing::ProcessingError {
+        read_bytes_bounded(ruta, MAX_INPUT_BYTES).map_err(|e| processing::ProcessingError {
             code: if e.code == INPUT_TOO_LARGE {
                 INPUT_TOO_LARGE
             } else {
@@ -1999,7 +2012,7 @@ fn tramite_leer_declaracion(
             message: e.message,
             path: Some(ruta.display().to_string()),
         })?;
-    let texto = String::from_utf8(bytes).map_err(|e| processing::ProcessingError {
+    let text = String::from_utf8(bytes).map_err(|e| processing::ProcessingError {
         code: processing::INVALID_ARGUMENT,
         message: format!(
             "La declaración de trámite {} no es texto UTF-8: {e}",
@@ -2007,8 +2020,8 @@ fn tramite_leer_declaracion(
         ),
         path: Some(ruta.display().to_string()),
     })?;
-    let declaracion: TramiteDeclaracion =
-        serde_json::from_str(&texto).map_err(|e| processing::ProcessingError {
+    let declaracion: ProcessingDeclaration =
+        serde_json::from_str(&text).map_err(|e| processing::ProcessingError {
             code: processing::INVALID_ARGUMENT,
             message: format!(
                 "La declaración de trámite {} no cumple el contrato: {e}",
@@ -2033,39 +2046,39 @@ fn tramite_leer_declaracion(
 /// inyectada por la CLI (`--fecha` o la UTC real) manda en los
 /// tres campos de fecha de la API y las rutas relativas de guía
 /// y destino se resuelven contra el directorio de la declaración.
-fn tramite_entradas(
-    declaracion: TramiteDeclaracion,
+fn processing_inputs(
+    declaracion: ProcessingDeclaration,
     base: &Path,
-    fecha: &str,
+    date: &str,
 ) -> processing::ProcessingInputs {
     processing::ProcessingInputs {
-        client_id: declaracion.cliente_id.unwrap_or_else(|| "cli".to_string()),
-        date: fecha.to_string(),
-        catalog: declaracion.catalogo,
-        request: declaracion.solicitud,
-        reference_date: fecha.to_string(),
-        offer: declaracion.oferta,
-        comparison: declaracion.comparacion,
-        evaluation_date: fecha.to_string(),
+        client_id: declaracion.client_id.unwrap_or_else(|| "cli".to_string()),
+        date: date.to_string(),
+        catalog: declaracion.catalog,
+        request: declaracion.request,
+        reference_date: date.to_string(),
+        offer: declaracion.offer,
+        comparison: declaracion.comparison,
+        evaluation_date: date.to_string(),
         base_revision: declaracion.base_revision,
-        materials: declaracion.materiales,
-        amount: declaracion.importe,
-        destination_account_id: declaracion.cuenta_destino_id,
-        validity: declaracion.vigencia,
-        send_permission: declaracion.permiso_envio,
-        declared_credentials: declaracion.credenciales_declaradas,
+        materials: declaracion.materials,
+        amount: declaracion.amount,
+        destination_account_id: declaracion.destination_account_id,
+        validity: declaracion.validity,
+        send_permission: declaracion.send_permission,
+        declared_credentials: declaracion.credentials_declared,
         guide: received::GuideRef {
-            clip: tramite_ruta_resuelta(base, &declaracion.guia.clip),
+            clip: processing_resolved_path(base, &declaracion.guide.clip),
             manifest: declaracion
-                .guia
+                .guide
                 .manifest
                 .as_ref()
-                .map(|ruta| tramite_ruta_resuelta(base, ruta)),
+                .map(|ruta| processing_resolved_path(base, ruta)),
         },
-        received_destination: tramite_ruta_resuelta(base, &declaracion.destino_recibida),
+        received_destination: processing_resolved_path(base, &declaracion.received_destination),
         provenance: received::DeclaredProvenance {
-            origin: declaracion.procedencia.origin,
-            declared_by: declaracion.procedencia.declared_by,
+            origin: declaracion.provenance.origin,
+            declared_by: declaracion.provenance.declared_by,
         },
     }
 }
@@ -2073,33 +2086,33 @@ fn tramite_entradas(
 /// Banderas del comando `tramite` (SAI-036), ya separadas de los
 /// posicionales. La primera posicional es la suboperación
 /// (`ejecutar` o `estado`); el despacho admite en cada una solo
-/// sus banderas ([`validar_banderas_tramite`]).
-struct TramiteFlags {
-    fecha: Option<String>,
-    proveedor: Option<String>,
-    tope: Option<budget::Amount>,
-    resultado: Option<PathBuf>,
-    conciliar: bool,
+/// sus banderas ([`validate_processing_flags`]).
+struct ProcessingFlags {
+    date: Option<String>,
+    provider: Option<String>,
+    limit: Option<budget::Amount>,
+    result: Option<PathBuf>,
+    reconcile: bool,
     positional: Vec<String>,
 }
 
-fn split_tramite(args: &[String]) -> Result<TramiteFlags, Box<dyn Error>> {
-    let mut flags = TramiteFlags {
-        fecha: None,
-        proveedor: None,
-        tope: None,
-        resultado: None,
-        conciliar: false,
+fn split_processing(args: &[String]) -> Result<ProcessingFlags, Box<dyn Error>> {
+    let mut flags = ProcessingFlags {
+        date: None,
+        provider: None,
+        limit: None,
+        result: None,
+        reconcile: false,
         positional: Vec::new(),
     };
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
         if arg == "--conciliar" {
-            if flags.conciliar {
+            if flags.reconcile {
                 return Err("La opción --conciliar solo puede aparecer una vez".into());
             }
-            flags.conciliar = true;
+            flags.reconcile = true;
             i += 1;
             continue;
         }
@@ -2129,28 +2142,28 @@ fn split_tramite(args: &[String]) -> Result<TramiteFlags, Box<dyn Error>> {
         };
         match *nombre {
             "--tope" => {
-                if flags.tope.is_some() {
+                if flags.limit.is_some() {
                     return Err("La opción --tope solo puede aparecer una vez".into());
                 }
-                flags.tope = Some(parse_tope_autorizacion(&valor)?);
+                flags.limit = Some(parse_authorization_limit(&valor)?);
             }
             "--fecha" => {
-                if flags.fecha.is_some() {
+                if flags.date.is_some() {
                     return Err("La opción --fecha solo puede aparecer una vez".into());
                 }
-                flags.fecha = Some(valor);
+                flags.date = Some(valor);
             }
             "--proveedor" => {
-                if flags.proveedor.is_some() {
+                if flags.provider.is_some() {
                     return Err("La opción --proveedor solo puede aparecer una vez".into());
                 }
-                flags.proveedor = Some(valor);
+                flags.provider = Some(valor);
             }
             _ => {
-                if flags.resultado.is_some() {
+                if flags.result.is_some() {
                     return Err("La opción --resultado solo puede aparecer una vez".into());
                 }
-                flags.resultado = Some(PathBuf::from(valor));
+                flags.result = Some(PathBuf::from(valor));
             }
         }
         i += 1;
@@ -2164,7 +2177,7 @@ fn split_tramite(args: &[String]) -> Result<TramiteFlags, Box<dyn Error>> {
 /// ningún proceso CLI conserva su memoria entre llamadas (como
 /// el doble de `autorizacion`). `pendiente` sin N son 2 consultas
 /// hasta el resultado; `pendiente:N` pide N.
-fn proveedor_tramite_programado(
+fn programmed_processing_provider(
     nombre: &str,
 ) -> Result<processing::ProgrammedTransportResponse, Box<dyn Error>> {
     match nombre {
@@ -2196,14 +2209,14 @@ fn proveedor_tramite_programado(
 /// Banderas admitidas por suboperación de `tramite`: `estado`
 /// solo lee el estado persistido y no admite ninguna bandera;
 /// `ejecutar` admite todas las suyas.
-fn validar_banderas_tramite(sub: &str, flags: &TramiteFlags) -> Result<(), Box<dyn Error>> {
+fn validate_processing_flags(sub: &str, flags: &ProcessingFlags) -> Result<(), Box<dyn Error>> {
     if sub == "estado" {
         for (nombre, presente) in [
-            ("--fecha", flags.fecha.is_some()),
-            ("--proveedor", flags.proveedor.is_some()),
-            ("--tope", flags.tope.is_some()),
-            ("--resultado", flags.resultado.is_some()),
-            ("--conciliar", flags.conciliar),
+            ("--fecha", flags.date.is_some()),
+            ("--proveedor", flags.provider.is_some()),
+            ("--tope", flags.limit.is_some()),
+            ("--resultado", flags.result.is_some()),
+            ("--conciliar", flags.reconcile),
         ] {
             if presente {
                 return Err(format!(
@@ -2218,27 +2231,27 @@ fn validar_banderas_tramite(sub: &str, flags: &TramiteFlags) -> Result<(), Box<d
 
 /// Banderas del comando `recibida` (SAI-034), ya separadas de los
 /// posicionales. Cada suboperación admite solo las suyas
-/// ([`validar_banderas_recibida`]), como `--validate` en `ciego`.
-struct RecibidaFlags {
-    procedencia_origen: Option<String>,
-    procedencia_declara: Option<String>,
-    guia_manifiesto: Option<PathBuf>,
-    anotacion: Option<PathBuf>,
-    clase: Option<String>,
-    texto: Option<String>,
-    motivo: Option<String>,
+/// ([`validate_received_flags`]), como `--validate` en `ciego`.
+struct ReceivedFlags {
+    provenance_origin: Option<String>,
+    provenance_by: Option<String>,
+    guide_manifest: Option<PathBuf>,
+    annotation: Option<PathBuf>,
+    class: Option<String>,
+    text: Option<String>,
+    reason: Option<String>,
     positional: Vec<String>,
 }
 
-fn split_recibida(args: &[String]) -> Result<RecibidaFlags, Box<dyn Error>> {
-    let mut flags = RecibidaFlags {
-        procedencia_origen: None,
-        procedencia_declara: None,
-        guia_manifiesto: None,
-        anotacion: None,
-        clase: None,
-        texto: None,
-        motivo: None,
+fn split_received(args: &[String]) -> Result<ReceivedFlags, Box<dyn Error>> {
+    let mut flags = ReceivedFlags {
+        provenance_origin: None,
+        provenance_by: None,
+        guide_manifest: None,
+        annotation: None,
+        class: None,
+        text: None,
+        reason: None,
         positional: Vec::new(),
     };
     let mut i = 0;
@@ -2258,48 +2271,48 @@ fn split_recibida(args: &[String]) -> Result<RecibidaFlags, Box<dyn Error>> {
         };
         match arg.as_str() {
             _ if arg == "--procedencia-origen" || arg.starts_with("--procedencia-origen=") => {
-                if flags.procedencia_origen.is_some() {
+                if flags.provenance_origin.is_some() {
                     return Err("La opción --procedencia-origen solo puede aparecer una vez".into());
                 }
-                flags.procedencia_origen = Some(take_value("--procedencia-origen")?);
+                flags.provenance_origin = Some(take_value("--procedencia-origen")?);
             }
             _ if arg == "--procedencia-declara" || arg.starts_with("--procedencia-declara=") => {
-                if flags.procedencia_declara.is_some() {
+                if flags.provenance_by.is_some() {
                     return Err(
                         "La opción --procedencia-declara solo puede aparecer una vez".into(),
                     );
                 }
-                flags.procedencia_declara = Some(take_value("--procedencia-declara")?);
+                flags.provenance_by = Some(take_value("--procedencia-declara")?);
             }
             _ if arg == "--guia-manifiesto" || arg.starts_with("--guia-manifiesto=") => {
-                if flags.guia_manifiesto.is_some() {
+                if flags.guide_manifest.is_some() {
                     return Err("La opción --guia-manifiesto solo puede aparecer una vez".into());
                 }
-                flags.guia_manifiesto = Some(PathBuf::from(take_value("--guia-manifiesto")?));
+                flags.guide_manifest = Some(PathBuf::from(take_value("--guia-manifiesto")?));
             }
             _ if arg == "--anotacion" || arg.starts_with("--anotacion=") => {
-                if flags.anotacion.is_some() {
+                if flags.annotation.is_some() {
                     return Err("La opción --anotacion solo puede aparecer una vez".into());
                 }
-                flags.anotacion = Some(PathBuf::from(take_value("--anotacion")?));
+                flags.annotation = Some(PathBuf::from(take_value("--anotacion")?));
             }
             _ if arg == "--clase" || arg.starts_with("--clase=") => {
-                if flags.clase.is_some() {
+                if flags.class.is_some() {
                     return Err("La opción --clase solo puede aparecer una vez".into());
                 }
-                flags.clase = Some(take_value("--clase")?);
+                flags.class = Some(take_value("--clase")?);
             }
             _ if arg == "--texto" || arg.starts_with("--texto=") => {
-                if flags.texto.is_some() {
+                if flags.text.is_some() {
                     return Err("La opción --texto solo puede aparecer una vez".into());
                 }
-                flags.texto = Some(take_value("--texto")?);
+                flags.text = Some(take_value("--texto")?);
             }
             _ if arg == "--motivo" || arg.starts_with("--motivo=") => {
-                if flags.motivo.is_some() {
+                if flags.reason.is_some() {
                     return Err("La opción --motivo solo puede aparecer una vez".into());
                 }
-                flags.motivo = Some(take_value("--motivo")?);
+                flags.reason = Some(take_value("--motivo")?);
             }
             _ if arg.starts_with("--") => {
                 return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
@@ -2316,14 +2329,14 @@ fn split_recibida(args: &[String]) -> Result<RecibidaFlags, Box<dyn Error>> {
 /// origen dice que la CLI no lo conoce y quien declara es el
 /// operador; `--procedencia-origen` y `--procedencia-declara`
 /// sustituyen ambos valores. La API valida que no sean vacíos.
-fn recibida_procedencia(flags: &RecibidaFlags) -> received::DeclaredProvenance {
+fn received_provenance(flags: &ReceivedFlags) -> received::DeclaredProvenance {
     received::DeclaredProvenance {
         origin: flags
-            .procedencia_origen
+            .provenance_origin
             .clone()
             .unwrap_or_else(|| "sin-origen-declarado (defecto de la CLI recibida)".to_string()),
         declared_by: flags
-            .procedencia_declara
+            .provenance_by
             .clone()
             .unwrap_or_else(|| "operador via CLI recibida".to_string()),
     }
@@ -2332,7 +2345,7 @@ fn recibida_procedencia(flags: &RecibidaFlags) -> received::DeclaredProvenance {
 /// Referencia a la guía de `recibida`: el MP4 pedido y su
 /// manifiesto público, explícito con `--guia-manifiesto` o el
 /// hermano `<guia>.manifest.json` que publica `guide` si existe.
-fn recibida_guia(clip: &str, manifiesto: Option<&PathBuf>) -> received::GuideRef {
+fn received_guide(clip: &str, manifiesto: Option<&PathBuf>) -> received::GuideRef {
     let clip = PathBuf::from(clip);
     let manifest = manifiesto.cloned().or_else(|| {
         let sibling = match clip.file_stem() {
@@ -2348,116 +2361,116 @@ fn recibida_guia(clip: &str, manifiesto: Option<&PathBuf>) -> received::GuideRef
 /// se rechazan como en `ciego --validate`, y `clasificar` exige
 /// `--clase` (la taxonomía la valida el módulo). El resto de
 /// valores por defecto se resuelven al despachar.
-fn validar_banderas_recibida(sub: &str, flags: &RecibidaFlags) -> Result<(), Box<dyn Error>> {
+fn validate_received_flags(sub: &str, flags: &ReceivedFlags) -> Result<(), Box<dyn Error>> {
     let sobra = |nombre: &str| -> Box<dyn Error> {
         format!("La opción {nombre} no aplica a recibida {sub}. Prueba saiakera help").into()
     };
     match sub {
         "importar" => {
-            if flags.anotacion.is_some() {
+            if flags.annotation.is_some() {
                 return Err(sobra("--anotacion"));
             }
-            if flags.clase.is_some() {
+            if flags.class.is_some() {
                 return Err(sobra("--clase"));
             }
-            if flags.texto.is_some() {
+            if flags.text.is_some() {
                 return Err(sobra("--texto"));
             }
-            if flags.motivo.is_some() {
+            if flags.reason.is_some() {
                 return Err(sobra("--motivo"));
             }
         }
         "compare" => {
-            if flags.procedencia_origen.is_some() {
+            if flags.provenance_origin.is_some() {
                 return Err(sobra("--procedencia-origen"));
             }
-            if flags.procedencia_declara.is_some() {
+            if flags.provenance_by.is_some() {
                 return Err(sobra("--procedencia-declara"));
             }
-            if flags.clase.is_some() {
+            if flags.class.is_some() {
                 return Err(sobra("--clase"));
             }
-            if flags.texto.is_some() {
+            if flags.text.is_some() {
                 return Err(sobra("--texto"));
             }
-            if flags.motivo.is_some() {
+            if flags.reason.is_some() {
                 return Err(sobra("--motivo"));
             }
         }
         "clasificar" => {
-            if flags.procedencia_origen.is_some() {
+            if flags.provenance_origin.is_some() {
                 return Err(sobra("--procedencia-origen"));
             }
-            if flags.procedencia_declara.is_some() {
+            if flags.provenance_by.is_some() {
                 return Err(sobra("--procedencia-declara"));
             }
-            if flags.anotacion.is_some() {
+            if flags.annotation.is_some() {
                 return Err(sobra("--anotacion"));
             }
-            if flags.motivo.is_some() {
+            if flags.reason.is_some() {
                 return Err(sobra("--motivo"));
             }
-            if flags.clase.is_none() {
+            if flags.class.is_none() {
                 return Err("recibida clasificar exige --clase=CLASE. Prueba saiakera help".into());
             }
         }
         "rechazar" => {
-            if flags.procedencia_origen.is_some() {
+            if flags.provenance_origin.is_some() {
                 return Err(sobra("--procedencia-origen"));
             }
-            if flags.procedencia_declara.is_some() {
+            if flags.provenance_by.is_some() {
                 return Err(sobra("--procedencia-declara"));
             }
-            if flags.anotacion.is_some() {
+            if flags.annotation.is_some() {
                 return Err(sobra("--anotacion"));
             }
-            if flags.clase.is_some() {
+            if flags.class.is_some() {
                 return Err(sobra("--clase"));
             }
-            if flags.texto.is_some() {
+            if flags.text.is_some() {
                 return Err(sobra("--texto"));
             }
         }
         "visor" => {
-            if flags.procedencia_origen.is_some() {
+            if flags.provenance_origin.is_some() {
                 return Err(sobra("--procedencia-origen"));
             }
-            if flags.procedencia_declara.is_some() {
+            if flags.provenance_by.is_some() {
                 return Err(sobra("--procedencia-declara"));
             }
-            if flags.anotacion.is_some() {
+            if flags.annotation.is_some() {
                 return Err(sobra("--anotacion"));
             }
-            if flags.clase.is_some() {
+            if flags.class.is_some() {
                 return Err(sobra("--clase"));
             }
-            if flags.texto.is_some() {
+            if flags.text.is_some() {
                 return Err(sobra("--texto"));
             }
-            if flags.motivo.is_some() {
+            if flags.reason.is_some() {
                 return Err(sobra("--motivo"));
             }
         }
         "previo" => {
-            if flags.procedencia_origen.is_some() {
+            if flags.provenance_origin.is_some() {
                 return Err(sobra("--procedencia-origen"));
             }
-            if flags.procedencia_declara.is_some() {
+            if flags.provenance_by.is_some() {
                 return Err(sobra("--procedencia-declara"));
             }
-            if flags.guia_manifiesto.is_some() {
+            if flags.guide_manifest.is_some() {
                 return Err(sobra("--guia-manifiesto"));
             }
-            if flags.anotacion.is_some() {
+            if flags.annotation.is_some() {
                 return Err(sobra("--anotacion"));
             }
-            if flags.clase.is_some() {
+            if flags.class.is_some() {
                 return Err(sobra("--clase"));
             }
-            if flags.texto.is_some() {
+            if flags.text.is_some() {
                 return Err(sobra("--texto"));
             }
-            if flags.motivo.is_some() {
+            if flags.reason.is_some() {
                 return Err(sobra("--motivo"));
             }
         }
@@ -2483,16 +2496,16 @@ const MONTAJE_DECLARACION_SCHEMA: &str = "saiakera.montaje-declaracion.v1";
 /// declarar el `nb_frames` del contenedor, no medir.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MontajeDeclaracion {
+struct AssemblyDeclaration {
     schema: String,
     id: String,
     fps_num: u32,
     fps_den: u32,
     width: u32,
     height: u32,
-    segments: Vec<MontajeDeclaracionSegmento>,
+    segments: Vec<AssemblyDeclarationSegment>,
     #[serde(default)]
-    sound: Option<MontajeDeclaracionSonido>,
+    sound: Option<AssemblyDeclarationSound>,
 }
 
 /// Una fuente declarada, por clase. `guia` y `local` apuntan a un
@@ -2501,7 +2514,7 @@ struct MontajeDeclaracion {
 /// salen identidad y huella verificadas, nunca declaradas a mano.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MontajeDeclaracionSegmento {
+struct AssemblyDeclarationSegment {
     shot: String,
     kind: String,
     #[serde(default)]
@@ -2517,7 +2530,7 @@ struct MontajeDeclaracionSegmento {
 /// hermano, nunca muxada dentro del MP4.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MontajeDeclaracionSonido {
+struct AssemblyDeclarationSound {
     path: String,
     #[serde(default)]
     marks: Vec<u32>,
@@ -2525,23 +2538,23 @@ struct MontajeDeclaracionSonido {
 
 /// Banderas del comando `montaje` (SAI-035), ya separadas de los
 /// posicionales. Cada suboperación admite solo las suyas
-/// ([`validar_banderas_montaje`]), como en `recibida`.
-struct MontajeFlags {
+/// ([`validate_assembly_flags`]), como en `recibida`.
+struct AssemblyFlags {
     kind: Option<String>,
     identity: Option<String>,
-    normalizar: Option<String>,
+    normalize: Option<String>,
     declared_by: Option<String>,
-    motivo: Option<String>,
+    reason: Option<String>,
     positional: Vec<String>,
 }
 
-fn split_montaje(args: &[String]) -> Result<MontajeFlags, Box<dyn Error>> {
-    let mut flags = MontajeFlags {
+fn split_assembly(args: &[String]) -> Result<AssemblyFlags, Box<dyn Error>> {
+    let mut flags = AssemblyFlags {
         kind: None,
         identity: None,
-        normalizar: None,
+        normalize: None,
         declared_by: None,
-        motivo: None,
+        reason: None,
         positional: Vec::new(),
     };
     let mut i = 0;
@@ -2573,10 +2586,10 @@ fn split_montaje(args: &[String]) -> Result<MontajeFlags, Box<dyn Error>> {
                 flags.identity = Some(take_value("--identity")?);
             }
             _ if arg == "--normalizar" || arg.starts_with("--normalizar=") => {
-                if flags.normalizar.is_some() {
+                if flags.normalize.is_some() {
                     return Err("La opción --normalizar solo puede aparecer una vez".into());
                 }
-                flags.normalizar = Some(take_value("--normalizar")?);
+                flags.normalize = Some(take_value("--normalizar")?);
             }
             _ if arg == "--declared-by" || arg.starts_with("--declared-by=") => {
                 if flags.declared_by.is_some() {
@@ -2585,10 +2598,10 @@ fn split_montaje(args: &[String]) -> Result<MontajeFlags, Box<dyn Error>> {
                 flags.declared_by = Some(take_value("--declared-by")?);
             }
             _ if arg == "--motivo" || arg.starts_with("--motivo=") => {
-                if flags.motivo.is_some() {
+                if flags.reason.is_some() {
                     return Err("La opción --motivo solo puede aparecer una vez".into());
                 }
-                flags.motivo = Some(take_value("--motivo")?);
+                flags.reason = Some(take_value("--motivo")?);
             }
             _ if arg.starts_with("--") => {
                 return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
@@ -2607,7 +2620,7 @@ fn split_montaje(args: &[String]) -> Result<MontajeFlags, Box<dyn Error>> {
 /// la decisión de normalización llega completa o no llega:
 /// `--normalizar` exige `--declared-by` y `--motivo`, y ninguno de
 /// los dos tiene sentido sin ella.
-fn validar_banderas_montaje(sub: &str, flags: &MontajeFlags) -> Result<(), Box<dyn Error>> {
+fn validate_assembly_flags(sub: &str, flags: &AssemblyFlags) -> Result<(), Box<dyn Error>> {
     let sobra = |nombre: &str| -> Box<dyn Error> {
         format!("La opción {nombre} no aplica a montaje {sub}. Prueba saiakera help").into()
     };
@@ -2619,13 +2632,13 @@ fn validar_banderas_montaje(sub: &str, flags: &MontajeFlags) -> Result<(), Box<d
             if flags.identity.is_some() {
                 return Err(sobra("--identity"));
             }
-            if flags.normalizar.is_some() {
+            if flags.normalize.is_some() {
                 return Err(sobra("--normalizar"));
             }
             if flags.declared_by.is_some() {
                 return Err(sobra("--declared-by"));
             }
-            if flags.motivo.is_some() {
+            if flags.reason.is_some() {
                 return Err(sobra("--motivo"));
             }
         }
@@ -2638,14 +2651,14 @@ fn validar_banderas_montaje(sub: &str, flags: &MontajeFlags) -> Result<(), Box<d
                             .into());
                     }
                 }
-                Some("guia") => {
+                Some("guia" | "guide") => {
                     if flags.identity.is_none() {
                         return Err("montaje sustituir con --kind=guia exige --identity=ID. \
                              Prueba saiakera help"
                             .into());
                     }
                 }
-                Some("recibida") => {
+                Some("recibida" | "received") => {
                     if flags.identity.is_some() {
                         return Err("La opción --identity no aplica con --kind=recibida: \
                              la identidad sale del registro. Prueba saiakera help"
@@ -2660,13 +2673,13 @@ fn validar_banderas_montaje(sub: &str, flags: &MontajeFlags) -> Result<(), Box<d
                     .into());
                 }
             }
-            if flags.normalizar.is_some() {
+            if flags.normalize.is_some() {
                 if flags.declared_by.is_none() {
                     return Err("montaje sustituir con --normalizar exige \
                          --declared-by=QUIEN. Prueba saiakera help"
                         .into());
                 }
-                if flags.motivo.is_none() {
+                if flags.reason.is_none() {
                     return Err("montaje sustituir con --normalizar exige --motivo=TEXTO. \
                          Prueba saiakera help"
                         .into());
@@ -2675,7 +2688,7 @@ fn validar_banderas_montaje(sub: &str, flags: &MontajeFlags) -> Result<(), Box<d
                 if flags.declared_by.is_some() {
                     return Err(sobra("--declared-by"));
                 }
-                if flags.motivo.is_some() {
+                if flags.reason.is_some() {
                     return Err(sobra("--motivo"));
                 }
             }
@@ -2694,13 +2707,13 @@ fn validar_banderas_montaje(sub: &str, flags: &MontajeFlags) -> Result<(), Box<d
 /// terna del módulo: remuestrear la tasa, escalar/recortar la
 /// geometría, ajustar la duración. Un nombre desconocido o vacío
 /// se rechaza nombrándolo: una decisión incompleta no se adivina.
-fn montaje_banderas_normalizacion(valor: &str) -> Result<(bool, bool, bool), Box<dyn Error>> {
+fn assembly_normalization_flags(valor: &str) -> Result<(bool, bool, bool), Box<dyn Error>> {
     let mut flags = (false, false, false);
     for token in valor.split(',') {
         match token.trim() {
-            "remuestrear_tasa" => flags.0 = true,
-            "escalar_recortar_geometria" => flags.1 = true,
-            "ajustar_duracion" => flags.2 = true,
+            "remuestrear_tasa" | "resample_rate" => flags.0 = true,
+            "escalar_recortar_geometria" | "scale_crop_geometry" => flags.1 = true,
+            "ajustar_duracion" | "adjust_duration" => flags.2 = true,
             otro => {
                 return Err(format!(
                     "Bandera de normalización desconocida: `{otro}`. Vale: \
@@ -2716,10 +2729,10 @@ fn montaje_banderas_normalizacion(valor: &str) -> Result<(bool, bool, bool), Box
 
 /// Lee la declaración del operador de `montaje build` y
 /// comprueba su esquema antes de medir nada.
-fn montaje_leer_declaracion(ruta: &Path) -> Result<MontajeDeclaracion, Box<dyn Error>> {
-    let bytes = leer_bytes(ruta)?;
-    let declaracion: MontajeDeclaracion = serde_json::from_slice(&bytes).map_err(|e| {
-        EntradaError::en(
+fn read_assembly_declaration(ruta: &Path) -> Result<AssemblyDeclaration, Box<dyn Error>> {
+    let bytes = read_bytes(ruta)?;
+    let declaracion: AssemblyDeclaration = serde_json::from_slice(&bytes).map_err(|e| {
+        InputError::with_path(
             INVALID_INPUT,
             format!(
                 "La declaración {} no cumple el contrato: {e}",
@@ -2744,9 +2757,9 @@ fn montaje_leer_declaracion(ruta: &Path) -> Result<MontajeDeclaracion, Box<dyn E
 /// declaración y sus clips pueden vivir juntos y el comando
 /// ejecutarse desde otro directorio. Los campos ajenos a la clase
 /// se rechazan en vez de ignorarse en silencio.
-fn montaje_fuente_declarada(
+fn assembly_declared_source(
     base: &Path,
-    seg: &MontajeDeclaracionSegmento,
+    seg: &AssemblyDeclarationSegment,
 ) -> Result<modules::assembly::ApprovedSource, Box<dyn Error>> {
     let exige_sin = |campo: Option<&str>, nombre: &str, kind: &str| -> Result<(), Box<dyn Error>> {
         if campo.is_some() {
@@ -2810,15 +2823,15 @@ fn montaje_fuente_declarada(
 /// La fuente aprobada de `montaje sustituir`: FUENTE es el clip
 /// (local, o de guía con `--kind=guia --identity=ID`) o el
 /// directorio del registro `recibida` según `--kind` (local por
-/// defecto; `validar_banderas_montaje` ya exigió `--identity` con
+/// defecto; `validate_assembly_flags` ya exigió `--identity` con
 /// `guia` y rechazó las combinaciones ajenas).
-fn montaje_fuente_sustituir(
+fn assembly_substitute_source(
     fuente: &str,
-    flags: &MontajeFlags,
+    flags: &AssemblyFlags,
 ) -> Result<modules::assembly::ApprovedSource, Box<dyn Error>> {
     match flags.kind.as_deref() {
         None | Some("local") => Ok(modules::assembly::ApprovedSource::local_clip(fuente)),
-        Some("guia") => {
+        Some("guia" | "guide") => {
             let identity = flags
                 .identity
                 .as_deref()
@@ -2827,9 +2840,9 @@ fn montaje_fuente_sustituir(
                 fuente, identity,
             )?)
         }
-        Some("recibida") => Ok(modules::assembly::ApprovedSource::from_received_record(
-            Path::new(fuente),
-        )?),
+        Some("recibida" | "received") => Ok(
+            modules::assembly::ApprovedSource::from_received_record(Path::new(fuente))?,
+        ),
         Some(otra) => Err(format!("--kind debe ser local, guia o recibida, no `{otra}`").into()),
     }
 }
@@ -2845,7 +2858,7 @@ const ENTORNO_DECLARACION_SCHEMA: &str = "saiakera.entorno-declaracion.v1";
 /// `permite_uso_externo` solo vale explícito en esta declaración.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EntornoFuenteDeclarada {
+struct EnvironmentSourceDeclaration {
     path: String,
     origin: String,
     declared_by: String,
@@ -2860,7 +2873,7 @@ struct EntornoFuenteDeclarada {
 /// distintas el módulo rechaza: nada se remuestrea en silencio.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EntornoNearestDeclarada {
+struct EnvironmentNearestDeclaration {
     declared_by: String,
     reason: String,
     output_frames: u32,
@@ -2875,9 +2888,9 @@ struct EntornoNearestDeclarada {
 /// el directorio de la declaración (como `montaje` y `glb`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EntornoDeclaracion {
+struct EnvironmentDeclaration {
     schema: String,
-    source: EntornoFuenteDeclarada,
+    source: EnvironmentSourceDeclaration,
     mask: String,
     background: String,
     #[serde(default)]
@@ -2887,18 +2900,18 @@ struct EntornoDeclaracion {
     #[serde(default)]
     correspondence: Option<modules::environment::TemporalCorrespondence>,
     #[serde(default)]
-    correspondence_nearest: Option<EntornoNearestDeclarada>,
+    correspondence_nearest: Option<EnvironmentNearestDeclaration>,
 }
 
 /// Banderas del comando `entorno` (SAI-030), ya separadas de los
 /// posicionales. Solo `componer` admite `--fps`
-/// ([`validar_banderas_entorno`]), como en `montaje`.
-struct EntornoFlags {
+/// ([`validate_environment_flags`]), como en `montaje`.
+struct EnvironmentFlags {
     fps: Option<(u32, u32)>,
     positional: Vec<String>,
 }
 
-fn entorno_parse_fps(valor: &str) -> Result<(u32, u32), Box<dyn Error>> {
+fn environment_parse_fps(valor: &str) -> Result<(u32, u32), Box<dyn Error>> {
     let (num, den) = valor
         .split_once('/')
         .ok_or_else(|| format!("--fps debe tener la forma NUM/DEN, no `{valor}`"))?;
@@ -2916,8 +2929,8 @@ fn entorno_parse_fps(valor: &str) -> Result<(u32, u32), Box<dyn Error>> {
     Ok((num, den))
 }
 
-fn split_entorno(args: &[String]) -> Result<EntornoFlags, Box<dyn Error>> {
-    let mut flags = EntornoFlags {
+fn split_environment(args: &[String]) -> Result<EnvironmentFlags, Box<dyn Error>> {
+    let mut flags = EnvironmentFlags {
         fps: None,
         positional: Vec::new(),
     };
@@ -2941,7 +2954,7 @@ fn split_entorno(args: &[String]) -> Result<EntornoFlags, Box<dyn Error>> {
                 if flags.fps.is_some() {
                     return Err("La opción --fps solo puede aparecer una vez".into());
                 }
-                flags.fps = Some(entorno_parse_fps(&take_value("--fps")?)?);
+                flags.fps = Some(environment_parse_fps(&take_value("--fps")?)?);
             }
             _ if arg.starts_with("--") => {
                 return Err(format!("Opción no reconocida: {arg}. Prueba saiakera help").into());
@@ -2955,7 +2968,7 @@ fn split_entorno(args: &[String]) -> Result<EntornoFlags, Box<dyn Error>> {
 
 /// Banderas admitidas por suboperación de `entorno`: solo
 /// `componer` admite `--fps` (tasa de salida); en `exportar` sobra.
-fn validar_banderas_entorno(sub: &str, flags: &EntornoFlags) -> Result<(), Box<dyn Error>> {
+fn validate_environment_flags(sub: &str, flags: &EnvironmentFlags) -> Result<(), Box<dyn Error>> {
     match sub {
         "componer" => Ok(()),
         "exportar" => {
@@ -2974,10 +2987,10 @@ fn validar_banderas_entorno(sub: &str, flags: &EntornoFlags) -> Result<(), Box<d
 
 /// Lee la declaración del operador de `entorno componer` y
 /// comprueba su esquema antes de medir nada.
-fn entorno_leer_declaracion(ruta: &Path) -> Result<EntornoDeclaracion, Box<dyn Error>> {
-    let bytes = leer_bytes(ruta)?;
-    let declaracion: EntornoDeclaracion = serde_json::from_slice(&bytes).map_err(|e| {
-        EntradaError::en(
+fn read_environment_declaration(ruta: &Path) -> Result<EnvironmentDeclaration, Box<dyn Error>> {
+    let bytes = read_bytes(ruta)?;
+    let declaracion: EnvironmentDeclaration = serde_json::from_slice(&bytes).map_err(|e| {
+        InputError::with_path(
             INVALID_INPUT,
             format!(
                 "La declaración {} no cumple el contrato: {e}",
@@ -3000,9 +3013,9 @@ fn entorno_leer_declaracion(ruta: &Path) -> Result<EntornoDeclaracion, Box<dyn E
 /// El material registrado de la declaración, resolviendo la ruta
 /// del clip contra el directorio de la declaración. La validación
 /// de procedencia/licencia no vacías es del módulo.
-fn entorno_material(
+fn environment_material(
     base: &Path,
-    fuente: &EntornoFuenteDeclarada,
+    fuente: &EnvironmentSourceDeclaration,
 ) -> Result<modules::environment::Material, Box<dyn Error>> {
     Ok(modules::environment::Material::new(
         base.join(&fuente.path),
@@ -3018,8 +3031,8 @@ fn entorno_material(
 /// declarada en `output_fps_num`/`output_fps_den` (ambos o
 /// ninguno); sin ninguno, la tasa medida de la fuente. Un solo
 /// componente declarado o una tasa nula se rechazan nombrándola.
-fn entorno_fps_salida(
-    declaracion: &EntornoDeclaracion,
+fn environment_output_fps(
+    declaracion: &EnvironmentDeclaration,
     bandera: Option<(u32, u32)>,
     fuente: (u32, u32),
 ) -> Result<(u32, u32), Box<dyn Error>> {
@@ -3054,7 +3067,7 @@ fn entorno_fps_salida(
 /// (`nb_read_frames` bajo `-count_frames`), nunca el `nb_frames`
 /// declarado por el contenedor. La tabla propuesta la valida el
 /// módulo contra sus propios conteos antes de componer.
-fn entorno_medida_para_nearest(ruta: &Path) -> Result<((u32, u32), u32), Box<dyn Error>> {
+fn environment_measure_for_nearest(ruta: &Path) -> Result<((u32, u32), u32), Box<dyn Error>> {
     let out = std::process::Command::new("ffprobe")
         .args([
             "-v",
@@ -3134,8 +3147,8 @@ fn entorno_medida_para_nearest(ruta: &Path) -> Result<((u32, u32), u32), Box<dyn
 /// módulo). Ambas formas a la vez se rechazan; ninguna devuelve
 /// `None` y ante tasas distintas el módulo exigirá la suya.
 #[allow(clippy::too_many_arguments)]
-fn entorno_correspondencia(
-    declaracion: &EntornoDeclaracion,
+fn environment_correspondence(
+    declaracion: &EnvironmentDeclaration,
     salida: (u32, u32),
     fuente: &Path,
     mascara: &Path,
@@ -3152,9 +3165,9 @@ fn entorno_correspondencia(
         return Ok(Some(tabla.clone()));
     }
     if let Some(nearest) = &declaracion.correspondence_nearest {
-        let (tasa_fuente, frames_fuente) = entorno_medida_para_nearest(fuente)?;
-        let (tasa_mascara, frames_mascara) = entorno_medida_para_nearest(mascara)?;
-        let (tasa_fondo, frames_fondo) = entorno_medida_para_nearest(fondo)?;
+        let (tasa_fuente, frames_fuente) = environment_measure_for_nearest(fuente)?;
+        let (tasa_mascara, frames_mascara) = environment_measure_for_nearest(mascara)?;
+        let (tasa_fondo, frames_fondo) = environment_measure_for_nearest(fondo)?;
         let tabla = modules::environment::TemporalCorrespondence::nearest(
             nearest.declared_by.clone(),
             nearest.reason.clone(),
@@ -3183,13 +3196,13 @@ fn entorno_correspondencia(
 /// informe desde `output_file_name` —el informe no guarda rutas
 /// de máquina—, y la autorización la vuelve a decidir el módulo
 /// desde la licencia registrada, no desde este fichero.
-fn entorno_cargar_informe(
+fn environment_load_report(
     ruta: &Path,
 ) -> Result<modules::environment::CompositionReport, Box<dyn Error>> {
     use modules::environment as ent;
-    let bytes = leer_bytes(ruta)?;
+    let bytes = read_bytes(ruta)?;
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
-        EntradaError::en(
+        InputError::with_path(
             INVALID_INPUT,
             format!("El informe {} no es JSON válido: {e}", ruta.display()),
             ruta.display().to_string(),
@@ -3202,7 +3215,7 @@ fn entorno_cargar_informe(
         )
         .into()
     })?;
-    let texto = |campo: &str| -> Result<String, Box<dyn Error>> {
+    let text = |campo: &str| -> Result<String, Box<dyn Error>> {
         objeto
             .get(campo)
             .and_then(serde_json::Value::as_str)
@@ -3246,7 +3259,7 @@ fn entorno_cargar_informe(
             .cloned()
             .ok_or_else(|| format!("El informe {} no declara `{campo}`", ruta.display()).into())
     };
-    if texto("schema")? != ent::COMPOSITION_SCHEMA {
+    if text("schema")? != ent::COMPOSITION_SCHEMA {
         return Err(format!(
             "El informe {} no es un informe de composición {}",
             ruta.display(),
@@ -3254,14 +3267,14 @@ fn entorno_cargar_informe(
         )
         .into());
     }
-    if texto("classification")? != ent::LOCAL_CLASSIFICATION {
+    if text("classification")? != ent::LOCAL_CLASSIFICATION {
         return Err(format!(
             "El informe {} no declara la clasificación interna de composición",
             ruta.display()
         )
         .into());
     }
-    let output_file_name = texto("output_file_name")?;
+    let output_file_name = text("output_file_name")?;
     let base = ruta
         .parent()
         .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
@@ -3276,8 +3289,8 @@ fn entorno_cargar_informe(
                 ruta.display()
             )
         })?,
-        source_blake3_before: texto("source_blake3_before")?,
-        source_blake3_after: texto("source_blake3_after")?,
+        source_blake3_before: text("source_blake3_before")?,
+        source_blake3_after: text("source_blake3_after")?,
         original_intact: logico("original_intact")?,
         mask: serde_json::from_value(extrae("mask")?).map_err(|e| {
             format!(
@@ -3295,10 +3308,10 @@ fn entorno_cargar_informe(
         height: entero("height")?,
         output_fps_num: entero("output_fps_num")?,
         output_fps_den: entero("output_fps_den")?,
-        output_codec_name: texto("output_codec_name")?,
+        output_codec_name: text("output_codec_name")?,
         output_file_name,
-        output_blake3: texto("output_blake3")?,
-        sidecar_file_name: texto("sidecar_file_name")?,
+        output_blake3: text("output_blake3")?,
+        sidecar_file_name: text("sidecar_file_name")?,
         correspondence: serde_json::from_value(extrae("correspondence")?).map_err(|e| {
             format!(
                 "El campo `correspondence` del informe {} no cumple su contrato: {e}",
@@ -3318,12 +3331,76 @@ fn entorno_cargar_informe(
 /// Fecha UTC de hoy en forma `AAAA-MM-DD`, para la vigencia del
 /// catálogo cuando `peticion` va sin `--fecha`: la CLI inyecta la
 /// pared una sola vez, como el reloj del paquete ciego.
-fn hoy_utc_aaaa_mm_dd() -> String {
-    ahora_utc_iso8601()[..10].to_string()
+fn today_utc_yyyy_mm_dd() -> String {
+    now_utc_iso8601()[..10].to_string()
 }
 
 fn run() -> Result<bool, Box<dyn Error>> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let raw_args: Vec<_> = std::env::args().skip(1).collect();
+    // English-first CLI (SAI-045): legacy Spanish flag spellings remain canonical
+    // internally; English flags/values are normalized to them before dispatch.
+    let flag_aliases: [(&str, &str); 24] = [
+        ("--sound", "--sonido"),
+        ("--marks", "--marcas"),
+        ("--take", "--toma"),
+        ("--cut", "--corte"),
+        ("--view", "--vista"),
+        ("--instant", "--instante"),
+        ("--provenance-kind", "--procedencia-kind"),
+        ("--provenance-desc", "--procedencia-desc"),
+        ("--provenance-origin", "--procedencia-origen"),
+        ("--provenance-declares", "--procedencia-declara"),
+        ("--guide-manifest", "--guia-manifiesto"),
+        ("--annotation", "--anotacion"),
+        ("--class", "--clase"),
+        ("--text", "--texto"),
+        ("--reason", "--motivo"),
+        ("--limit", "--tope"),
+        ("--date", "--fecha"),
+        ("--provider", "--proveedor"),
+        ("--result", "--resultado"),
+        ("--response", "--respuesta"),
+        ("--client", "--cliente"),
+        ("--reconcile", "--conciliar"),
+        ("--simulated", "--simulada"),
+        ("--normalize", "--normalizar"),
+    ];
+    let args: Vec<String> = raw_args
+        .iter()
+        .map(|arg| {
+            let normalized = flag_aliases.iter().fold(arg.clone(), |acc, (en, es)| {
+                if acc == *en {
+                    (*es).to_string()
+                } else if let Some(rest) = acc.strip_prefix(&format!("{en}=")) {
+                    format!("{es}={rest}")
+                } else {
+                    acc
+                }
+            });
+            let value_aliases: [(&str, &str, &str); 11] = [
+                ("--proveedor", "rejected", "rechazo"),
+                ("--resultado", "confirmed", "confirmada"),
+                ("--resultado", "rejected", "rechazada"),
+                ("--clase", "temporal_offset", "desfase_temporal"),
+                ("--clase", "subject_absent", "sujeto_ausente"),
+                ("--clase", "subject_duplicated", "sujeto_duplicado"),
+                ("--clase", "different_camera", "camara_distinta"),
+                ("--clase", "other", "otro"),
+                ("--vista", "neutral", "neutra"),
+                ("--vista", "blue-night", "noche-azul"),
+                ("--proveedor", "pending", "pendiente"),
+            ];
+            value_aliases
+                .iter()
+                .fold(normalized, |acc, (flag, en, es)| {
+                    if acc == format!("{flag}={en}") {
+                        format!("{flag}={es}")
+                    } else {
+                        acc
+                    }
+                })
+        })
+        .collect();
     let command = args.first().map_or("help", String::as_str);
     if command == "schema" {
         emit(json!({
@@ -3416,7 +3493,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         emit(&report)?;
         return Ok(true);
     }
-    if command == "sonido" {
+    if matches!(command, "sonido" | "sound") {
         let (_, marks, pos) = split_sound(&args[1..], false)?;
         if pos.len() != 2 {
             return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
@@ -3425,7 +3502,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         emit(&report)?;
         return Ok(true);
     }
-    if command == "modulos" {
+    if matches!(command, "modulos" | "modules") {
         let opts = modules::parse(&args[1..])?;
         let report = modules::run(&opts)?;
         emit(&report)?;
@@ -3528,7 +3605,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         // solo si el paquete es íntegro y la vigencia, si se pidió,
         // coincide (sin revisión esperada, `unverified` declarado).
         let flags = split_package(&args[1..])?;
-        let modes = u8::from(flags.toma.is_some())
+        let modes = u8::from(flags.take_id_flag.is_some())
             + u8::from(flags.original)
             + u8::from(flags.patch.is_some());
         if modes > 1 {
@@ -3554,7 +3631,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                     .into(),
             );
         }
-        let source = if let Some(id) = &flags.toma {
+        let source = if let Some(id) = &flags.take_id_flag {
             package::SourceKind::Take(id.clone())
         } else if flags.original {
             package::SourceKind::Original
@@ -3630,21 +3707,21 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
         return Ok(true);
     }
-    if command == "ciego" {
+    if matches!(command, "ciego" | "blind") {
         // SAI-017: paquete ciego y protocolo de captura. La CLI solo
         // despacha a la API de `modules::ciego` inyectando la hora
         // real UTC como reloj; el informe va a stdout (0 éxito) y
         // los errores del protocolo conservan su código estable en
         // el JSON de error (1). `--validate` devuelve 0 si el
         // paquete es válido y 2 si no (`valid:false`).
-        let flags = split_ciego(&args[1..])?;
+        let flags = split_blind(&args[1..])?;
         if let Some(dir) = &flags.validate {
             if !flags.positional.is_empty()
-                || flags.corte.is_some()
-                || flags.vista.is_some()
-                || flags.instante.is_some()
-                || flags.procedencia_kind.is_some()
-                || flags.procedencia_desc.is_some()
+                || flags.cut.is_some()
+                || flags.view.is_some()
+                || flags.instant.is_some()
+                || flags.provenance_kind.is_some()
+                || flags.provenance_desc.is_some()
             {
                 return Err(
                     "ciego --validate PAQUETE no admite suboperación ni --corte/--vista/--instante/--procedencia-*"
@@ -3656,42 +3733,42 @@ fn run() -> Result<bool, Box<dyn Error>> {
             emit(&report)?;
             return Ok(valid);
         }
-        let corte = flags.corte.unwrap_or(CIEGO_CORTE_DEFECTO);
-        let apariencia = ciego_apariencia(&flags)?;
-        let procedencia = ciego_procedencia(&flags);
-        let reloj = || ahora_utc_iso8601();
+        let cut = flags.cut.unwrap_or(BLIND_DEFAULT_CUT);
+        let apariencia = blind_appearance(&flags)?;
+        let provenance = blind_provenance(&flags);
+        let reloj = || now_utc_iso8601();
         let pos = &flags.positional;
         match pos.first().map(String::as_str) {
             Some("build") if pos.len() == 3 => {
-                let doc = cargar_ensayo(&pos[1])?;
-                let report = modules::blind::build(&doc, Path::new(&pos[2]), corte, &apariencia)?;
+                let doc = load_rehearsal(&pos[1])?;
+                let report = modules::blind::build(&doc, Path::new(&pos[2]), cut, &apariencia)?;
                 emit(&report)?;
                 return Ok(true);
             }
-            Some("resto") if pos.len() == 3 => {
-                let doc = cargar_ensayo(&pos[1])?;
+            Some("resto" | "rest") if pos.len() == 3 => {
+                let doc = load_rehearsal(&pos[1])?;
                 let report = modules::blind::generate_revelation(
                     &doc,
                     Path::new(&pos[2]),
-                    corte,
+                    cut,
                     &apariencia,
                 )?;
                 emit(&report)?;
                 return Ok(true);
             }
-            Some("respuesta") if pos.len() == 3 => {
-                let texto = leer_texto_ciego(&pos[2], "la respuesta")?;
+            Some("respuesta" | "response") if pos.len() == 3 => {
+                let text = read_blind_text(&pos[2], "la respuesta")?;
                 let report = modules::blind::save_response(
                     Path::new(&pos[1]),
-                    &texto,
-                    flags.instante.as_deref(),
-                    &procedencia,
+                    &text,
+                    flags.instant.as_deref(),
+                    &provenance,
                     &reloj,
                 )?;
                 emit(&report)?;
                 return Ok(true);
             }
-            Some("entregar") if pos.len() == 3 => {
+            Some("entregar" | "deliver") if pos.len() == 3 => {
                 let report = modules::blind::deliver_revelation(
                     Path::new(&pos[1]),
                     Path::new(&pos[2]),
@@ -3701,12 +3778,12 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 return Ok(true);
             }
             Some("compare") if pos.len() == 3 => {
-                let texto = leer_texto_ciego(&pos[2], "la comparación")?;
+                let text = read_blind_text(&pos[2], "la comparación")?;
                 let report = modules::blind::save_comparison(
                     Path::new(&pos[1]),
-                    &texto,
-                    flags.instante.as_deref(),
-                    &procedencia,
+                    &text,
+                    flags.instant.as_deref(),
+                    &provenance,
                     &reloj,
                 )?;
                 emit(&report)?;
@@ -3722,27 +3799,27 @@ fn run() -> Result<bool, Box<dyn Error>> {
             }
         }
     }
-    if command == "estilo" {
+    if matches!(command, "estilo" | "style") {
         // SAI-029: aspecto visual declarado sin adelantar la
         // revelación. `preview` escribe la hoja lado a lado sin
         // attach nada; `attach` materializa el manifiesto (la
         // guardia rechaza sin publicar); `compare` marca solo las
         // tomas y uniones afectadas al sustituir. El informe JSON
         // va a stdout (0 éxito; 1 uso, contrato o guardia).
-        let (corte, pos) = split_estilo(&args[1..])?;
-        let corte = corte.unwrap_or(CIEGO_CORTE_DEFECTO);
+        let (cut, pos) = split_style(&args[1..])?;
+        let cut = cut.unwrap_or(BLIND_DEFAULT_CUT);
         match pos.first().map(String::as_str) {
             Some("preview") if pos.len() == 4 => {
-                let doc = cargar_ensayo(&pos[1])?;
+                let doc = load_rehearsal(&pos[1])?;
                 let (decl, dir) = style::load_declaration(Path::new(&pos[2]))?;
-                let report = style::write_preview(&doc, &decl, &dir, corte, Path::new(&pos[3]))?;
+                let report = style::write_preview(&doc, &decl, &dir, cut, Path::new(&pos[3]))?;
                 emit(&report)?;
                 return Ok(true);
             }
             Some("attach") if pos.len() == 4 => {
-                let doc = cargar_ensayo(&pos[1])?;
+                let doc = load_rehearsal(&pos[1])?;
                 let (decl, dir) = style::load_declaration(Path::new(&pos[2]))?;
-                let manifiesto = style::attach(&doc, &decl, &dir, corte, Path::new(&pos[3]))?;
+                let manifiesto = style::attach(&doc, &decl, &dir, cut, Path::new(&pos[3]))?;
                 emit(&manifiesto)?;
                 return Ok(true);
             }
@@ -3760,25 +3837,25 @@ fn run() -> Result<bool, Box<dyn Error>> {
             }
         }
     }
-    if command == "peticion" {
+    if matches!(command, "peticion" | "request") {
         // SAI-031: preparación local de una petición contra un
         // catálogo declarado. El plan va a stdout y emitirlo es
         // éxito (0), incluidos los veredictos incompatible y
         // sin_verificar, que son datos del plan; 1 solo si el uso
         // o la entrada no son válidos. Nunca hay red: el plan
         // declara cero cargas y cero generaciones.
-        let (fecha, pos) = split_peticion(&args[1..])?;
+        let (date, pos) = split_request(&args[1..])?;
         if pos.len() != 2 {
             return Err("Comando o número de argumentos incorrecto. Prueba saiakera help".into());
         }
-        let catalogo: request::ProviderCatalog = leer_json(Path::new(&pos[0]))?;
-        let solicitud: request::Request = leer_json(Path::new(&pos[1]))?;
-        let fecha_referencia = fecha.unwrap_or_else(hoy_utc_aaaa_mm_dd);
-        let plan = request::prepare(&catalogo, &solicitud, &fecha_referencia)?;
+        let catalog: request::ProviderCatalog = read_json(Path::new(&pos[0]))?;
+        let request: request::Request = read_json(Path::new(&pos[1]))?;
+        let fecha_referencia = date.unwrap_or_else(today_utc_yyyy_mm_dd);
+        let plan = request::prepare(&catalog, &request, &fecha_referencia)?;
         emit(&plan)?;
         return Ok(true);
     }
-    if command == "presupuesto" {
+    if matches!(command, "presupuesto" | "budget") {
         // SAI-032: comparación local de presupuestos importados o
         // simulados sobre la API de `presupuesto`. El informe va a
         // stdout y emitirlo es éxito (0), incluidos una oferta
@@ -3792,8 +3869,8 @@ fn run() -> Result<bool, Box<dyn Error>> {
         // la API nunca lee el reloj (la fecha la inyecta la CLI).
         // Todos los importes del informe son cotizaciones
         // (naturaleza «cotizacion»), jamás cargos.
-        let (fecha, simulada, pos) = split_presupuesto(&args[1..])?;
-        let (oferta, solicitud_ruta) = match (simulada, pos.len()) {
+        let (date, simulada, pos) = split_budget(&args[1..])?;
+        let (offer, solicitud_ruta) = match (simulada, pos.len()) {
             (true, 1) => (budget::simulated_offer()?, pos[0].clone()),
             (false, 2) => (budget::load_offer(Path::new(&pos[0]))?, pos[1].clone()),
             _ => {
@@ -3802,7 +3879,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 );
             }
         };
-        let solicitud_bytes = leer_bytes_acotado(Path::new(&solicitud_ruta), MAX_INPUT_BYTES)
+        let solicitud_bytes = read_bytes_bounded(Path::new(&solicitud_ruta), MAX_INPUT_BYTES)
             .map_err(|e| budget::BudgetError {
                 code: if e.code == INPUT_TOO_LARGE {
                     INPUT_TOO_LARGE
@@ -3812,18 +3889,18 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 message: e.message,
                 path: Some(solicitud_ruta.clone()),
             })?;
-        let solicitud: budget::ComparisonRequest = serde_json::from_slice(&solicitud_bytes)
-            .map_err(|e| budget::BudgetError {
+        let request: budget::ComparisonRequest =
+            serde_json::from_slice(&solicitud_bytes).map_err(|e| budget::BudgetError {
                 code: budget::INVALID_ARGUMENT,
                 message: format!("La solicitud {solicitud_ruta} no cumple el contrato: {e}"),
                 path: None,
             })?;
-        let fecha_referencia = fecha.unwrap_or_else(hoy_utc_aaaa_mm_dd);
-        let informe = budget::compare(&oferta, &solicitud, &fecha_referencia)?;
+        let fecha_referencia = date.unwrap_or_else(today_utc_yyyy_mm_dd);
+        let informe = budget::compare(&offer, &request, &fecha_referencia)?;
         emit(&informe)?;
         return Ok(true);
     }
-    if command == "autorizacion" {
+    if matches!(command, "autorizacion" | "authorization") {
         // SAI-033: simulador local persistente de autorización,
         // reserva, envío al doble falso, conciliación y
         // cancelación sobre la API de `autorizacion`. SIN envío
@@ -3840,7 +3917,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         // estructurado (code, message, path) en el JSON de error;
         // nunca 2. La fecha de evaluación la inyecta la CLI
         // (--fecha o la UTC real); la API nunca lee el reloj.
-        let flags = split_autorizacion(&args[1..])?;
+        let flags = split_authorization(&args[1..])?;
         let pos = &flags.positional;
         let uso = "Uso de autorizacion: abrir DIR --tope=CANT:UNIDAD | \
              autorizar DIR INTENCION.json | \
@@ -3854,10 +3931,10 @@ fn run() -> Result<bool, Box<dyn Error>> {
         };
         let prohibidas = |nombres: &[&str]| -> Result<(), Box<dyn Error>> {
             for (opcion, presente) in [
-                ("--proveedor", flags.proveedor.is_some()),
-                ("--motivo", flags.motivo.is_some()),
-                ("--resultado", flags.resultado.is_some()),
-                ("--respuesta", flags.respuesta.is_some()),
+                ("--proveedor", flags.provider.is_some()),
+                ("--motivo", flags.reason.is_some()),
+                ("--resultado", flags.result.is_some()),
+                ("--respuesta", flags.response.is_some()),
             ] {
                 if presente && nombres.contains(&opcion) {
                     return Err(format!("{opcion} no aplica a `autorizacion {subop}`").into());
@@ -3865,24 +3942,24 @@ fn run() -> Result<bool, Box<dyn Error>> {
             }
             Ok(())
         };
-        let fecha = flags.fecha.clone().unwrap_or_else(hoy_utc_aaaa_mm_dd);
-        let cliente = flags.cliente.as_str();
+        let date = flags.date.clone().unwrap_or_else(today_utc_yyyy_mm_dd);
+        let client = flags.client.as_str();
         match subop {
-            "abrir" => {
+            "abrir" | "open" => {
                 prohibidas(&["--proveedor", "--motivo", "--resultado", "--respuesta"])?;
-                if pos.len() != 2 || flags.tope.is_none() {
+                if pos.len() != 2 || flags.limit.is_none() {
                     return Err(uso.into());
                 }
-                let almacen = abrir_autorizacion(Path::new(&pos[1]), flags.tope.as_ref())?;
-                emitir_autorizacion(&almacen, json!({"suboperacion": "abrir", "codigo": "ok"}))?;
+                let almacen = open_authorization(Path::new(&pos[1]), flags.limit.as_ref())?;
+                emit_authorization(&almacen, json!({"suboperacion": "abrir", "codigo": "ok"}))?;
             }
-            "autorizar" => {
+            "autorizar" | "authorize" => {
                 prohibidas(&["--proveedor", "--motivo", "--resultado", "--respuesta"])?;
                 if pos.len() != 3 {
                     return Err(uso.into());
                 }
-                let almacen = abrir_autorizacion(Path::new(&pos[1]), flags.tope.as_ref())?;
-                let intencion_bytes = leer_bytes_acotado(Path::new(&pos[2]), MAX_INPUT_BYTES)
+                let almacen = open_authorization(Path::new(&pos[1]), flags.limit.as_ref())?;
+                let intencion_bytes = read_bytes_bounded(Path::new(&pos[2]), MAX_INPUT_BYTES)
                     .map_err(|e| authorization::AuthorizationError {
                         code: if e.code == INPUT_TOO_LARGE {
                             INPUT_TOO_LARGE
@@ -3900,21 +3977,21 @@ fn run() -> Result<bool, Box<dyn Error>> {
                             path: Some(pos[2].clone()),
                         }
                     })?;
-                match almacen.authorize(cliente, &intencion, &fecha) {
-                    Ok(resultado) => {
-                        emitir_autorizacion(
+                match almacen.authorize(client, &intencion, &date) {
+                    Ok(result) => {
+                        emit_authorization(
                             &almacen,
                             json!({
                                 "suboperacion": "autorizar",
                                 "codigo": "ok",
-                                "operacion_id": resultado.operation.operation_id,
-                                "estado": resultado.operation.state.name(),
-                                "creada": resultado.created,
+                                "operacion_id": result.operation.operation_id,
+                                "estado": result.operation.state.name(),
+                                "creada": result.created,
                             }),
                         )?;
                     }
                     Err(e) if authorization_is_outcome(e.code) => {
-                        emitir_autorizacion(
+                        emit_authorization(
                             &almacen,
                             json!({"suboperacion": "autorizar", "codigo": e.code, "mensaje": e.message}),
                         )?;
@@ -3922,19 +3999,19 @@ fn run() -> Result<bool, Box<dyn Error>> {
                     Err(e) => return Err(Box::new(e)),
                 }
             }
-            "enviar" => {
+            "enviar" | "send" => {
                 prohibidas(&["--motivo", "--resultado", "--respuesta"])?;
                 if pos.len() != 3 {
                     return Err(uso.into());
                 }
-                let almacen = abrir_autorizacion(Path::new(&pos[1]), flags.tope.as_ref())?;
-                let mut proveedor = authorization::FakeProvider::new();
-                proveedor.schedule(proveedor_programado(
-                    flags.proveedor.as_deref().unwrap_or("ok"),
+                let almacen = open_authorization(Path::new(&pos[1]), flags.limit.as_ref())?;
+                let mut provider = authorization::FakeProvider::new();
+                provider.schedule(programmed_provider(
+                    flags.provider.as_deref().unwrap_or("ok"),
                 )?);
-                match almacen.send(cliente, &pos[2], &fecha, &mut proveedor) {
-                    Ok(resultado) => {
-                        let (estado, envio) = match &resultado {
+                match almacen.send(client, &pos[2], &date, &mut provider) {
+                    Ok(result) => {
+                        let (estado, envio) = match &result {
                             authorization::SendOutcome::Confirmed(_) => {
                                 ("confirmada", "confirmada")
                             }
@@ -3948,7 +4025,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                                 ("confirmada", "ya_confirmada")
                             }
                         };
-                        emitir_autorizacion(
+                        emit_authorization(
                             &almacen,
                             json!({
                                 "suboperacion": "enviar",
@@ -3956,54 +4033,54 @@ fn run() -> Result<bool, Box<dyn Error>> {
                                 "operacion_id": pos[2],
                                 "estado": estado,
                                 "envio": envio,
-                                "proveedor_llamadas": proveedor.calls(),
-                                "proveedor_envios": proveedor.sends().len(),
+                                "proveedor_llamadas": provider.calls(),
+                                "proveedor_envios": provider.sends().len(),
                             }),
                         )?;
                     }
                     Err(e) if authorization_is_outcome(e.code) => {
-                        emitir_autorizacion(
+                        emit_authorization(
                             &almacen,
                             json!({
                                 "suboperacion": "enviar",
                                 "codigo": e.code,
                                 "mensaje": e.message,
                                 "operacion_id": pos[2],
-                                "proveedor_llamadas": proveedor.calls(),
-                                "proveedor_envios": proveedor.sends().len(),
+                                "proveedor_llamadas": provider.calls(),
+                                "proveedor_envios": provider.sends().len(),
                             }),
                         )?;
                     }
                     Err(e) => return Err(Box::new(e)),
                 }
             }
-            "conciliar" => {
+            "conciliar" | "reconcile" => {
                 prohibidas(&["--proveedor", "--motivo"])?;
                 if pos.len() != 3 {
                     return Err(uso.into());
                 }
-                let almacen = abrir_autorizacion(Path::new(&pos[1]), flags.tope.as_ref())?;
-                let respuesta = respuesta_autorizacion_cli(
+                let almacen = open_authorization(Path::new(&pos[1]), flags.limit.as_ref())?;
+                let response = authorization_response_cli(
                     &pos[2],
-                    flags.respuesta.as_deref(),
-                    flags.resultado.as_deref(),
+                    flags.response.as_deref(),
+                    flags.result.as_deref(),
                 )?;
-                match almacen.reconcile(cliente, &pos[2], &respuesta, &fecha) {
-                    Ok(resultado) => {
-                        emitir_autorizacion(
+                match almacen.reconcile(client, &pos[2], &response, &date) {
+                    Ok(result) => {
+                        emit_authorization(
                             &almacen,
                             json!({
                                 "suboperacion": "conciliar",
                                 "codigo": "ok",
                                 "operacion_id": pos[2],
-                                "estado": resultado.operation.state.name(),
-                                "aplicada": resultado.applied,
-                                "motivo": resultado.reason,
+                                "estado": result.operation.state.name(),
+                                "aplicada": result.applied,
+                                "motivo": result.reason,
                             }),
                         )?;
                     }
                     Err(e) if authorization_is_outcome(e.code) => {
-                        emitir_autorizacion(
+                        emit_authorization(
                             &almacen,
                             json!({"suboperacion": "conciliar", "codigo": e.code, "mensaje": e.message, "operacion_id": pos[2]}),
                         )?;
@@ -4011,30 +4088,30 @@ fn run() -> Result<bool, Box<dyn Error>> {
                     Err(e) => return Err(Box::new(e)),
                 }
             }
-            "cancelar" => {
+            "cancelar" | "cancel" => {
                 prohibidas(&["--proveedor", "--resultado", "--respuesta"])?;
                 if pos.len() != 3 {
                     return Err(uso.into());
                 }
-                let Some(motivo) = flags.motivo.as_deref() else {
+                let Some(reason) = flags.reason.as_deref() else {
                     return Err(format!("cancelar exige --motivo=CODIGO explícito: {uso}").into());
                 };
-                let almacen = abrir_autorizacion(Path::new(&pos[1]), flags.tope.as_ref())?;
-                match almacen.cancel(cliente, &pos[2], &fecha, motivo) {
-                    Ok(resultado) => {
-                        emitir_autorizacion(
+                let almacen = open_authorization(Path::new(&pos[1]), flags.limit.as_ref())?;
+                match almacen.cancel(client, &pos[2], &date, reason) {
+                    Ok(result) => {
+                        emit_authorization(
                             &almacen,
                             json!({
                                 "suboperacion": "cancelar",
                                 "codigo": "ok",
                                 "operacion_id": pos[2],
-                                "estado": resultado.operation.state.name(),
-                                "aplicada": resultado.applied,
+                                "estado": result.operation.state.name(),
+                                "aplicada": result.applied,
                             }),
                         )?;
                     }
                     Err(e) if authorization_is_outcome(e.code) => {
-                        emitir_autorizacion(
+                        emit_authorization(
                             &almacen,
                             json!({"suboperacion": "cancelar", "codigo": e.code, "mensaje": e.message, "operacion_id": pos[2]}),
                         )?;
@@ -4042,19 +4119,19 @@ fn run() -> Result<bool, Box<dyn Error>> {
                     Err(e) => return Err(Box::new(e)),
                 }
             }
-            "estado" => {
+            "estado" | "state" => {
                 prohibidas(&["--proveedor", "--motivo", "--resultado", "--respuesta"])?;
                 if pos.len() != 2 {
                     return Err(uso.into());
                 }
-                let almacen = abrir_autorizacion(Path::new(&pos[1]), flags.tope.as_ref())?;
-                emitir_autorizacion(&almacen, json!({"suboperacion": "estado", "codigo": "ok"}))?;
+                let almacen = open_authorization(Path::new(&pos[1]), flags.limit.as_ref())?;
+                emit_authorization(&almacen, json!({"suboperacion": "estado", "codigo": "ok"}))?;
             }
             _ => return Err(uso.into()),
         }
         return Ok(true);
     }
-    if command == "tramite" {
+    if matches!(command, "tramite" | "processing") {
         // SAI-036: trámite completo de una generación autorizada
         // sobre la API de `tramite`, con `TransportSimulator` como
         // único adaptador. SIN red ni envío real en ningún caso:
@@ -4081,7 +4158,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         // conciliación explícita en el mismo proceso y se
         // completa la recepción. La fecha la inyecta la CLI
         // (--fecha o la UTC real); la API nunca lee el reloj.
-        let flags = split_tramite(&args[1..])?;
+        let flags = split_processing(&args[1..])?;
         let pos = &flags.positional;
         let uso = "Uso de tramite: ejecutar TRAMITE_DIR LIBRO_DIR DECLARACION.json \
              --resultado=RESULTADO.mp4 [--proveedor=ok|timeout|rechazo|pendiente[:N]] \
@@ -4090,40 +4167,40 @@ fn run() -> Result<bool, Box<dyn Error>> {
         let Some(subop) = pos.first().map(String::as_str) else {
             return Err(uso.into());
         };
-        if !matches!(subop, "ejecutar" | "estado") {
+        if !matches!(subop, "ejecutar" | "execute" | "estado" | "state") {
             return Err(uso.into());
         }
-        validar_banderas_tramite(subop, &flags)?;
+        validate_processing_flags(subop, &flags)?;
         match subop {
-            "ejecutar" => {
+            "ejecutar" | "execute" => {
                 if pos.len() != 4 {
                     return Err(uso.into());
                 }
-                let Some(resultado) = flags.resultado.as_ref() else {
+                let Some(result) = flags.result.as_ref() else {
                     return Err(format!(
                         "tramite ejecutar exige --resultado=RESULTADO.mp4 (el material \
                          que el simulador entrega al consultar): {uso}"
                     )
                     .into());
                 };
-                let almacen = abrir_autorizacion(Path::new(&pos[2]), flags.tope.as_ref())?;
+                let almacen = open_authorization(Path::new(&pos[2]), flags.limit.as_ref())?;
                 let declaracion_ruta = Path::new(&pos[3]);
                 let base = declaracion_ruta
                     .parent()
                     .unwrap_or_else(|| Path::new("."))
                     .to_path_buf();
-                let declaracion = tramite_leer_declaracion(declaracion_ruta)?;
-                let fecha = flags.fecha.clone().unwrap_or_else(hoy_utc_aaaa_mm_dd);
-                let entradas = tramite_entradas(declaracion, &base, &fecha);
+                let declaracion = read_processing_declaration(declaracion_ruta)?;
+                let date = flags.date.clone().unwrap_or_else(today_utc_yyyy_mm_dd);
+                let entradas = processing_inputs(declaracion, &base, &date);
                 let mut simulador = processing::TransportSimulator::new();
-                simulador.schedule(proveedor_tramite_programado(
-                    flags.proveedor.as_deref().unwrap_or("ok"),
+                simulador.schedule(programmed_processing_provider(
+                    flags.provider.as_deref().unwrap_or("ok"),
                 )?);
-                simulador.next_send_result(resultado.clone());
+                simulador.next_send_result(result.clone());
                 let mut tramite = processing::Processing::new(Path::new(&pos[1]), entradas)?;
                 let mut informe =
                     tramite.run_full(&almacen, &mut simulador, TRAMITE_MAX_CONSULTAS)?;
-                if flags.conciliar && informe.phase == processing::PHASE_SENT_UNCERTAIN {
+                if flags.reconcile && informe.phase == processing::PHASE_SENT_UNCERTAIN {
                     match tramite.reconcile_explicitly(&almacen, &mut simulador) {
                         Ok(_) => {
                             informe = tramite.receive_and_compare()?;
@@ -4136,7 +4213,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 }
                 emit(&informe)?;
             }
-            "estado" => {
+            "estado" | "state" => {
                 if pos.len() != 2 {
                     return Err(uso.into());
                 }
@@ -4147,7 +4224,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
         return Ok(true);
     }
-    if command == "recibida" {
+    if matches!(command, "recibida" | "received") {
         // SAI-034: toma recibida comparada con la guía. El informe
         // JSON va a stdout y emitirlo es éxito (0), incluidos un
         // primer desvío localizado o el estado
@@ -4158,7 +4235,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         // rechazar y el visor recomputan la comparación del
         // registro antes de escribir su registro local: ningún
         // camino genera una toma nueva.
-        let flags = split_recibida(&args[1..])?;
+        let flags = split_received(&args[1..])?;
         let pos = &flags.positional;
         let usage = "Uso de recibida: importar GUIA.mp4 RECIBIDA.mp4 REGISTRO_DIR \
              [--procedencia-origen=TEXTO] [--procedencia-declara=TEXTO] \
@@ -4172,79 +4249,83 @@ fn run() -> Result<bool, Box<dyn Error>> {
         let Some(sub) = pos.first().map(String::as_str) else {
             return Err(usage.into());
         };
+        let sub = match sub {
+            "import" => "importar",
+            "classify" => "clasificar",
+            "reject" => "rechazar",
+            "viewer" => "visor",
+            "previous" => "previo",
+            other => other,
+        };
         if !matches!(
             sub,
             "importar" | "compare" | "clasificar" | "rechazar" | "visor" | "previo"
         ) {
             return Err(usage.into());
         }
-        validar_banderas_recibida(sub, &flags)?;
+        validate_received_flags(sub, &flags)?;
         match (sub, pos.len()) {
             ("importar", 4) => {
-                let guia = recibida_guia(&pos[1], flags.guia_manifiesto.as_ref());
-                let procedencia = recibida_procedencia(&flags);
+                let guide = received_guide(&pos[1], flags.guide_manifest.as_ref());
+                let provenance = received_provenance(&flags);
                 let report = received::import_received(
                     Path::new(&pos[2]),
                     Path::new(&pos[3]),
-                    &procedencia,
-                    &guia,
+                    &provenance,
+                    &guide,
                 )?;
                 emit(&report)?;
                 return Ok(true);
             }
             ("compare", 3) => {
-                let guia = recibida_guia(&pos[1], flags.guia_manifiesto.as_ref());
-                let annotation = match &flags.anotacion {
+                let guide = received_guide(&pos[1], flags.guide_manifest.as_ref());
+                let annotation = match &flags.annotation {
                     Some(ruta) => Some(received::load_annotation(ruta)?),
                     None => None,
                 };
                 let destino = Path::new(&pos[2]);
                 let report = if destino.is_dir() {
-                    received::compare_record(destino, &guia, annotation.as_ref())?
+                    received::compare_record(destino, &guide, annotation.as_ref())?
                 } else {
-                    received::compare_clips(&guia, destino, annotation.as_ref())?
+                    received::compare_clips(&guide, destino, annotation.as_ref())?
                 };
                 emit(&report)?;
                 return Ok(true);
             }
             ("clasificar", 3) => {
-                let guia = recibida_guia(&pos[2], flags.guia_manifiesto.as_ref());
-                let clase = flags
-                    .clase
+                let guide = received_guide(&pos[2], flags.guide_manifest.as_ref());
+                let class = flags
+                    .class
                     .as_deref()
                     .ok_or("recibida clasificar exige --clase=CLASE")?;
-                let kind = received::DeviationKind::parse(clase)?;
+                let kind = received::DeviationKind::parse(class)?;
                 let record = Path::new(&pos[1]);
-                let report = received::compare_record(record, &guia, None)?;
-                let out = received::classify(
-                    record,
-                    &report,
-                    kind,
-                    flags.texto.as_deref().unwrap_or(""),
-                )?;
+                let report = received::compare_record(record, &guide, None)?;
+                let out =
+                    received::classify(record, &report, kind, flags.text.as_deref().unwrap_or(""))?;
                 emit(&out)?;
                 return Ok(true);
             }
             ("rechazar", 3) => {
-                let guia = recibida_guia(&pos[2], flags.guia_manifiesto.as_ref());
-                let motivo = flags
-                    .motivo
+                let guide = received_guide(&pos[2], flags.guide_manifest.as_ref());
+                let reason = flags
+                    .reason
                     .as_deref()
                     .unwrap_or("rechazo registrado via CLI recibida");
                 let record = Path::new(&pos[1]);
-                let report = received::compare_record(record, &guia, None)?;
-                let out = received::reject(record, &report, motivo)?;
+                let report = received::compare_record(record, &guide, None)?;
+                let out = received::reject(record, &report, reason)?;
                 emit(&out)?;
                 return Ok(true);
             }
             ("visor", 4) => {
-                let guia = recibida_guia(&pos[2], flags.guia_manifiesto.as_ref());
+                let guide = received_guide(&pos[2], flags.guide_manifest.as_ref());
                 let record = Path::new(&pos[1]);
-                let report = received::compare_record(record, &guia, None)?;
+                let report = received::compare_record(record, &guide, None)?;
                 let previous = received::previous_take(record)?;
                 let out = received::write_viewer(
                     Path::new(&pos[3]),
-                    &guia.clip,
+                    &guide.clip,
                     &record.join(received::CLIP_NAME),
                     &report,
                     &previous,
@@ -4259,7 +4340,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
             _ => return Err(usage.into()),
         }
     }
-    if command == "montaje" {
+    if matches!(command, "montaje" | "assembly") {
         // SAI-035: montaje local con sustitución de un plano y
         // recuperación del anterior, sobre la API de
         // `modules::montaje`. El informe JSON va a stdout y emitirlo
@@ -4271,7 +4352,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         // Ningún destino se sobrescribe: build, sustituir,
         // revertir y exportar exigen destino nuevo y ninguna fuente
         // se abre en escritura.
-        let flags = split_montaje(&args[1..])?;
+        let flags = split_assembly(&args[1..])?;
         let pos = &flags.positional;
         let usage = "Uso de montaje: build DECLARACION.json MANIFIESTO.json | \
              sustituir MANIFIESTO.json PLANO FUENTE NUEVO.json \
@@ -4284,23 +4365,30 @@ fn run() -> Result<bool, Box<dyn Error>> {
         let Some(sub) = pos.first().map(String::as_str) else {
             return Err(usage.into());
         };
+        let sub = match sub {
+            "substitute" => "sustituir",
+            "revert" => "revertir",
+            "junctions" => "uniones",
+            "export" => "exportar",
+            other => other,
+        };
         if !matches!(
             sub,
             "build" | "sustituir" | "revertir" | "uniones" | "exportar"
         ) {
             return Err(usage.into());
         }
-        validar_banderas_montaje(sub, &flags)?;
+        validate_assembly_flags(sub, &flags)?;
         match (sub, pos.len()) {
             ("build", 3) => {
                 let ruta = Path::new(&pos[1]);
-                let declaracion = montaje_leer_declaracion(ruta)?;
+                let declaracion = read_assembly_declaration(ruta)?;
                 let base = ruta
                     .parent()
                     .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
                 let mut specs = Vec::with_capacity(declaracion.segments.len());
                 for seg in &declaracion.segments {
-                    let candidata = montaje_fuente_declarada(&base, seg)?;
+                    let candidata = assembly_declared_source(&base, seg)?;
                     let medida = modules::assembly::measure_approved_source(&candidata)?;
                     specs.push((seg.shot.clone(), medida));
                 }
@@ -4352,14 +4440,14 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 return Ok(true);
             }
             ("sustituir", 5) => {
-                let candidata = montaje_fuente_sustituir(&pos[3], &flags)?;
-                let decision = match &flags.normalizar {
+                let candidata = assembly_substitute_source(&pos[3], &flags)?;
+                let decision = match &flags.normalize {
                     Some(valor) => {
                         let (remuestrear, geometria, duracion) =
-                            montaje_banderas_normalizacion(valor)?;
+                            assembly_normalization_flags(valor)?;
                         Some(modules::assembly::NormalizationDecision {
                             declared_by: flags.declared_by.clone().unwrap_or_default(),
-                            reason: flags.motivo.clone().unwrap_or_default(),
+                            reason: flags.reason.clone().unwrap_or_default(),
                             resample_rate: remuestrear,
                             scale_crop_geometry: geometria,
                             adjust_duration: duracion,
@@ -4408,7 +4496,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
             _ => return Err(usage.into()),
         }
     }
-    if command == "entorno" {
+    if matches!(command, "entorno" | "environment") {
         // SAI-030: reemplazo del entorno conservando el interior,
         // sobre la API de `modules::entorno`. El informe JSON va a
         // stdout y emitirlo es éxito (0); 1 si el uso o la
@@ -4423,7 +4511,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         // siempre viaja en el informe: sin licencia la composición
         // local puede hacerse (marcada interna), pero exportar se
         // niega —ningún defecto autoriza en silencio—.
-        let flags = split_entorno(&args[1..])?;
+        let flags = split_environment(&args[1..])?;
         let pos = &flags.positional;
         let usage = "Uso de entorno: componer DECLARACION.json DESTINO.mp4 \
              [--fps=NUM/DEN] | exportar INFORME.json DESTINO.mp4. \
@@ -4431,18 +4519,23 @@ fn run() -> Result<bool, Box<dyn Error>> {
         let Some(sub) = pos.first().map(String::as_str) else {
             return Err(usage.into());
         };
+        let sub = match sub {
+            "compose" => "componer",
+            "export" => "exportar",
+            other => other,
+        };
         if !matches!(sub, "componer" | "exportar") {
             return Err(usage.into());
         }
-        validar_banderas_entorno(sub, &flags)?;
+        validate_environment_flags(sub, &flags)?;
         match (sub, pos.len()) {
             ("componer", 3) => {
                 let ruta = Path::new(&pos[1]);
-                let declaracion = entorno_leer_declaracion(ruta)?;
+                let declaracion = read_environment_declaration(ruta)?;
                 let base = ruta
                     .parent()
                     .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
-                let material = entorno_material(&base, &declaracion.source)?;
+                let material = environment_material(&base, &declaracion.source)?;
                 let mascara = base.join(&declaracion.mask);
                 let fondo = base.join(&declaracion.background);
                 // La medida de la fuente solo hace falta para la
@@ -4457,8 +4550,8 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 } else {
                     (0, 0)
                 };
-                let salida = entorno_fps_salida(&declaracion, flags.fps, fps_fuente)?;
-                let correspondencia = entorno_correspondencia(
+                let salida = environment_output_fps(&declaracion, flags.fps, fps_fuente)?;
+                let correspondencia = environment_correspondence(
                     &declaracion,
                     salida,
                     &material.path,
@@ -4478,7 +4571,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 return Ok(true);
             }
             ("exportar", 3) => {
-                let informe = entorno_cargar_informe(Path::new(&pos[1]))?;
+                let informe = environment_load_report(Path::new(&pos[1]))?;
                 let report =
                     modules::environment::export_for_external_use(&informe, Path::new(&pos[2]))?;
                 emit(&report)?;
@@ -4489,7 +4582,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     if matches!(command, "inspect" | "plan" | "check") {
         let (cache_dir, pos) = split_cache(&args[1..])?;
-        let b = cargar_brief(Path::new(pos.first().ok_or("Falta la escena")?))?;
+        let b = load_brief(Path::new(pos.first().ok_or("Falta la escena")?))?;
         let cache = cache_dir.map(MeasureCache::open);
         match (command, pos.len()) {
             ("inspect", 1) => {
@@ -4509,7 +4602,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 return Ok(plan.status != "unsatisfied");
             }
             ("check", 2) => {
-                let p: Patch = leer_json(Path::new(&pos[1]))?;
+                let p: Patch = read_json(Path::new(&pos[1]))?;
                 let result = match &cache {
                     Some(c) => b.check_cached(&p, c)?,
                     None => b.check(&p)?,
@@ -4533,7 +4626,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         emit(&report)?;
         return Ok(true);
     }
-    let b = cargar_brief(Path::new(args.get(1).ok_or("Falta la escena")?))?;
+    let b = load_brief(Path::new(args.get(1).ok_or("Falta la escena")?))?;
     match (command, args.len()) {
         ("still", 3 | 4) => {
             let frame = args[2].parse::<u16>()?;
@@ -4542,7 +4635,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
             }
             // Permite ver el fallo incluso si la alternativa no cumple los umbrales.
             let end = if let Some(path) = args.get(3) {
-                let p: Patch = leer_json(Path::new(path))?;
+                let p: Patch = read_json(Path::new(path))?;
                 b.check(&p)?.end_cm
             } else {
                 b.camera_end_cm
@@ -4553,7 +4646,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         }
         ("rgb", 2 | 3) => {
             let end = if let Some(path) = args.get(2) {
-                let p: Patch = leer_json(Path::new(path))?;
+                let p: Patch = read_json(Path::new(path))?;
                 let e = b.check(&p)?;
                 if !e.passed {
                     return Err("El parche incumple las reglas".into());
@@ -4627,7 +4720,7 @@ None => match e.downcast_ref::<processing::ProcessingError>() {
 Some(t) => json!(t),
 None => match e.downcast_ref::<modules::environment::EnvironmentError>() {
 Some(en) => json!(en),
-None => match e.downcast_ref::<EntradaError>() {
+None => match e.downcast_ref::<InputError>() {
 Some(en) => json!(en),
 None => json!({"error": e.to_string()}),
 },
@@ -4858,7 +4951,7 @@ mod sound_wiring_tests {
 
 #[cfg(test)]
 mod glb_wiring_tests {
-    use super::{glb_pose_json, resolver_clip_glb, run_glb, run_glb_at, split_glb_flags};
+    use super::{glb_pose_json, resolve_glb_clip, run_glb, run_glb_at, split_glb_flags};
     use std::path::PathBuf;
 
     fn args(items: &[&str]) -> Vec<String> {
@@ -4926,10 +5019,10 @@ mod glb_wiring_tests {
             split_glb_flags(&args(&["sujeto.json", "--vista=simplificada", "--at=1"])).is_err()
         );
         // El defecto de clip: reposo en t=0, primer clip después.
-        assert_eq!(resolver_clip_glb(0.0, None), None);
-        assert_eq!(resolver_clip_glb(1.0, None), Some(0));
-        assert_eq!(resolver_clip_glb(0.0, Some(3)), Some(3));
-        assert_eq!(resolver_clip_glb(2.0, Some(3)), Some(3));
+        assert_eq!(resolve_glb_clip(0.0, None), None);
+        assert_eq!(resolve_glb_clip(1.0, None), Some(0));
+        assert_eq!(resolve_glb_clip(0.0, Some(3)), Some(3));
+        assert_eq!(resolve_glb_clip(2.0, Some(3)), Some(3));
     }
 
     fn carro_glb(cabina_alta: f32) -> Vec<u8> {
@@ -4994,9 +5087,9 @@ mod glb_wiring_tests {
         // simplificada ni siquiera abre el recurso.
         std::fs::write(&glb, b"basura no glb").unwrap();
         let err = run_glb(&decl, super::scene::SubjectView::Detailed).unwrap_err();
-        let texto = err.to_string();
-        assert!(texto.contains("carro"), "{texto}");
-        assert!(texto.contains("glb_corrupt"), "{texto}");
+        let text = err.to_string();
+        assert!(text.contains("carro"), "{text}");
+        assert!(text.contains("glb_corrupt"), "{text}");
         assert!(run_glb(&decl, super::scene::SubjectView::Simplified).is_ok());
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -5143,22 +5236,22 @@ mod glb_wiring_tests {
 
         // Índice inexistente: error nombrado, sin medida.
         let err = run_glb_at(&decl, 1.0, Some(9)).unwrap_err();
-        let texto = err.to_string();
-        assert!(texto.contains("brazo"), "{texto}");
-        assert!(texto.contains("glb_unsupported"), "{texto}");
-        assert!(texto.contains("clip 9"), "{texto}");
-        assert!(texto.contains("brazo.glb"), "{texto}");
+        let text = err.to_string();
+        assert!(text.contains("brazo"), "{text}");
+        assert!(text.contains("glb_unsupported"), "{text}");
+        assert!(text.contains("clip 9"), "{text}");
+        assert!(text.contains("brazo.glb"), "{text}");
 
         // CUBICSPLINE: carga en reposo, pero muestrear falla nombrando
         // recurso y canal exacto.
         std::fs::write(&glb, brazo_glb("CUBICSPLINE")).unwrap();
         let err = run_glb_at(&decl, 1.0, Some(0)).unwrap_err();
-        let texto = err.to_string();
-        assert!(texto.contains("brazo"), "{texto}");
-        assert!(texto.contains("CUBICSPLINE"), "{texto}");
-        assert!(texto.contains("animations[0].channels[0]"), "{texto}");
-        assert!(texto.contains("brazo.glb"), "{texto}");
-        assert!(texto.contains("hash"), "{texto}");
+        let text = err.to_string();
+        assert!(text.contains("brazo"), "{text}");
+        assert!(text.contains("CUBICSPLINE"), "{text}");
+        assert!(text.contains("animations[0].channels[0]"), "{text}");
+        assert!(text.contains("brazo.glb"), "{text}");
+        assert!(text.contains("hash"), "{text}");
         assert!(run_glb(&decl, super::scene::SubjectView::Detailed).is_ok());
 
         // Corrupto y ausente: también sin medida aprobada.
@@ -5190,9 +5283,9 @@ mod glb_wiring_tests {
         assert!(m0.marker.is_none());
         assert!(m0.joint_positions.is_empty());
         let err = run_glb_at(&decl_carro, 1.0, None).unwrap_err();
-        let texto = err.to_string();
-        assert!(texto.contains("declares no clip 0"), "{texto}");
-        assert!(texto.contains("0 clips"), "{texto}");
+        let text = err.to_string();
+        assert!(text.contains("declares no clip 0"), "{text}");
+        assert!(text.contains("0 clips"), "{text}");
 
         // Un sujeto caja con `--at` es `subject_invalid`.
         let decl_caja = dir.join("caja.json");
@@ -5203,9 +5296,9 @@ mod glb_wiring_tests {
         )
         .unwrap();
         let err = run_glb_at(&decl_caja, 0.0, None).unwrap_err();
-        let texto = err.to_string();
-        assert!(texto.contains("caja"), "{texto}");
-        assert!(texto.contains("subject_invalid"), "{texto}");
+        let text = err.to_string();
+        assert!(text.contains("caja"), "{text}");
+        assert!(text.contains("subject_invalid"), "{text}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5223,36 +5316,27 @@ mod ciego_wiring_tests {
     /// fijo; los instantes conocidos fijan el calendario civil.
     #[test]
     fn formatear_instante_utc_conoce_el_calendario() {
-        assert_eq!(formatear_instante_utc(0), "1970-01-01T00:00:00Z");
-        assert_eq!(
-            formatear_instante_utc(1_704_067_200),
-            "2024-01-01T00:00:00Z"
-        );
-        assert_eq!(
-            formatear_instante_utc(1_709_210_096),
-            "2024-02-29T12:34:56Z"
-        );
-        assert_eq!(
-            formatear_instante_utc(1_893_456_000),
-            "2030-01-01T00:00:00Z"
-        );
+        assert_eq!(format_utc_instant(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_utc_instant(1_704_067_200), "2024-01-01T00:00:00Z");
+        assert_eq!(format_utc_instant(1_709_210_096), "2024-02-29T12:34:56Z");
+        assert_eq!(format_utc_instant(1_893_456_000), "2030-01-01T00:00:00Z");
         // El orden guardada ≤ entregada se decide leyendo el texto.
-        assert!(formatear_instante_utc(1_704_067_200) <= formatear_instante_utc(1_704_067_201));
-        assert!(ahora_utc_iso8601().ends_with('Z'));
+        assert!(format_utc_instant(1_704_067_200) <= format_utc_instant(1_704_067_201));
+        assert!(now_utc_iso8601().ends_with('Z'));
     }
 
     /// SAI-017: las banderas se separan en ambas formas, el
     /// defecto nunca declara humano y lo ajeno se rechaza.
     #[test]
     fn split_ciego_separa_banderas_y_defectos() {
-        let flags = split_ciego(&args(&["build", "ensayo.json", "paquete"])).unwrap();
+        let flags = split_blind(&args(&["build", "ensayo.json", "paquete"])).unwrap();
         assert_eq!(flags.positional, args(&["build", "ensayo.json", "paquete"]));
-        assert_eq!(flags.corte, None);
-        let procedencia = ciego_procedencia(&flags);
-        assert_eq!(procedencia.kind, "sintetico");
-        assert!(procedencia.description.contains("demo"));
+        assert_eq!(flags.cut, None);
+        let provenance = blind_provenance(&flags);
+        assert_eq!(provenance.kind, "sintetico");
+        assert!(provenance.description.contains("demo"));
 
-        let flags = split_ciego(&args(&[
+        let flags = split_blind(&args(&[
             "respuesta",
             "paquete",
             "texto.txt",
@@ -5261,27 +5345,27 @@ mod ciego_wiring_tests {
             "humano",
         ]))
         .unwrap();
-        assert_eq!(flags.instante.as_deref(), Some("minuto 0:12"));
-        let procedencia = ciego_procedencia(&flags);
-        assert_eq!(procedencia.kind, "humano");
+        assert_eq!(flags.instant.as_deref(), Some("minuto 0:12"));
+        let provenance = blind_provenance(&flags);
+        assert_eq!(provenance.kind, "humano");
 
-        let flags = split_ciego(&args(&["--validate", "paquete"])).unwrap();
+        let flags = split_blind(&args(&["--validate", "paquete"])).unwrap();
         assert_eq!(flags.validate, Some(PathBuf::from("paquete")));
         assert!(flags.positional.is_empty());
 
-        let flags = split_ciego(&args(&["build", "e.json", "p", "--corte=4"])).unwrap();
-        assert_eq!(flags.corte, Some(4));
-        assert!(split_ciego(&args(&["--corte="])).is_err());
-        assert!(split_ciego(&args(&["--corte", "x"])).is_err());
-        assert!(split_ciego(&args(&["--vista=otra"])).is_err());
-        assert!(split_ciego(&args(&["--corte=4", "--corte=8"])).is_err());
-        assert!(split_ciego(&args(&["--otra"])).is_err());
+        let flags = split_blind(&args(&["build", "e.json", "p", "--corte=4"])).unwrap();
+        assert_eq!(flags.cut, Some(4));
+        assert!(split_blind(&args(&["--corte="])).is_err());
+        assert!(split_blind(&args(&["--corte", "x"])).is_err());
+        assert!(split_blind(&args(&["--vista=otra"])).is_err());
+        assert!(split_blind(&args(&["--corte=4", "--corte=8"])).is_err());
+        assert!(split_blind(&args(&["--otra"])).is_err());
     }
 }
 
 #[cfg(test)]
 mod estilo_wiring_tests {
-    use super::split_estilo;
+    use super::split_style;
 
     fn args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
@@ -5291,21 +5375,21 @@ mod estilo_wiring_tests {
     /// duplicado o vacío se rechaza como en `ciego`.
     #[test]
     fn split_estilo_separa_corte_y_posicionales() {
-        let (corte, pos) = split_estilo(&args(&["preview", "e.json", "d.json", "p.html"])).unwrap();
-        assert_eq!(corte, None);
+        let (cut, pos) = split_style(&args(&["preview", "e.json", "d.json", "p.html"])).unwrap();
+        assert_eq!(cut, None);
         assert_eq!(pos, args(&["preview", "e.json", "d.json", "p.html"]));
 
-        let (corte, pos) =
-            split_estilo(&args(&["preview", "e.json", "--corte=576", "d.json"])).unwrap();
-        assert_eq!(corte, Some(576));
+        let (cut, pos) =
+            split_style(&args(&["preview", "e.json", "--corte=576", "d.json"])).unwrap();
+        assert_eq!(cut, Some(576));
         assert_eq!(pos, args(&["preview", "e.json", "d.json"]));
 
-        let (corte, _) = split_estilo(&args(&["--corte", "8", "compare", "a", "b"])).unwrap();
-        assert_eq!(corte, Some(8));
-        assert!(split_estilo(&args(&["--corte="])).is_err());
-        assert!(split_estilo(&args(&["--corte", "x"])).is_err());
-        assert!(split_estilo(&args(&["--corte=4", "--corte=8"])).is_err());
-        assert!(split_estilo(&args(&["--otra"])).is_err());
+        let (cut, _) = split_style(&args(&["--corte", "8", "compare", "a", "b"])).unwrap();
+        assert_eq!(cut, Some(8));
+        assert!(split_style(&args(&["--corte="])).is_err());
+        assert!(split_style(&args(&["--corte", "x"])).is_err());
+        assert!(split_style(&args(&["--corte=4", "--corte=8"])).is_err());
+        assert!(split_style(&args(&["--otra"])).is_err());
     }
 }
 
@@ -5380,32 +5464,32 @@ mod peticion_tests {
     /// duplicado o vacío se rechaza como en `estilo`.
     #[test]
     fn split_peticion_separa_fecha_y_posicionales() {
-        let (fecha, pos) = super::split_peticion(&args(&["c.json", "s.json"])).unwrap();
-        assert_eq!(fecha, None);
+        let (date, pos) = super::split_request(&args(&["c.json", "s.json"])).unwrap();
+        assert_eq!(date, None);
         assert_eq!(pos, args(&["c.json", "s.json"]));
 
-        let (fecha, pos) =
-            super::split_peticion(&args(&["c.json", "--fecha=2026-12-18", "s.json"])).unwrap();
-        assert_eq!(fecha.as_deref(), Some("2026-12-18"));
+        let (date, pos) =
+            super::split_request(&args(&["c.json", "--fecha=2026-12-18", "s.json"])).unwrap();
+        assert_eq!(date.as_deref(), Some("2026-12-18"));
         assert_eq!(pos, args(&["c.json", "s.json"]));
 
-        let (fecha, _) =
-            super::split_peticion(&args(&["--fecha", "2026-12-18", "c.json", "s.json"])).unwrap();
-        assert_eq!(fecha.as_deref(), Some("2026-12-18"));
-        assert!(super::split_peticion(&args(&["--fecha="])).is_err());
+        let (date, _) =
+            super::split_request(&args(&["--fecha", "2026-12-18", "c.json", "s.json"])).unwrap();
+        assert_eq!(date.as_deref(), Some("2026-12-18"));
+        assert!(super::split_request(&args(&["--fecha="])).is_err());
         assert!(
-            super::split_peticion(&args(&["--fecha=2026-01-01", "--fecha=2026-01-02"])).is_err()
+            super::split_request(&args(&["--fecha=2026-01-01", "--fecha=2026-01-02"])).is_err()
         );
-        assert!(super::split_peticion(&args(&["--otra"])).is_err());
+        assert!(super::split_request(&args(&["--otra"])).is_err());
     }
 
     /// (a) Plan feliz multi-referencia: roles separados y pérdidas declaradas.
     #[test]
     fn plan_feliz_roles_separados_y_perdidas_declaradas() {
-        let catalogo = reference_catalog().expect("catálogo de referencia válido");
-        let mut solicitud = base(Mode::Reference, 200);
-        solicitud.motion_references = vec![ref_mov("guia-plano-1", 200)];
-        solicitud.aspect_references = vec![
+        let catalog = reference_catalog().expect("catálogo de referencia válido");
+        let mut request = base(Mode::Reference, 200);
+        request.motion_references = vec![ref_mov("guia-plano-1", 200)];
+        request.aspect_references = vec![
             AspectReference {
                 id: "atmósfera".to_string(),
                 role: Role::Style,
@@ -5415,10 +5499,10 @@ mod peticion_tests {
                 role: Role::Subject,
             },
         ];
-        solicitud.initial_frame = Some("F0000".to_string());
-        solicitud.required_controls = vec![Control::Camera];
+        request.initial_frame = Some("F0000".to_string());
+        request.required_controls = vec![Control::Camera];
 
-        let plan = prepare(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        let plan = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
         assert_eq!(plan.verdict, Verdict::Compatible);
         assert_eq!(plan.verdict.name(), "compatible");
         assert_eq!(plan.schema, request::SCHEMA);
@@ -5465,13 +5549,13 @@ mod peticion_tests {
     /// única se rechaza y el plan ofrece la división por separado.
     #[test]
     fn trece_referencias_se_rechazan_y_se_ofrece_division() {
-        let catalogo = reference_catalog().expect("catálogo de referencia válido");
-        let mut solicitud = base(Mode::Reference, 100);
-        solicitud.motion_references = (1..=13)
+        let catalog = reference_catalog().expect("catálogo de referencia válido");
+        let mut request = base(Mode::Reference, 100);
+        request.motion_references = (1..=13)
             .map(|i| ref_mov(&format!("guia-{i:02}"), 100))
             .collect();
 
-        let plan = prepare(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        let plan = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
         assert_eq!(plan.verdict, Verdict::Incompatible);
         assert!(
             plan.reasons
@@ -5504,19 +5588,19 @@ mod peticion_tests {
     /// el resto de restricciones se cumplen; una de 61 s no.
     #[test]
     fn guia_unica_de_40s_cabe_y_la_de_61s_no() {
-        let catalogo = reference_catalog().expect("catálogo de referencia válido");
-        let mut solicitud = base(Mode::Reference, 1000);
-        solicitud.motion_references = vec![ref_mov("guia-40s", 1000)];
-        solicitud.required_controls = vec![Control::Camera, Control::Motion];
+        let catalog = reference_catalog().expect("catálogo de referencia válido");
+        let mut request = base(Mode::Reference, 1000);
+        request.motion_references = vec![ref_mov("guia-40s", 1000)];
+        request.required_controls = vec![Control::Camera, Control::Motion];
 
-        let plan = prepare(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        let plan = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
         assert_eq!(plan.verdict, Verdict::Compatible, "{:?}", plan.reasons);
         assert_eq!(plan.resulting_seconds.numerator, 40);
         assert_eq!(plan.motion_references.len(), 1);
 
-        let mut larga = solicitud.clone();
+        let mut larga = request.clone();
         larga.motion_references = vec![ref_mov("guia-61s", 1525)];
-        let plan_larga = prepare(&catalogo, &larga, "2026-12-18").expect("preparación local");
+        let plan_larga = prepare(&catalog, &larga, "2026-12-18").expect("preparación local");
         assert_eq!(plan_larga.verdict, Verdict::Incompatible);
         assert!(
             plan_larga
@@ -5532,22 +5616,22 @@ mod peticion_tests {
     /// y recorte con números de fotogramas antes y después.
     #[test]
     fn fraccionario_declara_recorte_ampliacion_y_rechazo() {
-        let catalogo = reference_catalog().expect("catálogo de referencia válido");
+        let catalog = reference_catalog().expect("catálogo de referencia válido");
         let rate = Rate {
             numerator: 24000,
             denominator: 1001,
         };
         // 240 fotogramas a 24000/1001 fps = 1001/100 s = 10,01 s.
-        let mut solicitud = base(Mode::Reference, 240);
-        solicitud.source = duration(240, rate);
-        solicitud.motion_references = vec![MotionReference {
+        let mut request = base(Mode::Reference, 240);
+        request.source = duration(240, rate);
+        request.motion_references = vec![MotionReference {
             id: "guia-fraccionaria".to_string(),
             duration: duration(240, rate),
         }];
 
         // Recortar al entero: 10 s -> floor(10 * 24000/1001) = 239 fotogramas.
-        solicitud.fraction_policy = FractionPolicy::TrimToInteger;
-        let recorte = prepare(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        request.fraction_policy = FractionPolicy::TrimToInteger;
+        let recorte = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
         assert_eq!(
             recorte.verdict,
             Verdict::Compatible,
@@ -5566,8 +5650,8 @@ mod peticion_tests {
         assert!(ajuste.description.contains("239"), "{}", ajuste.description);
 
         // Ampliar con margen de 5: techo 11 s -> ceil(11*24000/1001)=264, +5 = 269.
-        solicitud.fraction_policy = FractionPolicy::ExtendWithMargin { margin_frames: 5 };
-        let ampliado = prepare(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        request.fraction_policy = FractionPolicy::ExtendWithMargin { margin_frames: 5 };
+        let ampliado = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
         assert_eq!(
             ampliado.verdict,
             Verdict::Compatible,
@@ -5578,8 +5662,8 @@ mod peticion_tests {
         assert_eq!(ampliado.fraction_adjustment.frame_difference, 29);
 
         // Rechazar si fraccionario: incompatible con el motivo nombrado.
-        solicitud.fraction_policy = FractionPolicy::RejectIfFractional;
-        let rechazado = prepare(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        request.fraction_policy = FractionPolicy::RejectIfFractional;
+        let rechazado = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
         assert_eq!(rechazado.verdict, Verdict::Incompatible);
         assert!(
             rechazado
@@ -5592,8 +5676,8 @@ mod peticion_tests {
 
         // Conservar sin política ante segundos enteros exigidos: también
         // se rechaza, nunca se ajusta en silencio.
-        solicitud.fraction_policy = FractionPolicy::Keep;
-        let conservado = prepare(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        request.fraction_policy = FractionPolicy::Keep;
+        let conservado = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
         assert_eq!(conservado.verdict, Verdict::Incompatible);
         assert!(
             conservado
@@ -5610,17 +5694,17 @@ mod peticion_tests {
     /// se declare una política de recorte.
     #[test]
     fn edicion_conserva_la_duracion_exacta() {
-        let catalogo = reference_catalog().expect("catálogo de referencia válido");
+        let catalog = reference_catalog().expect("catálogo de referencia válido");
         let rate = Rate {
             numerator: 24000,
             denominator: 1001,
         };
-        let mut solicitud = base(Mode::Editing, 240);
-        solicitud.source = duration(240, rate);
-        solicitud.fraction_policy = FractionPolicy::TrimToInteger;
-        solicitud.required_controls = vec![Control::SourceDuration];
+        let mut request = base(Mode::Editing, 240);
+        request.source = duration(240, rate);
+        request.fraction_policy = FractionPolicy::TrimToInteger;
+        request.required_controls = vec![Control::SourceDuration];
 
-        let plan = prepare(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        let plan = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
         assert_eq!(plan.verdict, Verdict::Compatible, "{:?}", plan.reasons);
         assert_eq!(plan.fraction_adjustment.frames_before, 240);
         assert_eq!(plan.fraction_adjustment.frames_after, 240);
@@ -5640,15 +5724,15 @@ mod peticion_tests {
     /// sin soporte: nunca compatible, siempre con el motivo nombrado.
     #[test]
     fn catalogo_desconocido_y_control_sin_soporte_no_anuncian_compatibilidad() {
-        let catalogo = reference_catalog().expect("catálogo de referencia válido");
-        let mut solicitud = base(Mode::Reference, 200);
-        solicitud.motion_references = vec![ref_mov("guia-1", 200)];
+        let catalog = reference_catalog().expect("catálogo de referencia válido");
+        let mut request = base(Mode::Reference, 200);
+        request.motion_references = vec![ref_mov("guia-1", 200)];
 
         // Identificador desconocido: los límites del dato se aplican para
         // diagnosticar, pero el veredicto nunca es compatible.
-        let mut desconocido = catalogo.clone();
+        let mut desconocido = catalog.clone();
         desconocido.id = "catalogo-inventado-2099".to_string();
-        let plan = prepare(&desconocido, &solicitud, "2026-12-18").expect("preparación local");
+        let plan = prepare(&desconocido, &request, "2026-12-18").expect("preparación local");
         assert_eq!(plan.verdict, Verdict::Unverified);
         assert_eq!(plan.catalog_state, request::CatalogState::Unknown);
         assert!(
@@ -5658,7 +5742,7 @@ mod peticion_tests {
         );
 
         // Fecha de referencia fuera de la ventana de vigencia declarada.
-        let plan_fuera = prepare(&catalogo, &solicitud, "2027-01-15").expect("preparación local");
+        let plan_fuera = prepare(&catalog, &request, "2027-01-15").expect("preparación local");
         assert_eq!(plan_fuera.verdict, Verdict::Unverified);
         assert_eq!(
             plan_fuera.catalog_state,
@@ -5675,9 +5759,9 @@ mod peticion_tests {
 
         // Control exigido sin soporte en el mode: incompatible y la
         // pérdida queda nombrada entre las pérdidas de control.
-        let mut texto = base(Mode::TextToVideo, 125);
-        texto.required_controls = vec![Control::Camera];
-        let plan_texto = prepare(&catalogo, &texto, "2026-12-18").expect("preparación local");
+        let mut text = base(Mode::TextToVideo, 125);
+        text.required_controls = vec![Control::Camera];
+        let plan_texto = prepare(&catalog, &text, "2026-12-18").expect("preparación local");
         assert_eq!(plan_texto.verdict, Verdict::Incompatible);
         assert!(
             plan_texto
@@ -5693,7 +5777,7 @@ mod peticion_tests {
         let mut imagen = base(Mode::ImageToVideo, 125);
         imagen.initial_frame = Some("F0000".to_string());
         imagen.final_frame = Some("F0124".to_string());
-        let plan_imagen = prepare(&catalogo, &imagen, "2026-12-18").expect("preparación local");
+        let plan_imagen = prepare(&catalog, &imagen, "2026-12-18").expect("preparación local");
         assert_eq!(plan_imagen.verdict, Verdict::Incompatible);
         assert!(
             plan_imagen
@@ -5711,17 +5795,17 @@ mod peticion_tests {
     /// referencias dejan de rechazarse sin tocar código.
     #[test]
     fn el_catalogo_es_un_dato_sustituible_sin_tocar_codigo() {
-        let mut catalogo = reference_catalog().expect("catálogo de referencia válido");
-        for limite in catalogo.modes.iter_mut() {
+        let mut catalog = reference_catalog().expect("catálogo de referencia válido");
+        for limite in catalog.modes.iter_mut() {
             if limite.mode == Mode::Reference {
                 limite.max_motion_references = 13;
             }
         }
-        let mut solicitud = base(Mode::Reference, 100);
-        solicitud.motion_references = (1..=13)
+        let mut request = base(Mode::Reference, 100);
+        request.motion_references = (1..=13)
             .map(|i| ref_mov(&format!("guia-{i:02}"), 100))
             .collect();
-        let plan = prepare(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        let plan = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
         assert_eq!(plan.verdict, Verdict::Compatible, "{:?}", plan.reasons);
         assert!(plan.division.is_none());
     }
@@ -5782,10 +5866,10 @@ mod peticion_tests {
             conjunto
         };
 
-        let catalogo = reference_catalog().expect("catálogo de referencia válido");
-        let mut solicitud = base(Mode::Reference, 200);
-        solicitud.motion_references = vec![ref_mov("guia-1", 200)];
-        let plan = prepare(&catalogo, &solicitud, "2026-12-18").expect("preparación local");
+        let catalog = reference_catalog().expect("catálogo de referencia válido");
+        let mut request = base(Mode::Reference, 200);
+        request.motion_references = vec![ref_mov("guia-1", 200)];
+        let plan = prepare(&catalog, &request, "2026-12-18").expect("preparación local");
         let _json = serde_json::to_string(&plan).expect("serializar sin escribir");
         assert_eq!(plan.effects.uploads, 0);
         assert_eq!(plan.effects.generations, 0);
@@ -5803,13 +5887,13 @@ mod peticion_tests {
     /// conflictos de compatibilidad son planes con veredicto.
     #[test]
     fn errores_estructurales_distintos_de_incompatibilidades() {
-        let catalogo = reference_catalog().expect("catálogo de referencia válido");
-        let mut solicitud = base(Mode::Reference, 200);
-        solicitud.motion_references = vec![ref_mov("repetida", 100), ref_mov("repetida", 100)];
-        let error = prepare(&catalogo, &solicitud, "2026-12-18").expect_err("duplicada");
+        let catalog = reference_catalog().expect("catálogo de referencia válido");
+        let mut request = base(Mode::Reference, 200);
+        request.motion_references = vec![ref_mov("repetida", 100), ref_mov("repetida", 100)];
+        let error = prepare(&catalog, &request, "2026-12-18").expect_err("duplicada");
         assert_eq!(error.code, request::DUPLICATE_ID);
 
-        let error_fecha = prepare(&catalogo, &base(Mode::Reference, 200), "18/12/2026")
+        let error_fecha = prepare(&catalog, &base(Mode::Reference, 200), "18/12/2026")
             .expect_err("fecha mal formada");
         assert_eq!(error_fecha.code, request::INVALID_ARGUMENT);
 
@@ -5832,7 +5916,7 @@ mod peticion_tests {
 
 #[cfg(test)]
 mod recibida_wiring_tests {
-    use super::{recibida_guia, recibida_procedencia, split_recibida, validar_banderas_recibida};
+    use super::{received_guide, received_provenance, split_received, validate_received_flags};
     use std::path::PathBuf;
 
     fn args(items: &[&str]) -> Vec<String> {
@@ -5843,12 +5927,12 @@ mod recibida_wiring_tests {
     /// duplicado, vacío o sin valor se rechaza como en `ciego`.
     #[test]
     fn split_recibida_separa_banderas_y_posicionales() {
-        let flags = split_recibida(&args(&["compare", "g.mp4", "reg"])).unwrap();
+        let flags = split_received(&args(&["compare", "g.mp4", "reg"])).unwrap();
         assert_eq!(flags.positional, args(&["compare", "g.mp4", "reg"]));
-        assert!(flags.anotacion.is_none());
-        assert!(flags.guia_manifiesto.is_none());
+        assert!(flags.annotation.is_none());
+        assert!(flags.guide_manifest.is_none());
 
-        let flags = split_recibida(&args(&[
+        let flags = split_received(&args(&[
             "compare",
             "g.mp4",
             "--anotacion=a.json",
@@ -5857,14 +5941,11 @@ mod recibida_wiring_tests {
             "g.manifest.json",
         ]))
         .unwrap();
-        assert_eq!(flags.anotacion, Some(PathBuf::from("a.json")));
-        assert_eq!(
-            flags.guia_manifiesto,
-            Some(PathBuf::from("g.manifest.json"))
-        );
+        assert_eq!(flags.annotation, Some(PathBuf::from("a.json")));
+        assert_eq!(flags.guide_manifest, Some(PathBuf::from("g.manifest.json")));
         assert_eq!(flags.positional, args(&["compare", "g.mp4", "reg"]));
 
-        let flags = split_recibida(&args(&[
+        let flags = split_received(&args(&[
             "importar",
             "g.mp4",
             "r.mp4",
@@ -5874,27 +5955,27 @@ mod recibida_wiring_tests {
             "operadora",
         ]))
         .unwrap();
-        assert_eq!(flags.procedencia_origen.as_deref(), Some("generador-x"));
-        assert_eq!(flags.procedencia_declara.as_deref(), Some("operadora"));
+        assert_eq!(flags.provenance_origin.as_deref(), Some("generador-x"));
+        assert_eq!(flags.provenance_by.as_deref(), Some("operadora"));
 
-        assert!(split_recibida(&args(&["--clase="])).is_err());
-        assert!(split_recibida(&args(&["--motivo"])).is_err());
-        assert!(split_recibida(&args(&["--texto=a", "--texto=b"])).is_err());
-        assert!(split_recibida(&args(&["--otra"])).is_err());
+        assert!(split_received(&args(&["--clase="])).is_err());
+        assert!(split_received(&args(&["--motivo"])).is_err());
+        assert!(split_received(&args(&["--texto=a", "--texto=b"])).is_err());
+        assert!(split_received(&args(&["--otra"])).is_err());
     }
 
     /// SAI-034: cada suboperación admite solo sus banderas y
     /// `clasificar` exige `--clase`, como `ciego --validate`.
     #[test]
     fn validar_banderas_rechaza_las_ajenas_por_suboperacion() {
-        let flags = split_recibida(&args(&["importar", "g", "r", "reg"])).unwrap();
-        assert!(validar_banderas_recibida("importar", &flags).is_ok());
-        let flags = split_recibida(&args(&["importar", "g", "r", "reg", "--clase=otro"])).unwrap();
-        assert!(validar_banderas_recibida("importar", &flags).is_err());
+        let flags = split_received(&args(&["importar", "g", "r", "reg"])).unwrap();
+        assert!(validate_received_flags("importar", &flags).is_ok());
+        let flags = split_received(&args(&["importar", "g", "r", "reg", "--clase=otro"])).unwrap();
+        assert!(validate_received_flags("importar", &flags).is_err());
 
-        let flags = split_recibida(&args(&["clasificar", "reg", "g.mp4"])).unwrap();
-        assert!(validar_banderas_recibida("clasificar", &flags).is_err());
-        let flags = split_recibida(&args(&[
+        let flags = split_received(&args(&["clasificar", "reg", "g.mp4"])).unwrap();
+        assert!(validate_received_flags("clasificar", &flags).is_err());
+        let flags = split_received(&args(&[
             "clasificar",
             "reg",
             "g.mp4",
@@ -5902,35 +5983,35 @@ mod recibida_wiring_tests {
             "--texto=t",
         ]))
         .unwrap();
-        assert!(validar_banderas_recibida("clasificar", &flags).is_ok());
+        assert!(validate_received_flags("clasificar", &flags).is_ok());
 
-        let flags = split_recibida(&args(&["previo", "reg", "--motivo=m"])).unwrap();
-        assert!(validar_banderas_recibida("previo", &flags).is_err());
-        let flags = split_recibida(&args(&["previo", "reg"])).unwrap();
-        assert!(validar_banderas_recibida("previo", &flags).is_ok());
-        assert!(validar_banderas_recibida("inventada", &flags).is_err());
+        let flags = split_received(&args(&["previo", "reg", "--motivo=m"])).unwrap();
+        assert!(validate_received_flags("previo", &flags).is_err());
+        let flags = split_received(&args(&["previo", "reg"])).unwrap();
+        assert!(validate_received_flags("previo", &flags).is_ok());
+        assert!(validate_received_flags("inventada", &flags).is_err());
     }
 
     /// SAI-034: sin banderas nadie declara un origen concreto en
     /// silencio; las banderas sustituyen ambos valores.
     #[test]
     fn procedencia_por_defecto_queda_declarada() {
-        let flags = split_recibida(&args(&[])).unwrap();
-        let procedencia = recibida_procedencia(&flags);
+        let flags = split_received(&args(&[])).unwrap();
+        let provenance = received_provenance(&flags);
         assert_eq!(
-            procedencia.origin,
+            provenance.origin,
             "sin-origen-declarado (defecto de la CLI recibida)"
         );
-        assert_eq!(procedencia.declared_by, "operador via CLI recibida");
+        assert_eq!(provenance.declared_by, "operador via CLI recibida");
 
-        let flags = split_recibida(&args(&[
+        let flags = split_received(&args(&[
             "--procedencia-origen=externo",
             "--procedencia-declara=yo",
         ]))
         .unwrap();
-        let procedencia = recibida_procedencia(&flags);
-        assert_eq!(procedencia.origin, "externo");
-        assert_eq!(procedencia.declared_by, "yo");
+        let provenance = received_provenance(&flags);
+        assert_eq!(provenance.origin, "externo");
+        assert_eq!(provenance.declared_by, "yo");
     }
 
     /// SAI-034: la guía resuelve su manifiesto explícito o el
@@ -5943,17 +6024,17 @@ mod recibida_wiring_tests {
         let clip = dir.join("guia.mp4");
         std::fs::write(&clip, b"").unwrap();
 
-        let guia = recibida_guia(clip.to_str().unwrap(), None);
-        assert_eq!(guia.manifest, None);
+        let guide = received_guide(clip.to_str().unwrap(), None);
+        assert_eq!(guide.manifest, None);
 
         let sibling = dir.join("guia.manifest.json");
         std::fs::write(&sibling, b"{}").unwrap();
-        let guia = recibida_guia(clip.to_str().unwrap(), None);
-        assert_eq!(guia.manifest, Some(sibling.clone()));
+        let guide = received_guide(clip.to_str().unwrap(), None);
+        assert_eq!(guide.manifest, Some(sibling.clone()));
 
         let explicito = dir.join("otro.json");
-        let guia = recibida_guia(clip.to_str().unwrap(), Some(&explicito));
-        assert_eq!(guia.manifest, Some(explicito));
+        let guide = received_guide(clip.to_str().unwrap(), Some(&explicito));
+        assert_eq!(guide.manifest, Some(explicito));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5982,7 +6063,7 @@ mod presupuesto_tests {
 
     const FECHA: &str = "2026-12-18";
 
-    fn importe(cantidad: u64) -> Amount {
+    fn amount(cantidad: u64) -> Amount {
         Amount {
             amount_value: cantidad,
             unit: "creditos".to_string(),
@@ -6011,8 +6092,8 @@ mod presupuesto_tests {
             shot_id: "S08".to_string(),
             substitution_seconds: 3,
             current_identity: identidad_actual(),
-            prior_spend: importe(40),
-            reserved: importe(0),
+            prior_spend: amount(40),
+            reserved: amount(0),
             total_limit: None,
             chosen_scenario: Scenario::FullPass,
         }
@@ -6022,8 +6103,8 @@ mod presupuesto_tests {
         compare(&simulated_offer().unwrap(), &solicitud_base(), FECHA).unwrap()
     }
 
-    fn linea_mut(oferta: &mut BudgetOffer, concepto: Concept) -> &mut OfferLine {
-        oferta
+    fn linea_mut(offer: &mut BudgetOffer, concepto: Concept) -> &mut OfferLine {
+        offer
             .lines
             .iter_mut()
             .find(|l| l.concept == concepto)
@@ -6051,10 +6132,10 @@ mod presupuesto_tests {
 
         let parcial = &informe.partial_draft_scenario;
         assert!(parcial.comparable);
-        assert_eq!(parcial.prior_spend, importe(40));
-        assert_eq!(parcial.reserved, importe(0));
-        assert_eq!(parcial.additional_maximum, Some(importe(12)));
-        assert_eq!(parcial.total, Some(importe(52)));
+        assert_eq!(parcial.prior_spend, amount(40));
+        assert_eq!(parcial.reserved, amount(0));
+        assert_eq!(parcial.additional_maximum, Some(amount(12)));
+        assert_eq!(parcial.total, Some(amount(52)));
         assert!(parcial.known_minimum_total.is_none());
         assert_eq!(parcial.final_quality.as_deref(), Some("480p"));
         assert_eq!(
@@ -6064,15 +6145,15 @@ mod presupuesto_tests {
 
         let completa = &informe.full_pass_scenario;
         assert!(completa.comparable);
-        assert_eq!(completa.prior_spend, importe(40));
-        assert_eq!(completa.reserved, importe(0));
-        assert_eq!(completa.additional_maximum, Some(importe(160)));
-        assert_eq!(completa.total, Some(importe(200)));
+        assert_eq!(completa.prior_spend, amount(40));
+        assert_eq!(completa.reserved, amount(0));
+        assert_eq!(completa.additional_maximum, Some(amount(160)));
+        assert_eq!(completa.total, Some(amount(200)));
         assert_eq!(completa.final_quality.as_deref(), Some("1080p"));
 
         let diferencia = informe.additional_maxima_difference.as_ref().unwrap();
-        assert_eq!(diferencia.partial_draft, importe(12));
-        assert_eq!(diferencia.full_pass, importe(160));
+        assert_eq!(diferencia.partial_draft, amount(12));
+        assert_eq!(diferencia.full_pass, amount(160));
         assert_eq!(diferencia.full_minus_partial_difference, 148);
         assert_eq!(diferencia.unit, "creditos");
     }
@@ -6087,10 +6168,10 @@ mod presupuesto_tests {
         assert_eq!(aviso.full_pass_final_quality.as_deref(), Some("1080p"));
         assert!(aviso.message.contains("480p") && aviso.message.contains("1080p"));
 
-        let mut oferta = simulated_offer().unwrap();
-        linea_mut(&mut oferta, Concept::PartialSubstitution).final_quality =
+        let mut offer = simulated_offer().unwrap();
+        linea_mut(&mut offer, Concept::PartialSubstitution).final_quality =
             Some("1080p".to_string());
-        let informe = compare(&oferta, &solicitud_base(), FECHA).unwrap();
+        let informe = compare(&offer, &solicitud_base(), FECHA).unwrap();
         assert!(informe.quality_warning.is_none());
         let json = serde_json::to_string(&informe).unwrap();
         assert!(!json.contains("aviso_calidades"), "{json}");
@@ -6100,15 +6181,15 @@ mod presupuesto_tests {
     /// con el gasto previo ni con el máximo adicional.
     #[test]
     fn reservado_se_desglosa_en_ambos_scenarios() {
-        let mut solicitud = solicitud_base();
-        solicitud.reserved = importe(5);
-        let informe = compare(&simulated_offer().unwrap(), &solicitud, FECHA).unwrap();
-        assert_eq!(informe.partial_draft_scenario.reserved, importe(5));
-        assert_eq!(informe.partial_draft_scenario.total, Some(importe(57)));
-        assert_eq!(informe.full_pass_scenario.total, Some(importe(205)));
+        let mut request = solicitud_base();
+        request.reserved = amount(5);
+        let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
+        assert_eq!(informe.partial_draft_scenario.reserved, amount(5));
+        assert_eq!(informe.partial_draft_scenario.total, Some(amount(57)));
+        assert_eq!(informe.full_pass_scenario.total, Some(amount(205)));
         assert_eq!(
             informe.full_pass_scenario.additional_maximum,
-            Some(importe(160))
+            Some(amount(160))
         );
     }
 
@@ -6117,29 +6198,29 @@ mod presupuesto_tests {
     /// nombrada.
     #[test]
     fn sin_cotizar_nunca_es_cero() {
-        let mut oferta = simulated_offer().unwrap();
-        linea_mut(&mut oferta, Concept::PartialSubstitution).amount = None;
-        let informe = compare(&oferta, &solicitud_base(), FECHA).unwrap();
+        let mut offer = simulated_offer().unwrap();
+        linea_mut(&mut offer, Concept::PartialSubstitution).amount = None;
+        let informe = compare(&offer, &solicitud_base(), FECHA).unwrap();
         let parcial = &informe.partial_draft_scenario;
         assert!(!parcial.comparable);
         assert!(parcial.additional_maximum.is_none());
         assert!(parcial.total.is_none());
-        assert_eq!(parcial.known_minimum_total, Some(importe(40)));
+        assert_eq!(parcial.known_minimum_total, Some(amount(40)));
         assert_eq!(parcial.unquoted_lines.len(), 1);
         assert_eq!(parcial.unquoted_lines[0].concept, "sustitucion_parcial");
         assert!(parcial.description.contains("at least 40 creditos"));
         // El otro escenario sí se cierra y la diferencia ya no existe.
-        assert_eq!(informe.full_pass_scenario.total, Some(importe(200)));
+        assert_eq!(informe.full_pass_scenario.total, Some(amount(200)));
         assert!(informe.additional_maxima_difference.is_none());
 
         // Línea ausente por completo: mismo trato, concepto nombrado.
-        let mut oferta = simulated_offer().unwrap();
-        oferta.lines.retain(|l| l.concept != Concept::FullPass);
-        let informe = compare(&oferta, &solicitud_base(), FECHA).unwrap();
+        let mut offer = simulated_offer().unwrap();
+        offer.lines.retain(|l| l.concept != Concept::FullPass);
+        let informe = compare(&offer, &solicitud_base(), FECHA).unwrap();
         let completa = &informe.full_pass_scenario;
         assert!(!completa.comparable);
         assert_eq!(completa.unquoted_lines[0].concept, "pasada_completa");
-        assert_eq!(informe.partial_draft_scenario.total, Some(importe(52)));
+        assert_eq!(informe.partial_draft_scenario.total, Some(amount(52)));
     }
 
     /// AC3: invalidación por resolución, prompt, referencias, calidad,
@@ -6194,10 +6275,10 @@ mod presupuesto_tests {
             ),
         ];
         for (codigo, aplicar) in casos {
-            let mut solicitud = solicitud_base();
-            let oferta = simulated_offer().unwrap();
-            let fecha = aplicar(&mut solicitud);
-            let informe = compare(&oferta, &solicitud, &fecha).unwrap();
+            let mut request = solicitud_base();
+            let offer = simulated_offer().unwrap();
+            let date = aplicar(&mut request);
+            let informe = compare(&offer, &request, &date).unwrap();
             assert!(!informe.offer_valid, "{codigo}");
             assert!(informe.requires_new_offer, "{codigo}");
             assert!(
@@ -6213,12 +6294,12 @@ mod presupuesto_tests {
             assert!(informe.local_alternative.is_none(), "{codigo}");
         }
         // El motivo de resolución nombra ambos lados.
-        let mut solicitud = solicitud_base();
-        solicitud.current_identity.resolution = QuotedResolution {
+        let mut request = solicitud_base();
+        request.current_identity.resolution = QuotedResolution {
             width: 1280,
             height: 720,
         };
-        let informe = compare(&simulated_offer().unwrap(), &solicitud, FECHA).unwrap();
+        let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
         let mensaje = &informe.invalidation_reasons[0].message;
         assert!(
             mensaje.contains("1920x1080") && mensaje.contains("1280x720"),
@@ -6230,9 +6311,9 @@ mod presupuesto_tests {
     /// alternativa.
     #[test]
     fn limite_justo_no_genera_exceso() {
-        let mut solicitud = solicitud_base();
-        solicitud.total_limit = Some(importe(200));
-        let informe = compare(&simulated_offer().unwrap(), &solicitud, FECHA).unwrap();
+        let mut request = solicitud_base();
+        request.total_limit = Some(amount(200));
+        let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
         assert!(informe.limit_warning.is_none());
         assert!(informe.local_alternative.is_none());
     }
@@ -6241,23 +6322,23 @@ mod presupuesto_tests {
     /// alternativa local ya cotizada (parcial, total 52 desglosado).
     #[test]
     fn limite_insuficiente_exceso_y_alternativa_parcial() {
-        let mut solicitud = solicitud_base();
-        solicitud.total_limit = Some(importe(150));
-        let informe = compare(&simulated_offer().unwrap(), &solicitud, FECHA).unwrap();
+        let mut request = solicitud_base();
+        request.total_limit = Some(amount(150));
+        let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
         let aviso = informe.limit_warning.as_ref().unwrap();
         assert_eq!(aviso.chosen_scenario, Scenario::FullPass);
-        assert_eq!(aviso.chosen_scenario_total, importe(200));
-        assert_eq!(aviso.limit, importe(150));
-        assert_eq!(aviso.excess, importe(50));
+        assert_eq!(aviso.chosen_scenario_total, amount(200));
+        assert_eq!(aviso.limit, amount(150));
+        assert_eq!(aviso.excess, amount(50));
         assert!(aviso.message.contains("50 creditos"));
 
         let alternativa = informe.local_alternative.as_ref().unwrap();
         assert_eq!(alternativa.kind, AlternativeKind::PartialSubstitution);
         assert_eq!(alternativa.kind.name(), "sustitucion_parcial");
-        assert_eq!(alternativa.prior_spend, importe(40));
-        assert_eq!(alternativa.reserved, importe(0));
-        assert_eq!(alternativa.additional_maximum, importe(12));
-        assert_eq!(alternativa.total, importe(52));
+        assert_eq!(alternativa.prior_spend, amount(40));
+        assert_eq!(alternativa.reserved, amount(0));
+        assert_eq!(alternativa.additional_maximum, amount(12));
+        assert_eq!(alternativa.total, amount(52));
         assert!(alternativa.within_limit);
         assert_eq!(alternativa.final_quality.as_deref(), Some("480p"));
     }
@@ -6266,23 +6347,23 @@ mod presupuesto_tests {
     /// quedarse en el borrador, sin gasto nuevo.
     #[test]
     fn limite_bajo_alternativa_quedarse_en_el_borrador() {
-        let mut solicitud = solicitud_base();
-        solicitud.total_limit = Some(importe(40));
-        let informe = compare(&simulated_offer().unwrap(), &solicitud, FECHA).unwrap();
-        assert_eq!(informe.limit_warning.as_ref().unwrap().excess, importe(160));
+        let mut request = solicitud_base();
+        request.total_limit = Some(amount(40));
+        let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
+        assert_eq!(informe.limit_warning.as_ref().unwrap().excess, amount(160));
         let alternativa = informe.local_alternative.as_ref().unwrap();
         assert_eq!(alternativa.kind, AlternativeKind::StayWithDraft);
-        assert_eq!(alternativa.additional_maximum, importe(0));
-        assert_eq!(alternativa.total, importe(40));
+        assert_eq!(alternativa.additional_maximum, amount(0));
+        assert_eq!(alternativa.total, amount(40));
         assert!(alternativa.within_limit);
         assert_eq!(alternativa.final_quality.as_deref(), Some("480p"));
 
         // Elegida la parcial con límite 50: exceso 2 y misma salida.
-        let mut solicitud = solicitud_base();
-        solicitud.chosen_scenario = Scenario::PartialDraft;
-        solicitud.total_limit = Some(importe(50));
-        let informe = compare(&simulated_offer().unwrap(), &solicitud, FECHA).unwrap();
-        assert_eq!(informe.limit_warning.as_ref().unwrap().excess, importe(2));
+        let mut request = solicitud_base();
+        request.chosen_scenario = Scenario::PartialDraft;
+        request.total_limit = Some(amount(50));
+        let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
+        assert_eq!(informe.limit_warning.as_ref().unwrap().excess, amount(2));
         assert_eq!(
             informe.local_alternative.as_ref().unwrap().kind,
             AlternativeKind::StayWithDraft
@@ -6294,9 +6375,9 @@ mod presupuesto_tests {
     /// contiene esas palabras.
     #[test]
     fn ninguna_salida_presenta_la_cotizacion_como_cargo() {
-        let mut solicitud = solicitud_base();
-        solicitud.total_limit = Some(importe(150));
-        let informe = compare(&simulated_offer().unwrap(), &solicitud, FECHA).unwrap();
+        let mut request = solicitud_base();
+        request.total_limit = Some(amount(150));
+        let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
         let json = serde_json::to_string_pretty(&informe).unwrap();
         for palabra in ["cobrado", "pagado", "\"cargo\""] {
             assert!(
@@ -6314,20 +6395,20 @@ mod presupuesto_tests {
     /// estable, tanto en el reservado como en el límite.
     #[test]
     fn unidades_mezcladas_es_error_explicito() {
-        let mut solicitud = solicitud_base();
-        solicitud.reserved = Amount {
+        let mut request = solicitud_base();
+        request.reserved = Amount {
             amount_value: 5,
             unit: "euros".to_string(),
         };
-        let error = compare(&simulated_offer().unwrap(), &solicitud, FECHA).unwrap_err();
+        let error = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap_err();
         assert_eq!(error.code, "unidades_mezcladas");
 
-        let mut solicitud = solicitud_base();
-        solicitud.total_limit = Some(Amount {
+        let mut request = solicitud_base();
+        request.total_limit = Some(Amount {
             amount_value: 150,
             unit: "euros".to_string(),
         });
-        let error = compare(&simulated_offer().unwrap(), &solicitud, FECHA).unwrap_err();
+        let error = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap_err();
         assert_eq!(error.code, "unidades_mezcladas");
     }
 
@@ -6335,12 +6416,12 @@ mod presupuesto_tests {
     /// evaluación debe tener forma de fecha.
     #[test]
     fn importe_sin_unidad_y_fecha_invalida_son_error() {
-        let mut solicitud = solicitud_base();
-        solicitud.prior_spend = Amount {
+        let mut request = solicitud_base();
+        request.prior_spend = Amount {
             amount_value: 40,
             unit: String::new(),
         };
-        let error = compare(&simulated_offer().unwrap(), &solicitud, FECHA).unwrap_err();
+        let error = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap_err();
         assert_eq!(error.code, "invalid_argument");
         assert_eq!(error.path.as_deref(), Some("gasto_previo.unidad"));
 
@@ -6390,29 +6471,25 @@ mod presupuesto_tests {
     /// se rechaza como en `peticion`.
     #[test]
     fn split_presupuesto_separa_fecha_simulada_y_posicionales() {
-        let (fecha, simulada, pos) =
-            super::split_presupuesto(&args(&["o.json", "s.json"])).unwrap();
-        assert_eq!(fecha, None);
+        let (date, simulada, pos) = super::split_budget(&args(&["o.json", "s.json"])).unwrap();
+        assert_eq!(date, None);
         assert!(!simulada);
         assert_eq!(pos, args(&["o.json", "s.json"]));
 
-        let (fecha, simulada, pos) =
-            super::split_presupuesto(&args(&["--simulada", "s.json", "--fecha=2026-12-18"]))
-                .unwrap();
-        assert_eq!(fecha.as_deref(), Some("2026-12-18"));
+        let (date, simulada, pos) =
+            super::split_budget(&args(&["--simulada", "s.json", "--fecha=2026-12-18"])).unwrap();
+        assert_eq!(date.as_deref(), Some("2026-12-18"));
         assert!(simulada);
         assert_eq!(pos, args(&["s.json"]));
 
-        let (fecha, _, _) =
-            super::split_presupuesto(&args(&["--fecha", "2026-12-18", "s.json"])).unwrap();
-        assert_eq!(fecha.as_deref(), Some("2026-12-18"));
-        assert!(super::split_presupuesto(&args(&["--fecha="])).is_err());
-        assert!(super::split_presupuesto(&args(&["--fecha"])).is_err());
-        assert!(
-            super::split_presupuesto(&args(&["--fecha=2026-01-01", "--fecha=2026-01-02"])).is_err()
-        );
-        assert!(super::split_presupuesto(&args(&["--simulada", "--simulada"])).is_err());
-        assert!(super::split_presupuesto(&args(&["--otra"])).is_err());
+        let (date, _, _) =
+            super::split_budget(&args(&["--fecha", "2026-12-18", "s.json"])).unwrap();
+        assert_eq!(date.as_deref(), Some("2026-12-18"));
+        assert!(super::split_budget(&args(&["--fecha="])).is_err());
+        assert!(super::split_budget(&args(&["--fecha"])).is_err());
+        assert!(super::split_budget(&args(&["--fecha=2026-01-01", "--fecha=2026-01-02"])).is_err());
+        assert!(super::split_budget(&args(&["--simulada", "--simulada"])).is_err());
+        assert!(super::split_budget(&args(&["--otra"])).is_err());
     }
 
     /// Request sintética como JSON de fichero, coherente con la
@@ -6445,11 +6522,11 @@ mod presupuesto_tests {
     /// con el aviso de calidades 480p/1080p y naturaleza cotizacion.
     #[test]
     fn solicitud_json_sintetica_compara_52_frente_a_200() {
-        let solicitud: ComparisonRequest = serde_json::from_str(&solicitud_json(None)).unwrap();
-        let informe = compare(&simulated_offer().unwrap(), &solicitud, FECHA).unwrap();
+        let request: ComparisonRequest = serde_json::from_str(&solicitud_json(None)).unwrap();
+        let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
         assert!(informe.is_simulated);
-        assert_eq!(informe.partial_draft_scenario.total, Some(importe(52)));
-        assert_eq!(informe.full_pass_scenario.total, Some(importe(200)));
+        assert_eq!(informe.partial_draft_scenario.total, Some(amount(52)));
+        assert_eq!(informe.full_pass_scenario.total, Some(amount(200)));
         let aviso = informe.quality_warning.as_ref().unwrap();
         assert_eq!(aviso.partial_draft_final_quality.as_deref(), Some("480p"));
         assert_eq!(aviso.full_pass_final_quality.as_deref(), Some("1080p"));
@@ -6461,22 +6538,21 @@ mod presupuesto_tests {
     /// la alternativa local parcial con total 52.
     #[test]
     fn solicitud_json_con_limite_150_exceso_y_alternativa() {
-        let solicitud: ComparisonRequest =
-            serde_json::from_str(&solicitud_json(Some(150))).unwrap();
-        let informe = compare(&simulated_offer().unwrap(), &solicitud, FECHA).unwrap();
-        assert_eq!(informe.limit_warning.as_ref().unwrap().excess, importe(50));
+        let request: ComparisonRequest = serde_json::from_str(&solicitud_json(Some(150))).unwrap();
+        let informe = compare(&simulated_offer().unwrap(), &request, FECHA).unwrap();
+        assert_eq!(informe.limit_warning.as_ref().unwrap().excess, amount(50));
         let alternativa = informe.local_alternative.as_ref().unwrap();
         assert_eq!(alternativa.kind, AlternativeKind::PartialSubstitution);
-        assert_eq!(alternativa.total, importe(52));
+        assert_eq!(alternativa.total, amount(52));
     }
 }
 
 #[cfg(test)]
 mod montaje_wiring_tests {
     use super::{
-        MontajeDeclaracionSegmento, modules, montaje_banderas_normalizacion,
-        montaje_fuente_declarada, montaje_fuente_sustituir, montaje_leer_declaracion,
-        split_montaje, validar_banderas_montaje,
+        AssemblyDeclarationSegment, assembly_declared_source, assembly_normalization_flags,
+        assembly_substitute_source, modules, read_assembly_declaration, split_assembly,
+        validate_assembly_flags,
     };
     use std::path::{Path, PathBuf};
 
@@ -6488,12 +6564,12 @@ mod montaje_wiring_tests {
     /// duplicado, vacío o sin valor se rechaza como en `recibida`.
     #[test]
     fn split_montaje_separa_banderas_y_posicionales() {
-        let flags = split_montaje(&args(&["build", "d.json", "m.json"])).unwrap();
+        let flags = split_assembly(&args(&["build", "d.json", "m.json"])).unwrap();
         assert_eq!(flags.positional, args(&["build", "d.json", "m.json"]));
         assert!(flags.kind.is_none());
-        assert!(flags.normalizar.is_none());
+        assert!(flags.normalize.is_none());
 
-        let flags = split_montaje(&args(&[
+        let flags = split_assembly(&args(&[
             "sustituir",
             "v1.json",
             "S09",
@@ -6515,16 +6591,16 @@ mod montaje_wiring_tests {
         assert_eq!(flags.kind.as_deref(), Some("guia"));
         assert_eq!(flags.identity.as_deref(), Some("guia:S09"));
         assert_eq!(
-            flags.normalizar.as_deref(),
+            flags.normalize.as_deref(),
             Some("remuestrear_tasa,ajustar_duracion")
         );
         assert_eq!(flags.declared_by.as_deref(), Some("operadora"));
-        assert_eq!(flags.motivo.as_deref(), Some("demo"));
+        assert_eq!(flags.reason.as_deref(), Some("demo"));
 
-        assert!(split_montaje(&args(&["--kind="])).is_err());
-        assert!(split_montaje(&args(&["--motivo"])).is_err());
-        assert!(split_montaje(&args(&["--kind=local", "--kind=guia"])).is_err());
-        assert!(split_montaje(&args(&["--otra"])).is_err());
+        assert!(split_assembly(&args(&["--kind="])).is_err());
+        assert!(split_assembly(&args(&["--motivo"])).is_err());
+        assert!(split_assembly(&args(&["--kind=local", "--kind=guia"])).is_err());
+        assert!(split_assembly(&args(&["--otra"])).is_err());
     }
 
     /// SAI-035: solo `sustituir` admite banderas; la identidad solo
@@ -6533,43 +6609,42 @@ mod montaje_wiring_tests {
     #[test]
     fn validar_banderas_rechaza_las_ajenas_por_suboperacion() {
         for sub in ["build", "revertir", "uniones", "exportar"] {
-            let flags = split_montaje(&args(&[sub, "x"])).unwrap();
-            assert!(validar_banderas_montaje(sub, &flags).is_ok(), "{sub}");
-            let flags = split_montaje(&args(&[sub, "x", "--kind=local"])).unwrap();
-            assert!(validar_banderas_montaje(sub, &flags).is_err(), "{sub}");
+            let flags = split_assembly(&args(&[sub, "x"])).unwrap();
+            assert!(validate_assembly_flags(sub, &flags).is_ok(), "{sub}");
+            let flags = split_assembly(&args(&[sub, "x", "--kind=local"])).unwrap();
+            assert!(validate_assembly_flags(sub, &flags).is_err(), "{sub}");
         }
 
         let base = ["sustituir", "v1.json", "S09", "c.mp4", "v2.json"];
         let con = |extra: &[&str]| {
             let mut items = base.to_vec();
             items.extend_from_slice(extra);
-            split_montaje(&args(&items)).unwrap()
+            split_assembly(&args(&items)).unwrap()
         };
-        assert!(validar_banderas_montaje("sustituir", &con(&[])).is_ok());
-        assert!(validar_banderas_montaje("sustituir", &con(&["--kind=recibida"])).is_ok());
-        assert!(validar_banderas_montaje("sustituir", &con(&["--identity=x"])).is_err());
-        assert!(validar_banderas_montaje("sustituir", &con(&["--kind=guia"])).is_err());
+        assert!(validate_assembly_flags("sustituir", &con(&[])).is_ok());
+        assert!(validate_assembly_flags("sustituir", &con(&["--kind=recibida"])).is_ok());
+        assert!(validate_assembly_flags("sustituir", &con(&["--identity=x"])).is_err());
+        assert!(validate_assembly_flags("sustituir", &con(&["--kind=guia"])).is_err());
         assert!(
-            validar_banderas_montaje("sustituir", &con(&["--kind=guia", "--identity=x"])).is_ok()
+            validate_assembly_flags("sustituir", &con(&["--kind=guia", "--identity=x"])).is_ok()
         );
         assert!(
-            validar_banderas_montaje("sustituir", &con(&["--kind=recibida", "--identity=x"]))
+            validate_assembly_flags("sustituir", &con(&["--kind=recibida", "--identity=x"]))
                 .is_err()
         );
-        assert!(validar_banderas_montaje("sustituir", &con(&["--kind=inventada"])).is_err());
+        assert!(validate_assembly_flags("sustituir", &con(&["--kind=inventada"])).is_err());
         assert!(
-            validar_banderas_montaje("sustituir", &con(&["--normalizar=remuestrear_tasa"]))
-                .is_err()
+            validate_assembly_flags("sustituir", &con(&["--normalizar=remuestrear_tasa"])).is_err()
         );
         assert!(
-            validar_banderas_montaje(
+            validate_assembly_flags(
                 "sustituir",
                 &con(&["--normalizar=remuestrear_tasa", "--declared-by=yo"])
             )
             .is_err()
         );
         assert!(
-            validar_banderas_montaje(
+            validate_assembly_flags(
                 "sustituir",
                 &con(&[
                     "--normalizar=remuestrear_tasa",
@@ -6579,11 +6654,11 @@ mod montaje_wiring_tests {
             )
             .is_ok()
         );
-        assert!(validar_banderas_montaje("sustituir", &con(&["--declared-by=yo"])).is_err());
-        assert!(validar_banderas_montaje("sustituir", &con(&["--motivo=m"])).is_err());
+        assert!(validate_assembly_flags("sustituir", &con(&["--declared-by=yo"])).is_err());
+        assert!(validate_assembly_flags("sustituir", &con(&["--motivo=m"])).is_err());
 
-        let flags = split_montaje(&args(&["inventada", "x"])).unwrap();
-        assert!(validar_banderas_montaje("inventada", &flags).is_err());
+        let flags = split_assembly(&args(&["inventada", "x"])).unwrap();
+        assert!(validate_assembly_flags("inventada", &flags).is_err());
     }
 
     /// SAI-035: la lista de `--normalizar` se separa por comas y un
@@ -6591,23 +6666,23 @@ mod montaje_wiring_tests {
     #[test]
     fn normalizar_separa_banderas_y_rechaza_las_desconocidas() {
         assert_eq!(
-            montaje_banderas_normalizacion("remuestrear_tasa").unwrap(),
+            assembly_normalization_flags("remuestrear_tasa").unwrap(),
             (true, false, false)
         );
         assert_eq!(
-            montaje_banderas_normalizacion("remuestrear_tasa,ajustar_duracion").unwrap(),
+            assembly_normalization_flags("remuestrear_tasa,ajustar_duracion").unwrap(),
             (true, false, true)
         );
         assert_eq!(
-            montaje_banderas_normalizacion("escalar_recortar_geometria, remuestrear_tasa").unwrap(),
+            assembly_normalization_flags("escalar_recortar_geometria, remuestrear_tasa").unwrap(),
             (true, true, false)
         );
-        assert!(montaje_banderas_normalizacion("inventada").is_err());
-        assert!(montaje_banderas_normalizacion("remuestrear_tasa,").is_err());
-        assert!(montaje_banderas_normalizacion("").is_err());
+        assert!(assembly_normalization_flags("inventada").is_err());
+        assert!(assembly_normalization_flags("remuestrear_tasa,").is_err());
+        assert!(assembly_normalization_flags("").is_err());
     }
 
-    fn segmento(json: &str) -> MontajeDeclaracionSegmento {
+    fn segmento(json: &str) -> AssemblyDeclarationSegment {
         serde_json::from_str(json).unwrap()
     }
 
@@ -6617,7 +6692,7 @@ mod montaje_wiring_tests {
     #[test]
     fn declaracion_exige_los_campos_de_su_clase() {
         let base = Path::new("dir-decl");
-        let local = montaje_fuente_declarada(
+        let local = assembly_declared_source(
             base,
             &segmento(r#"{"shot":"S01","kind":"local","path":"S01.mp4"}"#),
         )
@@ -6626,15 +6701,15 @@ mod montaje_wiring_tests {
         assert_eq!(local.path, PathBuf::from("dir-decl/S01.mp4"));
         assert!(local.identity.is_none());
 
-        let guia = montaje_fuente_declarada(
+        let guide = assembly_declared_source(
             base,
             &segmento(r#"{"shot":"S01","kind":"guia","path":"S01.mp4","identity":"guia:S01"}"#),
         )
         .unwrap();
-        assert_eq!(guia.kind, modules::assembly::SourceKind::Guide);
-        assert_eq!(guia.identity.as_deref(), Some("guia:S01"));
+        assert_eq!(guide.kind, modules::assembly::SourceKind::Guide);
+        assert_eq!(guide.identity.as_deref(), Some("guia:S01"));
 
-        let sin_identidad = montaje_fuente_declarada(
+        let sin_identidad = assembly_declared_source(
             base,
             &segmento(r#"{"shot":"S01","kind":"guia","path":"S01.mp4"}"#),
         )
@@ -6651,14 +6726,14 @@ mod montaje_wiring_tests {
             r#"{"shot":"S01","kind":"otra","path":"S01.mp4"}"#,
         ] {
             assert!(
-                montaje_fuente_declarada(base, &segmento(json)).is_err(),
+                assembly_declared_source(base, &segmento(json)).is_err(),
                 "debía rechazar: {json}"
             );
         }
         // `recibida` con sus campos sí pasa la validación de la CLI y
         // falla al cargar el registro, que no existe en la prueba.
         assert!(
-            montaje_fuente_declarada(
+            assembly_declared_source(
                 base,
                 &segmento(r#"{"shot":"S01","kind":"recibida","record":"sin-registro"}"#),
             )
@@ -6666,7 +6741,7 @@ mod montaje_wiring_tests {
         );
         // Campos desconocidos: la declaración no los tolera.
         assert!(
-            serde_json::from_str::<MontajeDeclaracionSegmento>(
+            serde_json::from_str::<AssemblyDeclarationSegment>(
                 r#"{"shot":"S01","kind":"local","path":"S01.mp4","frames":72}"#
             )
             .is_err()
@@ -6689,14 +6764,14 @@ mod montaje_wiring_tests {
             "segments": [{"shot": "S01", "kind": "local", "path": "S01.mp4"}]
         }"#;
         std::fs::write(&ruta, valida).unwrap();
-        let declaracion = montaje_leer_declaracion(&ruta).unwrap();
+        let declaracion = read_assembly_declaration(&ruta).unwrap();
         assert_eq!(declaracion.id, "paso-demo");
         assert_eq!(declaracion.segments.len(), 1);
         assert!(declaracion.sound.is_none());
 
         let otro_esquema = valida.replace("montaje-declaracion.v1", "montaje-declaracion.v0");
         std::fs::write(&ruta, otro_esquema).unwrap();
-        let err = montaje_leer_declaracion(&ruta).unwrap_err();
+        let err = read_assembly_declaration(&ruta).unwrap_err();
         assert!(err.to_string().contains("montaje-declaracion.v1"));
 
         let _ = std::fs::remove_file(&ruta);
@@ -6706,12 +6781,12 @@ mod montaje_wiring_tests {
     /// exige identidad incluso al build la fuente.
     #[test]
     fn fuente_sustituir_resuelve_la_clase() {
-        let flags = split_montaje(&args(&["sustituir", "v1", "S09", "c.mp4", "v2"])).unwrap();
-        let local = montaje_fuente_sustituir("c.mp4", &flags).unwrap();
+        let flags = split_assembly(&args(&["sustituir", "v1", "S09", "c.mp4", "v2"])).unwrap();
+        let local = assembly_substitute_source("c.mp4", &flags).unwrap();
         assert_eq!(local.kind, modules::assembly::SourceKind::Local);
         assert_eq!(local.path, PathBuf::from("c.mp4"));
 
-        let flags = split_montaje(&args(&[
+        let flags = split_assembly(&args(&[
             "sustituir",
             "v1",
             "S09",
@@ -6720,9 +6795,9 @@ mod montaje_wiring_tests {
             "--kind=guia",
         ]))
         .unwrap();
-        assert!(montaje_fuente_sustituir("c.mp4", &flags).is_err());
+        assert!(assembly_substitute_source("c.mp4", &flags).is_err());
 
-        let flags = split_montaje(&args(&[
+        let flags = split_assembly(&args(&[
             "sustituir",
             "v1",
             "S09",
@@ -6732,11 +6807,11 @@ mod montaje_wiring_tests {
             "--identity=guia:S09",
         ]))
         .unwrap();
-        let guia = montaje_fuente_sustituir("c.mp4", &flags).unwrap();
-        assert_eq!(guia.kind, modules::assembly::SourceKind::Guide);
-        assert_eq!(guia.identity.as_deref(), Some("guia:S09"));
+        let guide = assembly_substitute_source("c.mp4", &flags).unwrap();
+        assert_eq!(guide.kind, modules::assembly::SourceKind::Guide);
+        assert_eq!(guide.identity.as_deref(), Some("guia:S09"));
 
-        let flags = split_montaje(&args(&[
+        let flags = split_assembly(&args(&[
             "sustituir",
             "v1",
             "S09",
@@ -6745,10 +6820,10 @@ mod montaje_wiring_tests {
             "--kind=recibida",
         ]))
         .unwrap();
-        assert!(montaje_fuente_sustituir("sin-registro", &flags).is_err());
+        assert!(assembly_substitute_source("sin-registro", &flags).is_err());
 
-        let flags = split_montaje(&args(&["--kind=inventada"])).unwrap();
-        assert!(montaje_fuente_sustituir("c.mp4", &flags).is_err());
+        let flags = split_assembly(&args(&["--kind=inventada"])).unwrap();
+        assert!(assembly_substitute_source("c.mp4", &flags).is_err());
     }
 }
 
@@ -6781,7 +6856,7 @@ mod autorizacion_tests {
 
     const FECHA: &str = "2026-12-18";
 
-    fn importe(cantidad: u64) -> Amount {
+    fn amount(cantidad: u64) -> Amount {
         Amount {
             amount_value: cantidad,
             unit: "creditos".to_string(),
@@ -6810,7 +6885,7 @@ mod autorizacion_tests {
                 blake3_hex: hash_de(&format!("material-{trabajo_id}")),
                 size_bytes: 128,
             }],
-            amount: importe(cantidad),
+            amount: amount(cantidad),
             destination_account_id: "cuenta-destino-a".to_string(),
             validity: Validity {
                 from: "2026-12-01".to_string(),
@@ -6829,15 +6904,15 @@ mod autorizacion_tests {
         dir
     }
 
-    fn abrir(dir: &std::path::Path, tope: u64) -> AuthorizationStore {
-        AuthorizationStore::open(dir.to_path_buf(), importe(tope)).expect("abrir el almacén")
+    fn abrir(dir: &std::path::Path, limit: u64) -> AuthorizationStore {
+        AuthorizationStore::open(dir.to_path_buf(), amount(limit)).expect("abrir el almacén")
     }
 
-    fn assert_invariante(almacen: &AuthorizationStore, tope: u64) {
+    fn assert_invariante(almacen: &AuthorizationStore, limit: u64) {
         let libro = almacen.current_state().expect("leer el libro");
         assert!(
-            libro.committed_amount() <= tope,
-            "comprometido {} supera el tope {tope}",
+            libro.committed_amount() <= limit,
+            "comprometido {} supera el tope {limit}",
             libro.committed_amount()
         );
         assert_eq!(
@@ -6858,7 +6933,7 @@ mod autorizacion_tests {
             .authorize("cliente-a", &trabajo_x, FECHA)
             .expect("A reserva X de 12 con saldo 20");
         assert!(reserva.created);
-        assert_eq!(reserva.committed, importe(12));
+        assert_eq!(reserva.committed, amount(12));
         assert_eq!(reserva.operation.state, OperationState::Reserved);
         assert_invariante(&cliente_b, 20);
 
@@ -6881,8 +6956,8 @@ mod autorizacion_tests {
 
         // Repetir la misma intención (mismo cliente u otro) devuelve la
         // operación existente: ni id nuevo ni segunda reserva.
-        for (cliente, quien) in [(&cliente_a, "cliente-a"), (&cliente_b, "cliente-b")] {
-            let repetida = cliente
+        for (client, quien) in [(&cliente_a, "cliente-a"), (&cliente_b, "cliente-b")] {
+            let repetida = client
                 .authorize(quien, &trabajo_x, FECHA)
                 .expect("replay de X");
             assert!(!repetida.created);
@@ -6890,8 +6965,8 @@ mod autorizacion_tests {
                 repetida.operation.operation_id,
                 reserva.operation.operation_id
             );
-            assert_eq!(repetida.committed, importe(12));
-            assert_invariante(cliente, 20);
+            assert_eq!(repetida.committed, amount(12));
+            assert_invariante(client, 20);
         }
         assert_eq!(
             cliente_b.current_state().expect("libro").operations.len(),
@@ -6902,8 +6977,8 @@ mod autorizacion_tests {
     #[test]
     fn ac2_timeout_persiste_tras_reinicio_y_concilia_una_sola_vez() {
         let dir = directorio("ac2");
-        let mut proveedor = super::authorization::FakeProvider::new();
-        proveedor.schedule(ProgrammedResponse::TimeoutAfterSend);
+        let mut provider = super::authorization::FakeProvider::new();
+        provider.schedule(ProgrammedResponse::TimeoutAfterSend);
         let operacion_id;
         {
             let almacen = abrir(&dir, 20);
@@ -6912,13 +6987,13 @@ mod autorizacion_tests {
                 .expect("reservar X");
             operacion_id = reserva.operation.operation_id.clone();
             let envio = almacen
-                .send("cliente-a", &operacion_id, FECHA, &mut proveedor)
+                .send("cliente-a", &operacion_id, FECHA, &mut provider)
                 .expect("enviar con timeout");
             assert!(
                 matches!(envio, SendOutcome::Uncertain(ref op) if op.state == OperationState::SentUncertain)
             );
-            assert_eq!(proveedor.calls(), 1);
-            assert_eq!(proveedor.sends().len(), 1);
+            assert_eq!(provider.calls(), 1);
+            assert_eq!(provider.sends().len(), 1);
             assert_invariante(&almacen, 20);
         }
         let bytes_antes = std::fs::read(abrir(&dir, 20).ledger_path()).expect("leer estado");
@@ -6933,18 +7008,18 @@ mod autorizacion_tests {
         assert_eq!(libro.operations.len(), 1);
         let incierta = &libro.operations[0];
         assert_eq!(incierta.state, OperationState::SentUncertain);
-        assert_eq!(incierta.reserved_amount, importe(12));
+        assert_eq!(incierta.reserved_amount, amount(12));
         assert_eq!(libro.committed_amount(), 12);
 
         // Incierta: ni reenvío (el doble no recibe otra llamada) ni
         // liberación por cancelar en silencio.
-        proveedor.schedule(ProgrammedResponse::Success);
+        provider.schedule(ProgrammedResponse::Success);
         let reenvio = almacen
-            .send("cliente-b", &operacion_id, FECHA, &mut proveedor)
+            .send("cliente-b", &operacion_id, FECHA, &mut provider)
             .expect("reintento");
         assert!(matches!(reenvio, SendOutcome::Uncertain(_)));
-        assert_eq!(proveedor.calls(), 1);
-        assert_eq!(proveedor.sends().len(), 1);
+        assert_eq!(provider.calls(), 1);
+        assert_eq!(provider.sends().len(), 1);
         let cancel_incierta = almacen
             .cancel("cliente-b", &operacion_id, FECHA, "me_arrepiento")
             .expect_err("cancelar lo incierto se deniega");
@@ -6957,7 +7032,7 @@ mod autorizacion_tests {
 
         // Respuesta tardía: concilia una sola vez. Repetirla es no-op:
         // el libro no cambia y el doble sigue en 1 llamada.
-        let tardia = proveedor
+        let tardia = provider
             .late_response(&operacion_id)
             .expect("respuesta tardía");
         let primera = almacen
@@ -6979,16 +7054,16 @@ mod autorizacion_tests {
         assert!(!duplicada.applied);
         assert_eq!(duplicada.reason, "respuesta_duplicada");
         assert_eq!(almacen.current_state().expect("libro"), tras_primera);
-        assert_eq!(proveedor.calls(), 1);
-        assert_eq!(proveedor.sends().len(), 1);
+        assert_eq!(provider.calls(), 1);
+        assert_eq!(provider.sends().len(), 1);
         assert_invariante(&almacen, 20);
 
         // Reenviar lo confirmado tampoco llama al doble, y cancelarlo se deniega.
         let ya = almacen
-            .send("cliente-a", &operacion_id, FECHA, &mut proveedor)
+            .send("cliente-a", &operacion_id, FECHA, &mut provider)
             .expect("envío replay");
         assert!(matches!(ya, SendOutcome::AlreadyConfirmed(_)));
-        assert_eq!(proveedor.calls(), 1);
+        assert_eq!(provider.calls(), 1);
         let cancel_confirmada = almacen
             .cancel("cliente-a", &operacion_id, FECHA, "tarde")
             .expect_err("no cancelable");
@@ -6996,7 +7071,7 @@ mod autorizacion_tests {
             cancel_confirmada.code,
             super::authorization::STATE_NOT_SENDABLE
         );
-        assert_eq!(almacen.committed().expect("comprometido"), importe(12));
+        assert_eq!(almacen.committed().expect("comprometido"), amount(12));
     }
 
     #[test]
@@ -7012,7 +7087,7 @@ mod autorizacion_tests {
                 "bytes",
                 Box::new(|i| i.materials[0].blake3_hex = hash_de("material-distinto")),
             ),
-            ("coste", Box::new(|i| i.amount = importe(13))),
+            ("coste", Box::new(|i| i.amount = amount(13))),
             (
                 "cuenta",
                 Box::new(|i| i.destination_account_id = "cuenta-destino-b".to_string()),
@@ -7103,19 +7178,19 @@ mod autorizacion_tests {
             .expect("reservar sin permiso");
         assert_eq!(reserva.operation.state, OperationState::Reserved);
 
-        let mut proveedor = super::authorization::FakeProvider::new();
-        proveedor.schedule(ProgrammedResponse::Success);
+        let mut provider = super::authorization::FakeProvider::new();
+        provider.schedule(ProgrammedResponse::Success);
         let error = almacen
             .send(
                 "cliente-a",
                 &reserva.operation.operation_id,
                 FECHA,
-                &mut proveedor,
+                &mut provider,
             )
             .expect_err("sin permiso no se envía");
         assert_eq!(error.code, PERMISSION_DENIED);
-        assert_eq!(proveedor.calls(), 0);
-        assert!(proveedor.sends().is_empty());
+        assert_eq!(provider.calls(), 0);
+        assert!(provider.sends().is_empty());
         let libro = almacen.current_state().expect("libro");
         assert_eq!(libro.operations[0].state, OperationState::Reserved);
         assert_eq!(libro.committed_amount(), 12);
@@ -7158,13 +7233,13 @@ mod autorizacion_tests {
             .expect("cancelar Y");
 
         let informe = almacen.public_report().expect("informe");
-        let texto = serde_json::to_string(&informe).expect("serializar informe");
+        let text = serde_json::to_string(&informe).expect("serializar informe");
         assert!(
-            !texto.contains("cuenta-secreta-XYZ987"),
+            !text.contains("cuenta-secreta-XYZ987"),
             "la cuenta no viaja en claro"
         );
         assert!(
-            !texto.contains("motivo-secreto-ABC123"),
+            !text.contains("motivo-secreto-ABC123"),
             "el motivo libre no viaja"
         );
         let publica = informe
@@ -7206,7 +7281,7 @@ mod autorizacion_tests {
             .expect("cancelar");
         assert!(cancelada.applied);
         assert_eq!(cancelada.operation.state, OperationState::Cancelled);
-        assert_eq!(almacen.committed().expect("comprometido"), importe(0));
+        assert_eq!(almacen.committed().expect("comprometido"), amount(0));
         let tras_cancelar = almacen.current_state().expect("libro");
 
         // Cancelar dos veces: no-op declarado, libro intacto.
@@ -7231,7 +7306,7 @@ mod autorizacion_tests {
             format!("{}-g2", reserva.operation.base_id)
         );
         assert_eq!(nueva.operation.base_id, reserva.operation.base_id);
-        assert_eq!(almacen.committed().expect("comprometido"), importe(12));
+        assert_eq!(almacen.committed().expect("comprometido"), amount(12));
         assert_invariante(&almacen, 20);
     }
 
@@ -7286,15 +7361,15 @@ mod autorizacion_tests {
         let reserva = almacen
             .authorize("cliente-a", &intencion("trabajo-x", 12), FECHA)
             .expect("reservar");
-        let mut proveedor = super::authorization::FakeProvider::new();
-        proveedor.schedule(ProgrammedResponse::RejectionBeforeAcceptance);
-        proveedor.schedule(ProgrammedResponse::Success);
+        let mut provider = super::authorization::FakeProvider::new();
+        provider.schedule(ProgrammedResponse::RejectionBeforeAcceptance);
+        provider.schedule(ProgrammedResponse::Success);
         let primero = almacen
             .send(
                 "cliente-a",
                 &reserva.operation.operation_id,
                 FECHA,
-                &mut proveedor,
+                &mut provider,
             )
             .expect("primer envío");
         assert!(matches!(primero, SendOutcome::RejectedBeforeAcceptance(_)));
@@ -7302,20 +7377,20 @@ mod autorizacion_tests {
             almacen.current_state().expect("libro").operations[0].state,
             OperationState::Reserved
         );
-        assert_eq!(proveedor.calls(), 1);
-        assert!(proveedor.sends().is_empty());
+        assert_eq!(provider.calls(), 1);
+        assert!(provider.sends().is_empty());
 
         let segundo = almacen
             .send(
                 "cliente-a",
                 &reserva.operation.operation_id,
                 FECHA,
-                &mut proveedor,
+                &mut provider,
             )
             .expect("reintento");
         assert!(matches!(segundo, SendOutcome::Confirmed(_)));
-        assert_eq!(proveedor.calls(), 2);
-        assert_eq!(proveedor.sends().len(), 1);
+        assert_eq!(provider.calls(), 2);
+        assert_eq!(provider.sends().len(), 1);
         assert_invariante(&almacen, 20);
     }
 
@@ -7364,8 +7439,8 @@ mod autorizacion_tests {
 
         let dir = directorio("confirmado-no-duplica");
         let almacen = abrir(&dir, 20);
-        let mut proveedor = super::authorization::FakeProvider::new();
-        proveedor.schedule(ProgrammedResponse::Success);
+        let mut provider = super::authorization::FakeProvider::new();
+        provider.schedule(ProgrammedResponse::Success);
         let reserva = almacen
             .authorize("cliente-a", &base, FECHA)
             .expect("reservar");
@@ -7374,7 +7449,7 @@ mod autorizacion_tests {
                 "cliente-a",
                 &reserva.operation.operation_id,
                 FECHA,
-                &mut proveedor,
+                &mut provider,
             )
             .expect("confirmar");
         let variante = intencion("trabajo-x", 5);
@@ -7382,7 +7457,7 @@ mod autorizacion_tests {
             .authorize("cliente-b", &variante, FECHA)
             .expect_err("no duplica lo confirmado");
         assert_eq!(error.code, OPERATION_ALREADY_CONFIRMED);
-        assert_eq!(almacen.committed().expect("comprometido"), importe(12));
+        assert_eq!(almacen.committed().expect("comprometido"), amount(12));
     }
 
     // Cableado CLI (SAI-033): el split de banderas, el tope textual,
@@ -7396,7 +7471,7 @@ mod autorizacion_tests {
 
     #[test]
     fn cableado_split_separa_suboperacion_banderas_y_rechaza_desconocidas() {
-        let flags = super::split_autorizacion(&args_cableado(&[
+        let flags = super::split_authorization(&args_cableado(&[
             "autorizar",
             "dir-estado",
             "intencion.json",
@@ -7410,22 +7485,22 @@ mod autorizacion_tests {
             flags.positional,
             vec!["autorizar", "dir-estado", "intencion.json"]
         );
-        assert_eq!(flags.tope, Some(importe(20)));
-        assert_eq!(flags.fecha.as_deref(), Some("2026-12-18"));
-        assert_eq!(flags.cliente, "ana");
-        assert!(flags.proveedor.is_none() && flags.motivo.is_none());
+        assert_eq!(flags.limit, Some(amount(20)));
+        assert_eq!(flags.date.as_deref(), Some("2026-12-18"));
+        assert_eq!(flags.client, "ana");
+        assert!(flags.provider.is_none() && flags.reason.is_none());
 
-        let por_defecto = super::split_autorizacion(&args_cableado(&["estado", "dir-estado"]))
+        let por_defecto = super::split_authorization(&args_cableado(&["estado", "dir-estado"]))
             .expect("split mínimo");
-        assert_eq!(por_defecto.cliente, "cli");
-        assert!(por_defecto.tope.is_none() && por_defecto.fecha.is_none());
+        assert_eq!(por_defecto.client, "cli");
+        assert!(por_defecto.limit.is_none() && por_defecto.date.is_none());
 
         assert!(
-            super::split_autorizacion(&args_cableado(&["estado", "dir", "--inventada"])).is_err()
+            super::split_authorization(&args_cableado(&["estado", "dir", "--inventada"])).is_err()
         );
-        assert!(super::split_autorizacion(&args_cableado(&["estado", "dir", "--fecha"])).is_err());
+        assert!(super::split_authorization(&args_cableado(&["estado", "dir", "--fecha"])).is_err());
         assert!(
-            super::split_autorizacion(&args_cableado(&[
+            super::split_authorization(&args_cableado(&[
                 "estado",
                 "dir",
                 "--fecha=2026-12-18",
@@ -7438,14 +7513,14 @@ mod autorizacion_tests {
     #[test]
     fn cableado_tope_texto_exige_cantidad_dos_puntos_unidad() {
         assert_eq!(
-            super::parse_tope_autorizacion("20:creditos").expect("tope válido"),
-            importe(20)
+            super::parse_authorization_limit("20:creditos").expect("tope válido"),
+            amount(20)
         );
-        assert!(super::parse_tope_autorizacion("20creditos").is_err());
-        assert!(super::parse_tope_autorizacion("veinte:creditos").is_err());
-        assert!(super::parse_tope_autorizacion("20:").is_err());
-        assert!(super::parse_tope_autorizacion(":creditos").is_err());
-        assert!(super::parse_tope_autorizacion("20:cred itos").is_err());
+        assert!(super::parse_authorization_limit("20creditos").is_err());
+        assert!(super::parse_authorization_limit("veinte:creditos").is_err());
+        assert!(super::parse_authorization_limit("20:").is_err());
+        assert!(super::parse_authorization_limit(":creditos").is_err());
+        assert!(super::parse_authorization_limit("20:cred itos").is_err());
     }
 
     #[test]
@@ -7475,16 +7550,16 @@ mod autorizacion_tests {
     #[test]
     fn cableado_abrir_sin_tope_lee_el_libro_y_sin_libro_lo_exige() {
         let dir = directorio("cableado-abrir");
-        let tope = importe(20);
-        let almacen = super::abrir_autorizacion(&dir, Some(&tope)).expect("abrir con tope");
-        assert_eq!(almacen.committed().expect("comprometido"), importe(0));
+        let limit = amount(20);
+        let almacen = super::open_authorization(&dir, Some(&limit)).expect("abrir con tope");
+        assert_eq!(almacen.committed().expect("comprometido"), amount(0));
 
         // Sin --tope, el proceso siguiente lee el tope del libro.
-        let reabierto = super::abrir_autorizacion(&dir, None).expect("reabrir sin tope");
-        assert_eq!(reabierto.public_report().expect("informe").cap, importe(20));
+        let reabierto = super::open_authorization(&dir, None).expect("reabrir sin tope");
+        assert_eq!(reabierto.public_report().expect("informe").cap, amount(20));
 
         // Sin libro ni tope declarado: uso inválido estructurado.
-        let error = super::abrir_autorizacion(&directorio("cableado-sin-libro"), None)
+        let error = super::open_authorization(&directorio("cableado-sin-libro"), None)
             .expect_err("sin libro ni tope");
         let error = error
             .downcast_ref::<super::authorization::AuthorizationError>()
@@ -7495,8 +7570,8 @@ mod autorizacion_tests {
     #[test]
     fn cableado_flujo_timeout_y_conciliacion_derivada_sin_secretos() {
         let dir = directorio("cableado-flujo");
-        let tope = importe(20);
-        let almacen = super::abrir_autorizacion(&dir, Some(&tope)).expect("abrir");
+        let limit = amount(20);
+        let almacen = super::open_authorization(&dir, Some(&limit)).expect("abrir");
         let reserva = almacen
             .authorize("cli", &intencion("trabajo-x", 12), FECHA)
             .expect("reservar X");
@@ -7505,35 +7580,35 @@ mod autorizacion_tests {
         // El despacho programa el doble desde la bandera y envía: el
         // timeout deja la operación incierta persistida.
         assert_eq!(
-            super::proveedor_programado("timeout").expect("timeout válido"),
+            super::programmed_provider("timeout").expect("timeout válido"),
             ProgrammedResponse::TimeoutAfterSend
         );
-        assert!(super::proveedor_programado("inventado").is_err());
-        let mut proveedor = super::authorization::FakeProvider::new();
-        proveedor.schedule(super::proveedor_programado("timeout").expect("timeout"));
+        assert!(super::programmed_provider("inventado").is_err());
+        let mut provider = super::authorization::FakeProvider::new();
+        provider.schedule(super::programmed_provider("timeout").expect("timeout"));
         let envio = almacen
-            .send("cli", &operacion_id, FECHA, &mut proveedor)
+            .send("cli", &operacion_id, FECHA, &mut provider)
             .expect("enviar con timeout");
         assert!(matches!(envio, SendOutcome::Uncertain(_)));
-        assert_eq!(proveedor.calls(), 1);
+        assert_eq!(provider.calls(), 1);
 
         // Otro proceso (sin --tope): el estado incierto se conserva.
-        let almacen = super::abrir_autorizacion(&dir, None).expect("reabrir");
+        let almacen = super::open_authorization(&dir, None).expect("reabrir");
         let libro = almacen.current_state().expect("libro");
         assert_eq!(libro.operations[0].state, OperationState::SentUncertain);
 
         // Conciliar re-deriva la respuesta tardía del doble y aplica
         // una sola vez; repetirla es no-op declarado.
-        let tardia = super::respuesta_autorizacion_cli(&operacion_id, None, None)
+        let tardia = super::authorization_response_cli(&operacion_id, None, None)
             .expect("respuesta derivada");
         assert_eq!(tardia.response_id, format!("fake-{operacion_id}-1"));
         assert_eq!(tardia.outcome, ProviderOutcome::Confirmed);
         let explicita =
-            super::respuesta_autorizacion_cli(&operacion_id, Some("otra"), Some("rechazada"))
+            super::authorization_response_cli(&operacion_id, Some("otra"), Some("rechazada"))
                 .expect("respuesta explícita");
         assert_eq!(explicita.response_id, "otra");
         assert_eq!(explicita.outcome, ProviderOutcome::Rejected);
-        assert!(super::respuesta_autorizacion_cli(&operacion_id, None, Some("inventado")).is_err());
+        assert!(super::authorization_response_cli(&operacion_id, None, Some("inventado")).is_err());
 
         let primera = almacen
             .reconcile("cli", &operacion_id, &tardia, FECHA)
@@ -7548,13 +7623,13 @@ mod autorizacion_tests {
 
         // El JSON que sale por stdout (informe público) no contiene la
         // cuenta en claro; solo su huella opaca.
-        let texto =
+        let text =
             serde_json::to_string(&almacen.public_report().expect("informe")).expect("serializar");
         assert!(
-            !texto.contains("cuenta-destino-a"),
+            !text.contains("cuenta-destino-a"),
             "la cuenta no viaja en claro"
         );
-        assert!(texto.contains("opaca:"));
+        assert!(text.contains("opaca:"));
     }
 }
 
@@ -7676,26 +7751,26 @@ mod tramite_wiring_tests {
         }
     }
 
-    fn declaracion() -> super::TramiteDeclaracion {
-        let oferta = super::budget::simulated_offer().unwrap();
-        let importe = oferta
+    fn declaracion() -> super::ProcessingDeclaration {
+        let offer = super::budget::simulated_offer().unwrap();
+        let amount = offer
             .lines
             .iter()
             .find(|l| l.concept == Concept::FullPass)
             .and_then(|l| l.amount.clone())
             .expect("la oferta simulada cotiza la pasada completa");
-        super::TramiteDeclaracion {
+        super::ProcessingDeclaration {
             schema: super::TRAMITE_DECLARACION_SCHEMA.to_string(),
-            cliente_id: None,
-            catalogo: super::request::reference_catalog().unwrap(),
-            solicitud: solicitud_referencia(),
-            oferta: oferta.clone(),
-            comparacion: ComparisonRequest {
-                job_id: oferta.job_id.clone(),
+            client_id: None,
+            catalog: super::request::reference_catalog().unwrap(),
+            request: solicitud_referencia(),
+            offer: offer.clone(),
+            comparison: ComparisonRequest {
+                job_id: offer.job_id.clone(),
                 sequence_id: "secuencia-paso".to_string(),
                 shot_id: "plano-puerto".to_string(),
                 substitution_seconds: 3,
-                current_identity: oferta.identity.clone(),
+                current_identity: offer.identity.clone(),
                 prior_spend: Amount {
                     amount_value: 40,
                     unit: "creditos".to_string(),
@@ -7708,7 +7783,7 @@ mod tramite_wiring_tests {
                 chosen_scenario: Scenario::FullPass,
             },
             base_revision: "revision-puerto-v1".to_string(),
-            materiales: vec![
+            materials: vec![
                 DeclaredMaterial {
                     identifier: "guia-movimiento-paso".to_string(),
                     blake3_hex: hash_de("material-guia-movimiento-paso"),
@@ -7722,27 +7797,27 @@ mod tramite_wiring_tests {
                     classification: Classification::Unclassified,
                 },
             ],
-            importe,
-            cuenta_destino_id: "cuenta-tesoro-42".to_string(),
-            vigencia: Validity {
+            amount,
+            destination_account_id: "cuenta-tesoro-42".to_string(),
+            validity: Validity {
                 from: "2026-12-01".to_string(),
                 to: "2026-12-31".to_string(),
             },
-            permiso_envio: true,
-            credenciales_declaradas: true,
-            guia: super::TramiteGuiaDeclarada {
+            send_permission: true,
+            credentials_declared: true,
+            guide: super::DeclaredGuideRef {
                 clip: PathBuf::from("guia.mp4"),
                 manifest: None,
             },
-            destino_recibida: PathBuf::from("registro-recibida"),
-            procedencia: super::TramiteProcedenciaDeclarada {
+            received_destination: PathBuf::from("registro-recibida"),
+            provenance: super::DeclaredProvenanceDecl {
                 origin: "simulador-transporte-sai036".to_string(),
                 declared_by: "cableado-cli-sai036".to_string(),
             },
         }
     }
 
-    fn escribir_declaracion(dir: &Path, declaracion: &super::TramiteDeclaracion) -> PathBuf {
+    fn escribir_declaracion(dir: &Path, declaracion: &super::ProcessingDeclaration) -> PathBuf {
         let ruta = dir.join("declaracion.json");
         std::fs::write(&ruta, serde_json::to_string_pretty(declaracion).unwrap()).unwrap();
         ruta
@@ -7750,13 +7825,13 @@ mod tramite_wiring_tests {
 
     fn entradas_desde(
         dir: &Path,
-        declaracion: super::TramiteDeclaracion,
+        declaracion: super::ProcessingDeclaration,
     ) -> super::processing::ProcessingInputs {
-        super::tramite_entradas(declaracion, dir, FECHA)
+        super::processing_inputs(declaracion, dir, FECHA)
     }
     #[test]
     fn cableado_split_separa_banderas_y_rechaza_desconocidas() {
-        let flags = super::split_tramite(&args_cableado(&[
+        let flags = super::split_processing(&args_cableado(&[
             "ejecutar",
             "dir-tramite",
             "dir-libro",
@@ -7772,16 +7847,21 @@ mod tramite_wiring_tests {
             flags.positional,
             vec!["ejecutar", "dir-tramite", "dir-libro", "declaracion.json"]
         );
-        assert!(flags.conciliar);
-        assert_eq!(flags.proveedor.as_deref(), Some("pendiente:3"));
-        assert_eq!(flags.resultado.as_deref(), Some(Path::new("resultado.mp4")));
-        let tope = flags.tope.expect("tope declarado");
-        assert_eq!((tope.amount_value, tope.unit.as_str()), (1000, "creditos"));
-        assert_eq!(flags.fecha.as_deref(), Some(FECHA));
+        assert!(flags.reconcile);
+        assert_eq!(flags.provider.as_deref(), Some("pendiente:3"));
+        assert_eq!(flags.result.as_deref(), Some(Path::new("resultado.mp4")));
+        let limit = flags.limit.expect("tope declarado");
+        assert_eq!(
+            (limit.amount_value, limit.unit.as_str()),
+            (1000, "creditos")
+        );
+        assert_eq!(flags.date.as_deref(), Some(FECHA));
 
-        assert!(super::split_tramite(&args_cableado(&["estado", "dir", "--inventada"])).is_err());
         assert!(
-            super::split_tramite(&args_cableado(&[
+            super::split_processing(&args_cableado(&["estado", "dir", "--inventada"])).is_err()
+        );
+        assert!(
+            super::split_processing(&args_cableado(&[
                 "ejecutar",
                 "dir",
                 "--conciliar",
@@ -7789,55 +7869,57 @@ mod tramite_wiring_tests {
             ]))
             .is_err()
         );
-        assert!(super::split_tramite(&args_cableado(&["estado", "dir", "--proveedor"])).is_err());
         assert!(
-            super::split_tramite(&args_cableado(&["ejecutar", "dir", "--resultado="])).is_err()
+            super::split_processing(&args_cableado(&["estado", "dir", "--proveedor"])).is_err()
+        );
+        assert!(
+            super::split_processing(&args_cableado(&["ejecutar", "dir", "--resultado="])).is_err()
         );
 
-        let sin_flags = super::split_tramite(&args_cableado(&["estado", "dir-tramite"]))
+        let sin_flags = super::split_processing(&args_cableado(&["estado", "dir-tramite"]))
             .expect("estado sin banderas");
-        assert!(super::validar_banderas_tramite("estado", &sin_flags).is_ok());
+        assert!(super::validate_processing_flags("estado", &sin_flags).is_ok());
         let con_conciliar =
-            super::split_tramite(&args_cableado(&["estado", "dir-tramite", "--conciliar"]))
+            super::split_processing(&args_cableado(&["estado", "dir-tramite", "--conciliar"]))
                 .expect("split admite la bandera");
-        assert!(super::validar_banderas_tramite("estado", &con_conciliar).is_err());
+        assert!(super::validate_processing_flags("estado", &con_conciliar).is_err());
     }
 
     #[test]
     fn cableado_proveedor_programa_el_simulador_por_proceso() {
         assert_eq!(
-            super::proveedor_tramite_programado("ok").unwrap(),
+            super::programmed_processing_provider("ok").unwrap(),
             ProgrammedTransportResponse::ImmediateSuccess
         );
         assert_eq!(
-            super::proveedor_tramite_programado("timeout").unwrap(),
+            super::programmed_processing_provider("timeout").unwrap(),
             ProgrammedTransportResponse::TimeoutAfterAcceptance
         );
         assert_eq!(
-            super::proveedor_tramite_programado("rechazo").unwrap(),
+            super::programmed_processing_provider("rechazo").unwrap(),
             ProgrammedTransportResponse::PriorRejection
         );
         assert_eq!(
-            super::proveedor_tramite_programado("pendiente").unwrap(),
+            super::programmed_processing_provider("pendiente").unwrap(),
             ProgrammedTransportResponse::Pending {
                 queries_until_ready: 2
             }
         );
         assert_eq!(
-            super::proveedor_tramite_programado("pendiente:5").unwrap(),
+            super::programmed_processing_provider("pendiente:5").unwrap(),
             ProgrammedTransportResponse::Pending {
                 queries_until_ready: 5
             }
         );
-        assert!(super::proveedor_tramite_programado("inventado").is_err());
-        assert!(super::proveedor_tramite_programado("pendiente:x").is_err());
+        assert!(super::programmed_processing_provider("inventado").is_err());
+        assert!(super::programmed_processing_provider("pendiente:x").is_err());
     }
 
     #[test]
     fn cableado_declaracion_resuelve_rutas_y_exige_esquema() {
         let dir = directorio("declaracion");
         let ruta = escribir_declaracion(&dir, &declaracion());
-        let leida = super::tramite_leer_declaracion(&ruta).expect("declaración válida");
+        let leida = super::read_processing_declaration(&ruta).expect("declaración válida");
         let entradas = entradas_desde(&dir, leida);
         assert_eq!(entradas.client_id, "cli");
         assert_eq!(entradas.date, FECHA);
@@ -7851,25 +7933,25 @@ mod tramite_wiring_tests {
         mala.schema = "saiakera.otra-declaracion.v9".to_string();
         let ruta_mala = escribir_declaracion(&dir, &mala);
         let error =
-            super::tramite_leer_declaracion(&ruta_mala).expect_err("esquema ajeno rechazado");
+            super::read_processing_declaration(&ruta_mala).expect_err("esquema ajeno rechazado");
         assert_eq!(error.code, super::processing::INVALID_ARGUMENT);
     }
 
     fn almacen_cableado(dir: &Path) -> super::authorization::AuthorizationStore {
-        let tope = Amount {
+        let limit = Amount {
             amount_value: 1000,
             unit: "creditos".to_string(),
         };
-        super::abrir_autorizacion(&dir.join("libro"), Some(&tope)).expect("abrir el libro")
+        super::open_authorization(&dir.join("libro"), Some(&limit)).expect("abrir el libro")
     }
 
     fn simulador_cableado(
         nombre: &str,
-        resultado: Option<&Path>,
+        result: Option<&Path>,
     ) -> super::processing::TransportSimulator {
         let mut simulador = super::processing::TransportSimulator::new();
-        simulador.schedule(super::proveedor_tramite_programado(nombre).unwrap());
-        if let Some(ruta) = resultado {
+        simulador.schedule(super::programmed_processing_provider(nombre).unwrap());
+        if let Some(ruta) = result {
             simulador.next_send_result(ruta.to_path_buf());
         }
         simulador
@@ -7880,13 +7962,13 @@ mod tramite_wiring_tests {
             return;
         }
         let dir = directorio("feliz");
-        let guia = make_clip(&dir, "guia.mp4");
-        let resultado = dir.join("resultado.mp4");
-        std::fs::copy(&guia, &resultado).unwrap();
+        let guide = make_clip(&dir, "guia.mp4");
+        let result = dir.join("resultado.mp4");
+        std::fs::copy(&guide, &result).unwrap();
         let ruta = escribir_declaracion(&dir, &declaracion());
-        let leida = super::tramite_leer_declaracion(&ruta).unwrap();
+        let leida = super::read_processing_declaration(&ruta).unwrap();
         let almacen = almacen_cableado(&dir);
-        let mut simulador = simulador_cableado("ok", Some(&resultado));
+        let mut simulador = simulador_cableado("ok", Some(&result));
         let mut tramite =
             super::processing::Processing::new(dir.join("tramite"), entradas_desde(&dir, leida))
                 .unwrap();
@@ -7918,8 +8000,8 @@ mod tramite_wiring_tests {
         );
         assert!(informe.received_identity.is_some());
         assert_eq!(informe.first_deviation, None);
-        let texto = serde_json::to_string(&informe).unwrap();
-        assert!(!texto.contains("cuenta-tesoro-42"), "{texto}");
+        let text = serde_json::to_string(&informe).unwrap();
+        assert!(!text.contains("cuenta-tesoro-42"), "{text}");
         assert!(
             informe
                 .authorization
@@ -7936,9 +8018,9 @@ mod tramite_wiring_tests {
     fn cableado_sin_permiso_detiene_el_envio_sin_cargas() {
         let dir = directorio("sin-permiso");
         let mut decl = declaracion();
-        decl.permiso_envio = false;
+        decl.send_permission = false;
         let ruta = escribir_declaracion(&dir, &decl);
-        let leida = super::tramite_leer_declaracion(&ruta).unwrap();
+        let leida = super::read_processing_declaration(&ruta).unwrap();
         let almacen = almacen_cableado(&dir);
         let mut simulador = simulador_cableado("ok", None);
         let mut tramite =
@@ -7969,13 +8051,13 @@ mod tramite_wiring_tests {
             return;
         }
         let dir = directorio("timeout");
-        let guia = make_clip(&dir, "guia.mp4");
-        let resultado = dir.join("resultado.mp4");
-        std::fs::copy(&guia, &resultado).unwrap();
+        let guide = make_clip(&dir, "guia.mp4");
+        let result = dir.join("resultado.mp4");
+        std::fs::copy(&guide, &result).unwrap();
         let ruta = escribir_declaracion(&dir, &declaracion());
-        let leida = super::tramite_leer_declaracion(&ruta).unwrap();
+        let leida = super::read_processing_declaration(&ruta).unwrap();
         let almacen = almacen_cableado(&dir);
-        let mut simulador = simulador_cableado("timeout", Some(&resultado));
+        let mut simulador = simulador_cableado("timeout", Some(&result));
         let mut tramite =
             super::processing::Processing::new(dir.join("tramite"), entradas_desde(&dir, leida))
                 .unwrap();
@@ -8016,7 +8098,7 @@ mod tramite_wiring_tests {
     fn cableado_estado_reabre_el_informe_persistido() {
         let dir = directorio("estado");
         let ruta = escribir_declaracion(&dir, &declaracion());
-        let leida = super::tramite_leer_declaracion(&ruta).unwrap();
+        let leida = super::read_processing_declaration(&ruta).unwrap();
         let dir_tramite = dir.join("tramite");
         super::processing::Processing::new(&dir_tramite, entradas_desde(&dir, leida)).unwrap();
         let reabierto = super::processing::Processing::open(&dir_tramite).unwrap();
@@ -8030,8 +8112,9 @@ mod tramite_wiring_tests {
 #[cfg(test)]
 mod entorno_wiring_tests {
     use super::{
-        EntornoDeclaracion, entorno_correspondencia, entorno_fps_salida, entorno_leer_declaracion,
-        entorno_parse_fps, split_entorno, validar_banderas_entorno,
+        EnvironmentDeclaration, environment_correspondence, environment_output_fps,
+        environment_parse_fps, read_environment_declaration, split_environment,
+        validate_environment_flags,
     };
     use std::path::Path;
 
@@ -8047,7 +8130,7 @@ mod entorno_wiring_tests {
         "background": "fondo.mp4"
     }"#;
 
-    fn declaracion(json: &str) -> EntornoDeclaracion {
+    fn declaracion(json: &str) -> EnvironmentDeclaration {
         serde_json::from_str(json).unwrap()
     }
 
@@ -8055,7 +8138,7 @@ mod entorno_wiring_tests {
     /// duplicado, vacío, sin valor o mal formado se rechaza.
     #[test]
     fn split_entorno_separa_fps_y_posicionales() {
-        let flags = split_entorno(&args(&["componer", "d.json", "salida.mp4"])).unwrap();
+        let flags = split_environment(&args(&["componer", "d.json", "salida.mp4"])).unwrap();
         assert_eq!(
             flags.positional,
             args(&["componer", "d.json", "salida.mp4"])
@@ -8063,14 +8146,14 @@ mod entorno_wiring_tests {
         assert!(flags.fps.is_none());
 
         let flags =
-            split_entorno(&args(&["componer", "d.json", "--fps=24/1", "salida.mp4"])).unwrap();
+            split_environment(&args(&["componer", "d.json", "--fps=24/1", "salida.mp4"])).unwrap();
         assert_eq!(flags.fps, Some((24, 1)));
         assert_eq!(
             flags.positional,
             args(&["componer", "d.json", "salida.mp4"])
         );
 
-        let flags = split_entorno(&args(&[
+        let flags = split_environment(&args(&[
             "componer",
             "--fps",
             "30000/1001",
@@ -8080,32 +8163,34 @@ mod entorno_wiring_tests {
         .unwrap();
         assert_eq!(flags.fps, Some((30000, 1001)));
 
-        assert_eq!(entorno_parse_fps("24/1").unwrap(), (24, 1));
-        assert!(entorno_parse_fps("24").is_err());
-        assert!(entorno_parse_fps("0/1").is_err());
-        assert!(entorno_parse_fps("24/0").is_err());
-        assert!(entorno_parse_fps("a/b").is_err());
-        assert!(entorno_parse_fps("24/1/2").is_err());
+        assert_eq!(environment_parse_fps("24/1").unwrap(), (24, 1));
+        assert!(environment_parse_fps("24").is_err());
+        assert!(environment_parse_fps("0/1").is_err());
+        assert!(environment_parse_fps("24/0").is_err());
+        assert!(environment_parse_fps("a/b").is_err());
+        assert!(environment_parse_fps("24/1/2").is_err());
 
-        assert!(split_entorno(&args(&["--fps="])).is_err());
-        assert!(split_entorno(&args(&["--fps"])).is_err());
-        assert!(split_entorno(&args(&["--fps=24/1", "--fps=30/1"])).is_err());
-        assert!(split_entorno(&args(&["--otra"])).is_err());
+        assert!(split_environment(&args(&["--fps="])).is_err());
+        assert!(split_environment(&args(&["--fps"])).is_err());
+        assert!(split_environment(&args(&["--fps=24/1", "--fps=30/1"])).is_err());
+        assert!(split_environment(&args(&["--otra"])).is_err());
     }
 
     /// SAI-030: solo `componer` admite `--fps`; `exportar` lo
     /// rechaza y una suboperación inventada también.
     #[test]
     fn validar_banderas_entorno_por_suboperacion() {
-        let flags = split_entorno(&args(&["componer", "d.json", "s.mp4", "--fps=24/1"])).unwrap();
-        assert!(validar_banderas_entorno("componer", &flags).is_ok());
+        let flags =
+            split_environment(&args(&["componer", "d.json", "s.mp4", "--fps=24/1"])).unwrap();
+        assert!(validate_environment_flags("componer", &flags).is_ok());
 
-        let flags = split_entorno(&args(&["exportar", "i.json", "s.mp4", "--fps=24/1"])).unwrap();
-        assert!(validar_banderas_entorno("exportar", &flags).is_err());
+        let flags =
+            split_environment(&args(&["exportar", "i.json", "s.mp4", "--fps=24/1"])).unwrap();
+        assert!(validate_environment_flags("exportar", &flags).is_err());
 
-        let flags = split_entorno(&args(&["exportar", "i.json", "s.mp4"])).unwrap();
-        assert!(validar_banderas_entorno("exportar", &flags).is_ok());
-        assert!(validar_banderas_entorno("inventada", &flags).is_err());
+        let flags = split_environment(&args(&["exportar", "i.json", "s.mp4"])).unwrap();
+        assert!(validate_environment_flags("exportar", &flags).is_ok());
+        assert!(validate_environment_flags("inventada", &flags).is_err());
     }
 
     /// SAI-030: la tasa manda por precedencia --fps > declaración >
@@ -8115,11 +8200,14 @@ mod entorno_wiring_tests {
     fn fps_salida_respeta_la_precedencia_declarada() {
         let decl = declaracion(SIN_TASA);
         assert_eq!(
-            entorno_fps_salida(&decl, Some((30, 1)), (24, 1)).unwrap(),
+            environment_output_fps(&decl, Some((30, 1)), (24, 1)).unwrap(),
             (30, 1)
         );
-        assert_eq!(entorno_fps_salida(&decl, None, (24, 1)).unwrap(), (24, 1));
-        assert!(entorno_fps_salida(&decl, None, (0, 0)).is_err());
+        assert_eq!(
+            environment_output_fps(&decl, None, (24, 1)).unwrap(),
+            (24, 1)
+        );
+        assert!(environment_output_fps(&decl, None, (0, 0)).is_err());
 
         let decl = declaracion(
             r#"{"schema": "saiakera.entorno-declaracion.v1",
@@ -8127,9 +8215,12 @@ mod entorno_wiring_tests {
                 "mask": "m.mp4", "background": "b.mp4",
                 "output_fps_num": 25, "output_fps_den": 1}"#,
         );
-        assert_eq!(entorno_fps_salida(&decl, None, (24, 1)).unwrap(), (25, 1));
         assert_eq!(
-            entorno_fps_salida(&decl, Some((30, 1)), (24, 1)).unwrap(),
+            environment_output_fps(&decl, None, (24, 1)).unwrap(),
+            (25, 1)
+        );
+        assert_eq!(
+            environment_output_fps(&decl, Some((30, 1)), (24, 1)).unwrap(),
             (30, 1)
         );
 
@@ -8139,7 +8230,7 @@ mod entorno_wiring_tests {
                 "mask": "m.mp4", "background": "b.mp4",
                 "output_fps_num": 25}"#,
         );
-        assert!(entorno_fps_salida(&decl, None, (24, 1)).is_err());
+        assert!(environment_output_fps(&decl, None, (24, 1)).is_err());
 
         let decl = declaracion(
             r#"{"schema": "saiakera.entorno-declaracion.v1",
@@ -8147,7 +8238,7 @@ mod entorno_wiring_tests {
                 "mask": "m.mp4", "background": "b.mp4",
                 "output_fps_num": 0, "output_fps_den": 1}"#,
         );
-        assert!(entorno_fps_salida(&decl, None, (24, 1)).is_err());
+        assert!(environment_output_fps(&decl, None, (24, 1)).is_err());
     }
 
     /// SAI-030: la declaración se lee con su esquema y su contrato
@@ -8175,7 +8266,7 @@ mod entorno_wiring_tests {
                     "output_frames": 72}}"#,
         )
         .unwrap();
-        let decl = entorno_leer_declaracion(&valida).unwrap();
+        let decl = read_environment_declaration(&valida).unwrap();
         assert_eq!(decl.source.origin, "sintetico-propio");
         assert_eq!(decl.source.declared_by, "operadora");
         let licencia = decl.source.license.as_ref().expect("licencia declarada");
@@ -8196,12 +8287,12 @@ mod entorno_wiring_tests {
 
         let sin_licencia = dir.join("sin-licencia.json");
         std::fs::write(&sin_licencia, SIN_TASA).unwrap();
-        let decl = entorno_leer_declaracion(&sin_licencia).unwrap();
+        let decl = read_environment_declaration(&sin_licencia).unwrap();
         assert!(decl.source.license.is_none());
 
         let esquema = dir.join("esquema.json");
         std::fs::write(&esquema, SIN_TASA.replace("v1", "v9")).unwrap();
-        assert!(entorno_leer_declaracion(&esquema).is_err());
+        assert!(read_environment_declaration(&esquema).is_err());
 
         let desconocido = dir.join("desconocido.json");
         std::fs::write(
@@ -8212,11 +8303,11 @@ mod entorno_wiring_tests {
             ),
         )
         .unwrap();
-        assert!(entorno_leer_declaracion(&desconocido).is_err());
+        assert!(read_environment_declaration(&desconocido).is_err());
 
         let roto = dir.join("roto.json");
         std::fs::write(&roto, "{no json").unwrap();
-        assert!(entorno_leer_declaracion(&roto).is_err());
+        assert!(read_environment_declaration(&roto).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -8237,7 +8328,7 @@ mod entorno_wiring_tests {
                     "output_frames": 1}}"#,
         );
         assert!(
-            entorno_correspondencia(
+            environment_correspondence(
                 &decl,
                 (24, 1),
                 Path::new("f.mp4"),
@@ -8256,7 +8347,7 @@ mod entorno_wiring_tests {
                     "entries": [{"output_frame": 0, "source_frame": 0,
                                   "mask_frame": 0, "background_frame": 0}]}}"#,
         );
-        let tabla = entorno_correspondencia(
+        let tabla = environment_correspondence(
             &decl,
             (24, 1),
             Path::new("f.mp4"),
@@ -8270,7 +8361,7 @@ mod entorno_wiring_tests {
 
         let decl = declaracion(SIN_TASA);
         assert!(
-            entorno_correspondencia(
+            environment_correspondence(
                 &decl,
                 (24, 1),
                 Path::new("f.mp4"),
@@ -8306,10 +8397,10 @@ mod limites_tests {
             .expect("leer el ejemplo de Puerto")
     }
 
-    // El `Box` es la forma de los errores que devuelve `cargar_brief`.
+    // El `Box` es la forma de los errores que devuelve `load_brief`.
     #[allow(clippy::borrowed_box)]
     fn codigo_de(err: &Box<dyn Error>) -> &'static str {
-        err.downcast_ref::<EntradaError>()
+        err.downcast_ref::<InputError>()
             .expect("error de entrada estructurado")
             .code
     }
@@ -8319,12 +8410,12 @@ mod limites_tests {
         // El contenido no es JSON válido: si se parseara antes de
         // acotar, el código sería `invalid_input`. El tope de prueba
         // es minúsculo para no fabricar 16 MiB en la suite; la ruta
-        // de producción pasa por el mismo `leer_bytes_acotado`.
+        // de producción pasa por el mismo `read_bytes_bounded`.
         let ruta = temporal(
             "grande",
             "esto no es JSON y ocupa más que el límite de prueba",
         );
-        let err = leer_json_acotado::<serde_json::Value>(&ruta, 8).unwrap_err();
+        let err = read_json_bounded::<serde_json::Value>(&ruta, 8).unwrap_err();
         assert_eq!(err.code, INPUT_TOO_LARGE);
         assert_ne!(err.code, INVALID_INPUT);
         assert!(err.message.contains("bytes"), "{err}");
@@ -8337,10 +8428,10 @@ mod limites_tests {
         b.frames = 240;
         b.candidate_ends_cm = vec![550; 24];
         // 240 × 24 = 5760 = MAX_SAMPLES: dentro del presupuesto.
-        assert!(presupuesto_muestras(&b).is_ok());
+        assert!(budget_samples_check(&b).is_ok());
         b.candidate_ends_cm = vec![550; 25];
         // 240 × 25 = 6000 > 5760: fuera, con su código estable.
-        let err = presupuesto_muestras(&b).unwrap_err();
+        let err = budget_samples_check(&b).unwrap_err();
         assert_eq!(err.code, SAMPLE_BUDGET_EXCEEDED);
         assert!(err.message.contains("6000"), "{err}");
         assert!(err.message.contains("5760"), "{err}");
@@ -8350,7 +8441,7 @@ mod limites_tests {
     fn entrada_presupuesto_y_restricciones_se_distinguen() {
         // Entrada: JSON roto (ni siquiera deserializa).
         let rota = temporal("rota", "{\"version\":");
-        let err_entrada = cargar_brief(&rota).unwrap_err();
+        let err_entrada = load_brief(&rota).unwrap_err();
         assert_eq!(codigo_de(&err_entrada), INVALID_INPUT);
 
         // Presupuesto: deserializa, pero exige 6000 muestras > 5760.
@@ -8358,7 +8449,7 @@ mod limites_tests {
         b.frames = 240;
         b.candidate_ends_cm = vec![550; 25];
         let sobre = temporal("sobre", &serde_json::to_string(&b).unwrap());
-        let err_presupuesto = cargar_brief(&sobre).unwrap_err();
+        let err_presupuesto = load_brief(&sobre).unwrap_err();
         assert_eq!(codigo_de(&err_presupuesto), SAMPLE_BUDGET_EXCEEDED);
 
         // Restricciones: cabe en el presupuesto (120 × 11) pero la
@@ -8366,7 +8457,7 @@ mod limites_tests {
         let mut b = puerto();
         b.fps = 0;
         let restringida = temporal("restringida", &serde_json::to_string(&b).unwrap());
-        let err_restricciones = cargar_brief(&restringida).unwrap_err();
+        let err_restricciones = load_brief(&restringida).unwrap_err();
         assert_eq!(codigo_de(&err_restricciones), CONSTRAINT_VIOLATION);
 
         // Los tres códigos son distintos y viajan en la forma
@@ -8381,7 +8472,7 @@ mod limites_tests {
             (&err_restricciones, CONSTRAINT_VIOLATION),
         ] {
             let estructura = err
-                .downcast_ref::<EntradaError>()
+                .downcast_ref::<InputError>()
                 .expect("error de entrada estructurado");
             let valor = serde_json::to_value(estructura).unwrap();
             assert_eq!(valor["error"]["code"], esperado);
