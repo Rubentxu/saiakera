@@ -6,726 +6,1293 @@
   "hidden_max_pct": 0.0,
   "reveal_min_pct": 90.58127018299247,
   "reveal_min_screen_pct": 4.391718106995885,
+  "first_failure_occlusion": null,
+  "occluder": "pier",
+  "occluder_px": 559217,
   "samples": [
     {
       "frame": 0,
       "isolated_px": 10312,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10312
+      }
     },
     {
       "frame": 1,
       "isolated_px": 10322,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10322
+      }
     },
     {
       "frame": 2,
       "isolated_px": 10316,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10316
+      }
     },
     {
       "frame": 3,
       "isolated_px": 10306,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10306
+      }
     },
     {
       "frame": 4,
       "isolated_px": 10320,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10320
+      }
     },
     {
       "frame": 5,
       "isolated_px": 10320,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10320
+      }
     },
     {
       "frame": 6,
       "isolated_px": 10322,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10322
+      }
     },
     {
       "frame": 7,
       "isolated_px": 10320,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10320
+      }
     },
     {
       "frame": 8,
       "isolated_px": 10320,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10320
+      }
     },
     {
       "frame": 9,
       "isolated_px": 10310,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10310
+      }
     },
     {
       "frame": 10,
       "isolated_px": 10306,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10306
+      }
     },
     {
       "frame": 11,
       "isolated_px": 10318,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10318
+      }
     },
     {
       "frame": 12,
       "isolated_px": 10322,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10322
+      }
     },
     {
       "frame": 13,
       "isolated_px": 10316,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10316
+      }
     },
     {
       "frame": 14,
       "isolated_px": 10314,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10314
+      }
     },
     {
       "frame": 15,
       "isolated_px": 10314,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10314
+      }
     },
     {
       "frame": 16,
       "isolated_px": 10320,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10320
+      }
     },
     {
       "frame": 17,
       "isolated_px": 10316,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10316
+      }
     },
     {
       "frame": 18,
       "isolated_px": 10306,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10306
+      }
     },
     {
       "frame": 19,
       "isolated_px": 10304,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10304
+      }
     },
     {
       "frame": 20,
       "isolated_px": 10310,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10310
+      }
     },
     {
       "frame": 21,
       "isolated_px": 10290,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10290
+      }
     },
     {
       "frame": 22,
       "isolated_px": 10310,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10310
+      }
     },
     {
       "frame": 23,
       "isolated_px": 10282,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10282
+      }
     },
     {
       "frame": 24,
       "isolated_px": 10298,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10298
+      }
     },
     {
       "frame": 25,
       "isolated_px": 10292,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10292
+      }
     },
     {
       "frame": 26,
       "isolated_px": 10288,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10288
+      }
     },
     {
       "frame": 27,
       "isolated_px": 10284,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10284
+      }
     },
     {
       "frame": 28,
       "isolated_px": 10266,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10266
+      }
     },
     {
       "frame": 29,
       "isolated_px": 10268,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10268
+      }
     },
     {
       "frame": 30,
       "isolated_px": 10264,
       "visible_px": 0,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "covered",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10264
+      }
     },
     {
       "frame": 31,
       "isolated_px": 10264,
       "visible_px": 78,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10186
+      }
     },
     {
       "frame": 32,
       "isolated_px": 10252,
       "visible_px": 196,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 10056
+      }
     },
     {
       "frame": 33,
       "isolated_px": 10236,
       "visible_px": 320,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 9916
+      }
     },
     {
       "frame": 34,
       "isolated_px": 10236,
       "visible_px": 509,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 9727
+      }
     },
     {
       "frame": 35,
       "isolated_px": 10224,
       "visible_px": 647,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 9577
+      }
     },
     {
       "frame": 36,
       "isolated_px": 10200,
       "visible_px": 793,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 9407
+      }
     },
     {
       "frame": 37,
       "isolated_px": 10194,
       "visible_px": 948,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 465,
+        "px": 9246
+      }
     },
     {
       "frame": 38,
       "isolated_px": 10188,
       "visible_px": 1113,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 466,
+        "px": 9075
+      }
     },
     {
       "frame": 39,
       "isolated_px": 10160,
       "visible_px": 1368,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 466,
+        "px": 8792
+      }
     },
     {
       "frame": 40,
       "isolated_px": 10146,
       "visible_px": 1547,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 466,
+        "px": 8599
+      }
     },
     {
       "frame": 41,
       "isolated_px": 10133,
       "visible_px": 1731,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 467,
+        "px": 8402
+      }
     },
     {
       "frame": 42,
       "isolated_px": 10118,
       "visible_px": 1919,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 467,
+        "px": 8199
+      }
     },
     {
       "frame": 43,
       "isolated_px": 10094,
       "visible_px": 2206,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 468,
+        "px": 7888
+      }
     },
     {
       "frame": 44,
       "isolated_px": 10090,
       "visible_px": 2410,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 469,
+        "px": 7680
+      }
     },
     {
       "frame": 45,
       "isolated_px": 10074,
       "visible_px": 2610,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 469,
+        "px": 7464
+      }
     },
     {
       "frame": 46,
       "isolated_px": 10036,
       "visible_px": 2912,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 470,
+        "px": 7124
+      }
     },
     {
       "frame": 47,
       "isolated_px": 10022,
       "visible_px": 3119,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 471,
+        "px": 6903
+      }
     },
     {
       "frame": 48,
       "isolated_px": 10008,
       "visible_px": 3330,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 472,
+        "px": 6678
+      }
     },
     {
       "frame": 49,
       "isolated_px": 9972,
       "visible_px": 3646,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 473,
+        "px": 6326
+      }
     },
     {
       "frame": 50,
       "isolated_px": 9960,
       "visible_px": 3858,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 474,
+        "px": 6102
+      }
     },
     {
       "frame": 51,
       "isolated_px": 9936,
       "visible_px": 4072,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 476,
+        "px": 5864
+      }
     },
     {
       "frame": 52,
       "isolated_px": 9902,
       "visible_px": 4388,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 477,
+        "px": 5514
+      }
     },
     {
       "frame": 53,
       "isolated_px": 9892,
       "visible_px": 4610,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 479,
+        "px": 5282
+      }
     },
     {
       "frame": 54,
       "isolated_px": 9856,
       "visible_px": 4816,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 480,
+        "px": 5040
+      }
     },
     {
       "frame": 55,
       "isolated_px": 9828,
       "visible_px": 5138,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 482,
+        "px": 4690
+      }
     },
     {
       "frame": 56,
       "isolated_px": 9800,
       "visible_px": 5348,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 483,
+        "px": 4452
+      }
     },
     {
       "frame": 57,
       "isolated_px": 9774,
       "visible_px": 5553,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 485,
+        "px": 4221
+      }
     },
     {
       "frame": 58,
       "isolated_px": 9746,
       "visible_px": 5760,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 487,
+        "px": 3986
+      }
     },
     {
       "frame": 59,
       "isolated_px": 9714,
       "visible_px": 6071,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 489,
+        "px": 3643
+      }
     },
     {
       "frame": 60,
       "isolated_px": 9680,
       "visible_px": 6272,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 491,
+        "px": 3408
+      }
     },
     {
       "frame": 61,
       "isolated_px": 9652,
       "visible_px": 6465,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 493,
+        "px": 3187
+      }
     },
     {
       "frame": 62,
       "isolated_px": 9622,
       "visible_px": 6665,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 495,
+        "px": 2957
+      }
     },
     {
       "frame": 63,
       "isolated_px": 9588,
       "visible_px": 6955,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 497,
+        "px": 2633
+      }
     },
     {
       "frame": 64,
       "isolated_px": 9566,
       "visible_px": 7144,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 500,
+        "px": 2422
+      }
     },
     {
       "frame": 65,
       "isolated_px": 9532,
       "visible_px": 7322,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 502,
+        "px": 2210
+      }
     },
     {
       "frame": 66,
       "isolated_px": 9504,
       "visible_px": 7504,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 505,
+        "px": 2000
+      }
     },
     {
       "frame": 67,
       "isolated_px": 9472,
       "visible_px": 7671,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 509,
+        "px": 1801
+      }
     },
     {
       "frame": 68,
       "isolated_px": 9442,
       "visible_px": 7838,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 518,
+        "px": 1604
+      }
     },
     {
       "frame": 69,
       "isolated_px": 9400,
       "visible_px": 7989,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 527,
+        "px": 1411
+      }
     },
     {
       "frame": 70,
       "isolated_px": 9368,
       "visible_px": 8142,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 535,
+        "px": 1226
+      }
     },
     {
       "frame": 71,
       "isolated_px": 9324,
       "visible_px": 8279,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 546,
+        "px": 1045
+      }
     },
     {
       "frame": 72,
       "isolated_px": 9290,
       "visible_px": 8415,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 554,
+        "px": 875
+      }
     },
     {
       "frame": 73,
       "isolated_px": 9244,
       "visible_px": 8454,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 562,
+        "px": 790
+      }
     },
     {
       "frame": 74,
       "isolated_px": 9226,
       "visible_px": 8586,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 569,
+        "px": 640
+      }
     },
     {
       "frame": 75,
       "isolated_px": 9190,
       "visible_px": 8694,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 577,
+        "px": 496
+      }
     },
     {
       "frame": 76,
       "isolated_px": 9176,
       "visible_px": 8810,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 584,
+        "px": 366
+      }
     },
     {
       "frame": 77,
       "isolated_px": 9122,
       "visible_px": 8820,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 591,
+        "px": 302
+      }
     },
     {
       "frame": 78,
       "isolated_px": 9092,
       "visible_px": 8901,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 598,
+        "px": 191
+      }
     },
     {
       "frame": 79,
       "isolated_px": 9060,
       "visible_px": 8960,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 605,
+        "px": 100
+      }
     },
     {
       "frame": 80,
       "isolated_px": 9018,
       "visible_px": 8960,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "partial",
+      "occlusion": {
+        "by": "pier",
+        "depth_cm": 611,
+        "px": 58
+      }
     },
     {
       "frame": 81,
       "isolated_px": 8986,
       "visible_px": 8986,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 82,
       "isolated_px": 8938,
       "visible_px": 8938,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 83,
       "isolated_px": 8912,
       "visible_px": 8912,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 84,
       "isolated_px": 8880,
       "visible_px": 8880,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 85,
       "isolated_px": 8858,
       "visible_px": 8858,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 86,
       "isolated_px": 8826,
       "visible_px": 8826,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 87,
       "isolated_px": 8788,
       "visible_px": 8788,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 88,
       "isolated_px": 8763,
       "visible_px": 8763,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 89,
       "isolated_px": 8742,
       "visible_px": 8742,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 90,
       "isolated_px": 8694,
       "visible_px": 8694,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 91,
       "isolated_px": 8657,
       "visible_px": 8657,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 92,
       "isolated_px": 8636,
       "visible_px": 8636,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 93,
       "isolated_px": 8610,
       "visible_px": 8610,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 94,
       "isolated_px": 8580,
       "visible_px": 8580,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 95,
       "isolated_px": 8544,
       "visible_px": 8544,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 96,
       "isolated_px": 8526,
       "visible_px": 8526,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 97,
       "isolated_px": 8506,
       "visible_px": 8506,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 98,
       "isolated_px": 8476,
       "visible_px": 8476,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 99,
       "isolated_px": 8452,
       "visible_px": 8452,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 100,
       "isolated_px": 8438,
       "visible_px": 8438,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 101,
       "isolated_px": 8416,
       "visible_px": 8416,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 102,
       "isolated_px": 8391,
       "visible_px": 8391,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 103,
       "isolated_px": 8368,
       "visible_px": 8368,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 104,
       "isolated_px": 8332,
       "visible_px": 8332,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 105,
       "isolated_px": 8324,
       "visible_px": 8324,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 106,
       "isolated_px": 8305,
       "visible_px": 8305,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 107,
       "isolated_px": 8290,
       "visible_px": 8290,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 108,
       "isolated_px": 8272,
       "visible_px": 8272,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 109,
       "isolated_px": 8266,
       "visible_px": 8266,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 110,
       "isolated_px": 8252,
       "visible_px": 8252,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 111,
       "isolated_px": 8236,
       "visible_px": 8236,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 112,
       "isolated_px": 8228,
       "visible_px": 8228,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 113,
       "isolated_px": 8222,
       "visible_px": 8222,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 114,
       "isolated_px": 8220,
       "visible_px": 8220,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 115,
       "isolated_px": 8212,
       "visible_px": 8212,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 116,
       "isolated_px": 8212,
       "visible_px": 8212,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 117,
       "isolated_px": 8208,
       "visible_px": 8208,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 118,
       "isolated_px": 8214,
       "visible_px": 8214,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     },
     {
       "frame": 119,
       "isolated_px": 8196,
       "visible_px": 8196,
-      "clipped": false
+      "clipped": false,
+      "diagnostic": "clear",
+      "occlusion": null
     }
   ]
 }

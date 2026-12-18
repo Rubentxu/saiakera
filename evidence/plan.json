@@ -1,5 +1,5 @@
 {
-  "base_revision": "b1be138f28b256fa1b229da280a5344575a177fc39af4c470cadb77d3d4a92c4",
+  "base_revision": "7b8aca27d036ebc31fa073daf957c01b77558669628185eae74282be84d7e05d",
   "status": "proposed",
   "candidates": [
     {
@@ -12,7 +12,12 @@
       ],
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 14.358873350403782,
-      "reveal_min_screen_pct": 0.78125
+      "reveal_min_screen_pct": 0.78125,
+      "first_failure_occlusion": {
+        "by": "pier",
+        "depth_cm": 466,
+        "px": 8696
+      }
     },
     {
       "end_cm": 250,
@@ -24,7 +29,12 @@
       ],
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 26.93606036536934,
-      "reveal_min_screen_pct": 1.4537251371742113
+      "reveal_min_screen_pct": 1.4537251371742113,
+      "first_failure_occlusion": {
+        "by": "pier",
+        "depth_cm": 470,
+        "px": 7359
+      }
     },
     {
       "end_cm": 300,
@@ -36,7 +46,12 @@
       ],
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 39.847128633209294,
-      "reveal_min_screen_pct": 2.1229852537722906
+      "reveal_min_screen_pct": 2.1229852537722906,
+      "first_failure_occlusion": {
+        "by": "pier",
+        "depth_cm": 475,
+        "px": 5981
+      }
     },
     {
       "end_cm": 350,
@@ -48,7 +63,12 @@
       ],
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 53.41488277268094,
-      "reveal_min_screen_pct": 2.80778463648834
+      "reveal_min_screen_pct": 2.80778463648834,
+      "first_failure_occlusion": {
+        "by": "pier",
+        "depth_cm": 483,
+        "px": 4570
+      }
     },
     {
       "end_cm": 400,
@@ -60,7 +80,12 @@
       ],
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 67.02568351284175,
-      "reveal_min_screen_pct": 3.467935528120713
+      "reveal_min_screen_pct": 3.467935528120713,
+      "first_failure_occlusion": {
+        "by": "pier",
+        "depth_cm": 493,
+        "px": 3184
+      }
     },
     {
       "end_cm": 450,
@@ -72,7 +97,12 @@
       ],
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 78.94903117101937,
-      "reveal_min_screen_pct": 4.0171682098765435
+      "reveal_min_screen_pct": 4.0171682098765435,
+      "first_failure_occlusion": {
+        "by": "pier",
+        "depth_cm": 505,
+        "px": 1999
+      }
     },
     {
       "end_cm": 500,
@@ -84,7 +114,12 @@
       ],
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 88.78865979381443,
-      "reveal_min_screen_pct": 4.415294924554184
+      "reveal_min_screen_pct": 4.415294924554184,
+      "first_failure_occlusion": {
+        "by": "pier",
+        "depth_cm": 549,
+        "px": 1044
+      }
     },
     {
       "end_cm": 550,
@@ -93,7 +128,8 @@
       "first_failure": null,
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 96.69728783902012,
-      "reveal_min_screen_pct": 4.235253772290809
+      "reveal_min_screen_pct": 4.235253772290809,
+      "first_failure_occlusion": null
     },
     {
       "end_cm": 600,
@@ -102,7 +138,8 @@
       "first_failure": null,
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 100.0,
-      "reveal_min_screen_pct": 4.051997599451303
+      "reveal_min_screen_pct": 4.051997599451303,
+      "first_failure_occlusion": null
     },
     {
       "end_cm": 650,
@@ -111,7 +148,8 @@
       "first_failure": null,
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 100.0,
-      "reveal_min_screen_pct": 3.874099794238683
+      "reveal_min_screen_pct": 3.874099794238683,
+      "first_failure_occlusion": null
     },
     {
       "end_cm": 700,
@@ -120,7 +158,8 @@
       "first_failure": null,
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 100.0,
-      "reveal_min_screen_pct": 3.6972736625514404
+      "reveal_min_screen_pct": 3.6972736625514404,
+      "first_failure_occlusion": null
     },
     {
       "end_cm": 800,
@@ -129,13 +168,14 @@
       "first_failure": null,
       "hidden_max_pct": 0.0,
       "reveal_min_pct": 100.0,
-      "reveal_min_screen_pct": 3.3575531550068587
+      "reveal_min_screen_pct": 3.3575531550068587,
+      "first_failure_occlusion": null
     }
   ],
   "patch": {
     "op": "set_camera_end",
     "shot": "puerto-01",
-    "base_revision": "b1be138f28b256fa1b229da280a5344575a177fc39af4c470cadb77d3d4a92c4",
+    "base_revision": "7b8aca27d036ebc31fa073daf957c01b77558669628185eae74282be84d7e05d",
     "end_cm": 550
   }
 }

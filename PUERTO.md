@@ -2,11 +2,11 @@
 
 Prototipo independiente en Rust. Un agente externo puede examinar un plano, pedir una propuesta restringida, verificarla y ver el fotograma crítico. El planificador realiza una búsqueda exhaustiva acotada. No hay un modelo de IA embebido ni llamadas a servicios. La construcción inicial con Cargo necesita las dependencias de crates.io o una caché local.
 
-**Para empezar sin compilar**, abre [la toma propuesta](evidence/guide.mp4) o compara el fotograma 72 en [la toma original](evidence/before.jpg), [la alternativa que falla por un fotograma](evidence/near.jpg) y [la propuesta](evidence/after.jpg). El [documento de arquitectura](backlog/docs/doc-001%20-%20De-una-nota-de-direcci%C3%B3n-a-una-toma-verificable.md) separa las funciones implementadas de la propuesta de producto.
+**Para empezar sin compilar**, abre [la toma propuesta](evidence/guide.mp4) o compara el fotograma 72 en [la toma original](evidence/before.jpg), [la alternativa que falla por un fotograma](evidence/near.jpg) y [la propuesta](evidence/after.jpg). La propuesta de producto y su evidencia completa se leen en el tablero del Home Repo privado del workspace (`saiakera-home`, documento `doc-001`), que separa las funciones implementadas de lo propuesto.
 
 ## Ejecutar
 
-Se ha comprobado con Rust 1.96.0 en Linux x86_64. Desde la raíz descomprimida, en un terminal Bash con Cargo instalado y el directorio de compilación por defecto, ejecuta lo siguiente.
+Se ha comprobado con Rust 1.99.0 en Linux x86_64. Desde la raíz descomprimida, en un terminal Bash con Cargo instalado y el directorio de compilación por defecto, ejecuta lo siguiente.
 
 ```bash
 cargo test --release --locked
@@ -17,7 +17,7 @@ bin=./target/release/saiakera
 "$bin" lab examples/puerto.json ensayo.html
 ```
 
-Abre el informe local con JavaScript activado. El visor se genera en una ruta nueva e incorpora todas las imágenes. El modo de comparación requiere una cámara original que falle y una propuesta válida. El ejemplo se ejecuta en CPU y no necesita navegador para calcular las mediciones.
+Abre el informe local con JavaScript activado. El visor se genera en una ruta nueva e incorpora todas las imágenes. Ya no exige una cámara original que falle ni una propuesta válida: si la toma original cumple, abre una vista de conservación sin inventar una segunda cámara ni un parche; si la búsqueda se agota, muestra las alternativas fallidas y explica que la lista se agotó sin relajar ninguna regla. El ejemplo se ejecuta en CPU y no necesita navegador para calcular las mediciones.
 
 ## Contrato de CLI
 
@@ -57,6 +57,7 @@ bin=./target/release/saiakera
 - `puerto.json` contiene la prueba base. Verifica los 120 fotogramas de las doce variantes, incluida la original. Elige el menor desplazamiento absoluto respecto al final original y desempata por el menor valor en centímetros.
 - `fine.json` permite extremos entre 500 y 520 cm en pasos de 1 cm, más el original. Mantiene el plazo. La cámara válida más próxima de este conjunto termina a 506 cm.
 - `late.json` es otra decisión editorial. Permite mostrar la sonda desde F73 en vez de F72. Sirve un recorrido de 500 cm. Las tres revisiones son incompatibles por diseño.
+- `valida.json`, `agotada.json` y `temprana.json` son escenas de ensayo del visor: una toma que ya cumple todas las reglas, una búsqueda agotada por el mínimo de pantalla al 100 % y una toma que falla antes de su plazo de revelación.
 - `evidence/` incluye los informes generados, el esquema, mediciones, tres JPEG y un MP4 sin audio. El visor se genera con `lab`.
 
 Para generar un parche nuevo con jq y exportar la guía de este ejemplo con FFmpeg, usa la frecuencia declarada en la escena.
@@ -78,6 +79,6 @@ scene=examples/puerto.json
 
 ## Alcance
 
-La geometría está definida en Rust para esta escena. El JSON modifica duración, frecuencia, límites y candidatos. No admite todavía actores arbitrarios, edición multipista, interpretación directa de texto, GPU, gestión de créditos, MCP o generación externa. El análisis compara rayos contra una esfera y un pilar opaco con orden espacial conocido. No evalúa oclusiones de geometría genérica, reflejos ni intención artística.
+La geometría está definida en Rust para esta escena. El JSON modifica duración, frecuencia, límites y candidatos. No admite todavía actores arbitrarios, edición multipista, interpretación directa de texto, GPU, gestión de créditos, MCP o generación externa. El análisis compara rayos contra una esfera y un pilar opaco; en cada rayo manda el objeto más cercano bajo una convención de empate explícita, y el informe nombra el obstáculo y su profundidad. No evalúa oclusiones de geometría genérica, reflejos ni intención artística.
 
-Se han probado nueve casos con `cargo test --release --locked` y se ha ejecutado Clippy con advertencias tratadas como errores. El test de barrido completo se omite en modo debug. La reproducibilidad bit a bit entre arquitecturas distintas queda fuera del alcance.
+Se han probado veintidós casos con `cargo test --release --locked` y se ha ejecutado Clippy con advertencias tratadas como errores. El test de barrido completo se omite en modo debug. La reproducibilidad bit a bit entre arquitecturas distintas queda fuera del alcance.

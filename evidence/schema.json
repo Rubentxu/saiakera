@@ -88,6 +88,218 @@
     "title": "Brief",
     "type": "object"
   },
+  "diagnose": {
+    "$defs": {
+      "FrameReport": {
+        "description": "Veredicto de un fotograma.",
+        "properties": {
+          "clipped": {
+            "description": "Si la sonda toca el borde del encuadre.",
+            "type": "boolean"
+          },
+          "frame": {
+            "description": "Número de fotograma, contando desde cero.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "image_ref": {
+            "$ref": "#/$defs/ImageRef",
+            "description": "Referencia recuperable a la imagen del fotograma."
+          },
+          "isolated_px": {
+            "description": "Píxeles de la sonda dentro del plano.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "min_visible_pct": {
+            "description": "Mínimo de visibilidad exigido para la revelación.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "description": "Motivo del fallo, o null si el fotograma cumple las reglas.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "threshold_pct": {
+            "description": "Umbral incumplido, si el fotograma falla.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "visible_pct": {
+            "description": "Porcentaje visible sobre el área aislada.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "visible_px": {
+            "description": "Píxeles de la sonda que se ven.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "frame",
+          "isolated_px",
+          "visible_px",
+          "clipped",
+          "min_visible_pct",
+          "image_ref"
+        ],
+        "type": "object"
+      },
+      "ImageRef": {
+        "description": "Referencia recuperable a la imagen de un fotograma.",
+        "properties": {
+          "args": {
+            "description": "Argumentos del comando, en orden.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "command": {
+            "description": "Comando de la CLI que devuelve la imagen.",
+            "type": "string"
+          },
+          "hint": {
+            "description": "Comando completo, para quien prefiera leerlo.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "command",
+          "args",
+          "hint"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Respuesta compacta del diagnóstico.",
+    "properties": {
+      "base_revision": {
+        "description": "Revisión de la escena y del planificador.",
+        "type": "string"
+      },
+      "end_cm": {
+        "description": "Final de cámara evaluado, en centímetros.",
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "failed_frames": {
+        "description": "Fotogramas que incumplen alguna regla.",
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "first_failure": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/FrameReport"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Primer fotograma que incumple, si existe."
+      },
+      "frame": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/FrameReport"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Fotograma consultado, si el cliente lo pidió."
+      },
+      "passed": {
+        "description": "Si la toma cumple todas las reglas.",
+        "type": "boolean"
+      },
+      "schema": {
+        "description": "Identificador del esquema de la respuesta.",
+        "type": "string"
+      },
+      "shot": {
+        "description": "Identificador de plano declarado en la escena.",
+        "type": "string"
+      },
+      "source": {
+        "description": "Origen del final evaluado: `scene` o `patch`.",
+        "type": "string"
+      },
+      "subject": {
+        "description": "Sujeto del diagnóstico: el plano, o el nombre recibido.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "schema",
+      "base_revision",
+      "subject",
+      "shot",
+      "end_cm",
+      "source",
+      "passed",
+      "failed_frames"
+    ],
+    "title": "Report",
+    "type": "object"
+  },
+  "diagnose_error": {
+    "$defs": {
+      "ErrorDetail": {
+        "description": "Código estable y detalle legible del error.",
+        "properties": {
+          "code": {
+            "description": "Código estable, legible sin interpretar texto humano.",
+            "type": "string"
+          },
+          "message": {
+            "description": "Explicación para la persona que lee el error.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Cuerpo del error de diagnóstico.",
+    "properties": {
+      "error": {
+        "$ref": "#/$defs/ErrorDetail",
+        "description": "Código estable y detalle legible."
+      }
+    },
+    "required": [
+      "error"
+    ],
+    "title": "ErrorResponse",
+    "type": "object"
+  },
   "patch": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "oneOf": [
