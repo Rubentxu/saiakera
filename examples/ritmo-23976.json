@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "film": "ritmo-23976",
+  "fps": 24,
+  "frame_rate": { "numerator": 24000, "denominator": 1001 },
+  "subject": "probe",
+  "shots": [
+    { "id": "L1", "start": 0, "end": 24001, "world_origin": 0, "camera_end_cm": 0 }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "film": "el-paso",
+  "fps": 24,
+  "subject": "probe",
+  "shots": [
+    { "id": "S01", "start": 0, "end": 72, "world_origin": 0, "camera_end_cm": 0 },
+    { "id": "S02", "start": 72, "end": 144, "world_origin": 72, "camera_end_cm": 0 },
+    { "id": "S03", "start": 144, "end": 192, "world_origin": 144, "camera_end_cm": 0 },
+    { "id": "S04", "start": 192, "end": 288, "world_origin": 192, "camera_end_cm": 0 },
+    { "id": "S05", "start": 288, "end": 360, "world_origin": 288, "camera_end_cm": 0 },
+    { "id": "S06", "start": 360, "end": 432, "world_origin": 360, "camera_end_cm": 0 },
+    { "id": "S07", "start": 432, "end": 480, "world_origin": 432, "camera_end_cm": 0 },
+    { "id": "S08", "start": 480, "end": 576, "world_origin": 480, "camera_end_cm": 0 },
+    { "id": "S09", "start": 576, "end": 648, "world_origin": 576, "camera_end_cm": 0 },
+    { "id": "S10", "start": 648, "end": 720, "world_origin": 648, "camera_end_cm": 0 },
+    { "id": "S11", "start": 720, "end": 816, "world_origin": 720, "camera_end_cm": 0 },
+    { "id": "S12", "start": 816, "end": 888, "world_origin": 816, "camera_end_cm": 0 },
+    { "id": "S13", "start": 888, "end": 960, "world_origin": 888, "camera_end_cm": 0 }
+  ]
+}

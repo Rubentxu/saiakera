@@ -98,13 +98,61 @@ impl Sample {
         matches!(self.nearest(), Some((Surface::Drone, _)))
     }
 }
+/// Índice de fotograma aceptado por la vista. La superficie v1 de la
+/// escena (`Brief`) sigue en `u16`; el montaje y el reloj trabajan en
+/// `u32` y comparten este constructor sin cambiar sus llamadas.
+pub trait FrameIndex {
+    fn frame_index(self) -> u32;
+}
+impl FrameIndex for u16 {
+    fn frame_index(self) -> u32 {
+        u32::from(self)
+    }
+}
+impl FrameIndex for u32 {
+    fn frame_index(self) -> u32 {
+        self
+    }
+}
+impl FrameIndex for usize {
+    fn frame_index(self) -> u32 {
+        u32::try_from(self).unwrap_or(u32::MAX)
+    }
+}
 impl View {
     pub fn new(frame: u16, count: u16, fps: u16, end_cm: u16) -> Self {
         Self::with_layout(frame, count, fps, end_cm, Layout::puerto())
     }
-    pub fn with_layout(frame: u16, count: u16, fps: u16, end_cm: u16, layout: Layout) -> Self {
-        let u = frame as f32 / (count - 1) as f32;
-        let seconds = frame as f32 / fps as f32;
+    pub fn with_layout(
+        frame: impl FrameIndex,
+        count: impl FrameIndex,
+        fps: u16,
+        end_cm: u16,
+        layout: Layout,
+    ) -> Self {
+        let frame = frame.frame_index();
+        Self::build(
+            frame,
+            count.frame_index(),
+            frame as f32 / fps as f32,
+            end_cm,
+            layout,
+        )
+    }
+    /// Vista con el instante ya resuelto al reloj exacto declarado por
+    /// el montaje: los segundos llegan reducidos de la fracción de
+    /// fotograma, sin pasar por la tasa entera de la superficie v1.
+    pub fn with_layout_clock(
+        frame: u32,
+        count: u32,
+        seconds: f32,
+        end_cm: u16,
+        layout: Layout,
+    ) -> Self {
+        Self::build(frame, count, seconds, end_cm, layout)
+    }
+    fn build(frame: u32, count: u32, seconds: f32, end_cm: u16, layout: Layout) -> Self {
+        let u = frame as f32 / count.saturating_sub(1) as f32;
         let x = end_cm as f32 * 0.01 * u * u * (3.0 - 2.0 * u);
         let eye = vec3(x, 2.0 + 0.55 * u, 8.0);
         let drone = layout.drone + vec3(0., 0.12 * (seconds * 2.7).sin(), 0.);

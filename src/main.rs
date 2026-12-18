@@ -1,5 +1,9 @@
 mod diagnose;
 mod film;
+// `guide` conserva las conversiones `u32::from(...)` de la superficie
+// u16 anterior; con los índices del montaje en u32 son identidad, pero
+// el módulo congelado no se toca en esta ola.
+#[allow(clippy::useless_conversion)]
 mod guide;
 mod lab;
 mod modulos;

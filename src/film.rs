@@ -54,6 +54,16 @@ pub const INVALID_PATCH: &str = "invalid_patch";
 /// ni el reloj (intervalo u origen en el mundo), ni las reglas, los
 /// acontecimientos o la regla de continuidad se pueden tocar por un parche.
 pub const AUTHORIZED_PROPERTY: &str = "camera_end_cm";
+/// La tasa de fotogramas declarada es nula o está fuera de presupuesto.
+pub const INVALID_FRAME_RATE: &str = "invalid_frame_rate";
+/// Un rango supera el presupuesto de fotogramas antes de reservar recursos.
+pub const FRAME_BUDGET_EXCEEDED: &str = "frame_budget_exceeded";
+/// Presupuesto de fotogramas del montaje completo.
+pub const MAX_FRAMES: u32 = 1_000_000;
+/// Presupuesto de planos del montaje.
+pub const MAX_SHOTS: usize = 64;
+/// Presupuesto de cada componente de la tasa racional.
+pub const MAX_RATE_COMPONENT: u32 = 1_000_000;
 
 fn default_subject() -> String {
     PROBE_SUBJECT.to_string()
@@ -61,6 +71,65 @@ fn default_subject() -> String {
 
 fn default_min_displacement_px() -> f32 {
     CUT_DISPLACEMENT_THRESHOLD_PX
+}
+
+fn is_zero(value: &u16) -> bool {
+    *value == 0
+}
+
+/// Máximo común divisor por Euclides, para reducir fracciones exactas.
+fn gcd(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+/// Tasa de fotogramas racional exacta, en fotogramas por segundo.
+///
+/// Es la superficie nueva de reloj: `24000/1001` se guarda y se lee sin
+/// pasar por un entero ni por un flotante. El `fps` entero de v1 sigue
+/// declarando la aproximación entera para las superficies que aún lo
+/// consumen (`guide`, la vista de escena); cuando `frame_rate` está
+/// presente, manda en todos los tiempos del montaje.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FrameRate {
+    pub numerator: u32,
+    pub denominator: u32,
+}
+impl FrameRate {
+    /// Segundos exactos que ocupa `frame` fotogramas a esta tasa,
+    /// reducidos a fracción. Sin flotantes: el producto cabe en `u128`
+    /// para todo fotograma `u64` y componentes dentro de presupuesto.
+    pub fn time_at(self, frame: u64) -> TimeFraction {
+        let num = u128::from(self.denominator) * u128::from(frame);
+        let den = u64::from(self.numerator.max(1));
+        let g = gcd(num, u128::from(den));
+        let g = if g == 0 { 1 } else { g };
+        TimeFraction {
+            numerator: num / g,
+            denominator: (u128::from(den) / g) as u64,
+        }
+    }
+}
+
+/// Instante exacto en segundos, como fracción reducida `numerador /
+/// denominador`. El inicio del fotograma `n` es `n` veces el periodo:
+/// a `24000/1001`, el fotograma 24000 empieza en `1001/1` segundos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct TimeFraction {
+    pub numerator: u128,
+    pub denominator: u64,
+}
+impl TimeFraction {
+    /// Valor en segundos como flotante, para el campo heredado de v1
+    /// y para alimentar la vista; nunca para comprobar tiempos.
+    pub fn to_f64(self) -> f64 {
+        self.numerator as f64 / self.denominator.max(1) as f64
+    }
 }
 
 /// Error de la película con código estable para el cliente.
@@ -113,8 +182,18 @@ pub struct Film {
     pub version: u8,
     /// Identificador de la película.
     pub film: String,
-    /// Fotogramas por segundo del montaje.
+    /// Fotogramas por segundo del montaje, superficie v1.
+    ///
+    /// Las entradas actuales lo declaran entero y siguen siendo
+    /// válidas tal cual. Una entrada con `frame_rate` puede omitirlo
+    /// (vale 0 y no se serializa) o declarar la aproximación entera
+    /// que las superficies v1 (`guide`, vista) siguen consumiendo; en
+    /// ese caso la tasa racional manda en los tiempos del montaje.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub fps: u16,
+    /// Tasa de fotogramas racional exacta, si se declara.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_rate: Option<FrameRate>,
     /// Planos del montaje, en orden de salida.
     pub shots: Vec<Shot>,
     /// Sujeto estable de las reglas y los eventos. En Puerto, la sonda.
@@ -210,9 +289,9 @@ pub struct Shot {
     /// Identificador único del plano.
     pub id: String,
     /// Primer fotograma del plano en el montaje.
-    pub start: u16,
+    pub start: u32,
     /// Último fotograma del plano en el montaje, exclusivo.
-    pub end: u16,
+    pub end: u32,
     /// Fotograma del mundo en el que arranca el plano.
     pub world_origin: u32,
     /// Recorrido final de la cámara del plano, en centímetros.
@@ -269,14 +348,20 @@ pub struct FrameQuery {
     pub schema: &'static str,
     /// Identificador de la película.
     pub film: String,
-    /// Fotogramas por segundo del montaje.
+    /// Fotogramas por segundo del montaje, superficie v1.
     pub fps: u16,
+    /// Tasa racional efectiva del montaje.
+    pub frame_rate: FrameRate,
     /// Plano al que pertenece el fotograma.
     pub shot: String,
     /// Fotograma dentro del plano.
-    pub local_frame: u16,
+    pub local_frame: u32,
     /// Fotograma del mundo.
     pub world_frame: u32,
+    /// Instante exacto de inicio del fotograma en el montaje.
+    pub montage_time: TimeFraction,
+    /// Instante exacto del mundo correspondiente a este fotograma.
+    pub world_time_fraction: TimeFraction,
     /// Tiempo del mundo, en segundos.
     pub world_time: f64,
     /// Recorrido final de la cámara del plano, en centímetros.
@@ -298,11 +383,15 @@ pub struct FrameQuery {
 pub struct ShotInfo {
     pub id: String,
     /// Primer fotograma del plano en el montaje.
-    pub start: u16,
+    pub start: u32,
     /// Último fotograma del plano en el montaje, exclusivo.
-    pub end: u16,
+    pub end: u32,
     /// Fotogramas del plano.
-    pub frames: u16,
+    pub frames: u32,
+    /// Instante exacto de inicio del plano en el montaje.
+    pub start_time: TimeFraction,
+    /// Instante exacto de fin del plano en el montaje, exclusivo.
+    pub end_time: TimeFraction,
     /// Fotograma del mundo en el que arranca el plano.
     pub world_origin: u32,
     /// Fotograma del mundo en el que termina el plano, exclusivo.
@@ -310,15 +399,17 @@ pub struct ShotInfo {
     /// Recorrido final de la cámara del plano, en centímetros.
     pub camera_end_cm: u16,
 }
-impl From<&Shot> for ShotInfo {
-    fn from(s: &Shot) -> Self {
+impl ShotInfo {
+    fn from_shot(s: &Shot, rate: FrameRate) -> Self {
         Self {
             id: s.id.clone(),
             start: s.start,
             end: s.end,
             frames: s.end - s.start,
+            start_time: rate.time_at(u64::from(s.start)),
+            end_time: rate.time_at(u64::from(s.end)),
             world_origin: s.world_origin,
-            world_end: s.world_origin + u32::from(s.end - s.start),
+            world_end: s.world_origin + (s.end - s.start),
             camera_end_cm: s.camera_end_cm,
         }
     }
@@ -346,7 +437,7 @@ pub struct FailurePoint {
     /// Plano del fotograma.
     pub shot: String,
     /// Fotograma dentro del plano.
-    pub local_frame: u16,
+    pub local_frame: u32,
     /// Fotograma del mundo.
     pub world_frame: u32,
     /// Motivo del incumplimiento.
@@ -361,7 +452,7 @@ pub struct RevealStart {
     /// Plano que entra en la revelación.
     pub shot: String,
     /// Fotograma dentro del plano.
-    pub local_frame: u16,
+    pub local_frame: u32,
     /// Fotograma del mundo.
     pub world_frame: u32,
 }
@@ -403,7 +494,7 @@ pub struct ResolvedEvent {
     /// Plano al que pertenece el instante.
     pub shot: String,
     /// Fotograma dentro del plano (instante local).
-    pub local_frame: u16,
+    pub local_frame: u32,
     /// Fotograma del mundo.
     pub world_frame: u32,
     /// Plano declarado como acotación, si existe.
@@ -421,10 +512,14 @@ pub struct FilmReport {
     pub schema: &'static str,
     /// Identificador de la película.
     pub film: String,
-    /// Fotogramas por segundo del montaje.
+    /// Fotogramas por segundo del montaje, superficie v1.
     pub fps: u16,
+    /// Tasa racional efectiva del montaje.
+    pub frame_rate: FrameRate,
     /// Fotogramas del montaje.
     pub frames: u32,
+    /// Duración exacta del montaje, en segundos fraccionarios.
+    pub duration: TimeFraction,
     /// Planos del montaje, en orden de salida.
     pub shots: Vec<ShotInfo>,
     /// Cortes entre planos, con la consulta de sus dos lados.
@@ -450,7 +545,7 @@ pub struct Placement {
     /// Plano al que pertenece el fotograma.
     pub shot: Shot,
     /// Fotograma dentro del plano.
-    pub local_frame: u16,
+    pub local_frame: u32,
     /// Fotograma del mundo.
     pub world_frame: u32,
 }
@@ -460,7 +555,7 @@ pub struct Placement {
 struct Instant {
     montage_frame: u32,
     shot: String,
-    local_frame: u16,
+    local_frame: u32,
     world_frame: u32,
 }
 
@@ -474,6 +569,33 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl Film {
+    /// Tasa efectiva del montaje: la racional declarada o, en su
+    /// defecto, el `fps` entero de v1 como fracción sobre 1.
+    pub fn rate(&self) -> FrameRate {
+        self.frame_rate.unwrap_or(FrameRate {
+            numerator: u32::from(self.fps.max(1)),
+            denominator: 1,
+        })
+    }
+
+    /// Instante exacto de inicio del fotograma de montaje `frame`, en
+    /// segundos fraccionarios reducidos. Acepta índices grandes sin
+    /// pasar por la superficie `u16` de la vista: el fotograma 24000
+    /// a `24000/1001` empieza exactamente en `1001` segundos.
+    pub fn time_at_frame(&self, frame: u64) -> TimeFraction {
+        self.rate().time_at(frame)
+    }
+
+    /// Instante exacto de inicio del fotograma de mundo `frame`.
+    pub fn time_at_world_frame(&self, frame: u64) -> TimeFraction {
+        self.rate().time_at(frame)
+    }
+
+    /// Duración exacta del montaje completo.
+    pub fn duration(&self) -> TimeFraction {
+        self.time_at_frame(u64::from(self.frames()))
+    }
+
     /// Valida el montaje: orden de salida, huecos, solapes e identificadores.
     pub fn validate(&self) -> Result<(), FilmError> {
         if self.version != 1 {
@@ -488,47 +610,121 @@ impl Film {
                 "Identificador de película incorrecto",
             ));
         }
-        if !(1..=60).contains(&self.fps) {
-            return Err(FilmError::new(INVALID_SCENE, "Frecuencia no válida"));
-        }
-        if self.shots.is_empty() || self.shots.len() > 64 {
+        if self.fps == 0 && self.frame_rate.is_none() {
             return Err(FilmError::new(
                 INVALID_SCENE,
-                "Una película lleva entre 1 y 64 planos",
+                "$.fps: falta la frecuencia entera o la tasa racional frame_rate",
+            ));
+        }
+        if self.fps != 0 && !(1..=60).contains(&self.fps) {
+            return Err(FilmError::new(
+                INVALID_SCENE,
+                format!("$.fps: frecuencia no válida: {} (1..=60)", self.fps),
+            ));
+        }
+        if let Some(rate) = &self.frame_rate {
+            if rate.numerator == 0 {
+                return Err(FilmError::new(
+                    INVALID_FRAME_RATE,
+                    "$.frame_rate.numerator: la tasa no puede ser nula",
+                ));
+            }
+            if rate.denominator == 0 {
+                return Err(FilmError::new(
+                    INVALID_FRAME_RATE,
+                    "$.frame_rate.denominator: la tasa no puede ser nula",
+                ));
+            }
+            if rate.numerator > MAX_RATE_COMPONENT {
+                return Err(FilmError::new(
+                    INVALID_FRAME_RATE,
+                    format!(
+                        "$.frame_rate.numerator: {} supera el presupuesto de {MAX_RATE_COMPONENT}",
+                        rate.numerator
+                    ),
+                ));
+            }
+            if rate.denominator > MAX_RATE_COMPONENT {
+                return Err(FilmError::new(
+                    INVALID_FRAME_RATE,
+                    format!(
+                        "$.frame_rate.denominator: {} supera el presupuesto de {MAX_RATE_COMPONENT}",
+                        rate.denominator
+                    ),
+                ));
+            }
+            let num = u128::from(rate.numerator);
+            let den = u128::from(rate.denominator);
+            if num > 1000 * den {
+                return Err(FilmError::new(
+                    INVALID_FRAME_RATE,
+                    "$.frame_rate: la tasa supera los 1000 fotogramas por segundo",
+                ));
+            }
+            if den > 1000 * num {
+                return Err(FilmError::new(
+                    INVALID_FRAME_RATE,
+                    "$.frame_rate: la tasa es inferior a 1/1000 fotogramas por segundo",
+                ));
+            }
+        }
+        if self.shots.is_empty() || self.shots.len() > MAX_SHOTS {
+            return Err(FilmError::new(
+                INVALID_SCENE,
+                format!("$.shots: una película lleva entre 1 y {MAX_SHOTS} planos"),
             ));
         }
         let mut ids: BTreeSet<&str> = BTreeSet::new();
-        let mut expected = 0u16;
-        for shot in &self.shots {
+        let mut expected = 0u32;
+        for (index, shot) in self.shots.iter().enumerate() {
             if !valid_id(&shot.id) {
                 return Err(FilmError::new(
                     INVALID_SCENE,
-                    format!("Identificador de plano incorrecto: {}", shot.id),
+                    format!("$.shots[{index}].id: identificador incorrecto: {}", shot.id),
                 ));
             }
             if !ids.insert(shot.id.as_str()) {
                 return Err(FilmError::new(
                     DUPLICATE_SHOT_ID,
-                    format!("El plano {} está repetido", shot.id),
+                    format!("$.shots[{index}].id: el plano {} está repetido", shot.id),
                 ));
             }
             if shot.end <= shot.start {
                 return Err(FilmError::new(
-                    INVALID_SCENE,
-                    format!("El plano {} no tiene fotogramas", shot.id),
+                    EMPTY_INTERVAL,
+                    format!(
+                        "$.shots[{index}].end: el plano {} no tiene fotogramas ([{}, {}) vacío)",
+                        shot.id, shot.start, shot.end
+                    ),
+                ));
+            }
+            if shot.end > MAX_FRAMES {
+                return Err(FilmError::new(
+                    FRAME_BUDGET_EXCEEDED,
+                    format!(
+                        "$.shots[{index}].end: {} fotogramas superan el presupuesto de {MAX_FRAMES}",
+                        shot.end
+                    ),
                 ));
             }
             if shot.camera_end_cm > 900 {
                 return Err(FilmError::new(
                     INVALID_SCENE,
-                    format!("La cámara del plano {} supera el carril de 900 cm", shot.id),
+                    format!(
+                        "$.shots[{index}].camera_end_cm: la cámara del plano {} supera el carril de 900 cm",
+                        shot.id
+                    ),
                 ));
             }
-            if shot.world_origin + u32::from(shot.end - shot.start) > u32::from(u16::MAX) {
+            if shot
+                .world_origin
+                .checked_add(shot.end - shot.start)
+                .is_none()
+            {
                 return Err(FilmError::new(
-                    INVALID_SCENE,
+                    FRAME_BUDGET_EXCEEDED,
                     format!(
-                        "El reloj del mundo del plano {} no cabe en un plano",
+                        "$.shots[{index}].world_origin: el reloj del mundo del plano {} desborda el presupuesto",
                         shot.id
                     ),
                 ));
@@ -536,13 +732,19 @@ impl Film {
             if shot.start < expected {
                 return Err(FilmError::new(
                     OVERLAPPING_SHOTS,
-                    format!("El plano {} se solapa con el anterior", shot.id),
+                    format!(
+                        "$.shots[{index}].start: el plano {} se solapa con el anterior",
+                        shot.id
+                    ),
                 ));
             }
             if shot.start > expected {
                 return Err(FilmError::new(
                     GAP_IN_TIMELINE,
-                    format!("Faltan fotogramas entre {} y {}", expected, shot.start),
+                    format!(
+                        "$.shots[{index}].start: faltan fotogramas entre {expected} y {}",
+                        shot.start
+                    ),
                 ));
             }
             expected = shot.end;
@@ -658,10 +860,10 @@ impl Film {
     fn window_has_frames(&self, clock: Clock, lo: u32, hi: Option<u32>) -> bool {
         self.shots.iter().any(|shot| {
             let (seg_lo, seg_hi) = match clock {
-                Clock::Montage => (u32::from(shot.start), u32::from(shot.end)),
+                Clock::Montage => (shot.start, shot.end),
                 Clock::World => (
                     shot.world_origin,
-                    shot.world_origin + u32::from(shot.end - shot.start),
+                    shot.world_origin + (shot.end - shot.start),
                 ),
             };
             lo < seg_hi && hi.is_none_or(|h| h > seg_lo)
@@ -675,24 +877,24 @@ impl Film {
     fn instant_of(&self, clock: Clock, at: u32) -> Option<Instant> {
         match clock {
             Clock::Montage => self.shots.iter().find_map(|shot| {
-                if at >= u32::from(shot.start) && at < u32::from(shot.end) {
-                    let local_frame = (at - u32::from(shot.start)) as u16;
+                if at >= shot.start && at < shot.end {
+                    let local_frame = at - shot.start;
                     Some(Instant {
                         montage_frame: at,
                         shot: shot.id.clone(),
                         local_frame,
-                        world_frame: shot.world_origin + u32::from(local_frame),
+                        world_frame: shot.world_origin + local_frame,
                     })
                 } else {
                     None
                 }
             }),
             Clock::World => self.shots.iter().find_map(|shot| {
-                let len = u32::from(shot.end - shot.start);
+                let len = shot.end - shot.start;
                 if at >= shot.world_origin && at < shot.world_origin + len {
-                    let local_frame = (at - shot.world_origin) as u16;
+                    let local_frame = at - shot.world_origin;
                     Some(Instant {
-                        montage_frame: u32::from(shot.start) + u32::from(local_frame),
+                        montage_frame: shot.start + local_frame,
                         shot: shot.id.clone(),
                         local_frame,
                         world_frame: at,
@@ -786,18 +988,18 @@ impl Film {
 
     /// Fotogramas del montaje.
     pub fn frames(&self) -> u32 {
-        u32::from(self.shots.last().map_or(0, |s| s.end))
+        self.shots.last().map_or(0, |s| s.end)
     }
 
     /// Localiza el fotograma del montaje: plano, fotograma local y mundo.
     pub fn locate(&self, frame: u32) -> Result<Placement, FilmError> {
         for shot in &self.shots {
-            if frame >= u32::from(shot.start) && frame < u32::from(shot.end) {
-                let local = (frame - u32::from(shot.start)) as u16;
+            if frame >= shot.start && frame < shot.end {
+                let local = frame - shot.start;
                 return Ok(Placement {
                     shot: shot.clone(),
                     local_frame: local,
-                    world_frame: shot.world_origin + u32::from(local),
+                    world_frame: shot.world_origin + local,
                 });
             }
         }
@@ -816,19 +1018,24 @@ impl Film {
     fn view_of(&self, p: &Placement) -> View {
         let frames = p.shot.end - p.shot.start;
         let layout = Layout::puerto();
-        let mut view = View::with_layout(
+        let montage_seconds = self
+            .time_at_frame(u64::from(p.shot.start + p.local_frame))
+            .to_f64() as f32;
+        let mut view = View::with_layout_clock(
             p.local_frame,
             frames,
-            self.fps,
+            montage_seconds,
             p.shot.camera_end_cm,
             layout,
         );
         // El reloj del mundo es de la escena: se le pide la sonda y el fondo
-        // de ese instante y el plano se los queda.
-        let world = View::with_layout(
-            p.world_frame as u16,
+        // de ese instante y el plano se los queda. El instante llega de la
+        // fracción exacta; sin tasa racional coincide con el cálculo v1.
+        let world_seconds = self.time_at_world_frame(u64::from(p.world_frame)).to_f64() as f32;
+        let world = View::with_layout_clock(
+            p.world_frame,
             frames,
-            self.fps,
+            world_seconds,
             p.shot.camera_end_cm,
             layout,
         );
@@ -846,14 +1053,18 @@ impl Film {
             Some(rules) => self.failure_of(rules, frame, &p, &m),
             None => None,
         };
+        let world_time_fraction = self.time_at_world_frame(u64::from(p.world_frame));
         Ok(FrameQuery {
             schema: "saiakera.film.frame.v1",
             film: self.film.clone(),
             fps: self.fps,
+            frame_rate: self.rate(),
             shot: p.shot.id.clone(),
             local_frame: p.local_frame,
             world_frame: p.world_frame,
-            world_time: p.world_frame as f64 / f64::from(self.fps),
+            montage_time: self.time_at_frame(u64::from(frame)),
+            world_time_fraction,
+            world_time: world_time_fraction.to_f64(),
             camera_end_cm: p.shot.camera_end_cm,
             eye: view.eye.into(),
             probe: view.drone.into(),
@@ -923,7 +1134,7 @@ impl Film {
         Ok(CutSample::from_view(
             montage_frame,
             &p.shot.id,
-            p.local_frame,
+            p.local_frame as u16,
             p.world_frame,
             p.shot.camera_end_cm,
             &view,
@@ -939,12 +1150,12 @@ impl Film {
         to: &Shot,
     ) -> Result<CutContinuity, FilmError> {
         let before_prev = (from.end - from.start >= 2)
-            .then(|| self.cut_sample(u32::from(from.end - 2)))
+            .then(|| self.cut_sample(from.end - 2))
             .transpose()?;
-        let before_last = self.cut_sample(u32::from(from.end - 1))?;
-        let after_first = self.cut_sample(u32::from(to.start))?;
+        let before_last = self.cut_sample(from.end - 1)?;
+        let after_first = self.cut_sample(to.start)?;
         let after_next = (to.end - to.start >= 2)
-            .then(|| self.cut_sample(u32::from(to.start + 1)))
+            .then(|| self.cut_sample(to.start + 1))
             .transpose()?;
         Ok(assess_cut(
             before_prev,
@@ -957,15 +1168,21 @@ impl Film {
     }
 
     /// Informe del montaje con la consulta de los dos lados de cada corte.
+    ///
+    /// Valida antes de consultar fotograma alguno: una entrada fuera de
+    /// presupuesto o con la tasa nula se rechaza sin reservar recursos
+    /// de render ni de medida, también si la película se construyó en
+    /// código y no llegó por `load`.
     pub fn report(&self) -> Result<FilmReport, FilmError> {
+        self.validate()?;
         let mut cuts = Vec::new();
         let mut continuity = Vec::new();
         for pair in self.shots.windows(2) {
             cuts.push(Cut {
                 from: pair[0].id.clone(),
                 to: pair[1].id.clone(),
-                before: self.query(u32::from(pair[0].end - 1))?,
-                after: self.query(u32::from(pair[1].start))?,
+                before: self.query(pair[0].end - 1)?,
+                after: self.query(pair[1].start)?,
             });
             if let Some(rule) = &self.continuity {
                 continuity.push(self.continuity_of(rule, &pair[0], &pair[1])?);
@@ -981,12 +1198,19 @@ impl Film {
             .enumerate()
             .map(|(index, event)| self.resolve_event(index, event))
             .collect::<Result<Vec<_>, FilmError>>()?;
+        let rate = self.rate();
         Ok(FilmReport {
             schema: SCHEMA,
             film: self.film.clone(),
             fps: self.fps,
+            frame_rate: rate,
             frames: self.frames(),
-            shots: self.shots.iter().map(ShotInfo::from).collect(),
+            duration: self.duration(),
+            shots: self
+                .shots
+                .iter()
+                .map(|s| ShotInfo::from_shot(s, rate))
+                .collect(),
             cuts,
             continuity,
             rules: self.rules.clone(),
@@ -1135,7 +1359,7 @@ pub struct RepairCandidate {
 pub struct FrameCoords {
     pub montage_frame: u32,
     pub shot: String,
-    pub local_frame: u16,
+    pub local_frame: u32,
     pub world_frame: u32,
 }
 
@@ -1153,7 +1377,7 @@ pub struct RepairDiagnosis {
     /// Fotograma del montaje del primer fallo, si existe.
     pub montage_frame: Option<u32>,
     /// Fotograma dentro del plano del primer fallo, si existe.
-    pub local_frame: Option<u16>,
+    pub local_frame: Option<u32>,
     /// Fotograma del mundo del primer fallo, si existe.
     pub world_frame: Option<u32>,
     /// Motivo del primer fallo, si existe.
@@ -1458,10 +1682,10 @@ impl Film {
             ),
             None => (target_shot.to_string(), None, None, None, None),
         };
-        let before = self.locate(u32::from(self.shots[target_idx - 1].end - 1))?;
-        let after = self.locate(u32::from(self.shots[target_idx].start))?;
+        let before = self.locate(self.shots[target_idx - 1].end - 1)?;
+        let after = self.locate(self.shots[target_idx].start)?;
         let coords = |p: &Placement| FrameCoords {
-            montage_frame: p.shot.start as u32 + u32::from(p.local_frame),
+            montage_frame: p.shot.start + p.local_frame,
             shot: p.shot.id.clone(),
             local_frame: p.local_frame,
             world_frame: p.world_frame,
@@ -1850,7 +2074,7 @@ mod tests {
         for (local, m) in e.samples.iter().enumerate() {
             let q = f.query(local as u32).unwrap();
             assert_eq!(q.shot, "A");
-            assert_eq!(q.local_frame, local as u16);
+            assert_eq!(q.local_frame, local as u32);
             assert_eq!(q.measurement.isolated_px, m.isolated_px);
             assert_eq!(q.measurement.visible_px, m.visible_px);
             assert_eq!(q.measurement.clipped, m.clipped);
@@ -2481,7 +2705,7 @@ mod tests {
             let frame = aplicada.query(montage).unwrap();
             assert_eq!(sample.montage_frame, montage);
             assert_eq!(sample.shot, frame.shot);
-            assert_eq!(sample.local_frame, frame.local_frame);
+            assert_eq!(sample.local_frame, frame.local_frame as u16);
             assert_eq!(sample.world_frame, frame.world_frame);
             assert_eq!(sample.isolated_px, frame.measurement.isolated_px);
             assert_eq!(sample.visible_px, frame.measurement.visible_px);
@@ -2509,6 +2733,241 @@ mod tests {
         assert_eq!(
             parse_candidate_ends("550,").unwrap_err().code,
             INVALID_ARGUMENT
+        );
+    }
+
+    /// SAI-010 AC1: la entrada apoyada en el guion de El paso reproduce
+    /// sus 13 planos contiguos, 960 fotogramas y 40 s exactos; F575 es
+    /// de S08, F576 abre S09 y F959 cierra S13.
+    #[test]
+    fn paso_desde_el_guion_son_13_planos_y_40_segundos_exactos() {
+        let guion: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/paso/guion.json")).unwrap();
+        let esperado: Vec<(String, u32, u32)> = guion["shots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["id"].as_str().unwrap().to_string(),
+                    s["start"].as_u64().unwrap() as u32,
+                    s["end"].as_u64().unwrap() as u32,
+                )
+            })
+            .collect();
+        let f: Film = serde_json::from_str(include_str!("../examples/paso.json")).unwrap();
+        f.validate().unwrap();
+        let actual: Vec<(String, u32, u32)> = f
+            .shots
+            .iter()
+            .map(|s| (s.id.clone(), s.start, s.end))
+            .collect();
+        assert_eq!(actual, esperado);
+        assert_eq!(f.shots.len(), 13);
+        assert_eq!(f.frames(), 960);
+        assert_eq!(
+            f.rate(),
+            FrameRate {
+                numerator: 24,
+                denominator: 1
+            }
+        );
+        assert_eq!(
+            f.duration(),
+            TimeFraction {
+                numerator: 40,
+                denominator: 1
+            }
+        );
+        let f575 = f.locate(575).unwrap();
+        assert_eq!(f575.shot.id, "S08");
+        assert_eq!(f575.local_frame, 95);
+        let f576 = f.locate(576).unwrap();
+        assert_eq!(f576.shot.id, "S09");
+        assert_eq!(f576.local_frame, 0);
+        let f959 = f.locate(959).unwrap();
+        assert_eq!(f959.shot.id, "S13");
+        assert_eq!(f959.local_frame, 71);
+        let report = f.report().unwrap();
+        assert_eq!(report.frames, 960);
+        assert_eq!(report.shots.len(), 13);
+        assert_eq!(
+            report.duration,
+            TimeFraction {
+                numerator: 40,
+                denominator: 1
+            }
+        );
+        assert_eq!(
+            report.shots[7].end_time,
+            TimeFraction {
+                numerator: 24,
+                denominator: 1
+            }
+        );
+        assert_eq!(
+            report.shots[12].end_time,
+            TimeFraction {
+                numerator: 40,
+                denominator: 1
+            }
+        );
+    }
+
+    /// SAI-010 AC2: la tasa 24000/1001 se guarda y se reabre exacta y
+    /// el inicio de F24000 es 1001 s por aritmética entera, sin flotante.
+    #[test]
+    fn ritmo_24000_1001_se_conserva_y_f24000_empieza_en_1001s() {
+        let f: Film = serde_json::from_str(include_str!("../examples/ritmo-23976.json")).unwrap();
+        f.validate().unwrap();
+        assert_eq!(
+            f.rate(),
+            FrameRate {
+                numerator: 24000,
+                denominator: 1001
+            }
+        );
+        let texto = serde_json::to_string(&f).unwrap();
+        assert!(texto.contains("\"numerator\":24000"), "{texto}");
+        assert!(texto.contains("\"denominator\":1001"), "{texto}");
+        let reabierta: Film = serde_json::from_str(&texto).unwrap();
+        assert_eq!(reabierta.frame_rate, f.frame_rate);
+        assert_eq!(reabierta.rate(), f.rate());
+        assert_eq!(
+            f.time_at_frame(24000),
+            TimeFraction {
+                numerator: 1001,
+                denominator: 1
+            }
+        );
+        assert_eq!(
+            f.time_at_frame(0),
+            TimeFraction {
+                numerator: 0,
+                denominator: 1
+            }
+        );
+        for frame in [1u64, 1001, 23999, 24000, 24001, 999_983] {
+            let t = f.time_at_frame(frame);
+            // Identidad entera exacta: t == frame * 1001 / 24000.
+            assert_eq!(
+                t.numerator * 24000,
+                u128::from(frame) * 1001 * u128::from(t.denominator),
+                "fotograma {frame}"
+            );
+        }
+        let q = f.query(24000).unwrap();
+        assert_eq!(q.shot, "L1");
+        assert_eq!(q.frame_rate, f.rate());
+        assert_eq!(
+            q.montage_time,
+            TimeFraction {
+                numerator: 1001,
+                denominator: 1
+            }
+        );
+        assert_eq!(
+            q.world_time_fraction,
+            TimeFraction {
+                numerator: 1001,
+                denominator: 1
+            }
+        );
+        assert_eq!(q.world_time, 1001.0);
+    }
+
+    /// SAI-010 AC3: tasa nula, rango fuera de presupuesto, solape y
+    /// corte vacío producen errores localizados por ruta y código.
+    #[test]
+    fn tasa_nula_presupuesto_solape_y_corte_vacio_se_localizan() {
+        let base = film();
+        let mut nula = base.clone();
+        nula.fps = 0;
+        nula.frame_rate = None;
+        let e = nula.validate().unwrap_err();
+        assert_eq!(e.code, INVALID_SCENE);
+        assert!(e.message.contains("$.fps"), "{}", e.message);
+
+        let mut num_cero = base.clone();
+        num_cero.frame_rate = Some(FrameRate {
+            numerator: 0,
+            denominator: 1001,
+        });
+        let e = num_cero.validate().unwrap_err();
+        assert_eq!(e.code, INVALID_FRAME_RATE);
+        assert!(
+            e.message.contains("$.frame_rate.numerator"),
+            "{}",
+            e.message
+        );
+
+        let mut den_cero = base.clone();
+        den_cero.frame_rate = Some(FrameRate {
+            numerator: 24000,
+            denominator: 0,
+        });
+        let e = den_cero.validate().unwrap_err();
+        assert_eq!(e.code, INVALID_FRAME_RATE);
+        assert!(
+            e.message.contains("$.frame_rate.denominator"),
+            "{}",
+            e.message
+        );
+
+        let mut enorme = base.clone();
+        enorme.shots[1].end = MAX_FRAMES + 1;
+        let e = enorme.validate().unwrap_err();
+        assert_eq!(e.code, FRAME_BUDGET_EXCEEDED);
+        assert!(e.message.contains("$.shots[1].end"), "{}", e.message);
+
+        let mut mundo = base.clone();
+        mundo.shots[0].world_origin = u32::MAX;
+        let e = mundo.validate().unwrap_err();
+        assert_eq!(e.code, FRAME_BUDGET_EXCEEDED);
+        assert!(
+            e.message.contains("$.shots[0].world_origin"),
+            "{}",
+            e.message
+        );
+
+        let mut solape = base.clone();
+        solape.shots[1].start = 58;
+        let e = solape.validate().unwrap_err();
+        assert_eq!(e.code, OVERLAPPING_SHOTS);
+        assert!(e.message.contains("$.shots[1].start"), "{}", e.message);
+
+        let mut vacio = base.clone();
+        vacio.shots[1].end = vacio.shots[1].start;
+        let e = vacio.validate().unwrap_err();
+        assert_eq!(e.code, EMPTY_INTERVAL);
+        assert!(e.message.contains("$.shots[1].end"), "{}", e.message);
+    }
+
+    /// La entrada v1 con `fps` entero sigue siendo válida tal cual, su
+    /// tasa efectiva es la fracción sobre 1 y su forma serializada no
+    /// gana el campo racional.
+    #[test]
+    fn la_entrada_v1_conserva_su_tasa_y_su_forma() {
+        let f = film();
+        assert_eq!(f.frame_rate, None);
+        assert_eq!(
+            f.rate(),
+            FrameRate {
+                numerator: 24,
+                denominator: 1
+            }
+        );
+        let texto = serde_json::to_string(&f).unwrap();
+        assert!(texto.contains("\"fps\":24"), "{texto}");
+        assert!(!texto.contains("frame_rate"), "{texto}");
+        let reabierta: Film = serde_json::from_str(&texto).unwrap();
+        assert_eq!(reabierta.rate(), f.rate());
+        assert_eq!(
+            reabierta.duration(),
+            TimeFraction {
+                numerator: 5,
+                denominator: 1
+            }
         );
     }
 }
