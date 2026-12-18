@@ -1,5 +1,5 @@
 //! Informe autónomo. Los fotogramas se calculan aquí, el visor solo reproduce resultados.
-use crate::planner::Brief;
+use crate::planner::{Brief, Evaluation};
 use crate::render;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -10,31 +10,45 @@ use std::{error::Error, fs::File, io::Write};
 fn still(brief: &Brief, f: u16, end: u16) -> Result<String, Box<dyn Error>> {
     Ok(STANDARD.encode(render::jpeg(&brief.view(f, end))?))
 }
+
+/// Fotograma que explica una toma: su primer fallo real o, si no falla, el inicio de la revelación.
+fn diagnostic_frame(brief: &Brief, e: &Evaluation) -> u16 {
+    e.first_failure.map_or(brief.show_from, |(f, _)| f)
+}
+
 pub fn write(b: &Brief, path: &str) -> Result<(), Box<dyn Error>> {
+    // Un destino existente no se toca: el informe se escribe una sola vez.
     if std::path::Path::new(path).exists() {
         return Err("El destino ya existe".into());
     }
     let plan = b.plan();
-    let patch = plan
-        .patch
-        .as_ref()
-        .ok_or("El visor compara dos tomas. Falta una propuesta válida, consulta plan.")?;
     let before = b.evaluate(b.camera_end_cm);
-    let after = b.check(patch)?;
-    if !after.passed {
-        return Err("La propuesta no ha superado la segunda comprobación".into());
-    }
+    // Solo hay dos tomas que comparar cuando existe una propuesta que supera la segunda comprobación.
+    // Una toma que ya cumple o una búsqueda agotada se revisan con la cámara original, sin inventar otra.
+    let after: Option<Evaluation> = match &plan.patch {
+        Some(patch) => {
+            let e = b.check(patch)?;
+            if !e.passed {
+                return Err("La propuesta no ha superado la segunda comprobación".into());
+            }
+            Some(e)
+        }
+        None => None,
+    };
     let mut images = Vec::new();
-    for end in [before.end_cm, after.end_cm] {
+    for e in [Some(&before), after.as_ref()].into_iter().flatten() {
         let mut frames = Vec::new();
         for f in 0..b.frames {
-            frames.push(still(b, f, end)?);
+            frames.push(still(b, f, e.end_cm)?);
         }
         images.push(frames);
     }
+    // Cada alternativa se diagnostica en su primer fallo real, no en el inicio de la revelación.
     let mut options = Vec::new();
     for c in &plan.candidates {
-        options.push(still(b, b.show_from, c.end_cm)?);
+        let e = b.evaluate(c.end_cm);
+        let frame = diagnostic_frame(b, &e);
+        options.push(json!({"frame": frame, "image": still(b, frame, c.end_cm)?}));
     }
     let data =
         json!({"b":b,"plan":plan,"before":before,"after":after,"images":images,"options":options});
