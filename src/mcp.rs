@@ -1,27 +1,22 @@
-//! Superficie MCP local por stdio (SAI-021).
+//! Local MCP surface over stdio (SAI-021).
 //!
-//! Un cliente MCP habla JSON-RPC 2.0 por líneas sobre stdin/stdout; los
-//! registros del servidor van siempre a stderr, así que stdout solo lleva
-//! mensajes del protocolo. No hay crate MCP: es JSON-RPC mínimo sobre
-//! `serde_json`, ya presente en el producto, y la superficie entera vive
-//! tras la feature optativa `mcp` (sin ella el binario por defecto no
-//! cambia). La negociación es `initialize` → `tools/list` → `tools/call`.
+//! An MCP client speaks JSON-RPC 2.0 by lines over stdin/stdout; server logs
+//! always go to stderr, so stdout only carries protocol messages. No MCP crate: it is
+//! minimal JSON-RPC over `serde_json`, already present in the product, and the whole surface lives
+//! behind the optional `mcp` feature (without it the default binary does not change). Negotiation
+//! is `initialize` → `tools/list` → `tools/call`.
 //!
-//! Permisos acotados (decision-004): el anfitrión fija al arrancar la raíz
-//! del proyecto, los documentos (relativos a esa raíz) y el almacén de
-//! tomas; el cliente nunca aporta rutas del anfitrión, solo identificadores
-//! del dominio (planos, tomas, revisiones, fotogramas) y propuestas como
-//! datos. Las herramientas son de lectura, propuesta y verificación:
-//! espejan `schema`, `diagnose`, `film`, `repair`, `check-film`, `takes`,
-//! `open-take` y el fotograma de `still`/`frame` sin reimplementarlos.
-//! No hay aceptación persistente, selección, publicación, envío, gasto ni
-//! comandos arbitrarios: esas operaciones se rechazan con un error
-//! estructurado y ningún cambio de estado (el servidor nunca escribe).
+//! Bounded permissions (decision-004): the host fixes at startup the project root, the
+//! documents (relative to that root) and the take store; the client never provides host paths, only
+//! domain identifiers (shots, takes, revisions, frames) and proposals as data. Tools are read,
+//! proposal and verification: they mirror `schema`, `diagnose`, `film`, `repair`, `check-film`, `takes`,
+//! `open-take` and the `still`/`frame` frame without reimplementing them.
+//! There is no persistent acceptance, selection, publication, sending, spending nor arbitrary commands:
+//! those operations are rejected with a structured error and no state change (the server never writes).
 //!
-//! El fotograma de película sale del montaje efectivamente seleccionado
-//! (el original o la toma seleccionada del almacén), nunca de una ruta.
-//! Su vista replica `Film::view_of` con la API pública, como ya hace
-//! `guide::film_view`; la de escena es `Brief::view`, la misma de `still`.
+//! The film frame comes from the effectively selected assembly (the original or the store's selected take),
+//! never from a path. Its view replicates `Film::view_of` with the public API, as `guide::film_view` does;
+//! the scene one is `Brief::view`, the same as `still`'s.
 
 use crate::diagnose::{self, DiagnoseError};
 use crate::film::{self, Film, FilmError, FilmPatch, Placement};
@@ -38,24 +33,23 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
-/// Versión de protocolo MCP por defecto (la más reciente soportada).
+/// Default MCP protocol version (the most recent supported).
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
-/// Versiones de protocolo que la negociación acepta tal cual.
+/// Protocol versions negotiation accepts as is.
 const SUPPORTED_VERSIONS: [&str; 2] = ["2025-03-26", "2024-11-05"];
 
-/// Código estable de error: operación no permitida por la superficie.
+/// Stable error code: operation not allowed by the surface.
 const OPERATION_NOT_ALLOWED: &str = "operation_not_allowed";
-/// Código estable de error: la revisión indicada no es la vigente.
+/// Stable error code: the indicated revision is not the current one.
 const STALE_REVISION: &str = "stale_revision";
-/// Código estable de error: argumento del cliente inutilizable.
+/// Stable error code: unusable client argument.
 const INVALID_ARGUMENTS: &str = "invalid_arguments";
-/// Código estable de error: herramienta desconocida.
+/// Stable error code: unknown tool.
 const UNKNOWN_TOOL: &str = "unknown_tool";
-/// Código estable de error: la superficie no fijó ese documento al arrancar.
+/// Stable error code: the surface did not fix that document at startup.
 const NOT_CONFIGURED: &str = "not_configured";
 
-/// Error de dominio con código estable, el mismo vocabulario que la CLI
-/// (`stale_revision`, `unknown_reference`, `take_not_found`, ...).
+/// Domain error with stable code, the same vocabulary as the CLI (`stale_revision`, `unknown_reference`, `take_not_found`, ...).
 #[derive(Debug, Clone)]
 struct DomainError {
     code: String,
@@ -81,10 +75,10 @@ impl DomainError {
     fn not_configured(what: &str) -> Self {
         Self::new(
             NOT_CONFIGURED,
-            format!("El anfitrión no fijó {what} al arrancar el servidor MCP"),
+            format!("The host did not fix {what} at MCP server startup"),
         )
     }
-    /// Código JSON-RPC según la clase del error de dominio.
+    /// JSON-RPC code per domain error class.
     fn rpc_code(&self) -> i64 {
         match self.code.as_str() {
             INVALID_ARGUMENTS => -32602,
@@ -125,24 +119,21 @@ impl From<TakesError> for DomainError {
     }
 }
 
-/// Configuración fijada por el anfitrión al arrancar; el cliente no la ve
-/// como rutas y no puede cambiarla durante la sesión.
+/// Configuration fixed by the host at startup; the client does not see it as paths and cannot change it during the session.
 pub struct Config {
-    /// Raíz del proyecto ya resuelta; todo documento vive dentro.
+    /// Project root already resolved; every document lives inside.
     root: PathBuf,
-    /// Escena v1 fijada (ruta absoluta dentro de la raíz) y su nombre
-    /// relativo, que es el que viaja en las referencias de imagen.
+    /// Fixed v1 scene (absolute path inside the root) and its relative name, the one traveling in image references.
     scene: Option<PathBuf>,
     scene_label: String,
-    /// Película fijada (ruta absoluta dentro de la raíz) y su nombre.
+    /// Fixed film (absolute path inside the root) and its name.
     film: Option<PathBuf>,
     film_label: String,
-    /// Almacén de tomas fijado; solo se lee (listar y reabrir).
+    /// Fixed take store; only read (list and reopen).
     store: PathBuf,
 }
 
-/// Resuelve un documento del anfitrión dentro de la raíz: relativo y con
-/// destino canónico bajo la raíz; cualquier escape se rechaza al arrancar.
+/// Resolves a host document inside the root: relative and with canonical destination under the root; any escape is rejected at startup.
 fn resolve_inside(root: &Path, rel: &str, flag: &str) -> Result<PathBuf, Box<dyn Error>> {
     let rel_path = Path::new(rel);
     if rel_path.is_absolute() {
@@ -156,15 +147,14 @@ fn resolve_inside(root: &Path, rel: &str, flag: &str) -> Result<PathBuf, Box<dyn
         )
     })?;
     if !canonical.starts_with(root) {
-        return Err(format!("{flag} señala fuera de la raíz del proyecto fijada").into());
+        return Err(format!("{flag} points outside the fixed project root").into());
     }
     Ok(canonical)
 }
 
 impl Config {
-    /// Lee `--root DIR --scene REL --film REL --store DIR`, fija el proyecto
-    /// y valida los documentos al arrancar (un arranque inválido no abre
-    /// el protocolo: el error va a stderr por la vía habitual de la CLI).
+    /// Reads `--root DIR --scene REL --film REL --store DIR`, fixes the project and validates documents at startup (an invalid startup does not open
+    /// the protocol: the error goes to stderr by the usual CLI route).
     pub fn parse(args: &[String]) -> Result<Self, Box<dyn Error>> {
         let mut root: Option<String> = None;
         let mut scene: Option<String> = None;
@@ -182,12 +172,10 @@ impl Config {
                 "--scene" => &mut scene,
                 "--film" => &mut film,
                 "--store" => &mut store,
-                other => return Err(format!("Opción de mcp no reconocida: {other}").into()),
+                other => return Err(format!("Unrecognized mcp option: {other}").into()),
             };
             if slot.is_some() || (inline.is_some() && inline == Some("")) {
-                return Err(
-                    format!("La opción {flag} solo puede aparecer una vez y con valor").into(),
-                );
+                return Err(format!("Option {flag} may only appear once and with a value").into());
             }
             let value = match inline {
                 Some(value) => value,
@@ -197,20 +185,19 @@ impl Config {
                 i += 1;
             }
             if value.is_empty() {
-                return Err(format!("Falta el valor de {flag}").into());
+                return Err(format!("Missing the value of {flag}").into());
             }
             *slot = Some(value.to_string());
             i += 1;
         }
-        let root_arg =
-            root.ok_or("mcp exige --root DIR con el proyecto fijado por el anfitrión")?;
+        let root_arg = root.ok_or("mcp requires --root DIR with the project fixed by the host")?;
         if scene.is_none() && film.is_none() {
-            return Err("mcp exige al menos --scene o --film fijados por el anfitrión".into());
+            return Err("mcp requires at least --scene or --film fixed by the host".into());
         }
         let root = fs::canonicalize(&root_arg)
-            .map_err(|e| format!("No se puede leer la raíz del proyecto {root_arg}: {e}"))?;
+            .map_err(|e| format!("Cannot read the project root {root_arg}: {e}"))?;
         if !root.is_dir() {
-            return Err(format!("La raíz del proyecto {root_arg} no es un directorio").into());
+            return Err(format!("The project root {root_arg} is not a directory").into());
         }
         let (scene_path, scene_label) = match &scene {
             Some(rel) => (Some(resolve_inside(&root, rel, "--scene")?), rel.clone()),
@@ -237,9 +224,8 @@ impl Config {
         Ok(config)
     }
 
-    /// Carga y valida lo fijado una vez al arrancar; cada petición vuelve
-    /// a leer los documentos, así que una revisión cambiada en disco se
-    /// detecta como `stale_revision` frente a la indicada por el cliente.
+    /// Loads and validates what is fixed once at startup; each request reads documents again, so a revision changed on disk is detected
+    /// as `stale_revision` against the one the client indicated.
     fn validate_startup(&self) -> Result<(), Box<dyn Error>> {
         if self.scene.is_some() {
             self.load_scene()?;
@@ -255,17 +241,17 @@ impl Config {
         let path = self
             .scene
             .as_ref()
-            .ok_or_else(|| DomainError::not_configured("una escena (--scene)"))?;
+            .ok_or_else(|| DomainError::not_configured("a scene (--scene)"))?;
         let raw = fs::read(path).map_err(|e| {
             DomainError::new(
                 diagnose::INVALID_SCENE,
-                format!("No se puede leer la escena fijada: {e}"),
+                format!("Cannot read the fixed scene: {e}"),
             )
         })?;
         let brief: Brief = serde_json::from_slice(&raw).map_err(|e| {
             DomainError::new(
                 diagnose::INVALID_SCENE,
-                format!("La escena fijada no es un Brief legible: {e}"),
+                format!("The fixed scene is not a readable Brief: {e}"),
             )
         })?;
         brief
@@ -278,20 +264,15 @@ impl Config {
         let path = self
             .film
             .as_ref()
-            .ok_or_else(|| DomainError::not_configured("una película (--film)"))?;
+            .ok_or_else(|| DomainError::not_configured("a film (--film)"))?;
         let path_str = path.to_str().ok_or_else(|| {
-            DomainError::new(
-                film::INVALID_SCENE,
-                "La ruta de la película fijada no es válida",
-            )
+            DomainError::new(film::INVALID_SCENE, "The fixed film path is not valid")
         })?;
         Ok(film::load(path_str)?)
     }
 
-    /// Montaje efectivamente seleccionado: el fijado o la toma que manda
-    /// en el almacén, reconstruida desde su informe de reapertura (los
-    /// únicos campos que un parche puede mover son los finales de cámara,
-    /// así que la copia coincide con el montaje reaplicado).
+    /// Effectively selected assembly: the fixed one or the take ruling in the store, rebuilt from its reopen report (the only
+    /// fields a patch can move are camera ends, so the copy coincides with the reapplied assembly).
     fn effective_film(&self, film: &Film) -> Result<(Film, Option<String>), DomainError> {
         let list = takes::list(film, &self.store)?;
         let Some(take_id) = list.selected_take_id else {
@@ -307,21 +288,21 @@ impl Config {
         if patched.revision() != open.patched_revision {
             return Err(DomainError::new(
                 takes::TAKE_CORRUPT,
-                format!("La toma seleccionada {take_id} no reproduce su revisión"),
+                format!("Selected take {take_id} does not reproduce its revision"),
             ));
         }
         Ok((patched, Some(take_id.to_string())))
     }
 
-    /// Nombre visible de la raíz fijada, sin la ruta del anfitrión.
+    /// Visible name of the fixed root, without the host path.
     fn root_label(&self) -> String {
         self.root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "proyecto".to_string())
+            .unwrap_or_else(|| "project".to_string())
     }
 
-    /// Nombre visible del almacén sin la ruta del anfitrión.
+    /// Visible name of the store without the host path.
     fn store_label(&self) -> String {
         self.store
             .file_name()
@@ -330,68 +311,67 @@ impl Config {
     }
 }
 
-/// Argumentos de `saiakera_diagnose` (espejo de `diagnose ESCENA [PARCHE] [F]`).
+/// Arguments of `saiakera_diagnose` (mirror of `diagnose SCENE [PATCH] [F]`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiagnoseArgs {
-    /// Plano al que apunta la propuesta; por defecto el de la escena fijada.
+    /// Shot the proposal points at; by default the fixed scene's.
     shot: Option<String>,
-    /// Final de cámara propuesto; exige `base_revision`.
+    /// Proposed camera end; requires `base_revision`.
     end_cm: Option<u16>,
-    /// Revisión sobre la que vale la propuesta.
+    /// Revision the proposal is valid over.
     base_revision: Option<String>,
-    /// Fotograma consultado en concreto.
+    /// Queried frame in particular.
     frame: Option<u16>,
 }
 
-/// Argumentos de `saiakera_repair` (espejo de `repair PELICULA PLANO FINES`).
+/// Arguments of `saiakera_repair` (mirror of `repair FILM SHOT ENDS`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RepairArgs {
-    /// Plano destino de la reparación.
+    /// Target shot of the repair.
     shot: String,
-    /// Finales de cámara cuya candidatura se autoriza en esta llamada.
+    /// Camera ends whose candidacy is authorized in this call.
     candidate_ends_cm: Vec<u16>,
-    /// Revisión esperada del montaje seleccionado, si se fija.
+    /// Expected revision of the selected assembly, if fixed.
     base_revision: Option<String>,
 }
 
-/// Argumentos de `saiakera_check_film` (espejo de `check-film`).
+/// Arguments of `saiakera_check_film` (mirror of `check-film`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CheckFilmArgs {
-    /// Parche como datos, con la misma forma que lee `check-film` de un fichero.
+    /// Patch as data, with the same shape `check-film` reads from a file.
     patch: Value,
-    /// Plano autorizado: debe coincidir con el del parche.
+    /// Authorized shot: must coincide with the patch's.
     shot: String,
-    /// Finales autorizados para esta comprobación.
+    /// Authorized ends for this check.
     candidate_ends_cm: Vec<u16>,
 }
 
-/// Argumentos de `saiakera_open_take` (identificador, nunca una ruta).
+/// Arguments of `saiakera_open_take` (identifier, never a path).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OpenTakeArgs {
-    /// Identificador de la toma en el almacén fijado.
+    /// Identifier of the take in the fixed store.
     take_id: String,
 }
 
-/// Argumentos de `saiakera_read_frame` (espejo de `still` y de `frame`).
+/// Arguments of `saiakera_read_frame` (mirror of `still` and `frame`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadFrameArgs {
-    /// `scene` o `film`; por defecto la película si está fijada.
+    /// `scene` or `film`; by default the film if fixed.
     surface: Option<String>,
-    /// Fotograma: de plano en escena, de montaje en película.
+    /// Frame: shot frame in scene, assembly frame in film.
     frame: u32,
-    /// Final propuesto, solo en la superficie de escena (como el parche de `still`).
+    /// Proposed end, only on the scene surface (like `still`'s patch).
     end_cm: Option<u16>,
-    /// Revisión vigente que el cliente afirma haber inspeccionado.
+    /// Current revision the client claims to have inspected.
     base_revision: Option<String>,
 }
 
-/// Resultado de una herramienta que sí se ejecutó: contenido estructurado
-/// y, para el fotograma, la imagen JPEG en base64.
+/// Result of a tool that did run: structured content and, for the frame, the JPEG image in base64.
 struct ToolOutcome {
     structured: Value,
     image: Option<(String, String)>,
@@ -406,16 +386,14 @@ impl ToolOutcome {
     }
 }
 
-/// Parsea los argumentos de una herramienta rechazando campos ajenos, para
-/// que una clave inventada no se convierta en una operación distinta.
+/// Parses a tool's arguments rejecting foreign fields, so an invented key does not become a different operation.
 fn args_of<T: serde::de::DeserializeOwned>(arguments: &Value) -> Result<T, DomainError> {
     serde_json::from_value(arguments.clone()).map_err(|e| {
-        DomainError::invalid_arguments(format!("Los argumentos no cumplen el contrato: {e}"))
+        DomainError::invalid_arguments(format!("The arguments do not meet the contract: {e}"))
     })
 }
 
-/// Esquemas JSON de los documentos del proyecto, los mismos que publica
-/// `saiakera schema` en la CLI (descubrimiento de capacidades).
+/// JSON schemas of the project documents, the same `saiakera schema` publishes on the CLI (capability discovery).
 fn schemas() -> Value {
     json!({
         "brief": schemars::schema_for!(Brief),
@@ -433,15 +411,14 @@ fn schemas() -> Value {
     })
 }
 
-/// Serializa un informe de la CLI para el cliente MCP.
+/// Serializes a CLI report for the MCP client.
 fn value_of<T: serde::Serialize>(value: &T, what: &str) -> Result<Value, DomainError> {
     serde_json::to_value(value)
-        .map_err(|e| DomainError::new(INTERNAL_ERROR, format!("No se pudo serializar {what}: {e}")))
+        .map_err(|e| DomainError::new(INTERNAL_ERROR, format!("Could not serialize {what}: {e}")))
 }
 
-/// Vista de un fotograma del montaje replicando `Film::view_of` con la API
-/// pública (el mismo truco que `guide::film_view`), con los instantes
-/// exactos de `time_at_frame`/`time_at_world_frame`.
+/// View of an assembly frame replicating `Film::view_of` with the public API (the same trick as `guide::film_view`), with the exact
+/// instants of `time_at_frame`/`time_at_world_frame`.
 fn film_view(film: &Film, p: &Placement) -> View {
     let frames = p.shot.end - p.shot.start;
     let layout = Layout::puerto();
@@ -468,7 +445,7 @@ fn film_view(film: &Film, p: &Placement) -> View {
     view
 }
 
-/// Codifica un JPEG como contenido de imagen MCP con su procedencia.
+/// Encodes a JPEG as MCP image content with its provenance.
 fn image_outcome(jpeg: Vec<u8>, mut structured: Value) -> ToolOutcome {
     if let Value::Object(map) = &mut structured {
         map.insert("media_type".into(), json!("image/jpeg"));
@@ -488,8 +465,7 @@ fn image_outcome(jpeg: Vec<u8>, mut structured: Value) -> ToolOutcome {
 }
 
 impl Config {
-    /// Descubrimiento: proyecto fijado, revisiones y esquemas, sin rutas
-    /// del anfitrión más allá de los nombres relativos que él mismo fijó.
+    /// Discovery: fixed project, revisions and schemas, with no host paths beyond the relative names it fixed itself.
     fn discover(&self) -> Result<Value, DomainError> {
         let mut out = json!({
             "schema": "saiakera.mcp.discover.v1",
@@ -540,9 +516,8 @@ impl Config {
         Ok(out)
     }
 
-    /// `diagnose` de la CLI sobre la escena fijada: veredicto, primer fallo
-    /// y, si se pide, el fotograma consultado. La propuesta viaja como
-    /// datos (`end_cm` + `base_revision`), nunca como una ruta.
+    /// CLI `diagnose` over the fixed scene: verdict, first failure and, if requested, the queried frame. The proposal travels as
+    /// data (`end_cm` + `base_revision`), never as a path.
     fn diagnose(&self, arguments: &Value) -> Result<Value, DomainError> {
         let brief = self.load_scene()?;
         let args: DiagnoseArgs = args_of(arguments)?;
@@ -550,7 +525,7 @@ impl Config {
             Some(end_cm) => {
                 let base_revision = args.base_revision.clone().ok_or_else(|| {
                     DomainError::invalid_arguments(
-                        "diagnose con end_cm exige base_revision: el anfitrión fija la revisión",
+                        "diagnose with end_cm requires base_revision: the host fixes the revision",
                     )
                 })?;
                 Some(Patch::SetCameraEnd {
@@ -583,7 +558,7 @@ impl Config {
         value_of(&report, "el informe")
     }
 
-    /// `film` de la CLI sobre el montaje efectivamente seleccionado.
+    /// CLI `film` over the effectively selected assembly.
     fn film_report(&self) -> Result<Value, DomainError> {
         let film = self.load_film()?;
         let (effective, _) = self.effective_film(&film)?;
@@ -591,7 +566,7 @@ impl Config {
         value_of(&report, "el informe")
     }
 
-    /// `repair` de la CLI: propuesta calculada, nunca escrita.
+    /// CLI `repair`: computed proposal, never written.
     fn repair(&self, arguments: &Value) -> Result<Value, DomainError> {
         let args: RepairArgs = args_of(arguments)?;
         let film = self.load_film()?;
@@ -600,20 +575,20 @@ impl Config {
             && *revision != effective.revision()
         {
             return Err(DomainError::stale(
-                "La revisión indicada no es la del montaje seleccionado; pide saiakera_discover",
+                "The indicated revision is not the selected assembly's; ask saiakera_discover",
             ));
         }
         let report = effective.repair(&args.shot, &args.candidate_ends_cm)?;
         value_of(&report, "el informe")
     }
 
-    /// `check-film` de la CLI: verificación independiente, sin escribir nada.
+    /// CLI `check-film`: independent verification, writing nothing.
     fn check_film(&self, arguments: &Value) -> Result<Value, DomainError> {
         let args: CheckFilmArgs = args_of(arguments)?;
         let patch: FilmPatch = serde_json::from_value(args.patch.clone()).map_err(|e| {
             DomainError::new(
                 film::INVALID_PATCH,
-                format!("El parche no es un parche de reparación: {e}"),
+                format!("The patch is not a repair patch: {e}"),
             )
         })?;
         let film = self.load_film()?;
@@ -622,14 +597,13 @@ impl Config {
         value_of(&report, "el informe")
     }
 
-    /// `takes` de la CLI en modo lectura; la ruta del almacén se sustituye
-    /// por su nombre visible, sin la ruta del anfitrión.
+    /// CLI `takes` in read mode; the store path is replaced by its visible name, with no host path.
     fn list_takes(&self) -> Result<Value, DomainError> {
         let film = self.load_film()?;
         let mut value = serde_json::to_value(takes::list(&film, &self.store)?).map_err(|e| {
             DomainError::new(
                 INTERNAL_ERROR,
-                format!("No se pudo serializar el almacén: {e}"),
+                format!("Could not serialize the store: {e}"),
             )
         })?;
         if let Value::Object(map) = &mut value {
@@ -638,7 +612,7 @@ impl Config {
         Ok(value)
     }
 
-    /// `open-take` de la CLI en modo lectura: reconstruye y recomprueba.
+    /// CLI `open-take` in read mode: rebuilds and rechecks.
     fn open_take(&self, arguments: &Value) -> Result<Value, DomainError> {
         let args: OpenTakeArgs = args_of(arguments)?;
         let film = self.load_film()?;
@@ -646,9 +620,8 @@ impl Config {
         value_of(&open, "el informe")
     }
 
-    /// Fotograma autorizado: en escena, el `still` de la CLI (con propuesta
-    /// validada como en `still`, aunque no pase); en película, el fotograma
-    /// del montaje seleccionado, exigiendo su revisión vigente.
+    /// Authorized frame: in scene, the CLI's `still` (with proposal validated as in `still`, even if it does not pass); in film, the
+    /// selected assembly's frame, requiring its current revision.
     fn read_frame(&self, arguments: &Value) -> Result<ToolOutcome, DomainError> {
         let args: ReadFrameArgs = args_of(arguments)?;
         let surface = match args.surface.as_deref() {
@@ -673,14 +646,14 @@ impl Config {
         let frame = u16::try_from(args.frame).map_err(|_| {
             DomainError::new(
                 diagnose::FRAME_OUT_OF_RANGE,
-                format!("El fotograma {} está fuera del plano", args.frame),
+                format!("Frame {} is outside the shot", args.frame),
             )
         })?;
         if frame >= brief.frames {
             return Err(DomainError::new(
                 diagnose::FRAME_OUT_OF_RANGE,
                 format!(
-                    "El fotograma {frame} está fuera del plano de {} fotogramas",
+                    "Frame {frame} is outside the shot of {} frames",
                     brief.frames
                 ),
             ));
@@ -690,26 +663,26 @@ impl Config {
             (Some(end_cm), Some(given)) => {
                 if *given != revision {
                     return Err(DomainError::stale(
-                        "La revisión indicada no es la de la escena fijada",
+                        "The indicated revision is not the fixed scene's",
                     ));
                 }
                 if !brief.candidate_ends_cm.contains(&end_cm) {
                     return Err(DomainError::new(
                         diagnose::END_NOT_ALLOWED,
-                        "El final de cámara no está autorizado para este plano",
+                        "The camera end is not authorized for this shot",
                     ));
                 }
                 end_cm
             }
             (Some(_), None) => {
                 return Err(DomainError::invalid_arguments(
-                    "read_frame con end_cm exige base_revision: el anfitrión fija la revisión",
+                    "read_frame with end_cm requires base_revision: the host fixes the revision",
                 ));
             }
             (None, Some(given)) => {
                 if *given != revision {
                     return Err(DomainError::stale(
-                        "La revisión indicada no es la de la escena fijada",
+                        "The indicated revision is not the fixed scene's",
                     ));
                 }
                 brief.camera_end_cm
@@ -743,7 +716,7 @@ impl Config {
         }
         let given = args.base_revision.as_ref().ok_or_else(|| {
             DomainError::invalid_arguments(
-                "read_frame de película exige base_revision: solo se entrega el fotograma de la revisión inspeccionada",
+                "film read_frame requires base_revision: only the inspected revision's frame is delivered",
             )
         })?;
         let film = self.load_film()?;
@@ -751,7 +724,7 @@ impl Config {
         let revision = effective.revision();
         if *given != revision {
             return Err(DomainError::stale(
-                "La revisión indicada no es la del montaje seleccionado; pide saiakera_discover",
+                "The indicated revision is not the selected assembly's; ask saiakera_discover",
             ));
         }
         let placement = effective.locate(args.frame)?;
@@ -779,11 +752,10 @@ impl Config {
     }
 }
 
-/// Código estable de error: fallo interno de serialización o renderizado.
+/// Stable error code: internal serialization or rendering failure.
 const INTERNAL_ERROR: &str = "internal_error";
 
-/// Nombres de herramienta que la superficie reconoce y prohíbe a posta:
-/// aceptación persistente, selección, publicación, envío, gasto o shell.
+/// Tool names the surface recognizes and forbids on purpose: persistent acceptance, selection, publication, sending, spending or shell.
 const FORBIDDEN_TOOLS: [&str; 18] = [
     "accept",
     "saiakera_accept",
@@ -805,10 +777,8 @@ const FORBIDDEN_TOOLS: [&str; 18] = [
     "saiakera_run_command",
 ];
 
-/// ¿El nombre pide una operación excluida por los permisos acotados? La
-/// lista exacta manda; el corte de palabras verbales cierra variantes
-/// razonables (`saiakera_accept_take`, `run_shell`, ...) sin tocar a las
-/// herramientas propias, ninguna de las cuales contiene esos verbos.
+/// Does the name ask for an operation excluded by bounded permissions? The exact list rules; the verbal-stem cut closes reasonable variants
+/// (`saiakera_accept_take`, `run_shell`, ...) without touching our own tools, none of which contains those verbs.
 fn is_forbidden_tool(name: &str) -> bool {
     if FORBIDDEN_TOOLS.contains(&name) {
         return true;
@@ -819,7 +789,7 @@ fn is_forbidden_tool(name: &str) -> bool {
     VERBS.iter().any(|verb| name.contains(verb))
 }
 
-/// Nombres de las herramientas servidas, en el orden de `tools/list`.
+/// Names of served tools, in `tools/list` order.
 fn tool_names() -> Vec<&'static str> {
     vec![
         "saiakera_discover",
@@ -842,8 +812,7 @@ fn tool_def(name: &str, description: &str, input_schema: Value) -> Value {
     })
 }
 
-/// La lista que ve el cliente al negociar: solo lectura, propuesta,
-/// verificación y el fotograma autorizado; nada que escriba o envíe.
+/// The list the client sees when negotiating: read-only, proposal, verification and the authorized frame; nothing that writes or sends.
 fn tools_list() -> Value {
     let object = |properties: Value, required: &[&str]| {
         json!({
@@ -857,12 +826,12 @@ fn tools_list() -> Value {
     json!([
         tool_def(
             "saiakera_discover",
-            "Descubre el proyecto fijado por el anfitrión: escena y película, sus revisiones, la toma seleccionada y los esquemas de saiakera schema. Solo lectura.",
+            "Discover the project fixed by the host: scene and film, their revisions, the selected take and the saiakera schema schemas. Read-only.",
             object(json!({}), &[])
         ),
         tool_def(
             "saiakera_diagnose",
-            "Diagnóstico compacto de la escena fijada (espejo de diagnose): veredicto, primer fallo y fotograma consultado. Con end_cm y base_revision evalúa la propuesta igual que el parche de la CLI.",
+            "Compact diagnosis of the fixed scene (mirror of diagnose): verdict, first failure and queried frame. With end_cm and base_revision it evaluates the proposal like the CLI patch.",
             object(
                 json!({
                     "shot": {"type": "string"},
@@ -875,12 +844,12 @@ fn tools_list() -> Value {
         ),
         tool_def(
             "saiakera_film_report",
-            "Informe del montaje efectivamente seleccionado (espejo de film): planos, cortes y veredicto con su primer fallo. Solo lectura.",
+            "Report of the effectively selected assembly (mirror of film): shots, cuts and verdict with its first failure. Read-only.",
             object(json!({}), &[])
         ),
         tool_def(
             "saiakera_repair",
-            "Propone una reparación de cámara para un plano (espejo de repair): devuelve candidatas y parche propuesto sin escribir la película.",
+            "Proposes a camera repair for a shot (mirror of repair): returns candidates and proposed patch without writing the film.",
             object(
                 json!({
                     "shot": {"type": "string"},
@@ -892,7 +861,7 @@ fn tools_list() -> Value {
         ),
         tool_def(
             "saiakera_check_film",
-            "Verifica un parche de reparación (espejo de check-film) por la vía independiente, sin escribir nada. El parche viaja como datos.",
+            "Verifies a repair patch (mirror of check-film) via the independent route, writing nothing. The patch travels as data.",
             object(
                 json!({
                     "patch": {"type": "object"},
@@ -904,17 +873,17 @@ fn tools_list() -> Value {
         ),
         tool_def(
             "saiakera_list_takes",
-            "Lista las tomas del almacén fijado y cuál está seleccionada (espejo de takes). Solo lectura.",
+            "Lists the fixed store's takes and which is selected (mirror of takes). Read-only.",
             object(json!({}), &[])
         ),
         tool_def(
             "saiakera_open_take",
-            "Reabre una toma por su identificador (espejo de open-take): reconstruye el montaje y recomprueba lo guardado al aceptar. Solo lectura.",
+            "Reopens a take by its identifier (mirror of open-take): rebuilds the assembly and rechecks what was saved on acceptance. Read-only.",
             object(json!({"take_id": {"type": "string"}}), &["take_id"])
         ),
         tool_def(
             "saiakera_read_frame",
-            "Lee el fotograma autorizado como imagen JPEG: en escena, el still de la CLI; en película, un fotograma del montaje seleccionado (original o toma), exigiendo su revisión vigente. Nunca acepta rutas.",
+            "Reads the authorized frame as a JPEG image: in scene, the CLI still; in film, a frame of the selected assembly (original or take), requiring its current revision. Never accepts paths.",
             object(
                 json!({
                     "surface": {"type": "string", "enum": ["scene", "film"]},
@@ -928,8 +897,7 @@ fn tools_list() -> Value {
     ])
 }
 
-/// Despacha `tools/call`: las herramientas propias, el rechazo explícito
-/// de las prohibidas y el error estructurado para cualquier otro nombre.
+/// Dispatches `tools/call`: our tools, explicit rejection of forbidden ones and structured error for any other name.
 fn call_tool(config: &Config, name: &str, arguments: &Value) -> Result<ToolOutcome, DomainError> {
     let outcome = match name {
         "saiakera_discover" => ToolOutcome::text(config.discover()?),
@@ -942,7 +910,7 @@ fn call_tool(config: &Config, name: &str, arguments: &Value) -> Result<ToolOutco
         "saiakera_read_frame" => config.read_frame(arguments)?,
         other if is_forbidden_tool(other) => {
             return Err(DomainError::operation_not_allowed(format!(
-                "La operación {other} está fuera de la superficie MCP local: sin aceptación persistente, publicación, envíos, gasto ni comandos (decision-004)"
+                "Operation {other} is outside the local MCP surface: with no persistent acceptance, publication, sending, spending nor commands (decision-004)"
             )));
         }
         other => {
@@ -955,9 +923,8 @@ fn call_tool(config: &Config, name: &str, arguments: &Value) -> Result<ToolOutco
     Ok(outcome)
 }
 
-/// Convierte el resultado de una herramienta al `CallToolResult` de MCP:
-/// texto JSON más el mismo objeto como contenido estructurado, o la
-/// imagen JPEG con su procedencia cuando la herramienta lee un fotograma.
+/// Converts a tool result to MCP's `CallToolResult`: JSON text plus the same object as structured content, or the JPEG image with its
+/// provenance when the tool reads a frame.
 fn tool_result(outcome: ToolOutcome) -> Result<Value, DomainError> {
     let content = match &outcome.image {
         Some((mime, data)) => {
@@ -988,14 +955,13 @@ fn ok_response(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-/// Clave canónica de un identificador JSON-RPC para el conjunto de canceladas.
+/// Canonical key of a JSON-RPC identifier for the cancelled set.
 fn id_key(id: &Value) -> String {
     serde_json::to_string(id).unwrap_or_default()
 }
 
-/// Extrae la clave cancelada de una línea si es una notificación de
-/// cancelación (`$/cancelRequest` de JSON-RPC o `notifications/cancelled`
-/// de MCP); cualquier otra línea devuelve `None`.
+/// Extracts the cancelled key from a line if it is a cancellation notification (`$/cancelRequest` of JSON-RPC or `notifications/cancelled`
+/// of MCP); any other line returns `None`.
 fn cancel_key(line: &str) -> Option<String> {
     let value: Value = serde_json::from_str(line).ok()?;
     let method = value.get("method").and_then(Value::as_str)?;
@@ -1007,13 +973,10 @@ fn cancel_key(line: &str) -> Option<String> {
     Some(id_key(request_id))
 }
 
-/// Drena sin bloquear las líneas completas que ya están en el búfer de
-/// stdin: las cancelaciones se registran al momento (también valen para
-/// peticiones aún en cola) y el resto pasa a la cola en orden. Esto hace
-/// cooperativa la cancelación entre mensajes: una petición cancelada
-/// antes de despacharse no se calcula ni se responde. La cancelación a
-/// mitad de un cálculo ya en curso no interrumpe el cómputo en este
-/// incremento (queda declarado); el servicio sigue utilizable después.
+/// Drains without blocking the complete lines already in the stdin buffer: cancellations register immediately (also valid for requests still
+/// queued) and the rest passes to the queue in order. This makes cancellation cooperative between messages: a request cancelled before
+/// dispatch is neither computed nor answered. Cancellation mid-computation does not interrupt the compute in this increment (declared);
+/// the service stays usable afterwards.
 fn drain_buffered<R: Read>(
     reader: &mut BufReader<R>,
     pending: &mut VecDeque<String>,
@@ -1037,10 +1000,8 @@ fn drain_buffered<R: Read>(
     }
 }
 
-/// Procesa un mensaje JSON-RPC ya leído. Devuelve la respuesta a escribir
-/// en stdout, o `None` para notificaciones, cancelaciones y peticiones
-/// canceladas antes de despacharse (que no reciben respuesta ni disparan
-/// cálculo alguno).
+/// Processes an already read JSON-RPC message. Returns the response to write to stdout, or `None` for notifications, cancellations and requests
+/// cancelled before dispatch (which get no response nor trigger any computation).
 fn process_line(config: &Config, line: &str, cancelled: &mut HashSet<String>) -> Option<Value> {
     let value: Value = match serde_json::from_str(line) {
         Ok(value) => value,
@@ -1052,16 +1013,16 @@ fn process_line(config: &Config, line: &str, cancelled: &mut HashSet<String>) ->
         }
     };
     let Some(id) = value.get("id").cloned() else {
-        // Notificación: solo importa si cancela algo.
+        // Notification: only matters if it cancels something.
         if let Some(key) = cancel_key(line) {
-            eprintln!("saiakera-mcp: petición cancelada {key}");
+            eprintln!("saiakera-mcp: cancelled request {key}");
             cancelled.insert(key);
         }
         return None;
     };
     if cancelled.remove(&id_key(&id)) {
         eprintln!(
-            "saiakera-mcp: petición {} cancelada antes de calcularse",
+            "saiakera-mcp: request {} cancelled before being computed",
             id_key(&id)
         );
         return None;
@@ -1082,7 +1043,7 @@ fn process_line(config: &Config, line: &str, cancelled: &mut HashSet<String>) ->
                 "protocolVersion": negotiated,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "saiakera", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Superficie local de solo lectura, propuesta y verificación sobre el proyecto fijado por el anfitrión. Sin aceptación persistente, publicación, envíos, gasto ni comandos.",
+                "instructions": "Local read-only, proposal and verification surface over the project fixed by the host. With no persistent acceptance, publication, sending, spending nor commands.",
             }))
         }
         "ping" => Ok(json!({})),
@@ -1109,7 +1070,7 @@ fn process_line(config: &Config, line: &str, cancelled: &mut HashSet<String>) ->
         "resources/templates/list" => Ok(json!({"resourceTemplates": []})),
         _ => Err(DomainError::new(
             "method_not_found",
-            format!("Método {method} no soportado por la superficie MCP local"),
+            format!("Method {method} unsupported by the local MCP surface"),
         )),
     };
     Some(match result {
@@ -1118,9 +1079,7 @@ fn process_line(config: &Config, line: &str, cancelled: &mut HashSet<String>) ->
     })
 }
 
-/// Bucle principal sobre in/out dados: lee mensajes por líneas, drena las
-/// cancelaciones ya en búfer antes de despachar y escribe solo JSON-RPC
-/// en stdout. Al llegar EOF termina sin responder nada más.
+/// Main loop over given in/out: reads messages by lines, drains buffered cancellations before dispatching and writes only JSON-RPC to stdout.
 pub fn serve<R: Read, W: Write>(
     config: &Config,
     input: R,
@@ -1152,11 +1111,10 @@ pub fn serve<R: Read, W: Write>(
     Ok(())
 }
 
-/// Arranca el servidor sobre los stdio del proceso; un cliente que cierra
-/// la salida (tubería rota) es EOF a efectos prácticos, no un error.
+/// Starts the server over the process stdio; a client closing output (broken pipe) is EOF in practice, not an error.
 pub fn run_stdio(config: &Config) -> Result<(), Box<dyn Error>> {
     eprintln!(
-        "saiakera-mcp: proyecto {} fijado (escena: {}, película: {}, almacén: {}); protocolo por defecto {PROTOCOL_VERSION}",
+        "saiakera-mcp: project {} fixed (scene: {}, film: {}, store: {}); default protocol {PROTOCOL_VERSION}",
         config.root_label(),
         if config.scene.is_some() {
             config.scene_label.as_str()
@@ -1195,7 +1153,7 @@ mod tests {
     }
 
     fn test_config(store: PathBuf) -> Config {
-        let root = fs::canonicalize(examples_root()).expect("raíz de ejemplos");
+        let root = fs::canonicalize(examples_root()).expect("examples root");
         Config {
             root: root.clone(),
             scene: Some(root.join("puerto.json")),
@@ -1212,11 +1170,10 @@ mod tests {
         dir
     }
 
-    /// Corre la sesión completa en memoria y devuelve las respuestas; cada
-    /// línea de salida debe ser JSON-RPC válido (stdout sin registros).
+    /// Runs the full session in memory and returns responses; each output line must be valid JSON-RPC (stdout with no logs).
     fn run_session(config: &Config, input: &str) -> Vec<Value> {
         let mut out: Vec<u8> = Vec::new();
-        serve(config, Cursor::new(input.as_bytes()), &mut out).expect("servir la sesión");
+        serve(config, Cursor::new(input.as_bytes()), &mut out).expect("serve the session");
         let text = String::from_utf8(out).expect("stdout utf8");
         text.lines()
             .map(|line| {
@@ -1378,7 +1335,7 @@ mod tests {
         let code = |id: i64| {
             by_id(&responses, id)["error"]["data"]["code"]
                 .as_str()
-                .expect("código")
+                .expect("code")
                 .to_string()
         };
         assert_eq!(code(11), "stale_revision");
@@ -1396,9 +1353,9 @@ mod tests {
             );
             assert!(response["error"]["code"].is_number());
         }
-        // Ningún error escribió en el almacén: el directorio ni se creó.
+        // No error wrote to the store: the directory was not even created.
         let _ = revision;
-        assert!(!store.exists(), "la superficie no debe crear el almacén");
+        assert!(!store.exists(), "the surface must not create the store");
         let _ = fs::remove_dir_all(&store);
     }
 
@@ -1424,7 +1381,7 @@ mod tests {
         let responses = run_session(&config, &input);
         assert!(
             responses.iter().all(|r| r["id"] != 50),
-            "la petición cancelada no recibe respuesta: {responses:?}"
+            "the cancelled request gets no response: {responses:?}"
         );
         assert_eq!(
             by_id(&responses, 51)["result"]["structuredContent"]["schema"],
@@ -1445,12 +1402,12 @@ mod tests {
                 .join("film-repara-libre.json")
                 .to_string_lossy(),
         )
-        .expect("película fijada");
+        .expect("fixed film");
         let repair = film.repair("B", &[400, 500, 550, 900]).expect("repair");
         assert_eq!(repair.status, "proposed");
         let patch = repair.patch.expect("parche propuesto");
         let accept = takes::accept(&film, &patch, "B", &[400, 500, 550, 900], &store)
-            .expect("aceptar en el almacén temporal");
+            .expect("accept in the temporary store");
         assert!(accept.selected);
         let config = test_config(store.clone());
         let input = lines(&[
@@ -1472,7 +1429,7 @@ mod tests {
         assert_eq!(frame["selected_take_id"], accept.take_id.as_str());
         assert_eq!(frame["revision"], accept.patched_revision);
         assert_eq!(frame["shot"], "B");
-        // Con la revisión del original ya caducó: mandaba otra toma.
+        // With the original's revision it already expired: another take ruled.
         assert_eq!(
             by_id(&responses, 22)["error"]["data"]["code"],
             "stale_revision"
@@ -1488,27 +1445,27 @@ mod tests {
         let root = examples_root().to_string_lossy().into_owned();
         let args = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let config = Config::parse(&args(&["--root", &root, "--scene", "puerto.json"]))
-            .expect("configuración válida");
+            .expect("valid configuration");
         assert_eq!(config.scene_label, "puerto.json");
         assert!(
             Config::parse(&args(&["--scene", "puerto.json"])).is_err(),
-            "sin raíz no hay proyecto"
+            "with no root there is no project"
         );
         assert!(
             Config::parse(&args(&["--root", &root, "--scene", "../fuera.json"])).is_err(),
-            "escape fuera de la raíz"
+            "escape outside the root"
         );
         assert!(
             Config::parse(&args(&["--root", &root, "--scene", "/etc/passwd"])).is_err(),
-            "ruta absoluta del cliente anfitrión"
+            "absolute host-client path"
         );
         assert!(
             Config::parse(&args(&["--root", &root])).is_err(),
-            "hace falta escena o película"
+            "scene or film is required"
         );
         assert!(
             Config::parse(&args(&["--root", &root, "--shell", "x"])).is_err(),
-            "opción ajena"
+            "foreign option"
         );
     }
 }
