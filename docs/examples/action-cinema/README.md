@@ -34,22 +34,22 @@ Actor: entidad de escena. Cámara: punto de vista. Plano: intervalo de montaje. 
 
 Lessons 02–05 now also have starter.composition.json and solution.composition.json. project.json is the shared character catalog. The actor defines its position and trajectory; the character defines size and identity. The first Puerto lesson remains a legacy compatibility exercise.
 
-From the repository root, with Rust installed:
+From the repository or exported workspace root:
 
 ```sh
-cargo run --release --locked --example cinematic_project -- docs/examples/action-cinema/project.json docs/examples/action-cinema/03-dojo-continuity/starter.composition.json dojo-compiled.json
+saiakera cinematic docs/examples/action-cinema/project.json docs/examples/action-cinema/03-dojo-continuity/starter.composition.json dojo-compiled.json
 saiakera modules dojo-compiled.json --rehearsal dojo-compiled.mp4
-cargo test --locked --example cinematic_project
+saiakera capabilities --json
 ```
 
-Ask the tutor: “Make the runner taller in the dojo, but preserve the other scenes.” Discover that changing the shared definition affects other lessons; propose an explicit variant instead of silently editing the catalog. Compare compiled JSON and the original. Ask before changing shared identity or approved takes. This adapter is experimental and requires source compilation; runtime tests and renders are NOT_RUN. It is not yet a distributed CLI feature.
+Ask the tutor: “Make the runner taller in the dojo, but preserve the other scenes.” Discover that changing the shared definition affects other lessons; propose an explicit variant instead of silently editing the catalog. Compare compiled JSON and the original. Ask before changing shared identity or approved takes. The native cinematic command is integrated in source; runtime tests and renders are NOT_RUN. Check the installed binary capabilities before use.
 
 ### Context and reusable props (experimental)
 
 Lesson 04 also resolves the shared column and camera definitions. Before editing, inspect the declared context:
 
 ```sh
-cargo run --release --locked --example cinematic_project -- --context docs/examples/action-cinema/project.json docs/examples/action-cinema/04-station-duel/starter.composition.json
+saiakera cinematic --context docs/examples/action-cinema/project.json docs/examples/action-cinema/04-station-duel/starter.composition.json
 ```
 
 A null definition means unresolved, not permission to invent it. The projection is not a validation result. Compose with the existing three-path command and then rehearse. Try changing a camera reference rather than duplicating its definition. Narrative state remains unknown. Runtime NOT_RUN.
@@ -65,3 +65,7 @@ A null definition means unresolved, not permission to invent it. The projection 
 ## Proyecto final — El último enlace
 
 [09 — Proyecto final](09-final-production/README.md) (45 minutos). Sigue el [guion](production/story.md), la [dirección artística](production/visual-bible.md), el [índice de recursos](production/resource-index.md) y el timeline declarado. El [manifiesto del curso](course.json) es un índice educativo, no un contrato del motor. Las lecciones 01–03 son ensayos técnicos; 04–05 aportan escenas de producción y 06–08 herramientas de dirección. Entrega la [plantilla de evidencias](production/evidence-template.md). Piloto y render NOT_RUN.
+
+## Distribución autónoma
+
+Con un binario que anuncie cinematic, ejecuta `saiakera cinematic --academy academy-workspace` y entra en el directorio nuevo. El curso conserva docs/examples/action-cinema y sus rutas relativas. No requiere checkout ni Rust. Los comandos nativos y la extracción están integrados en código, no certificados en una release. Runtime NOT_RUN.
