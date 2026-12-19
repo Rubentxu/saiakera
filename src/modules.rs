@@ -10,7 +10,10 @@
 //! [`resolve_at`] samples the pose of a concrete frame as a pure function
 //! of that integer, with no accumulated state, so the order in which
 //! shots are read changes no pose; [`resolve`] keeps the static v1 pose
-//! (`position`) for scenes without trajectories.
+//! (`position`) for scenes without trajectories. Trajectory keys are
+//! sorted and deduplicated once per scene preparation ([`PreparedScene`],
+//! SAI-110) and the prepared keys are reused by every later sample, so
+//! multi-frame sampling pays the normalization a single time.
 //!
 //! SAI-070 adds optional per-node rotation/scale/pivot
 //! ([`transforms::LocalTransform`]) and semantic actor/part
@@ -376,31 +379,6 @@ pub struct Trajectory {
 const MAX_KEYS: usize = 256;
 
 impl Trajectory {
-    /// Keys sorted by frame with no identical duplicates.
-    ///
-    /// Order among same-frame keys keeps the declared one (stable sort)
-    /// and the first identical duplicate wins. Two contradictory keys in the
-    /// same frame are rejected by [`Trajectory::validate`] before certifying
-    /// the scene; if an unvalidated scene is sampled anyway, the first declared
-    /// deterministically wins.
-    /// primera declarada.
-    fn sorted(&self) -> Vec<&Key> {
-        let mut keys: Vec<&Key> = self.keys.iter().collect();
-        keys.sort_by_key(|c| c.frame);
-        let mut output: Vec<&Key> = Vec::with_capacity(keys.len());
-        for key in keys {
-            let duplicate = output.last().is_some_and(|preview: &&Key| {
-                preview.frame == key.frame
-                    && preview.position == key.position
-                    && preview.interpolation == key.interpolation
-            });
-            if !duplicate {
-                output.push(key);
-            }
-        }
-        output
-    }
-
     /// Local position at a world-clock frame.
     ///
     /// Pure function of the received integer: finds the segment containing
@@ -408,24 +386,14 @@ impl Trajectory {
     /// Before the first key it returns its position and after the last, its own.
     /// An empty trajectory moves nothing: it returns the origin, and the caller
     /// falls back to the static position (validating it is [`Assembly::validate`]'s job).
-    /// [`Assembly::validate`]).
+    ///
+    /// This single-shot entry point prepares the keys on every call
+    /// (SAI-110). Sampling many frames of one scene should prepare a
+    /// [`PreparedScene`] (or a [`PreparedTrajectory`]) once and reuse it:
+    /// the prepared keys are normalized exactly as this call normalizes
+    /// them, so every sampled position is unchanged.
     pub fn position_at(&self, frame: u32) -> Vec3 {
-        let keys = self.sorted();
-        let Some(first) = keys.first() else {
-            return Vec3::ZERO;
-        };
-        if frame <= first.frame {
-            return Vec3::from_array(first.position);
-        }
-        for pair in keys.windows(2) {
-            let (from, to) = (pair[0], pair[1]);
-            if frame <= to.frame {
-                let u = (frame - from.frame) as f32 / (to.frame - from.frame) as f32;
-                return Vec3::from_array(from.position)
-                    .lerp(Vec3::from_array(to.position), from.interpolation.shape(u));
-            }
-        }
-        Vec3::from_array(keys.last().expect("has keys").position)
+        PreparedTrajectory::prepare(self).position_at(frame)
     }
 
     /// Declared frames, in order: the instants [`Assembly::validate`] checks
@@ -482,6 +450,145 @@ impl Trajectory {
             seen.insert(key.frame, (&key.position, key.interpolation));
         }
         Ok(())
+    }
+}
+
+/// Keys of a [`Trajectory`] normalized once for sampling (SAI-110):
+/// borrowed references to the declared keys, stably sorted by frame
+/// with identical duplicates removed.
+///
+/// Preparation reproduces, once, the normalization sampling used to redo
+/// on every call: order among same-frame keys keeps the declared one
+/// (stable sort) and the first identical duplicate wins. Two
+/// contradictory keys in the same frame are rejected by
+/// [`Trajectory::validate`] before certifying the scene; contradictory
+/// keys are retained here in declared order, so sampling an unvalidated
+/// trajectory through the prepared keys returns exactly what
+/// [`Trajectory::position_at`] returned. The keys borrow the trajectory
+/// they prepare, so a prepared trajectory cannot outlive it.
+#[derive(Clone, Debug)]
+pub struct PreparedTrajectory<'a> {
+    keys: Vec<&'a Key>,
+}
+
+impl<'a> PreparedTrajectory<'a> {
+    /// Normalizes `trajectory`'s declared keys for repeated sampling.
+    pub fn prepare(trajectory: &'a Trajectory) -> Self {
+        let mut keys: Vec<&Key> = trajectory.keys.iter().collect();
+        keys.sort_by_key(|c| c.frame);
+        let mut output: Vec<&Key> = Vec::with_capacity(keys.len());
+        for key in keys {
+            let duplicate = output.last().is_some_and(|preview: &&Key| {
+                preview.frame == key.frame
+                    && preview.position == key.position
+                    && preview.interpolation == key.interpolation
+            });
+            if !duplicate {
+                output.push(key);
+            }
+        }
+        Self { keys: output }
+    }
+
+    /// Prepared keys in sampling order: sorted by frame, with no
+    /// identical duplicates.
+    pub fn keys(&self) -> &[&'a Key] {
+        &self.keys
+    }
+
+    /// Local position at a world-clock frame, with the semantics of
+    /// [`Trajectory::position_at`] over the prepared keys.
+    pub fn position_at(&self, frame: u32) -> Vec3 {
+        let Some(first) = self.keys.first() else {
+            return Vec3::ZERO;
+        };
+        if frame <= first.frame {
+            return Vec3::from_array(first.position);
+        }
+        for pair in self.keys.windows(2) {
+            let (from, to) = (pair[0], pair[1]);
+            if frame <= to.frame {
+                let u = (frame - from.frame) as f32 / (to.frame - from.frame) as f32;
+                return Vec3::from_array(from.position)
+                    .lerp(Vec3::from_array(to.position), from.interpolation.shape(u));
+            }
+        }
+        Vec3::from_array(self.keys.last().expect("has keys").position)
+    }
+}
+
+/// Prepared trajectories of every instance of a scene, aligned with
+/// `Assembly::instances` (SAI-110): entry `i` is the prepared trajectory
+/// of instance `i`, or `None` when the instance declares none or an
+/// empty one (the static `position` then rules, as sampling always did).
+struct PreparedTrajectories<'a>(Vec<Option<PreparedTrajectory<'a>>>);
+
+impl<'a> PreparedTrajectories<'a> {
+    fn prepare(scene: &'a Assembly) -> Self {
+        Self(
+            scene
+                .instances
+                .iter()
+                .map(|inst| match &inst.trajectory {
+                    Some(trajectory) if !trajectory.keys.is_empty() => {
+                        Some(PreparedTrajectory::prepare(trajectory))
+                    }
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    /// Effective local position of instance `index` at `frame`: its
+    /// prepared trajectory sample, or its static `position`.
+    fn local_at(&self, index: usize, inst: &Instance, frame: u32) -> Vec3 {
+        match &self.0[index] {
+            Some(trajectory) => trajectory.position_at(frame),
+            None => Vec3::from_array(inst.position),
+        }
+    }
+}
+
+/// A scene with its trajectories prepared once (SAI-110).
+///
+/// [`PreparedScene::new`] normalizes every declared trajectory a single
+/// time; [`PreparedScene::resolve_at`] then resolves any world-clock
+/// frame reusing those keys, with results identical to [`resolve_at`].
+/// Multi-frame loops should prepare once instead of paying the
+/// normalization per frame; the stateless [`resolve_at`] prepares once
+/// per resolution (shared by the locals and the published `local` of
+/// each instance) and [`Assembly::validate`] prepares once for its
+/// whole key-frame sweep.
+pub struct PreparedScene<'a> {
+    scene: &'a Assembly,
+    trajectories: PreparedTrajectories<'a>,
+}
+
+impl<'a> PreparedScene<'a> {
+    /// Prepares the trajectories of `scene` for repeated sampling.
+    pub fn new(scene: &'a Assembly) -> Self {
+        Self {
+            scene,
+            trajectories: PreparedTrajectories::prepare(scene),
+        }
+    }
+
+    /// The scene this preparation belongs to.
+    pub fn scene(&self) -> &'a Assembly {
+        self.scene
+    }
+
+    /// Prepared trajectory of instance `instance`, if it declares a
+    /// non-empty one.
+    pub fn trajectory(&self, instance: usize) -> Option<&PreparedTrajectory<'a>> {
+        self.trajectories.0[instance].as_ref()
+    }
+
+    /// Resolves the scene at a world-clock frame reusing the prepared
+    /// keys; identical to [`resolve_at`] on [`PreparedScene::scene`].
+    pub fn resolve_at(&self, frame: u32) -> Vec<Resolved> {
+        resolve_core(self.scene, Some(frame), None, Some(&self.trajectories))
+            .expect("no context, no abort")
     }
 }
 
@@ -1197,8 +1304,12 @@ impl Assembly {
         }
         frames.sort_unstable();
         frames.dedup();
+        // One preparation for the whole sweep (SAI-110): every key frame
+        // below samples the same prepared keys.
+        let prepared = PreparedTrajectories::prepare(self);
         for frame in frames {
-            let resolved = resolve_at(self, frame);
+            let resolved = resolve_core(self, Some(frame), None, Some(&prepared))
+                .expect("no context, no abort");
             for (eye, ruta) in &extremos {
                 if let Some(id) = camera_inside_solid(*eye, &resolved) {
                     return Err(SceneError::with_path(
@@ -1601,7 +1712,7 @@ pub fn resolve_with_context(
     scene: &Assembly,
     ctx: &crate::operation::OperationContext,
 ) -> Result<Vec<Resolved>, SceneError> {
-    resolve_core(scene, None, Some(ctx))
+    resolve_core(scene, None, Some(ctx), None)
 }
 
 /// Resolves the scene at a world-clock frame (SAI-012).
@@ -1624,7 +1735,7 @@ pub fn resolve_at_with_context(
     frame: u32,
     ctx: &crate::operation::OperationContext,
 ) -> Result<Vec<Resolved>, SceneError> {
-    resolve_core(scene, Some(frame), Some(ctx))
+    resolve_core(scene, Some(frame), Some(ctx), None)
 }
 
 /// Common core of [`resolve`] and [`resolve_at`]. The plain
@@ -1632,7 +1743,7 @@ pub fn resolve_at_with_context(
 /// only fail on a context abort, which cannot happen, so the
 /// `expect` names that invariant rather than hiding a path.
 fn resolve_with(scene: &Assembly, frame: Option<u32>) -> Vec<Resolved> {
-    resolve_core(scene, frame, None).expect("no context, no abort")
+    resolve_core(scene, frame, None, None).expect("no context, no abort")
 }
 
 /// Folds local affines down each parent chain (SAI-070). The
@@ -1647,7 +1758,22 @@ fn resolve_core(
     scene: &Assembly,
     frame: Option<u32>,
     ctx: Option<&crate::operation::OperationContext>,
+    prepared_arg: Option<&PreparedTrajectories<'_>>,
 ) -> Result<Vec<Resolved>, SceneError> {
+    // Trajectories are prepared once per resolution (SAI-110) and shared
+    // by every sample below: the locals fold and the published `local`
+    // of each resolved instance. A caller sampling many frames passes
+    // its own preparation (see [`PreparedScene`]); the static pose
+    // (`frame` absent) never samples, so it prepares nothing.
+    let prepared_owned = match (frame, prepared_arg) {
+        (Some(_), None) => Some(PreparedTrajectories::prepare(scene)),
+        _ => None,
+    };
+    let prepared = if frame.is_none() {
+        None
+    } else {
+        prepared_arg.or(prepared_owned.as_ref())
+    };
     let index: BTreeMap<&str, usize> = scene
         .instances
         .iter()
@@ -1657,10 +1783,11 @@ fn resolve_core(
     let mut locals: Vec<Affine3> = scene
         .instances
         .iter()
-        .map(|inst| {
+        .enumerate()
+        .map(|(index, inst)| {
             inst.transform
                 .unwrap_or_default()
-                .affine(local_at(inst, frame))
+                .affine(local_at(inst, index, frame, prepared))
         })
         .collect();
     // Articulated scenes (SAI-107): bone-host locals come
@@ -1742,7 +1869,7 @@ fn resolve_core(
             form: inst.form,
             size: inst.size,
             radius: inst.radius,
-            local: local_at(inst, frame),
+            local: local_at(inst, i, frame, prepared),
             world: world.translation,
             parent: inst.parent.clone(),
             world_linear: world.linear,
@@ -1869,10 +1996,18 @@ fn articulation_overrides(
 }
 
 /// Effective local position: sampled if there is a frame, static if not.
-fn local_at(inst: &Instance, frame: Option<u32>) -> Vec3 {
-    match frame {
-        Some(f) => inst.position_at(f),
-        None => Vec3::from_array(inst.position),
+/// Sampling goes through the preparation built by [`resolve_core`]
+/// (SAI-110); without one, the instance's single-shot sampling applies.
+fn local_at(
+    inst: &Instance,
+    index: usize,
+    frame: Option<u32>,
+    prepared: Option<&PreparedTrajectories<'_>>,
+) -> Vec3 {
+    match (frame, prepared) {
+        (Some(f), Some(prepared)) => prepared.local_at(index, inst, f),
+        (Some(f), None) => inst.position_at(f),
+        (None, _) => Vec3::from_array(inst.position),
     }
 }
 
@@ -4512,6 +4647,199 @@ mod tests {
         assert!((trajectory.position_at(150) - vec3(5.0, 0.0, -2.0)).length() < 1e-6);
         assert_eq!(trajectory.position_at(200), vec3(10.0, 0.0, -4.0));
         assert_eq!(trajectory.position_at(u32::MAX), vec3(10.0, 0.0, -4.0));
+    }
+
+    /// SAI-110 reference sampling, written from the documented legacy
+    /// semantics (stable sort by frame, first identical duplicate wins,
+    /// contradictory keys retained in declared order, ends clamped):
+    /// the oracle prepared and single-shot sampling must both match.
+    fn reference_position(keys: &[Key], frame: u32) -> Vec3 {
+        let mut order: Vec<usize> = (0..keys.len()).collect();
+        order.sort_by_key(|&i| keys[i].frame);
+        let mut deduped: Vec<&Key> = Vec::new();
+        for &i in &order {
+            let key = &keys[i];
+            let duplicate = deduped.last().is_some_and(|prev: &&Key| {
+                prev.frame == key.frame
+                    && prev.position == key.position
+                    && prev.interpolation == key.interpolation
+            });
+            if !duplicate {
+                deduped.push(key);
+            }
+        }
+        let Some(first) = deduped.first() else {
+            return Vec3::ZERO;
+        };
+        if frame <= first.frame {
+            return Vec3::from_array(first.position);
+        }
+        for pair in deduped.windows(2) {
+            let (from, to) = (&pair[0], &pair[1]);
+            if frame <= to.frame {
+                let u = (frame - from.frame) as f32 / (to.frame - from.frame) as f32;
+                return Vec3::from_array(from.position)
+                    .lerp(Vec3::from_array(to.position), from.interpolation.shape(u));
+            }
+        }
+        Vec3::from_array(deduped.last().expect("has keys").position)
+    }
+
+    /// SAI-110: preparation reproduces the legacy per-call normalization
+    /// exactly, frame by frame, for empty, single, unsorted, duplicated,
+    /// contradictory and every interpolation shape.
+    #[test]
+    fn sai110_prepared_sampling_matches_legacy_semantics() {
+        fn key(frame: u32, position: [f32; 3], interpolation: Interp) -> Key {
+            Key {
+                frame,
+                position,
+                interpolation,
+            }
+        }
+        let cases: Vec<Vec<Key>> = vec![
+            vec![],
+            vec![key(10, [1.0, 2.0, 3.0], Interp::Smooth)],
+            vec![
+                key(100, [0.0, 0.0, 0.0], Interp::Smooth),
+                key(200, [10.0, 0.0, -4.0], Interp::Linear),
+            ],
+            vec![
+                key(200, [10.0, 0.0, -4.0], Interp::Linear),
+                key(100, [0.0, 0.0, 0.0], Interp::Smooth),
+            ],
+            // Identical duplicates, declared out of order.
+            vec![
+                key(20, [2.0, 0.0, 0.0], Interp::Linear),
+                key(10, [1.0, 0.0, 0.0], Interp::Smooth),
+                key(10, [1.0, 0.0, 0.0], Interp::Smooth),
+                key(0, [0.0, 0.0, 0.0], Interp::Linear),
+                key(20, [2.0, 0.0, 0.0], Interp::Linear),
+            ],
+            // Contradictory position at frame 10 (validation rejects it;
+            // unvalidated sampling keeps the legacy outcome).
+            vec![
+                key(0, [0.0, 0.0, 0.0], Interp::Linear),
+                key(10, [10.0, 0.0, 0.0], Interp::Smooth),
+                key(10, [20.0, 0.0, 0.0], Interp::Accelerates),
+                key(20, [30.0, 0.0, 0.0], Interp::Linear),
+            ],
+            // Contradictory interpolation at frame 10.
+            vec![
+                key(0, [0.0, 0.0, 0.0], Interp::Linear),
+                key(10, [10.0, 0.0, 0.0], Interp::Linear),
+                key(10, [10.0, 0.0, 0.0], Interp::Brakes),
+                key(20, [30.0, 0.0, 0.0], Interp::Linear),
+            ],
+            // Every shape, declared shuffled.
+            vec![
+                key(150, [15.0, 0.0, 0.0], Interp::Brakes),
+                key(0, [0.0, 0.0, 0.0], Interp::Linear),
+                key(200, [20.0, 0.0, 0.0], Interp::Linear),
+                key(50, [5.0, 0.0, 0.0], Interp::Smooth),
+                key(100, [10.0, 0.0, 0.0], Interp::Accelerates),
+            ],
+        ];
+        let frames: Vec<u32> = (0..=210).chain([u32::MAX - 1, u32::MAX]).collect();
+        for keys in &cases {
+            let trajectory = Trajectory { keys: keys.clone() };
+            let prepared = PreparedTrajectory::prepare(&trajectory);
+            assert!(
+                prepared.keys().windows(2).all(|w| w[0].frame <= w[1].frame),
+                "prepared keys sorted: {keys:?}"
+            );
+            assert!(
+                prepared.keys().windows(2).all(|w| {
+                    !(w[0].frame == w[1].frame
+                        && w[0].position == w[1].position
+                        && w[0].interpolation == w[1].interpolation)
+                }),
+                "prepared keys deduplicated: {keys:?}"
+            );
+            for &frame in &frames {
+                let expected = reference_position(keys, frame);
+                assert_eq!(
+                    trajectory.position_at(frame),
+                    expected,
+                    "legacy frame {frame} keys {keys:?}"
+                );
+                assert_eq!(
+                    prepared.position_at(frame),
+                    expected,
+                    "prepared frame {frame} keys {keys:?}"
+                );
+            }
+        }
+    }
+
+    /// SAI-110: a prepared scene resolves exactly like the stateless
+    /// sampling, including reversed keys, identical duplicates and the
+    /// empty-trajectory reserve; contradictory keys stay rejected.
+    #[test]
+    fn sai110_prepared_scene_matches_resolve_at() {
+        fn assert_same_resolved(actual: &[Resolved], expected: &[Resolved], frame: u32) {
+            assert_eq!(actual.len(), expected.len(), "frame {frame}");
+            for (a, e) in actual.iter().zip(expected) {
+                assert_eq!(a.id, e.id, "frame {frame}");
+                assert_eq!(a.local, e.local, "local frame {frame} {}", e.id);
+                assert_eq!(a.world, e.world, "world frame {frame} {}", e.id);
+                assert_eq!(
+                    a.world_linear, e.world_linear,
+                    "linear frame {frame} {}",
+                    e.id
+                );
+            }
+        }
+        let mut scene = step_scene();
+        for inst in &mut scene.instances {
+            if let Some(trajectory) = &mut inst.trajectory {
+                trajectory.keys.reverse();
+                let duplicate = trajectory.keys[0].clone();
+                trajectory.keys.push(duplicate);
+            }
+        }
+        scene.validate().unwrap();
+        let prepared = PreparedScene::new(&scene);
+        assert!(std::ptr::eq(prepared.scene(), &scene));
+        for frame in [0, 144, 360, 576, 720, 816, 920, 959, u32::MAX] {
+            assert_same_resolved(
+                &prepared.resolve_at(frame),
+                &resolve_at(&scene, frame),
+                frame,
+            );
+        }
+        let m1 = prepared.trajectory(0).expect("M1 trajectory prepared");
+        assert!(m1.keys().windows(2).all(|w| w[0].frame <= w[1].frame));
+        let libre = scene
+            .instances
+            .iter()
+            .position(|inst| inst.trajectory.is_none())
+            .expect("a trajectory-free instance");
+        assert!(prepared.trajectory(libre).is_none());
+        // Empty trajectory: preparation keeps the static reserve.
+        let mut empty = step_scene();
+        empty.instances[0].trajectory.as_mut().unwrap().keys.clear();
+        let prepared_empty = PreparedScene::new(&empty);
+        assert!(prepared_empty.trajectory(0).is_none());
+        assert_same_resolved(
+            &prepared_empty.resolve_at(576),
+            &resolve_at(&empty, 576),
+            576,
+        );
+        // Validation still rejects contradictory keys outright.
+        let mut contradictory = step_scene();
+        let mut clashing = contradictory.instances[0].trajectory.as_mut().unwrap().keys[1].clone();
+        clashing.position[0] += 1.0;
+        contradictory.instances[0]
+            .trajectory
+            .as_mut()
+            .unwrap()
+            .keys
+            .push(clashing);
+        assert_eq!(
+            contradictory.validate().unwrap_err().code,
+            CONTRADICTORY_KEY
+        );
     }
 
     // ---- SAI-076: orbital camera ----
