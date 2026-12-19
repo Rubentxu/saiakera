@@ -25,7 +25,7 @@ summary{font-weight:600;margin-bottom:14px}strong{color:var(--ink)}footer{displa
 #unions{width:100%;border-collapse:collapse;font-size:14px;margin-top:6px}#unions th,#unions td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left}#unions td.hit{color:var(--base);font-weight:600}
 #samples{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:10px;margin-top:10px}#samples button{padding:6px;text-align:left}#samples button[aria-pressed=true]{outline:2px solid var(--pass)}#samples img{border-radius:3px;margin-bottom:6px}
 #sample-detail{border-left:3px solid var(--pass);padding:10px 12px;margin-top:14px;background:#16232a;white-space:pre-line;font-variant-numeric:tabular-nums}#reuse{margin-top:14px}
-#director h3{font-size:17px;margin:18px 0 6px}#director table{width:100%;border-collapse:collapse;font-size:14px;margin-top:6px}#director th,#director td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}#director .verdict-pass{color:var(--pass)}#director .verdict-fail{color:var(--base);font-weight:600}#director .verdict-unknown{color:#ffd166}#director .verdict-inapplicable{color:var(--muted)}.director-contact{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;margin-top:10px}.director-contact figure{flex:none}#director .occ{margin:4px 0}
+#director h3{font-size:17px;margin:18px 0 6px}#director table{width:100%;border-collapse:collapse;font-size:14px;margin-top:6px}#director th,#director td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}#director .verdict-pass{color:var(--pass)}#director .verdict-fail{color:var(--base);font-weight:600}#director .verdict-unknown{color:#ffd166}#director .verdict-inapplicable{color:var(--muted)}.director-contact{display:grid;grid-template-columns:1fr;gap:18px;margin-top:10px}.director-contact figure{flex:none}.director-sync{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px}.director-sync figcaption{justify-content:center;color:var(--muted);font-size:12px}#director .occ{margin:4px 0}
 @media(max-width:670px){.pair{gap:10px}figcaption{flex-wrap:wrap;font-size:13px}figcaption b{font-size:18px}small{font-size:11px}.test{grid-template-columns:1fr;gap:12px}#time{margin-left:0}nav{gap:8px}button{font-size:13px;padding:8px}header{font-size:10px;letter-spacing:1px}footer{flex-wrap:wrap}#play{min-width:100px}}
 </style>
 <main>
@@ -195,12 +195,20 @@ function renderDirectorInto(container,d){
      container.append(el('p','occ',o.occluder+' hides '+o.occluded+' — '+o.occluded_px+' px at montage F'+o.montage_frame+' (shot '+o.shot+', local '+o.local_frame+', world '+o.world_frame+', '+fmt(o.montage_seconds)+' s), closest covered depth '+o.depth_cm+' cm [measured · '+o.source+']'));
    }
  }
- const contactDetails=el('details');contactDetails.append(el('summary',null,'Contact sheet (bounded)'));
+ const contactDetails=el('details');contactDetails.append(el('summary',null,'Contact sheet (bounded, synchronized views)'));
+ contactDetails.append(el('p',null,'Synchronized views of the same montage frame: RGB from the shot camera · top view, a plan projection over the scope window (pier footprint in slate, subject disc in orange, camera cross in white, line of sight in yellow; +x to the right, camera side at the bottom) · actor mask (green = subject pixels seen, red = subject pixels covered, slate = pier, dark = background). The frame/time overlay — montage frame, local frame, world frame and seconds — is burned into every image, not only captioned.'));
  const grid=el('div','director-contact');
  if(!d.contact_sheet.length)grid.append(el('p',null,'No frames retained.'));
  for(const c of d.contact_sheet){
-   const fig=el('figure');const img=el('img');img.src=src(c.image);img.alt=c.kind+' in '+c.shot+' F'+c.montage_frame;
-   fig.append(img,el('figcaption',null,c.shot+' · F'+c.montage_frame+' · '+c.kind+' · '+fmt(c.visible_pct,1)+' % visible'+(c.reason?' · '+c.reason:'')));
+   const fig=el('figure');
+   fig.append(el('figcaption',null,c.shot+' · montage F'+c.montage_frame+' · local '+c.local_frame+' · world '+c.world_frame+' · '+fmt(c.montage_seconds)+' s · '+c.kind+' · '+fmt(c.visible_pct,1)+' % visible'+(c.reason?' · '+c.reason:'')+' · burned overlay “'+c.overlay+'”'));
+   const row=el('div','director-sync');
+   for(const [label,key] of [['RGB','image'],['TOP VIEW','top_view'],['ACTOR MASK','actor_mask']]){
+     const cell=el('figure');const img=el('img');img.src=src(c[key]);img.alt=label+' in '+c.shot+' F'+c.montage_frame+' ('+c.overlay+')';
+     cell.append(img,el('figcaption',null,label));
+     row.append(cell);
+   }
+   fig.append(row);
    grid.append(fig);
  }
  contactDetails.append(grid);container.append(contactDetails);

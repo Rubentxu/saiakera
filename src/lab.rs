@@ -20,9 +20,10 @@ use crate::planner::{
     measure_view, render_fingerprint_for,
 };
 use crate::render;
-use crate::scene::{Layout, View};
+use crate::scene::{H, Layout, Surface, View, W};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use jpeg_encoder::{ColorType, Encoder};
 
 use serde::Serialize;
 use serde_json::json;
@@ -841,8 +842,10 @@ pub fn run_compare(opts: &CompareOptions) -> Result<CompareReport, Box<dyn Error
 //
 // Progressive disclosure: a compact structured summary first (shots,
 // declared subjects, SAI-077 verdicts, first failure), detail on
-// demand below it (contact sheet frames, per-cell evidence, the
-// measured occlusion list and the measurement scope). Every claim
+// demand below it (the synchronized contact sheet — RGB, top view
+// and actor mask of each retained frame with the frame/time overlay
+// burned into the image bytes —, per-cell evidence, the measured
+// occlusion list and the measurement scope). Every claim
 // traces to measured evidence: declarations are `declared`,
 // per-frame measures are `measured`, verdicts are `evaluated` by
 // SAI-077, and a declared subject this surface cannot measure is
@@ -852,13 +855,312 @@ pub fn run_compare(opts: &CompareOptions) -> Result<CompareReport, Box<dyn Error
 // construction instead of by the film length.
 // ---------------------------------------------------------------------
 
-/// Maximum embedded frames in a Director View contact sheet.
+/// Maximum retained frames in a Director View contact sheet.
+/// Each retained frame embeds three images (RGB, top view and
+/// actor mask) of the same montage frame, so a report holds at
+/// most `3 × MAX_DIRECTOR_CONTACT_FRAMES` contact images per film.
 pub const MAX_DIRECTOR_CONTACT_FRAMES: usize = 32;
 /// Maximum retained occlusion explanations in a Director View.
 pub const MAX_DIRECTOR_OCCLUSIONS: usize = 32;
 /// Maximum serialized Director View payload, in bytes. A report
-/// over the cap is refused before anything is published.
-pub const MAX_DIRECTOR_REPORT_BYTES: usize = 4 * 1024 * 1024;
+/// over the cap is refused before anything is published. Sized for
+/// the bounded worst case — two takes of 32 contact frames with
+/// three synchronized views each — as measured by the caps test
+/// (single-take payload at the caps: 2,511,778 bytes; two-take
+/// compare payload: 5,142,151 bytes); the bound stays structural
+/// (caps × views × takes), never film-length dependent.
+pub const MAX_DIRECTOR_REPORT_BYTES: usize = 8 * 1024 * 1024;
+
+// ---------------------------------------------------------------------
+// Synchronized views (SAI-079 AC1/AC2 remainder): for every retained
+// contact frame the Director View embeds three images of the SAME
+// montage frame — the camera RGB still (the pre-existing producer,
+// `render::rgb`), a plan projection (top view) built from the
+// measured layout, and the actor mask classified with the same
+// per-pixel samples the measure counts. No legacy producer drew a
+// top view or a mask image, so both are built here from the public
+// scene data (`View::sample`, `View::layout`, eye/drone positions)
+// and declared as their own views in the scope. Every image carries
+// the frame/time overlay burned into its bytes before encoding.
+// ---------------------------------------------------------------------
+
+/// Frame/time text burned into a contact frame's images: montage
+/// frame, local frame, world frame and seconds (`F102 L42 W72 4.25S`).
+fn overlay_text(montage: u32, local: u32, world: u32, seconds: f64) -> String {
+    format!("F{montage} L{local} W{world} {seconds:.2}S")
+}
+
+/// 5x7 bitmap glyphs (rows top to bottom, five bits, MSB leftmost)
+/// for the overlay charset: digits and the letters the overlay and
+/// its view labels (`RGB`, `TOP`, `MASK`) need.
+fn glyph(c: char) -> [u8; 7] {
+    match c {
+        '0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
+        ],
+        '3' => [
+            0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+        ],
+        '6' => [
+            0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+        ],
+        '.' => [0, 0, 0, 0, 0, 0b01100, 0b01100],
+        'F' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'L' => [
+            0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+        ],
+        'W' => [
+            0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001,
+        ],
+        'S' => [
+            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        'R' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
+        ],
+        'G' => [
+            0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111,
+        ],
+        'B' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+        ],
+        'T' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'O' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'M' => [
+            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
+        ],
+        'A' => [
+            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'K' => [
+            0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
+        ],
+        _ => [0; 7],
+    }
+}
+
+fn put_px(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, c: [u8; 3]) {
+    if x < 0 || y < 0 || x as usize >= w || y as usize >= h {
+        return;
+    }
+    let i = (y as usize * w + x as usize) * 3;
+    if i + 2 < buf.len() {
+        buf[i..i + 3].copy_from_slice(&c);
+    }
+}
+
+/// Burns `text` into an RGB buffer: a dark bar along the bottom edge
+/// with the text in white, glyphs scaled 2x. Deterministic; pixels
+/// outside the bar are untouched and overlong text clips at the edge.
+fn burn_overlay(buf: &mut [u8], w: usize, h: usize, text: &str) {
+    const SCALE: i32 = 2;
+    const BAR: [u8; 3] = [12, 12, 14];
+    const INK: [u8; 3] = [245, 245, 245];
+    let bar_h = 7 * SCALE + 8;
+    let text_w = (text.chars().count() as i32) * 6 * SCALE - SCALE;
+    let bar_w = (text_w + 12).min(w as i32);
+    for y in (h as i32 - bar_h)..h as i32 {
+        for x in 0..bar_w {
+            put_px(buf, w, h, x, y, BAR);
+        }
+    }
+    let mut cx = 6;
+    let cy = h as i32 - bar_h + 4;
+    for c in text.chars() {
+        for (row, bits) in glyph(c).iter().enumerate() {
+            for col in 0..5 {
+                if bits & (0b10000 >> col) != 0 {
+                    for dy in 0..SCALE {
+                        for dx in 0..SCALE {
+                            put_px(
+                                buf,
+                                w,
+                                h,
+                                cx + col * SCALE + dx,
+                                cy + row as i32 * SCALE + dy,
+                                INK,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        cx += 6 * SCALE;
+    }
+}
+
+fn jpeg_rgb(buf: &[u8], w: usize, h: usize) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut image = Vec::new();
+    Encoder::new(&mut image, 88).encode(buf, w as u16, h as u16, ColorType::Rgb)?;
+    Ok(image)
+}
+
+/// Colors of the actor mask, by sample class.
+const MASK_VISIBLE: [u8; 3] = [64, 232, 168];
+/// Subject pixels covered by another primitive.
+const MASK_COVERED: [u8; 3] = [242, 84, 64];
+/// Pier pixels with no subject behind them.
+const MASK_PIER: [u8; 3] = [74, 96, 110];
+/// No opaque primitive on the ray.
+const MASK_BACKGROUND: [u8; 3] = [14, 20, 24];
+
+/// Actor-mask RGB of a view plus its visible/covered subject pixel
+/// counts. Classified with the same `View::sample` calls the
+/// measure counts (`drone_t` present = isolated subject pixel;
+/// visible when the subject is the closest primitive), so the
+/// counts equal a measurement of the same view by construction.
+fn actor_mask_rgb(view: &View) -> (Vec<u8>, u32, u32) {
+    let mut buf = vec![0u8; W * H * 3];
+    let (mut visible, mut covered) = (0u32, 0u32);
+    for y in 0..H {
+        for x in 0..W {
+            let s = view.sample(x, y);
+            let c = if s.drone_t.is_some() {
+                if s.visible() {
+                    visible += 1;
+                    MASK_VISIBLE
+                } else {
+                    covered += 1;
+                    MASK_COVERED
+                }
+            } else if matches!(s.nearest(), Some((Surface::Pier, _))) {
+                MASK_PIER
+            } else {
+                MASK_BACKGROUND
+            };
+            let i = (y * W + x) * 3;
+            buf[i..i + 3].copy_from_slice(&c);
+        }
+    }
+    (buf, visible, covered)
+}
+
+/// World window `[x_min, x_max, z_min, z_max]` (meters) of the top
+/// view: pier and subject extents of the layout, every shot's
+/// camera travel (the eye reaches `camera_end_cm` at its last
+/// frame, `View::build`) and a 1 m margin. The eye sits at
+/// `z = 8.0` in every view (`View::build`), hence `z_max = 9.0`.
+fn top_view_bounds(film: &Film, layout: Layout) -> [f64; 4] {
+    let eye_max_x = film
+        .shots
+        .iter()
+        .map(|s| f64::from(s.camera_end_cm) * 0.01)
+        .fold(0.0, f64::max);
+    let x_min = (f64::from(layout.drone.x) - f64::from(layout.radius) - 1.0)
+        .min(f64::from(layout.pier_lo.x) - 1.0);
+    let x_max = (f64::from(layout.drone.x) + f64::from(layout.radius) + 1.0)
+        .max(f64::from(layout.pier_hi.x) + 1.0)
+        .max(eye_max_x + 1.0);
+    let z_min = f64::from(layout.drone.z) - f64::from(layout.radius) - 1.0;
+    [x_min, x_max, z_min, 9.0]
+}
+
+/// Plan projection (top view) of a view over `bounds`: pier
+/// footprint and subject disc from the measured layout, camera
+/// position and line of sight from the view itself. Heights do
+/// not enter a plan view; `+x` points right and the camera side
+/// (`+z`) is at the bottom. The window keeps its aspect inside
+/// the `W × H` canvas (centered letterbox), so one report shows
+/// every frame at the same scale.
+fn top_view_rgb(view: &View, bounds: [f64; 4]) -> Vec<u8> {
+    const BG: [u8; 3] = [18, 26, 32];
+    const PIER: [u8; 3] = [96, 120, 136];
+    const PIER_EDGE: [u8; 3] = [150, 175, 190];
+    const SUBJECT: [u8; 3] = [252, 140, 60];
+    const SUBJECT_CORE: [u8; 3] = [255, 240, 220];
+    const LOS: [u8; 3] = [255, 214, 120];
+    const EYE: [u8; 3] = [245, 245, 245];
+    let layout = view.layout();
+    let [x_min, x_max, z_min, z_max] = bounds;
+    let scale = ((W as f64) / (x_max - x_min)).min((H as f64) / (z_max - z_min));
+    let ox = ((W as f64) - (x_max - x_min) * scale) / 2.0;
+    let oy = ((H as f64) - (z_max - z_min) * scale) / 2.0;
+    let at = |x: f64, z: f64| -> (i32, i32) {
+        (
+            (ox + (x - x_min) * scale) as i32,
+            (oy + (z - z_min) * scale) as i32,
+        )
+    };
+    let mut buf = vec![0u8; W * H * 3];
+    for px in buf.as_chunks_mut::<3>().0 {
+        px.copy_from_slice(&BG);
+    }
+    // Pier footprint with a light edge.
+    let (px0, pz0) = at(f64::from(layout.pier_lo.x), f64::from(layout.pier_lo.z));
+    let (px1, pz1) = at(f64::from(layout.pier_hi.x), f64::from(layout.pier_hi.z));
+    for y in pz0..=pz1 {
+        for x in px0..=px1 {
+            let edge = x == px0 || x == px1 || y == pz0 || y == pz1;
+            put_px(&mut buf, W, H, x, y, if edge { PIER_EDGE } else { PIER });
+        }
+    }
+    // Line of sight: camera eye to subject center.
+    let (ex, ez) = at(view.eye.x as f64, view.eye.z as f64);
+    let (dx, dz) = at(view.drone.x as f64, view.drone.z as f64);
+    let steps = ((dx - ex).abs()).max((dz - ez).abs()).max(1);
+    for i in 0..=steps {
+        let x = ex + (dx - ex) * i / steps;
+        let y = ez + (dz - ez) * i / steps;
+        put_px(&mut buf, W, H, x, y, LOS);
+        put_px(&mut buf, W, H, x + 1, y, LOS);
+    }
+    // Subject disc with a light core at its center.
+    let r = layout.radius * scale as f32;
+    let (cx, cy) = (dx, dz);
+    let ri = r.ceil() as i32;
+    for y in cy - ri..=cy + ri {
+        for x in cx - ri..=cx + ri {
+            let d2 = (x - cx) as f32 * (x - cx) as f32 + (y - cy) as f32 * (y - cy) as f32;
+            if d2 <= r * r {
+                let core = d2 <= (r * 0.18) * (r * 0.18);
+                put_px(
+                    &mut buf,
+                    W,
+                    H,
+                    x,
+                    y,
+                    if core { SUBJECT_CORE } else { SUBJECT },
+                );
+            }
+        }
+    }
+    // Camera marker: a cross at the eye position.
+    for d in -4..=4 {
+        put_px(&mut buf, W, H, ex + d, ez, EYE);
+        put_px(&mut buf, W, H, ex, ez + d, EYE);
+    }
+    buf
+}
 
 /// One measured occlusion: `occluder` covers `occluded_px` pixels
 /// of `occluded` in one assembly frame. Both names come from
@@ -908,8 +1210,25 @@ pub struct ContactFrame {
     pub clipped: bool,
     /// Legacy failure reason at this frame, if it breaches.
     pub reason: Option<&'static str>,
-    /// Frame in JPEG, in base64.
+    /// Frame in JPEG, in base64, with the frame/time overlay
+    /// burned into the image bytes (see [`ContactFrame::overlay`]).
     pub image: String,
+    /// Same montage frame in plan projection (top view): pier
+    /// footprint, subject disc, camera position and line of sight
+    /// over the declared world window (`scope.top_view_bounds`),
+    /// JPEG in base64 with the same overlay burned in.
+    pub top_view: String,
+    /// Same montage frame as an actor mask: subject pixels seen
+    /// (green), subject pixels covered (red), pier (slate) and
+    /// background (dark), classified with the same per-pixel
+    /// samples the measure counts. JPEG in base64 with the same
+    /// overlay burned in.
+    pub actor_mask: String,
+    /// Frame/time text burned into all three images of this
+    /// frame: montage frame, local frame, world frame and
+    /// seconds, followed by the view label (`RGB`, `TOP` or
+    /// `MASK`) in each image.
+    pub overlay: String,
 }
 
 /// Declared subjects of one shot, as the Director View shows them:
@@ -974,6 +1293,12 @@ pub struct DirectorScope {
     pub occlusion_candidates: u64,
     pub occlusions_included: u32,
     pub occlusions_truncated: bool,
+    /// World window of the synchronized top view, in meters as
+    /// `[x_min, x_max, z_min, z_max]`: the layout's pier and
+    /// subject extents, every shot's camera travel and a 1 m
+    /// margin on each side. One window per report keeps every
+    /// frame of the sheet at the same scale.
+    pub top_view_bounds: [f64; 4],
     /// Machine-readable scope notes, in stable order.
     pub notes: Vec<&'static str>,
 }
@@ -1336,24 +1661,44 @@ pub fn director_report_with_ctx(
     ranked.truncate(MAX_DIRECTOR_CONTACT_FRAMES);
     let mut selected: Vec<u32> = ranked.iter().map(|(_, frame)| *frame).collect();
     selected.sort_unstable();
+    // One top-view window for the whole report (same scale on
+    // every frame), from the same layout `view_of` builds with.
+    let top_bounds = top_view_bounds(film, Layout::puerto());
     let mut contact_sheet: Vec<ContactFrame> = Vec::with_capacity(selected.len());
     for frame in selected {
         let kind = contact_candidates[&frame].1;
         let q = film.query_with_ctx(frame, ctx)?;
         let view = view_of(film, frame)?;
+        let seconds = film.time_at_frame(u64::from(frame)).to_f64();
+        let overlay = overlay_text(frame, q.local_frame, q.world_frame, seconds);
+        // Synchronized triple of the same frame: camera RGB, plan
+        // projection and actor mask, each with the frame/time
+        // overlay burned into its bytes before JPEG encoding.
+        let mut rgb_buf = render::rgb(&view);
+        burn_overlay(&mut rgb_buf, W, H, &format!("{overlay} RGB"));
+        let image = STANDARD.encode(jpeg_rgb(&rgb_buf, W, H)?);
+        let mut top_buf = top_view_rgb(&view, top_bounds);
+        burn_overlay(&mut top_buf, W, H, &format!("{overlay} TOP"));
+        let top_view = STANDARD.encode(jpeg_rgb(&top_buf, W, H)?);
+        let (mut mask_buf, _, _) = actor_mask_rgb(&view);
+        burn_overlay(&mut mask_buf, W, H, &format!("{overlay} MASK"));
+        let actor_mask = STANDARD.encode(jpeg_rgb(&mask_buf, W, H)?);
         contact_sheet.push(ContactFrame {
             shot: q.shot.to_string(),
             montage_frame: frame,
             local_frame: q.local_frame,
             world_frame: q.world_frame,
-            montage_seconds: film.time_at_frame(u64::from(frame)).to_f64(),
+            montage_seconds: seconds,
             kind,
             isolated_px: q.measurement.isolated_px,
             visible_px: q.measurement.visible_px,
             visible_pct: q.measurement.pct().unwrap_or(0.0),
             clipped: q.measurement.clipped,
             reason: q.failure,
-            image: STANDARD.encode(render::jpeg(&view)?),
+            image,
+            top_view,
+            actor_mask,
+            overlay,
         });
     }
 
@@ -1374,6 +1719,8 @@ pub fn director_report_with_ctx(
     if rules.is_none() {
         notes.push("no_rules_declared_subjects_not_assessed");
     }
+    notes.push("synchronized_rgb_top_view_actor_mask");
+    notes.push("frame_time_overlay_burned_into_images");
     if contact_sheet_truncated {
         notes.push("contact_sheet_truncated_to_cap");
     }
@@ -1443,6 +1790,7 @@ pub fn director_report_with_ctx(
             occlusion_candidates: occlusion_totals,
             occlusions_included,
             occlusions_truncated,
+            top_view_bounds: top_bounds,
             notes,
         },
         build: build_provenance(),
@@ -2584,11 +2932,26 @@ mod tests {
             report.scope.contact_frames_included as usize,
             report.contact_sheet.len()
         );
-        // Embedded frames are exactly the contact sheet: no
-        // unbounded per-frame imagery like the rehearsal sheet.
-        let embedded = html.matches("\"image\":\"").count();
-        assert_eq!(embedded, report.contact_sheet.len());
-        assert!(embedded <= MAX_DIRECTOR_CONTACT_FRAMES);
+        // Embedded images are exactly the synchronized triple of
+        // each contact frame: no unbounded per-frame imagery like
+        // the rehearsal sheet.
+        for key in ["\"image\":\"", "\"top_view\":\"", "\"actor_mask\":\""] {
+            let embedded = html.matches(key).count();
+            assert_eq!(embedded, report.contact_sheet.len(), "{key}");
+            assert!(embedded <= MAX_DIRECTOR_CONTACT_FRAMES, "{key}");
+        }
+        for frame in &report.contact_sheet {
+            assert!(!frame.image.is_empty());
+            assert!(!frame.top_view.is_empty());
+            assert!(!frame.actor_mask.is_empty());
+            assert!(
+                frame
+                    .overlay
+                    .starts_with(&format!("F{} ", frame.montage_frame)),
+                "{}",
+                frame.overlay
+            );
+        }
         assert!(html.len() < MAX_DIRECTOR_REPORT_BYTES);
         // Occupied destination stays intact.
         let err = write_director(&film, &[], &first.to_string_lossy())
@@ -2650,5 +3013,162 @@ mod tests {
                 .contains(&"contact_sheet_truncated_to_cap")
         );
         assert!(report.occlusions.len() <= MAX_DIRECTOR_OCCLUSIONS);
+        // Size at the caps: the serialized payload of a full sheet
+        // (32 frames x 3 synchronized views) stays under the cap.
+        let payload = serde_json::to_vec(&json!({"director": report})).unwrap();
+        println!(
+            "SAI-079 caps payload={} bytes (cap {})",
+            payload.len(),
+            MAX_DIRECTOR_REPORT_BYTES
+        );
+        assert!(payload.len() < MAX_DIRECTOR_REPORT_BYTES);
+        // Two-take worst case at the same caps: the compare
+        // payload (two full triples plus the imageless comparison)
+        // is what sizes MAX_DIRECTOR_REPORT_BYTES.
+        let mut other = film.clone();
+        other.film = "many-shots-b".into();
+        for shot in &mut other.shots {
+            shot.camera_end_cm = 300;
+        }
+        let compare = director_compare_report(&film, &other, &[], &[]).unwrap();
+        let compare_payload = serde_json::to_vec(&json!({"director_compare": compare})).unwrap();
+        println!(
+            "SAI-079 caps compare payload={} bytes (cap {})",
+            compare_payload.len(),
+            MAX_DIRECTOR_REPORT_BYTES
+        );
+        assert!(compare_payload.len() < MAX_DIRECTOR_REPORT_BYTES);
+    }
+
+    #[test]
+    fn sai079_synchronized_views_share_one_frame_with_burned_overlay() {
+        let mut film = abc_film(400);
+        film.shots[1].subjects = vec![director_declaration("probe", &["probe"], &[])];
+        let report = director_report(&film, &[]).unwrap();
+        assert!(
+            report
+                .scope
+                .notes
+                .contains(&"synchronized_rgb_top_view_actor_mask")
+        );
+        assert!(
+            report
+                .scope
+                .notes
+                .contains(&"frame_time_overlay_burned_into_images")
+        );
+        // One declared top-view window contains the layout and the
+        // camera travel of every shot.
+        let b = report.scope.top_view_bounds;
+        let layout = Layout::puerto();
+        assert!(b[0] <= layout.pier_lo.x as f64 && b[1] >= layout.pier_hi.x as f64);
+        assert!(b[2] <= layout.drone.z as f64 - layout.radius as f64);
+        assert!(b[1] >= 4.0_f64 + 1.0, "B camera end 400 cm inside: {b:?}");
+
+        let frame = report
+            .contact_sheet
+            .iter()
+            .find(|c| c.montage_frame == 102)
+            .expect("first-failure contact frame");
+        assert_eq!(frame.shot, "B");
+        assert_eq!(frame.overlay, "F102 L42 W72 4.25S");
+        assert!(!frame.image.is_empty());
+        assert!(!frame.top_view.is_empty());
+        assert!(!frame.actor_mask.is_empty());
+        assert_ne!(frame.image, frame.top_view);
+        assert_ne!(frame.image, frame.actor_mask);
+        assert_ne!(frame.top_view, frame.actor_mask);
+
+        // The same measured view feeds all three payload images,
+        // byte for byte: each is its producer buffer with the same
+        // overlay prefix burned in before JPEG encoding.
+        let view = view_of(&film, 102).unwrap();
+        let q = film.query(102).unwrap();
+        let mut rgb_buf = render::rgb(&view);
+        burn_overlay(&mut rgb_buf, W, H, "F102 L42 W72 4.25S RGB");
+        assert_eq!(
+            frame.image,
+            STANDARD.encode(jpeg_rgb(&rgb_buf, W, H).unwrap()),
+            "RGB payload is the burned camera still of F102"
+        );
+        let mut top_buf = top_view_rgb(&view, b);
+        burn_overlay(&mut top_buf, W, H, "F102 L42 W72 4.25S TOP");
+        assert_eq!(
+            frame.top_view,
+            STANDARD.encode(jpeg_rgb(&top_buf, W, H).unwrap()),
+            "top-view payload is the burned plan of F102"
+        );
+        let (mut mask_buf, visible, covered) = actor_mask_rgb(&view);
+        burn_overlay(&mut mask_buf, W, H, "F102 L42 W72 4.25S MASK");
+        assert_eq!(
+            frame.actor_mask,
+            STANDARD.encode(jpeg_rgb(&mask_buf, W, H).unwrap()),
+            "mask payload is the burned actor mask of F102"
+        );
+        // The mask counts are the measure's counts (the covering
+        // pier hides most of the subject at F102).
+        assert_eq!(visible, q.measurement.visible_px);
+        assert_eq!(visible + covered, q.measurement.isolated_px);
+        assert!(covered > 0, "F102 is occluded by the pier");
+        assert!(visible < q.measurement.isolated_px);
+        // The burned RGB differs from the plain legacy still and
+        // carries the overlay bar with legible white glyphs.
+        assert_ne!(
+            frame.image,
+            STANDARD.encode(render::jpeg(&view).unwrap()),
+            "overlay is burned into the RGB bytes, not only captioned"
+        );
+        let plain = render::rgb(&view);
+        assert_ne!(rgb_buf, plain);
+        // Overlay ink and bar are exact colors of the burned
+        // buffer (the scenic still has neither), and the plain
+        // buffer has none of the ink.
+        let ink = [245u8, 245, 245];
+        let bar = [12u8, 12, 14];
+        let ink_count = |buf: &[u8]| buf.chunks_exact(3).filter(|p| *p == ink).count();
+        assert!(ink_count(&rgb_buf) > 50, "overlay glyphs present");
+        assert!(
+            ink_count(&rgb_buf) > ink_count(&plain) + 50,
+            "burning adds the overlay glyphs"
+        );
+        assert!(
+            rgb_buf.chunks_exact(3).filter(|p| *p == bar).count() > 1_000,
+            "overlay bar present"
+        );
+        // Burning is deterministic.
+        let mut again = plain.clone();
+        burn_overlay(&mut again, W, H, "F102 L42 W72 4.25S RGB");
+        assert_eq!(again, rgb_buf);
+        // The top view draws the subject disc and the pier footprint.
+        let top_plain = top_view_rgb(&view, b);
+        let orange = top_plain
+            .chunks_exact(3)
+            .filter(|p| p[0] > 200 && (80..=180).contains(&p[1]) && p[2] < 120)
+            .count();
+        assert!(orange > 100, "subject disc drawn: {orange}");
+        let pier = top_plain
+            .chunks_exact(3)
+            .filter(|p| *p == MASK_PIER)
+            .count()
+            + top_plain
+                .chunks_exact(3)
+                .filter(|p| *p == [96, 120, 136])
+                .count();
+        assert!(pier > 100, "pier footprint drawn: {pier}");
+
+        // The written sheet shows the synchronized triple and the
+        // burned overlay text in its payload.
+        let dir = temp_dir("sai079-sync");
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("director.html");
+        write_director(&film, &[], &out.to_string_lossy()).unwrap();
+        let html = std::fs::read_to_string(&out).unwrap();
+        assert!(html.contains("Synchronized views of the same montage frame"));
+        assert!(html.contains("'TOP VIEW'"));
+        assert!(html.contains("'ACTOR MASK'"));
+        assert!(html.contains("burned into every image"));
+        assert!(html.contains("\"overlay\":\"F102 L42 W72 4.25S\""));
+        assert!(html.contains("\"top_view_bounds\""));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
