@@ -113,6 +113,12 @@
 //!   and root-motion ownership, the seven standard presets
 //!   (idle/walk/run/turn/look/crouch/evade) as catalog data,
 //!   and explicit SAI-086 refinement of sampled poses.
+//! - [`motion::physics`] (SAI-088): optional bounded Rapier
+//!   simulation over SAI-085 rigs and SAI-087 colliders —
+//!   fixed-step rigid bodies and joints (multibody by
+//!   default, impulse compared and kept) publishing resolved
+//!   states; off by default behind `rapier-backend`, with
+//!   measured determinism scope and structural caps.
 pub mod academy;
 pub mod authorization;
 pub mod budget;

@@ -37,6 +37,16 @@ test-support = []
 # pinned glam 0.30 (it stacks on glamx/glam 0.33; conversion goes
 # through [f32; 3] arrays). See src/motion/contact/parry_backend.rs.
 parry-backend = ["dep:parry3d"]
+# SAI-088: optional Rapier rigid-body backend for motion::physics.
+# Off by default: the default and musl builds compile no Rapier code
+# (proven with `cargo tree` without the feature). rapier3d 0.36 was
+# verified to resolve against the single pinned parry3d 0.31.1 (one
+# Parry in the lockfile) and to build/run alongside glam 0.30
+# (conversion through [f32; 3] arrays, as in parry_backend).
+# `enhanced-determinism` (simba/libm_force + parry3d's) is part of
+# the declared determinism surface; `parallel` stays OFF so stepping
+# never depends on thread scheduling. See src/motion/physics/.
+rapier-backend = ["dep:rapier3d"]
 
 [dependencies]
 blake3 = "1"
@@ -50,6 +60,7 @@ gltf = { version = "1.4", default-features = false, features = ["utils"] }
 jpeg-encoder = "0.6"
 base64 = "0.22"
 parry3d = { version = "0.31", optional = true }
+rapier3d = { version = "0.36", optional = true, default-features = false, features = ["dim3", "f32", "std", "enhanced-determinism"] }
 
 [dev-dependencies]
 # SAI-044: dependencia interna solo para tests. Activa `test-support`

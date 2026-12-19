@@ -28,6 +28,14 @@ pub mod rig;
 /// stretched or claimed.
 pub mod ik;
 
+/// Deterministic poses and procedural action clips (SAI-075):
+/// timed keyframe tracks over rig [`rig::Pose`]s, sampled as a
+/// pure function of world time (no playback state), with
+/// explicit interpolation curves, looping/boundary rules and
+/// root-motion ownership; the standard idle/walk/run/turn/
+/// look/crouch/evade presets as catalog data under
+/// `standard/actions/`.
+pub mod clip;
 /// Geometric queries and physical proxies (SAI-087):
 /// box/capsule/sphere colliders derived from SAI-069
 /// descriptors placed by SAI-070 affines, with signed
@@ -37,11 +45,11 @@ pub mod ik;
 /// and optionally cross-checked through Parry behind the
 /// `parry-backend` feature (off by default).
 pub mod contact;
-/// Deterministic poses and procedural action clips (SAI-075):
-/// timed keyframe tracks over rig [`rig::Pose`]s, sampled as a
-/// pure function of world time (no playback state), with
-/// explicit interpolation curves, looping/boundary rules and
-/// root-motion ownership; the standard idle/walk/run/turn/
-/// look/crouch/evade presets as catalog data under
-/// `standard/actions/`.
-pub mod clip;
+/// Optional bounded Rapier simulation (SAI-088): fixed-step
+/// rigid bodies, multibody/impulse joints and ground contact
+/// built from SAI-085 rigs and SAI-087 colliders, publishing
+/// resolved states outside the renderer. Off by default
+/// behind `rapier-backend`; the modality choice (multibody
+/// vs impulse) and the measured determinism scope are
+/// declared in the module docs.
+pub mod physics;
