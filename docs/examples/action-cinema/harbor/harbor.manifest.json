@@ -1,0 +1,1607 @@
+{
+  "schema": "saiakera.ensayo-manifest.v1",
+  "ensayo": "harbor",
+  "escena": "harbor",
+  "pelicula": "harbor",
+  "fps": 24,
+  "width": 576,
+  "height": 324,
+  "frames": 120,
+  "duration_seconds": 5.0,
+  "codec": {
+    "name": "libx264",
+    "preset": "fast",
+    "crf": 17,
+    "pixel_format": "yuv420p",
+    "tolerance": {
+      "metric": "mean_absolute_error_rgb24",
+      "max_mean_abs_error": 8.0,
+      "min_psnr_db": 30.0,
+      "note": "Compare each decoded frame (rgb24) with the pre-codec RGB (`draw_with`); geometric measures are kept before the codec and never taken from the video (see previous line)"
+    }
+  },
+  "shots": [
+    {
+      "id": "A",
+      "start": 0,
+      "end": 60,
+      "frames": 60,
+      "world_origin": 0,
+      "world_end": 60,
+      "modo": "fija",
+      "target_actor": null,
+      "eye": [
+        0.0,
+        4.5,
+        15.0
+      ],
+      "eye_end": null,
+      "target": [
+        0.0,
+        1.0,
+        -1.0
+      ],
+      "fov_deg": 42.0
+    },
+    {
+      "id": "B",
+      "start": 60,
+      "end": 120,
+      "frames": 60,
+      "world_origin": 30,
+      "world_end": 90,
+      "modo": "travelling",
+      "target_actor": null,
+      "eye": [
+        5.0,
+        2.4,
+        10.0
+      ],
+      "eye_end": [
+        -3.0,
+        2.4,
+        10.0
+      ],
+      "target": [
+        1.5,
+        1.2,
+        -1.5
+      ],
+      "fov_deg": 38.0
+    }
+  ],
+  "frame_attribution": [
+    {
+      "frame": 0,
+      "shot": "A",
+      "local_frame": 0,
+      "world_frame": 0,
+      "output_time": 0.0,
+      "world_time": 0.0
+    },
+    {
+      "frame": 1,
+      "shot": "A",
+      "local_frame": 1,
+      "world_frame": 1,
+      "output_time": 0.041666666666666664,
+      "world_time": 0.041666666666666664
+    },
+    {
+      "frame": 2,
+      "shot": "A",
+      "local_frame": 2,
+      "world_frame": 2,
+      "output_time": 0.08333333333333333,
+      "world_time": 0.08333333333333333
+    },
+    {
+      "frame": 3,
+      "shot": "A",
+      "local_frame": 3,
+      "world_frame": 3,
+      "output_time": 0.125,
+      "world_time": 0.125
+    },
+    {
+      "frame": 4,
+      "shot": "A",
+      "local_frame": 4,
+      "world_frame": 4,
+      "output_time": 0.16666666666666666,
+      "world_time": 0.16666666666666666
+    },
+    {
+      "frame": 5,
+      "shot": "A",
+      "local_frame": 5,
+      "world_frame": 5,
+      "output_time": 0.20833333333333334,
+      "world_time": 0.20833333333333334
+    },
+    {
+      "frame": 6,
+      "shot": "A",
+      "local_frame": 6,
+      "world_frame": 6,
+      "output_time": 0.25,
+      "world_time": 0.25
+    },
+    {
+      "frame": 7,
+      "shot": "A",
+      "local_frame": 7,
+      "world_frame": 7,
+      "output_time": 0.2916666666666667,
+      "world_time": 0.2916666666666667
+    },
+    {
+      "frame": 8,
+      "shot": "A",
+      "local_frame": 8,
+      "world_frame": 8,
+      "output_time": 0.3333333333333333,
+      "world_time": 0.3333333333333333
+    },
+    {
+      "frame": 9,
+      "shot": "A",
+      "local_frame": 9,
+      "world_frame": 9,
+      "output_time": 0.375,
+      "world_time": 0.375
+    },
+    {
+      "frame": 10,
+      "shot": "A",
+      "local_frame": 10,
+      "world_frame": 10,
+      "output_time": 0.4166666666666667,
+      "world_time": 0.4166666666666667
+    },
+    {
+      "frame": 11,
+      "shot": "A",
+      "local_frame": 11,
+      "world_frame": 11,
+      "output_time": 0.4583333333333333,
+      "world_time": 0.4583333333333333
+    },
+    {
+      "frame": 12,
+      "shot": "A",
+      "local_frame": 12,
+      "world_frame": 12,
+      "output_time": 0.5,
+      "world_time": 0.5
+    },
+    {
+      "frame": 13,
+      "shot": "A",
+      "local_frame": 13,
+      "world_frame": 13,
+      "output_time": 0.5416666666666666,
+      "world_time": 0.5416666666666666
+    },
+    {
+      "frame": 14,
+      "shot": "A",
+      "local_frame": 14,
+      "world_frame": 14,
+      "output_time": 0.5833333333333334,
+      "world_time": 0.5833333333333334
+    },
+    {
+      "frame": 15,
+      "shot": "A",
+      "local_frame": 15,
+      "world_frame": 15,
+      "output_time": 0.625,
+      "world_time": 0.625
+    },
+    {
+      "frame": 16,
+      "shot": "A",
+      "local_frame": 16,
+      "world_frame": 16,
+      "output_time": 0.6666666666666666,
+      "world_time": 0.6666666666666666
+    },
+    {
+      "frame": 17,
+      "shot": "A",
+      "local_frame": 17,
+      "world_frame": 17,
+      "output_time": 0.7083333333333334,
+      "world_time": 0.7083333333333334
+    },
+    {
+      "frame": 18,
+      "shot": "A",
+      "local_frame": 18,
+      "world_frame": 18,
+      "output_time": 0.75,
+      "world_time": 0.75
+    },
+    {
+      "frame": 19,
+      "shot": "A",
+      "local_frame": 19,
+      "world_frame": 19,
+      "output_time": 0.7916666666666666,
+      "world_time": 0.7916666666666666
+    },
+    {
+      "frame": 20,
+      "shot": "A",
+      "local_frame": 20,
+      "world_frame": 20,
+      "output_time": 0.8333333333333334,
+      "world_time": 0.8333333333333334
+    },
+    {
+      "frame": 21,
+      "shot": "A",
+      "local_frame": 21,
+      "world_frame": 21,
+      "output_time": 0.875,
+      "world_time": 0.875
+    },
+    {
+      "frame": 22,
+      "shot": "A",
+      "local_frame": 22,
+      "world_frame": 22,
+      "output_time": 0.9166666666666666,
+      "world_time": 0.9166666666666666
+    },
+    {
+      "frame": 23,
+      "shot": "A",
+      "local_frame": 23,
+      "world_frame": 23,
+      "output_time": 0.9583333333333334,
+      "world_time": 0.9583333333333334
+    },
+    {
+      "frame": 24,
+      "shot": "A",
+      "local_frame": 24,
+      "world_frame": 24,
+      "output_time": 1.0,
+      "world_time": 1.0
+    },
+    {
+      "frame": 25,
+      "shot": "A",
+      "local_frame": 25,
+      "world_frame": 25,
+      "output_time": 1.0416666666666667,
+      "world_time": 1.0416666666666667
+    },
+    {
+      "frame": 26,
+      "shot": "A",
+      "local_frame": 26,
+      "world_frame": 26,
+      "output_time": 1.0833333333333333,
+      "world_time": 1.0833333333333333
+    },
+    {
+      "frame": 27,
+      "shot": "A",
+      "local_frame": 27,
+      "world_frame": 27,
+      "output_time": 1.125,
+      "world_time": 1.125
+    },
+    {
+      "frame": 28,
+      "shot": "A",
+      "local_frame": 28,
+      "world_frame": 28,
+      "output_time": 1.1666666666666667,
+      "world_time": 1.1666666666666667
+    },
+    {
+      "frame": 29,
+      "shot": "A",
+      "local_frame": 29,
+      "world_frame": 29,
+      "output_time": 1.2083333333333333,
+      "world_time": 1.2083333333333333
+    },
+    {
+      "frame": 30,
+      "shot": "A",
+      "local_frame": 30,
+      "world_frame": 30,
+      "output_time": 1.25,
+      "world_time": 1.25
+    },
+    {
+      "frame": 31,
+      "shot": "A",
+      "local_frame": 31,
+      "world_frame": 31,
+      "output_time": 1.2916666666666667,
+      "world_time": 1.2916666666666667
+    },
+    {
+      "frame": 32,
+      "shot": "A",
+      "local_frame": 32,
+      "world_frame": 32,
+      "output_time": 1.3333333333333333,
+      "world_time": 1.3333333333333333
+    },
+    {
+      "frame": 33,
+      "shot": "A",
+      "local_frame": 33,
+      "world_frame": 33,
+      "output_time": 1.375,
+      "world_time": 1.375
+    },
+    {
+      "frame": 34,
+      "shot": "A",
+      "local_frame": 34,
+      "world_frame": 34,
+      "output_time": 1.4166666666666667,
+      "world_time": 1.4166666666666667
+    },
+    {
+      "frame": 35,
+      "shot": "A",
+      "local_frame": 35,
+      "world_frame": 35,
+      "output_time": 1.4583333333333333,
+      "world_time": 1.4583333333333333
+    },
+    {
+      "frame": 36,
+      "shot": "A",
+      "local_frame": 36,
+      "world_frame": 36,
+      "output_time": 1.5,
+      "world_time": 1.5
+    },
+    {
+      "frame": 37,
+      "shot": "A",
+      "local_frame": 37,
+      "world_frame": 37,
+      "output_time": 1.5416666666666667,
+      "world_time": 1.5416666666666667
+    },
+    {
+      "frame": 38,
+      "shot": "A",
+      "local_frame": 38,
+      "world_frame": 38,
+      "output_time": 1.5833333333333333,
+      "world_time": 1.5833333333333333
+    },
+    {
+      "frame": 39,
+      "shot": "A",
+      "local_frame": 39,
+      "world_frame": 39,
+      "output_time": 1.625,
+      "world_time": 1.625
+    },
+    {
+      "frame": 40,
+      "shot": "A",
+      "local_frame": 40,
+      "world_frame": 40,
+      "output_time": 1.6666666666666667,
+      "world_time": 1.6666666666666667
+    },
+    {
+      "frame": 41,
+      "shot": "A",
+      "local_frame": 41,
+      "world_frame": 41,
+      "output_time": 1.7083333333333333,
+      "world_time": 1.7083333333333333
+    },
+    {
+      "frame": 42,
+      "shot": "A",
+      "local_frame": 42,
+      "world_frame": 42,
+      "output_time": 1.75,
+      "world_time": 1.75
+    },
+    {
+      "frame": 43,
+      "shot": "A",
+      "local_frame": 43,
+      "world_frame": 43,
+      "output_time": 1.7916666666666667,
+      "world_time": 1.7916666666666667
+    },
+    {
+      "frame": 44,
+      "shot": "A",
+      "local_frame": 44,
+      "world_frame": 44,
+      "output_time": 1.8333333333333333,
+      "world_time": 1.8333333333333333
+    },
+    {
+      "frame": 45,
+      "shot": "A",
+      "local_frame": 45,
+      "world_frame": 45,
+      "output_time": 1.875,
+      "world_time": 1.875
+    },
+    {
+      "frame": 46,
+      "shot": "A",
+      "local_frame": 46,
+      "world_frame": 46,
+      "output_time": 1.9166666666666667,
+      "world_time": 1.9166666666666667
+    },
+    {
+      "frame": 47,
+      "shot": "A",
+      "local_frame": 47,
+      "world_frame": 47,
+      "output_time": 1.9583333333333333,
+      "world_time": 1.9583333333333333
+    },
+    {
+      "frame": 48,
+      "shot": "A",
+      "local_frame": 48,
+      "world_frame": 48,
+      "output_time": 2.0,
+      "world_time": 2.0
+    },
+    {
+      "frame": 49,
+      "shot": "A",
+      "local_frame": 49,
+      "world_frame": 49,
+      "output_time": 2.0416666666666665,
+      "world_time": 2.0416666666666665
+    },
+    {
+      "frame": 50,
+      "shot": "A",
+      "local_frame": 50,
+      "world_frame": 50,
+      "output_time": 2.0833333333333335,
+      "world_time": 2.0833333333333335
+    },
+    {
+      "frame": 51,
+      "shot": "A",
+      "local_frame": 51,
+      "world_frame": 51,
+      "output_time": 2.125,
+      "world_time": 2.125
+    },
+    {
+      "frame": 52,
+      "shot": "A",
+      "local_frame": 52,
+      "world_frame": 52,
+      "output_time": 2.1666666666666665,
+      "world_time": 2.1666666666666665
+    },
+    {
+      "frame": 53,
+      "shot": "A",
+      "local_frame": 53,
+      "world_frame": 53,
+      "output_time": 2.2083333333333335,
+      "world_time": 2.2083333333333335
+    },
+    {
+      "frame": 54,
+      "shot": "A",
+      "local_frame": 54,
+      "world_frame": 54,
+      "output_time": 2.25,
+      "world_time": 2.25
+    },
+    {
+      "frame": 55,
+      "shot": "A",
+      "local_frame": 55,
+      "world_frame": 55,
+      "output_time": 2.2916666666666665,
+      "world_time": 2.2916666666666665
+    },
+    {
+      "frame": 56,
+      "shot": "A",
+      "local_frame": 56,
+      "world_frame": 56,
+      "output_time": 2.3333333333333335,
+      "world_time": 2.3333333333333335
+    },
+    {
+      "frame": 57,
+      "shot": "A",
+      "local_frame": 57,
+      "world_frame": 57,
+      "output_time": 2.375,
+      "world_time": 2.375
+    },
+    {
+      "frame": 58,
+      "shot": "A",
+      "local_frame": 58,
+      "world_frame": 58,
+      "output_time": 2.4166666666666665,
+      "world_time": 2.4166666666666665
+    },
+    {
+      "frame": 59,
+      "shot": "A",
+      "local_frame": 59,
+      "world_frame": 59,
+      "output_time": 2.4583333333333335,
+      "world_time": 2.4583333333333335
+    },
+    {
+      "frame": 60,
+      "shot": "B",
+      "local_frame": 0,
+      "world_frame": 30,
+      "output_time": 2.5,
+      "world_time": 1.25
+    },
+    {
+      "frame": 61,
+      "shot": "B",
+      "local_frame": 1,
+      "world_frame": 31,
+      "output_time": 2.5416666666666665,
+      "world_time": 1.2916666666666667
+    },
+    {
+      "frame": 62,
+      "shot": "B",
+      "local_frame": 2,
+      "world_frame": 32,
+      "output_time": 2.5833333333333335,
+      "world_time": 1.3333333333333333
+    },
+    {
+      "frame": 63,
+      "shot": "B",
+      "local_frame": 3,
+      "world_frame": 33,
+      "output_time": 2.625,
+      "world_time": 1.375
+    },
+    {
+      "frame": 64,
+      "shot": "B",
+      "local_frame": 4,
+      "world_frame": 34,
+      "output_time": 2.6666666666666665,
+      "world_time": 1.4166666666666667
+    },
+    {
+      "frame": 65,
+      "shot": "B",
+      "local_frame": 5,
+      "world_frame": 35,
+      "output_time": 2.7083333333333335,
+      "world_time": 1.4583333333333333
+    },
+    {
+      "frame": 66,
+      "shot": "B",
+      "local_frame": 6,
+      "world_frame": 36,
+      "output_time": 2.75,
+      "world_time": 1.5
+    },
+    {
+      "frame": 67,
+      "shot": "B",
+      "local_frame": 7,
+      "world_frame": 37,
+      "output_time": 2.7916666666666665,
+      "world_time": 1.5416666666666667
+    },
+    {
+      "frame": 68,
+      "shot": "B",
+      "local_frame": 8,
+      "world_frame": 38,
+      "output_time": 2.8333333333333335,
+      "world_time": 1.5833333333333333
+    },
+    {
+      "frame": 69,
+      "shot": "B",
+      "local_frame": 9,
+      "world_frame": 39,
+      "output_time": 2.875,
+      "world_time": 1.625
+    },
+    {
+      "frame": 70,
+      "shot": "B",
+      "local_frame": 10,
+      "world_frame": 40,
+      "output_time": 2.9166666666666665,
+      "world_time": 1.6666666666666667
+    },
+    {
+      "frame": 71,
+      "shot": "B",
+      "local_frame": 11,
+      "world_frame": 41,
+      "output_time": 2.9583333333333335,
+      "world_time": 1.7083333333333333
+    },
+    {
+      "frame": 72,
+      "shot": "B",
+      "local_frame": 12,
+      "world_frame": 42,
+      "output_time": 3.0,
+      "world_time": 1.75
+    },
+    {
+      "frame": 73,
+      "shot": "B",
+      "local_frame": 13,
+      "world_frame": 43,
+      "output_time": 3.0416666666666665,
+      "world_time": 1.7916666666666667
+    },
+    {
+      "frame": 74,
+      "shot": "B",
+      "local_frame": 14,
+      "world_frame": 44,
+      "output_time": 3.0833333333333335,
+      "world_time": 1.8333333333333333
+    },
+    {
+      "frame": 75,
+      "shot": "B",
+      "local_frame": 15,
+      "world_frame": 45,
+      "output_time": 3.125,
+      "world_time": 1.875
+    },
+    {
+      "frame": 76,
+      "shot": "B",
+      "local_frame": 16,
+      "world_frame": 46,
+      "output_time": 3.1666666666666665,
+      "world_time": 1.9166666666666667
+    },
+    {
+      "frame": 77,
+      "shot": "B",
+      "local_frame": 17,
+      "world_frame": 47,
+      "output_time": 3.2083333333333335,
+      "world_time": 1.9583333333333333
+    },
+    {
+      "frame": 78,
+      "shot": "B",
+      "local_frame": 18,
+      "world_frame": 48,
+      "output_time": 3.25,
+      "world_time": 2.0
+    },
+    {
+      "frame": 79,
+      "shot": "B",
+      "local_frame": 19,
+      "world_frame": 49,
+      "output_time": 3.2916666666666665,
+      "world_time": 2.0416666666666665
+    },
+    {
+      "frame": 80,
+      "shot": "B",
+      "local_frame": 20,
+      "world_frame": 50,
+      "output_time": 3.3333333333333335,
+      "world_time": 2.0833333333333335
+    },
+    {
+      "frame": 81,
+      "shot": "B",
+      "local_frame": 21,
+      "world_frame": 51,
+      "output_time": 3.375,
+      "world_time": 2.125
+    },
+    {
+      "frame": 82,
+      "shot": "B",
+      "local_frame": 22,
+      "world_frame": 52,
+      "output_time": 3.4166666666666665,
+      "world_time": 2.1666666666666665
+    },
+    {
+      "frame": 83,
+      "shot": "B",
+      "local_frame": 23,
+      "world_frame": 53,
+      "output_time": 3.4583333333333335,
+      "world_time": 2.2083333333333335
+    },
+    {
+      "frame": 84,
+      "shot": "B",
+      "local_frame": 24,
+      "world_frame": 54,
+      "output_time": 3.5,
+      "world_time": 2.25
+    },
+    {
+      "frame": 85,
+      "shot": "B",
+      "local_frame": 25,
+      "world_frame": 55,
+      "output_time": 3.5416666666666665,
+      "world_time": 2.2916666666666665
+    },
+    {
+      "frame": 86,
+      "shot": "B",
+      "local_frame": 26,
+      "world_frame": 56,
+      "output_time": 3.5833333333333335,
+      "world_time": 2.3333333333333335
+    },
+    {
+      "frame": 87,
+      "shot": "B",
+      "local_frame": 27,
+      "world_frame": 57,
+      "output_time": 3.625,
+      "world_time": 2.375
+    },
+    {
+      "frame": 88,
+      "shot": "B",
+      "local_frame": 28,
+      "world_frame": 58,
+      "output_time": 3.6666666666666665,
+      "world_time": 2.4166666666666665
+    },
+    {
+      "frame": 89,
+      "shot": "B",
+      "local_frame": 29,
+      "world_frame": 59,
+      "output_time": 3.7083333333333335,
+      "world_time": 2.4583333333333335
+    },
+    {
+      "frame": 90,
+      "shot": "B",
+      "local_frame": 30,
+      "world_frame": 60,
+      "output_time": 3.75,
+      "world_time": 2.5
+    },
+    {
+      "frame": 91,
+      "shot": "B",
+      "local_frame": 31,
+      "world_frame": 61,
+      "output_time": 3.7916666666666665,
+      "world_time": 2.5416666666666665
+    },
+    {
+      "frame": 92,
+      "shot": "B",
+      "local_frame": 32,
+      "world_frame": 62,
+      "output_time": 3.8333333333333335,
+      "world_time": 2.5833333333333335
+    },
+    {
+      "frame": 93,
+      "shot": "B",
+      "local_frame": 33,
+      "world_frame": 63,
+      "output_time": 3.875,
+      "world_time": 2.625
+    },
+    {
+      "frame": 94,
+      "shot": "B",
+      "local_frame": 34,
+      "world_frame": 64,
+      "output_time": 3.9166666666666665,
+      "world_time": 2.6666666666666665
+    },
+    {
+      "frame": 95,
+      "shot": "B",
+      "local_frame": 35,
+      "world_frame": 65,
+      "output_time": 3.9583333333333335,
+      "world_time": 2.7083333333333335
+    },
+    {
+      "frame": 96,
+      "shot": "B",
+      "local_frame": 36,
+      "world_frame": 66,
+      "output_time": 4.0,
+      "world_time": 2.75
+    },
+    {
+      "frame": 97,
+      "shot": "B",
+      "local_frame": 37,
+      "world_frame": 67,
+      "output_time": 4.041666666666667,
+      "world_time": 2.7916666666666665
+    },
+    {
+      "frame": 98,
+      "shot": "B",
+      "local_frame": 38,
+      "world_frame": 68,
+      "output_time": 4.083333333333333,
+      "world_time": 2.8333333333333335
+    },
+    {
+      "frame": 99,
+      "shot": "B",
+      "local_frame": 39,
+      "world_frame": 69,
+      "output_time": 4.125,
+      "world_time": 2.875
+    },
+    {
+      "frame": 100,
+      "shot": "B",
+      "local_frame": 40,
+      "world_frame": 70,
+      "output_time": 4.166666666666667,
+      "world_time": 2.9166666666666665
+    },
+    {
+      "frame": 101,
+      "shot": "B",
+      "local_frame": 41,
+      "world_frame": 71,
+      "output_time": 4.208333333333333,
+      "world_time": 2.9583333333333335
+    },
+    {
+      "frame": 102,
+      "shot": "B",
+      "local_frame": 42,
+      "world_frame": 72,
+      "output_time": 4.25,
+      "world_time": 3.0
+    },
+    {
+      "frame": 103,
+      "shot": "B",
+      "local_frame": 43,
+      "world_frame": 73,
+      "output_time": 4.291666666666667,
+      "world_time": 3.0416666666666665
+    },
+    {
+      "frame": 104,
+      "shot": "B",
+      "local_frame": 44,
+      "world_frame": 74,
+      "output_time": 4.333333333333333,
+      "world_time": 3.0833333333333335
+    },
+    {
+      "frame": 105,
+      "shot": "B",
+      "local_frame": 45,
+      "world_frame": 75,
+      "output_time": 4.375,
+      "world_time": 3.125
+    },
+    {
+      "frame": 106,
+      "shot": "B",
+      "local_frame": 46,
+      "world_frame": 76,
+      "output_time": 4.416666666666667,
+      "world_time": 3.1666666666666665
+    },
+    {
+      "frame": 107,
+      "shot": "B",
+      "local_frame": 47,
+      "world_frame": 77,
+      "output_time": 4.458333333333333,
+      "world_time": 3.2083333333333335
+    },
+    {
+      "frame": 108,
+      "shot": "B",
+      "local_frame": 48,
+      "world_frame": 78,
+      "output_time": 4.5,
+      "world_time": 3.25
+    },
+    {
+      "frame": 109,
+      "shot": "B",
+      "local_frame": 49,
+      "world_frame": 79,
+      "output_time": 4.541666666666667,
+      "world_time": 3.2916666666666665
+    },
+    {
+      "frame": 110,
+      "shot": "B",
+      "local_frame": 50,
+      "world_frame": 80,
+      "output_time": 4.583333333333333,
+      "world_time": 3.3333333333333335
+    },
+    {
+      "frame": 111,
+      "shot": "B",
+      "local_frame": 51,
+      "world_frame": 81,
+      "output_time": 4.625,
+      "world_time": 3.375
+    },
+    {
+      "frame": 112,
+      "shot": "B",
+      "local_frame": 52,
+      "world_frame": 82,
+      "output_time": 4.666666666666667,
+      "world_time": 3.4166666666666665
+    },
+    {
+      "frame": 113,
+      "shot": "B",
+      "local_frame": 53,
+      "world_frame": 83,
+      "output_time": 4.708333333333333,
+      "world_time": 3.4583333333333335
+    },
+    {
+      "frame": 114,
+      "shot": "B",
+      "local_frame": 54,
+      "world_frame": 84,
+      "output_time": 4.75,
+      "world_time": 3.5
+    },
+    {
+      "frame": 115,
+      "shot": "B",
+      "local_frame": 55,
+      "world_frame": 85,
+      "output_time": 4.791666666666667,
+      "world_time": 3.5416666666666665
+    },
+    {
+      "frame": 116,
+      "shot": "B",
+      "local_frame": 56,
+      "world_frame": 86,
+      "output_time": 4.833333333333333,
+      "world_time": 3.5833333333333335
+    },
+    {
+      "frame": 117,
+      "shot": "B",
+      "local_frame": 57,
+      "world_frame": 87,
+      "output_time": 4.875,
+      "world_time": 3.625
+    },
+    {
+      "frame": 118,
+      "shot": "B",
+      "local_frame": 58,
+      "world_frame": 88,
+      "output_time": 4.916666666666667,
+      "world_time": 3.6666666666666665
+    },
+    {
+      "frame": 119,
+      "shot": "B",
+      "local_frame": 59,
+      "world_frame": 89,
+      "output_time": 4.958333333333333,
+      "world_time": 3.7083333333333335
+    }
+  ],
+  "cortes": [
+    {
+      "from_shot": "A",
+      "to_shot": "B",
+      "frame_before_cut": 59,
+      "frame_after_cut": 60,
+      "position_before_cut": {
+        "x_px": 361.9082,
+        "y_px": 189.05026
+      },
+      "position_after_cut": {
+        "x_px": 345.02408,
+        "y_px": 240.8293
+      },
+      "displacement_before": {
+        "from_frame": 58,
+        "to_frame": 59,
+        "dx_px": 0.030700684,
+        "dy_px": -0.7906647,
+        "magnitude_px": 0.7912605
+      },
+      "displacement_after": {
+        "from_frame": 60,
+        "to_frame": 61,
+        "dx_px": 0.019042969,
+        "dy_px": -0.3191986,
+        "magnitude_px": 0.31976613
+      },
+      "threshold_px": 0.25,
+      "direction_required": false,
+      "verdict": "preserved",
+      "certified": true,
+      "samples": [
+        {
+          "montage_frame": 58,
+          "shot": "A",
+          "local_frame": 58,
+          "world_frame": 58,
+          "camera_end_cm": 0,
+          "projected": {
+            "x_px": 361.8775,
+            "y_px": 189.84093
+          },
+          "center_visible": true,
+          "isolated_px": 15964,
+          "visible_px": 15814
+        },
+        {
+          "montage_frame": 59,
+          "shot": "A",
+          "local_frame": 59,
+          "world_frame": 59,
+          "camera_end_cm": 0,
+          "projected": {
+            "x_px": 361.9082,
+            "y_px": 189.05026
+          },
+          "center_visible": true,
+          "isolated_px": 16155,
+          "visible_px": 15999
+        },
+        {
+          "montage_frame": 60,
+          "shot": "B",
+          "local_frame": 0,
+          "world_frame": 30,
+          "camera_end_cm": 0,
+          "projected": {
+            "x_px": 345.02408,
+            "y_px": 240.8293
+          },
+          "center_visible": true,
+          "isolated_px": 42997,
+          "visible_px": 42970
+        },
+        {
+          "montage_frame": 61,
+          "shot": "B",
+          "local_frame": 1,
+          "world_frame": 31,
+          "camera_end_cm": 0,
+          "projected": {
+            "x_px": 345.04312,
+            "y_px": 240.5101
+          },
+          "center_visible": true,
+          "isolated_px": 43047,
+          "visible_px": 43012
+        }
+      ]
+    }
+  ],
+  "muestras_clave": [
+    {
+      "frame": 0,
+      "shot": "A",
+      "world_frame": 0,
+      "posiciones": [
+        {
+          "id": "sea-creature",
+          "mundo": [
+            3.0,
+            -1.0,
+            -1.5
+          ]
+        },
+        {
+          "id": "wave-1",
+          "mundo": [
+            -7.0,
+            0.05,
+            2.5
+          ]
+        },
+        {
+          "id": "wave-2",
+          "mundo": [
+            9.5,
+            0.3,
+            3.2
+          ]
+        },
+        {
+          "id": "wave-3",
+          "mundo": [
+            -11.0,
+            0.05,
+            1.5
+          ]
+        },
+        {
+          "id": "quay",
+          "mundo": [
+            0.0,
+            0.6,
+            -5.5
+          ]
+        },
+        {
+          "id": "boat",
+          "mundo": [
+            -7.0,
+            1.7,
+            -3.5
+          ]
+        }
+      ],
+      "sujeto_pantalla_px": [
+        361.20804,
+        207.07057
+      ]
+    },
+    {
+      "frame": 59,
+      "shot": "A",
+      "world_frame": 59,
+      "posiciones": [
+        {
+          "id": "sea-creature",
+          "mundo": [
+            3.0,
+            -0.23333332,
+            -1.5
+          ]
+        },
+        {
+          "id": "wave-1",
+          "mundo": [
+            -7.0,
+            0.27916667,
+            2.5
+          ]
+        },
+        {
+          "id": "wave-2",
+          "mundo": [
+            9.5,
+            0.070833325,
+            3.2
+          ]
+        },
+        {
+          "id": "wave-3",
+          "mundo": [
+            -11.0,
+            0.27916667,
+            1.5
+          ]
+        },
+        {
+          "id": "quay",
+          "mundo": [
+            0.0,
+            0.6,
+            -5.5
+          ]
+        },
+        {
+          "id": "boat",
+          "mundo": [
+            -1.1000001,
+            1.84,
+            -3.5
+          ]
+        }
+      ],
+      "sujeto_pantalla_px": [
+        361.9082,
+        189.05026
+      ]
+    },
+    {
+      "frame": 60,
+      "shot": "B",
+      "world_frame": 30,
+      "posiciones": [
+        {
+          "id": "sea-creature",
+          "mundo": [
+            3.0,
+            -0.75,
+            -1.5
+          ]
+        },
+        {
+          "id": "wave-1",
+          "mundo": [
+            -7.0,
+            0.17500001,
+            2.5
+          ]
+        },
+        {
+          "id": "wave-2",
+          "mundo": [
+            9.5,
+            0.17500001,
+            3.2
+          ]
+        },
+        {
+          "id": "wave-3",
+          "mundo": [
+            -11.0,
+            0.17500001,
+            1.5
+          ]
+        },
+        {
+          "id": "quay",
+          "mundo": [
+            0.0,
+            0.6,
+            -5.5
+          ]
+        },
+        {
+          "id": "boat",
+          "mundo": [
+            -4.0,
+            1.55,
+            -3.5
+          ]
+        }
+      ],
+      "sujeto_pantalla_px": [
+        345.02408,
+        240.8293
+      ]
+    },
+    {
+      "frame": 71,
+      "shot": "B",
+      "world_frame": 41,
+      "posiciones": [
+        {
+          "id": "sea-creature",
+          "mundo": [
+            3.0,
+            -0.65833336,
+            -1.5
+          ]
+        },
+        {
+          "id": "wave-1",
+          "mundo": [
+            -7.0,
+            0.19583334,
+            2.5
+          ]
+        },
+        {
+          "id": "wave-2",
+          "mundo": [
+            9.5,
+            0.15416667,
+            3.2000003
+          ]
+        },
+        {
+          "id": "wave-3",
+          "mundo": [
+            -11.0,
+            0.19583334,
+            1.5
+          ]
+        },
+        {
+          "id": "quay",
+          "mundo": [
+            0.0,
+            0.6,
+            -5.5
+          ]
+        },
+        {
+          "id": "boat",
+          "mundo": [
+            -2.9,
+            1.66,
+            -3.5
+          ]
+        }
+      ],
+      "sujeto_pantalla_px": [
+        346.50348,
+        237.59271
+      ]
+    },
+    {
+      "frame": 72,
+      "shot": "B",
+      "world_frame": 42,
+      "posiciones": [
+        {
+          "id": "sea-creature",
+          "mundo": [
+            3.0,
+            -0.65000004,
+            -1.5
+          ]
+        },
+        {
+          "id": "wave-1",
+          "mundo": [
+            -7.0,
+            0.17500001,
+            2.5
+          ]
+        },
+        {
+          "id": "wave-2",
+          "mundo": [
+            9.5,
+            0.17500001,
+            3.2
+          ]
+        },
+        {
+          "id": "wave-3",
+          "mundo": [
+            -11.0,
+            0.17500001,
+            1.5
+          ]
+        },
+        {
+          "id": "quay",
+          "mundo": [
+            0.0,
+            0.6,
+            -5.5
+          ]
+        },
+        {
+          "id": "boat",
+          "mundo": [
+            -2.8000002,
+            1.6700001,
+            -3.5
+          ]
+        }
+      ],
+      "sujeto_pantalla_px": [
+        346.71942,
+        237.29044
+      ]
+    },
+    {
+      "frame": 95,
+      "shot": "B",
+      "world_frame": 65,
+      "posiciones": [
+        {
+          "id": "sea-creature",
+          "mundo": [
+            3.0,
+            -0.033333346,
+            -1.5
+          ]
+        },
+        {
+          "id": "wave-1",
+          "mundo": [
+            -7.0,
+            0.19583334,
+            2.5
+          ]
+        },
+        {
+          "id": "wave-2",
+          "mundo": [
+            9.5,
+            0.15416667,
+            3.2000003
+          ]
+        },
+        {
+          "id": "wave-3",
+          "mundo": [
+            -11.0,
+            0.19583334,
+            1.5
+          ]
+        },
+        {
+          "id": "quay",
+          "mundo": [
+            0.0,
+            0.6,
+            -5.5
+          ]
+        },
+        {
+          "id": "boat",
+          "mundo": [
+            -0.49999997,
+            1.825,
+            -3.5
+          ]
+        }
+      ],
+      "sujeto_pantalla_px": [
+        346.2137,
+        209.23732
+      ]
+    },
+    {
+      "frame": 102,
+      "shot": "B",
+      "world_frame": 72,
+      "posiciones": [
+        {
+          "id": "sea-creature",
+          "mundo": [
+            3.0,
+            0.2,
+            -1.5
+          ]
+        },
+        {
+          "id": "wave-1",
+          "mundo": [
+            -7.0,
+            0.05,
+            2.5
+          ]
+        },
+        {
+          "id": "wave-2",
+          "mundo": [
+            9.5,
+            0.3,
+            3.2
+          ]
+        },
+        {
+          "id": "wave-3",
+          "mundo": [
+            -11.0,
+            0.05,
+            1.5
+          ]
+        },
+        {
+          "id": "quay",
+          "mundo": [
+            0.0,
+            0.6,
+            -5.5
+          ]
+        },
+        {
+          "id": "boat",
+          "mundo": [
+            0.19999999,
+            1.79,
+            -3.5
+          ]
+        }
+      ],
+      "sujeto_pantalla_px": [
+        343.27408,
+        198.40353
+      ]
+    },
+    {
+      "frame": 119,
+      "shot": "B",
+      "world_frame": 89,
+      "posiciones": [
+        {
+          "id": "sea-creature",
+          "mundo": [
+            3.0,
+            0.48333332,
+            -1.5
+          ]
+        },
+        {
+          "id": "wave-1",
+          "mundo": [
+            -7.0,
+            0.19583334,
+            2.5
+          ]
+        },
+        {
+          "id": "wave-2",
+          "mundo": [
+            9.5,
+            0.15416667,
+            3.2000003
+          ]
+        },
+        {
+          "id": "wave-3",
+          "mundo": [
+            -11.0,
+            0.19583334,
+            1.5
+          ]
+        },
+        {
+          "id": "quay",
+          "mundo": [
+            0.0,
+            0.6,
+            -5.5
+          ]
+        },
+        {
+          "id": "boat",
+          "mundo": [
+            1.8999999,
+            1.705,
+            -3.5
+          ]
+        }
+      ],
+      "sujeto_pantalla_px": [
+        338.47385,
+        185.86415
+      ]
+    }
+  ],
+  "avisos": [],
+  "notas": [
+    "pelicula.camera_end_cm is Puerto's v1 surface and is not used in the rehearsal; each shot's camera is camaras[].camera (published v1 path).",
+    "pelicula.subject keeps “probe”, the stable subject required by film::validate; the rehearsal continuity subject is escena.subject.",
+    "Cut and sample measures come from the pre-codec geometry; decoded video is not used to measure."
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "schema": "saiakera.montaje-export.v1",
+  "manifest": "docs/examples/action-cinema/harbor/montage-manifest.json",
+  "manifest_blake3": "6d3ec1aa823bfcde5f9f0e293607044961477b758556c78148dee3d649867549",
+  "destination": "docs/examples/action-cinema/harbor/final-montage.mp4",
+  "destination_blake3": "f7d2a5766635a530b384ee5cf1328a998d1cdfd80c0747f832361a88a33714d1",
+  "frames_counted": 216,
+  "total_frames": 216,
+  "segments": [
+    {
+      "shot": "station",
+      "start": 0,
+      "end": 96,
+      "frames": 96,
+      "source_identity": "d195333db3d8b7d87b4e22d44b8c86b2a62aa22b5aa09f6b98b0134e5d0fafe4",
+      "source_blake3": "1052c4d8c2df0919dcea2d92477002cd2f40d79cb56ba816d2bf81f63bd428dd",
+      "disposition": "reutilizado",
+      "motive": "Stream copied without re-encoding: h264 576x324 at 24/1 fps with 96 frames, compatible with the slot"
+    },
+    {
+      "shot": "harbor",
+      "start": 96,
+      "end": 216,
+      "frames": 120,
+      "source_identity": "475ab5f001901a7ab35d238c23bae2559cc996fac12c73f7f1b80a69117c72fb",
+      "source_blake3": "1fd0f1babd8820f53eab753505277f71481aa568e6b71db6020bc970ae84d88f",
+      "disposition": "reutilizado",
+      "motive": "Stream copied without re-encoding: h264 576x324 at 24/1 fps with 120 frames, compatible with the slot"
+    }
+  ],
+  "junctions": [],
+  "report_file": "docs/examples/action-cinema/harbor/final-montage.montaje-export.json"
+}

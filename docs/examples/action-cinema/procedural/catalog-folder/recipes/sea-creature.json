@@ -1,0 +1,1283 @@
+{
+  "version": 1,
+  "description": "Original sea creature: body, head, eyes, jaw, repeated teeth, fins and tail",
+  "provenance": "SAI-074 procedural world generator; original geometry generated locally, no external assets",
+  "parameters": [
+    {
+      "name": "body_rx",
+      "kind": {
+        "length": {
+          "min": 1.0,
+          "max": 4.0
+        }
+      },
+      "default": {
+        "length": 2.2
+      }
+    },
+    {
+      "name": "body_ry",
+      "kind": {
+        "length": {
+          "min": 0.4,
+          "max": 1.5
+        }
+      },
+      "default": {
+        "length": 0.85
+      }
+    },
+    {
+      "name": "body_rz",
+      "kind": {
+        "length": {
+          "min": 0.4,
+          "max": 1.5
+        }
+      },
+      "default": {
+        "length": 0.75
+      }
+    },
+    {
+      "name": "head_rx",
+      "kind": {
+        "length": {
+          "min": 0.5,
+          "max": 1.5
+        }
+      },
+      "default": {
+        "length": 0.9
+      }
+    },
+    {
+      "name": "head_ry",
+      "kind": {
+        "length": {
+          "min": 0.35,
+          "max": 1.2
+        }
+      },
+      "default": {
+        "length": 0.7
+      }
+    },
+    {
+      "name": "head_rz",
+      "kind": {
+        "length": {
+          "min": 0.35,
+          "max": 1.2
+        }
+      },
+      "default": {
+        "length": 0.65
+      }
+    },
+    {
+      "name": "head_x",
+      "kind": {
+        "length": {
+          "min": 0.8,
+          "max": 3.5
+        }
+      },
+      "default": {
+        "length": 2.0
+      }
+    },
+    {
+      "name": "head_y",
+      "kind": {
+        "length": {
+          "min": -0.3,
+          "max": 0.5
+        }
+      },
+      "default": {
+        "length": 0.1
+      }
+    },
+    {
+      "name": "eye_radius",
+      "kind": {
+        "length": {
+          "min": 0.08,
+          "max": 0.2
+        }
+      },
+      "default": {
+        "length": 0.12
+      }
+    },
+    {
+      "name": "eye_x",
+      "kind": {
+        "length": {
+          "min": 1.2,
+          "max": 3.5
+        }
+      },
+      "default": {
+        "length": 2.6
+      }
+    },
+    {
+      "name": "eye_y",
+      "kind": {
+        "length": {
+          "min": 0.0,
+          "max": 0.8
+        }
+      },
+      "default": {
+        "length": 0.35
+      }
+    },
+    {
+      "name": "eye_z_pos",
+      "kind": {
+        "length": {
+          "min": 0.25,
+          "max": 1.1
+        }
+      },
+      "default": {
+        "length": 0.55
+      }
+    },
+    {
+      "name": "eye_z_neg",
+      "kind": {
+        "length": {
+          "min": -1.1,
+          "max": -0.25
+        }
+      },
+      "default": {
+        "length": -0.55
+      }
+    },
+    {
+      "name": "jaw_length",
+      "kind": {
+        "length": {
+          "min": 0.6,
+          "max": 1.8
+        }
+      },
+      "default": {
+        "length": 1.1
+      }
+    },
+    {
+      "name": "jaw_width",
+      "kind": {
+        "length": {
+          "min": 0.6,
+          "max": 2.0
+        }
+      },
+      "default": {
+        "length": 1.1
+      }
+    },
+    {
+      "name": "jaw_height",
+      "kind": {
+        "length": {
+          "min": 0.15,
+          "max": 0.5
+        }
+      },
+      "default": {
+        "length": 0.28
+      }
+    },
+    {
+      "name": "jaw_x",
+      "kind": {
+        "length": {
+          "min": 1.2,
+          "max": 3.8
+        }
+      },
+      "default": {
+        "length": 2.5
+      }
+    },
+    {
+      "name": "jaw_y",
+      "kind": {
+        "length": {
+          "min": -1.0,
+          "max": -0.1
+        }
+      },
+      "default": {
+        "length": -0.45
+      }
+    },
+    {
+      "name": "jaw_pivot_x",
+      "kind": {
+        "length": {
+          "min": 0.8,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 2.05
+      }
+    },
+    {
+      "name": "tooth_count",
+      "kind": {
+        "count": {
+          "min": 4,
+          "max": 16
+        }
+      },
+      "default": {
+        "count": 8
+      }
+    },
+    {
+      "name": "tooth_radius",
+      "kind": {
+        "length": {
+          "min": 0.03,
+          "max": 0.09
+        }
+      },
+      "default": {
+        "length": 0.05
+      }
+    },
+    {
+      "name": "tooth_height",
+      "kind": {
+        "length": {
+          "min": 0.08,
+          "max": 0.25
+        }
+      },
+      "default": {
+        "length": 0.15
+      }
+    },
+    {
+      "name": "tooth_spacing",
+      "kind": {
+        "length": {
+          "min": 0.08,
+          "max": 0.3
+        }
+      },
+      "default": {
+        "length": 0.14
+      }
+    },
+    {
+      "name": "tooth_x",
+      "kind": {
+        "length": {
+          "min": 1.8,
+          "max": 4.0
+        }
+      },
+      "default": {
+        "length": 2.95
+      }
+    },
+    {
+      "name": "lower_tooth_x",
+      "kind": {
+        "length": {
+          "min": 1.6,
+          "max": 3.8
+        }
+      },
+      "default": {
+        "length": 2.8
+      }
+    },
+    {
+      "name": "tooth_z0",
+      "kind": {
+        "length": {
+          "min": -2.2,
+          "max": -0.2
+        }
+      },
+      "default": {
+        "length": -0.49
+      }
+    },
+    {
+      "name": "upper_tooth_y",
+      "kind": {
+        "length": {
+          "min": -0.8,
+          "max": 0.0
+        }
+      },
+      "default": {
+        "length": -0.3
+      }
+    },
+    {
+      "name": "lower_tooth_y",
+      "kind": {
+        "length": {
+          "min": -0.9,
+          "max": 0.1
+        }
+      },
+      "default": {
+        "length": -0.24
+      }
+    },
+    {
+      "name": "fin_rx",
+      "kind": {
+        "length": {
+          "min": 0.4,
+          "max": 1.2
+        }
+      },
+      "default": {
+        "length": 0.8
+      }
+    },
+    {
+      "name": "fin_rz",
+      "kind": {
+        "length": {
+          "min": 0.15,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.35
+      }
+    },
+    {
+      "name": "fin_x",
+      "kind": {
+        "length": {
+          "min": -1.0,
+          "max": 2.5
+        }
+      },
+      "default": {
+        "length": 0.9
+      }
+    },
+    {
+      "name": "fin_y",
+      "kind": {
+        "length": {
+          "min": -1.2,
+          "max": 0.2
+        }
+      },
+      "default": {
+        "length": -0.5
+      }
+    },
+    {
+      "name": "fin_z_pos",
+      "kind": {
+        "length": {
+          "min": 0.5,
+          "max": 1.8
+        }
+      },
+      "default": {
+        "length": 0.95
+      }
+    },
+    {
+      "name": "fin_z_neg",
+      "kind": {
+        "length": {
+          "min": -1.8,
+          "max": -0.5
+        }
+      },
+      "default": {
+        "length": -0.95
+      }
+    },
+    {
+      "name": "dorsal_x",
+      "kind": {
+        "length": {
+          "min": -3.0,
+          "max": 1.5
+        }
+      },
+      "default": {
+        "length": -0.2
+      }
+    },
+    {
+      "name": "dorsal_base_y",
+      "kind": {
+        "length": {
+          "min": 0.25,
+          "max": 1.35
+        }
+      },
+      "default": {
+        "length": 0.7
+      }
+    },
+    {
+      "name": "dorsal_thickness",
+      "kind": {
+        "length": {
+          "min": 0.04,
+          "max": 0.15
+        }
+      },
+      "default": {
+        "length": 0.08
+      }
+    },
+    {
+      "name": "tail1_r",
+      "kind": {
+        "length": {
+          "min": 0.25,
+          "max": 0.7
+        }
+      },
+      "default": {
+        "length": 0.42
+      }
+    },
+    {
+      "name": "tail1_len",
+      "kind": {
+        "length": {
+          "min": 0.6,
+          "max": 2.0
+        }
+      },
+      "default": {
+        "length": 1.1
+      }
+    },
+    {
+      "name": "tail1_x",
+      "kind": {
+        "length": {
+          "min": -5.0,
+          "max": -1.0
+        }
+      },
+      "default": {
+        "length": -2.4
+      }
+    },
+    {
+      "name": "tail2_r",
+      "kind": {
+        "length": {
+          "min": 0.15,
+          "max": 0.5
+        }
+      },
+      "default": {
+        "length": 0.3
+      }
+    },
+    {
+      "name": "tail2_len",
+      "kind": {
+        "length": {
+          "min": 0.5,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": 0.9
+      }
+    },
+    {
+      "name": "tail2_x",
+      "kind": {
+        "length": {
+          "min": -6.0,
+          "max": -2.0
+        }
+      },
+      "default": {
+        "length": -3.2
+      }
+    },
+    {
+      "name": "fluke_x",
+      "kind": {
+        "length": {
+          "min": -7.0,
+          "max": -2.5
+        }
+      },
+      "default": {
+        "length": -3.95
+      }
+    },
+    {
+      "name": "fluke_z_pos",
+      "kind": {
+        "length": {
+          "min": 0.2,
+          "max": 0.9
+        }
+      },
+      "default": {
+        "length": 0.45
+      }
+    },
+    {
+      "name": "fluke_z_neg",
+      "kind": {
+        "length": {
+          "min": -0.9,
+          "max": -0.2
+        }
+      },
+      "default": {
+        "length": -0.45
+      }
+    }
+  ],
+  "parts": [
+    {
+      "shape": {
+        "part": "body",
+        "template": {
+          "ellipsoid": {
+            "radii": [
+              {
+                "param": "body_rx"
+              },
+              {
+                "param": "body_ry"
+              },
+              {
+                "param": "body_rz"
+              }
+            ],
+            "segments": {
+              "literal": 20
+            },
+            "rings": {
+              "literal": 14
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "literal": 0.0
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "head",
+        "template": {
+          "ellipsoid": {
+            "radii": [
+              {
+                "param": "head_rx"
+              },
+              {
+                "param": "head_ry"
+              },
+              {
+                "param": "head_rz"
+              }
+            ],
+            "segments": {
+              "literal": 16
+            },
+            "rings": {
+              "literal": 12
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "head_x"
+            },
+            {
+              "param": "head_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "eye_left",
+        "template": {
+          "sphere": {
+            "radius": {
+              "param": "eye_radius"
+            },
+            "segments": {
+              "literal": 12
+            },
+            "rings": {
+              "literal": 10
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "eye_x"
+            },
+            {
+              "param": "eye_y"
+            },
+            {
+              "param": "eye_z_pos"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "eye_right",
+        "template": {
+          "sphere": {
+            "radius": {
+              "param": "eye_radius"
+            },
+            "segments": {
+              "literal": 12
+            },
+            "rings": {
+              "literal": 10
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "eye_x"
+            },
+            {
+              "param": "eye_y"
+            },
+            {
+              "param": "eye_z_neg"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "jaw",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "jaw_length"
+              },
+              {
+                "param": "jaw_height"
+              },
+              {
+                "param": "jaw_width"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "jaw_x"
+            },
+            {
+              "param": "jaw_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "repeat": {
+        "part": "upper_tooth",
+        "template": {
+          "cone": {
+            "radius": {
+              "param": "tooth_radius"
+            },
+            "height": {
+              "param": "tooth_height"
+            },
+            "segments": {
+              "literal": 8
+            }
+          }
+        },
+        "count": {
+          "param": "tooth_count"
+        },
+        "step": [
+          {
+            "literal": 0.0
+          },
+          {
+            "literal": 0.0
+          },
+          {
+            "param": "tooth_spacing"
+          }
+        ],
+        "placement": {
+          "offset": [
+            {
+              "param": "tooth_x"
+            },
+            {
+              "param": "upper_tooth_y"
+            },
+            {
+              "param": "tooth_z0"
+            }
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            1.0,
+            -4.371139e-8
+          ]
+        }
+      }
+    },
+    {
+      "repeat": {
+        "part": "lower_tooth",
+        "template": {
+          "cone": {
+            "radius": {
+              "param": "tooth_radius"
+            },
+            "height": {
+              "param": "tooth_height"
+            },
+            "segments": {
+              "literal": 8
+            }
+          }
+        },
+        "count": {
+          "param": "tooth_count"
+        },
+        "step": [
+          {
+            "literal": 0.0
+          },
+          {
+            "literal": 0.0
+          },
+          {
+            "param": "tooth_spacing"
+          }
+        ],
+        "placement": {
+          "offset": [
+            {
+              "param": "lower_tooth_x"
+            },
+            {
+              "param": "lower_tooth_y"
+            },
+            {
+              "param": "tooth_z0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "fin_left",
+        "template": {
+          "ellipsoid": {
+            "radii": [
+              {
+                "param": "fin_rx"
+              },
+              {
+                "literal": 0.08
+              },
+              {
+                "param": "fin_rz"
+              }
+            ],
+            "segments": {
+              "literal": 14
+            },
+            "rings": {
+              "literal": 10
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "fin_x"
+            },
+            {
+              "param": "fin_y"
+            },
+            {
+              "param": "fin_z_pos"
+            }
+          ],
+          "rotation": [
+            -0.0,
+            -0.21643962,
+            -0.0,
+            0.976296
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "fin_right",
+        "template": {
+          "ellipsoid": {
+            "radii": [
+              {
+                "param": "fin_rx"
+              },
+              {
+                "literal": 0.08
+              },
+              {
+                "param": "fin_rz"
+              }
+            ],
+            "segments": {
+              "literal": 14
+            },
+            "rings": {
+              "literal": 10
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "fin_x"
+            },
+            {
+              "param": "fin_y"
+            },
+            {
+              "param": "fin_z_neg"
+            }
+          ],
+          "rotation": [
+            0.0,
+            0.21643962,
+            0.0,
+            0.976296
+          ]
+        }
+      }
+    },
+    {
+      "extrude": {
+        "part": "dorsal_fin",
+        "profile": [
+          [
+            {
+              "literal": -0.9
+            },
+            {
+              "literal": 0.0
+            }
+          ],
+          [
+            {
+              "literal": 0.7
+            },
+            {
+              "literal": 0.0
+            }
+          ],
+          [
+            {
+              "literal": -0.1
+            },
+            {
+              "literal": 0.55
+            }
+          ]
+        ],
+        "depth": {
+          "param": "dorsal_thickness"
+        },
+        "twist": {
+          "literal": 0.0
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "dorsal_x"
+            },
+            {
+              "param": "dorsal_base_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ],
+          "rotation": [
+            -0.70710677,
+            -0.0,
+            -0.0,
+            0.70710677
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "tail_1",
+        "template": {
+          "capsule": {
+            "radius": {
+              "param": "tail1_r"
+            },
+            "length": {
+              "param": "tail1_len"
+            },
+            "segments": {
+              "literal": 14
+            },
+            "hemisphere_rings": {
+              "literal": 8
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "tail1_x"
+            },
+            {
+              "literal": 0.0
+            },
+            {
+              "literal": 0.0
+            }
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.70710677,
+            0.70710677
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "tail_2",
+        "template": {
+          "capsule": {
+            "radius": {
+              "param": "tail2_r"
+            },
+            "length": {
+              "param": "tail2_len"
+            },
+            "segments": {
+              "literal": 14
+            },
+            "hemisphere_rings": {
+              "literal": 8
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "tail2_x"
+            },
+            {
+              "literal": 0.0
+            },
+            {
+              "literal": 0.0
+            }
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.70710677,
+            0.70710677
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "fluke_left",
+        "template": {
+          "ellipsoid": {
+            "radii": [
+              {
+                "literal": 0.55
+              },
+              {
+                "literal": 0.07
+              },
+              {
+                "literal": 0.4
+              }
+            ],
+            "segments": {
+              "literal": 14
+            },
+            "rings": {
+              "literal": 10
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "fluke_x"
+            },
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "fluke_z_pos"
+            }
+          ],
+          "rotation": [
+            -0.0,
+            -0.3007058,
+            -0.0,
+            0.95371693
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "fluke_right",
+        "template": {
+          "ellipsoid": {
+            "radii": [
+              {
+                "literal": 0.55
+              },
+              {
+                "literal": 0.07
+              },
+              {
+                "literal": 0.4
+              }
+            ],
+            "segments": {
+              "literal": 14
+            },
+            "rings": {
+              "literal": 10
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "fluke_x"
+            },
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "fluke_z_neg"
+            }
+          ],
+          "rotation": [
+            0.0,
+            0.3007058,
+            0.0,
+            0.95371693
+          ]
+        }
+      }
+    }
+  ],
+  "anchors": [
+    {
+      "name": "head",
+      "at": [
+        {
+          "param": "head_x"
+        },
+        {
+          "param": "head_y"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "head"
+    },
+    {
+      "name": "jaw_pivot",
+      "at": [
+        {
+          "param": "jaw_pivot_x"
+        },
+        {
+          "param": "jaw_y"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "jaw"
+    },
+    {
+      "name": "eye_left",
+      "at": [
+        {
+          "param": "eye_x"
+        },
+        {
+          "param": "eye_y"
+        },
+        {
+          "param": "eye_z_pos"
+        }
+      ],
+      "part": "eye_left"
+    },
+    {
+      "name": "eye_right",
+      "at": [
+        {
+          "param": "eye_x"
+        },
+        {
+          "param": "eye_y"
+        },
+        {
+          "param": "eye_z_neg"
+        }
+      ],
+      "part": "eye_right"
+    },
+    {
+      "name": "fin_left_pivot",
+      "at": [
+        {
+          "param": "fin_x"
+        },
+        {
+          "param": "fin_y"
+        },
+        {
+          "param": "fin_z_pos"
+        }
+      ],
+      "part": "fin_left"
+    },
+    {
+      "name": "fin_right_pivot",
+      "at": [
+        {
+          "param": "fin_x"
+        },
+        {
+          "param": "fin_y"
+        },
+        {
+          "param": "fin_z_neg"
+        }
+      ],
+      "part": "fin_right"
+    },
+    {
+      "name": "tail_pivot_1",
+      "at": [
+        {
+          "param": "tail1_x"
+        },
+        {
+          "literal": 0.0
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "tail_1"
+    },
+    {
+      "name": "tail_pivot_2",
+      "at": [
+        {
+          "param": "tail2_x"
+        },
+        {
+          "literal": 0.0
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "tail_2"
+    },
+    {
+      "name": "dorsal_fin",
+      "at": [
+        {
+          "param": "dorsal_x"
+        },
+        {
+          "param": "dorsal_base_y"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "dorsal_fin"
+    }
+  ]
+}

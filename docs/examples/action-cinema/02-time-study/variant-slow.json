@@ -1,0 +1,154 @@
+{
+  "version": 1,
+  "name": "time-study",
+  "scene": {
+    "version": 1,
+    "name": "time-study",
+    "road": {
+      "x_limits": [
+        -9,
+        9
+      ],
+      "z_limits": [
+        -1.5,
+        1.5
+      ]
+    },
+    "camera": {
+      "eye": [
+        0,
+        3,
+        9
+      ],
+      "target": [
+        0,
+        1,
+        0
+      ],
+      "fov_deg": 42
+    },
+    "subject": "runner",
+    "instances": [
+      {
+        "id": "runner",
+        "form": "box",
+        "size": [
+          0.6,
+          1.7,
+          0.5
+        ],
+        "position": [
+          -3,
+          0.85,
+          0
+        ],
+        "trajectory": {
+          "keys": [
+            {
+              "frame": 0,
+              "position": [
+                -3,
+                0.85,
+                0
+              ]
+            },
+            {
+              "frame": 48,
+              "position": [
+                0,
+                0.85,
+                0
+              ]
+            },
+            {
+              "frame": 95,
+              "position": [
+                3,
+                0.85,
+                0
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "film": {
+    "version": 1,
+    "film": "time-study",
+    "fps": 24,
+    "shots": [
+      {
+        "id": "A",
+        "start": 0,
+        "end": 48,
+        "world_origin": 0,
+        "camera_end_cm": 0
+      },
+      {
+        "id": "B",
+        "start": 48,
+        "end": 96,
+        "world_origin": 24,
+        "time_mapping": {
+          "interpolation": "hold",
+          "segments": [
+            {
+              "local_start": 0,
+              "local_end": 48,
+              "rate": {"numerator": 1, "denominator": 2},
+              "world_at_start": 24
+            }
+          ]
+        },
+        "camera_end_cm": 0
+      }
+    ]
+  },
+  "cameras": [
+    {
+      "id": "A",
+      "camera": {
+        "eye": [
+          0,
+          3,
+          9
+        ],
+        "target": [
+          0,
+          1,
+          0
+        ],
+        "fov_deg": 42
+      }
+    },
+    {
+      "id": "B",
+      "camera": {
+        "eye": [
+          5,
+          3,
+          8
+        ],
+        "target": [
+          0,
+          1,
+          0
+        ],
+        "fov_deg": 42,
+        "eye_end": [
+          -5,
+          3,
+          8
+        ],
+        "mode": "travelling"
+      }
+    }
+  ],
+  "samples": [
+    0,
+    47,
+    48,
+    95
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "size": [
+    0.3,
+    2.6,
+    0.3
+  ],
+  "description": "Station column from SAI-074 station recipe defaults (radius 0.15 m, height 2.6 m), grounded at the scene floor in the variant (the recipe stands columns on its 1.1 m platform)."
+}

@@ -1,0 +1,1381 @@
+{
+  "version": 1,
+  "description": "Stylized humanoid body (SAI-073): rigid articulated parts authored in root space (origin at ground center, +Y up, character faces +Z; character left at +X). Defaults are the reference adult at 1.75 m; the generator (src/procedural/humanoid.rs) supplies absolute-meter invocations from typed proportions. No skinning, no photorealism claim.",
+  "provenance": "saiakera standard characters (SAI-073)",
+  "parameters": [
+    {
+      "name": "pelvis_rx",
+      "kind": {
+        "length": {
+          "min": 0.0005,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.192063
+      }
+    },
+    {
+      "name": "pelvis_ry",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 0.5
+        }
+      },
+      "default": {
+        "length": 0.048125
+      }
+    },
+    {
+      "name": "pelvis_rz",
+      "kind": {
+        "length": {
+          "min": 0.0005,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.09555
+      }
+    },
+    {
+      "name": "pelvis_y",
+      "kind": {
+        "length": {
+          "min": -0.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 0.966875
+      }
+    },
+    {
+      "name": "torso_rx",
+      "kind": {
+        "length": {
+          "min": 0.0005,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.175
+      }
+    },
+    {
+      "name": "torso_ry",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 1.5
+        }
+      },
+      "default": {
+        "length": 0.23625
+      }
+    },
+    {
+      "name": "torso_rz",
+      "kind": {
+        "length": {
+          "min": 0.0005,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.11375
+      }
+    },
+    {
+      "name": "torso_y",
+      "kind": {
+        "length": {
+          "min": -0.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 1.25125
+      }
+    },
+    {
+      "name": "neck_r",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 0.3
+        }
+      },
+      "default": {
+        "length": 0.03675
+      }
+    },
+    {
+      "name": "neck_h",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 1.5
+        }
+      },
+      "default": {
+        "length": 0.12005
+      }
+    },
+    {
+      "name": "neck_y",
+      "kind": {
+        "length": {
+          "min": -0.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 1.518125
+      }
+    },
+    {
+      "name": "head_rx",
+      "kind": {
+        "length": {
+          "min": 0.005,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.083125
+      }
+    },
+    {
+      "name": "head_ry",
+      "kind": {
+        "length": {
+          "min": 0.005,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.100625
+      }
+    },
+    {
+      "name": "head_rz",
+      "kind": {
+        "length": {
+          "min": 0.005,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.091875
+      }
+    },
+    {
+      "name": "head_y",
+      "kind": {
+        "length": {
+          "min": -0.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 1.649375
+      }
+    },
+    {
+      "name": "nose_w",
+      "kind": {
+        "length": {
+          "min": 0.001,
+          "max": 0.3
+        }
+      },
+      "default": {
+        "length": 0.029925
+      }
+    },
+    {
+      "name": "nose_h",
+      "kind": {
+        "length": {
+          "min": 0.001,
+          "max": 0.3
+        }
+      },
+      "default": {
+        "length": 0.04025
+      }
+    },
+    {
+      "name": "nose_d",
+      "kind": {
+        "length": {
+          "min": 0.001,
+          "max": 0.3
+        }
+      },
+      "default": {
+        "length": 0.034912
+      }
+    },
+    {
+      "name": "nose_y",
+      "kind": {
+        "length": {
+          "min": -0.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 1.6373
+      }
+    },
+    {
+      "name": "nose_z",
+      "kind": {
+        "length": {
+          "min": -0.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": 0.084525
+      }
+    },
+    {
+      "name": "eye_r",
+      "kind": {
+        "length": {
+          "min": 0.0005,
+          "max": 0.1
+        }
+      },
+      "default": {
+        "length": 0.009144
+      }
+    },
+    {
+      "name": "eye_y",
+      "kind": {
+        "length": {
+          "min": -0.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 1.659437
+      }
+    },
+    {
+      "name": "eye_z",
+      "kind": {
+        "length": {
+          "min": -0.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": 0.0735
+      }
+    },
+    {
+      "name": "upper_arm_r",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 0.4
+        }
+      },
+      "default": {
+        "length": 0.056
+      }
+    },
+    {
+      "name": "upper_arm_mid",
+      "kind": {
+        "length": {
+          "min": 0.0005,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 0.17675
+      }
+    },
+    {
+      "name": "forearm_r",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 0.4
+        }
+      },
+      "default": {
+        "length": 0.04725
+      }
+    },
+    {
+      "name": "forearm_mid",
+      "kind": {
+        "length": {
+          "min": 0.0005,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 0.168
+      }
+    },
+    {
+      "name": "hand_w",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 0.5
+        }
+      },
+      "default": {
+        "length": 0.07875
+      }
+    },
+    {
+      "name": "hand_len",
+      "kind": {
+        "length": {
+          "min": 0.005,
+          "max": 1.0
+        }
+      },
+      "default": {
+        "length": 0.16625
+      }
+    },
+    {
+      "name": "hand_t",
+      "kind": {
+        "length": {
+          "min": 0.001,
+          "max": 0.3
+        }
+      },
+      "default": {
+        "length": 0.028
+      }
+    },
+    {
+      "name": "thigh_r",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 0.5
+        }
+      },
+      "default": {
+        "length": 0.07875
+      }
+    },
+    {
+      "name": "thigh_mid",
+      "kind": {
+        "length": {
+          "min": 0.0005,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 0.27125
+      }
+    },
+    {
+      "name": "shin_r",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 0.5
+        }
+      },
+      "default": {
+        "length": 0.0595
+      }
+    },
+    {
+      "name": "shin_mid",
+      "kind": {
+        "length": {
+          "min": 0.0005,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 0.301
+      }
+    },
+    {
+      "name": "foot_w",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 0.5
+        }
+      },
+      "default": {
+        "length": 0.0875
+      }
+    },
+    {
+      "name": "foot_h",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 0.5
+        }
+      },
+      "default": {
+        "length": 0.07
+      }
+    },
+    {
+      "name": "foot_len",
+      "kind": {
+        "length": {
+          "min": 0.01,
+          "max": 1.0
+        }
+      },
+      "default": {
+        "length": 0.25375
+      }
+    },
+    {
+      "name": "eye_lx",
+      "kind": {
+        "length": {
+          "min": -1.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": 0.034912
+      }
+    },
+    {
+      "name": "eye_rx",
+      "kind": {
+        "length": {
+          "min": -1.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": -0.034912
+      }
+    },
+    {
+      "name": "upper_arm_lx",
+      "kind": {
+        "length": {
+          "min": -1.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": 0.1715
+      }
+    },
+    {
+      "name": "upper_arm_rx",
+      "kind": {
+        "length": {
+          "min": -1.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": -0.1715
+      }
+    },
+    {
+      "name": "forearm_lx",
+      "kind": {
+        "length": {
+          "min": -1.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": 0.1715
+      }
+    },
+    {
+      "name": "forearm_rx",
+      "kind": {
+        "length": {
+          "min": -1.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": -0.1715
+      }
+    },
+    {
+      "name": "hand_lx",
+      "kind": {
+        "length": {
+          "min": -1.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": 0.1715
+      }
+    },
+    {
+      "name": "hand_rx",
+      "kind": {
+        "length": {
+          "min": -1.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": -0.1715
+      }
+    },
+    {
+      "name": "thigh_lx",
+      "kind": {
+        "length": {
+          "min": -1.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": 0.14875
+      }
+    },
+    {
+      "name": "thigh_rx",
+      "kind": {
+        "length": {
+          "min": -1.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": -0.14875
+      }
+    },
+    {
+      "name": "shin_lx",
+      "kind": {
+        "length": {
+          "min": -1.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": 0.14875
+      }
+    },
+    {
+      "name": "shin_rx",
+      "kind": {
+        "length": {
+          "min": -1.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": -0.14875
+      }
+    },
+    {
+      "name": "foot_lx",
+      "kind": {
+        "length": {
+          "min": -1.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": 0.14875
+      }
+    },
+    {
+      "name": "foot_rx",
+      "kind": {
+        "length": {
+          "min": -1.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": -0.14875
+      }
+    },
+    {
+      "name": "upper_arm_cy",
+      "kind": {
+        "length": {
+          "min": -0.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 1.308125
+      }
+    },
+    {
+      "name": "forearm_cy",
+      "kind": {
+        "length": {
+          "min": -0.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 1.0325
+      }
+    },
+    {
+      "name": "hand_cy",
+      "kind": {
+        "length": {
+          "min": -0.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 0.818125
+      }
+    },
+    {
+      "name": "thigh_cy",
+      "kind": {
+        "length": {
+          "min": -0.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 0.704375
+      }
+    },
+    {
+      "name": "shin_cy",
+      "kind": {
+        "length": {
+          "min": -0.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 0.28
+      }
+    },
+    {
+      "name": "foot_cy",
+      "kind": {
+        "length": {
+          "min": -0.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 0.035
+      }
+    },
+    {
+      "name": "foot_cz",
+      "kind": {
+        "length": {
+          "min": -0.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": 0.07105
+      }
+    },
+    {
+      "name": "crown_y",
+      "kind": {
+        "length": {
+          "min": -0.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 1.75
+      }
+    },
+    {
+      "name": "face_z",
+      "kind": {
+        "length": {
+          "min": -0.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": 0.101981
+      }
+    },
+    {
+      "name": "wrist_y",
+      "kind": {
+        "length": {
+          "min": -0.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 0.90125
+      }
+    },
+    {
+      "name": "toe_z",
+      "kind": {
+        "length": {
+          "min": -0.6,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": 0.197925
+      }
+    }
+  ],
+  "parts": [
+    {
+      "shape": {
+        "part": "pelvis",
+        "template": {
+          "ellipsoid": {
+            "radii": [
+              {
+                "param": "pelvis_rx"
+              },
+              {
+                "param": "pelvis_ry"
+              },
+              {
+                "param": "pelvis_rz"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "pelvis_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "torso",
+        "template": {
+          "ellipsoid": {
+            "radii": [
+              {
+                "param": "torso_rx"
+              },
+              {
+                "param": "torso_ry"
+              },
+              {
+                "param": "torso_rz"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "torso_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "neck",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "param": "neck_r"
+            },
+            "height": {
+              "param": "neck_h"
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "neck_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "head",
+        "template": {
+          "ellipsoid": {
+            "radii": [
+              {
+                "param": "head_rx"
+              },
+              {
+                "param": "head_ry"
+              },
+              {
+                "param": "head_rz"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "head_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "nose",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "nose_w"
+              },
+              {
+                "param": "nose_h"
+              },
+              {
+                "param": "nose_d"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "nose_y"
+            },
+            {
+              "param": "nose_z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "eye-l",
+        "template": {
+          "sphere": {
+            "radius": {
+              "param": "eye_r"
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "eye_lx"
+            },
+            {
+              "param": "eye_y"
+            },
+            {
+              "param": "eye_z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "eye-r",
+        "template": {
+          "sphere": {
+            "radius": {
+              "param": "eye_r"
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "eye_rx"
+            },
+            {
+              "param": "eye_y"
+            },
+            {
+              "param": "eye_z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "upper-arm-l",
+        "template": {
+          "capsule": {
+            "radius": {
+              "param": "upper_arm_r"
+            },
+            "length": {
+              "param": "upper_arm_mid"
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "upper_arm_lx"
+            },
+            {
+              "param": "upper_arm_cy"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "forearm-l",
+        "template": {
+          "capsule": {
+            "radius": {
+              "param": "forearm_r"
+            },
+            "length": {
+              "param": "forearm_mid"
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "forearm_lx"
+            },
+            {
+              "param": "forearm_cy"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "hand-l",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "hand_w"
+              },
+              {
+                "param": "hand_len"
+              },
+              {
+                "param": "hand_t"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "hand_lx"
+            },
+            {
+              "param": "hand_cy"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "thigh-l",
+        "template": {
+          "capsule": {
+            "radius": {
+              "param": "thigh_r"
+            },
+            "length": {
+              "param": "thigh_mid"
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "thigh_lx"
+            },
+            {
+              "param": "thigh_cy"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "shin-l",
+        "template": {
+          "capsule": {
+            "radius": {
+              "param": "shin_r"
+            },
+            "length": {
+              "param": "shin_mid"
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "shin_lx"
+            },
+            {
+              "param": "shin_cy"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "foot-l",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "foot_w"
+              },
+              {
+                "param": "foot_h"
+              },
+              {
+                "param": "foot_len"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "foot_lx"
+            },
+            {
+              "param": "foot_cy"
+            },
+            {
+              "param": "foot_cz"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "upper-arm-r",
+        "template": {
+          "capsule": {
+            "radius": {
+              "param": "upper_arm_r"
+            },
+            "length": {
+              "param": "upper_arm_mid"
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "upper_arm_rx"
+            },
+            {
+              "param": "upper_arm_cy"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "forearm-r",
+        "template": {
+          "capsule": {
+            "radius": {
+              "param": "forearm_r"
+            },
+            "length": {
+              "param": "forearm_mid"
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "forearm_rx"
+            },
+            {
+              "param": "forearm_cy"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "hand-r",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "hand_w"
+              },
+              {
+                "param": "hand_len"
+              },
+              {
+                "param": "hand_t"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "hand_rx"
+            },
+            {
+              "param": "hand_cy"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "thigh-r",
+        "template": {
+          "capsule": {
+            "radius": {
+              "param": "thigh_r"
+            },
+            "length": {
+              "param": "thigh_mid"
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "thigh_rx"
+            },
+            {
+              "param": "thigh_cy"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "shin-r",
+        "template": {
+          "capsule": {
+            "radius": {
+              "param": "shin_r"
+            },
+            "length": {
+              "param": "shin_mid"
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "shin_rx"
+            },
+            {
+              "param": "shin_cy"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "foot-r",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "foot_w"
+              },
+              {
+                "param": "foot_h"
+              },
+              {
+                "param": "foot_len"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "foot_rx"
+            },
+            {
+              "param": "foot_cy"
+            },
+            {
+              "param": "foot_cz"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "anchors": [
+    {
+      "name": "crown",
+      "at": [
+        {
+          "literal": 0.0
+        },
+        {
+          "param": "crown_y"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "head"
+    },
+    {
+      "name": "face",
+      "at": [
+        {
+          "literal": 0.0
+        },
+        {
+          "param": "nose_y"
+        },
+        {
+          "param": "face_z"
+        }
+      ],
+      "part": "nose"
+    },
+    {
+      "name": "wrist-l",
+      "at": [
+        {
+          "param": "hand_lx"
+        },
+        {
+          "param": "wrist_y"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "hand-l"
+    },
+    {
+      "name": "toe-l",
+      "at": [
+        {
+          "param": "foot_lx"
+        },
+        {
+          "literal": 0.0
+        },
+        {
+          "param": "toe_z"
+        }
+      ],
+      "part": "foot-l"
+    }
+  ]
+}

@@ -1,0 +1,989 @@
+{
+  "version": 1,
+  "description": "Station set piece: platform, columns, canopy, tunnel, lamps and scale cues",
+  "provenance": "SAI-074 procedural world generator; original geometry generated locally, no external assets",
+  "parameters": [
+    {
+      "name": "platform_x0",
+      "kind": {
+        "length": {
+          "min": -30.0,
+          "max": -4.0
+        }
+      },
+      "default": {
+        "length": -12.0
+      }
+    },
+    {
+      "name": "platform_x1",
+      "kind": {
+        "length": {
+          "min": 4.0,
+          "max": 30.0
+        }
+      },
+      "default": {
+        "length": 12.0
+      }
+    },
+    {
+      "name": "platform_z0",
+      "kind": {
+        "length": {
+          "min": -5.0,
+          "max": -1.0
+        }
+      },
+      "default": {
+        "length": -2.0
+      }
+    },
+    {
+      "name": "platform_z1",
+      "kind": {
+        "length": {
+          "min": 1.0,
+          "max": 5.0
+        }
+      },
+      "default": {
+        "length": 2.0
+      }
+    },
+    {
+      "name": "platform_height",
+      "kind": {
+        "length": {
+          "min": 0.5,
+          "max": 2.5
+        }
+      },
+      "default": {
+        "length": 1.1
+      }
+    },
+    {
+      "name": "column_count",
+      "kind": {
+        "count": {
+          "min": 2,
+          "max": 12
+        }
+      },
+      "default": {
+        "count": 5
+      }
+    },
+    {
+      "name": "column_spacing",
+      "kind": {
+        "length": {
+          "min": 2.0,
+          "max": 8.0
+        }
+      },
+      "default": {
+        "length": 4.5
+      }
+    },
+    {
+      "name": "column_x0",
+      "kind": {
+        "length": {
+          "min": -28.0,
+          "max": 10.0
+        }
+      },
+      "default": {
+        "length": -9.0
+      }
+    },
+    {
+      "name": "column_height",
+      "kind": {
+        "length": {
+          "min": 1.5,
+          "max": 4.0
+        }
+      },
+      "default": {
+        "length": 2.6
+      }
+    },
+    {
+      "name": "column_center_y",
+      "kind": {
+        "length": {
+          "min": 0.8,
+          "max": 4.5
+        }
+      },
+      "default": {
+        "length": 2.4
+      }
+    },
+    {
+      "name": "column_z",
+      "kind": {
+        "length": {
+          "min": -2.5,
+          "max": -0.5
+        }
+      },
+      "default": {
+        "length": -1.4
+      }
+    },
+    {
+      "name": "column_radius",
+      "kind": {
+        "length": {
+          "min": 0.08,
+          "max": 0.3
+        }
+      },
+      "default": {
+        "length": 0.15
+      }
+    },
+    {
+      "name": "canopy_length",
+      "kind": {
+        "length": {
+          "min": 4.0,
+          "max": 58.0
+        }
+      },
+      "default": {
+        "length": 22.0
+      }
+    },
+    {
+      "name": "canopy_center_x",
+      "kind": {
+        "length": {
+          "min": -5.0,
+          "max": 5.0
+        }
+      },
+      "default": {
+        "length": 0.0
+      }
+    },
+    {
+      "name": "canopy_depth",
+      "kind": {
+        "length": {
+          "min": 2.0,
+          "max": 6.0
+        }
+      },
+      "default": {
+        "length": 3.6
+      }
+    },
+    {
+      "name": "canopy_y",
+      "kind": {
+        "length": {
+          "min": 2.8,
+          "max": 6.0
+        }
+      },
+      "default": {
+        "length": 3.85
+      }
+    },
+    {
+      "name": "light_count",
+      "kind": {
+        "count": {
+          "min": 2,
+          "max": 16
+        }
+      },
+      "default": {
+        "count": 6
+      }
+    },
+    {
+      "name": "light_spacing",
+      "kind": {
+        "length": {
+          "min": 2.0,
+          "max": 8.0
+        }
+      },
+      "default": {
+        "length": 4.0
+      }
+    },
+    {
+      "name": "light_x0",
+      "kind": {
+        "length": {
+          "min": -28.0,
+          "max": 10.0
+        }
+      },
+      "default": {
+        "length": -10.0
+      }
+    },
+    {
+      "name": "light_height",
+      "kind": {
+        "length": {
+          "min": 2.5,
+          "max": 5.5
+        }
+      },
+      "default": {
+        "length": 3.35
+      }
+    },
+    {
+      "name": "lamp_radius",
+      "kind": {
+        "length": {
+          "min": 0.08,
+          "max": 0.3
+        }
+      },
+      "default": {
+        "length": 0.15
+      }
+    },
+    {
+      "name": "tunnel_x",
+      "kind": {
+        "length": {
+          "min": -29.0,
+          "max": 0.0
+        }
+      },
+      "default": {
+        "length": -9.5
+      }
+    },
+    {
+      "name": "tunnel_width",
+      "kind": {
+        "length": {
+          "min": 2.5,
+          "max": 6.0
+        }
+      },
+      "default": {
+        "length": 4.0
+      }
+    },
+    {
+      "name": "tunnel_height",
+      "kind": {
+        "length": {
+          "min": 2.2,
+          "max": 6.0
+        }
+      },
+      "default": {
+        "length": 3.8
+      }
+    },
+    {
+      "name": "tunnel_depth",
+      "kind": {
+        "length": {
+          "min": 1.0,
+          "max": 4.0
+        }
+      },
+      "default": {
+        "length": 2.0
+      }
+    },
+    {
+      "name": "tunnel_center_y",
+      "kind": {
+        "length": {
+          "min": 1.1,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 1.9
+      }
+    },
+    {
+      "name": "tunnel_z_pos",
+      "kind": {
+        "length": {
+          "min": 1.45,
+          "max": 3.2
+        }
+      },
+      "default": {
+        "length": 2.2
+      }
+    },
+    {
+      "name": "tunnel_z_neg",
+      "kind": {
+        "length": {
+          "min": -3.2,
+          "max": -1.45
+        }
+      },
+      "default": {
+        "length": -2.2
+      }
+    },
+    {
+      "name": "tunnel_lintel_y",
+      "kind": {
+        "length": {
+          "min": 2.4,
+          "max": 6.5
+        }
+      },
+      "default": {
+        "length": 4.05
+      }
+    },
+    {
+      "name": "tunnel_mouth_x",
+      "kind": {
+        "length": {
+          "min": -28.0,
+          "max": 5.0
+        }
+      },
+      "default": {
+        "length": -8.4
+      }
+    },
+    {
+      "name": "sign_center_y",
+      "kind": {
+        "length": {
+          "min": 1.2,
+          "max": 3.5
+        }
+      },
+      "default": {
+        "length": 2.2
+      }
+    },
+    {
+      "name": "sign_board_y",
+      "kind": {
+        "length": {
+          "min": 1.8,
+          "max": 4.5
+        }
+      },
+      "default": {
+        "length": 3.15
+      }
+    },
+    {
+      "name": "door_center_y",
+      "kind": {
+        "length": {
+          "min": 1.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 2.1
+      }
+    },
+    {
+      "name": "door_head_y",
+      "kind": {
+        "length": {
+          "min": 1.8,
+          "max": 4.0
+        }
+      },
+      "default": {
+        "length": 3.15
+      }
+    }
+  ],
+  "parts": [
+    {
+      "extrude": {
+        "part": "platform",
+        "profile": [
+          [
+            {
+              "param": "platform_x0"
+            },
+            {
+              "param": "platform_z0"
+            }
+          ],
+          [
+            {
+              "param": "platform_x1"
+            },
+            {
+              "param": "platform_z0"
+            }
+          ],
+          [
+            {
+              "param": "platform_x1"
+            },
+            {
+              "param": "platform_z1"
+            }
+          ],
+          [
+            {
+              "param": "platform_x0"
+            },
+            {
+              "param": "platform_z1"
+            }
+          ]
+        ],
+        "depth": {
+          "param": "platform_height"
+        },
+        "twist": {
+          "literal": 0.0
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "literal": 0.0
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "repeat": {
+        "part": "column",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "param": "column_radius"
+            },
+            "height": {
+              "param": "column_height"
+            },
+            "segments": {
+              "literal": 12
+            }
+          }
+        },
+        "count": {
+          "param": "column_count"
+        },
+        "step": [
+          {
+            "param": "column_spacing"
+          },
+          {
+            "literal": 0.0
+          },
+          {
+            "literal": 0.0
+          }
+        ],
+        "placement": {
+          "offset": [
+            {
+              "param": "column_x0"
+            },
+            {
+              "param": "column_center_y"
+            },
+            {
+              "param": "column_z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "canopy",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "canopy_length"
+              },
+              {
+                "literal": 0.15
+              },
+              {
+                "param": "canopy_depth"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "canopy_center_x"
+            },
+            {
+              "param": "canopy_y"
+            },
+            {
+              "literal": -0.3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "tunnel_wall_left",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "tunnel_depth"
+              },
+              {
+                "param": "tunnel_height"
+              },
+              {
+                "literal": 0.4
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "tunnel_x"
+            },
+            {
+              "param": "tunnel_center_y"
+            },
+            {
+              "param": "tunnel_z_pos"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "tunnel_wall_right",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "tunnel_depth"
+              },
+              {
+                "param": "tunnel_height"
+              },
+              {
+                "literal": 0.4
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "tunnel_x"
+            },
+            {
+              "param": "tunnel_center_y"
+            },
+            {
+              "param": "tunnel_z_neg"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "tunnel_lintel",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "tunnel_depth"
+              },
+              {
+                "literal": 0.5
+              },
+              {
+                "param": "tunnel_width"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "tunnel_x"
+            },
+            {
+              "param": "tunnel_lintel_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "tunnel_mouth",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "literal": 0.2
+              },
+              {
+                "param": "tunnel_height"
+              },
+              {
+                "param": "tunnel_width"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "tunnel_mouth_x"
+            },
+            {
+              "param": "tunnel_center_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "repeat": {
+        "part": "lamp",
+        "template": {
+          "sphere": {
+            "radius": {
+              "param": "lamp_radius"
+            },
+            "segments": {
+              "literal": 12
+            },
+            "rings": {
+              "literal": 8
+            }
+          }
+        },
+        "count": {
+          "param": "light_count"
+        },
+        "step": [
+          {
+            "param": "light_spacing"
+          },
+          {
+            "literal": 0.0
+          },
+          {
+            "literal": 0.0
+          }
+        ],
+        "placement": {
+          "offset": [
+            {
+              "param": "light_x0"
+            },
+            {
+              "param": "light_height"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "compose": {
+        "as": "bench",
+        "recipe": "bench",
+        "placement": {
+          "offset": [
+            {
+              "literal": 3.0
+            },
+            {
+              "param": "platform_height"
+            },
+            {
+              "literal": 1.2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "sign_post",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "literal": 0.04
+            },
+            "height": {
+              "literal": 2.2
+            },
+            "segments": {
+              "literal": 10
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 6.0
+            },
+            {
+              "param": "sign_center_y"
+            },
+            {
+              "literal": -1.2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "sign_board",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "literal": 1.2
+              },
+              {
+                "literal": 0.5
+              },
+              {
+                "literal": 0.05
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 6.0
+            },
+            {
+              "param": "sign_board_y"
+            },
+            {
+              "literal": -1.2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "door_jamb_left",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "literal": 0.08
+              },
+              {
+                "literal": 2.0
+              },
+              {
+                "literal": 0.08
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 8.5
+            },
+            {
+              "param": "door_center_y"
+            },
+            {
+              "literal": 1.45
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "door_jamb_right",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "literal": 0.08
+              },
+              {
+                "literal": 2.0
+              },
+              {
+                "literal": 0.08
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 8.5
+            },
+            {
+              "param": "door_center_y"
+            },
+            {
+              "literal": 0.55
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "door_head",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "literal": 0.08
+              },
+              {
+                "literal": 0.1
+              },
+              {
+                "literal": 0.98
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 8.5
+            },
+            {
+              "param": "door_head_y"
+            },
+            {
+              "literal": 1.0
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "anchors": [
+    {
+      "name": "platform_top",
+      "at": [
+        {
+          "literal": 0.0
+        },
+        {
+          "param": "platform_height"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "platform"
+    },
+    {
+      "name": "tunnel_mouth",
+      "at": [
+        {
+          "param": "tunnel_mouth_x"
+        },
+        {
+          "param": "tunnel_height"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "tunnel_mouth"
+    },
+    {
+      "name": "bench_mount",
+      "at": [
+        {
+          "literal": 3.0
+        },
+        {
+          "param": "platform_height"
+        },
+        {
+          "literal": 1.2
+        }
+      ],
+      "part": "bench"
+    },
+    {
+      "name": "sign_top",
+      "at": [
+        {
+          "literal": 6.0
+        },
+        {
+          "param": "sign_board_y"
+        },
+        {
+          "literal": -1.2
+        }
+      ],
+      "part": "sign_board"
+    },
+    {
+      "name": "door_top",
+      "at": [
+        {
+          "literal": 8.5
+        },
+        {
+          "param": "door_head_y"
+        },
+        {
+          "literal": 1.0
+        }
+      ],
+      "part": "door_head"
+    }
+  ]
+}

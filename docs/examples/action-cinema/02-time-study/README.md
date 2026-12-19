@@ -32,4 +32,14 @@ Registra predicción, cambio realizado, comando, resultado observado y conclusi�
 ## Pistas y solución
 Primero revisa los nombres de campos y la ayuda del motor. Después compara starter.json y solution.json. La solución está certificada en SAI-065 para el binario indicado; no certifica percepción humana.
 
+## Requalification variants (SAI-083, English)
+
+Two single-variable variants sit next to this lesson, each changing
+one thing against `solution.json`: `variant-freeze.json` (shot B gains
+a SAI-076 `time_mapping` with a rate-0 freeze segment; prove it with
+`frame` on the extracted `.film`) and `variant-orbit.json` (camera B
+`travelling` → `orbital`, same endpoints, curved path). Full script:
+[procedural README](../procedural/README.md). The starter and solution
+above are byte-identical to the certified baseline.
+
 [Volver al índice](../README.md)

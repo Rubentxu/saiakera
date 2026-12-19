@@ -32,4 +32,16 @@ Registra predicción, cambio realizado, comando, resultado observado y conclusi�
 ## Pistas y solución
 Primero revisa los nombres de campos y la ayuda del motor. Después compara starter.json y solution.json. La solución está certificada en SAI-065 para el binario indicado; no certifica percepción humana.
 
+## Requalification variants (SAI-083, English)
+
+Two single-variable composition variants sit next to this lesson and
+compile through the shared folder catalog in
+`../procedural/catalog-folder/`: `variant-humanoid.composition.json`
+(actors reference humanoid-derived sizes from the SAI-073 recipe
+extents; recipe geometry itself is library-only, NOT_RUN via CLI) and
+`variant-station.composition.json` (SAI-074 station dressing: five
+columns + bench + declared `station` environment). Full script:
+[procedural README](../procedural/README.md). The starter, solution and
+compositions above are byte-identical to the certified baseline.
+
 [Volver al índice](../README.md)

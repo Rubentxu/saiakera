@@ -31,4 +31,13 @@ Registra predicción, cambio realizado, comando, resultado observado y conclusi�
 ## Pistas y solución
 Primero revisa los nombres de campos y la ayuda del motor. Después compara starter.json y solution.json. La solución está certificada en SAI-065 para el binario indicado; no certifica percepción humana.
 
+## Requalification variants (SAI-083, English)
+
+A single-variable variant sits next to this lesson:
+`variant-500cm.json` (only `camera_end_cm` 550 → 500). Predict, then
+verify with `diagnose`/`inspect` (expected: exit 2, F72 `occluded`,
+88.79 %). Full script: [procedural README](../procedural/README.md).
+The starter and solution above are byte-identical to the certified
+baseline.
+
 [Volver al índice](../README.md)

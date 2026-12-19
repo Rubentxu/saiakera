@@ -1,0 +1,164 @@
+{
+  "rehearsal": {
+    "version": 1,
+    "name": "station",
+    "scene": {
+      "version": 1,
+      "name": "station",
+      "road": {
+        "x_limits": [
+          -9,
+          9
+        ],
+        "z_limits": [
+          -1.5,
+          1.5
+        ]
+      },
+      "camera": {
+        "eye": [
+          0,
+          3,
+          10
+        ],
+        "target": [
+          0,
+          1,
+          0
+        ],
+        "fov_deg": 42
+      },
+      "subject": "traveller",
+      "instances": []
+    },
+    "film": {
+      "version": 1,
+      "film": "station",
+      "fps": 24,
+      "shots": [
+        {
+          "id": "A",
+          "start": 0,
+          "end": 24,
+          "world_origin": 0,
+          "camera_end_cm": 0
+        },
+        {
+          "id": "B",
+          "start": 24,
+          "end": 72,
+          "world_origin": 24,
+          "camera_end_cm": 0
+        },
+        {
+          "id": "C",
+          "start": 72,
+          "end": 96,
+          "world_origin": 72,
+          "camera_end_cm": 0
+        }
+      ]
+    },
+    "cameras": [
+      {
+        "id": "A"
+      },
+      {
+        "id": "B"
+      },
+      {
+        "id": "C"
+      }
+    ],
+    "samples": [
+      0,
+      23,
+      24,
+      71,
+      72,
+      95
+    ]
+  },
+  "actors": [
+    {
+      "id": "traveller",
+      "character": "traveller",
+      "position": [
+        -2,
+        0.85,
+        0
+      ]
+    },
+    {
+      "id": "rival",
+      "character": "rival",
+      "position": [
+        2,
+        0.85,
+        0
+      ]
+    }
+  ],
+  "props": [
+    {
+      "id": "station-column-1",
+      "prop": "station-column",
+      "position": [
+        -9.0,
+        1.3,
+        -1.4
+      ]
+    },
+    {
+      "id": "station-column-2",
+      "prop": "station-column",
+      "position": [
+        -4.5,
+        1.3,
+        -1.4
+      ]
+    },
+    {
+      "id": "station-column-3",
+      "prop": "station-column",
+      "position": [
+        0.0,
+        1.3,
+        -1.4
+      ]
+    },
+    {
+      "id": "station-column-4",
+      "prop": "station-column",
+      "position": [
+        4.5,
+        1.3,
+        -1.4
+      ]
+    },
+    {
+      "id": "station-column-5",
+      "prop": "station-column",
+      "position": [
+        9.0,
+        1.3,
+        -1.4
+      ]
+    },
+    {
+      "id": "bench",
+      "prop": "bench",
+      "position": [
+        3,
+        0.45,
+        1.2
+      ]
+    }
+  ],
+  "camera_refs": {
+    "A": "station-solution-A",
+    "B": "station-solution-B",
+    "C": "station-solution-C"
+  },
+  "environment": "station"
+}

@@ -1,0 +1,503 @@
+{
+  "rehearsal": {
+    "version": 1,
+    "name": "harbor",
+    "scene": {
+      "version": 1,
+      "name": "harbor",
+      "road": {
+        "x_limits": [
+          -18,
+          18
+        ],
+        "z_limits": [
+          -7,
+          7
+        ]
+      },
+      "camera": {
+        "eye": [
+          0,
+          4.5,
+          15
+        ],
+        "target": [
+          0,
+          1,
+          -1
+        ],
+        "fov_deg": 42
+      },
+      "subject": "sea-creature",
+      "instances": []
+    },
+    "film": {
+      "version": 1,
+      "film": "harbor",
+      "fps": 24,
+      "shots": [
+        {
+          "id": "A",
+          "start": 0,
+          "end": 60,
+          "world_origin": 0,
+          "camera_end_cm": 0
+        },
+        {
+          "id": "B",
+          "start": 60,
+          "end": 120,
+          "world_origin": 30,
+          "camera_end_cm": 0
+        }
+      ]
+    },
+    "cameras": [
+      {
+        "id": "A"
+      },
+      {
+        "id": "B"
+      }
+    ],
+    "samples": [
+      0,
+      59,
+      60,
+      71,
+      72,
+      95,
+      102,
+      119
+    ]
+  },
+  "actors": [
+    {
+      "id": "sea-creature",
+      "character": "sea-creature",
+      "position": [
+        3,
+        -0.7,
+        -1.5
+      ],
+      "trajectory": {
+        "keys": [
+          {
+            "frame": 0,
+            "position": [
+              3,
+              -1.0,
+              -1.5
+            ]
+          },
+          {
+            "frame": 48,
+            "position": [
+              3,
+              -0.6,
+              -1.5
+            ]
+          },
+          {
+            "frame": 72,
+            "position": [
+              3,
+              0.2,
+              -1.5
+            ]
+          },
+          {
+            "frame": 90,
+            "position": [
+              3,
+              0.5,
+              -1.5
+            ]
+          },
+          {
+            "frame": 119,
+            "position": [
+              3,
+              0.5,
+              -1.5
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "vehicles": [
+    {
+      "id": "boat",
+      "vehicle": "boat",
+      "position": [
+        -7,
+        1.7,
+        -3.5
+      ],
+      "trajectory": {
+        "keys": [
+          {
+            "frame": 0,
+            "position": [
+              -7,
+              1.7,
+              -3.5
+            ]
+          },
+          {
+            "frame": 30,
+            "position": [
+              -4,
+              1.55,
+              -3.5
+            ]
+          },
+          {
+            "frame": 60,
+            "position": [
+              -1,
+              1.85,
+              -3.5
+            ]
+          },
+          {
+            "frame": 90,
+            "position": [
+              2,
+              1.7,
+              -3.5
+            ]
+          },
+          {
+            "frame": 119,
+            "position": [
+              5,
+              1.85,
+              -3.5
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "props": [
+    {
+      "id": "wave-1",
+      "prop": "wave",
+      "position": [
+        -7,
+        0.05,
+        2.5
+      ],
+      "trajectory": {
+        "keys": [
+          {
+            "frame": 0,
+            "position": [
+              -7,
+              0.05,
+              2.5
+            ]
+          },
+          {
+            "frame": 12,
+            "position": [
+              -7,
+              0.3,
+              2.5
+            ]
+          },
+          {
+            "frame": 24,
+            "position": [
+              -7,
+              0.05,
+              2.5
+            ]
+          },
+          {
+            "frame": 36,
+            "position": [
+              -7,
+              0.3,
+              2.5
+            ]
+          },
+          {
+            "frame": 48,
+            "position": [
+              -7,
+              0.05,
+              2.5
+            ]
+          },
+          {
+            "frame": 60,
+            "position": [
+              -7,
+              0.3,
+              2.5
+            ]
+          },
+          {
+            "frame": 72,
+            "position": [
+              -7,
+              0.05,
+              2.5
+            ]
+          },
+          {
+            "frame": 84,
+            "position": [
+              -7,
+              0.3,
+              2.5
+            ]
+          },
+          {
+            "frame": 96,
+            "position": [
+              -7,
+              0.05,
+              2.5
+            ]
+          },
+          {
+            "frame": 108,
+            "position": [
+              -7,
+              0.3,
+              2.5
+            ]
+          },
+          {
+            "frame": 119,
+            "position": [
+              -7,
+              0.05,
+              2.5
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "wave-2",
+      "prop": "wave",
+      "position": [
+        9.5,
+        0.05,
+        3.2
+      ],
+      "trajectory": {
+        "keys": [
+          {
+            "frame": 0,
+            "position": [
+              9.5,
+              0.3,
+              3.2
+            ]
+          },
+          {
+            "frame": 12,
+            "position": [
+              9.5,
+              0.05,
+              3.2
+            ]
+          },
+          {
+            "frame": 24,
+            "position": [
+              9.5,
+              0.3,
+              3.2
+            ]
+          },
+          {
+            "frame": 36,
+            "position": [
+              9.5,
+              0.05,
+              3.2
+            ]
+          },
+          {
+            "frame": 48,
+            "position": [
+              9.5,
+              0.3,
+              3.2
+            ]
+          },
+          {
+            "frame": 60,
+            "position": [
+              9.5,
+              0.05,
+              3.2
+            ]
+          },
+          {
+            "frame": 72,
+            "position": [
+              9.5,
+              0.3,
+              3.2
+            ]
+          },
+          {
+            "frame": 84,
+            "position": [
+              9.5,
+              0.05,
+              3.2
+            ]
+          },
+          {
+            "frame": 96,
+            "position": [
+              9.5,
+              0.3,
+              3.2
+            ]
+          },
+          {
+            "frame": 108,
+            "position": [
+              9.5,
+              0.05,
+              3.2
+            ]
+          },
+          {
+            "frame": 119,
+            "position": [
+              9.5,
+              0.05,
+              3.2
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "wave-3",
+      "prop": "wave",
+      "position": [
+        -11,
+        0.05,
+        1.5
+      ],
+      "trajectory": {
+        "keys": [
+          {
+            "frame": 0,
+            "position": [
+              -11,
+              0.05,
+              1.5
+            ]
+          },
+          {
+            "frame": 12,
+            "position": [
+              -11,
+              0.3,
+              1.5
+            ]
+          },
+          {
+            "frame": 24,
+            "position": [
+              -11,
+              0.05,
+              1.5
+            ]
+          },
+          {
+            "frame": 36,
+            "position": [
+              -11,
+              0.3,
+              1.5
+            ]
+          },
+          {
+            "frame": 48,
+            "position": [
+              -11,
+              0.05,
+              1.5
+            ]
+          },
+          {
+            "frame": 60,
+            "position": [
+              -11,
+              0.3,
+              1.5
+            ]
+          },
+          {
+            "frame": 72,
+            "position": [
+              -11,
+              0.05,
+              1.5
+            ]
+          },
+          {
+            "frame": 84,
+            "position": [
+              -11,
+              0.3,
+              1.5
+            ]
+          },
+          {
+            "frame": 96,
+            "position": [
+              -11,
+              0.05,
+              1.5
+            ]
+          },
+          {
+            "frame": 108,
+            "position": [
+              -11,
+              0.3,
+              1.5
+            ]
+          },
+          {
+            "frame": 119,
+            "position": [
+              -11,
+              0.05,
+              1.5
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "quay",
+      "prop": "quay",
+      "position": [
+        0,
+        0.6,
+        -5.5
+      ]
+    }
+  ],
+  "camera_refs": {
+    "A": "harbor-wide",
+    "B": "harbor-reveal"
+  },
+  "environment": "harbor"
+}

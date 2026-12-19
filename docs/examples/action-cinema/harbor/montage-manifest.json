@@ -1,0 +1,55 @@
+{
+  "schema": "saiakera.montaje.v1",
+  "version": 1,
+  "id": "sai083-final",
+  "revision": "86845269d1926361ae25b568f806acdcc6556b77f83dbd4ef19e114296975f4d",
+  "fps_num": 24,
+  "fps_den": 1,
+  "width": 576,
+  "height": 324,
+  "total_frames": 216,
+  "segments": [
+    {
+      "shot": "station",
+      "start": 0,
+      "end": 96,
+      "frames": 96,
+      "source": {
+        "kind": "local",
+        "identity": "d195333db3d8b7d87b4e22d44b8c86b2a62aa22b5aa09f6b98b0134e5d0fafe4",
+        "blake3": "1052c4d8c2df0919dcea2d92477002cd2f40d79cb56ba816d2bf81f63bd428dd",
+        "path": "docs/examples/action-cinema/harbor/../04-station-duel/variant-station.mp4",
+        "file_name": "variant-station.mp4"
+      },
+      "measured": {
+        "width": 576,
+        "height": 324,
+        "fps_num": 24,
+        "fps_den": 1,
+        "frames_counted": 96,
+        "codec_name": "h264"
+      }
+    },
+    {
+      "shot": "harbor",
+      "start": 96,
+      "end": 216,
+      "frames": 120,
+      "source": {
+        "kind": "local",
+        "identity": "475ab5f001901a7ab35d238c23bae2559cc996fac12c73f7f1b80a69117c72fb",
+        "blake3": "1fd0f1babd8820f53eab753505277f71481aa568e6b71db6020bc970ae84d88f",
+        "path": "docs/examples/action-cinema/harbor/harbor.mp4",
+        "file_name": "harbor.mp4"
+      },
+      "measured": {
+        "width": 576,
+        "height": 324,
+        "fps_num": 24,
+        "fps_den": 1,
+        "frames_counted": 120,
+        "codec_name": "h264"
+      }
+    }
+  ]
+}

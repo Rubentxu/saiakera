@@ -1,0 +1,830 @@
+{
+  "version": 1,
+  "description": "Boat: extruded hull, cabin, mast, boom, sail and rudder",
+  "provenance": "SAI-074 procedural world generator; original geometry generated locally, no external assets",
+  "parameters": [
+    {
+      "name": "hull_x0",
+      "kind": {
+        "length": {
+          "min": -8.0,
+          "max": -1.5
+        }
+      },
+      "default": {
+        "length": -3.5
+      }
+    },
+    {
+      "name": "hull_x1",
+      "kind": {
+        "length": {
+          "min": 1.5,
+          "max": 8.0
+        }
+      },
+      "default": {
+        "length": 3.5
+      }
+    },
+    {
+      "name": "hull_xs",
+      "kind": {
+        "length": {
+          "min": -3.0,
+          "max": 4.5
+        }
+      },
+      "default": {
+        "length": 1.2
+      }
+    },
+    {
+      "name": "hull_z0",
+      "kind": {
+        "length": {
+          "min": -2.0,
+          "max": -0.4
+        }
+      },
+      "default": {
+        "length": -1.2
+      }
+    },
+    {
+      "name": "hull_z1",
+      "kind": {
+        "length": {
+          "min": 0.4,
+          "max": 2.0
+        }
+      },
+      "default": {
+        "length": 1.2
+      }
+    },
+    {
+      "name": "hull_depth",
+      "kind": {
+        "length": {
+          "min": 0.3,
+          "max": 2.0
+        }
+      },
+      "default": {
+        "length": 1.0
+      }
+    },
+    {
+      "name": "deck_length",
+      "kind": {
+        "length": {
+          "min": 2.0,
+          "max": 12.0
+        }
+      },
+      "default": {
+        "length": 4.7
+      }
+    },
+    {
+      "name": "deck_width",
+      "kind": {
+        "length": {
+          "min": 0.7,
+          "max": 3.8
+        }
+      },
+      "default": {
+        "length": 2.1
+      }
+    },
+    {
+      "name": "deck_x",
+      "kind": {
+        "length": {
+          "min": -5.0,
+          "max": 5.0
+        }
+      },
+      "default": {
+        "length": -1.15
+      }
+    },
+    {
+      "name": "deck_y",
+      "kind": {
+        "length": {
+          "min": 0.35,
+          "max": 2.4
+        }
+      },
+      "default": {
+        "length": 1.04
+      }
+    },
+    {
+      "name": "cabin_length",
+      "kind": {
+        "length": {
+          "min": 1.0,
+          "max": 3.5
+        }
+      },
+      "default": {
+        "length": 2.2
+      }
+    },
+    {
+      "name": "cabin_width",
+      "kind": {
+        "length": {
+          "min": 0.7,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 1.6
+      }
+    },
+    {
+      "name": "cabin_height",
+      "kind": {
+        "length": {
+          "min": 0.5,
+          "max": 2.0
+        }
+      },
+      "default": {
+        "length": 1.1
+      }
+    },
+    {
+      "name": "cabin_x",
+      "kind": {
+        "length": {
+          "min": -2.5,
+          "max": 2.5
+        }
+      },
+      "default": {
+        "length": -0.8
+      }
+    },
+    {
+      "name": "cabin_y",
+      "kind": {
+        "length": {
+          "min": 0.8,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 1.55
+      }
+    },
+    {
+      "name": "cabin_door_x",
+      "kind": {
+        "length": {
+          "min": -2.5,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 0.35
+      }
+    },
+    {
+      "name": "roof_length",
+      "kind": {
+        "length": {
+          "min": 1.2,
+          "max": 4.0
+        }
+      },
+      "default": {
+        "length": 2.5
+      }
+    },
+    {
+      "name": "roof_width",
+      "kind": {
+        "length": {
+          "min": 0.9,
+          "max": 3.4
+        }
+      },
+      "default": {
+        "length": 1.9
+      }
+    },
+    {
+      "name": "roof_y",
+      "kind": {
+        "length": {
+          "min": 1.2,
+          "max": 3.6
+        }
+      },
+      "default": {
+        "length": 2.18
+      }
+    },
+    {
+      "name": "mast_height",
+      "kind": {
+        "length": {
+          "min": 2.0,
+          "max": 7.0
+        }
+      },
+      "default": {
+        "length": 4.5
+      }
+    },
+    {
+      "name": "mast_radius",
+      "kind": {
+        "length": {
+          "min": 0.03,
+          "max": 0.09
+        }
+      },
+      "default": {
+        "length": 0.05
+      }
+    },
+    {
+      "name": "mast_x",
+      "kind": {
+        "length": {
+          "min": -1.0,
+          "max": 4.0
+        }
+      },
+      "default": {
+        "length": 1.2
+      }
+    },
+    {
+      "name": "mast_center_y",
+      "kind": {
+        "length": {
+          "min": 1.2,
+          "max": 5.5
+        }
+      },
+      "default": {
+        "length": 3.25
+      }
+    },
+    {
+      "name": "mast_top_y",
+      "kind": {
+        "length": {
+          "min": 2.4,
+          "max": 9.0
+        }
+      },
+      "default": {
+        "length": 5.5
+      }
+    },
+    {
+      "name": "boom_end_x",
+      "kind": {
+        "length": {
+          "min": -6.0,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": -1.2
+      }
+    },
+    {
+      "name": "boom_y",
+      "kind": {
+        "length": {
+          "min": 0.8,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 1.7
+      }
+    },
+    {
+      "name": "sail_length",
+      "kind": {
+        "length": {
+          "min": 0.8,
+          "max": 3.5
+        }
+      },
+      "default": {
+        "length": 2.1
+      }
+    },
+    {
+      "name": "sail_center_x",
+      "kind": {
+        "length": {
+          "min": -3.0,
+          "max": 3.5
+        }
+      },
+      "default": {
+        "length": 0.0
+      }
+    },
+    {
+      "name": "rudder_height",
+      "kind": {
+        "length": {
+          "min": 0.4,
+          "max": 1.5
+        }
+      },
+      "default": {
+        "length": 0.8
+      }
+    },
+    {
+      "name": "rudder_x",
+      "kind": {
+        "length": {
+          "min": -9.0,
+          "max": -1.8
+        }
+      },
+      "default": {
+        "length": -3.75
+      }
+    },
+    {
+      "name": "rudder_y",
+      "kind": {
+        "length": {
+          "min": 0.2,
+          "max": 1.2
+        }
+      },
+      "default": {
+        "length": 0.5
+      }
+    },
+    {
+      "name": "keel_length",
+      "kind": {
+        "length": {
+          "min": 3.0,
+          "max": 14.0
+        }
+      },
+      "default": {
+        "length": 5.5
+      }
+    },
+    {
+      "name": "keel_x",
+      "kind": {
+        "length": {
+          "min": -3.0,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": -0.3
+      }
+    }
+  ],
+  "parts": [
+    {
+      "extrude": {
+        "part": "hull",
+        "profile": [
+          [
+            {
+              "param": "hull_x0"
+            },
+            {
+              "param": "hull_z0"
+            }
+          ],
+          [
+            {
+              "param": "hull_xs"
+            },
+            {
+              "param": "hull_z0"
+            }
+          ],
+          [
+            {
+              "param": "hull_x1"
+            },
+            {
+              "literal": 0.0
+            }
+          ],
+          [
+            {
+              "param": "hull_xs"
+            },
+            {
+              "param": "hull_z1"
+            }
+          ],
+          [
+            {
+              "param": "hull_x0"
+            },
+            {
+              "param": "hull_z1"
+            }
+          ]
+        ],
+        "depth": {
+          "param": "hull_depth"
+        },
+        "twist": {
+          "literal": 0.0
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "literal": 0.0
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "deck",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "deck_length"
+              },
+              {
+                "literal": 0.08
+              },
+              {
+                "param": "deck_width"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "deck_x"
+            },
+            {
+              "param": "deck_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "keel",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "keel_length"
+              },
+              {
+                "literal": 0.35
+              },
+              {
+                "literal": 0.08
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "keel_x"
+            },
+            {
+              "literal": -0.15
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "cabin",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "cabin_length"
+              },
+              {
+                "param": "cabin_height"
+              },
+              {
+                "param": "cabin_width"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "cabin_x"
+            },
+            {
+              "param": "cabin_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "cabin_roof",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "roof_length"
+              },
+              {
+                "literal": 0.1
+              },
+              {
+                "param": "roof_width"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "cabin_x"
+            },
+            {
+              "param": "roof_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "mast",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "param": "mast_radius"
+            },
+            "height": {
+              "param": "mast_height"
+            },
+            "segments": {
+              "literal": 10
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "mast_x"
+            },
+            {
+              "param": "mast_center_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "rod": {
+        "part": "boom",
+        "from": [
+          {
+            "param": "mast_x"
+          },
+          {
+            "param": "boom_y"
+          },
+          {
+            "literal": 0.0
+          }
+        ],
+        "to": [
+          {
+            "param": "boom_end_x"
+          },
+          {
+            "param": "boom_y"
+          },
+          {
+            "literal": 0.0
+          }
+        ],
+        "radius": {
+          "literal": 0.035
+        },
+        "segments": {
+          "literal": 8
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "literal": 0.0
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "sail_furl",
+        "template": {
+          "capsule": {
+            "radius": {
+              "literal": 0.09
+            },
+            "length": {
+              "param": "sail_length"
+            },
+            "segments": {
+              "literal": 10
+            },
+            "hemisphere_rings": {
+              "literal": 6
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "sail_center_x"
+            },
+            {
+              "param": "boom_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.70710677,
+            0.70710677
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "rudder",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "literal": 0.45
+              },
+              {
+                "param": "rudder_height"
+              },
+              {
+                "literal": 0.06
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "rudder_x"
+            },
+            {
+              "param": "rudder_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "anchors": [
+    {
+      "name": "bow",
+      "at": [
+        {
+          "param": "hull_x1"
+        },
+        {
+          "param": "hull_depth"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "hull"
+    },
+    {
+      "name": "stern",
+      "at": [
+        {
+          "param": "hull_x0"
+        },
+        {
+          "param": "hull_depth"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "hull"
+    },
+    {
+      "name": "rudder_pivot",
+      "at": [
+        {
+          "param": "rudder_x"
+        },
+        {
+          "param": "rudder_y"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "rudder"
+    },
+    {
+      "name": "mast_top",
+      "at": [
+        {
+          "param": "mast_x"
+        },
+        {
+          "param": "mast_top_y"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "mast"
+    },
+    {
+      "name": "cabin_door",
+      "at": [
+        {
+          "param": "cabin_door_x"
+        },
+        {
+          "param": "cabin_y"
+        },
+        {
+          "param": "cabin_width"
+        }
+      ],
+      "part": "cabin"
+    }
+  ]
+}

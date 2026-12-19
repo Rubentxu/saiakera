@@ -1,0 +1,13 @@
+{
+  "schema": "saiakera.package-validate.v1",
+  "package": "docs/examples/action-cinema/harbor/package-b",
+  "status": "ensayo",
+  "film": "harbor-reveal",
+  "shot": "B",
+  "revision": "801a5cfcf20ff957a668502c8cf9527eb9d0024fa096d5c4b2c4a0a2c826ed45",
+  "integrity_valid": true,
+  "freshness": "unverified",
+  "expected_revision": null,
+  "valid": true,
+  "errors": []
+}

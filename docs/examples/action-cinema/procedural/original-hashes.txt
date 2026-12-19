@@ -1,0 +1,50 @@
+# SAI-083 original-fixture preservation proof (SHA-256).
+# Baseline: pristine tree at origin/main cbb2feb (before any SAI-083 edit).
+# After: hashes recomputed on the final SAI-083 tree.
+# JSON fixtures and all other originals must read SAME; the four course
+# READMEs read APPENDED (append-only pointer sections, see git diff).
+
+file | baseline_sha256 | after_sha256 | status
+docs/examples/action-cinema/01-pillar-reveal/README.md | 04b256ee11e2dad32b30c23fc22494b2c6a194ab19cf4487969e0570a851f3c1 | c87a3d71f02977a82cf38e6a2493b983b1dc33393915ebd8bc038e50f5dcaace | APPENDED
+docs/examples/action-cinema/01-pillar-reveal/solution.json | bb19866efb52e72a0b1cd5102fa6ea6efd7eb96f20e75ca77ddb416b79bd624b | bb19866efb52e72a0b1cd5102fa6ea6efd7eb96f20e75ca77ddb416b79bd624b | SAME
+docs/examples/action-cinema/01-pillar-reveal/starter.json | 1e1f24560e7f73c35cdd80cd389c14a912ed35f285990c9f2d47a46577af4ecf | 1e1f24560e7f73c35cdd80cd389c14a912ed35f285990c9f2d47a46577af4ecf | SAME
+docs/examples/action-cinema/02-time-study/README.md | 551905463c0fa11094c7686638c8dfab983d757326e106cc1f3a757f345c2b30 | b8756206cbd361b0e2446bea4b7958df08f13f4cef218d5d3bc0e736f64299fa | APPENDED
+docs/examples/action-cinema/02-time-study/solution.composition.json | 2ac650ec69de28f0c5ee9ca24e3ec23dfcdb5b415e2303ac884b436fe5ea25d6 | 2ac650ec69de28f0c5ee9ca24e3ec23dfcdb5b415e2303ac884b436fe5ea25d6 | SAME
+docs/examples/action-cinema/02-time-study/solution.json | 92d3b28df8309de1f7caa6d9c68f1a91b2b37966675b5e1cef6bbbee12b39ec5 | 92d3b28df8309de1f7caa6d9c68f1a91b2b37966675b5e1cef6bbbee12b39ec5 | SAME
+docs/examples/action-cinema/02-time-study/starter.composition.json | e1f05ad890a37a90b50dc262455e3b2531fb6009cce483948311169312a65f7b | e1f05ad890a37a90b50dc262455e3b2531fb6009cce483948311169312a65f7b | SAME
+docs/examples/action-cinema/02-time-study/starter.json | 876c86d979d06523b4c9e0509ab0a3b6379147d39c86894da6fe158c14df5fef | 876c86d979d06523b4c9e0509ab0a3b6379147d39c86894da6fe158c14df5fef | SAME
+docs/examples/action-cinema/03-dojo-continuity/README.md | 927a4fcc6d4ad2c98cc557dde929387d631f5e2f274fc050a80fc58673621ac2 | 927a4fcc6d4ad2c98cc557dde929387d631f5e2f274fc050a80fc58673621ac2 | SAME
+docs/examples/action-cinema/03-dojo-continuity/solution.composition.json | 9b0a4956bb48b1c5b964abfb88adb195c1cc9d2287c8c2ba8d6aeae0b63ea6cf | 9b0a4956bb48b1c5b964abfb88adb195c1cc9d2287c8c2ba8d6aeae0b63ea6cf | SAME
+docs/examples/action-cinema/03-dojo-continuity/solution.json | 65ebd0470be50b2b19effecaeae3001fd2f8183d5f7d18bc51be9d393127dbb5 | 65ebd0470be50b2b19effecaeae3001fd2f8183d5f7d18bc51be9d393127dbb5 | SAME
+docs/examples/action-cinema/03-dojo-continuity/starter.composition.json | fffb6852ae5ab6da0a67684dfd71e9074972601d943b7da129fd14091a429a0d | fffb6852ae5ab6da0a67684dfd71e9074972601d943b7da129fd14091a429a0d | SAME
+docs/examples/action-cinema/03-dojo-continuity/starter.json | 460728b31e60814ca3316ec2f69dccf2ea032f26a29b5adac54bea63011e9812 | 460728b31e60814ca3316ec2f69dccf2ea032f26a29b5adac54bea63011e9812 | SAME
+docs/examples/action-cinema/04-station-duel/README.md | 2a2f3031171cf8b98df25d50ca84274be9303398e334d8e3a1f2c3878b3cab9f | ecf2c0354e7bb30964bcea986e7bc89d26574fbd123c0d1bdc42b9f705814b3b | APPENDED
+docs/examples/action-cinema/04-station-duel/solution.composition.json | deb19e3672dde65e0731f75cdc32166339a84cc787b3086c49724ee2292650e3 | deb19e3672dde65e0731f75cdc32166339a84cc787b3086c49724ee2292650e3 | SAME
+docs/examples/action-cinema/04-station-duel/solution.json | e9b44356033df4fda6d0dd3e1f0b50fc3aa6aab8f63406dca77db3ca711c0f2a | e9b44356033df4fda6d0dd3e1f0b50fc3aa6aab8f63406dca77db3ca711c0f2a | SAME
+docs/examples/action-cinema/04-station-duel/starter.composition.json | 1119e8b26e7cb177c58d76288baa5c148d6ca5a137ac577f3efb2b99622816aa | 1119e8b26e7cb177c58d76288baa5c148d6ca5a137ac577f3efb2b99622816aa | SAME
+docs/examples/action-cinema/04-station-duel/starter.json | 5e3ad0a4f3cfe287fc1b08552613c4caa98eabc4cf87978b5d948e999ce9c036 | 5e3ad0a4f3cfe287fc1b08552613c4caa98eabc4cf87978b5d948e999ce9c036 | SAME
+docs/examples/action-cinema/05-road-chase/README.md | 05788bc534890ec08a400899ef0802df9173daa6a89cd58c1c32d2c1c918570b | 05788bc534890ec08a400899ef0802df9173daa6a89cd58c1c32d2c1c918570b | SAME
+docs/examples/action-cinema/05-road-chase/solution.composition.json | cdd3c7d6583bbf4b509bfa4e24107863b98d615efa134495a396f8e1e56cb232 | cdd3c7d6583bbf4b509bfa4e24107863b98d615efa134495a396f8e1e56cb232 | SAME
+docs/examples/action-cinema/05-road-chase/solution.json | 309457954170540c8de57188994c8295d03dd82f90ac9e1f94b2d0a32856bba7 | 309457954170540c8de57188994c8295d03dd82f90ac9e1f94b2d0a32856bba7 | SAME
+docs/examples/action-cinema/05-road-chase/starter.composition.json | 75d29233b83d713c6a8beb76271d1f2c1996fefea979a89418ae15ec698474db | 75d29233b83d713c6a8beb76271d1f2c1996fefea979a89418ae15ec698474db | SAME
+docs/examples/action-cinema/05-road-chase/starter.json | 8d1a55e32ee4bd094206662f7e4c8d8b5873cefb82196d3323b8162b10a73b5a | 8d1a55e32ee4bd094206662f7e4c8d8b5873cefb82196d3323b8162b10a73b5a | SAME
+docs/examples/action-cinema/06-narrative-continuity/README.md | 4a7e5463d0d42a3dcd79951c657c3b2dd8099dc0417d3b84934116fe44a287f7 | 4a7e5463d0d42a3dcd79951c657c3b2dd8099dc0417d3b84934116fe44a287f7 | SAME
+docs/examples/action-cinema/06-narrative-continuity/solution.json | be7608913ea77934c7715d24827786091f9544a7a1e89b160afcb5e60001c2b0 | be7608913ea77934c7715d24827786091f9544a7a1e89b160afcb5e60001c2b0 | SAME
+docs/examples/action-cinema/06-narrative-continuity/starter.json | ca020e0b8273d58f3e17a11d6ee8613b28bcac1c9cfefc6b71fa9f9c606c0eec | ca020e0b8273d58f3e17a11d6ee8613b28bcac1c9cfefc6b71fa9f9c606c0eec | SAME
+docs/examples/action-cinema/07-creative-proposals/README.md | 016358cd226b537ef1b009f112ae10cbb1735a10feefce45a55b5e3379a021c9 | 016358cd226b537ef1b009f112ae10cbb1735a10feefce45a55b5e3379a021c9 | SAME
+docs/examples/action-cinema/08-director-workflow/README.md | 20ce72a41b02a58eebefda4f771d5632566e5ef141e48a6b9bc9cad65854e3a9 | 20ce72a41b02a58eebefda4f771d5632566e5ef141e48a6b9bc9cad65854e3a9 | SAME
+docs/examples/action-cinema/09-final-production/README.md | a196ec262b08d36c074fd132f1a194b4bb1f16d9f7d85739dab3ae432319364d | a196ec262b08d36c074fd132f1a194b4bb1f16d9f7d85739dab3ae432319364d | SAME
+docs/examples/action-cinema/README.md | 3404ebd38e15a96a46cf024cb7b5f334fd4fae728a582a72ef7d5fe7e1afc8ff | 04f813e79dfd7f2a17df4af8432a30a01acba2c08e3c967088a63cbe221e0664 | APPENDED
+docs/examples/action-cinema/course.json | 9991ca338e4ab25a4a80745c59c3c6463d60b59cd90c499eba97977da1403df2 | 9991ca338e4ab25a4a80745c59c3c6463d60b59cd90c499eba97977da1403df2 | SAME
+docs/examples/action-cinema/production/certification-contact-sheet.jpg | 64de851e6cd56c87a0d674026cf96b56264ae5971fc515b903c8f15a04aa3876 | 64de851e6cd56c87a0d674026cf96b56264ae5971fc515b903c8f15a04aa3876 | SAME
+docs/examples/action-cinema/production/certification-sai065.md | afc4b4945d79fdd931b195e3f20eff140036918c9d318349f63ba41e34ada895 | afc4b4945d79fdd931b195e3f20eff140036918c9d318349f63ba41e34ada895 | SAME
+docs/examples/action-cinema/production/evidence-template.md | 4f2b2b9a74d1fd869d7acc18b20b62f4652e402531ef6698e98670f025be78bc | 4f2b2b9a74d1fd869d7acc18b20b62f4652e402531ef6698e98670f025be78bc | SAME
+docs/examples/action-cinema/production/final-montage.mp4 | 0da7e18fad4363a64c52fec2a6b3f58dfe3b2656e78c2094dc81d306197579fc | 0da7e18fad4363a64c52fec2a6b3f58dfe3b2656e78c2094dc81d306197579fc | SAME
+docs/examples/action-cinema/production/resource-index.md | b8a5f70ede9dbeffea5acb59f3acaf30a8160a0dd230ab094d0d899d26016d19 | b8a5f70ede9dbeffea5acb59f3acaf30a8160a0dd230ab094d0d899d26016d19 | SAME
+docs/examples/action-cinema/production/story.md | 2db306e0fa79ac769f982e1827720b27ccd54879e548b109764202e7a58c5332 | 2db306e0fa79ac769f982e1827720b27ccd54879e548b109764202e7a58c5332 | SAME
+docs/examples/action-cinema/production/timeline.json | be7608913ea77934c7715d24827786091f9544a7a1e89b160afcb5e60001c2b0 | be7608913ea77934c7715d24827786091f9544a7a1e89b160afcb5e60001c2b0 | SAME
+docs/examples/action-cinema/production/visual-bible.md | 98c66ab706ad4d7bdf5291eafcb57c8cb3dc606becdb397ee6b936539add3419 | 98c66ab706ad4d7bdf5291eafcb57c8cb3dc606becdb397ee6b936539add3419 | SAME
+docs/examples/action-cinema/project.json | a0d7fdac4adb2f8ef1dee23840e75038df316c044c779d8cc11081bb47eaf200 | a0d7fdac4adb2f8ef1dee23840e75038df316c044c779d8cc11081bb47eaf200 | SAME
+examples/film-repara.json | 51eaddaf5b6cd97dc57ceea86543ac83acf7f75b7302b1123a47dcbdee3d5a3c | 51eaddaf5b6cd97dc57ceea86543ac83acf7f75b7302b1123a47dcbdee3d5a3c | SAME
+
+examples/film-repara.json is the lab --director e2e fixture outside the course tree; included above.

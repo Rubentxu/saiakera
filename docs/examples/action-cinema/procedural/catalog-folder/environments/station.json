@@ -1,0 +1,13 @@
+{
+  "description": "Lesson 04 station road bounds (validates the declared world; geometry dressing is placed explicitly).",
+  "road": {
+    "x_limits": [
+      -9,
+      9
+    ],
+    "z_limits": [
+      -1.5,
+      1.5
+    ]
+  }
+}

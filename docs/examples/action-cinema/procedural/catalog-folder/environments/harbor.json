@@ -1,0 +1,13 @@
+{
+  "description": "Harbor water bounds for the harbor scene.",
+  "road": {
+    "x_limits": [
+      -18,
+      18
+    ],
+    "z_limits": [
+      -7,
+      7
+    ]
+  }
+}

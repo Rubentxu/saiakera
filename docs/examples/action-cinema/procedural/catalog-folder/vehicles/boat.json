@@ -1,0 +1,8 @@
+{
+  "size": [
+    7.5,
+    5.5,
+    2.4
+  ],
+  "description": "Original sail boat, placement proxy derived from the SAI-074 boat recipe extents (hull about 7.5 m with rudder, mast top 5.5 m, beam 2.4 m). Recipe geometry resolution is library-only."
+}

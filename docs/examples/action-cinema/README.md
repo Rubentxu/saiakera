@@ -69,3 +69,15 @@ A null definition means unresolved, not permission to invent it. The projection 
 ## Distribución autónoma
 
 Con un binario que anuncie cinematic, ejecuta `saiakera cinematic --academy academy-workspace` y entra en el directorio nuevo. El curso conserva docs/examples/action-cinema y sus rutas relativas. No requiere checkout ni Rust. Los comandos nativos y la extracción están certificados en código y en export limpio (SAI-065); no se afirma una release publicada. El piloto con agente nuevo de la lección 08 sigue NOT_RUN.
+
+## Requalification (SAI-083, English)
+
+Lessons 01/02/04 gain single-variable variants and a new harbor lesson
+(10) with procedural folder catalog, measured reveal repair, packaged
+shot and assembly montage. Start at the
+[procedural requalification guide](procedural/README.md) and the
+[harbor lesson](harbor/README.md); evidence and limits in
+[certification-sai083.md](procedural/certification-sai083.md). All
+original fixtures remain byte-identical; the embedded academy export
+does not include this material until the engine allowlist is extended
+(declared in both guides).

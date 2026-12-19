@@ -1,0 +1,27 @@
+{
+  "schema": "saiakera.check-film.v1",
+  "film": "harbor-reveal",
+  "base_revision": "cffa77d8c75ded3334a1fbbf1a6484f044ffa4ba0bded6c5adf125d80935bdb6",
+  "shot": "B",
+  "end_cm": 450,
+  "measures_match": true,
+  "selectable": true,
+  "passed": true,
+  "expected": {
+    "visibility_passed": true,
+    "failed_frames": 0,
+    "reveal_min_pct": 96.68780061215567,
+    "hidden_max_pct": 0.0,
+    "continuity_verdict": "indeterminate",
+    "continuity_certified": true
+  },
+  "actual": {
+    "visibility_passed": true,
+    "failed_frames": 0,
+    "reveal_min_pct": 96.68780061215567,
+    "hidden_max_pct": 0.0,
+    "continuity_verdict": "indeterminate",
+    "continuity_certified": true
+  },
+  "first_failure": null
+}

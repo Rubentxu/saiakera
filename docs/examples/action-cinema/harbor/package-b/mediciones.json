@@ -1,0 +1,31 @@
+{
+  "check": {
+    "actual": {
+      "continuity_certified": true,
+      "continuity_verdict": "indeterminate",
+      "failed_frames": 0,
+      "hidden_max_pct": 0.0,
+      "reveal_min_pct": 96.68780061215567,
+      "visibility_passed": true
+    },
+    "base_revision": "cffa77d8c75ded3334a1fbbf1a6484f044ffa4ba0bded6c5adf125d80935bdb6",
+    "end_cm": 450,
+    "expected": {
+      "continuity_certified": true,
+      "continuity_verdict": "indeterminate",
+      "failed_frames": 0,
+      "hidden_max_pct": 0.0,
+      "reveal_min_pct": 96.68780061215567,
+      "visibility_passed": true
+    },
+    "film": "harbor-reveal",
+    "first_failure": null,
+    "measures_match": true,
+    "passed": true,
+    "schema": "saiakera.check-film.v1",
+    "selectable": true,
+    "shot": "B"
+  },
+  "kind": "check_report",
+  "schema": "saiakera.package-measures.v1"
+}

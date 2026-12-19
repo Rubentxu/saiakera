@@ -1,0 +1,1503 @@
+{
+  "schema": "saiakera.ensayo-manifest.v1",
+  "ensayo": "station",
+  "escena": "station",
+  "pelicula": "station",
+  "fps": 24,
+  "width": 576,
+  "height": 324,
+  "frames": 96,
+  "duration_seconds": 4.0,
+  "codec": {
+    "name": "libx264",
+    "preset": "fast",
+    "crf": 17,
+    "pixel_format": "yuv420p",
+    "tolerance": {
+      "metric": "mean_absolute_error_rgb24",
+      "max_mean_abs_error": 8.0,
+      "min_psnr_db": 30.0,
+      "note": "Compare each decoded frame (rgb24) with the pre-codec RGB (`draw_with`); geometric measures are kept before the codec and never taken from the video (see previous line)"
+    }
+  },
+  "shots": [
+    {
+      "id": "A",
+      "start": 0,
+      "end": 24,
+      "frames": 24,
+      "world_origin": 0,
+      "world_end": 24,
+      "modo": "fija",
+      "target_actor": null,
+      "eye": [
+        0.0,
+        3.0,
+        10.0
+      ],
+      "eye_end": null,
+      "target": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "fov_deg": 42.0
+    },
+    {
+      "id": "B",
+      "start": 24,
+      "end": 72,
+      "frames": 48,
+      "world_origin": 24,
+      "world_end": 72,
+      "modo": "fija",
+      "target_actor": null,
+      "eye": [
+        -2.0,
+        1.8,
+        5.0
+      ],
+      "eye_end": null,
+      "target": [
+        -2.0,
+        1.0,
+        0.0
+      ],
+      "fov_deg": 42.0
+    },
+    {
+      "id": "C",
+      "start": 72,
+      "end": 96,
+      "frames": 24,
+      "world_origin": 72,
+      "world_end": 96,
+      "modo": "fija",
+      "target_actor": null,
+      "eye": [
+        2.0,
+        1.8,
+        5.0
+      ],
+      "eye_end": null,
+      "target": [
+        2.0,
+        1.0,
+        0.0
+      ],
+      "fov_deg": 42.0
+    }
+  ],
+  "frame_attribution": [
+    {
+      "frame": 0,
+      "shot": "A",
+      "local_frame": 0,
+      "world_frame": 0,
+      "output_time": 0.0,
+      "world_time": 0.0
+    },
+    {
+      "frame": 1,
+      "shot": "A",
+      "local_frame": 1,
+      "world_frame": 1,
+      "output_time": 0.041666666666666664,
+      "world_time": 0.041666666666666664
+    },
+    {
+      "frame": 2,
+      "shot": "A",
+      "local_frame": 2,
+      "world_frame": 2,
+      "output_time": 0.08333333333333333,
+      "world_time": 0.08333333333333333
+    },
+    {
+      "frame": 3,
+      "shot": "A",
+      "local_frame": 3,
+      "world_frame": 3,
+      "output_time": 0.125,
+      "world_time": 0.125
+    },
+    {
+      "frame": 4,
+      "shot": "A",
+      "local_frame": 4,
+      "world_frame": 4,
+      "output_time": 0.16666666666666666,
+      "world_time": 0.16666666666666666
+    },
+    {
+      "frame": 5,
+      "shot": "A",
+      "local_frame": 5,
+      "world_frame": 5,
+      "output_time": 0.20833333333333334,
+      "world_time": 0.20833333333333334
+    },
+    {
+      "frame": 6,
+      "shot": "A",
+      "local_frame": 6,
+      "world_frame": 6,
+      "output_time": 0.25,
+      "world_time": 0.25
+    },
+    {
+      "frame": 7,
+      "shot": "A",
+      "local_frame": 7,
+      "world_frame": 7,
+      "output_time": 0.2916666666666667,
+      "world_time": 0.2916666666666667
+    },
+    {
+      "frame": 8,
+      "shot": "A",
+      "local_frame": 8,
+      "world_frame": 8,
+      "output_time": 0.3333333333333333,
+      "world_time": 0.3333333333333333
+    },
+    {
+      "frame": 9,
+      "shot": "A",
+      "local_frame": 9,
+      "world_frame": 9,
+      "output_time": 0.375,
+      "world_time": 0.375
+    },
+    {
+      "frame": 10,
+      "shot": "A",
+      "local_frame": 10,
+      "world_frame": 10,
+      "output_time": 0.4166666666666667,
+      "world_time": 0.4166666666666667
+    },
+    {
+      "frame": 11,
+      "shot": "A",
+      "local_frame": 11,
+      "world_frame": 11,
+      "output_time": 0.4583333333333333,
+      "world_time": 0.4583333333333333
+    },
+    {
+      "frame": 12,
+      "shot": "A",
+      "local_frame": 12,
+      "world_frame": 12,
+      "output_time": 0.5,
+      "world_time": 0.5
+    },
+    {
+      "frame": 13,
+      "shot": "A",
+      "local_frame": 13,
+      "world_frame": 13,
+      "output_time": 0.5416666666666666,
+      "world_time": 0.5416666666666666
+    },
+    {
+      "frame": 14,
+      "shot": "A",
+      "local_frame": 14,
+      "world_frame": 14,
+      "output_time": 0.5833333333333334,
+      "world_time": 0.5833333333333334
+    },
+    {
+      "frame": 15,
+      "shot": "A",
+      "local_frame": 15,
+      "world_frame": 15,
+      "output_time": 0.625,
+      "world_time": 0.625
+    },
+    {
+      "frame": 16,
+      "shot": "A",
+      "local_frame": 16,
+      "world_frame": 16,
+      "output_time": 0.6666666666666666,
+      "world_time": 0.6666666666666666
+    },
+    {
+      "frame": 17,
+      "shot": "A",
+      "local_frame": 17,
+      "world_frame": 17,
+      "output_time": 0.7083333333333334,
+      "world_time": 0.7083333333333334
+    },
+    {
+      "frame": 18,
+      "shot": "A",
+      "local_frame": 18,
+      "world_frame": 18,
+      "output_time": 0.75,
+      "world_time": 0.75
+    },
+    {
+      "frame": 19,
+      "shot": "A",
+      "local_frame": 19,
+      "world_frame": 19,
+      "output_time": 0.7916666666666666,
+      "world_time": 0.7916666666666666
+    },
+    {
+      "frame": 20,
+      "shot": "A",
+      "local_frame": 20,
+      "world_frame": 20,
+      "output_time": 0.8333333333333334,
+      "world_time": 0.8333333333333334
+    },
+    {
+      "frame": 21,
+      "shot": "A",
+      "local_frame": 21,
+      "world_frame": 21,
+      "output_time": 0.875,
+      "world_time": 0.875
+    },
+    {
+      "frame": 22,
+      "shot": "A",
+      "local_frame": 22,
+      "world_frame": 22,
+      "output_time": 0.9166666666666666,
+      "world_time": 0.9166666666666666
+    },
+    {
+      "frame": 23,
+      "shot": "A",
+      "local_frame": 23,
+      "world_frame": 23,
+      "output_time": 0.9583333333333334,
+      "world_time": 0.9583333333333334
+    },
+    {
+      "frame": 24,
+      "shot": "B",
+      "local_frame": 0,
+      "world_frame": 24,
+      "output_time": 1.0,
+      "world_time": 1.0
+    },
+    {
+      "frame": 25,
+      "shot": "B",
+      "local_frame": 1,
+      "world_frame": 25,
+      "output_time": 1.0416666666666667,
+      "world_time": 1.0416666666666667
+    },
+    {
+      "frame": 26,
+      "shot": "B",
+      "local_frame": 2,
+      "world_frame": 26,
+      "output_time": 1.0833333333333333,
+      "world_time": 1.0833333333333333
+    },
+    {
+      "frame": 27,
+      "shot": "B",
+      "local_frame": 3,
+      "world_frame": 27,
+      "output_time": 1.125,
+      "world_time": 1.125
+    },
+    {
+      "frame": 28,
+      "shot": "B",
+      "local_frame": 4,
+      "world_frame": 28,
+      "output_time": 1.1666666666666667,
+      "world_time": 1.1666666666666667
+    },
+    {
+      "frame": 29,
+      "shot": "B",
+      "local_frame": 5,
+      "world_frame": 29,
+      "output_time": 1.2083333333333333,
+      "world_time": 1.2083333333333333
+    },
+    {
+      "frame": 30,
+      "shot": "B",
+      "local_frame": 6,
+      "world_frame": 30,
+      "output_time": 1.25,
+      "world_time": 1.25
+    },
+    {
+      "frame": 31,
+      "shot": "B",
+      "local_frame": 7,
+      "world_frame": 31,
+      "output_time": 1.2916666666666667,
+      "world_time": 1.2916666666666667
+    },
+    {
+      "frame": 32,
+      "shot": "B",
+      "local_frame": 8,
+      "world_frame": 32,
+      "output_time": 1.3333333333333333,
+      "world_time": 1.3333333333333333
+    },
+    {
+      "frame": 33,
+      "shot": "B",
+      "local_frame": 9,
+      "world_frame": 33,
+      "output_time": 1.375,
+      "world_time": 1.375
+    },
+    {
+      "frame": 34,
+      "shot": "B",
+      "local_frame": 10,
+      "world_frame": 34,
+      "output_time": 1.4166666666666667,
+      "world_time": 1.4166666666666667
+    },
+    {
+      "frame": 35,
+      "shot": "B",
+      "local_frame": 11,
+      "world_frame": 35,
+      "output_time": 1.4583333333333333,
+      "world_time": 1.4583333333333333
+    },
+    {
+      "frame": 36,
+      "shot": "B",
+      "local_frame": 12,
+      "world_frame": 36,
+      "output_time": 1.5,
+      "world_time": 1.5
+    },
+    {
+      "frame": 37,
+      "shot": "B",
+      "local_frame": 13,
+      "world_frame": 37,
+      "output_time": 1.5416666666666667,
+      "world_time": 1.5416666666666667
+    },
+    {
+      "frame": 38,
+      "shot": "B",
+      "local_frame": 14,
+      "world_frame": 38,
+      "output_time": 1.5833333333333333,
+      "world_time": 1.5833333333333333
+    },
+    {
+      "frame": 39,
+      "shot": "B",
+      "local_frame": 15,
+      "world_frame": 39,
+      "output_time": 1.625,
+      "world_time": 1.625
+    },
+    {
+      "frame": 40,
+      "shot": "B",
+      "local_frame": 16,
+      "world_frame": 40,
+      "output_time": 1.6666666666666667,
+      "world_time": 1.6666666666666667
+    },
+    {
+      "frame": 41,
+      "shot": "B",
+      "local_frame": 17,
+      "world_frame": 41,
+      "output_time": 1.7083333333333333,
+      "world_time": 1.7083333333333333
+    },
+    {
+      "frame": 42,
+      "shot": "B",
+      "local_frame": 18,
+      "world_frame": 42,
+      "output_time": 1.75,
+      "world_time": 1.75
+    },
+    {
+      "frame": 43,
+      "shot": "B",
+      "local_frame": 19,
+      "world_frame": 43,
+      "output_time": 1.7916666666666667,
+      "world_time": 1.7916666666666667
+    },
+    {
+      "frame": 44,
+      "shot": "B",
+      "local_frame": 20,
+      "world_frame": 44,
+      "output_time": 1.8333333333333333,
+      "world_time": 1.8333333333333333
+    },
+    {
+      "frame": 45,
+      "shot": "B",
+      "local_frame": 21,
+      "world_frame": 45,
+      "output_time": 1.875,
+      "world_time": 1.875
+    },
+    {
+      "frame": 46,
+      "shot": "B",
+      "local_frame": 22,
+      "world_frame": 46,
+      "output_time": 1.9166666666666667,
+      "world_time": 1.9166666666666667
+    },
+    {
+      "frame": 47,
+      "shot": "B",
+      "local_frame": 23,
+      "world_frame": 47,
+      "output_time": 1.9583333333333333,
+      "world_time": 1.9583333333333333
+    },
+    {
+      "frame": 48,
+      "shot": "B",
+      "local_frame": 24,
+      "world_frame": 48,
+      "output_time": 2.0,
+      "world_time": 2.0
+    },
+    {
+      "frame": 49,
+      "shot": "B",
+      "local_frame": 25,
+      "world_frame": 49,
+      "output_time": 2.0416666666666665,
+      "world_time": 2.0416666666666665
+    },
+    {
+      "frame": 50,
+      "shot": "B",
+      "local_frame": 26,
+      "world_frame": 50,
+      "output_time": 2.0833333333333335,
+      "world_time": 2.0833333333333335
+    },
+    {
+      "frame": 51,
+      "shot": "B",
+      "local_frame": 27,
+      "world_frame": 51,
+      "output_time": 2.125,
+      "world_time": 2.125
+    },
+    {
+      "frame": 52,
+      "shot": "B",
+      "local_frame": 28,
+      "world_frame": 52,
+      "output_time": 2.1666666666666665,
+      "world_time": 2.1666666666666665
+    },
+    {
+      "frame": 53,
+      "shot": "B",
+      "local_frame": 29,
+      "world_frame": 53,
+      "output_time": 2.2083333333333335,
+      "world_time": 2.2083333333333335
+    },
+    {
+      "frame": 54,
+      "shot": "B",
+      "local_frame": 30,
+      "world_frame": 54,
+      "output_time": 2.25,
+      "world_time": 2.25
+    },
+    {
+      "frame": 55,
+      "shot": "B",
+      "local_frame": 31,
+      "world_frame": 55,
+      "output_time": 2.2916666666666665,
+      "world_time": 2.2916666666666665
+    },
+    {
+      "frame": 56,
+      "shot": "B",
+      "local_frame": 32,
+      "world_frame": 56,
+      "output_time": 2.3333333333333335,
+      "world_time": 2.3333333333333335
+    },
+    {
+      "frame": 57,
+      "shot": "B",
+      "local_frame": 33,
+      "world_frame": 57,
+      "output_time": 2.375,
+      "world_time": 2.375
+    },
+    {
+      "frame": 58,
+      "shot": "B",
+      "local_frame": 34,
+      "world_frame": 58,
+      "output_time": 2.4166666666666665,
+      "world_time": 2.4166666666666665
+    },
+    {
+      "frame": 59,
+      "shot": "B",
+      "local_frame": 35,
+      "world_frame": 59,
+      "output_time": 2.4583333333333335,
+      "world_time": 2.4583333333333335
+    },
+    {
+      "frame": 60,
+      "shot": "B",
+      "local_frame": 36,
+      "world_frame": 60,
+      "output_time": 2.5,
+      "world_time": 2.5
+    },
+    {
+      "frame": 61,
+      "shot": "B",
+      "local_frame": 37,
+      "world_frame": 61,
+      "output_time": 2.5416666666666665,
+      "world_time": 2.5416666666666665
+    },
+    {
+      "frame": 62,
+      "shot": "B",
+      "local_frame": 38,
+      "world_frame": 62,
+      "output_time": 2.5833333333333335,
+      "world_time": 2.5833333333333335
+    },
+    {
+      "frame": 63,
+      "shot": "B",
+      "local_frame": 39,
+      "world_frame": 63,
+      "output_time": 2.625,
+      "world_time": 2.625
+    },
+    {
+      "frame": 64,
+      "shot": "B",
+      "local_frame": 40,
+      "world_frame": 64,
+      "output_time": 2.6666666666666665,
+      "world_time": 2.6666666666666665
+    },
+    {
+      "frame": 65,
+      "shot": "B",
+      "local_frame": 41,
+      "world_frame": 65,
+      "output_time": 2.7083333333333335,
+      "world_time": 2.7083333333333335
+    },
+    {
+      "frame": 66,
+      "shot": "B",
+      "local_frame": 42,
+      "world_frame": 66,
+      "output_time": 2.75,
+      "world_time": 2.75
+    },
+    {
+      "frame": 67,
+      "shot": "B",
+      "local_frame": 43,
+      "world_frame": 67,
+      "output_time": 2.7916666666666665,
+      "world_time": 2.7916666666666665
+    },
+    {
+      "frame": 68,
+      "shot": "B",
+      "local_frame": 44,
+      "world_frame": 68,
+      "output_time": 2.8333333333333335,
+      "world_time": 2.8333333333333335
+    },
+    {
+      "frame": 69,
+      "shot": "B",
+      "local_frame": 45,
+      "world_frame": 69,
+      "output_time": 2.875,
+      "world_time": 2.875
+    },
+    {
+      "frame": 70,
+      "shot": "B",
+      "local_frame": 46,
+      "world_frame": 70,
+      "output_time": 2.9166666666666665,
+      "world_time": 2.9166666666666665
+    },
+    {
+      "frame": 71,
+      "shot": "B",
+      "local_frame": 47,
+      "world_frame": 71,
+      "output_time": 2.9583333333333335,
+      "world_time": 2.9583333333333335
+    },
+    {
+      "frame": 72,
+      "shot": "C",
+      "local_frame": 0,
+      "world_frame": 72,
+      "output_time": 3.0,
+      "world_time": 3.0
+    },
+    {
+      "frame": 73,
+      "shot": "C",
+      "local_frame": 1,
+      "world_frame": 73,
+      "output_time": 3.0416666666666665,
+      "world_time": 3.0416666666666665
+    },
+    {
+      "frame": 74,
+      "shot": "C",
+      "local_frame": 2,
+      "world_frame": 74,
+      "output_time": 3.0833333333333335,
+      "world_time": 3.0833333333333335
+    },
+    {
+      "frame": 75,
+      "shot": "C",
+      "local_frame": 3,
+      "world_frame": 75,
+      "output_time": 3.125,
+      "world_time": 3.125
+    },
+    {
+      "frame": 76,
+      "shot": "C",
+      "local_frame": 4,
+      "world_frame": 76,
+      "output_time": 3.1666666666666665,
+      "world_time": 3.1666666666666665
+    },
+    {
+      "frame": 77,
+      "shot": "C",
+      "local_frame": 5,
+      "world_frame": 77,
+      "output_time": 3.2083333333333335,
+      "world_time": 3.2083333333333335
+    },
+    {
+      "frame": 78,
+      "shot": "C",
+      "local_frame": 6,
+      "world_frame": 78,
+      "output_time": 3.25,
+      "world_time": 3.25
+    },
+    {
+      "frame": 79,
+      "shot": "C",
+      "local_frame": 7,
+      "world_frame": 79,
+      "output_time": 3.2916666666666665,
+      "world_time": 3.2916666666666665
+    },
+    {
+      "frame": 80,
+      "shot": "C",
+      "local_frame": 8,
+      "world_frame": 80,
+      "output_time": 3.3333333333333335,
+      "world_time": 3.3333333333333335
+    },
+    {
+      "frame": 81,
+      "shot": "C",
+      "local_frame": 9,
+      "world_frame": 81,
+      "output_time": 3.375,
+      "world_time": 3.375
+    },
+    {
+      "frame": 82,
+      "shot": "C",
+      "local_frame": 10,
+      "world_frame": 82,
+      "output_time": 3.4166666666666665,
+      "world_time": 3.4166666666666665
+    },
+    {
+      "frame": 83,
+      "shot": "C",
+      "local_frame": 11,
+      "world_frame": 83,
+      "output_time": 3.4583333333333335,
+      "world_time": 3.4583333333333335
+    },
+    {
+      "frame": 84,
+      "shot": "C",
+      "local_frame": 12,
+      "world_frame": 84,
+      "output_time": 3.5,
+      "world_time": 3.5
+    },
+    {
+      "frame": 85,
+      "shot": "C",
+      "local_frame": 13,
+      "world_frame": 85,
+      "output_time": 3.5416666666666665,
+      "world_time": 3.5416666666666665
+    },
+    {
+      "frame": 86,
+      "shot": "C",
+      "local_frame": 14,
+      "world_frame": 86,
+      "output_time": 3.5833333333333335,
+      "world_time": 3.5833333333333335
+    },
+    {
+      "frame": 87,
+      "shot": "C",
+      "local_frame": 15,
+      "world_frame": 87,
+      "output_time": 3.625,
+      "world_time": 3.625
+    },
+    {
+      "frame": 88,
+      "shot": "C",
+      "local_frame": 16,
+      "world_frame": 88,
+      "output_time": 3.6666666666666665,
+      "world_time": 3.6666666666666665
+    },
+    {
+      "frame": 89,
+      "shot": "C",
+      "local_frame": 17,
+      "world_frame": 89,
+      "output_time": 3.7083333333333335,
+      "world_time": 3.7083333333333335
+    },
+    {
+      "frame": 90,
+      "shot": "C",
+      "local_frame": 18,
+      "world_frame": 90,
+      "output_time": 3.75,
+      "world_time": 3.75
+    },
+    {
+      "frame": 91,
+      "shot": "C",
+      "local_frame": 19,
+      "world_frame": 91,
+      "output_time": 3.7916666666666665,
+      "world_time": 3.7916666666666665
+    },
+    {
+      "frame": 92,
+      "shot": "C",
+      "local_frame": 20,
+      "world_frame": 92,
+      "output_time": 3.8333333333333335,
+      "world_time": 3.8333333333333335
+    },
+    {
+      "frame": 93,
+      "shot": "C",
+      "local_frame": 21,
+      "world_frame": 93,
+      "output_time": 3.875,
+      "world_time": 3.875
+    },
+    {
+      "frame": 94,
+      "shot": "C",
+      "local_frame": 22,
+      "world_frame": 94,
+      "output_time": 3.9166666666666665,
+      "world_time": 3.9166666666666665
+    },
+    {
+      "frame": 95,
+      "shot": "C",
+      "local_frame": 23,
+      "world_frame": 95,
+      "output_time": 3.9583333333333335,
+      "world_time": 3.9583333333333335
+    }
+  ],
+  "cortes": [
+    {
+      "from_shot": "A",
+      "to_shot": "B",
+      "frame_before_cut": 23,
+      "frame_after_cut": 24,
+      "position_before_cut": {
+        "x_px": 205.47229,
+        "y_px": 168.06938
+      },
+      "position_after_cut": {
+        "x_px": 288.0,
+        "y_px": 174.2872
+      },
+      "displacement_before": {
+        "from_frame": 22,
+        "to_frame": 23,
+        "dx_px": 0.0,
+        "dy_px": 0.0,
+        "magnitude_px": 0.0
+      },
+      "displacement_after": {
+        "from_frame": 24,
+        "to_frame": 25,
+        "dx_px": 0.0,
+        "dy_px": 0.0,
+        "magnitude_px": 0.0
+      },
+      "threshold_px": 0.25,
+      "direction_required": false,
+      "verdict": "indeterminate",
+      "reason": "below_threshold",
+      "certified": true,
+      "samples": [
+        {
+          "montage_frame": 22,
+          "shot": "A",
+          "local_frame": 22,
+          "world_frame": 22,
+          "camera_end_cm": 0,
+          "projected": {
+            "x_px": 205.47229,
+            "y_px": 168.06938
+          },
+          "center_visible": true,
+          "isolated_px": 2094,
+          "visible_px": 2094
+        },
+        {
+          "montage_frame": 23,
+          "shot": "A",
+          "local_frame": 23,
+          "world_frame": 23,
+          "camera_end_cm": 0,
+          "projected": {
+            "x_px": 205.47229,
+            "y_px": 168.06938
+          },
+          "center_visible": true,
+          "isolated_px": 2094,
+          "visible_px": 2094
+        },
+        {
+          "montage_frame": 24,
+          "shot": "B",
+          "local_frame": 0,
+          "world_frame": 24,
+          "camera_end_cm": 0,
+          "projected": {
+            "x_px": 288.0,
+            "y_px": 174.2872
+          },
+          "center_visible": true,
+          "isolated_px": 7664,
+          "visible_px": 7664
+        },
+        {
+          "montage_frame": 25,
+          "shot": "B",
+          "local_frame": 1,
+          "world_frame": 25,
+          "camera_end_cm": 0,
+          "projected": {
+            "x_px": 288.0,
+            "y_px": 174.2872
+          },
+          "center_visible": true,
+          "isolated_px": 7664,
+          "visible_px": 7664
+        }
+      ]
+    },
+    {
+      "from_shot": "B",
+      "to_shot": "C",
+      "frame_before_cut": 71,
+      "frame_after_cut": 72,
+      "position_before_cut": {
+        "x_px": 288.0,
+        "y_px": 174.2872
+      },
+      "position_after_cut": {
+        "x_px": -43.82618,
+        "y_px": 174.2872
+      },
+      "displacement_before": {
+        "from_frame": 70,
+        "to_frame": 71,
+        "dx_px": 0.0,
+        "dy_px": 0.0,
+        "magnitude_px": 0.0
+      },
+      "displacement_after": {
+        "from_frame": 72,
+        "to_frame": 73,
+        "dx_px": 0.0,
+        "dy_px": 0.0,
+        "magnitude_px": 0.0
+      },
+      "threshold_px": 0.25,
+      "direction_required": false,
+      "verdict": "indeterminate",
+      "reason": "missing_sample",
+      "certified": true,
+      "samples": [
+        {
+          "montage_frame": 70,
+          "shot": "B",
+          "local_frame": 46,
+          "world_frame": 70,
+          "camera_end_cm": 0,
+          "projected": {
+            "x_px": 288.0,
+            "y_px": 174.2872
+          },
+          "center_visible": true,
+          "isolated_px": 7664,
+          "visible_px": 7664
+        },
+        {
+          "montage_frame": 71,
+          "shot": "B",
+          "local_frame": 47,
+          "world_frame": 71,
+          "camera_end_cm": 0,
+          "projected": {
+            "x_px": 288.0,
+            "y_px": 174.2872
+          },
+          "center_visible": true,
+          "isolated_px": 7664,
+          "visible_px": 7664
+        },
+        {
+          "montage_frame": 72,
+          "shot": "C",
+          "local_frame": 0,
+          "world_frame": 72,
+          "camera_end_cm": 0,
+          "projected": {
+            "x_px": -43.82618,
+            "y_px": 174.2872
+          },
+          "center_visible": false,
+          "isolated_px": 27,
+          "visible_px": 27
+        },
+        {
+          "montage_frame": 73,
+          "shot": "C",
+          "local_frame": 1,
+          "world_frame": 73,
+          "camera_end_cm": 0,
+          "projected": {
+            "x_px": -43.82618,
+            "y_px": 174.2872
+          },
+          "center_visible": false,
+          "isolated_px": 27,
+          "visible_px": 27
+        }
+      ]
+    }
+  ],
+  "muestras_clave": [
+    {
+      "frame": 0,
+      "shot": "A",
+      "world_frame": 0,
+      "posiciones": [
+        {
+          "id": "traveller",
+          "mundo": [
+            -2.0,
+            0.85,
+            0.0
+          ]
+        },
+        {
+          "id": "rival",
+          "mundo": [
+            2.0,
+            0.85,
+            0.0
+          ]
+        },
+        {
+          "id": "station-column-1",
+          "mundo": [
+            -9.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-2",
+          "mundo": [
+            -4.5,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-3",
+          "mundo": [
+            0.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-4",
+          "mundo": [
+            4.5,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-5",
+          "mundo": [
+            9.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "bench",
+          "mundo": [
+            3.0,
+            0.45,
+            1.2
+          ]
+        }
+      ],
+      "sujeto_pantalla_px": [
+        205.47229,
+        168.06938
+      ]
+    },
+    {
+      "frame": 23,
+      "shot": "A",
+      "world_frame": 23,
+      "posiciones": [
+        {
+          "id": "traveller",
+          "mundo": [
+            -2.0,
+            0.85,
+            0.0
+          ]
+        },
+        {
+          "id": "rival",
+          "mundo": [
+            2.0,
+            0.85,
+            0.0
+          ]
+        },
+        {
+          "id": "station-column-1",
+          "mundo": [
+            -9.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-2",
+          "mundo": [
+            -4.5,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-3",
+          "mundo": [
+            0.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-4",
+          "mundo": [
+            4.5,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-5",
+          "mundo": [
+            9.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "bench",
+          "mundo": [
+            3.0,
+            0.45,
+            1.2
+          ]
+        }
+      ],
+      "sujeto_pantalla_px": [
+        205.47229,
+        168.06938
+      ]
+    },
+    {
+      "frame": 24,
+      "shot": "B",
+      "world_frame": 24,
+      "posiciones": [
+        {
+          "id": "traveller",
+          "mundo": [
+            -2.0,
+            0.85,
+            0.0
+          ]
+        },
+        {
+          "id": "rival",
+          "mundo": [
+            2.0,
+            0.85,
+            0.0
+          ]
+        },
+        {
+          "id": "station-column-1",
+          "mundo": [
+            -9.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-2",
+          "mundo": [
+            -4.5,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-3",
+          "mundo": [
+            0.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-4",
+          "mundo": [
+            4.5,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-5",
+          "mundo": [
+            9.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "bench",
+          "mundo": [
+            3.0,
+            0.45,
+            1.2
+          ]
+        }
+      ],
+      "sujeto_pantalla_px": [
+        288.0,
+        174.2872
+      ]
+    },
+    {
+      "frame": 71,
+      "shot": "B",
+      "world_frame": 71,
+      "posiciones": [
+        {
+          "id": "traveller",
+          "mundo": [
+            -2.0,
+            0.85,
+            0.0
+          ]
+        },
+        {
+          "id": "rival",
+          "mundo": [
+            2.0,
+            0.85,
+            0.0
+          ]
+        },
+        {
+          "id": "station-column-1",
+          "mundo": [
+            -9.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-2",
+          "mundo": [
+            -4.5,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-3",
+          "mundo": [
+            0.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-4",
+          "mundo": [
+            4.5,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-5",
+          "mundo": [
+            9.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "bench",
+          "mundo": [
+            3.0,
+            0.45,
+            1.2
+          ]
+        }
+      ],
+      "sujeto_pantalla_px": [
+        288.0,
+        174.2872
+      ]
+    },
+    {
+      "frame": 72,
+      "shot": "C",
+      "world_frame": 72,
+      "posiciones": [
+        {
+          "id": "traveller",
+          "mundo": [
+            -2.0,
+            0.85,
+            0.0
+          ]
+        },
+        {
+          "id": "rival",
+          "mundo": [
+            2.0,
+            0.85,
+            0.0
+          ]
+        },
+        {
+          "id": "station-column-1",
+          "mundo": [
+            -9.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-2",
+          "mundo": [
+            -4.5,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-3",
+          "mundo": [
+            0.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-4",
+          "mundo": [
+            4.5,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-5",
+          "mundo": [
+            9.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "bench",
+          "mundo": [
+            3.0,
+            0.45,
+            1.2
+          ]
+        }
+      ],
+      "sujeto_pantalla_px": [
+        -43.82618,
+        174.2872
+      ]
+    },
+    {
+      "frame": 95,
+      "shot": "C",
+      "world_frame": 95,
+      "posiciones": [
+        {
+          "id": "traveller",
+          "mundo": [
+            -2.0,
+            0.85,
+            0.0
+          ]
+        },
+        {
+          "id": "rival",
+          "mundo": [
+            2.0,
+            0.85,
+            0.0
+          ]
+        },
+        {
+          "id": "station-column-1",
+          "mundo": [
+            -9.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-2",
+          "mundo": [
+            -4.5,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-3",
+          "mundo": [
+            0.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-4",
+          "mundo": [
+            4.5,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "station-column-5",
+          "mundo": [
+            9.0,
+            1.3,
+            -1.4
+          ]
+        },
+        {
+          "id": "bench",
+          "mundo": [
+            3.0,
+            0.45,
+            1.2
+          ]
+        }
+      ],
+      "sujeto_pantalla_px": [
+        -43.82618,
+        174.2872
+      ]
+    }
+  ],
+  "avisos": [],
+  "notas": [
+    "pelicula.camera_end_cm is Puerto's v1 surface and is not used in the rehearsal; each shot's camera is camaras[].camera (published v1 path).",
+    "pelicula.subject keeps “probe”, the stable subject required by film::validate; the rehearsal continuity subject is escena.subject.",
+    "Cut and sample measures come from the pre-codec geometry; decoded video is not used to measure."
+  ]
+}
