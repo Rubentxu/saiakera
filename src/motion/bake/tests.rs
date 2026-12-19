@@ -551,15 +551,19 @@ fn store_hit_miss_and_capacity() {
     // Re-inserting the same inputs is a hit, not growth.
     assert_eq!(store.insert(track).unwrap(), key);
     assert_eq!(store.len(), 1);
-    // Capacity refuses a second distinct track in a 1-slot store.
+    // SAI-100 behavior change (declared): a full 1-slot store
+    // evicts the oldest track (FIFO) instead of refusing, so
+    // the second distinct track is admitted and the first
+    // misses. The count bound still holds (len == 1).
     let mut tiny = MotionTrackStore::new(1);
-    tiny.insert(bake_physics(&pendulum_request(80.0, 30), &BakeLimits::default()).unwrap())
-        .unwrap();
-    let err = tiny
-        .insert(bake_physics(&pendulum_request(10.0, 30), &BakeLimits::default()).unwrap())
-        .unwrap_err();
-    assert_eq!(err.code, BAKE_LIMIT_EXCEEDED, "{err}");
+    let first = bake_physics(&pendulum_request(80.0, 30), &BakeLimits::default()).unwrap();
+    let first_key = tiny.insert(first).unwrap();
+    let second = bake_physics(&pendulum_request(10.0, 30), &BakeLimits::default()).unwrap();
+    let second_key = second.header.input_digest.clone();
+    assert_eq!(tiny.insert(second).unwrap(), second_key);
     assert_eq!(tiny.len(), 1);
+    assert!(tiny.get_by_input(&first_key).is_none());
+    assert!(tiny.get_by_input(&second_key).is_some());
 }
 
 #[test]
@@ -1074,4 +1078,434 @@ fn physics_bake_twice_same_digest_same_platform() {
     // a re-bake here reproduces the samples exactly.
     assert_eq!(a.content_digest(), b.content_digest());
     assert_eq!(a.samples, b.samples);
+}
+
+// ---------------------------------------------------------------------
+// SAI-100: MotionTrackStore resident-byte budget.
+
+/// Directed track of `steps` steps on the 2-body chain
+/// fixture (61–91 sample shapes are the SAI-089/090
+/// representative sizes; varying `steps` varies both the
+/// input digest and the charge).
+fn directed_track(steps: u64) -> MotionTrack {
+    bake_directed(&directed_request(steps), &BakeLimits::default()).unwrap()
+}
+
+fn charge(track: &MotionTrack) -> usize {
+    MotionTrackStore::resident_charge(track)
+}
+
+#[test]
+fn estimated_resident_bytes_matches_documented_formula() {
+    let track = directed_track(60);
+    // Independent recomputation of the documented lean
+    // formula from the public shape of the track.
+    let mut expected = std::mem::size_of::<MotionTrack>();
+    let header = &track.header;
+    for text in [
+        &header.solver_version,
+        &header.source_revision,
+        &header.rig_collider_digest,
+        &header.input_digest,
+        &header.content_digest,
+        &header.units,
+    ] {
+        expected += text.len();
+    }
+    expected += header
+        .directed_clip_fingerprint
+        .as_ref()
+        .map(|s| s.len())
+        .unwrap_or(0);
+    expected += header
+        .physics_settings
+        .as_ref()
+        .map(|s| s.modality.len())
+        .unwrap_or(0);
+    expected += header.body_ids.len() * std::mem::size_of::<String>()
+        + header.body_ids.iter().map(|s| s.len()).sum::<usize>();
+    expected += track.samples.len() * std::mem::size_of::<TrackSample>();
+    for sample in &track.samples {
+        expected += sample.bodies.len() * std::mem::size_of::<SampledBody>()
+            + sample.bodies.iter().map(|b| b.body.0.len()).sum::<usize>();
+    }
+    assert_eq!(track.estimated_resident_bytes(), expected);
+    // Per-sample growth is exactly one TrackSample buffer
+    // plus one SampledBody buffer and id heap per body:
+    // 50 extra samples x (32 + 2 x 80 + len("b0")+len("b1")).
+    let smaller = directed_track(10);
+    let per_sample = std::mem::size_of::<TrackSample>()
+        + 2 * std::mem::size_of::<SampledBody>()
+        + "b0".len()
+        + "b1".len();
+    assert_eq!(
+        track.estimated_resident_bytes() - smaller.estimated_resident_bytes(),
+        50 * per_sample
+    );
+    // Store charge: saturating max(lean, serialized) plus
+    // 2 x key heap plus the bookkeeping allowance; never
+    // below either figure.
+    let lean = track.estimated_resident_bytes();
+    let serialized = track.to_bytes().len();
+    let expected_charge = lean.max(serialized)
+        + 2 * track.header.input_digest.len()
+        + STORE_BOOKKEEPING_OVERHEAD_BYTES;
+    assert_eq!(charge(&track), expected_charge);
+    assert!(charge(&track) >= lean);
+    assert!(charge(&track) >= serialized);
+}
+
+#[test]
+fn store_byte_budget_refuses_oversized_single_track_without_evicting() {
+    // SAI-100 AC1/AC2: a track whose charge alone exceeds
+    // the byte budget is refused with the distinct store
+    // code; the store (entries and accounting) is unchanged.
+    let kept = directed_track(10);
+    let kept_key = kept.header.input_digest.clone();
+    let kept_charge = charge(&kept);
+    let mut store = MotionTrackStore::with_byte_budget(4, kept_charge);
+    store.insert(kept.clone()).unwrap();
+    assert_eq!(store.resident_bytes(), kept_charge);
+    let oversized = directed_track(60);
+    assert!(charge(&oversized) > kept_charge);
+    let err = store.insert(oversized).unwrap_err();
+    assert_eq!(err.code, TRACK_STORE_BYTE_BUDGET_EXCEEDED, "{err}");
+    assert_eq!(err.path.as_deref(), Some("store"));
+    assert_eq!(store.len(), 1);
+    assert_eq!(store.resident_bytes(), kept_charge);
+    assert_eq!(store.get_by_input(&kept_key).unwrap(), &kept);
+    // A zero byte budget admits nothing, with the same
+    // distinct code (count capacity is nonzero here).
+    let mut empty_budget = MotionTrackStore::with_byte_budget(4, 0);
+    let err = empty_budget.insert(kept).unwrap_err();
+    assert_eq!(err.code, TRACK_STORE_BYTE_BUDGET_EXCEEDED, "{err}");
+    assert!(empty_budget.is_empty());
+    assert_eq!(empty_budget.resident_bytes(), 0);
+}
+
+#[test]
+fn store_byte_budget_evicts_oldest_fifo_deterministically() {
+    // Budget fits exactly the two later tracks, so the
+    // third admission evicts only the oldest (FIFO).
+    let a = directed_track(10);
+    let b = directed_track(11);
+    let c = directed_track(12);
+    let (key_a, key_b, key_c) = (
+        a.header.input_digest.clone(),
+        b.header.input_digest.clone(),
+        c.header.input_digest.clone(),
+    );
+    assert_ne!(key_a, key_b);
+    assert_ne!(key_b, key_c);
+    let budget = charge(&b) + charge(&c);
+    let run = |refresh_a: bool| {
+        let mut store = MotionTrackStore::with_byte_budget(10, budget);
+        store.insert(a.clone()).unwrap();
+        store.insert(b.clone()).unwrap();
+        // A re-insert hit (and any lookup) must not
+        // refresh FIFO position: a is still oldest.
+        if refresh_a {
+            assert_eq!(store.insert(a.clone()).unwrap(), key_a);
+            assert!(store.get_by_input(&key_a).is_some());
+        }
+        store.insert(c.clone()).unwrap();
+        (store, key_a.clone(), key_b.clone(), key_c.clone())
+    };
+    for refresh_a in [false, true] {
+        let (store, ka, kb, kc) = run(refresh_a);
+        assert_eq!(store.len(), 2, "refresh_a={refresh_a}");
+        assert!(store.get_by_input(&ka).is_none(), "refresh_a={refresh_a}");
+        assert_eq!(store.get_by_input(&kb).unwrap(), &b);
+        assert_eq!(store.get_by_input(&kc).unwrap(), &c);
+        assert_eq!(store.resident_bytes(), budget, "refresh_a={refresh_a}");
+    }
+    // Same insertion sequence on a fresh store: identical
+    // survivor set and accounting (determinism).
+    let (again, ka, kb, kc) = run(false);
+    assert!(again.get_by_input(&ka).is_none());
+    assert!(again.get_by_input(&kb).is_some());
+    assert!(again.get_by_input(&kc).is_some());
+    assert_eq!(again.resident_bytes(), budget);
+}
+
+#[test]
+fn store_dual_bound_count_and_bytes_bind_independently() {
+    let a = directed_track(10);
+    let b = directed_track(11);
+    let c = directed_track(12);
+    // Byte bound binds with count headroom to spare:
+    // capacity 10, budget for two tracks -> len 2.
+    let mut by_bytes = MotionTrackStore::with_byte_budget(10, charge(&b) + charge(&c));
+    by_bytes.insert(a.clone()).unwrap();
+    by_bytes.insert(b.clone()).unwrap();
+    by_bytes.insert(c.clone()).unwrap();
+    assert_eq!(by_bytes.len(), 2);
+    assert_eq!(by_bytes.resident_bytes(), charge(&b) + charge(&c));
+    assert!(by_bytes.resident_bytes() <= by_bytes.max_resident_bytes());
+    // Count bound binds with byte headroom to spare:
+    // capacity 2, default byte budget -> len 2.
+    let mut by_count = MotionTrackStore::new(2);
+    by_count.insert(a.clone()).unwrap();
+    by_count.insert(b.clone()).unwrap();
+    by_count.insert(c.clone()).unwrap();
+    assert_eq!(by_count.len(), 2);
+    assert_eq!(by_count.resident_bytes(), charge(&b) + charge(&c));
+    assert!(by_count.get_by_input(&a.header.input_digest).is_none());
+    assert_eq!(by_count.get_by_input(&c.header.input_digest).unwrap(), &c);
+    // Both bounds at their tightest still admit one.
+    let mut single = MotionTrackStore::with_byte_budget(1, charge(&a));
+    single.insert(a.clone()).unwrap();
+    assert_eq!(single.len(), 1);
+    assert_eq!(single.resident_bytes(), charge(&a));
+}
+
+#[test]
+fn store_hit_returns_identical_track_camera_only_reinsert_is_hit() {
+    // SAI-100 AC2: input-digest keying unchanged — a
+    // camera-only edit (source revision is provenance)
+    // produces the same key, the re-insert is a hit, and
+    // the originally stored track is returned identical.
+    let first = directed_track(30);
+    let content_before = first.content_digest().to_string();
+    let resident_before = charge(&first);
+    let mut camera_request = directed_request(30);
+    camera_request.source_revision = "film-rev-camera-moved".to_string();
+    let camera_key = directed_input_digest(&camera_request);
+    assert_eq!(camera_key, first.header.input_digest);
+    let camera_track = bake_directed(&camera_request, &BakeLimits::default()).unwrap();
+    assert_ne!(camera_track.content_digest(), content_before);
+    // Byte budget fits exactly one such track; the hit
+    // must not grow, charge, evict or replace anything.
+    let mut store = MotionTrackStore::with_byte_budget(4, resident_before);
+    store.insert(first.clone()).unwrap();
+    assert_eq!(store.insert(camera_track).unwrap(), camera_key);
+    assert_eq!(store.len(), 1);
+    assert_eq!(store.resident_bytes(), resident_before);
+    let hit = store.get_by_input(&camera_key).unwrap();
+    assert_eq!(hit.content_digest(), content_before);
+    assert_eq!(hit, &first);
+    // Physical change still misses.
+    assert!(
+        store
+            .get_by_input(&directed_input_digest(&directed_request(31)))
+            .is_none()
+    );
+}
+
+#[test]
+fn store_budget_composes_with_bake_limits_ingress_first() {
+    // SAI-100 AC1: BakeLimits ingress (SAI-097) and the
+    // store byte budget are distinct, ordered bounds.
+    // A track inside BakeLimits is refused by the store
+    // budget with its own code; a track outside both is
+    // refused at ingress first, also evicting nothing.
+    let track = directed_track(10);
+    let mut store = MotionTrackStore::with_byte_budget(4, 1);
+    let err = store
+        .insert_with_limits(track.clone(), &BakeLimits::default())
+        .unwrap_err();
+    assert_eq!(err.code, TRACK_STORE_BYTE_BUDGET_EXCEEDED, "{err}");
+    assert!(store.is_empty());
+    let tight_bodies = BakeLimits {
+        max_bodies: 1,
+        ..Default::default()
+    };
+    let err = store.insert_with_limits(track, &tight_bodies).unwrap_err();
+    assert_eq!(err.code, BAKE_LIMIT_EXCEEDED, "{err}");
+    assert_ne!(err.code, TRACK_STORE_BYTE_BUDGET_EXCEEDED);
+    assert!(store.is_empty());
+    assert_eq!(store.resident_bytes(), 0);
+}
+
+#[test]
+fn store_accounting_overflow_hostiles_refuse_without_wrap() {
+    // The accounting primitives saturate: huge operands
+    // stick at usize::MAX instead of wrapping small.
+    assert_eq!(sat_add(usize::MAX, 1), usize::MAX);
+    assert_eq!(sat_add(usize::MAX, usize::MAX), usize::MAX);
+    assert_eq!(sat_mul(usize::MAX, 80), usize::MAX);
+    assert_eq!(sat_mul(2, usize::MAX), usize::MAX);
+    assert_eq!(sat_mul(usize::MAX, 0), 0);
+    // A hostile declared shape (u64::MAX steps/samples)
+    // saturates into the SAI-097 ingress refusal at the
+    // store too — never wraps into admission — and
+    // causes no eviction or accounting drift.
+    let kept = directed_track(10);
+    let kept_key = kept.header.input_digest.clone();
+    let mut hostile = directed_track(10);
+    hostile.header.steps_taken = u64::MAX;
+    hostile.header.sample_count = u64::MAX;
+    hostile.header.input_digest = "f".repeat(64);
+    let mut store = MotionTrackStore::with_default_capacity();
+    store.insert(kept.clone()).unwrap();
+    let before = store.resident_bytes();
+    let err = store
+        .insert_with_limits(hostile.clone(), &BakeLimits::default())
+        .unwrap_err();
+    assert_eq!(err.code, BAKE_LIMIT_EXCEEDED, "{err}");
+    assert_eq!(
+        store.insert(hostile).unwrap_err().code,
+        CORRUPT_TRACK,
+        "limit-free insert validates the declared-vs-stored shape first"
+    );
+    assert_eq!(store.len(), 1);
+    assert_eq!(store.resident_bytes(), before);
+    assert_eq!(store.get_by_input(&kept_key).unwrap(), &kept);
+    // A usize::MAX budget configuration is exact, not
+    // wrapping: charges sum precisely and nothing is
+    // refused on bytes.
+    let a = directed_track(10);
+    let b = directed_track(11);
+    let mut unbounded = MotionTrackStore::with_byte_budget(4, usize::MAX);
+    unbounded.insert(a.clone()).unwrap();
+    unbounded.insert(b.clone()).unwrap();
+    assert_eq!(unbounded.resident_bytes(), charge(&a) + charge(&b));
+    assert_eq!(unbounded.len(), 2);
+}
+
+#[test]
+fn store_default_limits_and_zero_bounds() {
+    let store = MotionTrackStore::with_default_capacity();
+    assert_eq!(store.capacity(), DEFAULT_MAX_TRACKS);
+    assert_eq!(store.max_resident_bytes(), DEFAULT_MAX_STORE_RESIDENT_BYTES);
+    assert_eq!(
+        store.limits(),
+        MotionTrackStoreLimits {
+            max_tracks: DEFAULT_MAX_TRACKS,
+            max_resident_bytes: DEFAULT_MAX_STORE_RESIDENT_BYTES,
+        }
+    );
+    assert_eq!(MotionTrackStore::new(3).limits().max_tracks, 3);
+    assert_eq!(
+        MotionTrackStore::new(3).max_resident_bytes(),
+        DEFAULT_MAX_STORE_RESIDENT_BYTES
+    );
+    assert_eq!(
+        DEFAULT_MAX_STORE_RESIDENT_BYTES,
+        2 * DEFAULT_MAX_TRACK_BYTES
+    );
+    // Zero count capacity refuses (legacy code) even with
+    // byte headroom; the derived Default store is the
+    // deny-all configuration in both bounds.
+    let track = directed_track(10);
+    let mut zero_count = MotionTrackStore::new(0);
+    assert_eq!(
+        zero_count.insert(track.clone()).unwrap_err().code,
+        BAKE_LIMIT_EXCEEDED
+    );
+    assert!(zero_count.is_empty());
+    let mut defaulted = MotionTrackStore::default();
+    assert_eq!(defaulted.capacity(), 0);
+    assert_eq!(defaulted.max_resident_bytes(), 0);
+    assert_eq!(
+        defaulted.insert(track).unwrap_err().code,
+        BAKE_LIMIT_EXCEEDED
+    );
+    assert_eq!(defaulted.resident_bytes(), 0);
+}
+
+#[test]
+fn publish_then_evict_then_load_still_works() {
+    // SAI-100 AC2: eviction touches only the in-memory
+    // cache. A track published before eviction still
+    // loads from disk afterwards, byte-identical.
+    let published = directed_track(10);
+    let dir = std::env::temp_dir().join(format!("sai100-evict-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dest = dir.join("published.json");
+    published.publish(&dest).unwrap();
+    let b = directed_track(11);
+    let c = directed_track(12);
+    let budget = charge(&b) + charge(&c);
+    let mut store = MotionTrackStore::with_byte_budget(10, budget);
+    store.insert(published.clone()).unwrap();
+    store.insert(b).unwrap();
+    store.insert(c).unwrap();
+    assert!(store.get_by_input(&published.header.input_digest).is_none());
+    assert_eq!(
+        MotionTrack::load(&dest, &BakeLimits::default()).unwrap(),
+        published
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_budget_measurement_report() {
+    // SAI-100 AC3 measurement (printed; run with
+    // --nocapture). Representative directed shapes from
+    // the committed fixtures live at 61-91 samples x 2-3
+    // bodies; the 3600-step row is the default step cap.
+    // Peak RSS of this harness is measured externally
+    // with /usr/bin/time -v on the test binary (no
+    // allocation-counting harness exists in the repo).
+    println!(
+        "sai100 sizes: MotionTrack={} TrackSample={} SampledBody={}",
+        std::mem::size_of::<MotionTrack>(),
+        std::mem::size_of::<TrackSample>(),
+        std::mem::size_of::<SampledBody>()
+    );
+    let mut rows: Vec<(u64, MotionTrack)> = Vec::new();
+    for steps in [10u64, 60, 72, 600, 3600] {
+        let track = directed_track(steps);
+        let serialized = track.to_bytes().len();
+        let lean = track.estimated_resident_bytes();
+        println!(
+            "sai100 steps={steps} samples={} bodies={} serialized={serialized} lean={lean} charge={} lean/serialized={:.3}",
+            track.samples.len(),
+            track.header.body_ids.len(),
+            charge(&track),
+            lean as f64 / serialized as f64
+        );
+        rows.push((steps, track));
+    }
+    // Cache behavior at the default budget with realistic
+    // tracks: 64 distinct ~60-step tracks fill the count
+    // bound (64) at a small fraction of the byte budget.
+    let mut store = MotionTrackStore::with_default_capacity();
+    let mut expected_resident = 0usize;
+    for offset in 0..64u64 {
+        let track = directed_track(60 + offset);
+        expected_resident += charge(&track);
+        store.insert(track).unwrap();
+    }
+    println!(
+        "sai100 default_store: len={} resident={} budget={} resident/budget={:.4}",
+        store.len(),
+        store.resident_bytes(),
+        store.max_resident_bytes(),
+        store.resident_bytes() as f64 / store.max_resident_bytes() as f64
+    );
+    assert_eq!(store.len(), DEFAULT_MAX_TRACKS);
+    assert_eq!(store.resident_bytes(), expected_resident);
+    assert!(store.resident_bytes() < store.max_resident_bytes() / 8);
+    // Hit/miss/insert costs against bake cost.
+    for &(steps, ref track) in rows.iter().filter(|&&(s, _)| s == 60 || s == 3600) {
+        let request = directed_request(steps);
+        let digest = directed_input_digest(&request);
+        let t0 = std::time::Instant::now();
+        let _rebaked = bake_directed(&request, &BakeLimits::default()).unwrap();
+        let bake_us = t0.elapsed().as_micros();
+        let mut timed = MotionTrackStore::with_default_capacity();
+        let t0 = std::time::Instant::now();
+        timed.insert(track.clone()).unwrap();
+        let insert_us = t0.elapsed().as_micros();
+        let t0 = std::time::Instant::now();
+        let mut hits = 0usize;
+        for _ in 0..1000 {
+            hits += usize::from(timed.get_by_input(&digest).is_some());
+        }
+        let hit_us = t0.elapsed().as_micros();
+        let t0 = std::time::Instant::now();
+        let mut misses = 0usize;
+        for _ in 0..1000 {
+            misses += usize::from(timed.get_by_input("no-such-input").is_some());
+        }
+        let miss_us = t0.elapsed().as_micros();
+        println!(
+            "sai100 timing steps={steps} bake_us={bake_us} insert_us={insert_us} hit1000_us={hit_us} miss1000_us={miss_us}"
+        );
+        assert_eq!(hits, 1000);
+        assert_eq!(misses, 0);
+    }
 }

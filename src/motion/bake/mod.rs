@@ -118,6 +118,28 @@
 //! motion-tracks directory); no catalog directory is
 //! imposed by this module.
 //!
+//! The in-memory store is a cache over those published
+//! tracks and is bounded in both dimensions (SAI-100):
+//! [`MotionTrackStore`] retains at most a count of
+//! tracks and at most a sum of per-entry resident
+//! charges (see [`MotionTrackStore::resident_charge`]:
+//! the larger of the lean structural estimate
+//! [`MotionTrack::estimated_resident_bytes`] and the
+//! serialized document size, plus map/queue bookkeeping,
+//! all saturating arithmetic). Admission that would
+//! breach either bound evicts oldest-inserted tracks
+//! (FIFO in insertion order, never refreshed by a hit —
+//! `get_by_input` takes `&self`) until it fits; a track
+//! whose charge alone exceeds the byte budget is
+//! refused whole with
+//! [`TRACK_STORE_BYTE_BUDGET_EXCEEDED`], evicting
+//! nothing. Eviction and refusal touch only the cache:
+//! published on-disk tracks are untouched (publication
+//! already happened), so a track evicted from the store
+//! still loads from its destination. The input-digest
+//! keying is unchanged — a hit still returns the
+//! identical stored track, camera-only edits included.
+//!
 //! ## Feature honesty and the SAI-090 seam
 //!
 //! Physics baking needs the `rapier-backend` feature:
@@ -147,7 +169,7 @@ use crate::motion::rig::Rig;
 use crate::operation::{OperationContext, OperationError};
 use glam::{Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt;
 use std::io::Read;
@@ -161,10 +183,24 @@ mod tests;
 /// validate against its rig, or limits that admit nothing.
 pub const INVALID_BAKE: &str = "invalid_bake";
 /// A structural bake cap — steps, bodies, stored
-/// body-samples, tracks in the store, or loaded bytes —
-/// would be exceeded. Nothing is truncated and no step is
-/// taken to discover it.
+/// body-samples, or loaded bytes — would be exceeded.
+/// Nothing is truncated and no step is
+/// taken to discover it. (The in-memory store's count
+/// bound with capacity zero also uses this code; its
+/// byte bound does not — see
+/// [`TRACK_STORE_BYTE_BUDGET_EXCEEDED`].)
 pub const BAKE_LIMIT_EXCEEDED: &str = "bake_limit_exceeded";
+/// One track's charged resident cost alone exceeds the
+/// [`MotionTrackStore`] byte budget (SAI-100): the track
+/// passed the consumer's [`BakeLimits`] ingress caps but
+/// cannot ever fit this store, so it is refused whole
+/// with the store left unchanged (no eviction is
+/// attempted for a track that would not fit even an
+/// empty store). Distinct from
+/// [`BAKE_LIMIT_EXCEEDED`] (the track itself is over the
+/// ingress caps) and from [`INVALID_TRACK`] /
+/// [`CORRUPT_TRACK`] (the track is defective).
+pub const TRACK_STORE_BYTE_BUDGET_EXCEEDED: &str = "track_store_byte_budget_exceeded";
 /// The track's input digest is not the expected one: the
 /// physical inputs changed since the track was baked, so
 /// reusing it would replay a different action.
@@ -225,8 +261,23 @@ pub const DEFAULT_MAX_SAMPLE_VALUES: u64 = 1_000_000;
 /// Default cap on the serialized size of one track read
 /// from bytes, in bytes (32 MiB).
 pub const DEFAULT_MAX_TRACK_BYTES: usize = 32 * 1024 * 1024;
-/// Default capacity of an in-memory [`MotionTrackStore`].
+/// Default capacity of an in-memory [`MotionTrackStore`],
+/// in tracks (SAI-100: one of two simultaneous bounds —
+/// see [`DEFAULT_MAX_STORE_RESIDENT_BYTES`]).
 pub const DEFAULT_MAX_TRACKS: usize = 64;
+/// Default resident-byte budget of an in-memory
+/// [`MotionTrackStore`] (SAI-100): the sum of entry
+/// charges (see [`MotionTrackStore::resident_charge`])
+/// retained in the store never exceeds this. Set to
+/// twice [`DEFAULT_MAX_TRACK_BYTES`] — the budget admits
+/// two maximal serialized track documents (or one, with
+/// headroom), and bounds retained charge at 1/32 of the
+/// pre-SAI-100 count-only theoretical worst case
+/// (64 tracks × 32 MiB serialized = 2 GiB), while
+/// realistic tracks (tens of KiB charged; SAI-089/090/094
+/// fixtures are 61–91 samples × 2–3 bodies) fill the
+/// count bound long before this byte bound.
+pub const DEFAULT_MAX_STORE_RESIDENT_BYTES: usize = 2 * DEFAULT_MAX_TRACK_BYTES;
 /// Cross-platform comparison tolerance recorded on physics
 /// tracks, in meters (SAI-088's carried risk: bit-identity
 /// is same-platform only).
@@ -1522,6 +1573,19 @@ fn lerp_frame(a: &TrackSample, b: &TrackSample, u: f32, time_seconds: f64) -> Re
     }
 }
 
+/// Saturating addition for resident-cost accounting
+/// (SAI-100): overflow sticks at `usize::MAX`, which any
+/// finite budget refuses, instead of wrapping into a
+/// small admissible charge.
+fn sat_add(a: usize, b: usize) -> usize {
+    a.saturating_add(b)
+}
+
+/// Saturating multiplication counterpart of [`sat_add`].
+fn sat_mul(a: usize, b: usize) -> usize {
+    a.saturating_mul(b)
+}
+
 /// Reads at most `max_bytes + 1` bytes from `reader`
 /// through a capped reader (the SAI-039 `Read::take`
 /// pattern): memory is bounded by construction whatever
@@ -1565,6 +1629,93 @@ impl MotionTrack {
     /// Last stored track time, seconds (`(n − 1) × dt`).
     pub fn duration_seconds(&self) -> f64 {
         f64::from(self.header.dt_secs) * self.header.sample_count.saturating_sub(1) as f64
+    }
+
+    /// Estimated resident bytes of this track's lean
+    /// in-memory form (SAI-100), saturating throughout.
+    ///
+    /// Formula (all lengths are the actual stored
+    /// lengths; `size_of` is this build's):
+    ///
+    /// - `size_of::<MotionTrack>()` — the header inline
+    ///   plus the samples `Vec` handle;
+    /// - every header string's heap length (solver stamp,
+    ///   source revision, both digests, units, the
+    ///   optional clip fingerprint and the optional
+    ///   physics modality);
+    /// - `body_ids`: one `String` handle per id plus its
+    ///   heap length;
+    /// - the samples buffer: `samples.len() ×
+    ///   size_of::<TrackSample>()`;
+    /// - per sample, its bodies buffer:
+    ///   `bodies.len() × size_of::<SampledBody>()`, plus
+    ///   each sampled body's id heap length.
+    ///
+    /// Why this model: a validated track's resident form
+    /// is exactly those arrays and strings — there is no
+    /// other heap state — so struct sizes price the
+    /// inline/fixed part and string lengths price the
+    /// heap part, with no per-track serialization.
+    ///
+    /// Error bounds. Against true resident allocation
+    /// this is a *lower* estimate: it counts `len`, not
+    /// `capacity`, for every `Vec`/`String` buffer (true
+    /// allocations are `capacity >= len`, and `Vec`
+    /// growth slack is below 2× the counted array), and
+    /// it ignores allocator rounding (one small rounding
+    /// per bodies buffer and per id string). Against the
+    /// serialized JSON document it has no fixed ordering:
+    /// JSON prints each `f32` as decimal text, so for
+    /// the representative fixture shapes the document is
+    /// larger (measured ≈1.7× this estimate on directed
+    /// tracks), while a track of very short numbers can
+    /// invert that locally per body. The store charge
+    /// therefore takes the larger of the two — see
+    /// [`MotionTrackStore::resident_charge`] — so the
+    /// accounted cost is never below either figure.
+    /// Saturating arithmetic means a hostile shape
+    /// saturates to `usize::MAX` (refused by any finite
+    /// budget), never wraps into an admissible value.
+    pub fn estimated_resident_bytes(&self) -> usize {
+        let mut total = std::mem::size_of::<MotionTrack>();
+        let header = &self.header;
+        for text in [
+            &header.solver_version,
+            &header.source_revision,
+            &header.rig_collider_digest,
+            &header.input_digest,
+            &header.content_digest,
+            &header.units,
+        ] {
+            total = sat_add(total, text.len());
+        }
+        if let Some(fingerprint) = &header.directed_clip_fingerprint {
+            total = sat_add(total, fingerprint.len());
+        }
+        if let Some(settings) = &header.physics_settings {
+            total = sat_add(total, settings.modality.len());
+        }
+        total = sat_add(
+            total,
+            sat_mul(header.body_ids.len(), std::mem::size_of::<String>()),
+        );
+        for id in &header.body_ids {
+            total = sat_add(total, id.len());
+        }
+        total = sat_add(
+            total,
+            sat_mul(self.samples.len(), std::mem::size_of::<TrackSample>()),
+        );
+        for sample in &self.samples {
+            total = sat_add(
+                total,
+                sat_mul(sample.bodies.len(), std::mem::size_of::<SampledBody>()),
+            );
+            for body in &sample.bodies {
+                total = sat_add(total, body.body.0.len());
+            }
+        }
+        total
     }
 
     /// Full integrity and semantic check of a track
@@ -2035,28 +2186,150 @@ impl MotionTrack {
     }
 }
 
+/// The two simultaneous bounds of a
+/// [`MotionTrackStore`] (SAI-100): at most
+/// `max_tracks` retained tracks and at most
+/// `max_resident_bytes` of summed entry charges
+/// ([`MotionTrackStore::resident_charge`]). Zero in
+/// either bound admits nothing (the store refuses every
+/// new track); that is a configuration, never a wrap or
+/// an implicit infinity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MotionTrackStoreLimits {
+    /// Most tracks retained at once.
+    pub max_tracks: usize,
+    /// Most summed entry charge retained at once, in
+    /// estimated resident bytes.
+    pub max_resident_bytes: usize,
+}
+
+impl MotionTrackStoreLimits {
+    /// Store limits of `max_tracks` tracks and
+    /// `max_resident_bytes` charged resident bytes.
+    pub fn new(max_tracks: usize, max_resident_bytes: usize) -> Self {
+        Self {
+            max_tracks,
+            max_resident_bytes,
+        }
+    }
+}
+
+impl Default for MotionTrackStoreLimits {
+    fn default() -> Self {
+        Self {
+            max_tracks: DEFAULT_MAX_TRACKS,
+            max_resident_bytes: DEFAULT_MAX_STORE_RESIDENT_BYTES,
+        }
+    }
+}
+
+/// One stored track plus the charge accounted for it at
+/// insertion (SAI-100). The charge is recorded, never
+/// recomputed at eviction: a stored track cannot be
+/// mutated through the store (`get_by_input` lends
+/// `&MotionTrack`), so the recorded charge stays exact
+/// for the store's whole accounting lifetime.
+#[derive(Debug)]
+struct StoredTrack {
+    track: MotionTrack,
+    charge_bytes: usize,
+}
+
+/// Per-entry bookkeeping allowance in
+/// [`MotionTrackStore::resident_charge`] (SAI-100): the
+/// FIFO queue's `String` slot plus an amortized
+/// `BTreeMap` node share. An allowance, not an exact
+/// count — map internals are not the store's contract;
+/// the allowance errs on the charged side for the
+/// node sizes `std` uses here.
+const STORE_BOOKKEEPING_OVERHEAD_BYTES: usize = 64;
+
 /// Bounded in-memory reuse store keyed by input digest:
 /// the cache a renderer or a second camera consults before
 /// paying for a bake. Camera-only edits hit because they
 /// never change the key; any physical change misses and
 /// the caller re-bakes. Insertion validates the track.
+///
+/// Two bounds bind simultaneously (SAI-100):
+/// [`MotionTrackStoreLimits::max_tracks`] entries and
+/// [`MotionTrackStoreLimits::max_resident_bytes`] of
+/// summed entry charges. Admitting a track that would
+/// breach either bound evicts oldest-inserted tracks
+/// first (FIFO insertion order; a hit — by lookup or by
+/// re-inserting the same input digest — does not
+/// refresh position, because lookup takes `&self`).
+/// The same insertion sequence therefore always evicts
+/// the same tracks. A single track whose charge alone
+/// exceeds the byte budget is refused with
+/// [`TRACK_STORE_BYTE_BUDGET_EXCEEDED`] and nothing is
+/// evicted; a zero track capacity refuses with
+/// [`BAKE_LIMIT_EXCEEDED`] as before. Eviction only
+/// drops the in-memory entry: a published on-disk track
+/// is untouched and still loads. (Behavior change from
+/// the pre-SAI-100 count-only store, whose full store
+/// refused new tracks: declared here and in the task
+/// report; the `new`/`with_default_capacity`
+/// constructors keep their signatures and defaults
+/// gain the byte bound on top.)
+///
+/// `MotionTrackStore::default()` is the deny-all store
+/// (zero capacity, zero byte budget), as it was with
+/// zero count capacity before SAI-100.
 #[derive(Debug, Default)]
 pub struct MotionTrackStore {
-    tracks: BTreeMap<String, MotionTrack>,
+    tracks: BTreeMap<String, StoredTrack>,
+    /// Input digests in first-insertion order; the FIFO
+    /// eviction queue. Its length always equals
+    /// `tracks.len()` and its charges sum to
+    /// `resident_bytes` — every mutation path updates
+    /// the three together.
+    insertion_order: VecDeque<String>,
+    /// Summed entry charges of retained tracks.
+    resident_bytes: usize,
     capacity: usize,
+    max_resident_bytes: usize,
 }
 
 impl MotionTrackStore {
-    /// An empty store holding at most `capacity` tracks.
+    /// An empty store holding at most `capacity` tracks
+    /// under the default byte budget
+    /// ([`DEFAULT_MAX_STORE_RESIDENT_BYTES`]).
     pub fn new(capacity: usize) -> Self {
+        Self::with_limits(MotionTrackStoreLimits {
+            max_tracks: capacity,
+            max_resident_bytes: DEFAULT_MAX_STORE_RESIDENT_BYTES,
+        })
+    }
+    /// An empty store with the default limits
+    /// ([`DEFAULT_MAX_TRACKS`] tracks and
+    /// [`DEFAULT_MAX_STORE_RESIDENT_BYTES`] charged
+    /// resident bytes).
+    pub fn with_default_capacity() -> Self {
+        Self::with_limits(MotionTrackStoreLimits::default())
+    }
+    /// An empty store under `limits` (SAI-100).
+    pub fn with_limits(limits: MotionTrackStoreLimits) -> Self {
         Self {
             tracks: BTreeMap::new(),
-            capacity,
+            insertion_order: VecDeque::new(),
+            resident_bytes: 0,
+            capacity: limits.max_tracks,
+            max_resident_bytes: limits.max_resident_bytes,
         }
     }
-    /// An empty store with [`DEFAULT_MAX_TRACKS`] capacity.
-    pub fn with_default_capacity() -> Self {
-        Self::new(DEFAULT_MAX_TRACKS)
+    /// An empty store of at most `capacity` tracks and
+    /// at most `max_resident_bytes` charged resident
+    /// bytes (SAI-100 convenience form of
+    /// [`MotionTrackStore::with_limits`]).
+    pub fn with_byte_budget(capacity: usize, max_resident_bytes: usize) -> Self {
+        Self::with_limits(MotionTrackStoreLimits::new(capacity, max_resident_bytes))
+    }
+    /// The bounds this store admits under.
+    pub fn limits(&self) -> MotionTrackStoreLimits {
+        MotionTrackStoreLimits {
+            max_tracks: self.capacity,
+            max_resident_bytes: self.max_resident_bytes,
+        }
     }
     /// Tracks currently stored.
     pub fn len(&self) -> usize {
@@ -2070,20 +2343,80 @@ impl MotionTrackStore {
     pub fn capacity(&self) -> usize {
         self.capacity
     }
+    /// Byte budget in charged resident bytes.
+    pub fn max_resident_bytes(&self) -> usize {
+        self.max_resident_bytes
+    }
+    /// Summed entry charges of the tracks currently
+    /// retained (the accounted resident cost; never
+    /// above [`MotionTrackStore::max_resident_bytes`]
+    /// except when the budget itself is `usize::MAX`
+    /// and saturating addition has stuck — see
+    /// [`MotionTrackStore::resident_charge`]).
+    pub fn resident_bytes(&self) -> usize {
+        self.resident_bytes
+    }
+    /// The charge a track would be accounted at if
+    /// stored (SAI-100): saturating
+    /// `max(lean estimate, serialized size) + 2 × key
+    /// length + bookkeeping allowance`, where the lean
+    /// estimate is
+    /// [`MotionTrack::estimated_resident_bytes`], the
+    /// serialized size is `track.to_bytes().len()`, the
+    /// key term prices the two extra copies of the
+    /// input digest the store keeps (the map key and
+    /// the FIFO queue entry), and the allowance
+    /// ([`STORE_BOOKKEEPING_OVERHEAD_BYTES`]) prices the
+    /// queue slot and an amortized map node.
+    ///
+    /// Taking the larger of lean and serialized keeps
+    /// the charge on the safe side of both figures: the
+    /// lean estimate undercounts by capacity slack and
+    /// allocator rounding (see its error bounds), and
+    /// the serialized size is the document figure the
+    /// ingress caps already use — for fixture-shaped
+    /// tracks the serialized size dominates (≈1.7×
+    /// lean), for short-numbered bodies the lean
+    /// struct arrays dominate, and the maximum covers
+    /// either at the cost of one serialization per
+    /// insertion attempt (validation already serializes
+    /// the track once for its content seal). The charge
+    /// bounds *retained* cost; the transient buffers of
+    /// validating and serializing the incoming track
+    /// itself are the caller's and are separately
+    /// bounded at ingress by [`BakeLimits`].
+    pub fn resident_charge(track: &MotionTrack) -> usize {
+        let lean = track.estimated_resident_bytes();
+        let serialized = track.to_bytes().len();
+        let body = lean.max(serialized);
+        let key_bytes = sat_mul(2, track.header.input_digest.len());
+        sat_add(sat_add(body, key_bytes), STORE_BOOKKEEPING_OVERHEAD_BYTES)
+    }
     /// The track baked from exactly these physical inputs,
     /// when stored — a cache hit. `None` is a miss: bake
     /// (and then [`MotionTrackStore::insert`]).
     pub fn get_by_input(&self, input_digest: &str) -> Option<&MotionTrack> {
-        self.tracks.get(input_digest)
+        self.tracks.get(input_digest).map(|entry| &entry.track)
     }
     /// Stores `track` under its input digest and returns
     /// that digest. Re-inserting the same inputs is a hit,
-    /// not an error: the stored track is kept. A full store
-    /// refuses with [`BAKE_LIMIT_EXCEEDED`] and stores
-    /// nothing new. Consumers that hold a [`BakeLimits`]
-    /// policy should use
+    /// not an error: the stored track is kept (identical
+    /// object, no growth, no eviction, no order refresh).
+    /// Admitting a new track that would breach the count
+    /// or byte bound evicts oldest-inserted tracks (FIFO)
+    /// until it fits (SAI-100; pre-SAI-100 a full store
+    /// refused instead). A zero-capacity store refuses
+    /// with [`BAKE_LIMIT_EXCEEDED`]; a track whose charge
+    /// alone exceeds the byte budget refuses with
+    /// [`TRACK_STORE_BYTE_BUDGET_EXCEEDED`] and evicts
+    /// nothing. Either refusal stores nothing new and
+    /// leaves accounting untouched. Consumers that hold a
+    /// [`BakeLimits`] policy should use
     /// [`MotionTrackStore::insert_with_limits`] so the
-    /// same caps bind here as at ingress (SAI-097).
+    /// same caps bind here as at ingress (SAI-097); the
+    /// store budget is a second, distinct bound applied
+    /// after them, so a track can pass ingress and still
+    /// be refused — or admitted by evicting — here.
     pub fn insert(&mut self, track: MotionTrack) -> Result<String, BakeError> {
         self.insert_inner(track, None)
     }
@@ -2091,15 +2424,29 @@ impl MotionTrackStore {
     /// [`MotionTrackStore::insert`] under the consumer's
     /// limits (SAI-097): the track's step/body/sample
     /// shape is checked against `limits` before the
-    /// store's capacity and hit logic run, so a track
-    /// over this consumer's caps — or a corrupt or
-    /// semantically invalid one — is never stored.
+    /// store's hit, budget and eviction logic run, so a
+    /// track over this consumer's caps — or a corrupt or
+    /// semantically invalid one — is never stored and
+    /// never causes an eviction.
     pub fn insert_with_limits(
         &mut self,
         track: MotionTrack,
         limits: &BakeLimits,
     ) -> Result<String, BakeError> {
         self.insert_inner(track, Some(limits))
+    }
+
+    /// Drops the oldest-inserted entry and subtracts its
+    /// recorded charge. Saturating subtraction keeps a
+    /// (should-be-impossible) accounting drift from
+    /// wrapping; the queue/map/charges invariant is
+    /// maintained by every caller path here.
+    fn evict_oldest(&mut self) {
+        if let Some(oldest) = self.insertion_order.pop_front()
+            && let Some(evicted) = self.tracks.remove(&oldest)
+        {
+            self.resident_bytes = self.resident_bytes.saturating_sub(evicted.charge_bytes);
+        }
     }
 
     fn insert_inner(
@@ -2115,18 +2462,45 @@ impl MotionTrackStore {
         if self.tracks.contains_key(&key) {
             return Ok(key);
         }
-        if self.tracks.len() >= self.capacity {
+        if self.capacity == 0 {
             return Err(BakeError::at(
                 BAKE_LIMIT_EXCEEDED,
+                "the track store capacity is 0 tracks and admits nothing",
+                "store",
+            ));
+        }
+        let charge = Self::resident_charge(&track);
+        if charge > self.max_resident_bytes {
+            return Err(BakeError::at(
+                TRACK_STORE_BYTE_BUDGET_EXCEEDED,
                 format!(
-                    "the track store already holds {} tracks (capacity {})",
-                    self.tracks.len(),
-                    self.capacity
+                    "the track charges {charge} resident bytes and the store byte budget is {}",
+                    self.max_resident_bytes
                 ),
                 "store",
             ));
         }
-        self.tracks.insert(key.clone(), track);
+        // Evict FIFO until both bounds admit the new
+        // entry. Terminates: capacity >= 1 and
+        // charge <= budget, so the empty store admits.
+        while !self.insertion_order.is_empty()
+            && (self.tracks.len() >= self.capacity
+                || sat_add(self.resident_bytes, charge) > self.max_resident_bytes)
+        {
+            self.evict_oldest();
+        }
+        debug_assert_eq!(self.insertion_order.len(), self.tracks.len());
+        debug_assert!(self.tracks.len() < self.capacity);
+        debug_assert!(sat_add(self.resident_bytes, charge) <= self.max_resident_bytes);
+        self.resident_bytes = sat_add(self.resident_bytes, charge);
+        self.insertion_order.push_back(key.clone());
+        self.tracks.insert(
+            key.clone(),
+            StoredTrack {
+                track,
+                charge_bytes: charge,
+            },
+        );
         Ok(key)
     }
 }
