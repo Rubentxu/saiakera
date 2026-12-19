@@ -41,10 +41,38 @@
 # Each lane declares its capability needs at its definition (lane_* below);
 # a missing capability prints GATE-RESULT ... result=NOT_RUN and exits 3,
 # never PASS. g0/lanes also fail (exit 1) when any filter selects zero
-# tests (SELECTED lines; see assert_selected). No gate result is ever
-# reused from a cache file: every invocation runs its commands (cargo's
-# own fingerprint freshness may skip recompiling unchanged inputs; script
-# verdicts are never read back).
+# tests (SELECTED lines; see assert_selected).
+#
+# SAI-106 evidence reuse (gate-side, opt-out): the reusable lanes
+# (g0, lane default, lane parry, lane rapier, lane media) may reuse a
+# prior PASS record from $CARGO_TARGET_DIR/.gates-reuse/ when a key
+# computed over the lane's exact inputs (revision, features/profile/
+# filters, toolchain facts, the SAI-047 semantic-version constants, the
+# lockfile digest and per-file digests of every input path) matches the
+# stored record exactly. Only PASS is ever stored; FAIL/NOT_RUN always
+# re-execute. Any key component unavailable (no git, no toolchain, a
+# missing semantic constant, an unreadable input file) disables reuse
+# and the lane executes normally (fail-closed). Releases never reuse:
+# g1/g2/g3/all and the gpu-capability/gpu-render-parity/gpu-media
+# lanes always execute (see docs/gates.md for the per-lane key table
+# and the reasons). Disable with SAIAKERA_GATE_REUSE=0.
+#
+# SAI-106 impact routing:
+#   ./scripts/gates.sh impact [--base REV]
+#                                      Classify the changed paths vs REV
+#                                      (default: SAIAKERA_IMPACT_BASE,
+#                                      else origin/main, else HEAD^) as
+#                                      camera-only / physics-engine /
+#                                      docs-only / packaging / unknown.
+#                                      Prints an IMPACT-RESULT line with
+#                                      the routed lane set; never fails.
+#   ./scripts/gates.sh routed [--base REV]
+#                                      Run only the lanes the class
+#                                      selects (unknown = full coverage
+#                                      incl. g2). A routed PASS is an
+#                                      impact-subset verdict, never a
+#                                      release verdict: the release
+#                                      pipelines always run g2 as-is.
 #
 # Cada paso y cada gate imprimen una línea STEP-RESULT / GATE-RESULT con
 # cold=true|false (sin artefactos del perfil en $CARGO_TARGET_DIR antes de
@@ -324,11 +352,456 @@ lane_dep_available() {
     return 1
 }
 
+# --- SAI-106: evidence reuse over existing digests -------------------------
+# Gate-side keying only: records live under the (gitignored) target dir
+# and are deleted with it; no product evidence format is invented. The
+# key reuses existing digests recorded by the project's own manifests:
+# the git revision (the same build_revision that VERSION.json and the
+# saiakera.certification-evidence.v1 manifests record), the Cargo.lock
+# digest (the locked tree those manifests attest), the SAI-047 semantic
+# version constants that build_provenance() reports, and per-file
+# SHA-256 digests in the style of the bytes-manifest/certification
+# artifact digests. build_provenance().source_fingerprint alone cannot
+# key a lane: it covers only scene/planner/film.rs and is documented
+# as traceability-only, so the gate hashes every enumerated input.
+# The per-document SAI-047 fingerprints (document revision, geometry,
+# evaluation, render) are runtime outputs of executing the binary;
+# hashing the input documents' bytes gate-side is the conservative
+# equivalent (any byte change misses; a canonical-equivalent reformat
+# also misses, which is safe).
+REUSE_DIR="$CARGO_TARGET_DIR/.gates-reuse"
+REUSE_KEY=""
+REUSE_MANIFEST_FILE=""
+REUSE_EXTRA=""
+# Input paths whose bytes can change a --lib lane outcome: the library
+# sources, every file the library embeds or tests read at runtime
+# (examples/*.json via include_str!, docs/examples/** embedded by
+# src/academy.rs, tests/fixtures embedded by src/budget.rs, fixtures/,
+# standard/), plus the manifests hashed separately in reuse_compute.
+# tests/*.rs are absent: --lib does not compile them. g0 adds them
+# because clippy --all-targets and cargo fmt do cover them.
+REUSE_LIB_PATHS=(src examples fixtures docs/examples standard tests/fixtures)
+REUSE_G0_PATHS=(src tests examples fixtures docs/examples standard)
+
+reuse_mode() { # echoes on|off|invalid from SAIAKERA_GATE_REUSE (default on)
+    case "${SAIAKERA_GATE_REUSE:-1}" in
+        1) echo on ;;
+        0) echo off ;;
+        *) echo invalid ;;
+    esac
+}
+
+# reuse_compute <lane> <profile> <cmd-string> <path-prefix...>
+# Builds the key manifest in $TMP and sets REUSE_KEY on success.
+# Returns 1 with REUSE_KEY empty (key unavailable: reuse disabled,
+# caller executes normally) when any component cannot be established.
+reuse_compute() {
+    local lane=$1 perfil=$2 cmd=$3
+    shift 3
+    REUSE_KEY=""
+    REUSE_MANIFEST_FILE=""
+    local mode
+    mode=$(reuse_mode)
+    if [ "$mode" != on ]; then
+        echo "REUSE-RESULT gate=$lane state=unavailable reason=reuse-$mode (SAIAKERA_GATE_REUSE=${SAIAKERA_GATE_REUSE:-1}; lane executes normally)"
+        return 1
+    fi
+    local missing=""
+    local tool
+    for tool in git rustc cargo sha256sum; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            if [ -n "$missing" ]; then missing="$missing,$tool"; else missing="$tool"; fi
+        fi
+    done
+    if [ -n "$missing" ]; then
+        echo "REUSE-RESULT gate=$lane state=unavailable reason=missing-tool:$missing (lane executes normally)"
+        return 1
+    fi
+    local revision
+    revision=$(git rev-parse HEAD 2>/dev/null || true)
+    if [ -z "$revision" ]; then
+        echo "REUSE-RESULT gate=$lane state=unavailable reason=no-git-revision (lane executes normally)"
+        return 1
+    fi
+    # SAI-047 semantic-version constants (the build_provenance fields).
+    local sem_doc sem_eval sem_rend sem_meas
+    sem_doc=$(grep -oE 'pub const DOCUMENT_REVISION_VERSION: u32 = [0-9]+' src/planner.rs 2>/dev/null | grep -oE '[0-9]+$' || true)
+    sem_eval=$(grep -oE 'pub const EVALUATOR_SEMANTIC_VERSION: u32 = [0-9]+' src/planner.rs 2>/dev/null | grep -oE '[0-9]+$' || true)
+    sem_rend=$(grep -oE 'pub const RENDERER_SEMANTIC_VERSION: u32 = [0-9]+' src/planner.rs 2>/dev/null | grep -oE '[0-9]+$' || true)
+    sem_meas=$(grep -oE 'pub const MEASURER_SEMANTIC_VERSION: u32 = [0-9]+' src/planner/measure_cache.rs 2>/dev/null | grep -oE '[0-9]+$' || true)
+    if [ -z "$sem_doc" ] || [ -z "$sem_eval" ] || [ -z "$sem_rend" ] || [ -z "$sem_meas" ]; then
+        echo "REUSE-RESULT gate=$lane state=unavailable reason=semantic-version-unavailable (lane executes normally)"
+        return 1
+    fi
+    local lock_sha toml_sha build_sha gates_sha
+    lock_sha=$(sha256sum Cargo.lock 2>/dev/null | cut -d' ' -f1)
+    toml_sha=$(sha256sum Cargo.toml 2>/dev/null | cut -d' ' -f1)
+    build_sha=$(sha256sum build.rs 2>/dev/null | cut -d' ' -f1)
+    gates_sha=$(sha256sum scripts/gates.sh 2>/dev/null | cut -d' ' -f1)
+    if [ -z "$lock_sha" ] || [ -z "$toml_sha" ] || [ -z "$build_sha" ] || [ -z "$gates_sha" ]; then
+        echo "REUSE-RESULT gate=$lane state=unavailable reason=manifest-unreadable (lane executes normally)"
+        return 1
+    fi
+    local manifest="$TMP/reuse-$lane.manifest"
+    {
+        echo "schema=saiakera.gate-reuse-key.v1"
+        echo "lane=$lane"
+        echo "profile=$perfil"
+        echo "cmd=$cmd"
+        echo "revision=$revision"
+        echo "rustc=$(rustc -vV 2>/dev/null | tr '\n' ';')"
+        echo "cargo=$(cargo --version 2>/dev/null)"
+        echo "uname=$(uname -srm 2>/dev/null)"
+        echo "semantic_versions=document:$sem_doc,measurer:$sem_meas,evaluator:$sem_eval,renderer:$sem_rend"
+        echo "cargo_lock_sha256=$lock_sha"
+        echo "cargo_toml_sha256=$toml_sha"
+        echo "build_rs_sha256=$build_sha"
+        echo "gates_sh_sha256=$gates_sha"
+        local tc
+        for tc in rust-toolchain rust-toolchain.toml .cargo/config .cargo/config.toml; do
+            if [ -f "$tc" ]; then
+                echo "toolchain_file=$tc:$(sha256sum "$tc" 2>/dev/null | cut -d' ' -f1)"
+            fi
+        done
+        if [ -n "$REUSE_EXTRA" ]; then
+            printf '%s\n' "$REUSE_EXTRA"
+        fi
+        echo "-- files --"
+    } >"$manifest" || return 1
+    local list_file="$TMP/reuse-$lane.list"
+    if ! git ls-files --cached --others --exclude-standard -z -- "$@" >"$list_file" 2>"$TMP/reuse-$lane.err"; then
+        echo "REUSE-RESULT gate=$lane state=unavailable reason=input-list-failed (lane executes normally)"
+        return 1
+    fi
+    if ! sort -z "$list_file" | xargs -0 sha256sum >>"$manifest" 2>"$TMP/reuse-$lane.err"; then
+        echo "REUSE-RESULT gate=$lane state=unavailable reason=input-unreadable (lane executes normally)"
+        cat "$TMP/reuse-$lane.err" >&2
+        return 1
+    fi
+    REUSE_KEY=$(sha256sum "$manifest" 2>/dev/null | cut -d' ' -f1)
+    if [ -z "$REUSE_KEY" ]; then
+        echo "REUSE-RESULT gate=$lane state=unavailable reason=key-hash-failed (lane executes normally)"
+        return 1
+    fi
+    REUSE_MANIFEST_FILE="$manifest"
+    return 0
+}
+
+# reuse_hit <lane>: 0 only when a stored record for this lane carries
+# exactly the computed key and result=PASS. FAIL/NOT_RUN are never
+# stored, so they can never hit.
+reuse_hit() {
+    local lane=$1 record="$REUSE_DIR/$1-$REUSE_KEY.record"
+    [ -n "$REUSE_KEY" ] && [ -f "$record" ] || return 1
+    grep -qx "lane=$lane" "$record" &&
+        grep -qx "key=$REUSE_KEY" "$record" &&
+        grep -qx "result=PASS" "$record"
+}
+
+# reuse_store <lane>: persist a PASS record (atomic rename) under the
+# target dir. No-op when no key was computed.
+reuse_store() {
+    local lane=$1
+    [ -n "$REUSE_KEY" ] && [ -n "$REUSE_MANIFEST_FILE" ] && [ -f "$REUSE_MANIFEST_FILE" ] || return 0
+    mkdir -p "$REUSE_DIR" || return 0
+    local record="$REUSE_DIR/$lane-$REUSE_KEY.record"
+    local tmp_record="$record.tmp.$$"
+    if { echo "lane=$lane"; echo "key=$REUSE_KEY"; echo "result=PASS"; cat "$REUSE_MANIFEST_FILE"; } >"$tmp_record" 2>/dev/null \
+        && mv "$tmp_record" "$record" 2>/dev/null; then
+        echo "REUSE-STORED gate=$lane key=$REUSE_KEY"
+    else
+        rm -f "$tmp_record"
+        echo "REUSE-RESULT gate=$lane state=store-failed (PASS verdict above stands; next run re-executes)"
+    fi
+}
+
+# reuse_forget <lane>: drop any record for the computed key after a
+# FAIL, so a flaky PASS can never mask a later failure on the same key.
+reuse_forget() {
+    [ -n "$REUSE_KEY" ] || return 0
+    rm -f "$REUSE_DIR/$1-$REUSE_KEY.record"
+}
+
+# --- SAI-106: impact classification --------------------------------------
+# Path-level classes; a change set is only the named class when EVERY
+# changed path is eligible for it, otherwise unknown (full coverage).
+# Eligibility is deliberately narrow: cargo manifests, gate logic and
+# embedded example trees are unknown, never guessed into a class.
+IMPACT_CLASS=unknown
+IMPACT_BASE=""
+IMPACT_LANES=""
+IMPACT_DETAIL=""
+IMPACT_PATHS_FILE=""
+
+impact_path_class() { # path -> docs-only|camera-only|physics-engine|packaging|unknown
+    case "$1" in
+        examples/camera.json | docs/examples/action-cinema/procedural/catalog-folder/cameras/*.json) echo camera-only ;;
+        src/motion/*) echo physics-engine ;;
+        pipelines/*.kts | scripts/package-release.sh | scripts/publish-release.sh | scripts/release-bytes-manifest.py | scripts/release-pipeline.sh) echo packaging ;;
+        docs/examples/*) echo unknown ;;
+        *.md | LICENSE | LICENSE-*) echo docs-only ;;
+        docs/*) echo docs-only ;;
+        *) echo unknown ;;
+    esac
+}
+
+impact_lanes_for() { # class -> routed lane set (csv)
+    case "$1" in
+        docs-only | packaging) echo none ;;
+        camera-only) echo default,media ;;
+        physics-engine) echo default,parry,rapier ;;
+        *) echo g0,g2,parry,rapier,media,gpu-capability,gpu-render-parity ;;
+    esac
+}
+
+impact_resolve_base() { # explicit -> prints rev or empty
+    local base=${1:-${SAIAKERA_IMPACT_BASE:-}}
+    if [ -n "$base" ]; then
+        if git rev-parse --verify --quiet "$base^{commit}" >/dev/null 2>&1; then
+            git rev-parse --verify --quiet "$base^{commit}"
+            return 0
+        fi
+        return 0
+    fi
+    if git rev-parse --verify --quiet "origin/main^{commit}" >/dev/null 2>&1; then
+        git rev-parse --verify --quiet "origin/main^{commit}"
+    elif git rev-parse --verify --quiet 'HEAD^' >/dev/null 2>&1; then
+        git rev-parse --verify --quiet 'HEAD^'
+    fi
+}
+
+# impact_compute [explicit-base]: sets IMPACT_* globals and writes the
+# changed-path list to $TMP/impact-paths.txt. Always succeeds; any
+# doubt resolves to class=unknown (conservative full coverage).
+impact_compute() {
+    IMPACT_CLASS=unknown
+    IMPACT_LANES=$(impact_lanes_for unknown)
+    IMPACT_DETAIL="unknown"
+    IMPACT_BASE=""
+    IMPACT_PATHS_FILE="$TMP/impact-paths.txt"
+    : >"$IMPACT_PATHS_FILE" || true
+    if ! command -v git >/dev/null 2>&1; then
+        IMPACT_DETAIL="git-unavailable"
+        return 0
+    fi
+    IMPACT_BASE=$(impact_resolve_base "${1:-}")
+    if [ -z "$IMPACT_BASE" ]; then
+        IMPACT_DETAIL="base-unavailable"
+        return 0
+    fi
+    local diff_file="$TMP/impact-diff.txt" untracked_file="$TMP/impact-untracked.txt"
+    if ! git diff --name-only --no-renames "$IMPACT_BASE" -- . >"$diff_file" 2>/dev/null; then
+        IMPACT_DETAIL="diff-failed"
+        IMPACT_BASE=""
+        return 0
+    fi
+    git ls-files --others --exclude-standard >"$untracked_file" 2>/dev/null || : >"$untracked_file"
+    sort -u "$diff_file" "$untracked_file" >"$IMPACT_PATHS_FILE" 2>/dev/null || true
+    local count class_seen="" mixed="" p pc
+    count=$(grep -c . "$IMPACT_PATHS_FILE" || true)
+    if [ -z "$count" ] || [ "$count" = "0" ]; then
+        IMPACT_DETAIL="no-changes"
+        return 0
+    fi
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        pc=$(impact_path_class "$p")
+        if [ -z "$class_seen" ]; then
+            class_seen=$pc
+        elif [ "$pc" != "$class_seen" ]; then
+            mixed="$p"
+            break
+        fi
+    done <"$IMPACT_PATHS_FILE"
+    if [ -n "$mixed" ]; then
+        IMPACT_DETAIL="mixed-or-unclassified:$mixed"
+        return 0
+    fi
+    if [ "$class_seen" = unknown ]; then
+        IMPACT_DETAIL="unclassified-paths"
+        return 0
+    fi
+    IMPACT_CLASS=$class_seen
+    IMPACT_LANES=$(impact_lanes_for "$class_seen")
+    IMPACT_DETAIL="all-paths-"$class_seen
+    return 0
+}
+
+impact_print() {
+    local printed=0 p
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        printed=$((printed + 1))
+        if [ "$printed" -le 200 ]; then
+            echo "IMPACT-PATH $p class=$(impact_path_class "$p")"
+        fi
+    done <"$IMPACT_PATHS_FILE"
+    if [ "$printed" -gt 200 ]; then
+        echo "IMPACT-PATH-TRUNCATED shown=200 total=$printed"
+    fi
+    echo "IMPACT-RESULT class=$IMPACT_CLASS reason=$IMPACT_DETAIL base=${IMPACT_BASE:-unavailable} paths=$printed lanes=$IMPACT_LANES"
+}
+
+# impact [--base REV]: print the classification and routed lane set.
+cmd_impact() {
+    local base=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --base)
+                [ "$#" -ge 2 ] || { echo "FALLO impact: --base needs a revision" >&2; return 2; }
+                base=$2
+                shift 2
+                ;;
+            *) echo "FALLO impact: unknown argument $1" >&2; return 2 ;;
+        esac
+    done
+    impact_compute "$base"
+    impact_print
+    return 0
+}
+
+# impact-check <declared-class> [--base REV]: PipelineK cross-check.
+# Exit 1 when the declared class is invalid or differs from the
+# computed class, so a plan-time lane pre-selection can never silently
+# under-select relative to the actual change set. An empty declared
+# class only prints the classification (diagnostic mode).
+cmd_impact_check() {
+    local declared=${1:-}
+    case "$declared" in
+        "" | camera-only | physics-engine | docs-only | packaging | unknown) ;;
+        *)
+            echo "FALLO impact-check: invalid declared class '$declared' (camera-only|physics-engine|docs-only|packaging|unknown)" >&2
+            return 1
+            ;;
+    esac
+    if [ "$#" -gt 0 ]; then shift; fi
+    local base=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --base)
+                [ "$#" -ge 2 ] || { echo "FALLO impact-check: --base needs a revision" >&2; return 2; }
+                base=$2
+                shift 2
+                ;;
+            *) echo "FALLO impact-check: unknown argument $1" >&2; return 2 ;;
+        esac
+    done
+    impact_compute "$base"
+    impact_print
+    if [ -n "$declared" ] && [ "$declared" != "$IMPACT_CLASS" ]; then
+        echo "FALLO impact-check: declared class=$declared computed class=$IMPACT_CLASS (refusing plan-time pre-selection that disagrees with the change set)" >&2
+        return 1
+    fi
+    return 0
+}
+
+# routed [--base REV]: run only the lanes the impact class selects.
+# unknown runs the full set incl. g2 (the release authority still runs
+# unconditionally inside the release pipelines; a routed PASS is an
+# impact-subset verdict). All selected lanes run even after a FAIL so
+# every verdict stays visible; FAIL (1) dominates NOT_RUN (3).
+cmd_routed() {
+    local base=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --base)
+                [ "$#" -ge 2 ] || { echo "FALLO routed: --base needs a revision" >&2; return 2; }
+                base=$2
+                shift 2
+                ;;
+            *) echo "FALLO routed: unknown argument $1" >&2; return 2 ;;
+        esac
+    done
+    impact_compute "$base"
+    impact_print
+    local t0 t1 rc_final=0 rc_one=0 release_gate=not-executed-subset
+    t0=$(ahora_ns)
+    case "$IMPACT_CLASS" in
+        docs-only | packaging)
+            echo "ROUTED-SKIP class=$IMPACT_CLASS lanes=none reason=$IMPACT_DETAIL (no gate lane outcome depends on these paths; the release gate g2 remains mandatory and separate)"
+            ;;
+        camera-only)
+            lane_default || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_media || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            ;;
+        physics-engine)
+            lane_default || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_parry || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_rapier || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            ;;
+        *)
+            release_gate=executed
+            g0 || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            g2 || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_parry || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_rapier || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_media || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_gpu_capability || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_gpu_render_parity || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            ;;
+    esac
+    t1=$(ahora_ns)
+    local resultado=PASS
+    [ "$rc_final" -eq 1 ] && resultado=FAIL
+    [ "$rc_final" -eq 3 ] && resultado=NOT_RUN
+    echo "ROUTED-RESULT class=$IMPACT_CLASS duration_s=$(segundos "$t0" "$t1") result=$resultado scope=impact-subset lanes=$IMPACT_LANES release_gate=$release_gate"
+    return "$rc_final"
+}
+
 g0() {
     local frio t0 t1
     frio=$(es_frio debug)
     t0=$(ahora_ns)
     gate_fallo=0
+    # SAI-106 reuse: a stored PASS for the exact g0 key (fmt + clippy +
+    # pure subset over REUSE_G0_PATHS, rustfmt/clippy versions included)
+    # stands in for re-execution; the selection guard passed when that
+    # PASS was earned on identical inputs. A miss executes below.
+    REUSE_EXTRA="rustfmt=$(rustfmt --version 2>/dev/null);clippy=$(cargo clippy --version 2>/dev/null)"
+    if reuse_compute g0 debug "cargo fmt -- --check; cargo clippy --locked --all-targets -- -D warnings; cargo test --locked --lib -- ${G0_PURE_FILTERS[*]}" "${REUSE_G0_PATHS[@]}"; then
+        if reuse_hit g0; then
+            echo "REUSE-RESULT gate=g0 state=hit key=$REUSE_KEY (prior PASS reused; fmt/clippy/tests not executed)"
+            t1=$(ahora_ns)
+            gate_result g0 "$frio" "$(segundos "$t0" "$t1")" PASS
+            REUSE_EXTRA=""
+            return 0
+        fi
+        echo "REUSE-RESULT gate=g0 state=miss key=$REUSE_KEY (no stored PASS for this key; executing)"
+    fi
+    REUSE_EXTRA=""
     # SAI-099: the prongs are independent. A failing prong still fails the
     # gate, but no longer short-circuits the later prongs, so their verdicts
     # stay visible. At base 6a57900 the fmt prong fails on pre-existing
@@ -358,9 +831,16 @@ g0() {
     local resultado=PASS
     [ "$gate_fallo" -ne 0 ] && resultado=FAIL
     gate_result g0 "$frio" "$(segundos "$t0" "$t1")" "$resultado"
+    if [ "$resultado" = PASS ]; then
+        reuse_store g0
+    else
+        reuse_forget g0
+    fi
     return "$gate_fallo"
 }
 
+# SAI-106: g1 never reuses (caller-supplied filters are the task
+# surface; unfiltered g1 repeats g2, which always executes).
 g1() {
     local frio t0 t1
     frio=$(es_frio release)
@@ -413,6 +893,9 @@ assert len(data) > 100 and data[:2] == b'\xff\xd8', 'no es JPEG'
     fi
 }
 
+# SAI-106: g2 never reuses. It is the release authority (SAI-099
+# g2-equivalent): every release/certification invocation executes the
+# full suite + Puerto regression, routed or not.
 g2() {
     local frio t0 t1
     frio=$(es_frio release)
@@ -494,6 +977,8 @@ print(frames)
     return 1
 }
 
+# SAI-106: g3 never reuses (release multimedia variant of the media
+# body; lane media is the reusable task-level form of the same body).
 g3() {
     local frio t0 t1 rc
     frio=$(es_frio release)
@@ -517,6 +1002,16 @@ lane_default() {
     frio=$(es_frio debug)
     t0=$(ahora_ns)
     gate_fallo=0
+    # SAI-106 reuse over REUSE_LIB_PATHS (see g0): exact-key PASS only.
+    if reuse_compute lane-default debug "cargo test --locked --lib -- ${G0_PURE_FILTERS[*]}" "${REUSE_LIB_PATHS[@]}"; then
+        if reuse_hit lane-default; then
+            echo "REUSE-RESULT gate=lane-default state=hit key=$REUSE_KEY (prior PASS reused; tests not executed)"
+            t1=$(ahora_ns)
+            gate_result lane-default "$frio" "$(segundos "$t0" "$t1")" PASS
+            return 0
+        fi
+        echo "REUSE-RESULT gate=lane-default state=miss key=$REUSE_KEY (no stored PASS for this key; executing)"
+    fi
     if assert_selected lane-default cargo test --locked --lib -- "${G0_PURE_FILTERS[@]}"; then
         run_test_step lane-default debug cargo test --locked --lib -- "${G0_PURE_FILTERS[@]}" || true
     fi
@@ -524,6 +1019,11 @@ lane_default() {
     local resultado=PASS
     [ "$gate_fallo" -ne 0 ] && resultado=FAIL
     gate_result lane-default "$frio" "$(segundos "$t0" "$t1")" "$resultado"
+    if [ "$resultado" = PASS ]; then
+        reuse_store lane-default
+    else
+        reuse_forget lane-default
+    fi
     return "$gate_fallo"
 }
 
@@ -553,6 +1053,18 @@ run_feature_lane() {
         return 3
     fi
     local -a union_filters=("${run_filters[@]}" "${marker_filters[@]}")
+    # SAI-106 reuse: the capability probe above always runs first, so a
+    # now-missing feature dependency still reports NOT_RUN instead of
+    # reusing an old PASS. The key carries the feature in the cmd line.
+    if reuse_compute "$gate" "$perfil" "cargo test --locked --features $feature --lib -- ${union_filters[*]}" "${REUSE_LIB_PATHS[@]}"; then
+        if reuse_hit "$gate"; then
+            echo "REUSE-RESULT gate=$gate state=hit key=$REUSE_KEY (prior PASS reused; tests not executed)"
+            t1=$(ahora_ns)
+            gate_result "$gate" "$frio" "$(segundos "$t0" "$t1")" PASS
+            return 0
+        fi
+        echo "REUSE-RESULT gate=$gate state=miss key=$REUSE_KEY (no stored PASS for this key; executing)"
+    fi
     if assert_selected "$gate" cargo test --locked --features "$feature" --lib -- "${union_filters[@]}"; then
         run_test_step "$gate" "$perfil" cargo test --locked --features "$feature" --lib -- "${run_filters[@]}" || true
     fi
@@ -560,6 +1072,11 @@ run_feature_lane() {
     local resultado=PASS
     [ "$gate_fallo" -ne 0 ] && resultado=FAIL
     gate_result "$gate" "$frio" "$(segundos "$t0" "$t1")" "$resultado"
+    if [ "$resultado" = PASS ]; then
+        reuse_store "$gate"
+    else
+        reuse_forget "$gate"
+    fi
     return "$gate_fallo"
 }
 
@@ -633,6 +1150,27 @@ lane_media() {
     frio=$(es_frio release)
     t0=$(ahora_ns)
     echo "CAPABILITY gate=lane-media needs=ffmpeg,ffprobe guarantee=media"
+    # SAI-106 reuse: only attempted when ffmpeg/ffprobe are present
+    # (their version lines join the key), so a missing capability still
+    # reaches run_media_checks and reports NOT_RUN. The key covers the
+    # binary inputs (REUSE_LIB_PATHS: the release binary embeds
+    # docs/examples and reads examples/*.json) plus the encoder tools.
+    REUSE_EXTRA=""
+    if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
+        REUSE_EXTRA="ffmpeg=$(ffmpeg -version 2>/dev/null | head -n 1);ffprobe=$(ffprobe -version 2>/dev/null | head -n 1)"
+    fi
+    if reuse_compute lane-media release "cargo build --release --locked; saiakera film examples/two-views.json; saiakera guide examples/two-views.json --sonido; saiakera sonido examples/two-views.json" "${REUSE_LIB_PATHS[@]}"; then
+        if reuse_hit lane-media; then
+            echo "REUSE-RESULT gate=lane-media state=hit key=$REUSE_KEY (prior PASS reused; media checks not executed)"
+            REUSE_EXTRA=""
+            t1=$(ahora_ns)
+            guarantee_result media PASS
+            gate_result lane-media "$frio" "$(segundos "$t0" "$t1")" PASS media
+            return 0
+        fi
+        echo "REUSE-RESULT gate=lane-media state=miss key=$REUSE_KEY (no stored PASS for this key; executing)"
+    fi
+    REUSE_EXTRA=""
     run_media_checks lane-media
     rc=$?
     t1=$(ahora_ns)
@@ -641,6 +1179,11 @@ lane_media() {
     [ "$rc" -eq 3 ] && resultado=NOT_RUN
     guarantee_result media "$resultado"
     gate_result lane-media "$frio" "$(segundos "$t0" "$t1")" "$resultado" media
+    if [ "$resultado" = PASS ]; then
+        reuse_store lane-media
+    else
+        reuse_forget lane-media
+    fi
     return "$rc"
 }
 
@@ -649,6 +1192,8 @@ lane_media() {
 # No render is executed and no media artifact is produced, so PASS
 # claims only that a hardware Vulkan device was probed present on
 # this host at this revision. Unprovable device = NOT_RUN exit 3.
+# SAI-106: gpu-capability never reuses. The probe IS the lane
+# (~1 s); a stored PASS would claim a device present without probing.
 lane_gpu_capability() {
     local frio=false t0 t1 rc resultado revision
     t0=$(ahora_ns)
@@ -810,6 +1355,9 @@ PYEOF
 # metrics; tracked files under spike/evidence/ are never rewritten
 # here, and spike/ logic is executed as-is, never edited. This
 # lane claims no media/encode guarantee (that is `media`).
+# SAI-106: gpu-render-parity never reuses. Live-device execution is
+# the guarantee; probe facts cannot exhaustively key live driver/
+# kernel state, and the warm lane is already ~2 s (SAI-105).
 lane_gpu_render_parity() {
     local frio=false t0 t1 ft0 ft1 revision spike_bin spike_manifest
     local rc_gpu rc_cpu rc_forced resultado forced_ok=false
@@ -904,6 +1452,9 @@ lane_gpu_render_parity() {
 # capability is missing). The alias never executed the Bevy spike
 # and still does not: render parity is certified only by
 # lane gpu-render-parity, whose verdict this alias never implies.
+# SAI-106: gpu-media alias never reuses. It is the union of the
+# media body and the capability probe; reusing it would need both
+# sub-keys and would still skip the probe that is its second half.
 lane_gpu_media() {
     local frio t0 t1 rc_media rc_gpu rc_final resultado media_resultado gpu_resultado
     frio=$(es_frio release)
@@ -950,7 +1501,7 @@ lane() {
 }
 
 uso() {
-    echo "Uso: $0 g0 | g1 [FILTRO...] | g2 | g3 | all | lane <default|parry|rapier|media|gpu-capability|gpu-render-parity|gpu-media>"
+    echo "Uso: $0 g0 | g1 [FILTRO...] | g2 | g3 | all | lane <default|parry|rapier|media|gpu-capability|gpu-render-parity|gpu-media> | impact [--base REV] | impact-check <class> [--base REV] | routed [--base REV]"
     echo "  g0  fmt --check + clippy -D warnings + suite debug (rápida)"
     echo "  g1  suite release filtrada (sin filtro: completa)"
     echo "  g2  suite release completa + regresión Puerto/F72"
@@ -959,6 +1510,8 @@ uso() {
     echo "  lane default|parry|rapier  SAI-099 feature lanes (exit 3 NOT_RUN when capability missing)"
     echo "  lane media|gpu-capability|gpu-render-parity  SAI-105 GPU guarantees (separate GUARANTEE-RESULT verdicts)"
     echo "  lane gpu-media  SAI-105 alias: media + gpu-capability only (never Bevy parity)"
+    echo "  impact|routed  SAI-106 impact class + routed lane selection (unknown = full coverage incl. g2)"
+    echo "  reuse  SAI-106 exact-key PASS reuse on g0/lane default|parry|rapier|media (SAIAKERA_GATE_REUSE=0 disables)"
 }
 
 main() {
@@ -969,6 +1522,9 @@ main() {
         g2) shift; g2 "$@" ;;
         g3) shift; g3 "$@" ;;
         lane) shift; lane "$@" ;;
+        impact) shift; cmd_impact "$@" ;;
+        impact-check) shift; cmd_impact_check "$@" ;;
+        routed) shift; cmd_routed "$@" ;;
         all)
             local rc=0
             g0 || rc=1

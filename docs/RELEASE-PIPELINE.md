@@ -84,6 +84,10 @@ scripts/verify-cinematic-academy.sh  academy certification gate (SAI-066 evidenc
 
 Pipeline stages: `preflight` (identity + tracked tree must be clean,
 so the candidate's embedded build revision is the packaged revision)
+→ `impact` (SAI-106: `./scripts/gates.sh impact-check` classifies the
+change set vs `SAIAKERA_IMPACT_BASE` and cross-checks an optional
+declared `SAIAKERA_IMPACT_CLASS`; mismatch fails here, before any
+lane or packaging stage — see the SAI-106 note below)
 → `gates` (`./scripts/gates.sh g2`: full locked release suite +
 Puerto/F72 regression; the release lane of the proportional levels)
 → `lane-parry` / `lane-rapier` / `lane-gpu-media` (SAI-099 optional
@@ -125,6 +129,7 @@ reusing the existing gates; it adds no tracker and no publish stage:
 | Stage | Mechanism reused | Verdict role |
 |---|---|---|
 | `preflight` | committed-revision check (as release) | refuses a dirty tracked tree |
+| `impact` (SAI-106) | `scripts/gates.sh impact-check` | classifies vs `SAIAKERA_IMPACT_BASE`; declared-class mismatch fails here |
 | `academy` | `scripts/verify-cinematic-academy.sh` | **required** certification |
 | `full-regression` | `scripts/gates.sh g2` | full locked release suite + Puerto/F72, recorded separately |
 | `g0-dev` | `scripts/gates.sh g0` | fmt/clippy/pure debug subset, recorded separately |
@@ -165,7 +170,22 @@ guarantees (SAI-099 semantics, per-guarantee lines added) and
 never implies the parity stage's evidence; requesting parity
 means requesting its real spike execution, and a missing device,
 toolchain or locked spike deps fail the stage via exit 3
-`NOT_RUN` before anything is packaged. Note on `g0-dev`: since
+`NOT_RUN` before anything is packaged.
+SAI-106 impact stages (both pipelines, same plan-time bridge
+pattern): `SAIAKERA_IMPACT_BASE=<rev>` selects the change set and
+`SAIAKERA_IMPACT_CLASS=<class>` optionally declares the expected
+class at plan time (`camera-only` also requests `lane-media`,
+`physics-engine` also requests `lane-parry` + `lane-rapier`,
+`unknown` requests every lane stage, `docs-only`/`packaging`
+request none). The always-run `impact` stage recomputes the class
+from git (`scripts/gates.sh impact-check`) and fails the pipeline
+on a declared/computed mismatch, before academy or packaging, so
+a stale declaration can never under-select silently. Routing
+selects task lanes only: the release `gates` stage (`g2`) and the
+certification stages are unconditional in every class, and lane
+evidence reuse (exact-key `PASS`, SAI-106 in
+[gates.md](gates.md)) never applies to `g2`. Neither impact
+variable gates publication. Note on `g0-dev`: since
 SAI-099 `g0`'s prongs are independent, so a fmt-drift `FAIL` still
 fails the stage but clippy/test verdicts remain visible in its
 output (historical run records below predate this and describe

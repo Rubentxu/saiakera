@@ -56,6 +56,16 @@
 //                       semantics plus SAI-105 per-guarantee lines);
 //                       render parity is certified only by the
 //                       gpu-render-parity lane, never by gpu-media.
+//   impact           -> scripts/gates.sh impact-check (SAI-106): an
+//                       always-run diagnostic/cross-check stage after
+//                       preflight. SAIAKERA_IMPACT_BASE selects the
+//                       change set; SAIAKERA_IMPACT_CLASS optionally
+//                       declares the expected class at plan time
+//                       (physics-engine also requests parry+rapier,
+//                       camera-only also lane media, unknown every
+//                       lane; docs-only/packaging none). A mismatch
+//                       fails this stage before academy. It never
+//                       removes academy/full-regression/g0-dev.
 // Deliberate non-stages, to avoid duplicate suites:
 //   g1 unfiltered would repeat the g2 test step exactly (docs/gates.md
 //   says prefer g2); the academy script's filtered --lib runs are the
@@ -102,14 +112,21 @@ pipeline {
     val laneMedia = env("SAIAKERA_LANE_MEDIA") ?: ""
     val laneGpuCapability = env("SAIAKERA_LANE_GPU_CAPABILITY") ?: ""
     val laneGpuParity = env("SAIAKERA_LANE_GPU_RENDER_PARITY") ?: ""
+    // SAI-106 declared impact class (plan-time pre-selection only;
+    // the impact stage below cross-checks it against git).
+    val impactClass = env("SAIAKERA_IMPACT_CLASS") ?: ""
+    val impactBase = env("SAIAKERA_IMPACT_BASE") ?: ""
+    val impactPhysics = impactClass == "physics-engine"
+    val impactCamera = impactClass == "camera-only"
+    val impactUnknown = impactClass == "unknown"
     // Normalized plan-time decisions ("1" or ""), OR-ed with the process
     // env in the lane shells (same pattern as the release pipeline).
-    val laneParryMode = if (laneParry == "1") "1" else ""
-    val laneRapierMode = if (laneRapier == "1") "1" else ""
+    val laneParryMode = if (laneParry == "1" || impactPhysics || impactUnknown) "1" else ""
+    val laneRapierMode = if (laneRapier == "1" || impactPhysics || impactUnknown) "1" else ""
     val laneGpuMediaMode = if (laneGpuMedia == "1") "1" else ""
-    val laneMediaMode = if (laneMedia == "1") "1" else ""
-    val laneGpuCapabilityMode = if (laneGpuCapability == "1") "1" else ""
-    val laneGpuParityMode = if (laneGpuParity == "1") "1" else ""
+    val laneMediaMode = if (laneMedia == "1" || impactCamera || impactUnknown) "1" else ""
+    val laneGpuCapabilityMode = if (laneGpuCapability == "1" || impactUnknown) "1" else ""
+    val laneGpuParityMode = if (laneGpuParity == "1" || impactUnknown) "1" else ""
     environment {
         env("SAIAKERA_LANE_PARRY", laneParryMode)
         env("SAIAKERA_LANE_RAPIER", laneRapierMode)
@@ -117,12 +134,25 @@ pipeline {
         env("SAIAKERA_LANE_MEDIA", laneMediaMode)
         env("SAIAKERA_LANE_GPU_CAPABILITY", laneGpuCapabilityMode)
         env("SAIAKERA_LANE_GPU_RENDER_PARITY", laneGpuParityMode)
+        env("SAIAKERA_IMPACT_CLASS", impactClass)
+        env("SAIAKERA_IMPACT_BASE", impactBase)
     }
     stages {
         stage("preflight") {
             steps {
                 sh("git rev-parse HEAD && git status --short && pipelinek version && command -v pipelinek")
                 sh("git diff --quiet HEAD && echo TRACKED-TREE-CLEAN || { echo TRACKED-TREE-DIRTY: a certification must attest a committed revision; >&2; exit 1; }")
+            }
+        }
+        stage("impact") {
+            steps {
+                // SAI-106: classify vs SAIAKERA_IMPACT_BASE (default
+                // origin/main) and cross-check the plan-time declared
+                // class; a mismatch fails here, before academy. An
+                // undeclared class is diagnostic only and never
+                // removes any certification stage.
+                val baseArg = if (impactBase.isNotBlank()) "--base $impactBase " else ""
+                sh("./scripts/gates.sh impact-check \"$impactClass\" $baseArg")
             }
         }
         stage("academy") {

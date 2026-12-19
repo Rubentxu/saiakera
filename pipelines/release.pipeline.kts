@@ -94,6 +94,21 @@
 // parity is requested only via SAIAKERA_LANE_GPU_RENDER_PARITY=1
 // and is never implied by the alias. No lane variable gates
 // publication.
+//
+// SAI-106 impact bridges (same mechanism): SAIAKERA_IMPACT_BASE
+// (a git revision, e.g. origin/main) selects the change set the
+// `impact` stage classifies via scripts/gates.sh impact-check;
+// SAIAKERA_IMPACT_CLASS optionally declares the expected class
+// (camera-only|physics-engine|docs-only|packaging|unknown) at
+// plan time. Declared physics-engine also requests the parry and
+// rapier lanes, camera-only also requests lane media, and declared
+// unknown requests every lane stage (conservative full coverage);
+// docs-only/packaging request none. The impact stage recomputes
+// the class from git and FAILS the pipeline on a mismatch, so a
+// plan-time declaration can never silently under-select. The
+// `gates` stage (g2) below is untouched and unconditional in
+// every class: impact routing selects task lanes, never the
+// release authority. Neither impact variable gates publication.
 pipeline {
     val publishMode = env("SAIAKERA_PUBLISH") ?: ""
     val targetTriple = env("SAIAKERA_TARGET") ?: ""
@@ -107,17 +122,24 @@ pipeline {
     val laneGpuParity = env("SAIAKERA_LANE_GPU_RENDER_PARITY") ?: ""
     val laneRapierRequested = (env("SAIAKERA_LANE_RAPIER") == "1") ||
         profileSelection == "physics" || profileSelection == "both"
+    // SAI-106 declared impact class (plan-time pre-selection only;
+    // the impact stage below cross-checks it against git).
+    val impactClass = env("SAIAKERA_IMPACT_CLASS") ?: ""
+    val impactBase = env("SAIAKERA_IMPACT_BASE") ?: ""
+    val impactPhysics = impactClass == "physics-engine"
+    val impactCamera = impactClass == "camera-only"
+    val impactUnknown = impactClass == "unknown"
     // Normalized plan-time decisions ("1" or ""): the lane stage shells
     // OR this literal with the process env, because the rapier lane can
     // be auto-requested by the physics profile without the operator
     // setting SAIAKERA_LANE_RAPIER in the process env (sh inherits the
     // process env; whenEnvPresent reads the map below).
-    val laneParryMode = if (laneParry == "1") "1" else ""
-    val laneRapierMode = if (laneRapierRequested) "1" else ""
+    val laneParryMode = if (laneParry == "1" || impactPhysics || impactUnknown) "1" else ""
+    val laneRapierMode = if (laneRapierRequested || impactPhysics || impactUnknown) "1" else ""
     val laneGpuMediaMode = if (laneGpuMedia == "1") "1" else ""
-    val laneMediaMode = if (laneMedia == "1") "1" else ""
-    val laneGpuCapabilityMode = if (laneGpuCapability == "1") "1" else ""
-    val laneGpuParityMode = if (laneGpuParity == "1") "1" else ""
+    val laneMediaMode = if (laneMedia == "1" || impactCamera || impactUnknown) "1" else ""
+    val laneGpuCapabilityMode = if (laneGpuCapability == "1" || impactUnknown) "1" else ""
+    val laneGpuParityMode = if (laneGpuParity == "1" || impactUnknown) "1" else ""
     environment {
         env("SAIAKERA_PUBLISH", publishMode)
         env("SAIAKERA_TARGET", targetTriple)
@@ -130,12 +152,25 @@ pipeline {
         env("SAIAKERA_LANE_MEDIA", laneMediaMode)
         env("SAIAKERA_LANE_GPU_CAPABILITY", laneGpuCapabilityMode)
         env("SAIAKERA_LANE_GPU_RENDER_PARITY", laneGpuParityMode)
+        env("SAIAKERA_IMPACT_CLASS", impactClass)
+        env("SAIAKERA_IMPACT_BASE", impactBase)
     }
     stages {
         stage("preflight") {
             steps {
                 sh("git rev-parse HEAD && git status --short && pipelinek version && command -v pipelinek")
                 sh("git diff --quiet HEAD && echo TRACKED-TREE-CLEAN || { echo TRACKED-TREE-DIRTY: a release candidate must build from a committed revision; >&2; exit 1; }")
+            }
+        }
+        stage("impact") {
+            steps {
+                // SAI-106: classify vs SAIAKERA_IMPACT_BASE (default
+                // origin/main) and cross-check the plan-time declared
+                // class; a mismatch fails here, before any lane or
+                // packaging stage can under-select. Undeclared class
+                // is diagnostic only. Never removes the g2 stage.
+                val baseArg = if (impactBase.isNotBlank()) "--base $impactBase " else ""
+                sh("./scripts/gates.sh impact-check \"$impactClass\" $baseArg")
             }
         }
         stage("gates") {

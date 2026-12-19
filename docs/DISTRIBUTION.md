@@ -334,6 +334,20 @@ the lanes as opt-in stages
 rapier also runs for the physics profile) — see
 [RELEASE-PIPELINE.md](RELEASE-PIPELINE.md).
 
+Since SAI-106, task-level lanes (`g0`, `default`, `parry`, `rapier`,
+`media`) may reuse an exact-key prior `PASS` keyed by the existing
+revision/lockfile/semantic-version/file digests (gate-side records
+under the gitignored target dir; `FAIL`/`NOT_RUN` never reuse, any
+missing key component executes), and `scripts/gates.sh impact|routed`
+routes task runs by change class (`camera-only` / `physics-engine` /
+`docs-only` / `packaging` / `unknown` = full coverage). Distribution
+verification is unaffected: the release pipeline's `g2` stage and
+the package/manifest/clean-consumer stages always execute for a
+candidate, in every impact class — reuse and routing select task
+evidence, never the release authority. Key tables, measured
+savings and the coverage accounting: [gates.md](gates.md) (SAI-106
+section).
+
 ## Verified candidate, SAI-054 (local, unpublished; historical)
 
 Built at revision `f91cbba312d405c2bfb0b12a628713bcee05a6fd`

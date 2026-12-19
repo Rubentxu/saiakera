@@ -1,4 +1,4 @@
-# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099; separate GPU guarantees in SAI-105)
+# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099; separate GPU guarantees in SAI-105; evidence reuse and impact routing in SAI-106)
 
 Reproducible mechanism: [`scripts/gates.sh`](../scripts/gates.sh).
 Each gate prints `STEP-RESULT`/`GATE-RESULT` lines with `cold`,
@@ -14,10 +14,15 @@ in the step's `duration_s`).
 Since SAI-099, `g0` and the `lane` commands additionally print one
 `SELECTED gate=… filter=… count=…` line per filter (plus a
 `SELECTED-RESULT` timing for the `--list` compile): a filter matching
-zero tests fails the gate instead of passing vacuously. No gate result
-is ever reused from a cache file — every invocation runs its commands;
-cargo's own fingerprint freshness may skip recompiling unchanged
-inputs, but script verdicts are never read back.
+zero tests fails the gate instead of passing vacuously. Since
+SAI-106 the reusable lanes (`g0`, `lane default`, `lane parry`,
+`lane rapier`, `lane media`) may reuse a prior `PASS` record keyed by
+the lane's exact inputs (see the SAI-106 section below); every other
+entrypoint — `g1`, `g2`, `g3`, `all` and the `gpu-capability` /
+`gpu-render-parity` / `gpu-media` lanes — always executes, and a
+`FAIL`/`NOT_RUN` is never stored or reused. Cargo's own fingerprint
+freshness may still skip recompiling unchanged inputs on an executed
+lane.
 Since SAI-105 the GPU lanes print one `GUARANTEE-RESULT guarantee=…
 result=…` line per guarantee in scope and carry a `guarantee=…` field
 on `GATE-RESULT`: a verdict line never claims more than the guarantee
@@ -473,6 +478,198 @@ the pre-existing fmt prong only (clippy `PASS`, all 16 filters
 `SELECTED` > 0, lib 263 passed / 16 ignored) — SAI-099 behaviour
 unchanged. No product source changed (`src/`, manifests and
 lockfiles untouched; the lanes only execute their commands).
+
+## Evidence reuse and impact routing (SAI-106, 2026-12-19)
+
+### Reuse keys: existing digests only, fail-closed
+
+A reusable lane first computes a key manifest (under `target/.gates-tmp-*`,
+then hashed) and looks for `target/.gates-reuse/<lane>-<key>.record`
+containing exactly that key and `result=PASS`. Only `PASS` is ever
+stored (atomic rename); a `FAIL` deletes any record for the key.
+`SAIAKERA_GATE_REUSE=0` (or any other value) disables reuse and the
+lane executes. Any unavailable component — no git revision, missing
+`git`/`rustc`/`cargo`/`sha256sum`, a missing SAI-047 semantic
+constant, an unreadable input file — prints
+`REUSE-RESULT state=unavailable` and executes normally. Records live
+in the gitignored target dir and die with it; no product evidence
+format is created (the certification/`bytes-manifest` schemas are
+unchanged and are not written by gates).
+
+Key components, all reusing digests the project already records: the
+gate-side manifest schema line (`saiakera.gate-reuse-key.v1`), lane,
+profile and the exact command string (features + filters), the git
+`HEAD` revision (the same `build_revision` recorded in `VERSION.json`
+and in `saiakera.certification-evidence.v1` manifests), `rustc -vV`,
+`cargo --version`, `uname -srm`, the four SAI-047 semantic-version
+constants that `build_provenance()` reports
+(`DOCUMENT_REVISION_VERSION`, `MEASURER_SEMANTIC_VERSION`,
+`EVALUATOR_SEMANTIC_VERSION`, `RENDERER_SEMANTIC_VERSION`), SHA-256 of
+`Cargo.lock`/`Cargo.toml`/`build.rs`/`scripts/gates.sh`, any
+`rust-toolchain*`/`.cargo/config*` file present, per-lane extras, and
+per-file SHA-256 lines (the same digest style as the bytes-manifest
+and certification artifact digests) over the lane's input paths.
+`build_provenance().source_fingerprint` is deliberately **not** the
+key: it covers only `scene.rs`/`planner.rs`/`film.rs` and its own
+documentation states it never invalidates anything, so keying a lane
+on it alone would reuse across changes it cannot see. The per-document
+SAI-047 fingerprints (document revision, geometry, evaluation,
+render) are runtime outputs of executing the binary on a document,
+so the gate instead hashes the input documents' bytes — any byte
+change misses (a canonical-equivalent reformat also misses; safe),
+and no product code changes. Keying a stored lane record on a
+*future* product manifest field remains a separate seam, not
+implemented here.
+
+Per-lane input enumeration (everything the outcome can depend on):
+
+| Lane | Key inputs beyond the common components | Reuse? |
+|---|---|---|
+| `g0` | `src tests examples fixtures docs/examples standard` (`tests/` because clippy `--all-targets` + fmt cover it); extras `rustfmt --version`, `cargo clippy --version`; cmd = fmt + clippy + pure-subset filters | yes, PASS only |
+| `lane default` | `src examples fixtures docs/examples standard tests/fixtures` (the `--lib` sources plus everything they embed/read: `examples/*.json` via `include_str!`, `docs/examples/**` embedded by `src/academy.rs`, `tests/fixtures` by `src/budget.rs`); cmd = pure-subset filters | yes, PASS only |
+| `lane parry` | same paths as `default`; cmd carries `--features parry-backend` + run/marker filters; capability probe still runs before any hit, so a now-missing dependency reports `NOT_RUN` | yes, PASS only |
+| `lane rapier` | same paths as `default`; cmd carries `--features rapier-backend` + filters; probe first, as above | yes, PASS only |
+| `lane media` | same paths as `default` (the release binary embeds `docs/examples` and reads `examples/*.json`); extras = first lines of `ffmpeg -version` / `ffprobe -version` (attempted only when both exist, so missing tools still reach the `NOT_RUN` path with a different, never-stored key) | yes, PASS only |
+| `g1` | caller-supplied filters are the task surface; unfiltered `g1` repeats `g2` | **no** |
+| `g2` / `all` | release authority (SAI-099 `g2`-equivalent): full suite + Puerto regression execute on every invocation | **no** |
+| `g3` | release multimedia variant; `lane media` is its reusable task-level form | **no** |
+| `lane gpu-capability` | the probe *is* the lane (~1 s measured); a stored PASS would claim a device present without probing | **no** |
+| `lane gpu-render-parity` | live-device execution is the guarantee; probe facts cannot exhaustively key live driver/kernel state, and the warm lane is already ~2 s (SAI-105) | **no** |
+| `lane gpu-media` | union of the media body and the capability probe; reusing it would need both sub-keys and would still skip the probe that is its second half | **no** |
+
+On a hit the lane prints `REUSE-RESULT gate=… state=hit` and its
+normal `GATE-RESULT … result=PASS` (with `duration_s` = key
+computation + lookup, no `TEST-RESULT`: nothing executed, and the
+line says so). The selection guard is not re-run on a hit: it passed
+when the stored PASS was earned on byte-identical inputs (filters are
+in the key). Executed runs are unchanged in output shape.
+
+### Impact routing
+
+`scripts/gates.sh impact [--base REV]` classifies the changed paths
+(`git diff --name-only --no-renames <base>` plus untracked files;
+base = `--base`, else `SAIAKERA_IMPACT_BASE`, else `origin/main`,
+else `HEAD^`) and prints `IMPACT-RESULT class=… lanes=…`.
+`routed [--base REV]` runs only the selected lanes (all of them even
+after a `FAIL`; `FAIL` dominates `NOT_RUN`) and prints a
+`ROUTED-RESULT … scope=impact-subset` line — a routed `PASS` is a
+subset verdict, never a release verdict. A change set is a named
+class only when **every** changed path is eligible for it; anything
+mixed, empty, unclassifiable or un-diffable is `unknown`.
+
+| Class | Eligible paths (every path must match) | Routed lanes |
+|---|---|---|
+| `docs-only` | `*.md`, `LICENSE*`, `docs/**` — except `docs/examples/**`, which the binary embeds (`src/academy.rs`) and is therefore `unknown` | none |
+| `camera-only` | `examples/camera.json`, `docs/examples/action-cinema/procedural/catalog-folder/cameras/*.json` (camera declarations only; the SAI-089 bake discipline — a camera never enters a bake input digest — is the product analogue) | `lane default`, `lane media` |
+| `physics-engine` | `src/motion/**` | `lane default`, `lane parry`, `lane rapier` |
+| `packaging` | `pipelines/*.kts`, `scripts/package-release.sh`, `scripts/publish-release.sh`, `scripts/release-bytes-manifest.py`, `scripts/release-pipeline.sh` | none (packaging is verified by the release pipeline's package/manifest/verify stages, not by a gate lane) |
+| `unknown` | everything else, incl. `Cargo.toml`/`Cargo.lock`, `scripts/gates.sh`, mixed sets, empty diffs, any git/base failure | `g0`, `g2`, `lane parry`, `lane rapier`, `lane media`, `lane gpu-capability`, `lane gpu-render-parity` (full coverage; `lane default`'s subset is inside `g0`) |
+
+In both PipelineK pipelines an always-run `impact` stage (after
+`preflight`) calls `scripts/gates.sh impact-check <declared>`,
+cross-checking an optional plan-time `SAIAKERA_IMPACT_CLASS`
+declaration (`SAIAKERA_IMPACT_BASE` selects the base) against the
+computed class and failing on mismatch — so plan-time lane
+pre-selection (physics-engine ⇒ parry+rapier, camera-only ⇒ media,
+unknown ⇒ every lane stage) can never silently under-select. The
+release pipeline's `gates` stage remains the unconditional `g2` in
+every class; certification stages are likewise never removed.
+See [RELEASE-PIPELINE.md](RELEASE-PIPELINE.md).
+
+### Measured savings, probes and coverage accounting (SAI-106 session)
+
+Method: base `99b0f4c`, this worktree's `target/` only
+(`CARGO_TARGET_DIR=$PWD/target`). Cold = `rm -rf target` first;
+warm = immediate rerun. "Before" for reuse is the same lane forced
+with `SAIAKERA_GATE_REUSE=0` on the warm target (identical executed
+assertions); "after" is the exact-key hit. Durations are the
+script's `duration_s` clock. First executions after a probe file
+touch pay cargo rebuilds (the SAI-099 `build.rs` re-run effect);
+the comparable execution figures are the `TEST-RESULT exec_s`
+values quoted alongside.
+
+| Lane / run | Cold (execute) | Warm execute (`REUSE=0`) | Warm reuse hit |
+|---|---|---|---|
+| `lane default` | 94.94 s PASS (list 84.72, exec 9.81; 266 passed) | 10.17 s (list 0.13, exec 9.84) | **0.20–0.21 s** |
+| `lane parry` | 94.71 s PASS first feature compile (list 94.05, exec 0.01; 19 passed) | ~0.47 s (exec 0.01) | **0.27–0.31 s** |
+| `lane rapier` | 105.12 s PASS first feature compile (list 92.00, exec 12.49; 66 passed) | 13.02 s (list 0.14, exec 12.58) | **0.28 s** |
+| `lane media` | 83.05 s PASS release-cold (build 75.72, guide 5.57) | ~7–8 s warm guide-dominated (SAI-105 warm `gpu-media` 7.06 s) | **0.81 s** (includes `ffmpeg`/`ffprobe -version` probes) |
+| `g0` | — (see below) | FAIL on the pre-existing fmt prong; clippy/tests PASS (exec 9.20) | never stored while fmt fails |
+
+Selection-guard (`--list`) overhead, audited as requested before
+extending the guard: warm `SELECTED-RESULT` is 0.12–0.13 s
+(`lane default`, three forced runs), 0.14 s (rapier), 0.27 s (g0) —
+under 2% of the warm executed lanes. Cold, the same `--list` pays
+the test-harness compile: 84.72 s in this session's cold
+`lane default` (SAI-099 measured 46.35 s for the g0 list on the
+then-tree; the machine was shared, so cold compile varies widely).
+A reuse hit skips `--list` entirely (0.20–0.31 s total, hashing
+included). No further guard widening was added: the existing
+per-filter zero-selection guard already covers every routed lane,
+and impact-check mismatch is the only new refusal.
+
+Impact-routed runs (probes against an ephemeral base commit of the
+implementation tree, so each probe diff is exactly one class):
+
+| Class probe | Routed wall | Executed | Skipped vs full |
+|---|---|---|---|
+| docs-only (scratch `docs/*.md`) | 0.17 s | nothing (`ROUTED-SKIP lanes=none`) | all lanes incl. `g2` |
+| packaging (comment in `pipelines/release.pipeline.kts`) | 0.11 s | nothing (`ROUTED-SKIP lanes=none`) | all lanes incl. `g2` |
+| camera-only (`examples/camera.json` byte added) | 109.02 s first-after-touch (default 62.57 incl. rebuild, media 46.42 incl. release rebuild; exec 10.05 + guide 7.73) | `lane default`, `lane media` (both key-miss → execute) | `g0` fmt/clippy, `g2`, parry, rapier, GPU lanes |
+| physics-engine (orphan file under `src/motion/physics/`) | 192.41 s first-after-touch (three feature rebuilds; exec 14.10 + 0.01 + 15.34) | `lane default`, `lane parry`, `lane rapier` (all key-miss → execute) | `g0`, `g2`, media, GPU lanes |
+| mixed camera+docs, empty diff, no-git | classification only | `class=unknown` (full lane set declared) | nothing |
+
+Full-release proof (coverage preserved): `g2` executed unchanged
+this session — **241.10 s PASS, zero `REUSE` lines**, 738 passed +
+1 ignored across all targets (lib 555/1, bin 93, plus the 19
+integration targets) + Puerto/F72 regression; the test step's
+209.52 s includes recompiles after the session's probes (pure
+execution ≈81 s by `exec_s`). The same executed assertion set is
+what the release pipeline's unconditional `g2` stage runs after
+SAI-106; reuse never substitutes for it.
+
+Coverage accounting (executed assertions; reused = exact-key PASS
+only, never for `g2`):
+
+| Check | Full (`unknown`/release) | docs-only | packaging | camera-only | physics-engine |
+|---|---|---|---|---|---|
+| `g0` fmt+clippy+pure subset (266) | executed | not run (subset) | not run (subset) | not run (subset) | not run (subset) |
+| `g2` full suite (738) + Puerto/F72 | executed (authority) | not run (subset; release pipeline still runs it) | not run (subset; release pipeline still runs it) | not run (subset) | not run (subset) |
+| `lane default` (266) | inside `g0` | reused if key matches, else executed | reused/executed | executed (camera doc in key) | executed (source in key) |
+| `lane parry` (19) | executed | reused/executed | reused/executed | not run | executed |
+| `lane rapier` (66) | executed | reused/executed | reused/executed | not run | executed |
+| `lane media` (guide 120 frames/WAV) | executed | reused/executed | reused/executed | executed | not run |
+| `lane gpu-capability` | executed (probe) | not run | not run | not run | not run |
+| `lane gpu-render-parity` | executed (live spike) | not run | not run | not run | not run |
+
+Negative/invalidation probes (all against throwaway copies or
+reverted touches; committed tree untouched by probes): a
+typo-filter copy of `gates.sh` FAILed twice (`SELECTED count=0`,
+`state=miss` both times — FAIL is never reused) and `g0` at this
+base executed twice (fmt `FAIL`, clippy/tests `PASS`, totals
+68.16 s then 12.22 s warm) with no record stored; `lane media`
+with ffmpeg/ffprobe removed from `PATH` reported `NOT_RUN` twice
+(miss with the ffmpeg-less key, never stored); `lane parry` with
+git removed from `PATH` printed `state=unavailable
+reason=missing-tool:git` and executed `PASS` (19 passed);
+`SAIAKERA_GATE_REUSE=bogus` printed `state=unavailable
+reason=reuse-invalid` and executed; `impact-check docs-only`
+against the mixed implementation change set exited 1 (declared ≠
+computed `unknown`); reverting `examples/camera.json` restored
+the prior key exactly (content-keyed, not mtime-keyed), and editing
+`docs/gates.md` itself left `lane default` on a hit (0.18 s — docs
+are not a `--lib` input). Routed
+`unknown` end-to-end execution and `lane gpu-render-parity` were
+**not executed** in this session (the parity lane's spike build is
+run-only and unchanged since SAI-105; its warm cost is ~2 s there);
+their classification/routing is proven above and their code paths
+are untouched.
+
+Proposals measured against, not relaxed: SAI-099's warm budgets
+(`g0` <30 s) and SAI-050's (15 s) still describe executed runs —
+reuse hits (0.2–0.8 s) are a different, explicitly-labelled mode
+(`REUSE-RESULT state=hit`, no `TEST-RESULT`), never silently
+counted as executions.
 
 ## Dependency audit (SAI-050)
 
