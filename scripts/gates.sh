@@ -57,13 +57,15 @@
 # lanes always execute (see docs/gates.md for the per-lane key table
 # and the reasons). Disable with SAIAKERA_GATE_REUSE=0.
 #
-# SAI-106 impact routing:
+# SAI-106 impact routing, corrected in SAI-111:
 #   ./scripts/gates.sh impact [--base REV]
 #                                      Classify the changed paths vs REV
 #                                      (default: SAIAKERA_IMPACT_BASE,
 #                                      else origin/main, else HEAD^) as
 #                                      camera-only / physics-engine /
-#                                      docs-only / packaging / unknown.
+#                                      motion-contract / render-resolution /
+#                                      certification / packaging /
+#                                      docs-only / unknown.
 #                                      Prints an IMPACT-RESULT line with
 #                                      the routed lane set; never fails.
 #   ./scripts/gates.sh routed [--base REV]
@@ -73,6 +75,20 @@
 #                                      impact-subset verdict, never a
 #                                      release verdict: the release
 #                                      pipelines always run g2 as-is.
+#                                      SAI-111 correction: SAI-106 sent
+#                                      every src/motion/** change to the
+#                                      physics lanes only and every
+#                                      pipelines/*.kts change to none.
+#                                      Rig/bake/transition/clip/ik public
+#                                      contracts feed pose resolution and
+#                                      the SAI-091 spike parity subject,
+#                                      so they now also route
+#                                      gpu-render-parity, and the
+#                                      certification pipeline / gate
+#                                      definitions are a class of their
+#                                      own, distinct from publication.
+#                                      See impact_path_class below and
+#                                      docs/gates.md (SAI-111 section).
 #
 # Cada paso y cada gate imprimen una línea STEP-RESULT / GATE-RESULT con
 # cold=true|false (sin artefactos del perfil en $CARGO_TARGET_DIR antes de
@@ -522,22 +538,50 @@ reuse_forget() {
     rm -f "$REUSE_DIR/$1-$REUSE_KEY.record"
 }
 
-# --- SAI-106: impact classification --------------------------------------
+# --- SAI-106: impact classification (map corrected in SAI-111) -----------
 # Path-level classes; a change set is only the named class when EVERY
 # changed path is eligible for it, otherwise unknown (full coverage).
 # Eligibility is deliberately narrow: cargo manifests, gate logic and
 # embedded example trees are unknown, never guessed into a class.
+# SAI-111 guarantees by construction (path-only classification):
+# - physics-engine is only the solver backends behind contracts defined
+#   elsewhere (Rapier stepping in physics/rapier_backend.rs, whose public
+#   types live in physics/mod.rs; the Parry dispatcher in
+#   contact/parry_backend.rs, which must answer the PairReport contract
+#   defined in contact/mod.rs) plus their test modules. New files under
+#   physics/ or contact/ fall to unknown, never into this class.
+# - motion-contract is every public pose/track contract: rig FK, ik
+#   solutions, clip sampling, the MotionTrack format/seal and digests
+#   in bake, transition stitching through the bake seam, and the
+#   physics/contact contract files (mod.rs: configs, descriptors,
+#   collider/query types feeding bake input digests). The spike parity
+#   subject consumes rig worlds, clip fixtures and bake ResolvedFrames
+#   directly, so this class also routes gpu-render-parity; media is
+#   excluded on purpose (see impact_lanes_for).
+# - render-resolution is renderer-adjacent resolution (lab, render,
+#   modules assembly/resolve) and the spike contract surface; it is
+#   never lanes=none. The product modules owner (SAI-108) and the bake
+#   owner (SAI-109) therefore land in routed classes by construction.
+# - certification (certification pipeline, gate definitions in this
+#   script, the academy gate script, the shared pipeline runner)
+#   routes the full lane set: a definition change can invalidate the
+#   meaning of any single lane, so no subset verdict is sound.
+# - packaging is publication only (release pipeline, package/publish
+#   scripts); the release pipeline still runs g2 unconditionally.
 IMPACT_CLASS=unknown
 IMPACT_BASE=""
 IMPACT_LANES=""
 IMPACT_DETAIL=""
 IMPACT_PATHS_FILE=""
 
-impact_path_class() { # path -> docs-only|camera-only|physics-engine|packaging|unknown
+impact_path_class() { # path -> docs-only|camera-only|physics-engine|motion-contract|render-resolution|certification|packaging|unknown
     case "$1" in
         examples/camera.json | docs/examples/action-cinema/procedural/catalog-folder/cameras/*.json) echo camera-only ;;
-        src/motion/*) echo physics-engine ;;
-        pipelines/*.kts | scripts/package-release.sh | scripts/publish-release.sh | scripts/release-bytes-manifest.py | scripts/release-pipeline.sh) echo packaging ;;
+        src/motion/physics/rapier_backend.rs | src/motion/physics/tests.rs | src/motion/contact/parry_backend.rs | src/motion/contact/tests.rs) echo physics-engine ;;
+        src/motion/rig/* | src/motion/ik/* | src/motion/clip/* | src/motion/bake/* | src/motion/transition/* | src/motion/physics/mod.rs | src/motion/contact/mod.rs | src/motion/mod.rs) echo motion-contract ;;
+        src/lab.rs | src/render.rs | src/modules.rs | src/modules/* | spike/src/* | spike/Cargo.toml) echo render-resolution ;;
+        pipelines/certification.pipeline.kts | scripts/gates.sh | scripts/verify-cinematic-academy.sh | scripts/release-pipeline.sh) echo certification ;;
+        pipelines/release.pipeline.kts | scripts/package-release.sh | scripts/publish-release.sh | scripts/release-bytes-manifest.py) echo packaging ;;
         docs/examples/*) echo unknown ;;
         *.md | LICENSE | LICENSE-*) echo docs-only ;;
         docs/*) echo docs-only ;;
@@ -546,10 +590,24 @@ impact_path_class() { # path -> docs-only|camera-only|physics-engine|packaging|u
 }
 
 impact_lanes_for() { # class -> routed lane set (csv)
+    # SAI-111 lane justification (see docs/gates.md): motion-contract
+    # includes gpu-render-parity because the spike resolved subject is
+    # built from rig FK worlds, clip sampling and bake replay frames,
+    # and excludes media because the media fixture path (film/guide/
+    # sonido over examples/two-views.json) imports no motion contract:
+    # its artifacts cannot change with pose/track bytes, while the
+    # release-binary compile it adds is already covered by the default
+    # --lib build (lab included) and the spike build. gpu-capability
+    # is not listed separately: the parity lane probes the device
+    # itself before rendering. render-resolution always routes the
+    # rendering lanes (media + parity), never none.
     case "$1" in
         docs-only | packaging) echo none ;;
         camera-only) echo default,media ;;
         physics-engine) echo default,parry,rapier ;;
+        motion-contract) echo default,parry,rapier,gpu-render-parity ;;
+        render-resolution) echo default,media,gpu-render-parity ;;
+        certification) echo g0,g2,parry,rapier,media,gpu-capability,gpu-render-parity ;;
         *) echo g0,g2,parry,rapier,media,gpu-capability,gpu-render-parity ;;
     esac
 }
@@ -668,9 +726,9 @@ cmd_impact() {
 cmd_impact_check() {
     local declared=${1:-}
     case "$declared" in
-        "" | camera-only | physics-engine | docs-only | packaging | unknown) ;;
+        "" | camera-only | physics-engine | motion-contract | render-resolution | certification | docs-only | packaging | unknown) ;;
         *)
-            echo "FALLO impact-check: invalid declared class '$declared' (camera-only|physics-engine|docs-only|packaging|unknown)" >&2
+            echo "FALLO impact-check: invalid declared class '$declared' (camera-only|physics-engine|motion-contract|render-resolution|certification|docs-only|packaging|unknown)" >&2
             return 1
             ;;
     esac
@@ -739,6 +797,66 @@ cmd_routed() {
             [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
             rc_one=0
             lane_rapier || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            ;;
+        motion-contract)
+            lane_default || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_parry || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_rapier || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_gpu_render_parity || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            ;;
+        render-resolution)
+            lane_default || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_media || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_gpu_render_parity || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            ;;
+        certification)
+            release_gate=executed
+            g0 || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            g2 || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_parry || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_rapier || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_media || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_gpu_capability || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+            rc_one=0
+            lane_gpu_render_parity || rc_one=$?
             [ "$rc_one" -eq 1 ] && rc_final=1
             [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
             ;;
@@ -1510,7 +1628,7 @@ uso() {
     echo "  lane default|parry|rapier  SAI-099 feature lanes (exit 3 NOT_RUN when capability missing)"
     echo "  lane media|gpu-capability|gpu-render-parity  SAI-105 GPU guarantees (separate GUARANTEE-RESULT verdicts)"
     echo "  lane gpu-media  SAI-105 alias: media + gpu-capability only (never Bevy parity)"
-    echo "  impact|routed  SAI-106 impact class + routed lane selection (unknown = full coverage incl. g2)"
+    echo "  impact|routed  SAI-106/111 impact class + routed lane selection (unknown = full coverage incl. g2)"
     echo "  reuse  SAI-106 exact-key PASS reuse on g0/lane default|parry|rapier|media (SAIAKERA_GATE_REUSE=0 disables)"
 }
 

@@ -95,15 +95,19 @@
 // and is never implied by the alias. No lane variable gates
 // publication.
 //
-// SAI-106 impact bridges (same mechanism): SAIAKERA_IMPACT_BASE
-// (a git revision, e.g. origin/main) selects the change set the
-// `impact` stage classifies via scripts/gates.sh impact-check;
-// SAIAKERA_IMPACT_CLASS optionally declares the expected class
-// (camera-only|physics-engine|docs-only|packaging|unknown) at
-// plan time. Declared physics-engine also requests the parry and
-// rapier lanes, camera-only also requests lane media, and declared
-// unknown requests every lane stage (conservative full coverage);
-// docs-only/packaging request none. The impact stage recomputes
+// SAI-106 impact bridges (same mechanism; class map corrected in
+// SAI-111): SAIAKERA_IMPACT_BASE (a git revision, e.g. origin/main)
+// selects the change set the `impact` stage classifies via
+// scripts/gates.sh impact-check; SAIAKERA_IMPACT_CLASS optionally
+// declares the expected class (camera-only|physics-engine|
+// motion-contract|render-resolution|certification|docs-only|
+// packaging|unknown) at plan time. Declared physics-engine also
+// requests the parry and rapier lanes, motion-contract also
+// parry+rapier+gpu-render-parity, render-resolution also
+// media+gpu-render-parity, camera-only also requests lane media,
+// and declared certification/unknown request every lane stage
+// (conservative full coverage); docs-only/packaging request none.
+// The impact stage recomputes
 // the class from git and FAILS the pipeline on a mismatch, so a
 // plan-time declaration can never silently under-select. The
 // `gates` stage (g2) below is untouched and unconditional in
@@ -129,17 +133,23 @@ pipeline {
     val impactPhysics = impactClass == "physics-engine"
     val impactCamera = impactClass == "camera-only"
     val impactUnknown = impactClass == "unknown"
+    // SAI-111 corrected classes: motion-contract pose/track contracts
+    // also request the spike parity lane; render-resolution also
+    // requests media + parity; certification requests every lane.
+    val impactMotionContract = impactClass == "motion-contract"
+    val impactRender = impactClass == "render-resolution"
+    val impactCertification = impactClass == "certification"
     // Normalized plan-time decisions ("1" or ""): the lane stage shells
     // OR this literal with the process env, because the rapier lane can
     // be auto-requested by the physics profile without the operator
     // setting SAIAKERA_LANE_RAPIER in the process env (sh inherits the
     // process env; whenEnvPresent reads the map below).
-    val laneParryMode = if (laneParry == "1" || impactPhysics || impactUnknown) "1" else ""
-    val laneRapierMode = if (laneRapierRequested || impactPhysics || impactUnknown) "1" else ""
+    val laneParryMode = if (laneParry == "1" || impactPhysics || impactMotionContract || impactUnknown || impactCertification) "1" else ""
+    val laneRapierMode = if (laneRapierRequested || impactPhysics || impactMotionContract || impactUnknown || impactCertification) "1" else ""
     val laneGpuMediaMode = if (laneGpuMedia == "1") "1" else ""
-    val laneMediaMode = if (laneMedia == "1" || impactCamera || impactUnknown) "1" else ""
-    val laneGpuCapabilityMode = if (laneGpuCapability == "1" || impactUnknown) "1" else ""
-    val laneGpuParityMode = if (laneGpuParity == "1" || impactUnknown) "1" else ""
+    val laneMediaMode = if (laneMedia == "1" || impactCamera || impactRender || impactUnknown || impactCertification) "1" else ""
+    val laneGpuCapabilityMode = if (laneGpuCapability == "1" || impactUnknown || impactCertification) "1" else ""
+    val laneGpuParityMode = if (laneGpuParity == "1" || impactMotionContract || impactRender || impactUnknown || impactCertification) "1" else ""
     environment {
         env("SAIAKERA_PUBLISH", publishMode)
         env("SAIAKERA_TARGET", targetTriple)
