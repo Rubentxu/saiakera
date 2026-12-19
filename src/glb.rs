@@ -13,6 +13,18 @@
 //! skinned primitives and any exceeded budget (geometry or clip). Nothing is ever
 //! downloaded: the only input is a local file read by the caller or bytes already in memory.
 //!
+//! SAI-081 adds, behind the off-by-default `glb-interop` feature and with
+//! no new dependency, the optional complement: canonical import into
+//! SAI-069 meshes (`import_canonical`), deterministic export of canonical
+//! and resolved procedural parts with a digest manifest
+//! (`export_glb_parts`/`export_resolved_asset`), traversal-safe local
+//! loading under a pack base (`load_glb_under`) and per-file
+//! license/digest pack provenance (`validate_pack`/`verify_pack_bytes`).
+//! WYRIWYG limits: export is static and opaque only (no skinning,
+//! animation or morphs are emitted); geometry round-trips exactly
+//! (binary f32/u32) while placements round-trip up to f32 rounding;
+//! sheared or mirrored placements are refused instead of approximated.
+//!
 //! The budget applies in two stages, before measuring: first a pass over the GLB header
 //! and the declared JSON (primitive, vertex and triangle counts, external references) and
 //! then, with the document parsed, a check of what was actually read. A rejected resource
@@ -243,7 +255,13 @@ struct ClipData {
 struct PrimitiveData {
     mesh_node: usize,
     skin: Option<usize>,
+    /// Deterministic label: mesh name, else node name, else `primitive-<ordinal>` (SAI-081).
+    label: String,
     positions: Vec<Vec3>,
+    /// Declared normals, when the primitive carries them (SAI-081); empty otherwise.
+    normals: Vec<Vec3>,
+    /// Triangle indices (sequential when the primitive declares none) (SAI-081).
+    indices: Vec<u32>,
     joints: Vec<[usize; 4]>,
     weights: Vec<[f32; 4]>,
 }
@@ -1231,6 +1249,19 @@ pub fn load_glb_bytes(
             for primitive in mesh.primitives() {
                 let ordinal = primitives.len();
                 let skin_index = node.skin().map(|s| s.index());
+                // Names are read from the declared JSON (the pinned `gltf`
+                // build has no `names` feature); index-keyed, deterministic.
+                let json_name = |key: &str, index: usize| -> Option<String> {
+                    json.get(key)
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.get(index))
+                        .and_then(|o| o.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                };
+                let label = json_name("meshes", mesh.index())
+                    .or_else(|| json_name("nodes", node.index()))
+                    .unwrap_or_else(|| format!("primitive-{ordinal}"));
                 let (data, triangles) = read_primitive_data(
                     subject,
                     &primitive,
@@ -1239,6 +1270,7 @@ pub fn load_glb_bytes(
                     skin_index,
                     &skins,
                     ordinal,
+                    label,
                 )?;
                 let posed = posed_positions(&data, &rest_worlds, &rest_skins);
                 let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
@@ -1459,6 +1491,7 @@ fn read_primitive_data<'s, F>(
     skin_index: Option<usize>,
     skins: &[SkinData],
     ordinal: usize,
+    label: String,
 ) -> Result<(PrimitiveData, usize), GlbError>
 where
     F: Clone + Fn(gltf::Buffer<'_>) -> Option<&'s [u8]>,
@@ -1495,9 +1528,53 @@ where
     if bound.is_empty() {
         return Err(corrupt("primitive with no vertices".into()));
     }
-    let triangles = match primitive.indices() {
-        Some(indices) => indices.count() / 3,
-        None => bound.len() / 3,
+    // SAI-081: indices and normals are read (and bounds-checked) here so
+    // the canonical import can rebuild indexed meshes; a bad index is a
+    // corrupt resource, never a clamped or dropped triangle.
+    let indices: Vec<u32> = match reader.read_indices() {
+        Some(raw) => raw.into_u32().collect(),
+        None => (0..u32::try_from(bound.len()).unwrap_or(u32::MAX)).collect(),
+    };
+    if !indices.len().is_multiple_of(3) {
+        return Err(corrupt(format!(
+            "primitive {ordinal}: {} indices is not a multiple of three",
+            indices.len()
+        )));
+    }
+    for (corner, index) in indices.iter().enumerate() {
+        if usize::try_from(*index).unwrap_or(usize::MAX) >= bound.len() {
+            return Err(corrupt(format!(
+                "primitive {ordinal}: index {index} at corner {corner} is out of bounds for {} vertices",
+                bound.len()
+            )));
+        }
+    }
+    for (t, tri) in indices.as_chunks::<3>().0.iter().enumerate() {
+        if tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2] {
+            return Err(corrupt(format!(
+                "primitive {ordinal}: triangle {t} repeats an index"
+            )));
+        }
+    }
+    let triangles = indices.len() / 3;
+    let normals: Vec<Vec3> = match reader.read_normals() {
+        Some(raw) => {
+            let read: Vec<Vec3> = raw.map(Vec3::from_array).collect();
+            if read.len() != bound.len() {
+                return Err(corrupt(format!(
+                    "primitive {ordinal}: {} positions but {} normals",
+                    bound.len(),
+                    read.len()
+                )));
+            }
+            if read.iter().any(|n| !n.is_finite()) {
+                return Err(corrupt(format!(
+                    "primitive {ordinal}: a normal is not finite"
+                )));
+            }
+            read
+        }
+        None => Vec::new(),
     };
     let (mut joints, mut weights) = (Vec::new(), Vec::new());
     if let Some(skin) = skin_index {
@@ -1579,13 +1656,1214 @@ where
         PrimitiveData {
             mesh_node,
             skin: skin_index,
+            label,
             positions: bound,
+            normals,
+            indices,
             joints,
             weights,
         },
         triangles,
     ))
 }
+
+/// SAI-081: an asset-pack entry is refused on license/provenance grounds
+/// (unknown license without an explicit override, or a source whose
+/// redistribution is not assumed, such as Mixamo).
+pub const GLB_LICENSE: &str = "glb_license_refused";
+/// SAI-081: an import path escapes its declared base directory (or is an
+/// absolute path / URI), so it is refused before anything is read.
+pub const GLB_TRAVERSAL: &str = "glb_path_outside_pack";
+/// SAI-081: an export request is invalid (shear/mirroring placement,
+/// invalid material, duplicate or empty part ids, invalid mesh).
+pub const GLB_EXPORT_INVALID: &str = "glb_export_invalid";
+/// SAI-081: a pack manifest entry is malformed (digest format, duplicates).
+pub const GLB_PACK_INVALID: &str = "glb_pack_invalid";
+
+// ---------------------------------------------------------------------
+// SAI-081: optional interop — canonical import, deterministic export
+// and external asset-pack provenance. Feature `glb-interop` (off by
+// default, no new dependency): the core measure path above is
+// unchanged, and procedural generation stays the primary asset
+// source; GLB is a complement that is only accepted through the
+// bounded, explicit gates below. Units are glTF meters, Y-up, with
+// no conversion, exactly as in the SAI-026 path.
+// ---------------------------------------------------------------------
+
+#[cfg(feature = "glb-interop")]
+mod interop {
+    use super::*;
+    use crate::geometry::meshgen::generate;
+    use crate::geometry::{
+        Budget as GeometryBudget, Mesh as GeometryMesh, MeshData, ShapeDescriptor, Vertex,
+        content_id,
+    };
+    use crate::scene::Meter;
+    use glam::{Mat3, Mat4, Vec3};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fmt;
+    use std::path::{Component, Path};
+
+    /// Options of the canonical import ([`import_canonical`]).
+    #[derive(Clone, Debug)]
+    pub struct CanonicalImportOptions {
+        /// When true (default), a document declaring skins or animations
+        /// is refused as `glb_unsupported`: canonical import is static.
+        /// When false, the rest/bind pose is imported and the result
+        /// reports `skinned`/`animations` so nothing reads as posed.
+        pub static_only: bool,
+        /// glTF extensions (`extensionsUsed`/`extensionsRequired`) the
+        /// caller explicitly admits. Any other declared extension is
+        /// refused by name; there is no silent approximation.
+        pub allow_extensions: Vec<String>,
+        /// SAI-069 per-mesh budget applied to every imported part.
+        pub geometry_budget: GeometryBudget,
+    }
+    impl Default for CanonicalImportOptions {
+        fn default() -> Self {
+            Self {
+                static_only: true,
+                allow_extensions: Vec::new(),
+                geometry_budget: GeometryBudget::default(),
+            }
+        }
+    }
+
+    /// One canonical part of an imported asset: a generated-geometry
+    /// [`GeometryMesh`] (SAI-069 identity and validation) plus its
+    /// resource-space bounds in meters.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ImportedPart {
+        /// Deterministic id: `glb:<resource-hash-12>:<ordinal>:<label>`.
+        pub id: String,
+        /// Mesh or node name declared in the resource, else the ordinal label.
+        pub name: String,
+        /// Canonical mesh (positions in resource meters, rest pose).
+        pub mesh: GeometryMesh,
+        /// Minimum corner of the part bounds, in meters.
+        pub bounds_min: [f32; 3],
+        /// Maximum corner of the part bounds, in meters.
+        pub bounds_max: [f32; 3],
+    }
+    impl ImportedPart {
+        /// Part dimensions per axis (`bounds_max - bounds_min`), meters.
+        pub fn dimensions(&self) -> [f32; 3] {
+            [
+                self.bounds_max[0] - self.bounds_min[0],
+                self.bounds_max[1] - self.bounds_min[1],
+                self.bounds_max[2] - self.bounds_min[2],
+            ]
+        }
+        /// Triangle count of the canonical mesh.
+        pub fn triangles(&self) -> usize {
+            self.mesh.triangles()
+        }
+    }
+
+    /// A GLB imported into canonical geometry: one part per primitive,
+    /// in read order, with the resource identity pinned by hash.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ImportedAsset {
+        /// Declared path plus blake3 of the exact bytes (SAI-026).
+        pub resource: ResourceRef,
+        /// Canonical parts in read order.
+        pub parts: Vec<ImportedPart>,
+        /// Whether any primitive was skinned (only true when the caller
+        /// admitted non-static import; positions are then the rest pose).
+        pub skinned: bool,
+        /// Number of animation clips declared (admitted only non-statically).
+        pub animations: usize,
+        /// Joint envelope of all parts, in meters.
+        pub bounds_min: [f32; 3],
+        /// Maximum corner of the joint envelope, in meters.
+        pub bounds_max: [f32; 3],
+    }
+
+    /// Rejects declared glTF extensions outside the caller's allowlist.
+    fn check_extensions(subject: &str, json: &Value, allow: &[String]) -> Result<(), GlbError> {
+        for key in ["extensionsRequired", "extensionsUsed"] {
+            let Some(list) = json.get(key).and_then(Value::as_array) else {
+                continue;
+            };
+            for entry in list {
+                let Some(name) = entry.as_str() else {
+                    return Err(GlbError::new(
+                        subject,
+                        GLB_CORRUPT,
+                        format!("{key} declares a non-string extension name"),
+                    ));
+                };
+                if !allow.iter().any(|a| a == name) {
+                    return Err(GlbError::new(
+                        subject,
+                        GLB_UNSUPPORTED,
+                        format!(
+                            "declares extension {name} ({key}); not in the admitted list, no silent approximation"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Normal matrix of a world transform (inverse-transpose, upper 3x3):
+    /// the correct direction transform under non-uniform scale.
+    fn normal_matrix(world: &Mat4) -> Mat3 {
+        let m = Mat3::from_cols(
+            world.x_axis.truncate(),
+            world.y_axis.truncate(),
+            world.z_axis.truncate(),
+        );
+        m.inverse().transpose()
+    }
+
+    /// Builds one canonical mesh from a primitive's rest-posed data.
+    /// Declared normals are preserved (transformed and renormalized);
+    /// without them, SAI-069 indexed-mesh generation computes smooth
+    /// area-weighted normals and refuses unreachable vertices.
+    fn canonical_mesh(
+        subject: &str,
+        data: &PrimitiveData,
+        posed: &[Vec3],
+        normal_mat: Mat3,
+        budget: &GeometryBudget,
+    ) -> Result<GeometryMesh, GlbError> {
+        if data.normals.is_empty() {
+            let descriptor = ShapeDescriptor::IndexedMesh(MeshData {
+                vertices: posed.iter().map(|p| p.to_array().map(Meter)).collect(),
+                indices: data.indices.clone(),
+            });
+            return generate(&descriptor, budget).map_err(|e| {
+                GlbError::new(
+                    subject,
+                    GLB_CORRUPT,
+                    format!(
+                        "primitive {} is not a valid indexed mesh: {}",
+                        data.label, e
+                    ),
+                )
+            });
+        }
+        let mut vertices = Vec::with_capacity(posed.len());
+        for (i, (p, n)) in posed.iter().zip(&data.normals).enumerate() {
+            let rotated = normal_mat * *n;
+            if !rotated.is_finite() || rotated.dot(rotated) == 0.0 {
+                return Err(GlbError::new(
+                    subject,
+                    GLB_CORRUPT,
+                    format!(
+                        "primitive {}: vertex {i} has a degenerate transformed normal",
+                        data.label
+                    ),
+                ));
+            }
+            vertices.push(Vertex {
+                position: p.to_array(),
+                normal: rotated.normalize().to_array(),
+            });
+        }
+        let mut mesh = GeometryMesh {
+            id: crate::geometry::MeshId::new(String::new()),
+            source: "glb_import",
+            vertices,
+            indices: data.indices.clone(),
+        };
+        mesh.id = content_id(&mesh.canonical_bytes());
+        mesh.validate(budget).map_err(|e| {
+            GlbError::new(
+                subject,
+                GLB_CORRUPT,
+                format!("primitive {} fails canonical validation: {}", data.label, e),
+            )
+        })?;
+        Ok(mesh)
+    }
+
+    /// Converts an already accepted [`GlbGeometry`] (SAI-026/027 path)
+    /// into canonical parts. The resource was measured under
+    /// [`GlbBudget`]; each part additionally passes the SAI-069 budget.
+    fn to_canonical(
+        subject: &str,
+        geometry: &GlbGeometry,
+        options: &CanonicalImportOptions,
+    ) -> Result<ImportedAsset, GlbError> {
+        let skinned = geometry.primitive_data.iter().any(|d| d.skin.is_some());
+        if options.static_only && (skinned || !geometry.animations.is_empty()) {
+            return Err(GlbError::new(
+                subject,
+                GLB_UNSUPPORTED,
+                format!(
+                    "declares {} skin(s) and {} animation clip(s); canonical import is static-only (set static_only=false to admit the rest pose explicitly)",
+                    geometry.skins.len(),
+                    geometry.animations.len()
+                ),
+            ));
+        }
+        let total: usize = geometry.primitives.iter().map(|p| p.triangles).sum();
+        if u32::try_from(total).unwrap_or(u32::MAX) > options.geometry_budget.max_total_triangles {
+            return Err(GlbError::new(
+                subject,
+                GLB_OVER_BUDGET,
+                format!(
+                    "triangles declared {total} exceed the composite budget of {}",
+                    options.geometry_budget.max_total_triangles
+                ),
+            ));
+        }
+        let worlds = compute_worlds(subject, &geometry.nodes, &std::collections::HashMap::new())?;
+        let skin_mats = skin_matrices(&geometry.skins, &worlds);
+        let mut parts = Vec::with_capacity(geometry.primitive_data.len());
+        let mut bounds_min = [f32::INFINITY; 3];
+        let mut bounds_max = [f32::NEG_INFINITY; 3];
+        for (ordinal, data) in geometry.primitive_data.iter().enumerate() {
+            let posed = posed_positions(data, &worlds, &skin_mats);
+            let mesh = canonical_mesh(
+                subject,
+                data,
+                &posed,
+                normal_matrix(&worlds[data.mesh_node]),
+                &options.geometry_budget,
+            )?;
+            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for p in &posed {
+                let a = p.to_array();
+                for k in 0..3 {
+                    lo[k] = lo[k].min(a[k]);
+                    hi[k] = hi[k].max(a[k]);
+                }
+            }
+            for k in 0..3 {
+                bounds_min[k] = bounds_min[k].min(lo[k]);
+                bounds_max[k] = bounds_max[k].max(hi[k]);
+            }
+            parts.push(ImportedPart {
+                id: format!(
+                    "glb:{}:{ordinal}:{}",
+                    &geometry.resource.hash[..12],
+                    data.label
+                ),
+                name: data.label.clone(),
+                mesh,
+                bounds_min: lo,
+                bounds_max: hi,
+            });
+        }
+        Ok(ImportedAsset {
+            resource: geometry.resource.clone(),
+            parts,
+            skinned,
+            animations: geometry.animations.len(),
+            bounds_min,
+            bounds_max,
+        })
+    }
+
+    /// Imports a self-contained GLB in memory into canonical geometry
+    /// (SAI-081), on top of the bounded SAI-026 load: finite vertices,
+    /// index bounds, budgets and declared units (meters, Y-up) are
+    /// enforced by that path before any part is built, and declared
+    /// glTF extensions outside `options.allow_extensions` are refused.
+    /// A rejected resource yields no partial asset.
+    pub fn import_canonical(
+        subject: &str,
+        path_label: &str,
+        bytes: &[u8],
+        budget: &GlbBudget,
+        options: &CanonicalImportOptions,
+    ) -> Result<ImportedAsset, GlbError> {
+        let json = preflight(subject, bytes, budget)?;
+        check_extensions(subject, &json, &options.allow_extensions)?;
+        let geometry = load_glb_bytes(subject, path_label, bytes, budget)?;
+        to_canonical(subject, &geometry, options)
+    }
+
+    /// Lexical pack-path gate shared by pack manifests and local import:
+    /// relative only, no `..`, no absolute prefix, no URI, no backslash.
+    pub fn validate_pack_path(subject: &str, path: &str) -> Result<(), GlbError> {
+        let bad = |m: String| GlbError::new(subject, GLB_TRAVERSAL, m);
+        if path.is_empty() || path.contains('\0') || path.contains('\\') {
+            return Err(bad(format!("invalid pack path {path:?}")));
+        }
+        if path.contains("://") {
+            return Err(bad(format!(
+                "pack path {path:?} is a URI; only local relative paths are admitted"
+            )));
+        }
+        let p = Path::new(path);
+        if p.is_absolute() {
+            return Err(bad(format!("pack path {path:?} is absolute")));
+        }
+        for component in p.components() {
+            match component {
+                Component::Normal(_) => {}
+                Component::CurDir => {
+                    return Err(bad(format!("pack path {path:?} contains a `.` component")));
+                }
+                _ => {
+                    return Err(bad(format!(
+                        "pack path {path:?} escapes its base (`..`, root or prefix component)"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads a `.glb` strictly under `base` and loads it with the
+    /// SAI-026 path: the lexical gate above runs first, then the
+    /// canonicalized file must stay inside the canonicalized base
+    /// (symlink escapes included), and its size is checked against
+    /// the budget before any byte is read.
+    pub fn load_glb_under(
+        subject: &str,
+        base: &Path,
+        relative: &str,
+        budget: &GlbBudget,
+    ) -> Result<GlbGeometry, GlbError> {
+        validate_pack_path(subject, relative)?;
+        if !relative.to_ascii_lowercase().ends_with(".glb") {
+            return Err(GlbError::new(
+                subject,
+                GLB_CORRUPT,
+                format!("the resource under the pack base is not a .glb: {relative}"),
+            ));
+        }
+        let io = |m: String| GlbError::new(subject, GLB_IO, m);
+        let base_canonical = std::fs::canonicalize(base).map_err(|e| {
+            io(format!(
+                "cannot canonicalize pack base {}: {e}",
+                base.display()
+            ))
+        })?;
+        let joined = base_canonical.join(relative);
+        let canonical = std::fs::canonicalize(&joined).map_err(|e| {
+            io(format!(
+                "cannot resolve {relative} under the pack base: {e}"
+            ))
+        })?;
+        if !canonical.starts_with(&base_canonical) {
+            return Err(GlbError::new(
+                subject,
+                GLB_TRAVERSAL,
+                format!(
+                    "{relative} resolves outside the pack base {}",
+                    base.display()
+                ),
+            ));
+        }
+        let size = std::fs::metadata(&canonical)
+            .map_err(|e| io(format!("cannot stat {relative}: {e}")))?
+            .len();
+        if size as usize > budget.max_bytes {
+            return Err(over(
+                subject,
+                "bytes del GLB",
+                size as usize,
+                budget.max_bytes,
+            ));
+        }
+        let bytes =
+            std::fs::read(&canonical).map_err(|e| io(format!("cannot read {relative}: {e}")))?;
+        load_glb_bytes(subject, relative, &bytes, budget)
+    }
+
+    /// [`load_glb_under`] plus canonical conversion in one call.
+    pub fn import_canonical_under(
+        subject: &str,
+        base: &Path,
+        relative: &str,
+        budget: &GlbBudget,
+        options: &CanonicalImportOptions,
+    ) -> Result<ImportedAsset, GlbError> {
+        let geometry = load_glb_under(subject, base, relative, budget)?;
+        to_canonical(subject, &geometry, options)
+    }
+
+    /// Opaque PBR material of an exported part (SAI-081).
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ExportMaterial {
+        /// Material name (deduplicated by full parameter value on export).
+        pub name: String,
+        /// Linear RGBA base color factor; each component in [0, 1], alpha opaque (1).
+        pub base_color: [f32; 4],
+        /// Metallic factor in [0, 1].
+        pub metallic: f32,
+        /// Roughness factor in [0, 1].
+        pub roughness: f32,
+    }
+    impl Default for ExportMaterial {
+        fn default() -> Self {
+            Self {
+                name: "default".to_string(),
+                base_color: [1.0, 1.0, 1.0, 1.0],
+                metallic: 0.0,
+                roughness: 1.0,
+            }
+        }
+    }
+    impl ExportMaterial {
+        fn validate(&self, subject: &str) -> Result<(), GlbError> {
+            let bad = |m: String| GlbError::new(subject, GLB_EXPORT_INVALID, m);
+            if self.name.is_empty() {
+                return Err(bad("material name is empty".into()));
+            }
+            for (i, c) in self.base_color.iter().enumerate() {
+                if !c.is_finite() || !(0.0..=1.0).contains(c) {
+                    return Err(bad(format!("base_color[{i}] must be finite and in [0, 1]")));
+                }
+            }
+            if self.base_color[3] != 1.0 {
+                return Err(bad(
+                    "export is opaque-only: base_color alpha must be 1".into()
+                ));
+            }
+            for (name, v) in [("metallic", self.metallic), ("roughness", self.roughness)] {
+                if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+                    return Err(bad(format!("{name} must be finite and in [0, 1]")));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// One part to export: a canonical SAI-069 mesh plus its placement.
+    /// `id` is hierarchical (`namespace/part`); empty segments, leading
+    /// or trailing `/` and duplicates are refused, never renamed.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ExportPart {
+        /// Stable hierarchical part id (also the manifest key).
+        pub id: String,
+        /// Canonical mesh to write (validated before any byte is built).
+        pub mesh: GeometryMesh,
+        /// Material of this part.
+        pub material: ExportMaterial,
+        /// Node translation in meters.
+        pub translation: [f32; 3],
+        /// Node rotation quaternion `[x, y, z, w]` (normalized on export).
+        pub rotation_xyzw: [f32; 4],
+        /// Node scale; every component finite and non-zero.
+        pub scale: [f32; 3],
+    }
+    impl ExportPart {
+        /// Identity-placement part with the default material.
+        pub fn new(id: impl Into<String>, mesh: GeometryMesh) -> Self {
+            Self {
+                id: id.into(),
+                mesh,
+                material: ExportMaterial::default(),
+                translation: [0.0; 3],
+                rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0; 3],
+            }
+        }
+    }
+
+    /// Options of [`export_glb_parts`].
+    #[derive(Clone, Debug)]
+    pub struct ExportOptions {
+        /// `asset.generator` string written into the GLB.
+        pub generator: String,
+        /// SAI-069 budget every exported mesh must pass.
+        pub geometry_budget: GeometryBudget,
+    }
+    impl Default for ExportOptions {
+        fn default() -> Self {
+            Self {
+                generator: "saiakera-sai081".to_string(),
+                geometry_budget: GeometryBudget::default(),
+            }
+        }
+    }
+
+    /// Manifest record of one exported part (round-trip identity).
+    #[derive(Clone, Debug, PartialEq, serde::Serialize)]
+    pub struct ExportManifestPart {
+        /// Hierarchical part id.
+        pub id: String,
+        /// Immediate parent node id (`asset_id` for top-level parts).
+        pub parent_id: String,
+        /// SAI-069 mesh id of the exported geometry.
+        pub mesh_id: String,
+        /// Material name assigned in the GLB.
+        pub material: String,
+        /// Vertex count.
+        pub vertices: usize,
+        /// Triangle count.
+        pub triangles: usize,
+        /// Mesh-space bounds minimum (meters).
+        pub bounds_min: [f32; 3],
+        /// Mesh-space bounds maximum (meters).
+        pub bounds_max: [f32; 3],
+    }
+
+    /// Deterministic export manifest (SAI-081): the GLB digest plus the
+    /// per-part identities a round-trip must preserve. Serialized with
+    /// sorted keys (serde_json default), so equal exports give equal
+    /// manifest bytes.
+    #[derive(Clone, Debug, PartialEq, serde::Serialize)]
+    pub struct ExportManifest {
+        /// Manifest schema tag.
+        pub schema: String,
+        /// Manifest version.
+        pub version: u32,
+        /// Asset id (root node name).
+        pub asset_id: String,
+        /// Declared units; always `"m"` (glTF meters, no conversion).
+        pub units: String,
+        /// Declared axis convention; always `"Y-up"`.
+        pub axis: &'static str,
+        /// Blake3 hex of the exact GLB bytes.
+        pub glb_digest: String,
+        /// GLB size in bytes.
+        pub glb_bytes: usize,
+        /// Exported parts in input order.
+        pub parts: Vec<ExportManifestPart>,
+    }
+    impl ExportManifest {
+        /// Canonical JSON bytes of this manifest.
+        pub fn to_bytes(&self) -> Vec<u8> {
+            serde_json::to_vec(self).unwrap_or_default()
+        }
+    }
+
+    /// Result of an export: the GLB bytes and their manifest.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ExportedGlb {
+        /// Self-contained GLB bytes (single embedded buffer, no URIs).
+        pub bytes: Vec<u8>,
+        /// Round-trip manifest naming the same bytes by digest.
+        pub manifest: ExportManifest,
+    }
+
+    /// One output node under construction (hierarchy from part ids).
+    struct NodeOut {
+        name: String,
+        mesh: Option<usize>,
+        translation: Option<[f32; 3]>,
+        rotation: Option<[f32; 4]>,
+        scale: Option<[f32; 3]>,
+        children: Vec<usize>,
+    }
+
+    fn validate_part_id(subject: &str, id: &str) -> Result<Vec<String>, GlbError> {
+        let bad = |m: String| GlbError::new(subject, GLB_EXPORT_INVALID, m);
+        if id.is_empty() || id.starts_with('/') || id.ends_with('/') {
+            return Err(bad(format!("invalid part id {id:?}")));
+        }
+        let segments: Vec<String> = id.split('/').map(str::to_string).collect();
+        if segments.iter().any(|s| s.is_empty() || s.contains('\\')) {
+            return Err(bad(format!(
+                "part id {id:?} has an empty or invalid segment"
+            )));
+        }
+        Ok(segments)
+    }
+
+    /// Exports static canonical parts to a self-contained GLB with
+    /// materials and node hierarchy (SAI-081, AC1). Deterministic:
+    /// equal inputs give byte-identical GLBs (no clock, no map order;
+    /// JSON chunk space-padded, BIN zero-padded to 4 bytes). Fidelity
+    /// limits, stated honestly: positions/normals are binary f32 and
+    /// indices u32, so geometry round-trips exactly; node TRS is
+    /// decomposed f32, so a placement round-trips up to f32 rounding
+    /// (dimensions agree within 1e-4 m in the tests). Skinning,
+    /// animation and morphs are out of scope and never emitted.
+    pub fn export_glb_parts(
+        asset_id: &str,
+        parts: &[ExportPart],
+        options: &ExportOptions,
+    ) -> Result<ExportedGlb, GlbError> {
+        let subject = asset_id.to_string();
+        let bad = |m: String| GlbError::new(&subject, GLB_EXPORT_INVALID, m);
+        if asset_id.is_empty() || parts.is_empty() {
+            return Err(bad("asset_id and at least one part are required".into()));
+        }
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut materials: Vec<ExportMaterial> = Vec::new();
+        let mut manifest_parts: Vec<ExportManifestPart> = Vec::with_capacity(parts.len());
+        let mut bin: Vec<u8> = Vec::new();
+        let mut buffer_views: Vec<Value> = Vec::new();
+        let mut accessors: Vec<Value> = Vec::new();
+        let mut meshes: Vec<Value> = Vec::with_capacity(parts.len());
+        // Node tree: root (asset) -> namespace nodes -> part leaf nodes.
+        let mut nodes: Vec<NodeOut> = vec![NodeOut {
+            name: asset_id.to_string(),
+            mesh: None,
+            translation: None,
+            rotation: None,
+            scale: None,
+            children: Vec::new(),
+        }];
+        let mut node_by_path: BTreeMap<String, usize> = BTreeMap::new();
+        node_by_path.insert(String::new(), 0);
+        for part in parts {
+            if !seen.insert(part.id.as_str()) {
+                return Err(bad(format!("duplicate part id {:?}", part.id)));
+            }
+            let segments = validate_part_id(&subject, &part.id)?;
+            part.material.validate(&subject)?;
+            part.mesh.validate(&options.geometry_budget).map_err(|e| {
+                GlbError::new(
+                    &subject,
+                    GLB_EXPORT_INVALID,
+                    format!("part {:?} mesh is invalid: {}", part.id, e),
+                )
+            })?;
+            if part.translation.iter().any(|v| !v.is_finite())
+                || part.rotation_xyzw.iter().any(|v| !v.is_finite())
+                || part.scale.iter().any(|v| !v.is_finite() || *v == 0.0)
+            {
+                return Err(bad(format!(
+                    "part {:?} placement is not finite / zero scale",
+                    part.id
+                )));
+            }
+            let quat_len: f32 = part.rotation_xyzw.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if !quat_len.is_finite() || quat_len <= 1e-6 {
+                return Err(bad(format!(
+                    "part {:?} rotation quaternion is degenerate",
+                    part.id
+                )));
+            }
+            let material_index = match materials.iter().position(|m| *m == part.material) {
+                Some(i) => i,
+                None => {
+                    materials.push(part.material.clone());
+                    materials.len() - 1
+                }
+            };
+            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for v in &part.mesh.vertices {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(v.position[k]);
+                    hi[k] = hi[k].max(v.position[k]);
+                }
+            }
+            let view = |bin: &mut Vec<u8>, views: &mut Vec<Value>, data: &[u8]| -> usize {
+                let offset = bin.len();
+                bin.extend_from_slice(data);
+                views.push(serde_json::json!({
+                    "buffer": 0, "byteOffset": offset, "byteLength": data.len()
+                }));
+                views.len() - 1
+            };
+            let mut pos_bytes = Vec::with_capacity(part.mesh.vertices.len() * 12);
+            for v in &part.mesh.vertices {
+                for c in v.position {
+                    pos_bytes.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            let mut nrm_bytes = Vec::with_capacity(part.mesh.vertices.len() * 12);
+            for v in &part.mesh.vertices {
+                for c in v.normal {
+                    nrm_bytes.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            let mut idx_bytes = Vec::with_capacity(part.mesh.indices.len() * 4);
+            for i in &part.mesh.indices {
+                idx_bytes.extend_from_slice(&i.to_le_bytes());
+            }
+            let pos_view = view(&mut bin, &mut buffer_views, &pos_bytes);
+            let nrm_view = view(&mut bin, &mut buffer_views, &nrm_bytes);
+            let idx_view = view(&mut bin, &mut buffer_views, &idx_bytes);
+            let pos_acc = accessors.len();
+            accessors.push(serde_json::json!({
+                "bufferView": pos_view, "componentType": 5126,
+                "count": part.mesh.vertices.len(), "type": "VEC3",
+                "min": lo, "max": hi
+            }));
+            let nrm_acc = accessors.len();
+            accessors.push(serde_json::json!({
+                "bufferView": nrm_view, "componentType": 5126,
+                "count": part.mesh.vertices.len(), "type": "VEC3"
+            }));
+            let idx_acc = accessors.len();
+            accessors.push(serde_json::json!({
+                "bufferView": idx_view, "componentType": 5125,
+                "count": part.mesh.indices.len(), "type": "SCALAR"
+            }));
+            let mesh_index = meshes.len();
+            meshes.push(serde_json::json!({
+                "name": segments.last().cloned().unwrap_or_default(),
+                "primitives": [{
+                    "attributes": { "NORMAL": nrm_acc, "POSITION": pos_acc },
+                    "indices": idx_acc,
+                    "material": material_index
+                }]
+            }));
+            // Hierarchy: intermediate namespace nodes, then the leaf.
+            let mut parent_path = String::new();
+            let mut parent_node = 0usize;
+            for segment in &segments[..segments.len() - 1] {
+                let child_path = if parent_path.is_empty() {
+                    segment.clone()
+                } else {
+                    format!("{parent_path}/{segment}")
+                };
+                parent_node = match node_by_path.get(&child_path) {
+                    Some(&i) => i,
+                    None => {
+                        let i = nodes.len();
+                        nodes.push(NodeOut {
+                            name: segment.clone(),
+                            mesh: None,
+                            translation: None,
+                            rotation: None,
+                            scale: None,
+                            children: Vec::new(),
+                        });
+                        nodes[parent_node].children.push(i);
+                        node_by_path.insert(child_path.clone(), i);
+                        i
+                    }
+                };
+                parent_path = child_path;
+            }
+            let parent_id = if parent_path.is_empty() {
+                asset_id.to_string()
+            } else {
+                format!("{asset_id}/{parent_path}")
+            };
+            let normalized: [f32; 4] = [
+                part.rotation_xyzw[0] / quat_len,
+                part.rotation_xyzw[1] / quat_len,
+                part.rotation_xyzw[2] / quat_len,
+                part.rotation_xyzw[3] / quat_len,
+            ];
+            let leaf = nodes.len();
+            nodes.push(NodeOut {
+                name: segments.last().cloned().unwrap_or_default(),
+                mesh: Some(mesh_index),
+                translation: (part.translation != [0.0; 3]).then_some(part.translation),
+                rotation: (normalized != [0.0, 0.0, 0.0, 1.0]).then_some(normalized),
+                scale: (part.scale != [1.0; 3]).then_some(part.scale),
+                children: Vec::new(),
+            });
+            nodes[parent_node].children.push(leaf);
+            manifest_parts.push(ExportManifestPart {
+                id: part.id.clone(),
+                parent_id,
+                mesh_id: part.mesh.id.as_str().to_string(),
+                material: part.material.name.clone(),
+                vertices: part.mesh.vertices.len(),
+                triangles: part.mesh.triangles(),
+                bounds_min: lo,
+                bounds_max: hi,
+            });
+        }
+        let node_json: Vec<Value> = nodes
+            .iter()
+            .map(|n| {
+                let mut obj = serde_json::json!({ "name": n.name });
+                if let Some(m) = n.mesh {
+                    obj["mesh"] = Value::from(m);
+                }
+                if let Some(t) = n.translation {
+                    obj["translation"] = serde_json::json!(t);
+                }
+                if let Some(r) = n.rotation {
+                    obj["rotation"] = serde_json::json!(r);
+                }
+                if let Some(s) = n.scale {
+                    obj["scale"] = serde_json::json!(s);
+                }
+                if !n.children.is_empty() {
+                    obj["children"] = serde_json::json!(n.children);
+                }
+                obj
+            })
+            .collect();
+        let material_json: Vec<Value> = materials
+            .iter()
+            .map(|m| {
+                serde_json::json!({
+                    "name": m.name,
+                    "pbrMetallicRoughness": {
+                        "baseColorFactor": m.base_color,
+                        "metallicFactor": m.metallic,
+                        "roughnessFactor": m.roughness
+                    }
+                })
+            })
+            .collect();
+        let json = serde_json::json!({
+            "asset": { "version": "2.0", "generator": options.generator },
+            "scene": 0,
+            "scenes": [{ "name": asset_id, "nodes": [0] }],
+            "nodes": node_json,
+            "meshes": meshes,
+            "materials": material_json,
+            "buffers": [{ "byteLength": bin.len() }],
+            "bufferViews": buffer_views,
+            "accessors": accessors
+        });
+        let mut json_bytes = serde_json::to_vec(&json).unwrap_or_default();
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        let bin_len = bin.len();
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut bytes = Vec::with_capacity(total);
+        bytes.extend_from_slice(b"glTF");
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&(total as u32).to_le_bytes());
+        bytes.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(b"JSON");
+        bytes.extend_from_slice(&json_bytes);
+        bytes.extend_from_slice(&(bin_len as u32).to_le_bytes());
+        bytes.extend_from_slice(b"BIN\0");
+        bytes.extend_from_slice(&bin);
+        let manifest = ExportManifest {
+            schema: "saiakera.glb-export.v1".to_string(),
+            version: 1,
+            asset_id: asset_id.to_string(),
+            units: "m".to_string(),
+            axis: "Y-up",
+            glb_digest: content_hash(&bytes),
+            glb_bytes: bytes.len(),
+            parts: manifest_parts,
+        };
+        Ok(ExportedGlb { bytes, manifest })
+    }
+
+    /// Options of [`export_resolved_asset`].
+    #[derive(Clone, Debug, Default)]
+    pub struct ResolvedExportOptions {
+        /// Asset id for the GLB root/manifest; defaults to
+        /// `<recipe_id>:<fingerprint-12>` when `None`.
+        pub asset_id: Option<String>,
+        /// Material applied to every part (recipes carry no materials).
+        pub material: ExportMaterial,
+        /// Forwarded export options (generator, geometry budget).
+        pub export: ExportOptions,
+    }
+    /// Decomposes a placement affine (`[column][row]` linear part) into
+    /// TRS. Shear and mirroring are refused explicitly: they have no
+    /// faithful TRS node and silently dropping them would move geometry.
+    #[allow(clippy::type_complexity)]
+    fn decompose_placement(
+        subject: &str,
+        part_id: &str,
+        linear: &[[f32; 3]; 3],
+        translation: &[Meter; 3],
+    ) -> Result<([f32; 3], [f32; 4], [f32; 3]), GlbError> {
+        let bad = |m: String| GlbError::new(subject, GLB_EXPORT_INVALID, m);
+        if linear.iter().flatten().any(|v| !v.is_finite())
+            || translation.iter().any(|v| !v.0.is_finite())
+        {
+            return Err(bad(format!("part {part_id:?} placement is not finite")));
+        }
+        let cols: [Vec3; 3] = [
+            Vec3::new(linear[0][0], linear[0][1], linear[0][2]),
+            Vec3::new(linear[1][0], linear[1][1], linear[1][2]),
+            Vec3::new(linear[2][0], linear[2][1], linear[2][2]),
+        ];
+        let scales: [f32; 3] = [cols[0].length(), cols[1].length(), cols[2].length()];
+        if scales.iter().any(|s| *s < 1e-6) {
+            return Err(bad(format!(
+                "part {part_id:?} placement has a degenerate axis"
+            )));
+        }
+        let rot_cols: [Vec3; 3] = [
+            cols[0] / scales[0],
+            cols[1] / scales[1],
+            cols[2] / scales[2],
+        ];
+        let tol = 1e-3;
+        for a in 0..3 {
+            for b in a + 1..3 {
+                if rot_cols[a].dot(rot_cols[b]).abs() > tol {
+                    return Err(bad(format!(
+                        "part {part_id:?} placement shears (axes {a}/{b} not orthogonal); glTF TRS cannot represent it"
+                    )));
+                }
+            }
+        }
+        let det = Mat3::from_cols(rot_cols[0], rot_cols[1], rot_cols[2]).determinant();
+        if (det - 1.0).abs() > tol {
+            return Err(bad(format!(
+                "part {part_id:?} placement mirrors or degenerates (det {det}); refusing to flip winding silently"
+            )));
+        }
+        let quat = glam::Quat::from_mat3(&Mat3::from_cols(rot_cols[0], rot_cols[1], rot_cols[2]));
+        let q = quat.normalize().to_array();
+        Ok((
+            [translation[0].0, translation[1].0, translation[2].0],
+            q,
+            scales,
+        ))
+    }
+
+    /// Exports a resolved procedural asset (SAI-071) to GLB: every part
+    /// keeps its hierarchical id, semantic placement and canonical
+    /// mesh; the shared `options.material` is applied because recipes
+    /// declare no materials. Anchors are not GLB nodes; they remain
+    /// in the SAI-071 resolution (the GLB is a static interchange copy).
+    pub fn export_resolved_asset(
+        asset: &crate::procedural::ResolvedAsset,
+        options: &ResolvedExportOptions,
+    ) -> Result<ExportedGlb, GlbError> {
+        let asset_id = options.asset_id.clone().unwrap_or_else(|| {
+            format!("{}:{}", asset.recipe_id, &asset.fingerprint.as_str()[..12])
+        });
+        let mut parts = Vec::with_capacity(asset.parts.len());
+        for part in &asset.parts {
+            let (translation, rotation, scale) = decompose_placement(
+                &asset_id,
+                &part.id,
+                &part.placement_linear,
+                &part.placement_translation,
+            )?;
+            parts.push(ExportPart {
+                id: part.id.clone(),
+                mesh: part.mesh.clone(),
+                material: options.material.clone(),
+                translation,
+                rotation_xyzw: rotation,
+                scale,
+            });
+        }
+        export_glb_parts(&asset_id, &parts, &options.export)
+    }
+
+    /// License claim of one external pack entry (SAI-081, AC2).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum PackLicense {
+        /// CC0 1.0 — redistribution allowed, no attribution owed.
+        Cc0,
+        /// CC BY — redistribution allowed with the recorded attribution.
+        CcBy,
+        /// MIT.
+        Mit,
+        /// Apache-2.0.
+        Apache2,
+        /// No license pinned for this file.
+        Unknown,
+        /// Redistribution is not assumed granted (e.g. Mixamo terms);
+        /// always refused, no policy override exists for it.
+        NonRedistributable,
+    }
+    impl PackLicense {
+        /// Stable wire name of the license claim.
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Cc0 => "cc0",
+                Self::CcBy => "cc_by",
+                Self::Mit => "mit",
+                Self::Apache2 => "apache_2",
+                Self::Unknown => "unknown",
+                Self::NonRedistributable => "non_redistributable",
+            }
+        }
+    }
+    impl fmt::Display for PackLicense {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.as_str())
+        }
+    }
+
+    /// One pinned external asset-pack entry: local path, content digest
+    /// and per-file license. Nothing is downloaded: bytes, when checked,
+    /// come from the caller's local pack directory.
+    #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct PackEntry {
+        /// Pack-relative local path (validated by [`validate_pack_path`]).
+        pub path: String,
+        /// Blake3 hex digest (64 lower hex) of the exact file bytes.
+        pub digest: String,
+        /// Per-file license claim.
+        pub license: PackLicense,
+        /// Declaring source (e.g. `quaternius`, `polyhaven`, `kenney`).
+        pub source: String,
+        /// Attribution text; required for `cc_by`, surfaced otherwise.
+        pub attribution: Option<String>,
+    }
+
+    /// Admission policy of a pack (see [`validate_pack`]).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct PackPolicy {
+        /// Admit `unknown` licenses, recording an explicit warning each.
+        /// Default false: an unpinned license is a refusal, not a guess.
+        pub allow_unknown_license: bool,
+    }
+
+    /// Outcome of an admitted pack: counts plus every warning and
+    /// attribution the policy surfaced (nothing is admitted silently).
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct PackReport {
+        /// Admitted entries.
+        pub entries: usize,
+        /// Human-readable warnings (e.g. unknown license admitted by override).
+        pub warnings: Vec<String>,
+        /// Attribution lines (`<path> (<source>, <license>): <text>`).
+        pub attributions: Vec<String>,
+    }
+
+    fn is_mixamo_source(source: &str) -> bool {
+        source.to_ascii_lowercase().contains("mixamo")
+    }
+
+    /// Validates pack provenance without touching file contents:
+    /// paths, digest format, duplicates, source/license rules.
+    /// Refused (stable codes, no partial report): traversal paths;
+    /// malformed or duplicate entries; Mixamo-sourced or
+    /// `non_redistributable` entries always (no override); `unknown`
+    /// license unless `policy.allow_unknown_license`; `cc_by` without
+    /// attribution text.
+    pub fn validate_pack(
+        subject: &str,
+        entries: &[PackEntry],
+        policy: &PackPolicy,
+    ) -> Result<PackReport, GlbError> {
+        let mut report = PackReport {
+            entries: entries.len(),
+            warnings: Vec::new(),
+            attributions: Vec::new(),
+        };
+        let mut seen_paths: BTreeSet<&str> = BTreeSet::new();
+        for entry in entries {
+            validate_pack_path(subject, &entry.path)?;
+            if !seen_paths.insert(entry.path.as_str()) {
+                return Err(GlbError::new(
+                    subject,
+                    GLB_PACK_INVALID,
+                    format!("duplicate pack path {:?}", entry.path),
+                ));
+            }
+            let digest_ok = entry.digest.len() == 64
+                && entry
+                    .digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            if !digest_ok {
+                return Err(GlbError::new(
+                    subject,
+                    GLB_PACK_INVALID,
+                    format!(
+                        "pack entry {:?} digest is not 64 lower-hex blake3: {:?}",
+                        entry.path, entry.digest
+                    ),
+                ));
+            }
+            if entry.source.trim().is_empty() {
+                return Err(GlbError::new(
+                    subject,
+                    GLB_PACK_INVALID,
+                    format!("pack entry {:?} declares no source", entry.path),
+                ));
+            }
+            if is_mixamo_source(&entry.source) || entry.license == PackLicense::NonRedistributable {
+                return Err(GlbError::new(
+                    subject,
+                    GLB_LICENSE,
+                    format!(
+                        "pack entry {:?} from {:?} is not admitted for redistribution (license {}); Saiakera never assumes Mixamo-style redistribution rights",
+                        entry.path, entry.source, entry.license
+                    ),
+                ));
+            }
+            match entry.license {
+                PackLicense::Unknown => {
+                    if !policy.allow_unknown_license {
+                        return Err(GlbError::new(
+                            subject,
+                            GLB_LICENSE,
+                            format!(
+                                "pack entry {:?} pins no license (unknown); refused by default — admit it only with an explicit allow_unknown_license override",
+                                entry.path
+                            ),
+                        ));
+                    }
+                    report.warnings.push(format!(
+                        "{}: license unknown, admitted only by explicit policy override",
+                        entry.path
+                    ));
+                }
+                PackLicense::CcBy => {
+                    let text = entry.attribution.as_deref().map(str::trim).unwrap_or("");
+                    if text.is_empty() {
+                        return Err(GlbError::new(
+                            subject,
+                            GLB_LICENSE,
+                            format!(
+                                "pack entry {:?} is cc_by but pins no attribution text",
+                                entry.path
+                            ),
+                        ));
+                    }
+                    report.attributions.push(format!(
+                        "{} ({}, {}): {}",
+                        entry.path, entry.source, entry.license, text
+                    ));
+                }
+                PackLicense::Cc0 | PackLicense::Mit | PackLicense::Apache2 => {
+                    if let Some(text) = entry
+                        .attribution
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                    {
+                        report.attributions.push(format!(
+                            "{} ({}, {}): {}",
+                            entry.path, entry.source, entry.license, text
+                        ));
+                    }
+                }
+                PackLicense::NonRedistributable => unreachable!("refused above"),
+            }
+        }
+        Ok(report)
+    }
+
+    /// Validates a pack with its bytes: [`validate_pack`] plus a blake3
+    /// digest check per entry. Bytes are caller-supplied local content;
+    /// a mismatch is a refusal naming the entry, and no entry is
+    /// reported admitted.
+    pub fn verify_pack_bytes(
+        subject: &str,
+        entries: &[PackEntry],
+        contents: &[(String, Vec<u8>)],
+        policy: &PackPolicy,
+    ) -> Result<PackReport, GlbError> {
+        let report = validate_pack(subject, entries, policy)?;
+        for entry in entries {
+            let Some((_, bytes)) = contents.iter().find(|(p, _)| p == &entry.path) else {
+                return Err(GlbError::new(
+                    subject,
+                    GLB_PACK_INVALID,
+                    format!(
+                        "pack entry {:?} has no supplied bytes to digest-check",
+                        entry.path
+                    ),
+                ));
+            };
+            let actual = content_hash(bytes);
+            if actual != entry.digest {
+                return Err(GlbError::new(
+                    subject,
+                    GLB_PACK_INVALID,
+                    format!(
+                        "pack entry {:?} digest mismatch: pinned {} but content hashes {}",
+                        entry.path, entry.digest, actual
+                    ),
+                ));
+            }
+        }
+        Ok(report)
+    }
+}
+
+#[cfg(feature = "glb-interop")]
+pub use interop::{
+    CanonicalImportOptions, ExportManifest, ExportManifestPart, ExportMaterial, ExportOptions,
+    ExportPart, ExportedGlb, ImportedAsset, ImportedPart, PackEntry, PackLicense, PackPolicy,
+    PackReport, ResolvedExportOptions, export_glb_parts, export_resolved_asset, import_canonical,
+    import_canonical_under, load_glb_under, validate_pack, validate_pack_path, verify_pack_bytes,
+};
 
 /// Minimal GLB writer for tests (SAI-026): one box per mesh, a shared opaque material and `mutate` over the declared JSON to
 /// fabricate corrupt, external or over-budget resources without touching BIN bytes. No downloads nor external assets.
@@ -1697,6 +2975,79 @@ pub fn write_test_glb(
     out.extend_from_slice(&json_bytes);
     out.extend_from_slice(&(bin_len as u32).to_le_bytes());
     out.extend_from_slice(b"BIN\x00");
+    out.extend_from_slice(&bin);
+    out
+}
+
+/// Raw single-primitive GLB writer for SAI-081 fixtures: caller-chosen
+/// positions/indices (so corrupt indices and non-finite vertices can be
+/// fabricated) plus a JSON `mutate` hook. No downloads, no external assets.
+#[cfg(any(test, feature = "test-support"))]
+pub fn write_test_glb_raw(
+    positions: &[[f32; 3]],
+    indices: &[u16],
+    mutate: &dyn Fn(&mut Value),
+) -> Vec<u8> {
+    let mut bin: Vec<u8> = Vec::new();
+    for p in positions {
+        for v in p {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let idx_offset = bin.len();
+    for i in indices {
+        bin.extend_from_slice(&i.to_le_bytes());
+    }
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for p in positions {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let mut json = serde_json::json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "mesh": 0, "name": "raw" }],
+        "meshes": [{
+            "name": "raw_mesh",
+            "primitives": [{
+                "attributes": { "POSITION": 0 },
+                "indices": 1,
+                "material": 0
+            }]
+        }],
+        "materials": [{ "pbrMetallicRoughness": { "baseColorFactor": [0.5, 0.2, 0.1, 1.0] } }],
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": positions.len() * 12 },
+            { "buffer": 0, "byteOffset": idx_offset, "byteLength": indices.len() * 2 }
+        ],
+        "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": positions.len(), "type": "VEC3", "min": lo, "max": hi },
+            { "bufferView": 1, "componentType": 5123, "count": indices.len(), "type": "SCALAR" }
+        ]
+    });
+    mutate(&mut json);
+    let mut json_bytes = serde_json::to_vec(&json).unwrap();
+    while !json_bytes.len().is_multiple_of(4) {
+        json_bytes.push(b' ');
+    }
+    let bin_len = bin.len();
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&json_bytes);
+    out.extend_from_slice(&(bin_len as u32).to_le_bytes());
+    out.extend_from_slice(b"BIN\0");
     out.extend_from_slice(&bin);
     out
 }
@@ -2584,5 +3935,369 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.code, SUBJECT_INVALID);
         assert_eq!(e.subject, "caja");
+    }
+
+    // --- SAI-081: optional interop (feature `glb-interop`) ---
+
+    #[cfg(feature = "glb-interop")]
+    fn box_mesh(size: [f32; 3]) -> crate::geometry::Mesh {
+        crate::geometry::meshgen::generate(
+            &crate::geometry::ShapeDescriptor::Box {
+                size: size.map(crate::scene::Meter),
+            },
+            &crate::geometry::Budget::default(),
+        )
+        .unwrap()
+    }
+
+    #[cfg(feature = "glb-interop")]
+    #[test]
+    fn canonical_import_two_boxes_deterministic() {
+        let bytes = two_boxes_glb();
+        let opts = CanonicalImportOptions::default();
+        let a =
+            import_canonical("carro", "carro.glb", &bytes, &GlbBudget::default(), &opts).unwrap();
+        let b =
+            import_canonical("carro", "carro.glb", &bytes, &GlbBudget::default(), &opts).unwrap();
+        assert_eq!(a, b, "equal bytes import bit-identically");
+        assert_eq!(a.parts.len(), 2);
+        // Read order is the loader's stack order; both boxes are present.
+        let mut dims: Vec<[f32; 3]> = a.parts.iter().map(|p| p.dimensions()).collect();
+        dims.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        assert_eq!(dims, [[1.0, 1.0, 1.0], [2.0, 1.0, 2.0]]);
+        assert_eq!(a.bounds_min, [-1.0, 0.0, -1.0]);
+        assert_eq!(a.bounds_max, [11.0, 1.0, 1.0]);
+        assert_eq!(a.parts[0].triangles(), 12);
+        assert!(a.parts[0].id.starts_with("glb:"));
+        assert!(!a.skinned && a.animations == 0);
+        a.parts[0]
+            .mesh
+            .validate(&crate::geometry::Budget::default())
+            .unwrap();
+    }
+
+    #[cfg(feature = "glb-interop")]
+    #[test]
+    fn canonical_import_rejection_battery() {
+        let opts = CanonicalImportOptions::default();
+        let budget = GlbBudget::default();
+        // Unsupported extension declared: refused by name.
+        let ext = write_test_glb(&[([-1.0, 0.0, -1.0], [1.0, 1.0, 1.0])], &[[0.0; 3]], &|j| {
+            j["extensionsRequired"] = serde_json::json!(["KHR_draco_mesh_compression"]);
+        });
+        let e = import_canonical("s", "s.glb", &ext, &budget, &opts).unwrap_err();
+        assert_eq!(e.code, GLB_UNSUPPORTED);
+        assert!(e.message.contains("KHR_draco_mesh_compression"), "{e}");
+        // Bad index (raw fixture): corrupt, never clamped.
+        let bad_idx = write_test_glb_raw(
+            &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            &[0, 1, 99],
+            &|_| {},
+        );
+        let e = import_canonical("s", "s.glb", &bad_idx, &budget, &opts).unwrap_err();
+        assert_eq!(e.code, GLB_CORRUPT);
+        assert!(e.message.contains("out of bounds"), "{e}");
+        // Non-finite vertex.
+        let nan = write_test_glb_raw(
+            &[[f32::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            &[0, 1, 2],
+            &|_| {},
+        );
+        let e = import_canonical("s", "s.glb", &nan, &budget, &opts).unwrap_err();
+        assert_eq!(e.code, GLB_CORRUPT);
+        // Oversized file budget.
+        let tiny = GlbBudget {
+            max_bytes: 16,
+            ..GlbBudget::default()
+        };
+        let e = import_canonical("s", "s.glb", &two_boxes_glb(), &tiny, &opts).unwrap_err();
+        assert_eq!(e.code, GLB_OVER_BUDGET);
+        // Geometry budget below the fixture.
+        let small = CanonicalImportOptions {
+            geometry_budget: crate::geometry::Budget {
+                max_triangles: 1,
+                max_vertices: 1_000,
+                max_total_triangles: 1_000,
+            },
+            ..CanonicalImportOptions::default()
+        };
+        let e = import_canonical("s", "s.glb", &two_boxes_glb(), &budget, &small).unwrap_err();
+        assert_eq!(
+            e.code, GLB_CORRUPT,
+            "meshgen budget refusal maps into the import error: {e}"
+        );
+        // Skinned + animated fixture: static-only refusal is explicit.
+        let arm = write_test_glb_arm(&HOMBRO, &CODO, "LINEAR", false, 1.0, None);
+        let e = import_canonical("arm", "arm.glb", &arm, &budget, &opts).unwrap_err();
+        assert_eq!(e.code, GLB_UNSUPPORTED);
+        assert!(e.message.contains("static-only"), "{e}");
+    }
+
+    #[cfg(feature = "glb-interop")]
+    #[test]
+    fn export_sai081_deterministic_roundtrip() {
+        let mesh = box_mesh([2.0, 1.0, 1.0]);
+        let mut part = ExportPart::new("veh/body", mesh.clone());
+        part.translation = [5.0, 0.0, 0.0];
+        let opts = ExportOptions::default();
+        let a = export_glb_parts("veh", &[part.clone()], &opts).unwrap();
+        let b = export_glb_parts("veh", &[part], &opts).unwrap();
+        assert_eq!(a.bytes, b.bytes, "export bytes are deterministic");
+        assert_eq!(a.manifest.to_bytes(), b.manifest.to_bytes());
+        assert_eq!(a.manifest.glb_digest, content_hash(&a.bytes));
+        assert_eq!(a.manifest.parts.len(), 1);
+        assert_eq!(a.manifest.parts[0].id, "veh/body");
+        assert_eq!(a.manifest.parts[0].parent_id, "veh/veh");
+        assert_eq!(a.manifest.parts[0].mesh_id, mesh.id.as_str());
+        assert_eq!(a.manifest.parts[0].triangles, mesh.triangles());
+        // Round-trip: dimensions and vertex positions survive exactly
+        // under an identity rotation (f32 positions, u32 indices).
+        let imported = import_canonical(
+            "veh",
+            "veh.glb",
+            &a.bytes,
+            &GlbBudget::default(),
+            &CanonicalImportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(imported.parts.len(), 1);
+        assert_eq!(imported.parts[0].dimensions(), [2.0, 1.0, 1.0]);
+        assert_eq!(imported.parts[0].bounds_min, [4.0, -0.5, -0.5]);
+        assert_eq!(imported.parts[0].triangles(), mesh.triangles());
+        for (got, want) in imported.parts[0].mesh.vertices.iter().zip(&mesh.vertices) {
+            assert_eq!(got.position[0], want.position[0] + 5.0);
+            assert_eq!(got.position[1], want.position[1]);
+            assert_eq!(got.position[2], want.position[2]);
+        }
+        // Rotation round-trip: 90 degrees about Y swaps X/Z dimensions.
+        let s = (std::f32::consts::FRAC_PI_4).sin();
+        let c = (std::f32::consts::FRAC_PI_4).cos();
+        let mut rotated = ExportPart::new("body", mesh);
+        rotated.rotation_xyzw = [0.0, s, 0.0, c];
+        let out = export_glb_parts("veh", &[rotated], &opts).unwrap();
+        let imported = import_canonical(
+            "veh",
+            "veh.glb",
+            &out.bytes,
+            &GlbBudget::default(),
+            &CanonicalImportOptions::default(),
+        )
+        .unwrap();
+        let dims = imported.parts[0].dimensions();
+        assert!(
+            (dims[0] - 1.0).abs() < 1e-4 && (dims[2] - 2.0).abs() < 1e-4,
+            "rotated dims {dims:?}"
+        );
+    }
+
+    #[cfg(feature = "glb-interop")]
+    fn manual_resolved_asset(linear: [[f32; 3]; 3]) -> crate::procedural::ResolvedAsset {
+        use crate::procedural::{RecipeFingerprint, ResolvedAsset, ResolvedPart};
+        ResolvedAsset {
+            recipe_id: "test/part".to_string(),
+            fingerprint: RecipeFingerprint::new("ab".repeat(32)),
+            generator_version: 1,
+            recipe_revision: "rev".to_string(),
+            seed: 7,
+            parameters: Default::default(),
+            parts: vec![ResolvedPart {
+                id: "veh/body".to_string(),
+                actor: "veh".to_string(),
+                part: "body".to_string(),
+                kind: "shape",
+                mesh: box_mesh([1.0, 1.0, 1.0]),
+                descriptor: None,
+                placement_linear: linear,
+                placement_translation: [crate::scene::Meter(0.0); 3],
+            }],
+            anchors: Vec::new(),
+            dependencies: Vec::new(),
+        }
+    }
+
+    #[cfg(feature = "glb-interop")]
+    #[test]
+    fn export_resolved_asset_and_placement_refusals() {
+        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let asset = manual_resolved_asset(identity);
+        let out = export_resolved_asset(&asset, &ResolvedExportOptions::default()).unwrap();
+        assert_eq!(out.manifest.parts[0].id, "veh/body");
+        assert!(out.manifest.asset_id.starts_with("test/part:"));
+        // Shear and mirroring placements are refused, never approximated.
+        let shear = manual_resolved_asset([[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        let e = export_resolved_asset(&shear, &ResolvedExportOptions::default()).unwrap_err();
+        assert_eq!(e.code, GLB_EXPORT_INVALID);
+        assert!(e.message.contains("shear"), "{e}");
+        let mirror = manual_resolved_asset([[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        let e = export_resolved_asset(&mirror, &ResolvedExportOptions::default()).unwrap_err();
+        assert_eq!(e.code, GLB_EXPORT_INVALID);
+        assert!(e.message.contains("mirror"), "{e}");
+        // Duplicate and malformed part ids, invalid material.
+        let mesh = box_mesh([1.0, 1.0, 1.0]);
+        let dup = vec![
+            ExportPart::new("a", mesh.clone()),
+            ExportPart::new("a", mesh.clone()),
+        ];
+        let e = export_glb_parts("x", &dup, &ExportOptions::default()).unwrap_err();
+        assert_eq!(e.code, GLB_EXPORT_INVALID);
+        let mut bad_mat = ExportPart::new("a", mesh);
+        bad_mat.material.base_color = [2.0, 0.0, 0.0, 1.0];
+        let e = export_glb_parts("x", &[bad_mat], &ExportOptions::default()).unwrap_err();
+        assert_eq!(e.code, GLB_EXPORT_INVALID);
+    }
+
+    #[cfg(feature = "glb-interop")]
+    #[test]
+    fn pack_provenance_battery() {
+        let digest = "a".repeat(64);
+        let entry =
+            |path: &str, license: PackLicense, source: &str, attribution: Option<&str>| PackEntry {
+                path: path.to_string(),
+                digest: digest.clone(),
+                license,
+                source: source.to_string(),
+                attribution: attribution.map(str::to_string),
+            };
+        let policy = PackPolicy::default();
+        let ok = validate_pack(
+            "pack",
+            &[entry("props/bench.glb", PackLicense::Cc0, "kenney", None)],
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(ok.entries, 1);
+        assert!(ok.warnings.is_empty());
+        // Unknown license: refused by default, admitted only loudly.
+        let e = validate_pack(
+            "pack",
+            &[entry("a.glb", PackLicense::Unknown, "somewhere", None)],
+            &policy,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, GLB_LICENSE);
+        let loud = PackPolicy {
+            allow_unknown_license: true,
+        };
+        let report = validate_pack(
+            "pack",
+            &[entry("a.glb", PackLicense::Unknown, "somewhere", None)],
+            &loud,
+        )
+        .unwrap();
+        assert_eq!(report.warnings.len(), 1);
+        assert!(report.warnings[0].contains("unknown"));
+        // Mixamo and non-redistributable: refused even with the override.
+        for refused in [
+            entry("a.glb", PackLicense::Cc0, "Mixamo", None),
+            entry("a.glb", PackLicense::NonRedistributable, "somewhere", None),
+        ] {
+            let e = validate_pack("pack", &[refused], &loud).unwrap_err();
+            assert_eq!(e.code, GLB_LICENSE);
+        }
+        // CC-BY needs attribution, which is then surfaced verbatim.
+        let e = validate_pack(
+            "pack",
+            &[entry("a.glb", PackLicense::CcBy, "polyhaven", None)],
+            &policy,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, GLB_LICENSE);
+        let report = validate_pack(
+            "pack",
+            &[entry(
+                "a.glb",
+                PackLicense::CcBy,
+                "polyhaven",
+                Some("Poly Haven"),
+            )],
+            &policy,
+        )
+        .unwrap();
+        assert!(report.attributions.iter().any(|a| a.contains("Poly Haven")));
+        // Malformed digest, duplicate path, traversal paths.
+        let mut bad_digest = entry("a.glb", PackLicense::Cc0, "kenney", None);
+        bad_digest.digest = "XYZ".to_string();
+        let e = validate_pack("pack", &[bad_digest], &policy).unwrap_err();
+        assert_eq!(e.code, GLB_PACK_INVALID);
+        let dup = entry("a.glb", PackLicense::Cc0, "kenney", None);
+        let e = validate_pack("pack", &[dup.clone(), dup], &policy).unwrap_err();
+        assert_eq!(e.code, GLB_PACK_INVALID);
+        for path in [
+            "../a.glb",
+            "/abs/a.glb",
+            "https://x.test/a.glb",
+            "a\\b.glb",
+            "./a.glb",
+        ] {
+            let e = validate_pack(
+                "pack",
+                &[entry(path, PackLicense::Cc0, "kenney", None)],
+                &policy,
+            )
+            .unwrap_err();
+            assert_eq!(e.code, GLB_TRAVERSAL, "{path}: {e}");
+        }
+        // Digest verification against caller-supplied bytes.
+        let bytes = two_boxes_glb();
+        let pinned = PackEntry {
+            path: "a.glb".to_string(),
+            digest: content_hash(&bytes),
+            license: PackLicense::Cc0,
+            source: "kenney".to_string(),
+            attribution: None,
+        };
+        verify_pack_bytes(
+            "pack",
+            std::slice::from_ref(&pinned),
+            &[("a.glb".to_string(), bytes.clone())],
+            &policy,
+        )
+        .unwrap();
+        let e = verify_pack_bytes(
+            "pack",
+            &[pinned],
+            &[("a.glb".to_string(), b"other".to_vec())],
+            &policy,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, GLB_PACK_INVALID);
+        assert!(e.message.contains("mismatch"), "{e}");
+    }
+
+    #[cfg(feature = "glb-interop")]
+    #[test]
+    fn load_under_base_traversal_battery() {
+        let root = std::env::temp_dir().join(format!("sai081-it-{}", std::process::id()));
+        let base = root.join("pack");
+        std::fs::create_dir_all(&base).unwrap();
+        let bytes = two_boxes_glb();
+        std::fs::write(root.join("outside.glb"), &bytes).unwrap();
+        std::fs::write(base.join("inside.glb"), &bytes).unwrap();
+        let budget = GlbBudget::default();
+        // Inside the base: admitted.
+        let g = load_glb_under("s", &base, "inside.glb", &budget).unwrap();
+        assert_eq!(g.vertices, 16);
+        let imported = import_canonical_under(
+            "s",
+            &base,
+            "inside.glb",
+            &budget,
+            &CanonicalImportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(imported.parts.len(), 2);
+        // Lexical escapes and absolute paths: refused before reading.
+        for rel in ["../outside.glb", "sub/../../outside.glb", "/etc/passwd.glb"] {
+            let e = load_glb_under("s", &base, rel, &budget).unwrap_err();
+            assert_eq!(e.code, GLB_TRAVERSAL, "{rel}: {e}");
+        }
+        // Symlink escape: canonical resolution leaves the base.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("outside.glb"), base.join("link.glb")).unwrap();
+            let e = load_glb_under("s", &base, "link.glb", &budget).unwrap_err();
+            assert_eq!(e.code, GLB_TRAVERSAL, "{e}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
