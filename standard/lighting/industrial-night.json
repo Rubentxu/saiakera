@@ -1,0 +1,30 @@
+{
+  "id": "industrial-night",
+  "key_light": {
+    "color_srgb": [1.0, 0.72, 0.42],
+    "illuminance_lux": 2600.0,
+    "azimuth_deg": -40.0,
+    "elevation_deg": 35.0,
+    "shadows": true
+  },
+  "ambient": {
+    "color_srgb": [0.35, 0.45, 0.7],
+    "brightness": 14.0
+  },
+  "fog": {
+    "color_srgb": [0.05, 0.08, 0.14],
+    "density_per_m": 0.03
+  },
+  "sweep": {
+    "enabled": true,
+    "period_s": 24.0,
+    "amplitude_deg": 25.0
+  },
+  "waves": {
+    "enabled": true,
+    "amplitude_m": 0.06,
+    "wavelength_m": 2.5,
+    "speed_mps": 0.8,
+    "level_m": 0.03
+  }
+}

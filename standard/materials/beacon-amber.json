@@ -1,0 +1,8 @@
+{
+  "id": "beacon-amber",
+  "base_color_srgb": [0.3, 0.16, 0.03, 1.0],
+  "roughness": 0.4,
+  "metallic": 0.0,
+  "emissive_srgb": [1.0, 0.55, 0.1],
+  "emissive_intensity": 3.0
+}

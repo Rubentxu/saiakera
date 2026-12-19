@@ -523,6 +523,31 @@ pub fn capabilities() -> Vec<Capability> {
             detail: "DirectionalLight with shadow_maps_enabled = true (false by default in Bevy 0.19) plus camera AmbientLight",
         },
         Capability {
+            name: "cinematic_look_catalog",
+            supported: true,
+            detail: "SAI-078 bounded JSON presets in standard/materials and standard/lighting, strictly parsed and resolved in spike/src/look.rs; unknown fields, out-of-bounds values and unknown ids reject explicitly",
+        },
+        Capability {
+            name: "distance_fog",
+            supported: true,
+            detail: "bevy_pbr DistanceFog exponential falloff on the camera, fed by the lighting profile fog density/color (SAI-078)",
+        },
+        Capability {
+            name: "sweeping_key_light_and_waves",
+            supported: true,
+            detail: "pure functions of explicit (seed, time_s) in spike/src/look.rs; the wave surface is appearance-only and never enters the measured item set or ID/depth passes",
+        },
+        Capability {
+            name: "transparent_appearance",
+            supported: false,
+            detail: "material alpha below 1.0 rejects with unsupported_transparency; the opaque measurement passes disclose it instead of blending",
+        },
+        Capability {
+            name: "custom_look_shaders_or_textures",
+            supported: false,
+            detail: "no catalog field can request them; undeclared JSON fields reject with unsupported_feature, never silently dropped (SAI-078)",
+        },
+        Capability {
             name: "shear_and_nonuniform_scale",
             supported: true,
             detail: "world affine baked into vertices (inverse-transpose normals); no entity-transform shear limit",

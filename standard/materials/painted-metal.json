@@ -1,0 +1,8 @@
+{
+  "id": "painted-metal",
+  "base_color_srgb": [0.62, 0.2, 0.14, 1.0],
+  "roughness": 0.5,
+  "metallic": 0.1,
+  "emissive_srgb": [0.0, 0.0, 0.0],
+  "emissive_intensity": 0.0
+}

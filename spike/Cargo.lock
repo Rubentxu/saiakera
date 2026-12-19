@@ -2613,8 +2613,11 @@ name = "sai024-bevy-spike"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "blake3",
  "glam 0.30.10",
  "saiakera",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

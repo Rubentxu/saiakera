@@ -1,0 +1,30 @@
+{
+  "id": "neutral",
+  "key_light": {
+    "color_srgb": [1.0, 1.0, 1.0],
+    "illuminance_lux": 10000.0,
+    "azimuth_deg": 35.0,
+    "elevation_deg": 50.0,
+    "shadows": true
+  },
+  "ambient": {
+    "color_srgb": [1.0, 1.0, 1.0],
+    "brightness": 40.0
+  },
+  "fog": {
+    "color_srgb": [0.66, 0.7, 0.74],
+    "density_per_m": 0.0
+  },
+  "sweep": {
+    "enabled": false,
+    "period_s": 24.0,
+    "amplitude_deg": 0.0
+  },
+  "waves": {
+    "enabled": false,
+    "amplitude_m": 0.0,
+    "wavelength_m": 2.5,
+    "speed_mps": 0.8,
+    "level_m": 0.03
+  }
+}

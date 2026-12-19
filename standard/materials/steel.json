@@ -1,0 +1,8 @@
+{
+  "id": "steel",
+  "base_color_srgb": [0.55, 0.57, 0.6, 1.0],
+  "roughness": 0.35,
+  "metallic": 0.9,
+  "emissive_srgb": [0.0, 0.0, 0.0],
+  "emissive_intensity": 0.0
+}

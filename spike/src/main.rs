@@ -31,7 +31,7 @@
 //! W=576 H=324, vertical half-FOV 19 deg, smoothstep dolly, drone bob
 //! 0.12*sin(seconds*2.7) with seconds = frame/24.
 //!
-//! Usage: sai025-bevy-spike [sequential|reordered|sweep12|two-obstacles|limitations|procedural|capabilities]
+//! Usage: sai025-bevy-spike [sequential|reordered|sweep12|two-obstacles|limitations|procedural|capabilities|look]
 //! Output: one JSON object per line (startup row, then per-mode rows).
 //!
 //! SAI-072 adds two modes beside the Puerto probes: `procedural`
@@ -41,6 +41,12 @@
 //! `capabilities` prints the declared capability matrix without
 //! creating a GPU device. Puerto modes now also carry live CPU
 //! oracle columns computed through the `saiakera` core.
+//! SAI-078 adds the `look` mode: the same generic scene under
+//! the `neutral` and `industrial-night` cinematic catalog
+//! profiles (`standard/materials`, `standard/lighting`) at one
+//! declared `(seed, time_s)`, reporting the RGB A/B difference
+//! plus geometry/CPU/ID invariance evidence. Appearance never
+//! enters measurement: see `src/look.rs`.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::OnceLock;
@@ -69,6 +75,7 @@ use bevy::window::ExitCondition;
 // renderer) lives beside the proven Puerto probe below; both
 // share ProbeMaterial, the u24 decode and the readback sizing.
 mod contract;
+mod look;
 mod procedural;
 
 pub(crate) const W: u32 = 576;
@@ -1065,6 +1072,26 @@ fn main() {
     // a device panic lands in the same explicit
     // device_unavailable shape as the Puerto modes, never in a
     // verdict and never in a CPU fallback image.
+    // SAI-078 cinematic look A/B: same guards and same
+    // explicit-failure shape as `procedural`. Catalog and
+    // resolution rejections print their own limitation row
+    // inside run_look before any device is created.
+    if mode == "look" {
+        let force_absent = std::env::var("SAI078_FORCE_NO_DEVICE").as_deref() == Ok("1")
+            || std::env::var("SAI072_FORCE_NO_DEVICE").as_deref() == Ok("1");
+        if let Err(l) = ensure_device(force_absent) {
+            println!("{}", limitation_json(&l));
+            std::process::exit(2);
+        }
+        match std::panic::catch_unwind(AssertUnwindSafe(procedural::run_look)) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                let l = Limitation::DeviceAbsentReal(panic_message(&e));
+                println!("{}", limitation_json(&l));
+                std::process::exit(2);
+            }
+        }
+    }
     if mode == "procedural" {
         let force_absent = std::env::var("SAI072_FORCE_NO_DEVICE").as_deref() == Ok("1");
         if let Err(l) = ensure_device(force_absent) {
