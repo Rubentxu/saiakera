@@ -3931,6 +3931,82 @@ mod tests {
         serde_json::from_str(include_str!("../examples/film-repara.json")).unwrap()
     }
 
+    /// SAI-096 P1 (pilot SAI-067): the patch `repair` selects at 450 cm
+    /// carries reveal 96.68780061215567; serialized to JSON and parsed
+    /// back it must reproduce bit-exact, or `check-film`'s exact measure
+    /// equality fails on a 1-ULP parse difference. The in-process route
+    /// always agreed; only the JSON round-trip drifted.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "evaluates full candidates in release")]
+    fn sai096_repair_check_json_roundtrip_at_450() {
+        let f: Film =
+            serde_json::from_str(include_str!("../examples/film-repara-libre.json")).unwrap();
+        let report = f.repair("B", &[450]).unwrap();
+        assert_eq!(report.status, "proposed");
+        let patch = report.patch.clone().expect("patch at 450");
+        let FilmPatch::SetCameraEnd {
+            end_cm, expected, ..
+        } = &patch;
+        assert_eq!(*end_cm, 450);
+        let pilot_value: f64 = "96.68780061215567".parse().unwrap();
+        assert_eq!(expected.reveal_min_pct.to_bits(), pilot_value.to_bits());
+        // The prescribed flow travels through a JSON file: serialize the
+        // patch exactly as the CLI publishes it, parse it back as
+        // `check-film` does, and require the same bits and a passing check.
+        let bytes = serde_json::to_vec(&patch).unwrap();
+        let reparsed: FilmPatch = serde_json::from_slice(&bytes).unwrap();
+        let FilmPatch::SetCameraEnd {
+            expected: reparsed_expected,
+            ..
+        } = &reparsed;
+        assert_eq!(
+            reparsed_expected.reveal_min_pct.to_bits(),
+            expected.reveal_min_pct.to_bits(),
+            "serialized reveal must parse back bit-exact"
+        );
+        assert_eq!(
+            reparsed_expected.hidden_max_pct.to_bits(),
+            expected.hidden_max_pct.to_bits()
+        );
+        let check = f.check_film_patch(&reparsed, "B", &[450]).unwrap();
+        assert!(check.measures_match, "{check:?}");
+        assert!(check.passed, "{check:?}");
+        assert_eq!(check.actual.reveal_min_pct, Some(expected.reveal_min_pct));
+    }
+
+    /// SAI-096 P1 battery: over the pilot's authorized ends the search
+    /// selects 450 cm, and every end it proposes (450 alone, 500, 550,
+    /// 900 alone) survives the repair -> JSON file -> check-film
+    /// round-trip with measures matching. Ends the search discards
+    /// propose no patch and certify nothing.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "evaluates full candidates in release")]
+    fn sai096_repair_check_json_roundtrip_battery_of_ends() {
+        let f: Film =
+            serde_json::from_str(include_str!("../examples/film-repara-libre.json")).unwrap();
+        let pilot_ends = [250, 300, 350, 400, 450, 500, 550, 600, 650, 700, 800];
+        let report = f.repair("B", &pilot_ends).unwrap();
+        let patch = report
+            .patch
+            .clone()
+            .expect("the pilot ends propose a patch");
+        let FilmPatch::SetCameraEnd { end_cm, .. } = &patch;
+        assert_eq!(*end_cm, 450, "the search selects the closest eligible end");
+        let bytes = serde_json::to_vec(&patch).unwrap();
+        let reparsed: FilmPatch = serde_json::from_slice(&bytes).unwrap();
+        let check = f.check_film_patch(&reparsed, "B", &pilot_ends).unwrap();
+        assert!(check.measures_match && check.passed, "{check:?}");
+        for end in [450_u16, 500, 550, 900] {
+            let single = f.repair("B", &[end]).unwrap();
+            assert_eq!(single.status, "proposed", "end {end} alone proposes");
+            let patch = single.patch.expect("patch");
+            let bytes = serde_json::to_vec(&patch).unwrap();
+            let reparsed: FilmPatch = serde_json::from_slice(&bytes).unwrap();
+            let check = f.check_film_patch(&reparsed, "B", &[end]).unwrap();
+            assert!(check.measures_match && check.passed, "end {end}: {check:?}");
+        }
+    }
+
     fn candidate(report: &RepairReport, end_cm: u16) -> &RepairCandidate {
         report
             .candidates

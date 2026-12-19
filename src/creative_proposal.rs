@@ -503,8 +503,8 @@ fn fresh_diff(
             format!(
                 "the document is no longer at base revision {}; \
                  the proposal was made against {}",
-                proposal.base_revision,
-                revision(current)
+                revision(current),
+                proposal.base_revision
             ),
         ));
     }
@@ -971,6 +971,26 @@ mod tests {
         // `protection_derives_from_take_store_not_the_caller`.)
         let err = candidate(&json!({"camera":"other"}), &p, None, &context).unwrap_err();
         assert_eq!(err.code, STALE_PROPOSAL, "{err:?}");
+    }
+
+    /// SAI-096 P2 (pilot SAI-067): the stale message named the current
+    /// revision as the base and the base revision as current. It must
+    /// name the document's present revision first and the revision the
+    /// proposal was made against (its `base_revision`) second.
+    #[test]
+    fn sai096_stale_proposal_message_labels_current_and_base_correctly() {
+        let a = json!({"camera":"wide"});
+        let current = json!({"camera":"other"});
+        let p = propose(a, json!({"camera":"close"}), "Closer view".into()).unwrap();
+        let err = candidate(&current, &p, None, &ctx()).unwrap_err();
+        assert_eq!(err.code, STALE_PROPOSAL, "{err:?}");
+        let expected = format!(
+            "the document is no longer at base revision {}; \
+             the proposal was made against {}",
+            revision(&current),
+            p.base_revision
+        );
+        assert_eq!(err.message, expected);
     }
 
     #[test]

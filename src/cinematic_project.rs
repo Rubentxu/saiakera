@@ -72,7 +72,26 @@ fn impact_flags(
     Ok((scope, options))
 }
 
+/// Help for `cinematic --help` (SAI-096 P3): every dispatchable form.
+pub const CINEMATIC_HELP: &str = "\
+saiakera cinematic --help
+usage:
+  cinematic PROJECT.json COMPOSITION.json OUTPUT.json
+  cinematic --context PROJECT.json COMPOSITION.json
+  cinematic --impact PROJECT.json COMPOSITION.json TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N]
+  cinematic --catalog-folder DIR COMPOSITION.json OUTPUT.json
+  cinematic --continuity TIMELINE.json
+  cinematic --propose BEFORE.json AFTER.json INTENT
+  cinematic --preview-proposal CURRENT.json PROPOSAL.json
+  cinematic --reverse-proposal PROPOSAL.json
+  cinematic --academy DIR
+";
+
 pub fn run(args: &[std::ffi::OsString]) -> Result<bool> {
+    if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h" | "help")) {
+        print!("{CINEMATIC_HELP}");
+        return Ok(true);
+    }
     if args.len() == 2 && args[0] == "--academy" {
         let count = crate::academy::export(&PathBuf::from(&args[1]))?;
         println!("{}", serde_json::json!({"files":count,"validation":"not_run"}));
@@ -220,6 +239,39 @@ mod tests {
             .map(|instance| instance.id.as_str())
             .collect::<Vec<_>>()
             .join(",")
+    }
+
+    /// SAI-096 P3 (pilot SAI-067): `cinematic --help` printed nothing and
+    /// failed usage (exit 1). It now prints the dispatchable forms and
+    /// succeeds; the text names every operation the adapter accepts.
+    #[test]
+    fn sai096_cinematic_help_succeeds_and_lists_every_form() {
+        for flag in ["--help", "-h", "help"] {
+            let args: Vec<OsString> = vec![flag.into()];
+            assert!(run(&args).unwrap(), "{flag} is help, not an error");
+        }
+        for fragment in [
+            "--academy DIR",
+            "--context PROJECT.json COMPOSITION.json",
+            "--impact PROJECT.json COMPOSITION.json TARGET",
+            "[--scope=project|instances:ID,...|shots:ID,...]",
+            "[--max-depth=N]",
+            "--catalog-folder DIR COMPOSITION.json OUTPUT.json",
+            "--continuity TIMELINE.json",
+            "--propose BEFORE.json AFTER.json INTENT",
+            "--preview-proposal CURRENT.json PROPOSAL.json",
+            "--reverse-proposal PROPOSAL.json",
+            "PROJECT.json COMPOSITION.json OUTPUT.json",
+        ] {
+            assert!(
+                CINEMATIC_HELP.contains(fragment),
+                "cinematic help is missing {fragment}"
+            );
+        }
+        // Help with extra arguments is still a usage error, never a
+        // silent success.
+        let args: Vec<OsString> = vec!["--help".into(), "extra".into()];
+        assert!(run(&args).is_err());
     }
 
     #[test]

@@ -57,7 +57,10 @@ rapier-backend = ["dep:rapier3d"]
 blake3 = "1"
 glam = "0.30"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# SAI-096: float_roundtrip makes JSON float parsing correctly rounded, so a
+# serialized f64 (shortest round-trip form) parses back bit-exact; the default
+# parser can be 1 ULP off and broke repair -> check-film measure equality.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 schemars = "1"
 # SAI-026: carga local de un único GLB autocontenido (sin feature `import`:
 # nada de red, imagen ni data URIs; solo parseo y lectura de posiciones).
