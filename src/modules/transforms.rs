@@ -676,6 +676,9 @@ mod tests {
             },
             subject: subject.to_string(),
             instances,
+            rig: None,
+            clip: None,
+            motion_track: None,
         }
     }
 

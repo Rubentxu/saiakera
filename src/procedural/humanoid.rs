@@ -1487,6 +1487,9 @@ fn build_assembly(
         },
         subject: instance_id(actor, "pelvis"),
         instances,
+        rig: None,
+        clip: None,
+        motion_track: None,
     }
 }
 

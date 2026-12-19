@@ -165,6 +165,9 @@ fn group_measurements_union_parts_and_actors_without_double_counting() {
                 0.8,
             ),
         ],
+        rig: None,
+        clip: None,
+        motion_track: None,
     };
     let resolved = resolve(&scene);
     let camera = saiakera::modules::ResolvedCamera::new(&scene.camera).unwrap();

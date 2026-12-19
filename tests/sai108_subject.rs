@@ -151,6 +151,9 @@ fn hero_scene(subject: &str, with_pillar: bool) -> Assembly {
         },
         subject: subject.into(),
         instances,
+        rig: None,
+        clip: None,
+        motion_track: None,
     }
 }
 

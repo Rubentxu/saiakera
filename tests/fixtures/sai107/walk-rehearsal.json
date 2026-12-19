@@ -1,0 +1,945 @@
+{
+  "version": 1,
+  "name": "walkcycle",
+  "escena": {
+    "version": 1,
+    "name": "walkcycle",
+    "road": {
+      "x_limits": [
+        -3.5,
+        3.5
+      ],
+      "z_limits": [
+        -2.25,
+        2.25
+      ]
+    },
+    "camera": {
+      "eye": [
+        2.4,
+        1.5,
+        3.4
+      ],
+      "target": [
+        0,
+        0.85,
+        0
+      ],
+      "fov_deg": 36
+    },
+    "subject": "walker",
+    "instances": [
+      {
+        "id": "ground",
+        "form": "box",
+        "position": [
+          0,
+          -0.05,
+          0
+        ],
+        "size": [
+          7,
+          0.1,
+          4.5
+        ]
+      },
+      {
+        "id": "i-pelvis",
+        "form": "box",
+        "position": [
+          0,
+          1.09,
+          0
+        ],
+        "size": [
+          0.3,
+          0.22,
+          0.19
+        ],
+        "actor": "walker",
+        "part": "pelvis"
+      },
+      {
+        "id": "i-torso",
+        "form": "box",
+        "position": [
+          0,
+          0.3,
+          0
+        ],
+        "size": [
+          0.34,
+          0.52,
+          0.2
+        ],
+        "parent": "i-pelvis",
+        "actor": "walker",
+        "part": "torso"
+      },
+      {
+        "id": "i-thigh-l",
+        "form": "box",
+        "position": [
+          -0.11,
+          -0.04,
+          0
+        ],
+        "size": [
+          0.13,
+          0.5,
+          0.15
+        ],
+        "parent": "i-pelvis",
+        "actor": "walker",
+        "part": "thigh-l"
+      },
+      {
+        "id": "i-shin-l",
+        "form": "box",
+        "position": [
+          0,
+          -0.5,
+          0
+        ],
+        "size": [
+          0.11,
+          0.46,
+          0.12
+        ],
+        "parent": "i-thigh-l",
+        "actor": "walker",
+        "part": "shin-l"
+      },
+      {
+        "id": "i-foot-l",
+        "form": "box",
+        "position": [
+          0,
+          -0.48,
+          0
+        ],
+        "size": [
+          0.11,
+          0.08,
+          0.26
+        ],
+        "parent": "i-shin-l",
+        "actor": "walker",
+        "part": "foot-l"
+      },
+      {
+        "id": "i-thigh-r",
+        "form": "box",
+        "position": [
+          0.11,
+          -0.04,
+          0
+        ],
+        "size": [
+          0.13,
+          0.5,
+          0.15
+        ],
+        "parent": "i-pelvis",
+        "actor": "walker",
+        "part": "thigh-r"
+      },
+      {
+        "id": "i-shin-r",
+        "form": "box",
+        "position": [
+          0,
+          -0.5,
+          0
+        ],
+        "size": [
+          0.11,
+          0.46,
+          0.12
+        ],
+        "parent": "i-thigh-r",
+        "actor": "walker",
+        "part": "shin-r"
+      },
+      {
+        "id": "i-foot-r",
+        "form": "box",
+        "position": [
+          0,
+          -0.48,
+          0
+        ],
+        "size": [
+          0.11,
+          0.08,
+          0.26
+        ],
+        "parent": "i-shin-r",
+        "actor": "walker",
+        "part": "foot-r"
+      },
+      {
+        "id": "i-upper-l",
+        "form": "box",
+        "position": [
+          -0.24,
+          0.2,
+          0
+        ],
+        "size": [
+          0.1,
+          0.42,
+          0.11
+        ],
+        "parent": "i-torso",
+        "actor": "walker",
+        "part": "upper-l"
+      },
+      {
+        "id": "i-fore-l",
+        "form": "box",
+        "position": [
+          0,
+          -0.42,
+          0
+        ],
+        "size": [
+          0.09,
+          0.4,
+          0.1
+        ],
+        "parent": "i-upper-l",
+        "actor": "walker",
+        "part": "fore-l"
+      },
+      {
+        "id": "i-upper-r",
+        "form": "box",
+        "position": [
+          0.24,
+          0.2,
+          0
+        ],
+        "size": [
+          0.1,
+          0.42,
+          0.11
+        ],
+        "parent": "i-torso",
+        "actor": "walker",
+        "part": "upper-r"
+      },
+      {
+        "id": "i-fore-r",
+        "form": "box",
+        "position": [
+          0,
+          -0.42,
+          0
+        ],
+        "size": [
+          0.09,
+          0.4,
+          0.1
+        ],
+        "parent": "i-upper-r",
+        "actor": "walker",
+        "part": "fore-r"
+      },
+      {
+        "id": "i-head",
+        "form": "sphere",
+        "position": [
+          0,
+          0.42,
+          0
+        ],
+        "radius": 0.115,
+        "parent": "i-torso",
+        "actor": "walker",
+        "part": "head"
+      },
+      {
+        "id": "i-lantern",
+        "form": "box",
+        "position": [
+          0.24,
+          0.62,
+          0.06
+        ],
+        "size": [
+          0.09,
+          0.12,
+          0.09
+        ],
+        "actor": "walker",
+        "part": "lantern"
+      }
+    ],
+    "rig": {
+      "bones": [
+        {
+          "id": "pelvis",
+          "instance": "i-pelvis",
+          "rest_translation": [
+            0,
+            1.09,
+            0
+          ]
+        },
+        {
+          "id": "torso",
+          "instance": "i-torso",
+          "rest_translation": [
+            0,
+            0.3,
+            0
+          ],
+          "parent": "pelvis"
+        },
+        {
+          "id": "thigh-l",
+          "instance": "i-thigh-l",
+          "rest_translation": [
+            -0.11,
+            -0.04,
+            0
+          ],
+          "parent": "pelvis"
+        },
+        {
+          "id": "shin-l",
+          "instance": "i-shin-l",
+          "rest_translation": [
+            0,
+            -0.5,
+            0
+          ],
+          "parent": "thigh-l"
+        },
+        {
+          "id": "foot-l",
+          "instance": "i-foot-l",
+          "rest_translation": [
+            0,
+            -0.48,
+            0
+          ],
+          "parent": "shin-l"
+        },
+        {
+          "id": "thigh-r",
+          "instance": "i-thigh-r",
+          "rest_translation": [
+            0.11,
+            -0.04,
+            0
+          ],
+          "parent": "pelvis"
+        },
+        {
+          "id": "shin-r",
+          "instance": "i-shin-r",
+          "rest_translation": [
+            0,
+            -0.5,
+            0
+          ],
+          "parent": "thigh-r"
+        },
+        {
+          "id": "foot-r",
+          "instance": "i-foot-r",
+          "rest_translation": [
+            0,
+            -0.48,
+            0
+          ],
+          "parent": "shin-r"
+        },
+        {
+          "id": "upper-l",
+          "instance": "i-upper-l",
+          "rest_translation": [
+            -0.24,
+            0.2,
+            0
+          ],
+          "parent": "torso"
+        },
+        {
+          "id": "fore-l",
+          "instance": "i-fore-l",
+          "rest_translation": [
+            0,
+            -0.42,
+            0
+          ],
+          "parent": "upper-l"
+        },
+        {
+          "id": "upper-r",
+          "instance": "i-upper-r",
+          "rest_translation": [
+            0.24,
+            0.2,
+            0
+          ],
+          "parent": "torso"
+        },
+        {
+          "id": "fore-r",
+          "instance": "i-fore-r",
+          "rest_translation": [
+            0,
+            -0.42,
+            0
+          ],
+          "parent": "upper-r"
+        }
+      ],
+      "joints": [
+        {
+          "id": "waist",
+          "parent_bone": "pelvis",
+          "child_bone": "torso",
+          "kind": {
+            "kind": "revolute",
+            "axis": [
+              1,
+              0,
+              0
+            ],
+            "min": -1.5707963267948966,
+            "max": 1.5707963267948966
+          }
+        },
+        {
+          "id": "hip-l",
+          "parent_bone": "pelvis",
+          "child_bone": "thigh-l",
+          "kind": {
+            "kind": "spherical",
+            "twist_axis": [
+              0,
+              1,
+              0
+            ],
+            "swing_max": 3.141592653589793,
+            "twist_min": -3.141592653589793,
+            "twist_max": 3.141592653589793
+          }
+        },
+        {
+          "id": "knee-l",
+          "parent_bone": "thigh-l",
+          "child_bone": "shin-l",
+          "kind": {
+            "kind": "revolute",
+            "axis": [
+              1,
+              0,
+              0
+            ],
+            "min": -2.6179938779914944,
+            "max": 2.6179938779914944
+          }
+        },
+        {
+          "id": "ankle-l",
+          "parent_bone": "shin-l",
+          "child_bone": "foot-l",
+          "kind": {
+            "kind": "revolute",
+            "axis": [
+              1,
+              0,
+              0
+            ],
+            "min": -2.6179938779914944,
+            "max": 2.6179938779914944
+          }
+        },
+        {
+          "id": "hip-r",
+          "parent_bone": "pelvis",
+          "child_bone": "thigh-r",
+          "kind": {
+            "kind": "spherical",
+            "twist_axis": [
+              0,
+              1,
+              0
+            ],
+            "swing_max": 3.141592653589793,
+            "twist_min": -3.141592653589793,
+            "twist_max": 3.141592653589793
+          }
+        },
+        {
+          "id": "knee-r",
+          "parent_bone": "thigh-r",
+          "child_bone": "shin-r",
+          "kind": {
+            "kind": "revolute",
+            "axis": [
+              1,
+              0,
+              0
+            ],
+            "min": -2.6179938779914944,
+            "max": 2.6179938779914944
+          }
+        },
+        {
+          "id": "ankle-r",
+          "parent_bone": "shin-r",
+          "child_bone": "foot-r",
+          "kind": {
+            "kind": "revolute",
+            "axis": [
+              1,
+              0,
+              0
+            ],
+            "min": -2.6179938779914944,
+            "max": 2.6179938779914944
+          }
+        },
+        {
+          "id": "shoulder-l",
+          "parent_bone": "torso",
+          "child_bone": "upper-l",
+          "kind": {
+            "kind": "spherical",
+            "twist_axis": [
+              0,
+              1,
+              0
+            ],
+            "swing_max": 3.141592653589793,
+            "twist_min": -3.141592653589793,
+            "twist_max": 3.141592653589793
+          }
+        },
+        {
+          "id": "elbow-l",
+          "parent_bone": "upper-l",
+          "child_bone": "fore-l",
+          "kind": {
+            "kind": "revolute",
+            "axis": [
+              1,
+              0,
+              0
+            ],
+            "min": -2.6179938779914944,
+            "max": 2.6179938779914944
+          }
+        },
+        {
+          "id": "shoulder-r",
+          "parent_bone": "torso",
+          "child_bone": "upper-r",
+          "kind": {
+            "kind": "spherical",
+            "twist_axis": [
+              0,
+              1,
+              0
+            ],
+            "swing_max": 3.141592653589793,
+            "twist_min": -3.141592653589793,
+            "twist_max": 3.141592653589793
+          }
+        },
+        {
+          "id": "elbow-r",
+          "parent_bone": "upper-r",
+          "child_bone": "fore-r",
+          "kind": {
+            "kind": "revolute",
+            "axis": [
+              1,
+              0,
+              0
+            ],
+            "min": -2.6179938779914944,
+            "max": 2.6179938779914944
+          }
+        }
+      ],
+      "attachments": [
+        {
+          "id": "lantern",
+          "bone": "fore-r",
+          "instance": "i-lantern",
+          "translation": [
+            0,
+            -0.48,
+            0.06
+          ]
+        }
+      ]
+    },
+    "clip": {
+      "clip": {
+        "version": 1,
+        "id": "walk",
+        "description": "In-place walk gait cycle for the SAI-073 humanoid rig: 1.2 s loop, arms counter-swing against the legs, external root motion (the caller owns travel; this clip never displaces the root).",
+        "duration": 1.2,
+        "loop_mode": "loop",
+        "root_motion": "external",
+        "keyframes": [
+          {
+            "time": 0.0,
+            "interpolation": "linear",
+            "pose": {
+              "values": {
+                "hip-l": {
+                  "rotation": [
+                    -0.1736,
+                    0.0,
+                    0.0,
+                    0.9848
+                  ]
+                },
+                "knee-l": {
+                  "angle": 0.08
+                },
+                "ankle-l": {
+                  "angle": 0.12
+                },
+                "hip-r": {
+                  "rotation": [
+                    0.1494,
+                    0.0,
+                    0.0,
+                    0.9888
+                  ]
+                },
+                "knee-r": {
+                  "angle": 0.3
+                },
+                "ankle-r": {
+                  "angle": 0.38
+                },
+                "shoulder-l": {
+                  "rotation": [
+                    0.1247,
+                    0.0,
+                    0.0,
+                    0.9922
+                  ]
+                },
+                "elbow-l": {
+                  "angle": -0.18
+                },
+                "shoulder-r": {
+                  "rotation": [
+                    -0.1494,
+                    0.0,
+                    0.0,
+                    0.9888
+                  ]
+                },
+                "elbow-r": {
+                  "angle": -0.38
+                },
+                "waist": {
+                  "angle": 0.04
+                }
+              }
+            }
+          },
+          {
+            "time": 0.3,
+            "interpolation": "linear",
+            "pose": {
+              "values": {
+                "hip-l": {
+                  "rotation": [
+                    -0.061,
+                    0.0,
+                    0.0,
+                    0.9981
+                  ]
+                },
+                "knee-l": {
+                  "angle": 0.18
+                },
+                "ankle-l": {
+                  "angle": -0.05
+                },
+                "hip-r": {
+                  "rotation": [
+                    0.061,
+                    0.0,
+                    0.0,
+                    0.9981
+                  ]
+                },
+                "knee-r": {
+                  "angle": 0.1
+                },
+                "ankle-r": {
+                  "angle": 0.05
+                },
+                "shoulder-l": {
+                  "rotation": [
+                    -0.061,
+                    0.0,
+                    0.0,
+                    0.9981
+                  ]
+                },
+                "elbow-l": {
+                  "angle": -0.3
+                },
+                "shoulder-r": {
+                  "rotation": [
+                    0.061,
+                    0.0,
+                    0.0,
+                    0.9981
+                  ]
+                },
+                "elbow-r": {
+                  "angle": -0.22
+                },
+                "waist": {
+                  "angle": 0.0
+                }
+              }
+            }
+          },
+          {
+            "time": 0.6,
+            "interpolation": "linear",
+            "pose": {
+              "values": {
+                "hip-l": {
+                  "rotation": [
+                    0.1494,
+                    0.0,
+                    0.0,
+                    0.9888
+                  ]
+                },
+                "knee-l": {
+                  "angle": 0.3
+                },
+                "ankle-l": {
+                  "angle": 0.38
+                },
+                "hip-r": {
+                  "rotation": [
+                    -0.1736,
+                    0.0,
+                    0.0,
+                    0.9848
+                  ]
+                },
+                "knee-r": {
+                  "angle": 0.08
+                },
+                "ankle-r": {
+                  "angle": 0.12
+                },
+                "shoulder-l": {
+                  "rotation": [
+                    -0.1494,
+                    0.0,
+                    0.0,
+                    0.9888
+                  ]
+                },
+                "elbow-l": {
+                  "angle": -0.38
+                },
+                "shoulder-r": {
+                  "rotation": [
+                    0.1247,
+                    0.0,
+                    0.0,
+                    0.9922
+                  ]
+                },
+                "elbow-r": {
+                  "angle": -0.18
+                },
+                "waist": {
+                  "angle": -0.04
+                }
+              }
+            }
+          },
+          {
+            "time": 0.9,
+            "interpolation": "linear",
+            "pose": {
+              "values": {
+                "hip-l": {
+                  "rotation": [
+                    0.061,
+                    0.0,
+                    0.0,
+                    0.9981
+                  ]
+                },
+                "knee-l": {
+                  "angle": 0.1
+                },
+                "ankle-l": {
+                  "angle": 0.05
+                },
+                "hip-r": {
+                  "rotation": [
+                    -0.061,
+                    0.0,
+                    0.0,
+                    0.9981
+                  ]
+                },
+                "knee-r": {
+                  "angle": 0.18
+                },
+                "ankle-r": {
+                  "angle": -0.05
+                },
+                "shoulder-l": {
+                  "rotation": [
+                    0.061,
+                    0.0,
+                    0.0,
+                    0.9981
+                  ]
+                },
+                "elbow-l": {
+                  "angle": -0.22
+                },
+                "shoulder-r": {
+                  "rotation": [
+                    -0.061,
+                    0.0,
+                    0.0,
+                    0.9981
+                  ]
+                },
+                "elbow-r": {
+                  "angle": -0.3
+                },
+                "waist": {
+                  "angle": 0.0
+                }
+              }
+            }
+          },
+          {
+            "time": 1.2,
+            "interpolation": "linear",
+            "pose": {
+              "values": {
+                "hip-l": {
+                  "rotation": [
+                    -0.1736,
+                    0.0,
+                    0.0,
+                    0.9848
+                  ]
+                },
+                "knee-l": {
+                  "angle": 0.08
+                },
+                "ankle-l": {
+                  "angle": 0.12
+                },
+                "hip-r": {
+                  "rotation": [
+                    0.1494,
+                    0.0,
+                    0.0,
+                    0.9888
+                  ]
+                },
+                "knee-r": {
+                  "angle": 0.3
+                },
+                "ankle-r": {
+                  "angle": 0.38
+                },
+                "shoulder-l": {
+                  "rotation": [
+                    0.1247,
+                    0.0,
+                    0.0,
+                    0.9922
+                  ]
+                },
+                "elbow-l": {
+                  "angle": -0.18
+                },
+                "shoulder-r": {
+                  "rotation": [
+                    -0.1494,
+                    0.0,
+                    0.0,
+                    0.9888
+                  ]
+                },
+                "elbow-r": {
+                  "angle": -0.38
+                },
+                "waist": {
+                  "angle": 0.04
+                }
+              }
+            }
+          }
+        ]
+      },
+      "frames_per_second": 30
+    }
+  },
+  "pelicula": {
+    "version": 1,
+    "film": "walkcycle",
+    "fps": 30,
+    "subject": "probe",
+    "shots": [
+      {
+        "id": "S01",
+        "start": 0,
+        "end": 72,
+        "world_origin": 0,
+        "camera_end_cm": 0
+      }
+    ]
+  },
+  "camaras": [
+    {
+      "id": "S01",
+      "nota": "Fixed wide on the walker; the clip owns the body, the shot owns only the camera.",
+      "camera": {
+        "eye": [
+          2.4,
+          1.5,
+          3.4
+        ],
+        "target": [
+          0,
+          0.85,
+          0
+        ],
+        "fov_deg": 36
+      }
+    }
+  ],
+  "muestras": [
+    0,
+    18,
+    36,
+    54,
+    71
+  ]
+}

@@ -721,6 +721,11 @@ pub fn limits_value() -> Value {
         "ambiguous_reference_code": crate::cinematic_context::AMBIGUOUS_REFERENCE,
         "invalid_scope_code": crate::cinematic_context::INVALID_SCOPE,
         "traversal_bound_exceeded_code": crate::cinematic_context::TRAVERSAL_BOUND_EXCEEDED,
+        "articulation_max_bones": crate::motion::rig::MAX_BONES,
+        "articulation_max_frames_per_second": crate::modules::MAX_FRAMES_PER_SECOND,
+        "invalid_rig_code": crate::motion::rig::INVALID_RIG,
+        "invalid_clip_code": crate::motion::clip::INVALID_CLIP,
+        "invalid_bake_code": crate::motion::bake::INVALID_BAKE,
         "stale_proposal_code": crate::creative_proposal::STALE_PROPOSAL,
         "invalid_proposal_code": crate::creative_proposal::INVALID_PROPOSAL,
         "invalid_timeline_code": crate::narrative_continuity::INVALID_TIMELINE,
@@ -844,6 +849,30 @@ pub fn capabilities_value() -> Value {
                 "read_only": op.read_only,
                 "mcp_tool": op.mcp_tool,
             })).collect::<Vec<_>>(),
+        },
+        "articulation": {
+            "scene_fields": ["rig", "clip", "motion_track"],
+            "pose_sources": ["clip", "motion_track"],
+            "surfaces": {
+                "sdk": "implemented",
+                "cli": "implemented",
+                "mcp": "partial",
+                "render": "implemented",
+            },
+            "not_run": [
+                {
+                    "surface": "mcp",
+                    "reason": "no MCP tool resolves a modules Assembly (the host-fixed scene is a planner Brief); the cinematic compose preview preserves the fields in the returned document but never resolves them",
+                },
+                {
+                    "surface": "cli",
+                    "reason": "rapier-backend solver verdicts are not computed by the default binary (the rapier-backend feature is off by default); articulated resolution is directed clip FK or stored-track replay only",
+                },
+                {
+                    "surface": "cli",
+                    "reason": "lab motion diagnostics stay not_run from the CLI: no track producer is supplied on that path (SAI-092/093)",
+                },
+            ],
         },
         "limits": limits_value(),
         "mcp": {
@@ -1062,6 +1091,19 @@ mod tests {
             crate::creative_proposal::MAX_PROPOSAL_BYTES
         );
         assert_eq!(
+            limits["articulation_max_bones"],
+            crate::motion::rig::MAX_BONES
+        );
+        assert_eq!(
+            limits["articulation_max_frames_per_second"],
+            crate::modules::MAX_FRAMES_PER_SECOND
+        );
+        assert_eq!(limits["invalid_rig_code"], crate::motion::rig::INVALID_RIG);
+        assert_eq!(
+            limits["invalid_clip_code"],
+            crate::motion::clip::INVALID_CLIP
+        );
+        assert_eq!(
             limits["stale_context_code"],
             crate::cinematic_context::STALE_CONTEXT
         );
@@ -1078,6 +1120,54 @@ mod tests {
             "proposal_preview",
         ] {
             assert!(schemas.contains_key(key), "schema {key} is published");
+        }
+    }
+
+    #[test]
+    fn articulation_reachability_is_recorded_without_overclaiming() {
+        // SAI-107: capabilities records per-surface
+        // reachability for articulated authoring and names
+        // what stays NOT_RUN instead of implying it. The
+        // claims are pinned to the surfaces that exist:
+        // SDK/CLI/render resolve the same fold; MCP fixes a
+        // Brief, never an Assembly, so it stays partial.
+        let value = capabilities_value();
+        let articulation = &value["articulation"];
+        assert_eq!(
+            articulation["scene_fields"],
+            serde_json::json!(["rig", "clip", "motion_track"])
+        );
+        assert_eq!(
+            articulation["pose_sources"],
+            serde_json::json!(["clip", "motion_track"])
+        );
+        let surfaces = &articulation["surfaces"];
+        assert_eq!(surfaces["sdk"], "implemented");
+        assert_eq!(surfaces["cli"], "implemented");
+        assert_eq!(surfaces["render"], "implemented");
+        assert_eq!(surfaces["mcp"], "partial");
+        let not_run = articulation["not_run"].as_array().expect("not_run list");
+        assert!(
+            not_run.iter().any(|entry| entry["surface"] == "mcp"
+                && entry["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("Brief"))),
+            "MCP limit is named with its exact reason"
+        );
+        assert!(
+            not_run.iter().any(|entry| entry["surface"] == "cli"
+                && entry["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("rapier-backend"))),
+            "rapier solver reachability is declared, not implied"
+        );
+        // The published scene schema carries the new fields
+        // (nested definitions), so discovery and resolution
+        // describe the same document.
+        let schemas = schema_values();
+        let text = schemas["modulos"].to_string();
+        for field in ["rig", "clip", "motion_track"] {
+            assert!(text.contains(field), "modulos schema names {field}");
         }
     }
 }

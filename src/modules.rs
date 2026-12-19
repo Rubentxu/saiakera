@@ -19,6 +19,39 @@
 //! declaring neither field resolves exactly as v1 did. There is
 //! still no rigid-body engine or skeletal animation here.
 //!
+//! ## Articulated authoring (SAI-107)
+//!
+//! A scene may additionally declare a typed rig
+//! ([`crate::motion::rig::Rig`]) over its existing instances
+//! and exactly one pose source for it: an action clip
+//! ([`ClipBinding`]: a [`crate::motion::clip::ClipDef`] plus
+//! the world-clock rate that addresses it in frames) or a
+//! sealed motion track ([`MotionTrackDocument`]). Resolution
+//! stays the single canonical fold above — no second scene
+//! graph and no second engine: at a world-clock frame the
+//! clip is sampled and SAI-085 forward kinematics evaluated
+//! (or the stored track read), and each bone host's local
+//! affine is replaced by its FK local (joint rotation about
+//! the bone pivot over the rest translation, limits clamped
+//! by the rig) before the usual parent composition, so
+//! non-host descendants and rigid attachments follow through
+//! the same resolver every surface (CLI, rehearsal encoding,
+//! preview measurement) already consumes. The clip root
+//! offset is composed exactly once into the rig roots under
+//! `ClipOwned` (identity under `External`, where the caller
+//! owns root placement through the root host's static
+//! `position`). A track answers frames inside its stored
+//! window exactly and holds its end samples outside it, the
+//! same reserve a trajectory applies beyond its keys. Bone
+//! hosts therefore declare no trajectory and no
+//! rotation/scale transform of their own — articulation owns
+//! their locals — while documents declaring none of the new
+//! fields resolve bit-identically to v1. The static
+//! [`resolve`] pose of an articulated scene is the rig rest
+//! pose (neutral joints, attachments bound), which the
+//! validation constraints keep equal to the SAI-070 fold of
+//! the declared positions and pivots.
+//!
 //! ## Subject identity (SAI-108)
 //!
 //! One vocabulary for "subject" across validation, the preview
@@ -58,6 +91,9 @@
 //! or resolving a subject proves no render, and a measurement
 //! is not an approval.
 use crate::geometry::Radian;
+use crate::motion::bake::MotionTrack;
+use crate::motion::clip::ClipDef;
+use crate::motion::rig::{Pose, Rig};
 use crate::planner::{Diagnostic, Provenance};
 use crate::render::{Appearance, AppearanceView, grade, simplified_water};
 use crate::scene::{H, Meter, W};
@@ -461,6 +497,69 @@ impl Instance {
     }
 }
 
+/// Largest admitted clip world-clock rate, in frames per
+/// second (SAI-107): the rate only addresses clip time from
+/// the integer world frame, so a generous bound keeps the
+/// conversion exact-looking without admitting nonsense.
+pub const MAX_FRAMES_PER_SECOND: f32 = 1000.0;
+/// Clip world-clock rate of a binding that declares none:
+/// the 24 fps montage rate the v1 examples use.
+pub const DEFAULT_FRAMES_PER_SECOND: f32 = 24.0;
+
+fn default_frames_per_second() -> f32 {
+    DEFAULT_FRAMES_PER_SECOND
+}
+
+/// Clip pose source of an articulated scene (SAI-107): the
+/// action clip plus the world-clock rate addressing it.
+/// [`resolve_at`] samples the clip at `frame /
+/// frames_per_second` seconds — the same world clock
+/// trajectories use, never a shot-local clock — so sampling
+/// any frame in any order gives the same pose.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClipBinding {
+    /// Action clip driving the scene rig (SAI-075 data).
+    pub clip: ClipDef,
+    /// World-clock frames per second addressing the clip;
+    /// finite and in `(0, 1000]`. Absent means
+    /// [`DEFAULT_FRAMES_PER_SECOND`].
+    #[serde(default = "default_frames_per_second")]
+    pub frames_per_second: f32,
+}
+
+/// Sealed motion track embedded as authored scene data
+/// (SAI-107): the replay pose source of an articulated
+/// scene. The wire shape is exactly the track's canonical
+/// document (SAI-089/104), so a track published by
+/// `MotionTrack::publish` travels unchanged; the wrapper
+/// exists because the track type carries no JSON Schema,
+/// and the schema published for this field is honestly
+/// generic — [`Assembly::validate`] runs the track's own
+/// seal validation, which is the gate.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct MotionTrackDocument(pub MotionTrack);
+
+impl JsonSchema for MotionTrackDocument {
+    fn inline_schema() -> bool {
+        true
+    }
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("MotionTrackDocument")
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        serde_json::Value::json_schema(generator)
+    }
+}
+
+impl MotionTrackDocument {
+    /// The sealed track this document carries.
+    pub fn track(&self) -> &MotionTrack {
+        &self.0
+    }
+}
+
 /// Joined road between the two shores.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -769,6 +868,22 @@ pub struct Assembly {
     pub subject: String,
     /// Instances of the scene, in declaration order.
     pub instances: Vec<Instance>,
+    /// Typed rig over the instances above (SAI-107): bones
+    /// naming host instances, joints driving them and rigid
+    /// attachments, exactly the SAI-085 declaration. Absent
+    /// means the legacy translation-only scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rig: Option<Rig>,
+    /// Action clip driving `rig`, addressed by world-clock
+    /// frame at the binding's rate (SAI-107). Never together
+    /// with `motion_track`: one pose source owns the rig.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<ClipBinding>,
+    /// Sealed motion track replayed through `rig` (SAI-107):
+    /// stored body affines addressed by world frame. Never
+    /// together with `clip`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_track: Option<MotionTrackDocument>,
 }
 
 /// Identifiers admitted in the scene.
@@ -1019,6 +1134,11 @@ impl Assembly {
                 ));
             }
         }
+        // Articulation (SAI-107): rig, pose source and the
+        // ownership rules they impose on bone hosts. Checked
+        // before any pose is certified below, whose reserves
+        // assume a validated rig.
+        self.validate_articulation()?;
         // The camera cannot be inside a solid volume: signaled
         // before certifying any shot, at both declared ends.
         let resolved = resolve(self);
@@ -1045,6 +1165,21 @@ impl Assembly {
             .filter_map(|inst| inst.trajectory.as_ref())
             .flat_map(|trajectory| trajectory.frames())
             .collect();
+        // Articulated poses are certifiable instants too
+        // (SAI-107): the clip ends and the track window ends.
+        if let Some(binding) = &self.clip {
+            let end = (binding.clip.duration * binding.frames_per_second).ceil() as u32;
+            frames.push(0);
+            frames.push(end);
+        }
+        if let Some(track) = &self.motion_track {
+            let origin = track.0.header.world_origin;
+            let last = origin
+                .saturating_add(track.0.header.sample_count as u32)
+                .saturating_sub(1);
+            frames.push(origin);
+            frames.push(last);
+        }
         frames.sort_unstable();
         frames.dedup();
         for frame in frames {
@@ -1055,6 +1190,185 @@ impl Assembly {
                         CAMERA_INSIDE_SOLID,
                         format!("The camera is inside {id} at frame {frame}"),
                         *ruta,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Validates the articulated authoring (SAI-107): at most
+    /// one pose source, a rig required to drive it, the rig
+    /// cross-checked against this scene by SAI-085's own
+    /// single-graph rules (stable codes preserved, paths
+    /// under `rig.`), bone hosts free of competing local
+    /// ownership (no trajectory, no rotation/scale transform
+    /// — the rig owns those locals; a pivot stays, matched
+    /// against the bone's by the rig check), attachment
+    /// targets childless (their rig binding is their only
+    /// placement, so a scene child under one would fold from
+    /// a pose the resolver never publishes), and the pose
+    /// source itself validated (clip against the rig, track
+    /// seal plus body coverage by bone or instance id).
+    fn validate_articulation(&self) -> Result<(), SceneError> {
+        if self.clip.is_some() && self.motion_track.is_some() {
+            return Err(SceneError::with_path(
+                INVALID_SCENE,
+                "The scene declares both a clip and a motion track; one pose source owns the rig",
+                "motion_track",
+            ));
+        }
+        if self.clip.is_some() && self.rig.is_none() {
+            return Err(SceneError::with_path(
+                INVALID_SCENE,
+                "The clip drives a rig the scene does not declare",
+                "clip",
+            ));
+        }
+        if self.motion_track.is_some() && self.rig.is_none() {
+            return Err(SceneError::with_path(
+                INVALID_SCENE,
+                "The motion track replays through a rig the scene does not declare",
+                "motion_track",
+            ));
+        }
+        let Some(rig) = &self.rig else {
+            return Ok(());
+        };
+        if rig.bones.is_empty() {
+            return Err(SceneError::with_path(
+                INVALID_SCENE,
+                "The declared rig has no bones",
+                "rig.bones",
+            ));
+        }
+        rig.validate_against(self).map_err(|error| {
+            SceneError::with_path(
+                error.code,
+                error.message.clone(),
+                format!("rig.{}", error.path.as_deref().unwrap_or("bones")),
+            )
+        })?;
+        for bone in &rig.bones {
+            let Some(i) = self
+                .instances
+                .iter()
+                .position(|inst| inst.id == bone.instance)
+            else {
+                continue;
+            };
+            let host = &self.instances[i];
+            if host.trajectory.is_some() {
+                return Err(SceneError::with_path(
+                    INVALID_SCENE,
+                    format!(
+                        "Bone host {id} declares a trajectory; the rig owns its motion",
+                        id = host.id
+                    ),
+                    format!("instances[{i}].trajectory"),
+                ));
+            }
+            if let Some(transform) = &host.transform {
+                if transform.rotation.is_some() {
+                    return Err(SceneError::with_path(
+                        INVALID_SCENE,
+                        format!(
+                            "Bone host {id} declares a transform rotation; the rig owns its rotation",
+                            id = host.id
+                        ),
+                        format!("instances[{i}].transform.rotation"),
+                    ));
+                }
+                if let Some(scale) = transform.scale
+                    && scale != [1.0, 1.0, 1.0]
+                {
+                    return Err(SceneError::with_path(
+                        INVALID_SCENE,
+                        format!(
+                            "Bone host {id} declares a transform scale; forward kinematics carries no scale",
+                            id = host.id
+                        ),
+                        format!("instances[{i}].transform.scale"),
+                    ));
+                }
+            }
+        }
+        for attachment in &rig.attachments {
+            if let Some(child) = self
+                .instances
+                .iter()
+                .position(|inst| inst.parent.as_deref() == Some(attachment.instance.as_str()))
+            {
+                return Err(SceneError::with_path(
+                    INVALID_SCENE,
+                    format!(
+                        "Instance {id} hangs from attachment target {}; \
+                         the rig binding must be its only placement",
+                        attachment.instance,
+                        id = self.instances[child].id
+                    ),
+                    format!("instances[{child}].parent"),
+                ));
+            }
+        }
+        if let Some(binding) = &self.clip {
+            let fps = binding.frames_per_second;
+            if !fps.is_finite() || fps <= 0.0 || fps > MAX_FRAMES_PER_SECOND {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    format!(
+                        "The clip rate must be a finite number in (0, {MAX_FRAMES_PER_SECOND}] frames per second"
+                    ),
+                    "clip.frames_per_second",
+                ));
+            }
+            let remap = |error: crate::motion::clip::ClipError| {
+                SceneError::with_path(
+                    error.code,
+                    error.message.clone(),
+                    format!("clip.{}", error.path.as_deref().unwrap_or("clip")),
+                )
+            };
+            binding.clip.validate().map_err(remap)?;
+            binding.clip.validate_against(rig).map_err(remap)?;
+        }
+        if let Some(track) = &self.motion_track {
+            let track = &track.0;
+            track.validate().map_err(|error| {
+                SceneError::with_path(
+                    error.code,
+                    error.message.clone(),
+                    format!("motion_track.{}", error.path.as_deref().unwrap_or("header")),
+                )
+            })?;
+            let stored = |id: &str, instance: &str| {
+                track
+                    .header
+                    .body_ids
+                    .iter()
+                    .any(|b| b == id || b == instance)
+            };
+            for bone in &rig.bones {
+                if !stored(bone.id.as_str(), &bone.instance) {
+                    return Err(SceneError::with_path(
+                        INVALID_SCENE,
+                        format!(
+                            "The motion track stores no body for bone {} (host {})",
+                            bone.id, bone.instance
+                        ),
+                        "motion_track.header.body_ids",
+                    ));
+                }
+            }
+            for attachment in &rig.attachments {
+                if !stored(attachment.id.as_str(), &attachment.instance) {
+                    return Err(SceneError::with_path(
+                        INVALID_SCENE,
+                        format!(
+                            "The motion track stores no body for attachment {} (instance {})",
+                            attachment.id, attachment.instance
+                        ),
+                        "motion_track.header.body_ids",
                     ));
                 }
             }
@@ -1252,7 +1566,10 @@ pub struct Bounds {
 /// Local position adds to the parent's, so the union is kept and beacons
 /// follow their platform. This is the static v1 pose: it uses `position`
 /// as is, also in scenes with trajectories, and it is `resolve_at` at any
-/// frame when no instance declares one.
+/// frame when no instance declares one. An articulated scene
+/// (SAI-107) resolves its rig rest pose instead — neutral joints,
+/// attachments bound — which validation keeps equal to the
+/// `position` fold (see [`articulation_overrides`]).
 /// ninguna instancia declara una.
 pub fn resolve(scene: &Assembly) -> Vec<Resolved> {
     resolve_with(scene, None)
@@ -1322,7 +1639,7 @@ fn resolve_core(
         .enumerate()
         .map(|(i, inst)| (inst.id.as_str(), i))
         .collect();
-    let locals: Vec<Affine3> = scene
+    let mut locals: Vec<Affine3> = scene
         .instances
         .iter()
         .map(|inst| {
@@ -1331,6 +1648,19 @@ fn resolve_core(
                 .affine(local_at(inst, frame))
         })
         .collect();
+    // Articulated scenes (SAI-107): bone-host locals come
+    // from the pose source (clip FK or track replay) ahead
+    // of the same fold; attachment instances are scene roots
+    // whose worlds the fold cannot produce, so they are
+    // overridden after it. An unvalidated articulation that
+    // cannot be evaluated falls back to the legacy locals
+    // above — validation is the gate, as with cycles.
+    let articulation = articulation_overrides(scene, frame);
+    if let Some((articulated_locals, _)) = &articulation {
+        for (index, local) in articulated_locals {
+            locals[*index] = *local;
+        }
+    }
     let mut worlds: Vec<Option<Affine3>> = vec![None; scene.instances.len()];
     for start in 0..scene.instances.len() {
         transforms::charge_node(ctx)?;
@@ -1384,6 +1714,11 @@ fn resolve_core(
             worlds[node] = Some(world);
         }
     }
+    if let Some((_, attachment_worlds)) = &articulation {
+        for (index, world) in attachment_worlds {
+            worlds[*index] = Some(*world);
+        }
+    }
     let mut resolved = Vec::with_capacity(scene.instances.len());
     for (i, inst) in scene.instances.iter().enumerate() {
         let world = worlds[i].expect("every chain folded");
@@ -1402,6 +1737,120 @@ fn resolve_core(
         });
     }
     Ok(resolved)
+}
+
+/// Inverse of a rigid affine (`R·p + t ↦ R⁻¹·(q − t)`):
+/// FK and track worlds carry rotations only, so the
+/// sanitized linear inverse is exact up to float rounding.
+fn inverse_affine(affine: &Affine3) -> Affine3 {
+    let linear = affine.inverse_linear();
+    Affine3 {
+        linear,
+        translation: -(linear * affine.translation),
+    }
+}
+
+/// Pose-source locals and attachment worlds of an
+/// articulated scene at `frame` (SAI-107), keyed by scene
+/// instance index. Returns `None` for scenes without a rig
+/// and for articulations that cannot be evaluated (invalid
+/// clip, invalid rig, track missing a body): the resolver's
+/// documented reserve then folds the legacy locals, exactly
+/// as it does for cycles in unvalidated scenes, and
+/// [`Assembly::validate`] remains the gate that rejects
+/// such scenes before any pose is certified.
+///
+/// Source worlds are SAI-085 FK worlds (clip sample at
+/// `frame / frames_per_second`, or the rest pose for the
+/// static [`resolve`] and for rigs declaring no source) or
+/// stored track affines (addressed by bone/attachment id,
+/// then by instance id; frames outside the stored window
+/// hold the end samples). A bone's FK local is recovered
+/// from the source worlds — `placement ∘ world` at a rig
+/// root, `world(parent)⁻¹ ∘ world(bone)` below it — where
+/// `placement` is the clip root offset composed exactly
+/// once (identity for track replay, whose worlds are
+/// already placed, and for the rest pose). Folding those
+/// locals through the scene parent chain reproduces the
+/// source worlds under the placement, so descendants,
+/// measurement and rendering all read the one fold.
+fn articulation_overrides(
+    scene: &Assembly,
+    frame: Option<u32>,
+) -> Option<(BTreeMap<usize, Affine3>, BTreeMap<usize, Affine3>)> {
+    let rig = scene.rig.as_ref()?;
+    if rig.bones.is_empty() {
+        return None;
+    }
+    let instance_index: BTreeMap<&str, usize> = scene
+        .instances
+        .iter()
+        .enumerate()
+        .map(|(i, inst)| (inst.id.as_str(), i))
+        .collect();
+    let mut bone_worlds: BTreeMap<String, Affine3> = BTreeMap::new();
+    let mut attachment_worlds: BTreeMap<String, Affine3> = BTreeMap::new();
+    let placement: Affine3;
+    if let (Some(track), Some(f)) = (&scene.motion_track, frame) {
+        let track = &track.0;
+        let count = track.header.sample_count;
+        if count == 0 || track.samples.is_empty() {
+            return None;
+        }
+        let origin = track.header.world_origin;
+        let index = u64::from(f.saturating_sub(origin)).min(count - 1);
+        let stored = track.sample_exact(index).ok()?;
+        placement = Affine3::identity();
+        for bone in &rig.bones {
+            let world = stored
+                .affine_of(bone.id.as_str())
+                .or_else(|| stored.affine_of(&bone.instance))?;
+            bone_worlds.insert(bone.id.as_str().to_string(), world);
+        }
+        for attachment in &rig.attachments {
+            let world = stored
+                .affine_of(attachment.id.as_str())
+                .or_else(|| stored.affine_of(&attachment.instance))?;
+            attachment_worlds.insert(attachment.instance.clone(), world);
+        }
+    } else {
+        let (pose, root) = match (&scene.clip, frame) {
+            (Some(binding), Some(f)) => {
+                let seconds = f64::from(f) / f64::from(binding.frames_per_second);
+                let sample = binding.clip.sample_for_rig(rig, seconds).ok()?;
+                let root = sample.root_local_affine();
+                (sample.pose, root)
+            }
+            _ => (Pose::rest(), Affine3::identity()),
+        };
+        let world = rig.evaluate(&pose).ok()?;
+        placement = root;
+        for bone_world in &world.bones {
+            bone_worlds.insert(bone_world.bone.as_str().to_string(), bone_world.world);
+        }
+        for attachment_world in &world.attachments {
+            attachment_worlds.insert(attachment_world.instance.clone(), attachment_world.world);
+        }
+    }
+    let mut locals: BTreeMap<usize, Affine3> = BTreeMap::new();
+    for bone in &rig.bones {
+        let index = *instance_index.get(bone.instance.as_str())?;
+        let world = *bone_worlds.get(bone.id.as_str())?;
+        let local = match &bone.parent {
+            None => placement.compose(&world),
+            Some(parent) => {
+                let parent_world = *bone_worlds.get(parent.as_str())?;
+                inverse_affine(&parent_world).compose(&world)
+            }
+        };
+        locals.insert(index, local);
+    }
+    let mut worlds: BTreeMap<usize, Affine3> = BTreeMap::new();
+    for (instance, world) in &attachment_worlds {
+        let index = *instance_index.get(instance.as_str())?;
+        worlds.insert(index, placement.compose(world));
+    }
+    Some((locals, worlds))
 }
 
 /// Effective local position: sampled if there is a frame, static if not.
@@ -4233,5 +4682,272 @@ mod tests {
             serde_json::from_str(r#"{"radius":2.5,"azimuth":1.5707963,"elevation":0.5}"#).unwrap();
         assert_eq!(spec.radius, Meter(2.5));
         assert_eq!(spec.azimuth_end, None);
+    }
+
+    /// The SAI-107 articulated fixture: the standard walk
+    /// clip over a twelve-bone walker rig (see
+    /// `tests/fixtures/sai107/`).
+    fn articulated_scene() -> Assembly {
+        serde_json::from_str(include_str!("../tests/fixtures/sai107/walk-scene.json")).unwrap()
+    }
+
+    fn world_at(scene: &Assembly, frame: u32, id: &str) -> Vec3 {
+        resolve_at(scene, frame)
+            .iter()
+            .find(|r| r.id == id)
+            .expect("resolved")
+            .world
+    }
+
+    #[test]
+    fn sai107_legacy_scene_declares_no_articulation() {
+        // Additive fields with serde defaults: a v1 document
+        // parses with every field absent and serializes
+        // without the new keys (published JSON unchanged).
+        let e = scene();
+        assert!(e.rig.is_none() && e.clip.is_none() && e.motion_track.is_none());
+        let text = serde_json::to_string(&e).unwrap();
+        for key in ["\"rig\"", "\"clip\"", "\"motion_track\""] {
+            assert!(!text.contains(key), "legacy scene serialized {key}");
+        }
+    }
+
+    #[test]
+    fn sai107_articulated_scene_moves_continuously() {
+        let e = articulated_scene();
+        e.validate().unwrap();
+        // One full walk loop (1.2 s at 30 fps): the legs swap
+        // phase, the arms counter-swing and the lantern
+        // follows the right forearm — driven by clip data,
+        // sampled at any frame in any order.
+        let shin_start = world_at(&e, 0, "i-shin-l");
+        let shin_half = world_at(&e, 18, "i-shin-l");
+        assert!(
+            shin_start.z > 0.1 && shin_half.z < -0.1,
+            "left shin travels {shin_start:?} -> {shin_half:?}"
+        );
+        let rig = e.rig.as_ref().unwrap();
+        let base_resolved = resolve_at(&e, 0);
+        let base: BTreeMap<&str, Vec3> = base_resolved
+            .iter()
+            .map(|r| (r.id.as_str(), r.world))
+            .collect();
+        let mut moving = 0usize;
+        for bone in &rig.bones {
+            let host = bone.instance.as_str();
+            let travelled = (0..=36_u32)
+                .step_by(3)
+                .map(|f| (world_at(&e, f, host) - base[host]).length())
+                .fold(0.0_f32, f32::max);
+            if travelled > 1e-3 {
+                moving += 1;
+            }
+        }
+        assert!(
+            moving >= 8,
+            "at least eight bone hosts travel over one loop, got {moving}"
+        );
+        // Random access is pure: reordered sampling repeats
+        // the sequential poses bit for bit.
+        let reordered = world_at(&e, 36, "i-fore-r");
+        let after = world_at(&e, 18, "i-fore-r");
+        assert_eq!(reordered, world_at(&e, 36, "i-fore-r"));
+        assert_eq!(after, world_at(&e, 18, "i-fore-r"));
+        assert_ne!(reordered, after);
+    }
+
+    #[test]
+    fn sai107_articulated_segments_keep_rest_lengths() {
+        let e = articulated_scene();
+        let rig = e.rig.as_ref().unwrap();
+        for frame in [0, 9, 18, 27, 36] {
+            let resolved = resolve_at(&e, frame);
+            let by_id: BTreeMap<&str, &Resolved> =
+                resolved.iter().map(|r| (r.id.as_str(), r)).collect();
+            for bone in &rig.bones {
+                let Some(parent) = &bone.parent else {
+                    continue;
+                };
+                let parent_bone = rig
+                    .bones
+                    .iter()
+                    .find(|b| b.id == *parent)
+                    .expect("parent bone");
+                let rest = Vec3::new(
+                    bone.rest_translation[0].0,
+                    bone.rest_translation[1].0,
+                    bone.rest_translation[2].0,
+                )
+                .length();
+                let posed = (by_id[bone.instance.as_str()].world
+                    - by_id[parent_bone.instance.as_str()].world)
+                    .length();
+                assert!(
+                    (posed - rest).abs() < 1e-4,
+                    "frame {frame} bone {}: rest {rest}, posed {posed}",
+                    bone.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sai107_static_resolve_is_the_fk_rest_pose() {
+        let e = articulated_scene();
+        e.validate().unwrap();
+        let rig = e.rig.as_ref().unwrap();
+        let fk = rig.evaluate(&Pose::rest()).unwrap();
+        let resolved = resolve(&e);
+        for bone_world in &fk.bones {
+            let host = resolved
+                .iter()
+                .find(|r| r.id == bone_world.instance)
+                .expect("host resolved");
+            assert!(
+                (host.world - bone_world.world.translation).length() < 1e-5,
+                "host {} rest world differs from FK",
+                bone_world.instance
+            );
+        }
+        // The attachment is bound at rest too, not parked at
+        // its static declaration.
+        let lantern = fk.attachment("lantern").expect("attachment evaluated");
+        let bound = resolved
+            .iter()
+            .find(|r| r.id == "i-lantern")
+            .expect("lantern resolved");
+        assert!((bound.world - lantern.world.translation).length() < 1e-5);
+    }
+
+    #[test]
+    fn sai107_attachment_follows_its_bone_rigidly() {
+        let e = articulated_scene();
+        let reach = (world_at(&e, 0, "i-lantern") - world_at(&e, 0, "i-fore-r")).length();
+        assert!((reach - 0.483_733_6_f32).abs() < 1e-4, "reach {reach}");
+        for frame in [9, 18, 27, 36] {
+            let posed =
+                (world_at(&e, frame, "i-lantern") - world_at(&e, frame, "i-fore-r")).length();
+            assert!(
+                (posed - reach).abs() < 1e-4,
+                "frame {frame}: lantern reach {posed} vs {reach}"
+            );
+        }
+        assert!(
+            (world_at(&e, 18, "i-lantern") - world_at(&e, 0, "i-lantern")).length() > 0.2,
+            "the lantern travels with the swinging forearm"
+        );
+    }
+
+    #[test]
+    fn sai107_articulation_validation_rejections() {
+        // Clip without a rig.
+        let mut e = articulated_scene();
+        e.rig = None;
+        let err = e.validate().unwrap_err();
+        assert_eq!(err.code, INVALID_SCENE);
+        assert_eq!(err.path.as_deref(), Some("clip"));
+        // Bone host with a competing trajectory.
+        let mut e = articulated_scene();
+        let host = e
+            .instances
+            .iter_mut()
+            .find(|inst| inst.id == "i-shin-l")
+            .unwrap();
+        host.trajectory = Some(Trajectory {
+            keys: vec![Key {
+                frame: 0,
+                position: [0.0, -0.5, 0.0],
+                interpolation: Interp::Linear,
+            }],
+        });
+        let err = e.validate().unwrap_err();
+        assert_eq!(err.code, INVALID_SCENE);
+        assert!(
+            err.path
+                .as_deref()
+                .is_some_and(|p| p.ends_with(".trajectory")),
+            "path was {:?}",
+            err.path
+        );
+        // Bone host with its own rotation.
+        let mut e = articulated_scene();
+        let host = e
+            .instances
+            .iter_mut()
+            .find(|inst| inst.id == "i-torso")
+            .unwrap();
+        host.transform = Some(LocalTransform {
+            rotation: Some([0.0, 0.5, 0.0, 0.866_025_4]),
+            scale: None,
+            pivot: None,
+        });
+        let err = e.validate().unwrap_err();
+        assert_eq!(err.code, INVALID_SCENE);
+        assert!(
+            err.path
+                .as_deref()
+                .is_some_and(|p| p.ends_with(".transform.rotation")),
+            "path was {:?}",
+            err.path
+        );
+        // Non-positive clip rate.
+        let mut e = articulated_scene();
+        e.clip.as_mut().unwrap().frames_per_second = 0.0;
+        let err = e.validate().unwrap_err();
+        assert_eq!(err.code, INVALID_DIMENSION);
+        assert_eq!(err.path.as_deref(), Some("clip.frames_per_second"));
+        // Rig rest disagreeing with the host position keeps
+        // the rig's stable code under the `rig.` prefix.
+        let mut e = articulated_scene();
+        e.rig.as_mut().unwrap().bones[1].rest_translation[0].0 += 0.1;
+        let err = e.validate().unwrap_err();
+        assert_eq!(err.code, crate::motion::rig::INVALID_RIG);
+        assert!(
+            err.path
+                .as_deref()
+                .is_some_and(|p| p.starts_with("rig.bones")),
+            "path was {:?}",
+            err.path
+        );
+    }
+
+    #[test]
+    fn sai107_motion_track_replay_matches_clip_resolution() {
+        use crate::motion::bake::{BakeLimits, DirectedBakeRequest, bake_directed};
+        let mut e = articulated_scene();
+        let binding = e.clip.take().expect("binding");
+        let rig = e.rig.clone().expect("rig");
+        let request =
+            DirectedBakeRequest::new("sai107-test", rig, binding.clip.clone(), 1.0 / 30.0, 36);
+        let track = bake_directed(&request, &BakeLimits::default()).unwrap();
+        // Both pose sources at once is ambiguous ownership.
+        let mut both = e.clone();
+        both.clip = Some(binding.clone());
+        both.motion_track = Some(MotionTrackDocument(track.clone()));
+        let err = both.validate().unwrap_err();
+        assert_eq!(err.code, INVALID_SCENE);
+        assert_eq!(err.path.as_deref(), Some("motion_track"));
+        // Track replay resolves the same worlds as live clip
+        // sampling at the stored instants, and holds the end
+        // sample beyond the stored window.
+        let mut replay = e;
+        replay.motion_track = Some(MotionTrackDocument(track));
+        replay.validate().unwrap();
+        let live = articulated_scene();
+        for frame in [0, 9, 18, 36] {
+            for host in ["i-shin-l", "i-fore-r", "i-lantern"] {
+                let difference =
+                    (world_at(&replay, frame, host) - world_at(&live, frame, host)).length();
+                assert!(
+                    difference < 1e-4,
+                    "frame {frame} {host}: track vs clip differ by {difference}"
+                );
+            }
+        }
+        assert_eq!(
+            world_at(&replay, 999, "i-fore-r"),
+            world_at(&replay, 36, "i-fore-r"),
+            "beyond the window the last sample holds"
+        );
     }
 }

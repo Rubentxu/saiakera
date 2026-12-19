@@ -75,6 +75,9 @@ fn assembly_setup() -> Assembly {
         },
         subject: "baliza-a".to_string(),
         instances,
+        rig: None,
+        clip: None,
+        motion_track: None,
     }
 }
 

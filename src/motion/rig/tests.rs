@@ -56,6 +56,9 @@ fn assembly(instances: Vec<Instance>) -> Assembly {
         },
         subject: instances[0].id.clone(),
         instances,
+        rig: None,
+        clip: None,
+        motion_track: None,
     }
 }
 
