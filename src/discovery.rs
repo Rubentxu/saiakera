@@ -23,6 +23,16 @@
 //! canonical names and legacy aliases so the reported surface
 //! matches the dispatchable one, and the parity tests pin registry
 //! and output together.
+//!
+//! SAI-064 extends the same single source to the cinematic
+//! surfaces: [`CINEMATIC_OPERATIONS`] records every `cinematic`
+//! operation with its CLI form, whether it writes, and its MCP
+//! mirror when one is advertised; [`limits_value`] is the one
+//! limits vocabulary both `capabilities` and the MCP
+//! `saiakera_discover` tool publish; and [`schema_values`] is the
+//! one schema map both the CLI `schema` command (which only adds
+//! its binary-local note types) and the MCP surface serialize.
+//! No parallel catalog is maintained anywhere else.
 
 use serde_json::{Value, json};
 
@@ -61,6 +71,15 @@ pub struct CommandSpec {
     pub subcommands: &'static [SubcommandSpec],
 }
 
+/// Maximum bytes of one general JSON/text input document,
+/// bounded before parsing (SAI-039/SAI-048). This registry is
+/// the single source: the CLI reader and the MCP fixed-document
+/// reader alias it, so neither surface can drift from the other.
+pub const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum bytes of one MCP stdio message (one JSON-RPC line),
+/// excluding the newline (SAI-048).
+pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+
 /// One tool of the MCP surface (only served with `--features mcp`).
 #[derive(Debug, Clone, Copy)]
 pub struct McpToolSpec {
@@ -69,6 +88,32 @@ pub struct McpToolSpec {
     /// Description shown to the MCP client and reported by
     /// `capabilities`.
     pub description: &'static str,
+    /// CLI operation this tool mirrors; its structured content
+    /// is that operation's result, unchanged.
+    pub mirrors: &'static str,
+    /// Whether the tool only reads and computes (never writes,
+    /// publishes, sends or spends). Every tool served today is
+    /// read-only; `tools/list` annotations derive from this.
+    pub read_only: bool,
+}
+
+/// One `cinematic` operation of the CLI adapter, whether it
+/// writes, and the MCP tool that mirrors it when one exists.
+#[derive(Debug, Clone, Copy)]
+pub struct CinematicOpSpec {
+    /// Canonical operation name.
+    pub name: &'static str,
+    /// CLI form (`cinematic --context ...` and friends).
+    pub cli: &'static str,
+    /// One-line English summary.
+    pub summary: &'static str,
+    /// Whether the CLI operation writes files. Read-only
+    /// operations are the only ones an MCP mirror may claim.
+    pub read_only: bool,
+    /// Advertised MCP tool mirroring this operation, if any.
+    /// A compose preview mirrors the writing compose by
+    /// computing the same document and writing nothing.
+    pub mcp_tool: Option<&'static str>,
 }
 
 const BLIND_SUBCOMMANDS: &[SubcommandSpec] = &[
@@ -442,41 +487,161 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
 ];
 
+/// Every `cinematic` operation, in adapter order (SAI-064).
+/// `capabilities` reports this list; the parity tests pin each
+/// advertised MCP mirror to a tool in [`MCP_TOOLS`] and each
+/// read-only MCP mirror to a read-only operation (the compose
+/// preview computes the writing compose's document and writes
+/// nothing, so its result agrees with the file the CLI writes).
+pub const CINEMATIC_OPERATIONS: &[CinematicOpSpec] = &[
+    CinematicOpSpec {
+        name: "compose",
+        cli: "cinematic PROJECT.json COMPOSITION.json OUTPUT.json",
+        summary: "Compose catalog and composition into a rehearsal document written to OUTPUT.json",
+        read_only: false,
+        mcp_tool: Some("saiakera_cinematic_compose_preview"),
+    },
+    CinematicOpSpec {
+        name: "context",
+        cli: "cinematic --context PROJECT.json COMPOSITION.json",
+        summary: "Revision-bound project context: coverage, missing references and provenance",
+        read_only: true,
+        mcp_tool: Some("saiakera_cinematic_context"),
+    },
+    CinematicOpSpec {
+        name: "impact",
+        cli: "cinematic --impact PROJECT.json COMPOSITION.json TARGET [--scope=...] [--max-depth=N] [--max-nodes=N]",
+        summary: "Scoped impact of a catalog or composition node over the derived graph",
+        read_only: true,
+        mcp_tool: Some("saiakera_cinematic_impact"),
+    },
+    CinematicOpSpec {
+        name: "continuity",
+        cli: "cinematic --continuity TIMELINE.json",
+        summary: "Declared narrative and spatial continuity diagnostics for a timeline",
+        read_only: true,
+        mcp_tool: Some("saiakera_cinematic_continuity"),
+    },
+    CinematicOpSpec {
+        name: "propose",
+        cli: "cinematic --propose BEFORE.json AFTER.json INTENT",
+        summary: "Build a reversible, revision-bound proposal from two documents",
+        read_only: true,
+        mcp_tool: None,
+    },
+    CinematicOpSpec {
+        name: "preview-proposal",
+        cli: "cinematic --preview-proposal CURRENT.json PROPOSAL.json",
+        summary: "Preview a proposal against the current document, returning the candidate",
+        read_only: true,
+        mcp_tool: Some("saiakera_cinematic_preview_proposal"),
+    },
+    CinematicOpSpec {
+        name: "reverse-proposal",
+        cli: "cinematic --reverse-proposal PROPOSAL.json",
+        summary: "Reverse a proposal (after back to before) with the same binding",
+        read_only: true,
+        mcp_tool: None,
+    },
+    CinematicOpSpec {
+        name: "catalog-folder",
+        cli: "cinematic --catalog-folder DIR COMPOSITION.json OUTPUT.json",
+        summary: "Compose from a folder catalog and write the rehearsal document",
+        read_only: false,
+        mcp_tool: None,
+    },
+    CinematicOpSpec {
+        name: "academy",
+        cli: "cinematic --academy DIR",
+        summary: "Export the embedded academy assets into DIR",
+        read_only: false,
+        mcp_tool: None,
+    },
+];
+
 /// The MCP tools, in `tools/list` order. Served only in builds with
 /// the `mcp` feature; `mcp.rs` derives its names and descriptions
 /// from here (the input schemas stay with the serving code).
+/// SAI-064 appends the read-only cinematic mirrors at the end, so
+/// the pre-existing prefix of `tools/list` is unchanged.
 pub const MCP_TOOLS: &[McpToolSpec] = &[
     McpToolSpec {
         name: "saiakera_discover",
         description: "Discover the project fixed by the host: scene and film, their revisions, the selected take and the saiakera schema schemas. Read-only.",
+        mirrors: "capabilities + schema",
+        read_only: true,
     },
     McpToolSpec {
         name: "saiakera_diagnose",
         description: "Compact diagnosis of the fixed scene (mirror of diagnose): verdict, first failure and queried frame. With end_cm and base_revision it evaluates the proposal like the CLI patch.",
+        mirrors: "diagnose",
+        read_only: true,
     },
     McpToolSpec {
         name: "saiakera_film_report",
         description: "Report of the effectively selected assembly (mirror of film): shots, cuts and verdict with its first failure. Read-only.",
+        mirrors: "film",
+        read_only: true,
     },
     McpToolSpec {
         name: "saiakera_repair",
         description: "Proposes a camera repair for a shot (mirror of repair): returns candidates and proposed patch without writing the film.",
+        mirrors: "repair",
+        read_only: true,
     },
     McpToolSpec {
         name: "saiakera_check_film",
         description: "Verifies a repair patch (mirror of check-film) via the independent route, writing nothing. The patch travels as data.",
+        mirrors: "check-film",
+        read_only: true,
     },
     McpToolSpec {
         name: "saiakera_list_takes",
         description: "Lists the fixed store's takes and which is selected (mirror of takes). Read-only.",
+        mirrors: "takes",
+        read_only: true,
     },
     McpToolSpec {
         name: "saiakera_open_take",
         description: "Reopens a take by its identifier (mirror of open-take): rebuilds the assembly and rechecks what was saved on acceptance. Read-only.",
+        mirrors: "open-take",
+        read_only: true,
     },
     McpToolSpec {
         name: "saiakera_read_frame",
         description: "Reads the authorized frame as a JPEG image: in scene, the CLI still; in film, a frame of the selected assembly (original or take), requiring its current revision. Never accepts paths.",
+        mirrors: "still / frame",
+        read_only: true,
+    },
+    McpToolSpec {
+        name: "saiakera_cinematic_context",
+        description: "Revision-bound context of the host-fixed catalog and composition (mirror of cinematic --context): coverage, missing references and provenance. Read-only; documents are fixed by the host inside the root.",
+        mirrors: "cinematic --context",
+        read_only: true,
+    },
+    McpToolSpec {
+        name: "saiakera_cinematic_impact",
+        description: "Scoped impact of a target node over the host-fixed catalog and composition (mirror of cinematic --impact), with the same scope syntax and traversal caps. Read-only.",
+        mirrors: "cinematic --impact",
+        read_only: true,
+    },
+    McpToolSpec {
+        name: "saiakera_cinematic_continuity",
+        description: "Declared continuity diagnostics of the host-fixed timeline (mirror of cinematic --continuity): scope, diagnostics, conflict and visual_validation not_run. Read-only.",
+        mirrors: "cinematic --continuity",
+        read_only: true,
+    },
+    McpToolSpec {
+        name: "saiakera_cinematic_compose_preview",
+        description: "Compose the host-fixed catalog and composition and return the rehearsal document the CLI compose would write, without writing it (preview of cinematic PROJECT COMPOSITION OUTPUT). Read-only.",
+        mirrors: "cinematic PROJECT COMPOSITION OUTPUT",
+        read_only: true,
+    },
+    McpToolSpec {
+        name: "saiakera_cinematic_preview_proposal",
+        description: "Preview a reversible proposal against the current document (mirror of cinematic --preview-proposal): returns the candidate document. Current and proposal travel as data, never as paths; writes and approves nothing. Read-only.",
+        mirrors: "cinematic --preview-proposal",
+        read_only: true,
     },
 ];
 
@@ -529,8 +694,109 @@ pub fn plain_version() -> String {
     }
 }
 
+/// The one limits and stable-error-code vocabulary (SAI-064),
+/// derived from the constants that enforce each bound. Both
+/// `capabilities --json` and the MCP `saiakera_discover` tool
+/// publish this exact object, so a client can check that CLI
+/// and MCP agree on results and limits before calling anything.
+pub fn limits_value() -> Value {
+    json!({
+        "max_input_bytes": MAX_INPUT_BYTES,
+        "max_document_bytes": MAX_INPUT_BYTES,
+        "max_message_bytes": MAX_MESSAGE_BYTES,
+        "operation_budget_frames": crate::operation::DEFAULT_OPERATION_BUDGET,
+        "cinematic_document_bytes": crate::cinematic_composition::MAX_DOCUMENT_BYTES,
+        "cinematic_max_placements": crate::cinematic_composition::MAX_PLACEMENTS,
+        "context_default_max_depth": crate::cinematic_context::DEFAULT_MAX_DEPTH,
+        "context_default_max_nodes": crate::cinematic_context::DEFAULT_MAX_NODES,
+        "continuity_max_scenes": crate::narrative_continuity::MAX_SCENES,
+        "continuity_max_actors_per_scene": crate::narrative_continuity::MAX_ACTORS_PER_SCENE,
+        "proposal_max_bytes": crate::creative_proposal::MAX_PROPOSAL_BYTES,
+        "proposal_max_diff_paths": crate::creative_proposal::MAX_DIFF_PATHS,
+        "message_too_large_code": "message_too_large",
+        "input_too_large_code": "input_too_large",
+        "operation_cancelled_code": crate::operation::OPERATION_CANCELLED,
+        "operation_budget_exceeded_code": crate::operation::OPERATION_BUDGET_EXCEEDED,
+        "stale_context_code": crate::cinematic_context::STALE_CONTEXT,
+        "ambiguous_reference_code": crate::cinematic_context::AMBIGUOUS_REFERENCE,
+        "invalid_scope_code": crate::cinematic_context::INVALID_SCOPE,
+        "traversal_bound_exceeded_code": crate::cinematic_context::TRAVERSAL_BOUND_EXCEEDED,
+        "stale_proposal_code": crate::creative_proposal::STALE_PROPOSAL,
+        "invalid_proposal_code": crate::creative_proposal::INVALID_PROPOSAL,
+        "invalid_timeline_code": crate::narrative_continuity::INVALID_TIMELINE,
+    })
+}
+
+/// The one schema map of the public data contracts (SAI-064):
+/// every library type both surfaces publish. The CLI `schema`
+/// command merges its binary-local note types over this map, so
+/// every key shared with the MCP surface serializes identically
+/// on both. Legacy Spanish keys keep their published spellings.
+pub fn schema_values() -> serde_json::Map<String, Value> {
+    use crate::diagnose;
+    use crate::film::{self, Film, FilmPatch};
+    use crate::planner::{Brief, Patch};
+    use crate::{authorization, budget, modules, package, processing, request, style, takes};
+    let mut schemas = serde_json::Map::new();
+    let mut insert = |name: &str, value: Value| {
+        schemas.insert(name.to_string(), value);
+    };
+    macro_rules! schema {
+        ($name:literal, $ty:ty) => {
+            insert(
+                $name,
+                serde_json::to_value(schemars::schema_for!($ty))
+                    .expect("a generated schema serializes"),
+            )
+        };
+    }
+    schema!("brief", Brief);
+    schema!("patch", Patch);
+    schema!("diagnose", diagnose::Report);
+    schema!("diagnose_error", diagnose::ErrorResponse);
+    schema!("film", Film);
+    schema!("film_patch", FilmPatch);
+    schema!("repair_report", film::RepairReport);
+    schema!("check_report", film::CheckReport);
+    schema!("package_manifest", package::PackageManifest);
+    schema!("take", takes::TakeRecord);
+    schema!("selection", takes::Selection);
+    schema!("accept_report", takes::AcceptReport);
+    schema!("takes_report", takes::TakesReport);
+    schema!("selection_report", takes::SelectionReport);
+    schema!("modulos", modules::Assembly);
+    schema!("estilo_declaracion", style::Declaration);
+    schema!("estilo_manifest", style::StyleManifest);
+    schema!("peticion_catalogo", request::ProviderCatalog);
+    schema!("peticion_solicitud", request::Request);
+    schema!("peticion_plan", request::RequestPlan);
+    schema!("presupuesto_oferta", budget::BudgetOffer);
+    schema!("presupuesto_solicitud", budget::ComparisonRequest);
+    schema!("presupuesto_informe", budget::ComparisonReport);
+    schema!("autorizacion_intencion", authorization::IntentionIdentity);
+    schema!("autorizacion_libro", authorization::SimulatedLedger);
+    schema!("autorizacion_informe", authorization::PublicReport);
+    schema!("tramite_informe", processing::ProcessingReport);
+    schema!("tramite_estado", processing::PersistedState);
+    schema!("cinematic_catalog", crate::cinematic_composition::Catalog);
+    schema!(
+        "cinematic_composition",
+        crate::cinematic_composition::Composition
+    );
+    schema!(
+        "cinematic_context",
+        crate::cinematic_context::ProjectContext
+    );
+    schema!("cinematic_impact", crate::cinematic_context::ImpactReport);
+    schema!("cinematic_timeline", crate::narrative_continuity::Timeline);
+    schema!("creative_proposal", crate::creative_proposal::Proposal);
+    schema!("proposal_preview", crate::creative_proposal::PreviewReport);
+    schemas
+}
+
 /// Stable `capabilities --json` report (`saiakera.capabilities.v1`),
-/// derived entirely from [`COMMANDS`] and [`MCP_TOOLS`]. The MCP
+/// derived entirely from [`COMMANDS`], [`MCP_TOOLS`],
+/// [`CINEMATIC_OPERATIONS`] and [`limits_value`]. The MCP
 /// tools are listed iff this build has the `mcp` feature; the `mcp`
 /// command itself is always listed, with `available` declaring
 /// whether it can be served.
@@ -552,7 +818,14 @@ pub fn capabilities_value() -> Value {
     let tools: Vec<Value> = if MCP_FEATURE_ENABLED {
         MCP_TOOLS
             .iter()
-            .map(|tool| json!({"name": tool.name, "description": tool.description}))
+            .map(|tool| {
+                json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "mirrors": tool.mirrors,
+                    "read_only": tool.read_only,
+                })
+            })
             .collect()
     } else {
         Vec::new()
@@ -563,6 +836,16 @@ pub fn capabilities_value() -> Value {
         "version": VERSION,
         "build_revision": BUILD_REVISION,
         "commands": commands,
+        "cinematic": {
+            "operations": CINEMATIC_OPERATIONS.iter().map(|op| json!({
+                "name": op.name,
+                "cli": op.cli,
+                "summary": op.summary,
+                "read_only": op.read_only,
+                "mcp_tool": op.mcp_tool,
+            })).collect::<Vec<_>>(),
+        },
+        "limits": limits_value(),
         "mcp": {
             "feature": "mcp",
             "available": MCP_FEATURE_ENABLED,
@@ -687,6 +970,114 @@ mod tests {
                 tools.is_empty(),
                 "MCP tools are listed only with the feature on"
             );
+        }
+    }
+
+    #[test]
+    fn cinematic_operations_and_mcp_mirrors_agree() {
+        // Every advertised cinematic MCP mirror names a real
+        // tool, and no tool may claim a writing operation as a
+        // mirror except the compose preview, which writes
+        // nothing (its spec is read-only).
+        for op in CINEMATIC_OPERATIONS {
+            if let Some(tool) = op.mcp_tool {
+                let spec = MCP_TOOLS
+                    .iter()
+                    .find(|t| t.name == tool)
+                    .unwrap_or_else(|| panic!("{tool} mirrors {} but is not advertised", op.name));
+                assert!(spec.read_only, "{tool} must be read-only");
+                assert!(
+                    spec.mirrors.contains(op.name) || spec.mirrors.contains("cinematic"),
+                    "{tool} mirrors {:?}, not operation {}",
+                    spec.mirrors,
+                    op.name
+                );
+            }
+        }
+        // Every cinematic MCP tool is claimed by exactly one
+        // operation: no unadvertised or double-claimed mirror.
+        for tool in MCP_TOOLS
+            .iter()
+            .filter(|t| t.name.starts_with("saiakera_cinematic_"))
+        {
+            let claims = CINEMATIC_OPERATIONS
+                .iter()
+                .filter(|op| op.mcp_tool == Some(tool.name))
+                .count();
+            assert_eq!(claims, 1, "{} claimed {claims} times", tool.name);
+            assert!(tool.read_only, "{} must be read-only", tool.name);
+        }
+        assert!(
+            MCP_TOOLS.iter().all(|t| t.read_only),
+            "every advertised MCP tool is read-only"
+        );
+        // The pre-existing eight tools keep their order prefix.
+        let names = mcp_tool_names();
+        assert_eq!(
+            &names[..8],
+            [
+                "saiakera_discover",
+                "saiakera_diagnose",
+                "saiakera_film_report",
+                "saiakera_repair",
+                "saiakera_check_film",
+                "saiakera_list_takes",
+                "saiakera_open_take",
+                "saiakera_read_frame",
+            ]
+        );
+        // capabilities reports the same operations and limits.
+        let value = capabilities_value();
+        let reported: Vec<&str> = value["cinematic"]["operations"]
+            .as_array()
+            .expect("operations array")
+            .iter()
+            .filter_map(|o| o["name"].as_str())
+            .collect();
+        let expected: Vec<&str> = CINEMATIC_OPERATIONS.iter().map(|o| o.name).collect();
+        assert_eq!(reported, expected);
+        assert_eq!(value["limits"], limits_value());
+    }
+
+    #[test]
+    fn limits_and_schemas_come_from_the_enforcing_constants() {
+        let limits = limits_value();
+        assert_eq!(limits["max_input_bytes"], MAX_INPUT_BYTES);
+        assert_eq!(limits["max_document_bytes"], MAX_INPUT_BYTES);
+        assert_eq!(limits["max_message_bytes"], MAX_MESSAGE_BYTES);
+        assert_eq!(
+            limits["operation_budget_frames"],
+            crate::operation::DEFAULT_OPERATION_BUDGET
+        );
+        assert_eq!(
+            limits["cinematic_document_bytes"],
+            crate::cinematic_composition::MAX_DOCUMENT_BYTES
+        );
+        assert_eq!(
+            limits["context_default_max_nodes"],
+            crate::cinematic_context::DEFAULT_MAX_NODES
+        );
+        assert_eq!(
+            limits["proposal_max_bytes"],
+            crate::creative_proposal::MAX_PROPOSAL_BYTES
+        );
+        assert_eq!(
+            limits["stale_context_code"],
+            crate::cinematic_context::STALE_CONTEXT
+        );
+        let schemas = schema_values();
+        for key in [
+            "brief",
+            "film",
+            "cinematic_catalog",
+            "cinematic_composition",
+            "cinematic_context",
+            "cinematic_impact",
+            "cinematic_timeline",
+            "creative_proposal",
+            "proposal_preview",
+        ] {
+            assert!(schemas.contains_key(key), "schema {key} is published");
         }
     }
 }

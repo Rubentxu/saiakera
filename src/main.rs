@@ -40,7 +40,10 @@ fn emit(value: impl serde::Serialize) -> Result<(), Box<dyn Error>> {
 
 /// Maximum bytes of a JSON or text input file the CLI reads before deserializing (SAI-039 AC1). 16 MiB sits well above any current legitimate declaration (the largest example, `el-paso-ensayo.json`, is ~16 KiB) and bounds the memory a hostile input can force before touching the contract.
 /// above any current legitimate declaration (the largest example,
-const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+/// SAI-064: the value itself lives in the shared discovery
+/// registry, so the CLI reader and the MCP reader enforce the
+/// same cap by construction.
+const MAX_INPUT_BYTES: u64 = discovery::MAX_INPUT_BYTES;
 
 /// Stable code ("input" kind): the input exceeds [`MAX_INPUT_BYTES`] and is rejected before deserializing.
 const INPUT_TOO_LARGE: &str = "input_too_large";
@@ -3323,7 +3326,7 @@ fn build_doctor_report(facts: &DoctorFacts) -> serde_json::Value {
     );
     let ffmpeg = doctor_program_check("ffmpeg", "ffmpeg", &facts.ffmpeg);
     let ffprobe = doctor_program_check("ffprobe", "ffprobe", &facts.ffprobe);
-    let mcp = if !facts.mcp_feature_enabled {
+    let mut mcp = if !facts.mcp_feature_enabled {
         let mut check = doctor_check(
             "mcp_configuration",
             "pass",
@@ -3357,6 +3360,17 @@ fn build_doctor_report(facts: &DoctorFacts) -> serde_json::Value {
         check.insert("tools".to_string(), json!(facts.mcp_tools));
         serde_json::Value::Object(check)
     };
+    // SAI-064: the check also publishes the shared limits and
+    // how many advertised tools are read-only, both derived
+    // from the one registry (never a second catalog).
+    if let serde_json::Value::Object(map) = &mut mcp {
+        map.insert("limits".to_string(), discovery::limits_value());
+        let read_only_tools = discovery::MCP_TOOLS
+            .iter()
+            .filter(|tool| tool.read_only && facts.mcp_tools.iter().any(|name| name == tool.name))
+            .count();
+        map.insert("read_only_tools".to_string(), json!(read_only_tools));
+    }
     let disk = match facts.disk_free_bytes {
         Some(free) if free < DISK_FREE_FAIL_BELOW_BYTES => {
             let mut check = doctor_check(
@@ -3511,7 +3525,9 @@ fn collect_doctor_facts() -> DoctorFacts {
     let (mcp_tools, mcp_consistent) = {
         let tools = mcp::tool_names();
         let unique: BTreeSet<&str> = tools.iter().copied().collect();
-        let consistent = tools == discovery::mcp_tool_names() && unique.len() == tools.len();
+        let consistent = tools == discovery::mcp_tool_names()
+            && unique.len() == tools.len()
+            && discovery::MCP_TOOLS.iter().all(|tool| tool.read_only);
         (
             tools
                 .iter()
@@ -3566,6 +3582,14 @@ fn print_capabilities_plain() {
         }
         println!("{line}: {}", spec.summary);
     }
+    println!(
+        "cinematic operations: {}",
+        discovery::CINEMATIC_OPERATIONS
+            .iter()
+            .map(|op| op.name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     let value = discovery::capabilities_value();
     let tools: Vec<&str> = value["mcp"]["tools"]
         .as_array()
@@ -3578,7 +3602,7 @@ fn print_capabilities_plain() {
     }
 }
 
-const HELP_TEXT: &str = r#"saiakera version [--json] | --version | capabilities [--json] | doctor [--json] | init --template puerto [DIR] | demo [DIR] | cinematic --academy DIR | cinematic PROJECT COMPOSITION OUTPUT | cinematic --context PROJECT COMPOSITION | cinematic --impact PROJECT COMPOSITION TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N] | cinematic --catalog-folder DIR COMPOSITION OUTPUT | cinematic --continuity TIMELINE | cinematic --propose BEFORE AFTER INTENT | cinematic --preview-proposal CURRENT PROPOSAL | cinematic --reverse-proposal PROPOSAL | schema | mcp --root DIR [--scene REL] [--film REL] [--store DIR] (only with --features mcp; local MCP surface over stdio) | inspect SCENE [--cache[=DIR]] | plan SCENE [--cache[=DIR]] | check SCENE PATCH [--cache[=DIR]] | diagnose SCENE [PATCH] [F] | still SCENE F [PATCH] | rgb SCENE [PATCH] | lab SCENE REPORT.html | lab --compare BEFORE.json AFTER.json REPORT.html | film SCENE | frame SCENE F | repair FILM SHOT ENDS | check-film FILM PATCH SHOT ENDS | accept FILM PATCH SHOT ENDS [--store[=DIR]] | takes FILM [--store[=DIR]] | open-take FILM TAKE [--store[=DIR]] | select FILM TAKE|--original [--store[=DIR]] | guide SCENE DEST.mp4 [PATCH] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | sound FILM DEST.wav [--marks=PATH|--marcas=RUTA] (legacy: sonido) | modules SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view=neutral|blue-night|--vista=neutra|noche-azul] [--fog=0..1|--niebla=0..1] [--amber=R,G,B|--ambar=R,G,B] [--seed=N|--semilla=N] [--instant=S|--instante=S] [--simple-water|--agua-simple] [--legibility|--legibilidad] [--frame=N|--fotograma=N] [--rehearsal DEST.mp4|--ensayo DESTINO.mp4] (legacy: modulos) | note FILM NOTE [--recorded=R] [--budget=N] | glb SUBJECT.json [--view=detailed|simplified|--vista=detallada|simplificada] [--at=SECONDS [--clip=N]] | blind build REHEARSAL.json DEST [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind rest REHEARSAL.json CUSTODY.mp4 [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind response PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic|--procedencia-kind=humano|sintetico] [--provenance-desc=TEXT|--procedencia-desc=TEXTO] | blind deliver PACKAGE CUSTODY.mp4 | blind compare PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic] [--provenance-desc=TEXT] | blind --validate PACKAGE (legacy: ciego; suboperations resto|rest, respuesta|response, entregar|deliver) | style preview REHEARSAL DECLARATION REPORT.html [--cut=N|--corte=N] | style attach REHEARSAL DECLARATION MANIFEST.json [--cut=N|--corte=N] | style compare BEFORE.json AFTER.json (legacy: estilo) | request CATALOG.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] (legacy: peticion) | received import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] | received compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE|--anotacion=FICHERO] [--guide-manifest=PATH] | received classify RECORD_DIR GUIDE.mp4 --class=CLASS|--clase=CLASE [--text=TEXT|--texto=TEXTO] [--guide-manifest=PATH] | received reject RECORD_DIR GUIDE.mp4 [--reason=TEXT|--motivo=TEXTO] [--guide-manifest=PATH] | received viewer RECORD_DIR GUIDE.mp4 REPORT.html [--guide-manifest=PATH] | received previous RECORD_DIR (legacy: recibida; suboperations importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous) | assembly build DECLARATION.json MANIFEST.json | assembly substitute MANIFEST.json SHOT SOURCE NEW.json [--kind=local|guide|received|--kind=local|guia|recibida [--identity=ID]] [--normalize=resample_rate,scale_crop_geometry,adjust_duration|--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=WHO --reason=TEXT|--motivo=TEXTO] | assembly revert MANIFEST.json NEW.json | assembly junctions MANIFEST.json EXPORTED.mp4 SHOT | assembly export MANIFEST.json DEST.mp4 (legacy: montaje; suboperations sustituir|substitute, revertir|revert, uniones|junctions, exportar|export) | budget OFFER.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | budget --simulated REQUEST.json|--simulada REQUEST.json [--date=YYYY-MM-DD] (legacy: presupuesto) | authorization open DIR --limit=AMOUNT:UNIT|--tope=CANT:UNIDAD | authorization authorize DIR INTENTION.json | authorization send DIR OPERATION [--provider=ok|timeout|rejected|--proveedor=ok|timeout|rechazo] | authorization reconcile DIR OPERATION [--result=confirmed|rejected|--resultado=confirmada|rechazada] [--response=ID|--respuesta=ID] | authorization cancel DIR OPERATION --reason=CODE|--motivo=CODIGO | authorization state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID|--cliente=ID] (legacy: autorizacion; suboperations abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state) | processing execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4|--resultado=RESULTADO.mp4 [--provider=ok|timeout|rejected|pending[:N]|--proveedor=ok|timeout|rechazo|pendiente[:N]] [--reconcile|--conciliar] [--limit=AMOUNT:UNIT|--tope=CANT:UNIDAD] [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | processing state PROCESSING_DIR (legacy: tramite; suboperations ejecutar|execute, estado|state) | environment compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] | environment export REPORT.json DEST.mp4 (legacy: entorno; suboperations componer|compose, exportar|export)
+const HELP_TEXT: &str = r#"saiakera version [--json] | --version | capabilities [--json] | doctor [--json] | init --template puerto [DIR] | demo [DIR] | cinematic --academy DIR | cinematic PROJECT COMPOSITION OUTPUT | cinematic --context PROJECT COMPOSITION | cinematic --impact PROJECT COMPOSITION TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N] | cinematic --catalog-folder DIR COMPOSITION OUTPUT | cinematic --continuity TIMELINE | cinematic --propose BEFORE AFTER INTENT | cinematic --preview-proposal CURRENT PROPOSAL | cinematic --reverse-proposal PROPOSAL | schema | mcp --root DIR [--scene REL] [--film REL] [--catalog REL [--composition REL]] [--timeline REL] [--store DIR] (only with --features mcp; local MCP surface over stdio) | inspect SCENE [--cache[=DIR]] | plan SCENE [--cache[=DIR]] | check SCENE PATCH [--cache[=DIR]] | diagnose SCENE [PATCH] [F] | still SCENE F [PATCH] | rgb SCENE [PATCH] | lab SCENE REPORT.html | lab --compare BEFORE.json AFTER.json REPORT.html | film SCENE | frame SCENE F | repair FILM SHOT ENDS | check-film FILM PATCH SHOT ENDS | accept FILM PATCH SHOT ENDS [--store[=DIR]] | takes FILM [--store[=DIR]] | open-take FILM TAKE [--store[=DIR]] | select FILM TAKE|--original [--store[=DIR]] | guide SCENE DEST.mp4 [PATCH] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | sound FILM DEST.wav [--marks=PATH|--marcas=RUTA] (legacy: sonido) | modules SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view=neutral|blue-night|--vista=neutra|noche-azul] [--fog=0..1|--niebla=0..1] [--amber=R,G,B|--ambar=R,G,B] [--seed=N|--semilla=N] [--instant=S|--instante=S] [--simple-water|--agua-simple] [--legibility|--legibilidad] [--frame=N|--fotograma=N] [--rehearsal DEST.mp4|--ensayo DESTINO.mp4] (legacy: modulos) | note FILM NOTE [--recorded=R] [--budget=N] | glb SUBJECT.json [--view=detailed|simplified|--vista=detallada|simplificada] [--at=SECONDS [--clip=N]] | blind build REHEARSAL.json DEST [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind rest REHEARSAL.json CUSTODY.mp4 [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind response PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic|--procedencia-kind=humano|sintetico] [--provenance-desc=TEXT|--procedencia-desc=TEXTO] | blind deliver PACKAGE CUSTODY.mp4 | blind compare PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic] [--provenance-desc=TEXT] | blind --validate PACKAGE (legacy: ciego; suboperations resto|rest, respuesta|response, entregar|deliver) | style preview REHEARSAL DECLARATION REPORT.html [--cut=N|--corte=N] | style attach REHEARSAL DECLARATION MANIFEST.json [--cut=N|--corte=N] | style compare BEFORE.json AFTER.json (legacy: estilo) | request CATALOG.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] (legacy: peticion) | received import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] | received compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE|--anotacion=FICHERO] [--guide-manifest=PATH] | received classify RECORD_DIR GUIDE.mp4 --class=CLASS|--clase=CLASE [--text=TEXT|--texto=TEXTO] [--guide-manifest=PATH] | received reject RECORD_DIR GUIDE.mp4 [--reason=TEXT|--motivo=TEXTO] [--guide-manifest=PATH] | received viewer RECORD_DIR GUIDE.mp4 REPORT.html [--guide-manifest=PATH] | received previous RECORD_DIR (legacy: recibida; suboperations importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous) | assembly build DECLARATION.json MANIFEST.json | assembly substitute MANIFEST.json SHOT SOURCE NEW.json [--kind=local|guide|received|--kind=local|guia|recibida [--identity=ID]] [--normalize=resample_rate,scale_crop_geometry,adjust_duration|--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=WHO --reason=TEXT|--motivo=TEXTO] | assembly revert MANIFEST.json NEW.json | assembly junctions MANIFEST.json EXPORTED.mp4 SHOT | assembly export MANIFEST.json DEST.mp4 (legacy: montaje; suboperations sustituir|substitute, revertir|revert, uniones|junctions, exportar|export) | budget OFFER.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | budget --simulated REQUEST.json|--simulada REQUEST.json [--date=YYYY-MM-DD] (legacy: presupuesto) | authorization open DIR --limit=AMOUNT:UNIT|--tope=CANT:UNIDAD | authorization authorize DIR INTENTION.json | authorization send DIR OPERATION [--provider=ok|timeout|rejected|--proveedor=ok|timeout|rechazo] | authorization reconcile DIR OPERATION [--result=confirmed|rejected|--resultado=confirmada|rechazada] [--response=ID|--respuesta=ID] | authorization cancel DIR OPERATION --reason=CODE|--motivo=CODIGO | authorization state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID|--cliente=ID] (legacy: autorizacion; suboperations abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state) | processing execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4|--resultado=RESULTADO.mp4 [--provider=ok|timeout|rejected|pending[:N]|--proveedor=ok|timeout|rechazo|pendiente[:N]] [--reconcile|--conciliar] [--limit=AMOUNT:UNIT|--tope=CANT:UNIDAD] [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | processing state PROCESSING_DIR (legacy: tramite; suboperations ejecutar|execute, estado|state) | environment compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] | environment export REPORT.json DEST.mp4 (legacy: entorno; suboperations componer|compose, exportar|export)
 --cache enables the local measure cache in inspect, plan and check; with no value it uses .saiakera-cache in the current directory, and with no option there is no cache. diagnose and film do not admit it in this increment.
 --store fixes the local take store of accept, takes, open-take and select; with no value it uses .saiakera-takes in the current directory. accept makes an already check-film-verified proposal durable (0 if saved or already saved, 1 if rejected without touching the store); the original document is never written. open-take returns 0 only if the saved check reproduces, and 2 if it no longer does.
 note FILM NOTE [--recorded=R] [--budget=N] transforms a director's note into data and returns bounded options verified with check-film (0 if there are options or a recorded proposal passes, 2 if there are no options, if the note demands moving the locked instant —it asks for an editorial decision without emitting a patch— or if the loop stops by repetition or budget, 1 if the note or the responses do not meet the contract). --recorded replays recorded proposals from a local file, with no network nor agent; the film is never written.
@@ -3596,10 +3620,55 @@ assembly substitutes a shot of an assembly and exports honestly (SAI-035) and pu
 authorization manages a local spending authorization (SAI-033) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid input or rejected operation —with its stable code in the error JSON—). open DIR --limit=AMOUNT:UNIT creates the store and declares the initial limit (for example 20:credits); the directory is only created new. authorize DIR INTENTION.json registers a spending intention with its typed amount and destination account, leaving it pending. send DIR OPERATION [--provider=ok|timeout|rejected] simulates the provider response (ok|timeout|rejected; legacy: rechazo) and records it; with no --provider the simulated response is timeout (no sending, no real provider), and an operation already answered is not sent again. reconcile DIR OPERATION [--response=ID] contrasts the stored provider response with the one reported (default: the same): confirmed|rejected (legacy: confirmada|rechazada) updates the state, and a mismatch stays pending with a discrepancy record. cancel DIR OPERATION --reason=CODE records a cancellation with reason (legacy: --motivo=CODIGO). state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID] publishes the store's current state: ledger with committed and pending amounts, operations with dates, and declared limit and validity. Amounts are exact integers with declared unit, never floats converted in silence. Legacy spellings: autorizacion, abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state, --tope|--limit, --proveedor|--provider, --resultado|--result, --respuesta|--response, --cliente|--client, --fecha|--date.
 processing executes a declared processing (SAI-036) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid declaration or broken contract —with their stable codes in the error JSON—). execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4 [--provider=ok|timeout|rejected|pending[:N]] [--reconcile] [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] is the only operation that closes a sending: it requests authorization over the declared catalog and request, sends with the programmed provider response (ok|timeout|rejected|pending[:N]; legacy: rechazo|pendiente[:N]; default pending:1: no sending, no real provider), reconciles when --reconcile|--conciliar is declared (default: no reconcile, and the pending operation stays declared in the ledger) and, only with a confirmed payment and a registered license/permission, copies the material to the result destination with its hash verified. Without authorization, license or result --result|--resultado, nothing is sent and the result file is not created. state PROCESSING_DIR publishes the processing's current state: ledger, operations and payments (credits_in_cents, no floats), materials with provenance and license and the declared permission. --limit|--tope and --date|--fecha are the authorized limit and the only date injected (default: today's UTC today). Legacy spellings: tramite, ejecutar|execute, estado|state, --proveedor|--provider, --conciliar|--reconcile, --resultado|--result.
 environment replaces the environment keeping the interior (SAI-030) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid declaration or broken contract —with their stable codes in the error JSON—). compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] composes locally keeping the source's opaque interior (gray >=128) over a new background: the declaration fixes source (with provenance and optional license), mask, background, output rate and, when rates differ, the explicit temporal correspondence table (who declares it and why); without that table a different rate is rejected naming each rate, and a mask of another duration, geometry or shifted in time is rejected naming the measured values. It publishes the composite losslessly (libx264rgb, qp 0) and its sidecar report <dest>.entorno.json citing provenance, license, applied correspondence and region verification (exact interior before compression and after decoding, exterior faithful to the background), classified composicion_local_interna: the interior is exact by construction and the source, mask and background are never opened for writing nor changed. export REPORT.json DEST.mp4 reads a composition's sidecar report and, only if the registered license authorizes external use, copies the verified composite to a new destination citing provenance and license in its <dest>.entorno-export.json report; without authorization it creates neither the clip nor its report. Video-only scope: the mask is provided by the operator (gray ≥128 is kept interior), with no automatic segmentation nor biometrics, and no audio track is read nor kept (NOT_RUN audio). No source is opened for writing and no destination is overwritten. Legacy spellings: entorno, componer|compose, exportar|export.
-version [--json] | --version prints the package version and build revision (saiakera.version.v1 with --json; one plain line otherwise; the revision is the git HEAD captured at build time, or unknown when built without a checkout). capabilities [--json] lists every dispatchable CLI command -- canonical English name, legacy Spanish aliases and suboperations -- derived from the shared command registry (saiakera.discovery in the library), plus the MCP tools only when built with --features mcp (saiakera.capabilities.v1); no separate catalog is maintained. doctor [--json] runs read-only checks with stable codes -- binary_version (required), ffmpeg, ffprobe, mcp_configuration and disk_space, each pass|warn|fail with a required flag -- probes PATH with -version and df, and writes nothing; ffmpeg/ffprobe are optional for most commands, so their absence is warn (required: false), never a report failure. Findings are data: an emitted doctor report is exit 0 even with warn/fail checks; usage errors are exit 1 with the structured {code, message, path} error on stderr.
+version [--json] | --version prints the package version and build revision (saiakera.version.v1 with --json; one plain line otherwise; the revision is the git HEAD captured at build time, or unknown when built without a checkout). capabilities [--json] lists every dispatchable CLI command -- canonical English name, legacy Spanish aliases and suboperations -- derived from the shared command registry (saiakera.discovery in the library), plus the MCP tools only when built with --features mcp (saiakera.capabilities.v1); no separate catalog is maintained. capabilities also publishes the cinematic operations registry and the shared limits object (SAI-064), the same limits saiakera_discover publishes over MCP; doctor's mcp_configuration check derives from the same registry and fails only if it stops matching. doctor [--json] runs read-only checks with stable codes -- binary_version (required), ffmpeg, ffprobe, mcp_configuration and disk_space, each pass|warn|fail with a required flag -- probes PATH with -version and df, and writes nothing; ffmpeg/ffprobe are optional for most commands, so their absence is warn (required: false), never a report failure. Findings are data: an emitted doctor report is exit 0 even with warn/fail checks; usage errors are exit 1 with the structured {code, message, path} error on stderr.
 init --template puerto [DIR] creates a usable project in a NEW directory (default ./puerto) from the puerto example embedded in the binary, so no source checkout is needed: puerto.json, the near.json patch example, a README quickstart and the .saiakera-complete marker written last (saiakera.init.v1). demo [DIR] runs the embedded Puerto and two-view examples into a NEW output directory (default ./saiakera-demo) and nothing outside it: the three inputs, the measured puerto-inspect.json / puerto-plan.json / two-views-film.json reports, demo-report.json (saiakera.demo.v1), a README and the marker; the guide video (guide.mp4 + manifest, the base shot as written) is encoded only when ffmpeg is found on PATH, otherwise the step is declared not_run with reason ffmpeg_not_found_on_path and no video is faked. An existing destination is rejected untouched (destination_exists); both commands publish through the atomic directory claim, so a handled error — cancellation or budget exhaustion included — rolls the whole directory back and certifies nothing. Emitted init/demo reports are exit 0, findings included as data; usage, input and destination errors are exit 1 with the structured {code, message, path} error on stderr.
 resources and cancellation (SAI-048): JSON/text inputs are bounded to 16 MiB and GLB resources to the importer's 64 MiB budget before parsing (the SAI-039 codes input_too_large, invalid_input, sample_budget_exceeded and constraint_violation are unchanged; a v1 brief beyond 5760 samples is sample_budget_exceeded). The covered long operations — inspect, plan, check, diagnose, still or rgb with a patch, film, repair, check-film, note (one context for its repair and every verification), guide encoding and the MCP measuring tools — charge every measured frame to one shared per-operation budget (default 120000 frame-measures) and consult a cooperative cancellation token at each frame boundary; an abort exits 1 with the structured operation_cancelled or operation_budget_exceeded code, publishes nothing and certifies nothing. MCP stdio messages are bounded to 1048576 bytes excluding the newline (message_too_large, rejected before dispatch; saiakera_discover publishes the limits). No shell signal handler is wired and no new crate was added: killing the process still publishes nothing, because publication follows computation through temp-and-link. Not yet under the shared budget: lab's internal sweep, takes accept and open-take rechecks, and the modules, package, received, style, blind, assembly, environment, sound and processing paths, which keep their per-input caps; MCP cancellation arriving mid-computation is not interrupted (single-threaded ordered loop; pre-dispatch cancellation is honored). init and demo (SAI-053) run under the same shared context: demo charges its inspect, plan and film sweeps and its guide encode to it and declares the charged frames in its report; init consults the token between writes; an abort in either rolls the claimed directory back whole and certifies nothing.
 "#;
+
+/// The `schema` report (SAI-064): the shared discovery schema
+/// map plus this binary's director-note types, which live only
+/// here. Every shared key is byte-identical to what the MCP
+/// surface publishes from the same registry map.
+fn schema_value() -> serde_json::Value {
+    let mut schemas = discovery::schema_values();
+    for (name, value) in [
+        (
+            "director_note",
+            serde_json::to_value(schemars::schema_for!(DirectorNote))
+                .expect("a generated schema serializes"),
+        ),
+        (
+            "recorded_proposals",
+            serde_json::to_value(schemars::schema_for!(RecordedProposals))
+                .expect("a generated schema serializes"),
+        ),
+        (
+            "note_report",
+            serde_json::to_value(schemars::schema_for!(NoteReport))
+                .expect("a generated schema serializes"),
+        ),
+    ] {
+        schemas.insert(name.to_string(), value);
+    }
+    serde_json::Value::Object(schemas)
+}
+
+/// Structured value of a cinematic core error (SAI-064), or
+/// `None` for any other error. The cinematic adapter returns
+/// these types boxed, so the CLI renders the same
+/// `{"error": {"code", "message"}}` shape (and the same stable
+/// codes) the MCP surface returns for the same failure.
+fn cinematic_error_value(error: &(dyn Error + 'static)) -> Option<serde_json::Value> {
+    macro_rules! downcast {
+        ($ty:ty) => {
+            error.downcast_ref::<$ty>().map(|err| json!(err))
+        };
+    }
+    downcast!(saiakera::cinematic_composition::CompositionError)
+        .or_else(|| downcast!(saiakera::cinematic_context::ContextError))
+        .or_else(|| downcast!(saiakera::narrative_continuity::ContinuityError))
+        .or_else(|| downcast!(saiakera::creative_proposal::ProposalError))
+}
 
 fn run() -> Result<bool, Box<dyn Error>> {
     let raw_args: Vec<_> = std::env::args().skip(1).collect();
@@ -3732,51 +3801,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         return Ok(true);
     }
     if command == "schema" {
-        emit(json!({
-            "brief": schemars::schema_for!(Brief),
-            "patch": schemars::schema_for!(Patch),
-            "diagnose": schemars::schema_for!(diagnose::Report),
-            "diagnose_error": schemars::schema_for!(diagnose::ErrorResponse),
-            "film": schemars::schema_for!(film::Film),
-            "film_patch": schemars::schema_for!(film::FilmPatch),
-            "repair_report": schemars::schema_for!(film::RepairReport),
-            "check_report": schemars::schema_for!(film::CheckReport),
-            "package_manifest": schemars::schema_for!(package::PackageManifest),
-            "take": schemars::schema_for!(takes::TakeRecord),
-            "selection": schemars::schema_for!(takes::Selection),
-            "accept_report": schemars::schema_for!(takes::AcceptReport),
-            "takes_report": schemars::schema_for!(takes::TakesReport),
-            "selection_report": schemars::schema_for!(takes::SelectionReport),
-            "modulos": schemars::schema_for!(modules::Assembly),
-            "estilo_declaracion": schemars::schema_for!(style::Declaration),
-            "estilo_manifest": schemars::schema_for!(style::StyleManifest),
-            "peticion_catalogo": schemars::schema_for!(request::ProviderCatalog),
-            "peticion_solicitud": schemars::schema_for!(request::Request),
-            "peticion_plan": schemars::schema_for!(request::RequestPlan),
-            "presupuesto_oferta": schemars::schema_for!(budget::BudgetOffer),
-            "presupuesto_solicitud": schemars::schema_for!(budget::ComparisonRequest),
-            "presupuesto_informe": schemars::schema_for!(budget::ComparisonReport),
-            "autorizacion_intencion": schemars::schema_for!(authorization::IntentionIdentity),
-            "autorizacion_libro": schemars::schema_for!(authorization::SimulatedLedger),
-            "autorizacion_informe": schemars::schema_for!(authorization::PublicReport),
-            "tramite_informe": schemars::schema_for!(processing::ProcessingReport),
-            "tramite_estado": schemars::schema_for!(processing::PersistedState),
-            "director_note": schemars::schema_for!(DirectorNote),
-            "recorded_proposals": schemars::schema_for!(RecordedProposals),
-            "note_report": schemars::schema_for!(NoteReport),
-            "cinematic_catalog": schemars::schema_for!(
-                saiakera::cinematic_composition::Catalog
-            ),
-            "cinematic_composition": schemars::schema_for!(
-                saiakera::cinematic_composition::Composition
-            ),
-            "cinematic_context": schemars::schema_for!(
-                saiakera::cinematic_context::ProjectContext
-            ),
-            "cinematic_impact": schemars::schema_for!(
-                saiakera::cinematic_context::ImpactReport
-            ),
-        }))?;
+        emit(schema_value())?;
         return Ok(true);
     }
     if command == "mcp" {
@@ -4906,6 +4931,13 @@ fn main() -> std::process::ExitCode {
         Ok(true) => std::process::ExitCode::SUCCESS,
         Ok(false) => std::process::ExitCode::from(2),
         Err(e) => {
+            // SAI-064: cinematic core errors render with their
+            // stable codes here, the same shape the MCP surface
+            // returns for the same failure.
+            if let Some(value) = cinematic_error_value(&*e) {
+                eprintln!("{value}");
+                return std::process::ExitCode::FAILURE;
+            }
             let value = match e.downcast_ref::<diagnose::DiagnoseError>() {
                 Some(d) => json!(d),
                 None => match e.downcast_ref::<film::FilmError>() {
@@ -8535,6 +8567,46 @@ mod discovery_wiring_tests {
             Some("capabilities")
         );
         assert_eq!(discovery::canonical_command("unknown_command"), None);
+    }
+
+    #[test]
+    fn schema_value_merges_binary_note_types_over_the_shared_map() {
+        // SAI-064: every shared key equals the registry value
+        // the MCP surface publishes; the three binary-local
+        // note types are the only additions.
+        let value = schema_value();
+        let shared = discovery::schema_values();
+        for (key, expected) in &shared {
+            assert_eq!(
+                value.get(key),
+                Some(expected),
+                "shared schema {key} must match the registry"
+            );
+        }
+        for key in ["director_note", "recorded_proposals", "note_report"] {
+            assert!(value.get(key).is_some(), "binary schema {key} is published");
+        }
+        assert_eq!(value.as_object().unwrap().len(), shared.len() + 3);
+    }
+
+    #[test]
+    fn cinematic_error_value_keeps_stable_codes() {
+        // SAI-064: CLI cinematic failures render the core code,
+        // the same code the MCP mirror returns.
+        let context: Box<dyn Error> = Box::new(saiakera::cinematic_context::ContextError {
+            code: saiakera::cinematic_context::INVALID_SCOPE,
+            message: "unknown impact scope: bogus".to_string(),
+        });
+        let value = cinematic_error_value(&*context).expect("context error is cinematic");
+        assert_eq!(value["error"]["code"], "invalid_scope");
+        let proposal: Box<dyn Error> = Box::new(saiakera::creative_proposal::ProposalError {
+            code: saiakera::creative_proposal::STALE_PROPOSAL,
+            message: "stale".to_string(),
+        });
+        let value = cinematic_error_value(&*proposal).expect("proposal error is cinematic");
+        assert_eq!(value["error"]["code"], "stale_proposal");
+        let other: Box<dyn Error> = "plain failure".into();
+        assert!(cinematic_error_value(&*other).is_none());
     }
 
     #[test]

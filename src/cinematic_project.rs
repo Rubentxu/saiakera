@@ -26,11 +26,20 @@ fn impact_flags(
     use crate::cinematic_context::{ImpactOptions, ImpactScope};
     let mut scope = ImpactScope::Project;
     let mut options = ImpactOptions::default();
+    // SAI-064 minimal adapter edit: scope/option rejections carry
+    // the core's stable `invalid_scope` code (the same code the
+    // MCP impact mirror returns), instead of a bare string.
+    let invalid_scope = |message: String| -> Box<dyn Error> {
+        Box::new(crate::cinematic_context::ContextError {
+            code: crate::cinematic_context::INVALID_SCOPE,
+            message,
+        })
+    };
     let ids = |text: &str| -> Result<BTreeSet<String>> {
         let mut set = BTreeSet::new();
         for id in text.split(',') {
             if id.is_empty() {
-                return Err("scope ids must be non-empty".into());
+                return Err(invalid_scope("scope ids must be non-empty".to_string()));
             }
             set.insert(id.to_owned());
         }
@@ -46,18 +55,18 @@ fn impact_flags(
             } else if let Some(list) = value.strip_prefix("shots:") {
                 ImpactScope::Shots(ids(list)?)
             } else {
-                return Err(format!("unknown impact scope: {value}").into());
+                return Err(invalid_scope(format!("unknown impact scope: {value}")));
             };
         } else if let Some(value) = text.strip_prefix("--max-depth=") {
             options.max_depth = value
                 .parse()
-                .map_err(|_| format!("invalid --max-depth value: {value}"))?;
+                .map_err(|_| invalid_scope(format!("invalid --max-depth value: {value}")))?;
         } else if let Some(value) = text.strip_prefix("--max-nodes=") {
             options.max_nodes = value
                 .parse()
-                .map_err(|_| format!("invalid --max-nodes value: {value}"))?;
+                .map_err(|_| invalid_scope(format!("invalid --max-nodes value: {value}")))?;
         } else {
-            return Err(format!("unknown impact flag: {text}").into());
+            return Err(invalid_scope(format!("unknown impact flag: {text}")));
         }
     }
     Ok((scope, options))

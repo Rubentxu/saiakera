@@ -14,6 +14,15 @@
 //! There is no persistent acceptance, selection, publication, sending, spending nor arbitrary commands:
 //! those operations are rejected with a structured error and no state change (the server never writes).
 //!
+//! SAI-064 adds the read-only cinematic mirrors (`--catalog`,
+//! `--composition`, `--timeline`, all resolved inside the fixed
+//! root): context, scoped impact, continuity, a compose
+//! preview that computes and returns the document the CLI
+//! would write, and proposal preview with current and proposal
+//! as data. Their structured content and error codes are the
+//! CLI adapter's, unchanged; `discovery::CINEMATIC_OPERATIONS`
+//! records which operations are mirrored and which write.
+//!
 //! The film frame comes from the effectively selected assembly (the original or the store's selected take),
 //! never from a path. Its view replicates `Film::view_of` with the public API, as `guide::film_view` does;
 //! the scene one is `Brief::view`, the same as `still`'s.
@@ -31,12 +40,12 @@
 //! ordered loop (declared limit, unchanged). `saiakera_discover`
 //! publishes these limits under `limits`.
 
+use crate::cinematic_composition::{self, Catalog, Composition};
+use crate::creative_proposal::{self, Proposal};
 use crate::diagnose::{self, DiagnoseError};
 use crate::film::{self, Film, FilmError, FilmPatch, Placement};
-use crate::operation::{
-    DEFAULT_OPERATION_BUDGET, OPERATION_BUDGET_EXCEEDED, OPERATION_CANCELLED, OperationContext,
-    OperationError,
-};
+use crate::narrative_continuity::{self, Timeline};
+use crate::operation::{OperationContext, OperationError};
 use crate::planner::{Brief, Patch};
 use crate::render;
 use crate::scene::{H, Layout, View, W};
@@ -44,7 +53,7 @@ use crate::takes::{self, TakesError};
 use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::error::Error;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -70,13 +79,17 @@ const NOT_CONFIGURED: &str = "not_configured";
 /// (arguments are identifiers, candidate lists of at most 24 ends
 /// and one patch object); 1 MiB bounds the memory a client can force
 /// the loop to hold while staying far above every real request.
-pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+/// SAI-064: the value lives in the shared discovery registry;
+/// this alias keeps the published MCP name.
+pub const MAX_MESSAGE_BYTES: usize = crate::discovery::MAX_MESSAGE_BYTES;
 /// Stable error code: the message exceeded [`MAX_MESSAGE_BYTES`]
 /// and was rejected before dispatch.
 const MESSAGE_TOO_LARGE: &str = "message_too_large";
 /// Byte cap of a host-fixed document read at startup or per request
-/// (SAI-048): mirrors the CLI boundary's 16 MiB (SAI-039).
-pub const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
+/// (SAI-048): the CLI boundary's 16 MiB (SAI-039), now aliased
+/// from the shared discovery registry (SAI-064) so the CLI and
+/// MCP caps are one constant, not two that can drift.
+pub const MAX_DOCUMENT_BYTES: u64 = crate::discovery::MAX_INPUT_BYTES;
 /// Stable error code: a fixed document exceeds [`MAX_DOCUMENT_BYTES`]
 /// (same vocabulary as the CLI's `input_too_large`).
 const INPUT_TOO_LARGE: &str = "input_too_large";
@@ -155,6 +168,28 @@ impl From<OperationError> for DomainError {
         Self::new(e.code, e.message)
     }
 }
+// SAI-064: the cinematic core errors keep their stable codes
+// verbatim on this surface, exactly as the CLI renders them.
+impl From<cinematic_composition::CompositionError> for DomainError {
+    fn from(e: cinematic_composition::CompositionError) -> Self {
+        Self::new(e.code, e.message)
+    }
+}
+impl From<crate::cinematic_context::ContextError> for DomainError {
+    fn from(e: crate::cinematic_context::ContextError) -> Self {
+        Self::new(e.code, e.message)
+    }
+}
+impl From<narrative_continuity::ContinuityError> for DomainError {
+    fn from(e: narrative_continuity::ContinuityError) -> Self {
+        Self::new(e.code, e.message)
+    }
+}
+impl From<creative_proposal::ProposalError> for DomainError {
+    fn from(e: creative_proposal::ProposalError) -> Self {
+        Self::new(e.code, e.message)
+    }
+}
 
 /// Reads a host-fixed document bounded to `max_bytes` (SAI-048): at
 /// most one byte past the limit is read and an excess is rejected
@@ -197,6 +232,16 @@ pub struct Config {
     film_label: String,
     /// Fixed take store; only read (list and reopen).
     store: PathBuf,
+    /// Host-fixed cinematic catalog (SAI-064, `--catalog`) and
+    /// its relative name; resolved inside the root at startup.
+    catalog: Option<PathBuf>,
+    catalog_label: String,
+    /// Host-fixed cinematic composition (`--composition`).
+    composition: Option<PathBuf>,
+    composition_label: String,
+    /// Host-fixed continuity timeline (`--timeline`).
+    timeline: Option<PathBuf>,
+    timeline_label: String,
 }
 
 /// Resolves a host document inside the root: relative and with canonical destination under the root; any escape is rejected at startup.
@@ -219,13 +264,21 @@ fn resolve_inside(root: &Path, rel: &str, flag: &str) -> Result<PathBuf, Box<dyn
 }
 
 impl Config {
-    /// Reads `--root DIR --scene REL --film REL --store DIR`, fixes the project and validates documents at startup (an invalid startup does not open
-    /// the protocol: the error goes to stderr by the usual CLI route).
+    /// Reads `--root DIR --scene REL --film REL --store DIR
+    /// [--catalog REL --composition REL --timeline REL]`, fixes
+    /// the project and validates documents at startup (an
+    /// invalid startup does not open the protocol: the error
+    /// goes to stderr by the usual CLI route). Every document
+    /// must be relative and resolve inside the root (SAI-064
+    /// cinematic documents included, same `resolve_inside`).
     pub fn parse(args: &[String]) -> Result<Self, Box<dyn Error>> {
         let mut root: Option<String> = None;
         let mut scene: Option<String> = None;
         let mut film: Option<String> = None;
         let mut store: Option<String> = None;
+        let mut catalog: Option<String> = None;
+        let mut composition: Option<String> = None;
+        let mut timeline: Option<String> = None;
         let mut i = 0;
         while i < args.len() {
             let arg = &args[i];
@@ -238,6 +291,9 @@ impl Config {
                 "--scene" => &mut scene,
                 "--film" => &mut film,
                 "--store" => &mut store,
+                "--catalog" => &mut catalog,
+                "--composition" => &mut composition,
+                "--timeline" => &mut timeline,
                 other => return Err(format!("Unrecognized mcp option: {other}").into()),
             };
             if slot.is_some() || (inline.is_some() && inline == Some("")) {
@@ -257,8 +313,12 @@ impl Config {
             i += 1;
         }
         let root_arg = root.ok_or("mcp requires --root DIR with the project fixed by the host")?;
-        if scene.is_none() && film.is_none() {
-            return Err("mcp requires at least --scene or --film fixed by the host".into());
+        let cinematic_pair = catalog.is_some() && composition.is_some();
+        if scene.is_none() && film.is_none() && timeline.is_none() && !cinematic_pair {
+            return Err(
+                "mcp requires at least --scene, --film, --timeline, or --catalog with --composition fixed by the host"
+                    .into(),
+            );
         }
         let root = fs::canonicalize(&root_arg)
             .map_err(|e| format!("Cannot read the project root {root_arg}: {e}"))?;
@@ -273,6 +333,21 @@ impl Config {
             Some(rel) => (Some(resolve_inside(&root, rel, "--film")?), rel.clone()),
             None => (None, String::new()),
         };
+        let (catalog_path, catalog_label) = match &catalog {
+            Some(rel) => (Some(resolve_inside(&root, rel, "--catalog")?), rel.clone()),
+            None => (None, String::new()),
+        };
+        let (composition_path, composition_label) = match &composition {
+            Some(rel) => (
+                Some(resolve_inside(&root, rel, "--composition")?),
+                rel.clone(),
+            ),
+            None => (None, String::new()),
+        };
+        let (timeline_path, timeline_label) = match &timeline {
+            Some(rel) => (Some(resolve_inside(&root, rel, "--timeline")?), rel.clone()),
+            None => (None, String::new()),
+        };
         let store_path = match &store {
             Some(path) if Path::new(path).is_absolute() => PathBuf::from(path),
             Some(path) => root.join(path),
@@ -285,6 +360,12 @@ impl Config {
             film: film_path,
             film_label,
             store: store_path,
+            catalog: catalog_path,
+            catalog_label,
+            composition: composition_path,
+            composition_label,
+            timeline: timeline_path,
+            timeline_label,
         };
         config.validate_startup()?;
         Ok(config)
@@ -300,7 +381,53 @@ impl Config {
             let film = self.load_film()?;
             let _ = self.effective_film(&film)?;
         }
+        // SAI-064: whatever cinematic documents the host fixed
+        // must load at startup, through the same bounded
+        // loaders the CLI adapter uses; a broken one never
+        // opens the protocol.
+        let ctx = OperationContext::with_default_budget();
+        if self.catalog.is_some() {
+            self.load_catalog(&ctx)?;
+        }
+        if self.composition.is_some() {
+            self.load_composition(&ctx)?;
+        }
+        if self.timeline.is_some() {
+            self.load_timeline()?;
+        }
         Ok(())
+    }
+
+    fn load_catalog(&self, ctx: &OperationContext) -> Result<Catalog, DomainError> {
+        let path = self
+            .catalog
+            .as_ref()
+            .ok_or_else(|| DomainError::not_configured("a catalog (--catalog)"))?;
+        Ok(cinematic_composition::load_catalog(path, ctx)?)
+    }
+
+    fn load_composition(&self, ctx: &OperationContext) -> Result<Composition, DomainError> {
+        let path = self
+            .composition
+            .as_ref()
+            .ok_or_else(|| DomainError::not_configured("a composition (--composition)"))?;
+        Ok(cinematic_composition::load_composition(path, ctx)?)
+    }
+
+    fn load_cinematic_pair(
+        &self,
+        ctx: &OperationContext,
+    ) -> Result<(Catalog, Composition), DomainError> {
+        Ok((self.load_catalog(ctx)?, self.load_composition(ctx)?))
+    }
+
+    fn load_timeline(&self) -> Result<Timeline, DomainError> {
+        let path = self
+            .timeline
+            .as_ref()
+            .ok_or_else(|| DomainError::not_configured("a timeline (--timeline)"))?;
+        let bytes = cinematic_composition::read_document_bytes(path)?;
+        Ok(cinematic_composition::parse_document(&bytes)?)
     }
 
     fn load_scene(&self) -> Result<Brief, DomainError> {
@@ -418,6 +545,67 @@ struct OpenTakeArgs {
     take_id: String,
 }
 
+/// Arguments of `saiakera_cinematic_impact` (mirror of
+/// `cinematic --impact PROJECT COMPOSITION TARGET [flags]`).
+/// `scope` keeps the CLI syntax verbatim: `project`,
+/// `instances:ID,...` or `shots:ID,...`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImpactArgs {
+    /// Qualified `kind:id` or bare target node.
+    target: String,
+    /// Scope in CLI syntax; absent means `project`.
+    scope: Option<String>,
+    /// Maximum BFS depth (CLI `--max-depth=N`).
+    max_depth: Option<usize>,
+    /// Maximum visited nodes (CLI `--max-nodes=N`).
+    max_nodes: Option<usize>,
+}
+
+/// Arguments of `saiakera_cinematic_preview_proposal` (mirror
+/// of `cinematic --preview-proposal CURRENT PROPOSAL`). Both
+/// documents travel as data, never as paths.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewProposalArgs {
+    /// Current document the proposal was made against.
+    current: Value,
+    /// Proposal as data, with the Proposal shape the CLI reads.
+    proposal: Value,
+}
+
+/// Parses an impact scope in CLI syntax, with the core's
+/// stable `invalid_scope` code for every rejection (the CLI
+/// adapter returns the same code for the same inputs).
+fn parse_impact_scope(
+    scope: Option<&str>,
+) -> Result<crate::cinematic_context::ImpactScope, DomainError> {
+    use crate::cinematic_context::{INVALID_SCOPE, ImpactScope};
+    let invalid = |message: String| DomainError::new(INVALID_SCOPE, message);
+    let ids = |list: &str| -> Result<BTreeSet<String>, DomainError> {
+        let mut set = BTreeSet::new();
+        for id in list.split(',') {
+            if id.is_empty() {
+                return Err(invalid("scope ids must be non-empty".to_string()));
+            }
+            set.insert(id.to_owned());
+        }
+        Ok(set)
+    };
+    match scope {
+        None | Some("project") => Ok(ImpactScope::Project),
+        Some(value) => {
+            if let Some(list) = value.strip_prefix("instances:") {
+                Ok(ImpactScope::Instances(ids(list)?))
+            } else if let Some(list) = value.strip_prefix("shots:") {
+                Ok(ImpactScope::Shots(ids(list)?))
+            } else {
+                Err(invalid(format!("unknown impact scope: {value}")))
+            }
+        }
+    }
+}
+
 /// Arguments of `saiakera_read_frame` (mirror of `still` and `frame`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -454,22 +642,11 @@ fn args_of<T: serde::de::DeserializeOwned>(arguments: &Value) -> Result<T, Domai
     })
 }
 
-/// JSON schemas of the project documents, the same `saiakera schema` publishes on the CLI (capability discovery).
+/// JSON schemas of the project documents: the shared
+/// discovery registry map (SAI-064), the same values the CLI
+/// `schema` command publishes for every shared key.
 fn schemas() -> Value {
-    json!({
-        "brief": schemars::schema_for!(Brief),
-        "patch": schemars::schema_for!(Patch),
-        "diagnose": schemars::schema_for!(diagnose::Report),
-        "diagnose_error": schemars::schema_for!(diagnose::ErrorResponse),
-        "film": schemars::schema_for!(Film),
-        "film_patch": schemars::schema_for!(FilmPatch),
-        "repair_report": schemars::schema_for!(film::RepairReport),
-        "check_report": schemars::schema_for!(film::CheckReport),
-        "take": schemars::schema_for!(takes::TakeRecord),
-        "selection": schemars::schema_for!(takes::Selection),
-        "takes_report": schemars::schema_for!(takes::TakesReport),
-        "selection_report": schemars::schema_for!(takes::SelectionReport),
-    })
+    Value::Object(crate::discovery::schema_values())
 }
 
 /// Serializes a CLI report for the MCP client.
@@ -537,15 +714,9 @@ impl Config {
             },
             "tools": tool_names(),
             "schemas": schemas(),
-            "limits": {
-                "max_message_bytes": MAX_MESSAGE_BYTES,
-                "max_document_bytes": MAX_DOCUMENT_BYTES,
-                "operation_budget_frames": DEFAULT_OPERATION_BUDGET,
-                "message_too_large_code": MESSAGE_TOO_LARGE,
-                "input_too_large_code": INPUT_TOO_LARGE,
-                "operation_cancelled_code": OPERATION_CANCELLED,
-                "operation_budget_exceeded_code": OPERATION_BUDGET_EXCEEDED,
-            },
+            // SAI-064: the exact object `capabilities --json`
+            // publishes, from the one registry source.
+            "limits": crate::discovery::limits_value(),
         });
         if self.scene.is_some() {
             let brief = self.load_scene()?;
@@ -582,6 +753,28 @@ impl Config {
                 "selected_revision": effective.revision(),
                 "takes": takes.takes.iter().map(|t| t.take_id.as_str()).collect::<Vec<_>>(),
             });
+        }
+        if self.catalog.is_some() || self.composition.is_some() || self.timeline.is_some() {
+            let ctx = OperationContext::with_default_budget();
+            let mut cinematic = json!({});
+            if self.catalog.is_some() {
+                let loaded = self.load_catalog(&ctx)?;
+                cinematic["catalog"] = json!({
+                    "name": self.catalog_label,
+                    "revision": crate::cinematic_context::catalog_revision(&loaded),
+                });
+            }
+            if self.composition.is_some() {
+                let loaded = self.load_composition(&ctx)?;
+                cinematic["composition"] = json!({
+                    "name": self.composition_label,
+                    "revision": crate::cinematic_context::composition_revision(&loaded),
+                });
+            }
+            if self.timeline.is_some() {
+                cinematic["timeline"] = json!({"name": self.timeline_label});
+            }
+            out["cinematic"] = cinematic;
         }
         Ok(out)
     }
@@ -693,6 +886,89 @@ impl Config {
         let film = self.load_film()?;
         let open = takes::open_take(&film, &args.take_id, &self.store)?;
         value_of(&open, "el informe")
+    }
+
+    /// CLI `cinematic --context` over the host-fixed pair:
+    /// the same revision-bound report, unchanged.
+    fn cinematic_context(&self, ctx: &OperationContext) -> Result<Value, DomainError> {
+        let (catalog, composition) = self.load_cinematic_pair(ctx)?;
+        let report = crate::cinematic_context::build_context(&catalog, &composition, ctx)?;
+        value_of(&report, "the context report")
+    }
+
+    /// CLI `cinematic --impact` over the host-fixed pair: same
+    /// target, scope syntax and traversal caps, same report.
+    fn cinematic_impact(
+        &self,
+        arguments: &Value,
+        ctx: &OperationContext,
+    ) -> Result<Value, DomainError> {
+        let args: ImpactArgs = args_of(arguments)?;
+        let scope = parse_impact_scope(args.scope.as_deref())?;
+        let mut options = crate::cinematic_context::ImpactOptions::default();
+        if let Some(max_depth) = args.max_depth {
+            options.max_depth = max_depth;
+        }
+        if let Some(max_nodes) = args.max_nodes {
+            options.max_nodes = max_nodes;
+        }
+        let (catalog, composition) = self.load_cinematic_pair(ctx)?;
+        let report = crate::cinematic_context::impact_for_documents(
+            &catalog,
+            &composition,
+            &args.target,
+            &scope,
+            &options,
+            None,
+            ctx,
+        )?;
+        value_of(&report, "the impact report")
+    }
+
+    /// CLI `cinematic --continuity` over the host-fixed
+    /// timeline: the same wrapper object the CLI prints
+    /// (`declared_narrative_state` evaluation, no catalog).
+    fn cinematic_continuity(&self) -> Result<Value, DomainError> {
+        let timeline = self.load_timeline()?;
+        let diagnostics = narrative_continuity::evaluate(&timeline)?;
+        let conflict = diagnostics.iter().any(|d| d.status == "conflict");
+        Ok(json!({
+            "scope": "declared_narrative_state",
+            "diagnostics": diagnostics,
+            "conflict": conflict,
+            "visual_validation": "not_run",
+        }))
+    }
+
+    /// Preview of CLI compose: the document the CLI would
+    /// write, computed and returned, never written.
+    fn cinematic_compose_preview(&self, ctx: &OperationContext) -> Result<Value, DomainError> {
+        let (catalog, composition) = self.load_cinematic_pair(ctx)?;
+        let composed = cinematic_composition::compose_with_context(&catalog, &composition, ctx)?;
+        Ok(composed)
+    }
+
+    /// CLI `cinematic --preview-proposal`: the candidate
+    /// document for current + proposal as data, under the same
+    /// freshness rules; writes and approves nothing.
+    fn cinematic_preview_proposal(
+        &self,
+        arguments: &Value,
+        ctx: &OperationContext,
+    ) -> Result<Value, DomainError> {
+        let args: PreviewProposalArgs = args_of(arguments)?;
+        let proposal: Proposal = serde_json::from_value(args.proposal.clone()).map_err(|e| {
+            DomainError::new(
+                creative_proposal::INVALID_PROPOSAL,
+                format!("The proposal does not meet the Proposal contract: {e}"),
+            )
+        })?;
+        Ok(creative_proposal::candidate(
+            &args.current,
+            &proposal,
+            None,
+            ctx,
+        )?)
     }
 
     /// Authorized frame: in scene, the CLI's `still` (with proposal validated as in `still`, even if it does not pass); in film, the
@@ -871,12 +1147,12 @@ pub fn tool_names() -> Vec<&'static str> {
     crate::discovery::mcp_tool_names()
 }
 
-fn tool_def(name: &str, description: &str, input_schema: Value) -> Value {
+fn tool_def(name: &str, description: &str, read_only: bool, input_schema: Value) -> Value {
     json!({
         "name": name,
         "description": description,
         "inputSchema": input_schema,
-        "annotations": {"readOnlyHint": true, "destructiveHint": false},
+        "annotations": {"readOnlyHint": read_only, "destructiveHint": false},
     })
 }
 
@@ -899,9 +1175,12 @@ fn tools_list() -> Value {
         .iter()
         .map(|tool| {
             let schema = match tool.name {
-                "saiakera_discover" | "saiakera_film_report" | "saiakera_list_takes" => {
-                    object(json!({}), &[])
-                }
+                "saiakera_discover"
+                | "saiakera_film_report"
+                | "saiakera_list_takes"
+                | "saiakera_cinematic_context"
+                | "saiakera_cinematic_continuity"
+                | "saiakera_cinematic_compose_preview" => object(json!({}), &[]),
                 "saiakera_diagnose" => object(
                     json!({
                         "shot": {"type": "string"},
@@ -927,6 +1206,22 @@ fn tools_list() -> Value {
                     }),
                     &["patch", "shot", "candidate_ends_cm"],
                 ),
+                "saiakera_cinematic_impact" => object(
+                    json!({
+                        "target": {"type": "string"},
+                        "scope": {"type": "string"},
+                        "max_depth": {"type": "integer", "minimum": 0},
+                        "max_nodes": {"type": "integer", "minimum": 0},
+                    }),
+                    &["target"],
+                ),
+                "saiakera_cinematic_preview_proposal" => object(
+                    json!({
+                        "current": {},
+                        "proposal": {"type": "object"},
+                    }),
+                    &["current", "proposal"],
+                ),
                 "saiakera_open_take" => {
                     object(json!({"take_id": {"type": "string"}}), &["take_id"])
                 }
@@ -941,7 +1236,7 @@ fn tools_list() -> Value {
                 ),
                 _ => object(json!({}), &[]),
             };
-            tool_def(tool.name, tool.description, schema)
+            tool_def(tool.name, tool.description, tool.read_only, schema)
         })
         .collect();
     json!(tools)
@@ -963,6 +1258,15 @@ fn call_tool(
         "saiakera_list_takes" => ToolOutcome::text(config.list_takes()?),
         "saiakera_open_take" => ToolOutcome::text(config.open_take(arguments)?),
         "saiakera_read_frame" => config.read_frame(arguments)?,
+        "saiakera_cinematic_context" => ToolOutcome::text(config.cinematic_context(ctx)?),
+        "saiakera_cinematic_impact" => ToolOutcome::text(config.cinematic_impact(arguments, ctx)?),
+        "saiakera_cinematic_continuity" => ToolOutcome::text(config.cinematic_continuity()?),
+        "saiakera_cinematic_compose_preview" => {
+            ToolOutcome::text(config.cinematic_compose_preview(ctx)?)
+        }
+        "saiakera_cinematic_preview_proposal" => {
+            ToolOutcome::text(config.cinematic_preview_proposal(arguments, ctx)?)
+        }
         other if is_forbidden_tool(other) => {
             return Err(DomainError::operation_not_allowed(format!(
                 "Operation {other} is outside the local MCP surface: with no persistent acceptance, publication, sending, spending nor commands (decision-004)"
@@ -1270,7 +1574,7 @@ pub fn serve<R: Read, W: Write>(
 /// Starts the server over the process stdio; a client closing output (broken pipe) is EOF in practice, not an error.
 pub fn run_stdio(config: &Config) -> Result<(), Box<dyn Error>> {
     eprintln!(
-        "saiakera-mcp: project {} fixed (scene: {}, film: {}, store: {}); default protocol {PROTOCOL_VERSION}",
+        "saiakera-mcp: project {} fixed (scene: {}, film: {}, catalog: {}, timeline: {}, store: {}); default protocol {PROTOCOL_VERSION}",
         config.root_label(),
         if config.scene.is_some() {
             config.scene_label.as_str()
@@ -1279,6 +1583,16 @@ pub fn run_stdio(config: &Config) -> Result<(), Box<dyn Error>> {
         },
         if config.film.is_some() {
             config.film_label.as_str()
+        } else {
+            "-"
+        },
+        if config.catalog.is_some() {
+            config.catalog_label.as_str()
+        } else {
+            "-"
+        },
+        if config.timeline.is_some() {
+            config.timeline_label.as_str()
         } else {
             "-"
         },
@@ -1301,6 +1615,7 @@ pub fn run_stdio(config: &Config) -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::operation::DEFAULT_OPERATION_BUDGET;
     use base64::Engine;
     use std::io::Cursor;
 
@@ -1317,6 +1632,33 @@ mod tests {
             film: Some(root.join("film-repara-libre.json")),
             film_label: "film-repara-libre.json".to_string(),
             store,
+            catalog: None,
+            catalog_label: String::new(),
+            composition: None,
+            composition_label: String::new(),
+            timeline: None,
+            timeline_label: String::new(),
+        }
+    }
+
+    fn cinematic_config(store: PathBuf) -> Config {
+        let root = fs::canonicalize(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/examples/action-cinema"),
+        )
+        .expect("action-cinema root");
+        Config {
+            root: root.clone(),
+            scene: None,
+            scene_label: String::new(),
+            film: None,
+            film_label: String::new(),
+            store,
+            catalog: Some(root.join("project.json")),
+            catalog_label: "project.json".to_string(),
+            composition: Some(root.join("04-station-duel/solution.composition.json")),
+            composition_label: "04-station-duel/solution.composition.json".to_string(),
+            timeline: Some(root.join("06-narrative-continuity/solution.json")),
+            timeline_label: "06-narrative-continuity/solution.json".to_string(),
         }
     }
 
@@ -1734,6 +2076,170 @@ mod tests {
         assert_eq!(err["id"], Value::Null);
         assert_eq!(by_id(&responses, 9)["result"], json!({}));
         let _ = fs::remove_dir_all(&config.store);
+    }
+
+    /// SAI-064: cinematic mirrors run over the host-fixed pair
+    /// and timeline; invalid arguments and core rejections keep
+    /// the CLI codes, and an unconfigured host answers
+    /// `not_configured` instead of inventing documents.
+    #[test]
+    fn cinematic_tools_read_only_over_fixed_documents() {
+        let store = temp_store("cinematic");
+        let config = cinematic_config(store.clone());
+        let current = json!({"a": 1});
+        let proposal =
+            creative_proposal::propose(current.clone(), json!({"a": 2}), "test intent".to_string())
+                .expect("proposal builds");
+        let proposal_value = serde_json::to_value(&proposal).expect("proposal serializes");
+        let stale_proposal = {
+            let mut p = proposal.clone();
+            p.after = json!({"a": 3});
+            serde_json::to_value(&p).expect("stale proposal serializes")
+        };
+        let input = lines(&[
+            call(1, "saiakera_cinematic_context", json!({})),
+            call(
+                2,
+                "saiakera_cinematic_impact",
+                json!({"target": "character:traveller"}),
+            ),
+            call(
+                3,
+                "saiakera_cinematic_impact",
+                json!({"target": "traveller"}),
+            ),
+            call(
+                4,
+                "saiakera_cinematic_impact",
+                json!({"target": "character:traveller", "scope": "bogus"}),
+            ),
+            call(5, "saiakera_cinematic_impact", json!({})),
+            call(6, "saiakera_cinematic_continuity", json!({})),
+            call(7, "saiakera_cinematic_compose_preview", json!({})),
+            call(
+                8,
+                "saiakera_cinematic_preview_proposal",
+                json!({"current": current, "proposal": proposal_value}),
+            ),
+            call(
+                9,
+                "saiakera_cinematic_preview_proposal",
+                json!({"current": {"a": 99}, "proposal": stale_proposal}),
+            ),
+            call(
+                10,
+                "saiakera_cinematic_preview_proposal",
+                json!({"current": current, "proposal": {"bogus": 1}}),
+            ),
+            call(11, "saiakera_discover", json!({})),
+        ]);
+        let responses = run_session(&config, &input);
+        let context = &by_id(&responses, 1)["result"]["structuredContent"];
+        assert_eq!(context["schema"], crate::cinematic_context::CONTEXT_SCHEMA);
+        let impact = &by_id(&responses, 2)["result"]["structuredContent"];
+        assert_eq!(impact["target"], "character:traveller");
+        assert_eq!(
+            by_id(&responses, 3)["error"]["data"]["code"],
+            crate::cinematic_context::AMBIGUOUS_REFERENCE
+        );
+        assert_eq!(
+            by_id(&responses, 4)["error"]["data"]["code"],
+            crate::cinematic_context::INVALID_SCOPE
+        );
+        assert_eq!(
+            by_id(&responses, 5)["error"]["data"]["code"],
+            INVALID_ARGUMENTS
+        );
+        let continuity = &by_id(&responses, 6)["result"]["structuredContent"];
+        assert_eq!(continuity["scope"], "declared_narrative_state");
+        assert_eq!(continuity["visual_validation"], "not_run");
+        assert!(continuity["diagnostics"].is_array());
+        let composed = &by_id(&responses, 7)["result"]["structuredContent"];
+        let ids: Vec<&str> = composed["scene"]["instances"]
+            .as_array()
+            .expect("instances")
+            .iter()
+            .filter_map(|i| i["id"].as_str())
+            .collect();
+        assert_eq!(ids, ["traveller", "rival", "column"]);
+        assert_eq!(
+            by_id(&responses, 8)["result"]["structuredContent"],
+            json!({"a": 2})
+        );
+        assert_eq!(
+            by_id(&responses, 9)["error"]["data"]["code"],
+            creative_proposal::STALE_PROPOSAL
+        );
+        assert_eq!(
+            by_id(&responses, 10)["error"]["data"]["code"],
+            creative_proposal::INVALID_PROPOSAL
+        );
+        let discover = &by_id(&responses, 11)["result"]["structuredContent"];
+        assert_eq!(discover["limits"], crate::discovery::limits_value());
+        assert!(discover["schemas"]["cinematic_timeline"].is_object());
+        assert!(discover["cinematic"]["catalog"]["revision"].is_string());
+        assert!(!store.exists(), "read-only tools create nothing");
+
+        // Same calls without host-fixed cinematic documents:
+        // structured `not_configured`, never invented data.
+        let plain = test_config(temp_store("cinematic-plain"));
+        let input = lines(&[
+            call(1, "saiakera_cinematic_context", json!({})),
+            call(2, "saiakera_cinematic_continuity", json!({})),
+        ]);
+        let responses = run_session(&plain, &input);
+        assert_eq!(
+            by_id(&responses, 1)["error"]["data"]["code"],
+            NOT_CONFIGURED
+        );
+        assert_eq!(
+            by_id(&responses, 2)["error"]["data"]["code"],
+            NOT_CONFIGURED
+        );
+        let _ = fs::remove_dir_all(&store);
+        let _ = fs::remove_dir_all(&plain.store);
+    }
+
+    /// SAI-064: `--catalog`/`--composition`/`--timeline` resolve
+    /// inside the root like every fixed document, and a
+    /// cinematic-only host (no scene/film) still starts.
+    #[test]
+    fn parse_config_accepts_cinematic_documents_inside_root() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/examples/action-cinema");
+        let root_text = root.to_str().expect("root is utf8").to_string();
+        let config = Config::parse(&[
+            "--root".to_string(),
+            root_text.clone(),
+            "--catalog".to_string(),
+            "project.json".to_string(),
+            "--composition".to_string(),
+            "04-station-duel/solution.composition.json".to_string(),
+            "--timeline".to_string(),
+            "06-narrative-continuity/solution.json".to_string(),
+        ])
+        .expect("cinematic-only config parses");
+        assert!(config.catalog.is_some());
+        assert!(config.composition.is_some());
+        assert!(config.timeline.is_some());
+        // An escape attempt is refused at startup, before the
+        // protocol opens.
+        let escape = Config::parse(&[
+            "--root".to_string(),
+            root_text.clone(),
+            "--catalog".to_string(),
+            "../../../examples/puerto.json".to_string(),
+            "--composition".to_string(),
+            "04-station-duel/solution.composition.json".to_string(),
+        ]);
+        assert!(escape.is_err(), "catalog escape must be refused");
+        // A catalog without its composition does not fix a project.
+        let lonely = Config::parse(&[
+            "--root".to_string(),
+            root_text,
+            "--catalog".to_string(),
+            "project.json".to_string(),
+        ]);
+        assert!(lonely.is_err(), "catalog alone must not start");
     }
 
     /// SAI-048: a host-fixed document over the cap is rejected with

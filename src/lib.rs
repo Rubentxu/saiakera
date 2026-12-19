@@ -62,6 +62,21 @@
 //!   explicit catalog/composition references — exact coverage,
 //!   missing references, declared-vs-inferred provenance, and
 //!   bounded traversal over the shared operation context.
+//! - [`narrative_continuity`] (SAI-062): declared narrative and
+//!   spatial continuity diagnostics over a timeline, with
+//!   intentional cuts kept distinct from conflicts and
+//!   undeclared state reported `unknown`, never verified.
+//! - [`creative_proposal`] (SAI-063): reversible,
+//!   revision-bound proposals over one declared document —
+//!   scoped diff preview (read-only) and acceptance behind the
+//!   approved-take authority.
+//! - [`discovery`] (SAI-052, SAI-064): the single registry every
+//!   surface derives from — CLI commands and legacy aliases,
+//!   MCP tools with their CLI mirrors and read-only flag, the
+//!   cinematic operations, the shared limits/error vocabulary
+//!   and the shared schema map. An external consumer needs no
+//!   CLI subprocess to compose, query context/impact or check
+//!   continuity with these types alone.
 //! - [`project`] (SAI-053): portable `init`/`demo` scaffolding
 //!   from examples embedded in the binary (SAI-052's sibling
 //!   discovery surface, extended with `init` and `demo`).

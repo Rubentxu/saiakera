@@ -41,6 +41,7 @@
 use crate::cinematic_composition::{Catalog, CharacterRef, EnvironmentRef};
 use crate::film::FrameInterval;
 use crate::operation::{OperationContext, OperationError};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -128,7 +129,7 @@ impl From<OperationError> for ContinuityError {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Timeline {
     pub version: u32,
@@ -140,7 +141,7 @@ pub struct Timeline {
 /// contradiction: without it, backward world time and unexplained
 /// state changes are conflicts; with it they are reported as
 /// `intentional_discontinuity`, never as verified.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CutKind {
     /// World time moves backward: the scene shows an earlier instant.
@@ -165,7 +166,7 @@ impl CutKind {
 /// An intentional cut into a scene, declared by the author with a
 /// reason. A cut never explains an identity change and never
 /// excuses overlapping montage time.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CutDeclaration {
     /// What kind of break the author intends.
@@ -174,7 +175,7 @@ pub struct CutDeclaration {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SceneState {
     pub id: String,
@@ -201,7 +202,7 @@ pub struct SceneState {
     pub cut: Option<CutDeclaration>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ActorState {
     /// Character this actor identity performs; stable for the
