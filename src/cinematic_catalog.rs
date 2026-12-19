@@ -11,6 +11,7 @@
 //!   environments/<id>.json  one EnvironmentDef
 //!   cameras/<id>.json       one CameraRigDef (camera wire shape)
 //!   actions/<id>.json       one ActionDef
+//!   recipes/<id>.json       one procedural RecipeDef (SAI-071)
 //! ```
 //!
 //! Every kind directory is optional: a missing directory is an
@@ -49,17 +50,20 @@ pub enum CatalogKind {
     CameraRig,
     /// Action definitions under `actions/`.
     Action,
+    /// Procedural recipe definitions under `recipes/` (SAI-071).
+    Recipe,
 }
 
 impl CatalogKind {
     /// Every kind, in deterministic loading order.
-    pub const ALL: [CatalogKind; 6] = [
+    pub const ALL: [CatalogKind; 7] = [
         CatalogKind::Character,
         CatalogKind::Prop,
         CatalogKind::Vehicle,
         CatalogKind::Environment,
         CatalogKind::CameraRig,
         CatalogKind::Action,
+        CatalogKind::Recipe,
     ];
 
     /// Folder name of this kind inside the catalog root.
@@ -71,6 +75,7 @@ impl CatalogKind {
             CatalogKind::Environment => "environments",
             CatalogKind::CameraRig => "cameras",
             CatalogKind::Action => "actions",
+            CatalogKind::Recipe => "recipes",
         }
     }
 
@@ -83,6 +88,7 @@ impl CatalogKind {
             CatalogKind::Environment => "environment",
             CatalogKind::CameraRig => "camera",
             CatalogKind::Action => "action",
+            CatalogKind::Recipe => "recipe",
         }
     }
 }
@@ -299,6 +305,11 @@ pub fn load_folder_catalog(
                     let definition: ActionDef = parse_document(&bytes).map_err(recode_catalog)?;
                     insert_definition(kind, &mut catalog.actions, id, definition)?;
                 }
+                CatalogKind::Recipe => {
+                    let definition: crate::procedural::RecipeDef =
+                        parse_document(&bytes).map_err(recode_catalog)?;
+                    insert_definition(kind, &mut catalog.recipes, id, definition)?;
+                }
             }
         }
     }
@@ -344,6 +355,7 @@ pub fn merge_catalogs(mut base: Catalog, overlay: Catalog) -> Result<Catalog, Co
     )?;
     merge_map(CatalogKind::CameraRig, &mut base.cameras, overlay.cameras)?;
     merge_map(CatalogKind::Action, &mut base.actions, overlay.actions)?;
+    merge_map(CatalogKind::Recipe, &mut base.recipes, overlay.recipes)?;
     Ok(base)
 }
 

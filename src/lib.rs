@@ -70,6 +70,11 @@
 //!   ellipsoid and bounded indexed mesh) with typed units and
 //!   deterministic bounded mesh generation, rod/extrusion and
 //!   repeat/mirror operations.
+//! - [`procedural`] (SAI-071): typed procedural recipes —
+//!   bounded declarative parameters resolving deterministically
+//!   to SAI-069 geometry plus SAI-070 parts and anchors, with
+//!   domain-separated fingerprints and a reusable recipe
+//!   catalog alongside the SAI-060 kinds.
 pub mod academy;
 pub mod authorization;
 pub mod budget;
@@ -92,6 +97,7 @@ pub mod narrative_continuity;
 pub mod operation;
 pub mod package;
 pub mod planner;
+pub mod procedural;
 pub mod processing;
 pub mod project;
 pub mod publish;

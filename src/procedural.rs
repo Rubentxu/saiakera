@@ -1,0 +1,61 @@
+//! Typed procedural recipes and the reusable asset catalog
+//! (SAI-071).
+//!
+//! A recipe is bounded declarative data — an "asset as code"
+//! document — never executable agent-generated code. A
+//! [`RecipeDef`] declares versioned typed parameters (explicit
+//! units, defaults and ranges), a list of declarative operations
+//! that map parameters to SAI-069 shape descriptors, rods and
+//! extrusions (plus repeat, mirror and nested-recipe composition)
+//! and named anchors. There is no script, expression language or
+//! callback anywhere in the wire format: an unknown operation or
+//! template kind, or any attempt to smuggle behaviour through a
+//! `code`/`script`/`eval` field, is rejected and never silently
+//! approximated by another shape.
+//!
+//! [`resolve`] turns one recipe plus a parameter invocation into
+//! a [`ResolvedAsset`]: canonical SAI-069 meshes with stable
+//! hierarchical part ids, SAI-070 actor/part identity and
+//! placements, and semantic anchors in asset-root space.
+//! Resolution is a pure function of the catalog, the invocation
+//! and the generator version — equal inputs yield byte-identical
+//! output on every run — and charges the shared SAI-048
+//! [`OperationContext`](crate::operation::OperationContext) per
+//! generated mesh through the SAI-069 entry points.
+//!
+//! Every invocation carries a [`RecipeFingerprint`]: a
+//! domain-separated Blake3 over the recipe definition, the
+//! resolved parameters, the seed, the generator version and the
+//! fingerprints of its direct dependencies (SAI-047 discipline).
+//! Changing one recipe therefore rotates exactly its own
+//! fingerprint and those of its dependents; unrelated recipes
+//! keep theirs, which is what makes the fingerprint usable as
+//! the [`ResolutionCache`] key.
+//!
+//! Recipes live in the reusable catalog alongside the typed
+//! assets of SAI-060: [`crate::cinematic_composition::Catalog`]
+//! gained an optional `recipes` map (legacy documents omit it
+//! and round-trip unchanged), references are typed
+//! ([`crate::cinematic_composition::RecipeRef`]), and the folder
+//! layout gained a `recipes/` kind. Missing, duplicate and
+//! ambiguous references are rejected with stable codes.
+
+pub mod catalog;
+pub mod resolve;
+pub mod schema;
+
+pub use catalog::RecipeCatalog;
+pub use resolve::{
+    GENERATOR_VERSION, RecipeFingerprint, ResolutionCache, ResolvedAnchor, ResolvedAsset,
+    ResolvedPart, recipe_fingerprint, resolve, resolve_cached, resolve_with_context,
+    resolve_with_generator_version,
+};
+pub use schema::{
+    ANCHOR_LIMIT_EXCEEDED, AnchorDef, AngleExpr, CountExpr, DUPLICATE_ID, DUPLICATE_PART,
+    ExtrudeTemplate, GeometryTemplate, INVALID_PARAMETER, INVALID_RECIPE, Invocation, LengthExpr,
+    MAX_CHOICE_OPTIONS, MAX_COMPOSE_DEPTH, MAX_DECLARED_ANCHORS, MAX_PARAMETERS, MAX_PARTS,
+    MAX_RECIPE_OPS, MAX_RESOLVED_ANCHORS, PART_LIMIT_EXCEEDED, ParamAssignment, ParamDef,
+    ParamKind, ParamValue, ParameterValues, PlacementSpec, ProceduralError, RECIPE_CYCLE,
+    RECURSION_LIMIT_EXCEEDED, RecipeDef, RecipeOp, RodTemplate, ScalarExpr, ShapeTemplate,
+    UNKNOWN_RECIPE, UNSUPPORTED_RECIPE_KIND, UNSUPPORTED_VERSION,
+};

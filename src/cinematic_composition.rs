@@ -257,6 +257,10 @@ reference_newtype!(
     "Reference to an [`ActionDef`] entry of the catalog."
 );
 reference_newtype!(
+    RecipeRef,
+    "Reference to a procedural [`RecipeDef`](crate::procedural::RecipeDef) entry of the catalog (SAI-071)."
+);
+reference_newtype!(
     PlacementId,
     "Identifier of one placement; it becomes the scene instance id."
 );
@@ -555,10 +559,10 @@ impl ActionDef {
 
 /// The typed catalog: reusable definitions by kind, keyed by id.
 /// Legacy v1 keys (`characters`, `props`, `cameras`) are preserved;
-/// `vehicles`, `environments` and `actions` are optional additions
-/// that legacy documents simply omit. Empty optional catalogs are
-/// omitted again on serialization, so a legacy document round-trips
-/// with its original key set.
+/// `vehicles`, `environments`, `actions` and `recipes` (SAI-071)
+/// are optional additions that legacy documents simply omit. Empty
+/// optional catalogs are omitted again on serialization, so a
+/// legacy document round-trips with its original key set.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Catalog {
@@ -581,6 +585,13 @@ pub struct Catalog {
     /// Action (trajectory template) definitions by id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub actions: BTreeMap<String, ActionDef>,
+    /// Procedural recipe definitions by id (SAI-071). Recipes
+    /// resolve to canonical geometry through
+    /// [`crate::procedural`] rather than into rehearsal
+    /// placements; the catalog validates and stores them like
+    /// every other kind.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recipes: BTreeMap<String, crate::procedural::RecipeDef>,
 }
 
 /// Legacy name of [`Catalog`], kept for in-repo readers of the v1
@@ -621,6 +632,7 @@ impl Catalog {
             + self.environments.len()
             + self.cameras.len()
             + self.actions.len()
+            + self.recipes.len()
     }
 
     /// Validates version, identifier shapes and every definition.
@@ -637,6 +649,7 @@ impl Catalog {
         check_catalog_keys("environment", self.environments.keys())?;
         check_catalog_keys("camera", self.cameras.keys())?;
         check_catalog_keys("action", self.actions.keys())?;
+        check_catalog_keys("recipe", self.recipes.keys())?;
         for (id, def) in &self.characters {
             def.validate(id)?;
         }
@@ -654,6 +667,11 @@ impl Catalog {
         }
         for (id, def) in &self.actions {
             def.validate(id)?;
+        }
+        for (id, def) in &self.recipes {
+            def.validate(id).map_err(|error| {
+                CompositionError::new(INVALID_CATALOG, format!("invalid recipe {id}: {error}"))
+            })?;
         }
         Ok(())
     }

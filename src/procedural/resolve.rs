@@ -1,0 +1,2133 @@
+//! Deterministic recipe resolution (SAI-071): parameters to
+//! canonical geometry, semantic parts and anchors, plus the
+//! fingerprint that names a resolution.
+//!
+//! Resolution runs in two bounded phases over the same catalog:
+//! a fingerprint walk (definitions, effective parameters,
+//! missing/cyclic/deep compositions — no geometry) and an
+//! expansion walk (SAI-069 mesh generation per part, charged to
+//! the SAI-048 context). Both walks are pure functions of their
+//! inputs, so equal inputs yield byte-identical assets and equal
+//! fingerprints on every run, and any input change rotates the
+//! fingerprint of exactly the affected recipes and their
+//! dependents.
+
+use super::schema::{
+    ANCHOR_LIMIT_EXCEEDED, DUPLICATE_PART, Invocation, MAX_COMPOSE_DEPTH, MAX_PARTS,
+    MAX_RESOLVED_ANCHORS, PART_LIMIT_EXCEEDED, RECIPE_CYCLE, RECURSION_LIMIT_EXCEEDED,
+    UNKNOWN_RECIPE,
+};
+use super::schema::{
+    CountExpr, ExtrudeTemplate, GeometryTemplate, LengthExpr, ParamAssignment, ParamDef,
+    ParameterValues, PlacementSpec, ProceduralError, RecipeDef, RecipeOp, RodTemplate,
+    ShapeTemplate, invalid, invalid_param,
+};
+use crate::geometry::meshgen::{
+    ExtrudeProfile, RodBetweenPoints, extrude_profile_with_context, generate_with_context, mirror,
+    repeat_with_context, rod_between_points_with_context,
+};
+use crate::geometry::{Budget, Mesh, ShapeDescriptor, TOTAL_BUDGET_EXCEEDED};
+use crate::modules::transforms::{Affine3, LocalTransform};
+use crate::operation::OperationContext;
+use crate::scene::Meter;
+use glam::Vec3;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+/// Semantic version of the procedural generator: bump it ONLY
+/// when the meaning of a resolved field changes (a template
+/// reinterpretation, a new operation kind with different
+/// emission, a placement rule change). Runtime values already
+/// rotate fingerprints by content; derivation with an
+/// equivalent refactor must not bump it (the
+/// [`resolve_with_generator_version`] seam simulates a bump).
+pub const GENERATOR_VERSION: u32 = 1;
+
+/// Deterministic identifier of one resolution: Blake3 (64 lower
+/// hex) over a domain separator, the generator version, the
+/// recipe id, the canonical definition bytes, the seed, the
+/// resolved parameters and the direct-dependency fingerprints
+/// (SAI-047 discipline, length-framed per chunk). Equal
+/// fingerprints mean equal resolutions; an unrelated recipe
+/// edit cannot rotate this fingerprint because only declared
+/// dependencies are framed into it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct RecipeFingerprint(pub String);
+
+impl RecipeFingerprint {
+    /// Builds the fingerprint from its hex text.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+    /// The hex text of the fingerprint.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl fmt::Display for RecipeFingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// One emitted renderable part of a resolved asset: canonical
+/// mesh, SAI-070 semantic identity `(actor, part)` and the
+/// effective placement affine (geometry space to asset-root
+/// space) composed from the declared placements along the
+/// composition path. `placement_linear` is the glam `Mat3`
+/// column storage (`[column][row]`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ResolvedPart {
+    /// Stable hierarchical id (`<namespace>/<part>`, root parts
+    /// unqualified; repeat copies carry their `-<index>` suffix).
+    pub id: String,
+    /// Semantic actor: the declaring recipe's actor qualified
+    /// by its composition path.
+    pub actor: String,
+    /// Semantic part name within the actor.
+    pub part: String,
+    /// Operation kind that emitted the part (`shape`, `rod`,
+    /// `extrusion`, `repeat`, `mirror`).
+    pub kind: &'static str,
+    /// Canonical generated mesh (see [`crate::geometry::Mesh`]).
+    pub mesh: Mesh,
+    /// Resolved descriptor for shape and repeat parts; `None`
+    /// for rod, extrusion and mirror parts (their mesh `source`
+    /// and id name the generating operation instead).
+    pub descriptor: Option<ShapeDescriptor>,
+    /// Placement linear part, glam columns `[column][row]`.
+    pub placement_linear: [[f32; 3]; 3],
+    /// Placement translation (image of the geometry origin),
+    /// in meters.
+    pub placement_translation: [Meter; 3],
+}
+
+/// One semantic anchor of a resolved asset, in asset-root space
+/// (compose placements already applied).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ResolvedAnchor {
+    /// Stable hierarchical id (`<namespace>/<name>`).
+    pub id: String,
+    /// Anchor name within its declaring recipe.
+    pub name: String,
+    /// Qualified id of the owning part, when the anchor declares
+    /// one (a compose-namespace owner anchors to the namespace
+    /// root and carries `None`).
+    pub part_id: Option<String>,
+    /// Position in asset-root space, in meters.
+    pub position: [Meter; 3],
+}
+
+/// One direct dependency instantiation of a resolution, with
+/// the fingerprint it resolved to. Transitive changes fold into
+/// these fingerprints, so this list is the exact invalidation
+/// surface of the asset.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DependencyRecord {
+    /// Qualified namespace path of the instantiation.
+    pub namespace: String,
+    /// Catalog id of the composed recipe.
+    pub recipe_id: String,
+    /// Fingerprint of that instantiation.
+    pub fingerprint: RecipeFingerprint,
+}
+
+/// The result of resolving one invocation: canonical geometry,
+/// semantic parts and anchors, the effective parameters and the
+/// fingerprint naming the whole resolution.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ResolvedAsset {
+    /// Catalog id of the resolved recipe.
+    pub recipe_id: String,
+    /// Fingerprint of this exact resolution.
+    pub fingerprint: RecipeFingerprint,
+    /// Generator version the resolution was produced with.
+    pub generator_version: u32,
+    /// SAI-047 revision of the definition alone (canonical
+    /// bytes; formatting never reaches it).
+    pub recipe_revision: String,
+    /// Effective seed of this invocation.
+    pub seed: u64,
+    /// Effective parameter values, sorted by name.
+    pub parameters: ParameterValues,
+    /// Emitted parts in deterministic expansion order.
+    pub parts: Vec<ResolvedPart>,
+    /// Emitted anchors in deterministic expansion order.
+    pub anchors: Vec<ResolvedAnchor>,
+    /// Direct dependency instantiations, sorted by namespace.
+    pub dependencies: Vec<DependencyRecord>,
+}
+
+fn qualify(segments: &[String], leaf: &str) -> String {
+    if segments.is_empty() {
+        leaf.to_string()
+    } else {
+        format!("{}/{}", segments.join("/"), leaf)
+    }
+}
+
+/// Deterministic child seed: Blake3 over a domain separator,
+/// the parent seed and the framed namespace and recipe id.
+/// Equal parents derive equal children on every run.
+fn derive_seed(parent_seed: u64, as_name: &str, recipe_id: &str) -> u64 {
+    fn frame(hasher: &mut blake3::Hasher, bytes: &[u8]) {
+        hasher.update(&(bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"saiakera:procedural-seed:v1");
+    hasher.update(&parent_seed.to_le_bytes());
+    frame(&mut hasher, as_name.as_bytes());
+    frame(&mut hasher, recipe_id.as_bytes());
+    let digest = hasher.finalize();
+    u64::from_le_bytes(
+        digest.as_bytes()[..8]
+            .try_into()
+            .expect("blake3 gives 32 bytes"),
+    )
+}
+
+/// Effective parameters of one invocation of `def`: declared
+/// defaults overridden by `assignments` (literals, or values
+/// forwarded from the composing recipe's resolved `parent`).
+/// Unknown names, missing required parameters and any value
+/// outside its declared range or unit are rejected. The shared
+/// definition is only read.
+fn effective_params(
+    def: &RecipeDef,
+    recipe_id: &str,
+    assignments: &BTreeMap<String, ParamAssignment>,
+    parent: Option<&ParameterValues>,
+    path: &str,
+) -> Result<ParameterValues, ProceduralError> {
+    let mut declared: BTreeMap<&str, &ParamDef> = BTreeMap::new();
+    for param in &def.parameters {
+        declared.insert(param.name.as_str(), param);
+    }
+    for name in assignments.keys() {
+        if !declared.contains_key(name.as_str()) {
+            return Err(invalid_param(
+                format!("unknown parameter `{name}` for recipe {recipe_id}"),
+                format!("{path}.parameters.{name}"),
+            ));
+        }
+    }
+    let mut effective = ParameterValues::new();
+    for param in &def.parameters {
+        let datum = format!("parameters.{}", param.name);
+        let value = match assignments.get(&param.name) {
+            Some(ParamAssignment::Literal(value)) => value.clone(),
+            Some(ParamAssignment::Param(parent_name)) => {
+                let parent = parent.ok_or_else(|| {
+                    invalid_param(
+                        format!(
+                            "parameter `{}` forwards `{parent_name}` but there is no composing recipe",
+                            param.name
+                        ),
+                        &datum,
+                    )
+                })?;
+                parent.get(parent_name).cloned().ok_or_else(|| {
+                    invalid_param(
+                        format!(
+                            "parameter `{}` forwards `{parent_name}`, which the composing recipe did not resolve",
+                            param.name
+                        ),
+                        &datum,
+                    )
+                })?
+            }
+            None => match &param.default {
+                Some(default) => default.clone(),
+                None => {
+                    return Err(invalid_param(
+                        format!(
+                            "missing required parameter `{}` of recipe {recipe_id}",
+                            param.name
+                        ),
+                        &datum,
+                    ));
+                }
+            },
+        };
+        value.validate_against(&param.kind, &param.name, &datum)?;
+        effective.insert(param.name.clone(), value);
+    }
+    Ok(effective)
+}
+
+fn frame(payload: &mut Vec<u8>, bytes: &[u8]) {
+    payload.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    payload.extend_from_slice(bytes);
+}
+
+/// The fingerprint of one invocation (see [`RecipeFingerprint`]):
+/// domain-separated Blake3 (SAI-047) over length-framed chunks —
+/// generator version, recipe id, canonical definition bytes,
+/// seed, sorted resolved parameters and sorted direct
+/// dependency fingerprints.
+fn compute_fingerprint(
+    recipe_id: &str,
+    def: &RecipeDef,
+    params: &ParameterValues,
+    seed: u64,
+    direct_deps: &BTreeMap<String, RecipeFingerprint>,
+    generator_version: u32,
+) -> RecipeFingerprint {
+    let mut payload: Vec<u8> = Vec::new();
+    frame(&mut payload, &generator_version.to_le_bytes());
+    frame(&mut payload, recipe_id.as_bytes());
+    let def_bytes = serde_json::to_vec(def).expect("recipe definition serializes");
+    frame(&mut payload, &def_bytes);
+    frame(&mut payload, &seed.to_le_bytes());
+    frame(&mut payload, &(params.len() as u64).to_le_bytes());
+    for (name, value) in params {
+        frame(&mut payload, name.as_bytes());
+        frame(&mut payload, &value.canonical_bytes());
+    }
+    frame(&mut payload, &(direct_deps.len() as u64).to_le_bytes());
+    for (namespace, fingerprint) in direct_deps {
+        frame(&mut payload, namespace.as_bytes());
+        frame(&mut payload, fingerprint.as_str().as_bytes());
+    }
+    RecipeFingerprint(crate::planner::hash_document_revision(
+        b"saiakera:procedural-recipe:v1",
+        &payload,
+    ))
+}
+
+/// SAI-047 revision of one definition alone.
+fn recipe_revision(def: &RecipeDef) -> String {
+    let bytes = serde_json::to_vec(def).expect("recipe definition serializes");
+    crate::planner::hash_document_revision(b"saiakera:procedural-recipe-def:v1", &bytes)
+}
+
+fn lookup<'a>(
+    catalog: &'a BTreeMap<String, RecipeDef>,
+    recipe_id: &str,
+    path: &str,
+) -> Result<&'a RecipeDef, ProceduralError> {
+    catalog.get(recipe_id).ok_or_else(|| {
+        ProceduralError::at(
+            UNKNOWN_RECIPE,
+            format!("unknown recipe: {recipe_id}"),
+            path.to_string(),
+        )
+    })
+}
+
+/// Fingerprint walk: validates the definition chain, resolves
+/// effective parameters per level and folds direct-dependency
+/// fingerprints upward. Records every instantiation in `deps`
+/// keyed by qualified namespace. No geometry is built here.
+#[allow(clippy::too_many_arguments)]
+fn fingerprint_walk(
+    catalog: &BTreeMap<String, RecipeDef>,
+    recipe_id: &str,
+    base: Option<&ParameterValues>,
+    assignments: &BTreeMap<String, ParamAssignment>,
+    seed: u64,
+    generator_version: u32,
+    depth: usize,
+    segments: &[String],
+    stack: &mut Vec<String>,
+    deps: &mut BTreeMap<String, DependencyRecord>,
+) -> Result<(RecipeFingerprint, ParameterValues), ProceduralError> {
+    let def = lookup(catalog, recipe_id, "recipe")?;
+    def.validate(recipe_id)?;
+    if stack.iter().any(|active| active == recipe_id) {
+        return Err(ProceduralError::at(
+            RECIPE_CYCLE,
+            format!("recipe {recipe_id} composes itself (directly or transitively)"),
+            "recipe",
+        ));
+    }
+    if depth > MAX_COMPOSE_DEPTH {
+        return Err(ProceduralError::new(
+            RECURSION_LIMIT_EXCEEDED,
+            format!("recipe composition exceeds {MAX_COMPOSE_DEPTH} nesting levels at {recipe_id}"),
+        ));
+    }
+    let params = effective_params(def, recipe_id, assignments, base, "recipe")?;
+    stack.push(recipe_id.to_string());
+    let mut direct_deps: BTreeMap<String, RecipeFingerprint> = BTreeMap::new();
+    let mut result: Result<(), ProceduralError> = Ok(());
+    for (index, op) in def.parts.iter().enumerate() {
+        if let RecipeOp::Compose {
+            as_name,
+            recipe,
+            parameters,
+            seed: seed_override,
+            ..
+        } = op
+        {
+            let child_id = recipe.as_str();
+            let child_seed = seed_override.unwrap_or_else(|| derive_seed(seed, as_name, child_id));
+            let mut child_segments = segments.to_vec();
+            child_segments.push(as_name.clone());
+            match fingerprint_walk(
+                catalog,
+                child_id,
+                Some(&params),
+                parameters,
+                child_seed,
+                generator_version,
+                depth + 1,
+                &child_segments,
+                stack,
+                deps,
+            ) {
+                Ok((child_fingerprint, _)) => {
+                    direct_deps.insert(as_name.clone(), child_fingerprint.clone());
+                    let namespace = qualify(segments, as_name);
+                    deps.insert(
+                        namespace.clone(),
+                        DependencyRecord {
+                            namespace,
+                            recipe_id: child_id.to_string(),
+                            fingerprint: child_fingerprint,
+                        },
+                    );
+                }
+                Err(error) => {
+                    result = Err(error.with_path_if_none(format!("parts[{index}].recipe")));
+                    break;
+                }
+            }
+        }
+    }
+    stack.pop();
+    result?;
+    let fingerprint = compute_fingerprint(
+        recipe_id,
+        def,
+        &params,
+        seed,
+        &direct_deps,
+        generator_version,
+    );
+    Ok((fingerprint, params))
+}
+
+/// Resolves a meter triple from length expressions at `path`.
+fn resolve_meters3(
+    values: &[LengthExpr; 3],
+    params: &ParameterValues,
+    path: &str,
+) -> Result<[Meter; 3], ProceduralError> {
+    Ok([
+        values[0].resolve(params, &format!("{path}[0]"))?,
+        values[1].resolve(params, &format!("{path}[1]"))?,
+        values[2].resolve(params, &format!("{path}[2]"))?,
+    ])
+}
+
+fn resolve_vec3(
+    values: &[LengthExpr; 3],
+    params: &ParameterValues,
+    path: &str,
+) -> Result<Vec3, ProceduralError> {
+    let meters = resolve_meters3(values, params, path)?;
+    Ok(Vec3::new(meters[0].0, meters[1].0, meters[2].0))
+}
+
+impl ShapeTemplate {
+    /// The SAI-069 descriptor this template resolves to under
+    /// `params`; SAI-069 validation judges it at generation.
+    pub fn resolve(
+        &self,
+        params: &ParameterValues,
+        path: &str,
+    ) -> Result<ShapeDescriptor, ProceduralError> {
+        let length =
+            |expr: &LengthExpr, field: &str| expr.resolve(params, &format!("{path}.{field}"));
+        let length3 = |exprs: &[LengthExpr; 3], field: &str| {
+            resolve_meters3(exprs, params, &format!("{path}.{field}"))
+        };
+        let count =
+            |expr: &CountExpr, field: &str| expr.resolve(params, &format!("{path}.{field}"));
+        Ok(match self {
+            Self::Box { size } => ShapeDescriptor::Box {
+                size: length3(size, "size")?,
+            },
+            Self::Sphere {
+                radius,
+                segments,
+                rings,
+            } => ShapeDescriptor::Sphere {
+                radius: length(radius, "radius")?,
+                segments: count(segments, "segments")?,
+                rings: count(rings, "rings")?,
+            },
+            Self::Capsule {
+                radius,
+                length: mid,
+                segments,
+                hemisphere_rings,
+            } => ShapeDescriptor::Capsule {
+                radius: length(radius, "radius")?,
+                length: length(mid, "length")?,
+                segments: count(segments, "segments")?,
+                hemisphere_rings: count(hemisphere_rings, "hemisphere_rings")?,
+            },
+            Self::Cylinder {
+                radius,
+                height,
+                segments,
+            } => ShapeDescriptor::Cylinder {
+                radius: length(radius, "radius")?,
+                height: length(height, "height")?,
+                segments: count(segments, "segments")?,
+            },
+            Self::Cone {
+                radius,
+                height,
+                segments,
+            } => ShapeDescriptor::Cone {
+                radius: length(radius, "radius")?,
+                height: length(height, "height")?,
+                segments: count(segments, "segments")?,
+            },
+            Self::Frustum {
+                radius_bottom,
+                radius_top,
+                height,
+                segments,
+            } => ShapeDescriptor::Frustum {
+                radius_bottom: length(radius_bottom, "radius_bottom")?,
+                radius_top: length(radius_top, "radius_top")?,
+                height: length(height, "height")?,
+                segments: count(segments, "segments")?,
+            },
+            Self::Ellipsoid {
+                radii,
+                segments,
+                rings,
+            } => ShapeDescriptor::Ellipsoid {
+                radii: length3(radii, "radii")?,
+                segments: count(segments, "segments")?,
+                rings: count(rings, "rings")?,
+            },
+            Self::IndexedMesh(data) => ShapeDescriptor::IndexedMesh(data.clone()),
+        })
+    }
+}
+
+impl RodTemplate {
+    /// The SAI-069 rod this template resolves to under `params`.
+    pub fn resolve(
+        &self,
+        params: &ParameterValues,
+        path: &str,
+    ) -> Result<RodBetweenPoints, ProceduralError> {
+        Ok(RodBetweenPoints {
+            from: resolve_meters3(&self.from, params, &format!("{path}.from"))?,
+            to: resolve_meters3(&self.to, params, &format!("{path}.to"))?,
+            radius: self.radius.resolve(params, &format!("{path}.radius"))?,
+            segments: self.segments.resolve(params, &format!("{path}.segments"))?,
+        })
+    }
+}
+
+impl ExtrudeTemplate {
+    /// The SAI-069 extrusion this template resolves to under
+    /// `params`.
+    pub fn resolve(
+        &self,
+        params: &ParameterValues,
+        path: &str,
+    ) -> Result<ExtrudeProfile, ProceduralError> {
+        let mut profile: Vec<[Meter; 2]> = Vec::with_capacity(self.profile.len());
+        for (i, point) in self.profile.iter().enumerate() {
+            profile.push([
+                point[0].resolve(params, &format!("{path}.profile[{i}][0]"))?,
+                point[1].resolve(params, &format!("{path}.profile[{i}][1]"))?,
+            ]);
+        }
+        Ok(ExtrudeProfile {
+            profile,
+            depth: self.depth.resolve(params, &format!("{path}.depth"))?,
+            twist: self.twist.resolve(params, &format!("{path}.twist"))?,
+        })
+    }
+}
+
+/// The SAI-070 affine of one placement spec under `params`:
+/// resolved offset translation composed with the declared
+/// pivot/rotation/scale, validated with the SAI-070 rules
+/// (finite pivot, positive scale, non-zero quaternion).
+fn placement_affine(
+    spec: &PlacementSpec,
+    params: &ParameterValues,
+    path: &str,
+) -> Result<Affine3, ProceduralError> {
+    let offset = resolve_vec3(&spec.offset, params, &format!("{path}.placement.offset"))?;
+    let pivot = match &spec.pivot {
+        Some(values) => Some(resolve_meters3(
+            values,
+            params,
+            &format!("{path}.placement.pivot"),
+        )?),
+        None => None,
+    };
+    let scale = match &spec.scale {
+        Some(values) => {
+            let mut resolved = [0.0f32; 3];
+            for (i, component) in values.iter().enumerate() {
+                resolved[i] = component.resolve(params, &format!("{path}.placement.scale[{i}]"))?;
+            }
+            Some(resolved)
+        }
+        None => None,
+    };
+    let transform = LocalTransform {
+        rotation: spec.rotation,
+        scale,
+        pivot,
+    };
+    transform.validate(0).map_err(|error| ProceduralError {
+        code: error.code,
+        message: error.message,
+        path: Some(format!("{path}.placement")),
+    })?;
+    Ok(transform.affine(offset))
+}
+
+fn generate_shape(
+    template: &ShapeTemplate,
+    params: &ParameterValues,
+    path: &str,
+    budget: &Budget,
+    ctx: &OperationContext,
+) -> Result<(Mesh, ShapeDescriptor), ProceduralError> {
+    let descriptor = template.resolve(params, path)?;
+    let mesh = generate_with_context(&descriptor, budget, ctx)?;
+    Ok((mesh, descriptor))
+}
+
+fn generate_geometry(
+    template: &GeometryTemplate,
+    params: &ParameterValues,
+    path: &str,
+    budget: &Budget,
+    ctx: &OperationContext,
+) -> Result<(Mesh, Option<ShapeDescriptor>), ProceduralError> {
+    Ok(match template {
+        GeometryTemplate::Shape(shape) => {
+            let (mesh, descriptor) = generate_shape(shape, params, path, budget, ctx)?;
+            (mesh, Some(descriptor))
+        }
+        GeometryTemplate::Rod(rod) => {
+            let resolved = rod.resolve(params, path)?;
+            (
+                rod_between_points_with_context(&resolved, budget, ctx)?,
+                None,
+            )
+        }
+        GeometryTemplate::Extrude(extrude) => {
+            let resolved = extrude.resolve(params, path)?;
+            (extrude_profile_with_context(&resolved, budget, ctx)?, None)
+        }
+    })
+}
+
+struct Expansion<'a> {
+    catalog: &'a BTreeMap<String, RecipeDef>,
+    budget: &'a Budget,
+    ctx: &'a OperationContext,
+    parts: Vec<ResolvedPart>,
+    anchors: Vec<ResolvedAnchor>,
+    seen_ids: BTreeSet<String>,
+    seen_actor_parts: BTreeSet<(String, String)>,
+    seen_anchors: BTreeSet<String>,
+    triangles: u64,
+}
+
+impl<'a> Expansion<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn emit(
+        &mut self,
+        id: String,
+        actor: String,
+        part: String,
+        kind: &'static str,
+        mesh: Mesh,
+        descriptor: Option<ShapeDescriptor>,
+        affine: &Affine3,
+        path: &str,
+    ) -> Result<(), ProceduralError> {
+        if self.parts.len() >= MAX_PARTS {
+            return Err(ProceduralError::at(
+                PART_LIMIT_EXCEEDED,
+                format!("resolution exceeds {MAX_PARTS} parts"),
+                path,
+            ));
+        }
+        if !self.seen_ids.insert(id.clone())
+            || !self.seen_actor_parts.insert((actor.clone(), part.clone()))
+        {
+            return Err(ProceduralError::at(
+                DUPLICATE_PART,
+                format!("part `{part}` of actor `{actor}` is emitted twice (id `{id}`)"),
+                path,
+            ));
+        }
+        self.triangles += mesh.triangles() as u64;
+        if self.triangles > u64::from(self.budget.max_total_triangles) {
+            return Err(ProceduralError::new(
+                TOTAL_BUDGET_EXCEEDED,
+                format!(
+                    "the resolved asset needs {} triangles and the total budget allows {}",
+                    self.triangles, self.budget.max_total_triangles
+                ),
+            ));
+        }
+        self.parts.push(ResolvedPart {
+            id,
+            actor,
+            part,
+            kind,
+            mesh,
+            descriptor,
+            placement_linear: affine.linear.to_cols_array_2d(),
+            placement_translation: [
+                Meter(affine.translation.x),
+                Meter(affine.translation.y),
+                Meter(affine.translation.z),
+            ],
+        });
+        Ok(())
+    }
+}
+
+/// Qualified part id an anchor owner names inside `segments`:
+/// a compose namespace anchors to its root (`None`), a
+/// single-part operation to its qualified part id.
+fn owner_part_id(def: &RecipeDef, owner: &str, segments: &[String]) -> Option<String> {
+    def.parts.iter().find_map(|op| {
+        if op.declared_name() == owner && !matches!(op, RecipeOp::Compose { .. }) {
+            Some(qualify(segments, owner))
+        } else {
+            None
+        }
+    })
+}
+
+/// Expansion walk (phase B): emits parts and anchors in
+/// declaration order under the cumulative `to_asset` affine.
+/// Definitions and the composition chain were already validated
+/// by the fingerprint walk; this walk re-checks the cycle guard
+/// while descending and enforces the part, anchor and triangle
+/// caps before anything is returned.
+#[allow(clippy::too_many_arguments)]
+fn expand_recipe(
+    state: &mut Expansion<'_>,
+    recipe_id: &str,
+    def: &RecipeDef,
+    params: &ParameterValues,
+    seed: u64,
+    segments: &[String],
+    to_asset: &Affine3,
+    stack: &mut Vec<String>,
+) -> Result<(), ProceduralError> {
+    let actor_base = def.actor.clone().unwrap_or_else(|| recipe_id.to_string());
+    let actor = qualify(segments, &actor_base);
+    for (index, op) in def.parts.iter().enumerate() {
+        let path = format!("parts[{index}]");
+        match op {
+            RecipeOp::Shape {
+                part,
+                template,
+                placement,
+            } => {
+                let (mesh, descriptor) = generate_shape(
+                    template,
+                    params,
+                    &format!("{path}.template"),
+                    state.budget,
+                    state.ctx,
+                )?;
+                let local = placement_affine(placement, params, &path)?;
+                let affine = to_asset.compose(&local);
+                state.emit(
+                    qualify(segments, part),
+                    actor.clone(),
+                    part.clone(),
+                    "shape",
+                    mesh,
+                    Some(descriptor),
+                    &affine,
+                    &path,
+                )?;
+            }
+            RecipeOp::Rod {
+                part,
+                from,
+                to,
+                radius,
+                segments: rod_segments,
+                placement,
+            } => {
+                let rod = RodTemplate {
+                    from: from.clone(),
+                    to: to.clone(),
+                    radius: radius.clone(),
+                    segments: rod_segments.clone(),
+                }
+                .resolve(params, &path)?;
+                let mesh = rod_between_points_with_context(&rod, state.budget, state.ctx)?;
+                let local = placement_affine(placement, params, &path)?;
+                let affine = to_asset.compose(&local);
+                state.emit(
+                    qualify(segments, part),
+                    actor.clone(),
+                    part.clone(),
+                    "rod",
+                    mesh,
+                    None,
+                    &affine,
+                    &path,
+                )?;
+            }
+            RecipeOp::Extrude {
+                part,
+                profile,
+                depth,
+                twist,
+                placement,
+            } => {
+                let extrude = ExtrudeTemplate {
+                    profile: profile.clone(),
+                    depth: depth.clone(),
+                    twist: twist.clone(),
+                }
+                .resolve(params, &path)?;
+                let mesh = extrude_profile_with_context(&extrude, state.budget, state.ctx)?;
+                let local = placement_affine(placement, params, &path)?;
+                let affine = to_asset.compose(&local);
+                state.emit(
+                    qualify(segments, part),
+                    actor.clone(),
+                    part.clone(),
+                    "extrusion",
+                    mesh,
+                    None,
+                    &affine,
+                    &path,
+                )?;
+            }
+            RecipeOp::Repeat {
+                part,
+                template,
+                count,
+                step,
+                placement,
+            } => {
+                let descriptor = template.resolve(params, &format!("{path}.template"))?;
+                let step_meters = resolve_meters3(step, params, &format!("{path}.step"))?;
+                let copies = count.resolve(params, &format!("{path}.count"))?;
+                let meshes =
+                    repeat_with_context(&descriptor, step_meters, copies, state.budget, state.ctx)?;
+                let local = placement_affine(placement, params, &path)?;
+                let affine = to_asset.compose(&local);
+                for (copy_index, mesh) in meshes.into_iter().enumerate() {
+                    let leaf = format!("{part}-{copy_index}");
+                    state.emit(
+                        qualify(segments, &leaf),
+                        actor.clone(),
+                        leaf.clone(),
+                        "repeat",
+                        mesh,
+                        Some(descriptor.clone()),
+                        &affine,
+                        &path,
+                    )?;
+                }
+            }
+            RecipeOp::Mirror {
+                part,
+                source,
+                axis,
+                placement,
+            } => {
+                let (mesh, _) = generate_geometry(
+                    source,
+                    params,
+                    &format!("{path}.source"),
+                    state.budget,
+                    state.ctx,
+                )?;
+                let mirrored = mirror(&mesh, *axis, state.budget)?;
+                let local = placement_affine(placement, params, &path)?;
+                let affine = to_asset.compose(&local);
+                state.emit(
+                    qualify(segments, part),
+                    actor.clone(),
+                    part.clone(),
+                    "mirror",
+                    mirrored,
+                    None,
+                    &affine,
+                    &path,
+                )?;
+            }
+            RecipeOp::Compose {
+                as_name,
+                recipe,
+                parameters,
+                placement,
+                seed: seed_override,
+            } => {
+                let child_id = recipe.as_str();
+                let child_def = lookup(state.catalog, child_id, &format!("{path}.recipe"))?;
+                if stack.iter().any(|active| active == child_id) {
+                    return Err(ProceduralError::at(
+                        RECIPE_CYCLE,
+                        format!("recipe {child_id} composes itself (directly or transitively)"),
+                        format!("{path}.recipe"),
+                    ));
+                }
+                let child_params =
+                    effective_params(child_def, child_id, parameters, Some(params), &path)?;
+                let child_seed =
+                    seed_override.unwrap_or_else(|| derive_seed(seed, as_name, child_id));
+                let local = placement_affine(placement, params, &path)?;
+                let child_to_asset = to_asset.compose(&local);
+                let mut child_segments = segments.to_vec();
+                child_segments.push(as_name.clone());
+                stack.push(child_id.to_string());
+                let expanded = expand_recipe(
+                    state,
+                    child_id,
+                    child_def,
+                    &child_params,
+                    child_seed,
+                    &child_segments,
+                    &child_to_asset,
+                    stack,
+                );
+                stack.pop();
+                expanded?;
+            }
+        }
+    }
+    for (index, anchor) in def.anchors.iter().enumerate() {
+        let path = format!("anchors[{index}]");
+        if state.anchors.len() >= MAX_RESOLVED_ANCHORS {
+            return Err(ProceduralError::at(
+                ANCHOR_LIMIT_EXCEEDED,
+                format!("resolution exceeds {MAX_RESOLVED_ANCHORS} anchors"),
+                &path,
+            ));
+        }
+        let local = resolve_vec3(&anchor.at, params, &format!("{path}.at"))?;
+        let position = to_asset.apply_point(local);
+        let id = qualify(segments, &anchor.name);
+        if !state.seen_anchors.insert(id.clone()) {
+            return Err(invalid(
+                format!("anchor `{}` is emitted twice", anchor.name),
+                &path,
+            ));
+        }
+        state.anchors.push(ResolvedAnchor {
+            id,
+            name: anchor.name.clone(),
+            part_id: anchor
+                .part
+                .as_deref()
+                .and_then(|owner| owner_part_id(def, owner, segments)),
+            position: [Meter(position.x), Meter(position.y), Meter(position.z)],
+        });
+    }
+    Ok(())
+}
+
+fn invocation_assignments(invocation: &Invocation) -> BTreeMap<String, ParamAssignment> {
+    invocation
+        .parameters
+        .iter()
+        .map(|(name, value)| (name.clone(), ParamAssignment::Literal(value.clone())))
+        .collect()
+}
+
+/// Fingerprint of one invocation under `generator_version`,
+/// without building any geometry: validates the definition
+/// chain, effective parameters (units, ranges, required),
+/// missing references, cycles and depth. This is the pure
+/// cache-key function [`resolve_cached`] consults first.
+pub fn recipe_fingerprint(
+    catalog: &BTreeMap<String, RecipeDef>,
+    recipe_id: &str,
+    invocation: &Invocation,
+    generator_version: u32,
+) -> Result<RecipeFingerprint, ProceduralError> {
+    let assignments = invocation_assignments(invocation);
+    let mut stack: Vec<String> = Vec::new();
+    let mut deps: BTreeMap<String, DependencyRecord> = BTreeMap::new();
+    let (fingerprint, _) = fingerprint_walk(
+        catalog,
+        recipe_id,
+        None,
+        &assignments,
+        invocation.seed,
+        generator_version,
+        0,
+        &[],
+        &mut stack,
+        &mut deps,
+    )?;
+    Ok(fingerprint)
+}
+
+fn resolve_inner(
+    catalog: &BTreeMap<String, RecipeDef>,
+    recipe_id: &str,
+    invocation: &Invocation,
+    budget: &Budget,
+    ctx: &OperationContext,
+    generator_version: u32,
+) -> Result<ResolvedAsset, ProceduralError> {
+    ctx.check()?;
+    let assignments = invocation_assignments(invocation);
+    let mut deps: BTreeMap<String, DependencyRecord> = BTreeMap::new();
+    let mut walk_stack: Vec<String> = Vec::new();
+    let (fingerprint, top_params) = fingerprint_walk(
+        catalog,
+        recipe_id,
+        None,
+        &assignments,
+        invocation.seed,
+        generator_version,
+        0,
+        &[],
+        &mut walk_stack,
+        &mut deps,
+    )?;
+    let def = lookup(catalog, recipe_id, "recipe")?;
+    let mut state = Expansion {
+        catalog,
+        budget,
+        ctx,
+        parts: Vec::new(),
+        anchors: Vec::new(),
+        seen_ids: BTreeSet::new(),
+        seen_actor_parts: BTreeSet::new(),
+        seen_anchors: BTreeSet::new(),
+        triangles: 0,
+    };
+    let mut stack = vec![recipe_id.to_string()];
+    expand_recipe(
+        &mut state,
+        recipe_id,
+        def,
+        &top_params,
+        invocation.seed,
+        &[],
+        &Affine3::identity(),
+        &mut stack,
+    )?;
+    Ok(ResolvedAsset {
+        recipe_id: recipe_id.to_string(),
+        fingerprint,
+        generator_version,
+        recipe_revision: recipe_revision(def),
+        seed: invocation.seed,
+        parameters: top_params,
+        parts: state.parts,
+        anchors: state.anchors,
+        dependencies: deps.into_values().collect(),
+    })
+}
+
+/// Resolves `recipe_id` under `invocation`, `budget` and `ctx`
+/// with an explicit generator version (the seam that simulates
+/// a generator bump: every fingerprint rotates, no other input
+/// changes).
+pub fn resolve_with_generator_version(
+    catalog: &BTreeMap<String, RecipeDef>,
+    recipe_id: &str,
+    invocation: &Invocation,
+    budget: &Budget,
+    ctx: &OperationContext,
+    generator_version: u32,
+) -> Result<ResolvedAsset, ProceduralError> {
+    resolve_inner(
+        catalog,
+        recipe_id,
+        invocation,
+        budget,
+        ctx,
+        generator_version,
+    )
+}
+
+/// Resolves `recipe_id` under `invocation`, `budget` and `ctx`
+/// with the current [`GENERATOR_VERSION`], charging one
+/// operation unit per generated mesh. Cancellation or budget
+/// exhaustion aborts with no partial asset.
+pub fn resolve_with_context(
+    catalog: &BTreeMap<String, RecipeDef>,
+    recipe_id: &str,
+    invocation: &Invocation,
+    budget: &Budget,
+    ctx: &OperationContext,
+) -> Result<ResolvedAsset, ProceduralError> {
+    resolve_inner(
+        catalog,
+        recipe_id,
+        invocation,
+        budget,
+        ctx,
+        GENERATOR_VERSION,
+    )
+}
+
+/// Resolves with an unlimited operation context, like the
+/// other plain library entry points.
+pub fn resolve(
+    catalog: &BTreeMap<String, RecipeDef>,
+    recipe_id: &str,
+    invocation: &Invocation,
+    budget: &Budget,
+) -> Result<ResolvedAsset, ProceduralError> {
+    resolve_with_context(
+        catalog,
+        recipe_id,
+        invocation,
+        budget,
+        &OperationContext::unlimited(),
+    )
+}
+
+/// In-memory resolution cache keyed by [`RecipeFingerprint`]:
+/// the key already embodies recipe revision, effective
+/// parameters, seed, dependencies and generator version, so an
+/// edit to one recipe misses exactly its own and its
+/// dependents' entries and hits everything unrelated.
+#[derive(Clone, Debug, Default)]
+pub struct ResolutionCache {
+    entries: BTreeMap<RecipeFingerprint, ResolvedAsset>,
+}
+
+impl ResolutionCache {
+    /// An empty cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// The cached asset for `fingerprint`, when present.
+    pub fn get(&self, fingerprint: &RecipeFingerprint) -> Option<&ResolvedAsset> {
+        self.entries.get(fingerprint)
+    }
+    /// Whether `fingerprint` is cached.
+    pub fn contains(&self, fingerprint: &RecipeFingerprint) -> bool {
+        self.entries.contains_key(fingerprint)
+    }
+    /// Stores `asset` under its own fingerprint; returns false
+    /// (keeping the first entry) when it was already present.
+    pub fn insert(&mut self, asset: ResolvedAsset) -> bool {
+        self.entries
+            .insert(asset.fingerprint.clone(), asset)
+            .is_none()
+    }
+    /// Number of cached resolutions.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    /// Whether the cache holds nothing.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Resolves through `cache`: computes the fingerprint first
+/// (charging one operation unit for the lookup), returns a
+/// clone on a hit, and on a miss resolves fully and stores the
+/// asset. A miss on one recipe never evicts or alters entries
+/// for unrelated recipes.
+pub fn resolve_cached(
+    catalog: &BTreeMap<String, RecipeDef>,
+    recipe_id: &str,
+    invocation: &Invocation,
+    budget: &Budget,
+    ctx: &OperationContext,
+    cache: &mut ResolutionCache,
+) -> Result<ResolvedAsset, ProceduralError> {
+    let fingerprint = recipe_fingerprint(catalog, recipe_id, invocation, GENERATOR_VERSION)?;
+    ctx.charge(1)?;
+    if let Some(hit) = cache.get(&fingerprint) {
+        return Ok(hit.clone());
+    }
+    let asset = resolve_with_context(catalog, recipe_id, invocation, budget, ctx)?;
+    debug_assert_eq!(asset.fingerprint, fingerprint);
+    cache.insert(asset.clone());
+    Ok(asset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::schema::{
+        AngleExpr, GeometryTemplate, INVALID_PARAMETER, ParamAssignment, ParamDef, ParamKind,
+        ParamValue, ScalarExpr,
+    };
+    use super::*;
+    use crate::cinematic_composition::RecipeRef;
+    use crate::geometry::meshgen::{MirrorAxis, generate, mirror};
+    use crate::operation::{OPERATION_BUDGET_EXCEEDED, OPERATION_CANCELLED, OperationContext};
+
+    fn lit(value: f32) -> LengthExpr {
+        LengthExpr::Literal(Meter(value))
+    }
+    fn pref(name: &str) -> LengthExpr {
+        LengthExpr::Param(name.to_string())
+    }
+    fn length_param(name: &str, min: f32, max: f32, default: f32) -> ParamDef {
+        ParamDef {
+            name: name.to_string(),
+            kind: ParamKind::Length {
+                min: Meter(min),
+                max: Meter(max),
+            },
+            default: Some(ParamValue::Length(Meter(default))),
+        }
+    }
+    fn count_param(name: &str, min: u32, max: u32, default: u32) -> ParamDef {
+        ParamDef {
+            name: name.to_string(),
+            kind: ParamKind::Count { min, max },
+            default: Some(ParamValue::Count(default)),
+        }
+    }
+    fn placement_at(offset: [LengthExpr; 3]) -> PlacementSpec {
+        PlacementSpec {
+            offset,
+            ..PlacementSpec::default()
+        }
+    }
+
+    fn bollard() -> RecipeDef {
+        RecipeDef {
+            version: 1,
+            description: "Harbor bollard".to_string(),
+            provenance: "tests".to_string(),
+            actor: None,
+            parameters: vec![
+                length_param("height", 0.5, 4.0, 1.2),
+                length_param("radius", 0.05, 1.0, 0.3),
+                length_param("top_y", 0.0, 5.0, 1.55),
+                count_param("segments", 3, 64, 16),
+            ],
+            parts: vec![
+                RecipeOp::Shape {
+                    part: "post".to_string(),
+                    template: ShapeTemplate::Cylinder {
+                        radius: pref("radius"),
+                        height: pref("height"),
+                        segments: CountExpr::Param("segments".to_string()),
+                    },
+                    placement: PlacementSpec::default(),
+                },
+                RecipeOp::Shape {
+                    part: "cap".to_string(),
+                    template: ShapeTemplate::Sphere {
+                        radius: lit(0.35),
+                        segments: CountExpr::Literal(16),
+                        rings: CountExpr::Literal(12),
+                    },
+                    placement: placement_at([lit(0.0), pref("top_y"), lit(0.0)]),
+                },
+            ],
+            anchors: vec![super::super::schema::AnchorDef {
+                name: "top".to_string(),
+                at: [lit(0.0), pref("top_y"), lit(0.0)],
+                part: Some("cap".to_string()),
+            }],
+        }
+    }
+
+    fn arm() -> RecipeDef {
+        RecipeDef {
+            version: 1,
+            description: "Arm segment".to_string(),
+            provenance: String::new(),
+            actor: Some("arm".to_string()),
+            parameters: vec![length_param("reach", 0.1, 2.0, 0.6)],
+            parts: vec![
+                RecipeOp::Shape {
+                    part: "upper".to_string(),
+                    template: ShapeTemplate::Capsule {
+                        radius: lit(0.08),
+                        length: pref("reach"),
+                        segments: CountExpr::Literal(12),
+                        hemisphere_rings: CountExpr::Literal(6),
+                    },
+                    placement: PlacementSpec::default(),
+                },
+                RecipeOp::Shape {
+                    part: "hand".to_string(),
+                    template: ShapeTemplate::Sphere {
+                        radius: lit(0.09),
+                        segments: CountExpr::Literal(12),
+                        rings: CountExpr::Literal(8),
+                    },
+                    placement: placement_at([lit(0.0), pref("reach"), lit(0.0)]),
+                },
+            ],
+            anchors: vec![super::super::schema::AnchorDef {
+                name: "grip".to_string(),
+                at: [lit(0.0), pref("reach"), lit(0.0)],
+                part: Some("hand".to_string()),
+            }],
+        }
+    }
+
+    fn figure() -> RecipeDef {
+        let mut parameters: BTreeMap<String, ParamAssignment> = BTreeMap::new();
+        parameters.insert(
+            "reach".to_string(),
+            ParamAssignment::Param("reach".to_string()),
+        );
+        let mut right_parameters: BTreeMap<String, ParamAssignment> = BTreeMap::new();
+        right_parameters.insert(
+            "reach".to_string(),
+            ParamAssignment::Literal(ParamValue::Length(Meter(0.5))),
+        );
+        RecipeDef {
+            version: 1,
+            description: "Figure".to_string(),
+            provenance: String::new(),
+            actor: None,
+            parameters: vec![length_param("reach", 0.1, 2.0, 0.8)],
+            parts: vec![
+                RecipeOp::Shape {
+                    part: "torso".to_string(),
+                    template: ShapeTemplate::Box {
+                        size: [lit(0.4), lit(0.6), lit(0.25)],
+                    },
+                    placement: PlacementSpec::default(),
+                },
+                RecipeOp::Compose {
+                    as_name: "left".to_string(),
+                    recipe: RecipeRef::new("arm"),
+                    parameters,
+                    placement: placement_at([lit(-0.3), lit(0.0), lit(0.0)]),
+                    seed: None,
+                },
+                RecipeOp::Compose {
+                    as_name: "right".to_string(),
+                    recipe: RecipeRef::new("arm"),
+                    parameters: right_parameters,
+                    placement: placement_at([lit(0.3), lit(0.0), lit(0.0)]),
+                    seed: None,
+                },
+            ],
+            anchors: Vec::new(),
+        }
+    }
+
+    fn fence() -> RecipeDef {
+        RecipeDef {
+            version: 1,
+            description: "Fence run".to_string(),
+            provenance: String::new(),
+            actor: None,
+            parameters: vec![count_param("posts", 1, 256, 4)],
+            parts: vec![RecipeOp::Repeat {
+                part: "post".to_string(),
+                template: ShapeTemplate::Cylinder {
+                    radius: lit(0.06),
+                    height: lit(1.0),
+                    segments: CountExpr::Literal(8),
+                },
+                count: CountExpr::Param("posts".to_string()),
+                step: [lit(1.5), lit(0.0), lit(0.0)],
+                placement: PlacementSpec::default(),
+            }],
+            anchors: Vec::new(),
+        }
+    }
+
+    fn catalog_with(entries: Vec<(&str, RecipeDef)>) -> BTreeMap<String, RecipeDef> {
+        entries
+            .into_iter()
+            .map(|(id, def)| (id.to_string(), def))
+            .collect()
+    }
+
+    fn invocation_with(parameters: Vec<(&str, ParamValue)>, seed: u64) -> Invocation {
+        Invocation {
+            parameters: parameters
+                .into_iter()
+                .map(|(name, value)| (name.to_string(), value))
+                .collect(),
+            seed,
+        }
+    }
+
+    fn part_ids(asset: &ResolvedAsset) -> Vec<&str> {
+        asset.parts.iter().map(|part| part.id.as_str()).collect()
+    }
+
+    /// AC1/AC2 determinism: equal inputs resolve byte-identical
+    /// assets (meshes, ids, anchors, canonical JSON) twice over.
+    #[test]
+    fn resolution_is_deterministic_byte_identical() {
+        let catalog = catalog_with(vec![("bollard", bollard())]);
+        let invocation = Invocation::default();
+        let first = resolve(&catalog, "bollard", &invocation, &Budget::default()).unwrap();
+        let second = resolve(&catalog, "bollard", &invocation, &Budget::default()).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first.fingerprint, second.fingerprint);
+        assert_eq!(first.fingerprint.as_str().len(), 64);
+        for (a, b) in first.parts.iter().zip(second.parts.iter()) {
+            assert_eq!(a.mesh.canonical_bytes(), b.mesh.canonical_bytes());
+            assert_eq!(a.mesh.id, b.mesh.id);
+        }
+        assert_eq!(
+            serde_json::to_string(&first).unwrap(),
+            serde_json::to_string(&second).unwrap()
+        );
+    }
+
+    /// AC1 (stable part IDs): declaration order, SAI-070
+    /// actor/part identity and mesh kinds are stable and exact.
+    #[test]
+    fn part_ids_and_actor_part_identity_are_stable() {
+        let catalog = catalog_with(vec![("bollard", bollard())]);
+        let asset = resolve(
+            &catalog,
+            "bollard",
+            &Invocation::default(),
+            &Budget::default(),
+        )
+        .unwrap();
+        assert_eq!(part_ids(&asset), ["post", "cap"]);
+        let identities: Vec<(&str, &str, &str)> = asset
+            .parts
+            .iter()
+            .map(|part| (part.actor.as_str(), part.part.as_str(), part.kind))
+            .collect();
+        assert_eq!(
+            identities,
+            [("bollard", "post", "shape"), ("bollard", "cap", "shape")]
+        );
+        assert!(asset.parts[0].descriptor.is_some());
+        assert_eq!(asset.anchors.len(), 1);
+        assert_eq!(asset.anchors[0].id, "top");
+        assert_eq!(asset.anchors[0].part_id.as_deref(), Some("cap"));
+        assert_eq!(asset.anchors[0].position[1].0, 1.55);
+    }
+
+    /// AC (fingerprint sensitivity): a parameter override, the
+    /// seed, the generator version and a definition edit each
+    /// rotate the fingerprint; restoring the input restores it.
+    #[test]
+    fn fingerprint_changes_iff_inputs_change() {
+        let catalog = catalog_with(vec![("bollard", bollard())]);
+        let base = recipe_fingerprint(
+            &catalog,
+            "bollard",
+            &Invocation::default(),
+            GENERATOR_VERSION,
+        )
+        .unwrap();
+        let taller = invocation_with(vec![("height", ParamValue::Length(Meter(2.0)))], 0);
+        assert_ne!(
+            recipe_fingerprint(&catalog, "bollard", &taller, GENERATOR_VERSION).unwrap(),
+            base
+        );
+        let seeded = invocation_with(vec![], 42);
+        assert_ne!(
+            recipe_fingerprint(&catalog, "bollard", &seeded, GENERATOR_VERSION).unwrap(),
+            base
+        );
+        assert_ne!(
+            recipe_fingerprint(
+                &catalog,
+                "bollard",
+                &Invocation::default(),
+                GENERATOR_VERSION + 1
+            )
+            .unwrap(),
+            base
+        );
+        assert_eq!(
+            recipe_fingerprint(
+                &catalog,
+                "bollard",
+                &Invocation::default(),
+                GENERATOR_VERSION
+            )
+            .unwrap(),
+            base
+        );
+
+        let mut edited = catalog.clone();
+        edited.get_mut("bollard").unwrap().description = "edited".to_string();
+        assert_ne!(
+            recipe_fingerprint(
+                &edited,
+                "bollard",
+                &Invocation::default(),
+                GENERATOR_VERSION
+            )
+            .unwrap(),
+            base
+        );
+    }
+
+    /// AC3 isolation: editing a leaf dependency rotates its own
+    /// fingerprint and its dependent's, and leaves an unrelated
+    /// recipe's fingerprint untouched.
+    #[test]
+    fn unrelated_recipe_fingerprint_survives_dependency_change() {
+        let before = catalog_with(vec![
+            ("arm", arm()),
+            ("figure", figure()),
+            ("bollard", bollard()),
+        ]);
+        let figure_before =
+            recipe_fingerprint(&before, "figure", &Invocation::default(), GENERATOR_VERSION)
+                .unwrap();
+        let bollard_before = recipe_fingerprint(
+            &before,
+            "bollard",
+            &Invocation::default(),
+            GENERATOR_VERSION,
+        )
+        .unwrap();
+        let arm_before =
+            recipe_fingerprint(&before, "arm", &Invocation::default(), GENERATOR_VERSION).unwrap();
+
+        let mut after = before.clone();
+        let arm_def = after.get_mut("arm").unwrap();
+        arm_def.parameters[0].default = Some(ParamValue::Length(Meter(0.7)));
+
+        assert_eq!(
+            recipe_fingerprint(&after, "bollard", &Invocation::default(), GENERATOR_VERSION)
+                .unwrap(),
+            bollard_before
+        );
+        assert_ne!(
+            recipe_fingerprint(&after, "figure", &Invocation::default(), GENERATOR_VERSION)
+                .unwrap(),
+            figure_before
+        );
+        assert_ne!(
+            recipe_fingerprint(&after, "arm", &Invocation::default(), GENERATOR_VERSION).unwrap(),
+            arm_before
+        );
+    }
+
+    /// AC3: the cache is keyed by fingerprint — a hit serves the
+    /// identical asset for one lookup charge, and a changed
+    /// dependency misses without evicting unrelated entries.
+    #[test]
+    fn cache_hits_by_fingerprint_and_isolates_entries() {
+        let catalog = catalog_with(vec![
+            ("arm", arm()),
+            ("figure", figure()),
+            ("bollard", bollard()),
+        ]);
+        let mut cache = ResolutionCache::new();
+        let ctx = OperationContext::new(1000);
+        let first = resolve_cached(
+            &catalog,
+            "figure",
+            &Invocation::default(),
+            &Budget::default(),
+            &ctx,
+            &mut cache,
+        )
+        .unwrap();
+        assert_eq!(cache.len(), 1);
+        let used_after_miss = ctx.used();
+        let second = resolve_cached(
+            &catalog,
+            "figure",
+            &Invocation::default(),
+            &Budget::default(),
+            &ctx,
+            &mut cache,
+        )
+        .unwrap();
+        assert_eq!(first, second);
+        assert_eq!(cache.len(), 1);
+        assert_eq!(
+            ctx.used(),
+            used_after_miss + 1,
+            "a hit charges only the lookup"
+        );
+
+        let bollard = resolve_cached(
+            &catalog,
+            "bollard",
+            &Invocation::default(),
+            &Budget::default(),
+            &ctx,
+            &mut cache,
+        )
+        .unwrap();
+        let mut changed = catalog.clone();
+        changed.get_mut("arm").unwrap().description = "edited arm".to_string();
+        let figure_new = resolve_cached(
+            &changed,
+            "figure",
+            &Invocation::default(),
+            &Budget::default(),
+            &ctx,
+            &mut cache,
+        )
+        .unwrap();
+        assert_ne!(figure_new.fingerprint, first.fingerprint);
+        let bollard_again = resolve_cached(
+            &changed,
+            "bollard",
+            &Invocation::default(),
+            &Budget::default(),
+            &ctx,
+            &mut cache,
+        )
+        .unwrap();
+        assert_eq!(bollard_again, bollard);
+        assert!(cache.contains(&bollard.fingerprint));
+    }
+
+    /// AC2 (nesting): composed parts and anchors are qualified,
+    /// parent parameters forward into children, literal child
+    /// overrides stay independent, and compose placements move
+    /// anchors in asset space.
+    #[test]
+    fn nested_compose_qualifies_and_forwards_parameters() {
+        let catalog = catalog_with(vec![("arm", arm()), ("figure", figure())]);
+        let asset = resolve(
+            &catalog,
+            "figure",
+            &Invocation::default(),
+            &Budget::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            part_ids(&asset),
+            [
+                "torso",
+                "left/upper",
+                "left/hand",
+                "right/upper",
+                "right/hand"
+            ]
+        );
+        let left_upper = &asset.parts[1];
+        assert_eq!(left_upper.actor, "left/arm");
+        assert_eq!(left_upper.part, "upper");
+        // Forwarded reach (figure default 0.8) drives the capsule.
+        match &left_upper.descriptor {
+            Some(ShapeDescriptor::Capsule { length, .. }) => {
+                assert_eq!(length.0, 0.8)
+            }
+            other => panic!("expected left capsule, got {other:?}"),
+        }
+        // The right arm keeps its literal 0.5.
+        match &asset.parts[3].descriptor {
+            Some(ShapeDescriptor::Capsule { length, .. }) => {
+                assert_eq!(length.0, 0.5)
+            }
+            other => panic!("expected right capsule, got {other:?}"),
+        }
+        let anchor_ids: Vec<&str> = asset
+            .anchors
+            .iter()
+            .map(|anchor| anchor.id.as_str())
+            .collect();
+        assert_eq!(anchor_ids, ["left/grip", "right/grip"]);
+        assert_eq!(asset.anchors[0].position[1].0, 0.8);
+        assert_eq!(asset.anchors[0].position[0].0, -0.3);
+        assert_eq!(asset.anchors[1].position[1].0, 0.5);
+        assert_eq!(asset.anchors[1].position[0].0, 0.3);
+        assert_eq!(asset.dependencies.len(), 2);
+    }
+
+    /// AC2: a compose referencing an undeclared recipe is an
+    /// explicit missing reference, at fingerprint and resolve.
+    #[test]
+    fn compose_missing_reference_is_rejected() {
+        let mut ghost = figure();
+        ghost.parts[1] = RecipeOp::Compose {
+            as_name: "left".to_string(),
+            recipe: RecipeRef::new("ghost"),
+            parameters: BTreeMap::new(),
+            placement: PlacementSpec::default(),
+            seed: None,
+        };
+        let catalog = catalog_with(vec![("arm", arm()), ("figure", ghost)]);
+        let error = recipe_fingerprint(
+            &catalog,
+            "figure",
+            &Invocation::default(),
+            GENERATOR_VERSION,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, UNKNOWN_RECIPE, "{error}");
+        let error = resolve(
+            &catalog,
+            "figure",
+            &Invocation::default(),
+            &Budget::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, UNKNOWN_RECIPE, "{error}");
+        let error = resolve(
+            &catalog,
+            "absent",
+            &Invocation::default(),
+            &Budget::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, UNKNOWN_RECIPE, "{error}");
+    }
+
+    /// AC2: cyclic composition and over-deep nesting are
+    /// rejected with their stable codes.
+    #[test]
+    fn compose_cycle_and_depth_limits_are_rejected() {
+        fn leaf_recipe(child: Option<&str>) -> RecipeDef {
+            let parts = match child {
+                Some(child) => vec![RecipeOp::Compose {
+                    as_name: "next".to_string(),
+                    recipe: RecipeRef::new(child),
+                    parameters: BTreeMap::new(),
+                    placement: PlacementSpec::default(),
+                    seed: None,
+                }],
+                None => vec![RecipeOp::Shape {
+                    part: "tip".to_string(),
+                    template: ShapeTemplate::Box {
+                        size: [lit(1.0), lit(1.0), lit(1.0)],
+                    },
+                    placement: PlacementSpec::default(),
+                }],
+            };
+            RecipeDef {
+                version: 1,
+                description: String::new(),
+                provenance: String::new(),
+                actor: None,
+                parameters: Vec::new(),
+                parts,
+                anchors: Vec::new(),
+            }
+        }
+
+        let cyclic = catalog_with(vec![
+            ("alpha", leaf_recipe(Some("beta"))),
+            ("beta", leaf_recipe(Some("alpha"))),
+        ]);
+        let error = recipe_fingerprint(&cyclic, "alpha", &Invocation::default(), GENERATOR_VERSION)
+            .unwrap_err();
+        assert_eq!(error.code, RECIPE_CYCLE, "{error}");
+
+        let mut deep: BTreeMap<String, RecipeDef> = BTreeMap::new();
+        for index in 0..11 {
+            let child = if index < 10 {
+                Some(format!("r{}", index + 1))
+            } else {
+                None
+            };
+            deep.insert(format!("r{index}"), leaf_recipe(child.as_deref()));
+        }
+        let error =
+            recipe_fingerprint(&deep, "r0", &Invocation::default(), GENERATOR_VERSION).unwrap_err();
+        assert_eq!(error.code, RECURSION_LIMIT_EXCEEDED, "{error}");
+    }
+
+    /// AC2 (repeat): copies are indexed parts whose mesh
+    /// vertices step by the declared step; the count parameter
+    /// drives the emission.
+    #[test]
+    fn repeat_emits_indexed_parts_with_stepped_geometry() {
+        let catalog = catalog_with(vec![("fence", fence())]);
+        let asset = resolve(
+            &catalog,
+            "fence",
+            &Invocation::default(),
+            &Budget::default(),
+        )
+        .unwrap();
+        assert_eq!(part_ids(&asset), ["post-0", "post-1", "post-2", "post-3"]);
+        assert!(asset.parts.iter().all(|part| part.kind == "repeat"));
+        let min_x = |part: &ResolvedPart| {
+            part.mesh
+                .vertices
+                .iter()
+                .map(|vertex| vertex.position[0])
+                .fold(f32::MAX, f32::min)
+        };
+        assert!((min_x(&asset.parts[1]) - min_x(&asset.parts[0]) - 1.5).abs() < 1e-6);
+        assert!((min_x(&asset.parts[3]) - min_x(&asset.parts[0]) - 4.5).abs() < 1e-6);
+
+        let seven = invocation_with(vec![("posts", ParamValue::Count(7))], 0);
+        let asset = resolve(&catalog, "fence", &seven, &Budget::default()).unwrap();
+        assert_eq!(asset.parts.len(), 7);
+    }
+
+    /// AC2 (bounds): a repeat count past the SAI-069 cap and an
+    /// asset over the total triangle budget are rejected with
+    /// the geometry codes, before any asset exists.
+    #[test]
+    fn repeat_and_total_budgets_are_enforced() {
+        let mut greedy = fence();
+        greedy.parts[0] = RecipeOp::Repeat {
+            part: "post".to_string(),
+            template: ShapeTemplate::Cylinder {
+                radius: lit(0.06),
+                height: lit(1.0),
+                segments: CountExpr::Literal(8),
+            },
+            count: CountExpr::Literal(300),
+            step: [lit(1.5), lit(0.0), lit(0.0)],
+            placement: PlacementSpec::default(),
+        };
+        let catalog = catalog_with(vec![("fence", greedy)]);
+        let error = resolve(
+            &catalog,
+            "fence",
+            &Invocation::default(),
+            &Budget::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, crate::geometry::INVALID_DIMENSION, "{error}");
+
+        let catalog = catalog_with(vec![("bollard", bollard())]);
+        let tight = Budget {
+            max_total_triangles: 10,
+            ..Budget::default()
+        };
+        let error = resolve(&catalog, "bollard", &Invocation::default(), &tight).unwrap_err();
+        assert_eq!(error.code, TOTAL_BUDGET_EXCEEDED, "{error}");
+    }
+
+    /// AC2 (mirror): the emitted mesh is exactly the SAI-069
+    /// mirror of the generated source mesh.
+    #[test]
+    fn mirror_emits_the_sai069_reflection() {
+        let recipe = RecipeDef {
+            version: 1,
+            description: String::new(),
+            provenance: String::new(),
+            actor: None,
+            parameters: vec![length_param("radius", 0.05, 1.0, 0.4)],
+            parts: vec![RecipeOp::Mirror {
+                part: "lens".to_string(),
+                source: GeometryTemplate::Shape(ShapeTemplate::Sphere {
+                    radius: pref("radius"),
+                    segments: CountExpr::Literal(12),
+                    rings: CountExpr::Literal(8),
+                }),
+                axis: MirrorAxis::X,
+                placement: PlacementSpec::default(),
+            }],
+            anchors: Vec::new(),
+        };
+        let catalog = catalog_with(vec![("lens-kit", recipe)]);
+        let asset = resolve(
+            &catalog,
+            "lens-kit",
+            &Invocation::default(),
+            &Budget::default(),
+        )
+        .unwrap();
+        assert_eq!(asset.parts.len(), 1);
+        assert_eq!(asset.parts[0].kind, "mirror");
+        let source = generate(
+            &ShapeDescriptor::Sphere {
+                radius: Meter(0.4),
+                segments: 12,
+                rings: 8,
+            },
+            &Budget::default(),
+        )
+        .unwrap();
+        let expected = mirror(&source, MirrorAxis::X, &Budget::default()).unwrap();
+        assert_eq!(asset.parts[0].mesh, expected);
+        assert_ne!(
+            asset.parts[0].mesh.canonical_bytes(),
+            source.canonical_bytes()
+        );
+    }
+
+    /// AC1: rod and extrusion operations resolve through the
+    /// SAI-069 operations and report their mesh kinds.
+    #[test]
+    fn rod_and_extrude_operations_resolve() {
+        let recipe = RecipeDef {
+            version: 1,
+            description: String::new(),
+            provenance: String::new(),
+            actor: None,
+            parameters: vec![length_param("span", 0.5, 5.0, 2.0)],
+            parts: vec![
+                RecipeOp::Rod {
+                    part: "beam".to_string(),
+                    from: [lit(0.0), lit(0.0), lit(0.0)],
+                    to: [pref("span"), lit(0.0), lit(0.0)],
+                    radius: lit(0.05),
+                    segments: CountExpr::Literal(12),
+                    placement: PlacementSpec::default(),
+                },
+                RecipeOp::Extrude {
+                    part: "slab".to_string(),
+                    profile: vec![
+                        [lit(-0.5), lit(-0.5)],
+                        [lit(0.5), lit(-0.5)],
+                        [lit(0.5), lit(0.5)],
+                        [lit(-0.5), lit(0.5)],
+                    ],
+                    depth: lit(0.1),
+                    twist: AngleExpr::Literal(crate::geometry::Radian::ZERO),
+                    placement: PlacementSpec::default(),
+                },
+            ],
+            anchors: Vec::new(),
+        };
+        let catalog = catalog_with(vec![("frame", recipe)]);
+        let asset = resolve(
+            &catalog,
+            "frame",
+            &Invocation::default(),
+            &Budget::default(),
+        )
+        .unwrap();
+        assert_eq!(part_ids(&asset), ["beam", "slab"]);
+        assert_eq!(asset.parts[0].kind, "rod");
+        assert_eq!(asset.parts[0].mesh.source, "rod");
+        assert_eq!(asset.parts[1].kind, "extrusion");
+        assert_eq!(asset.parts[1].mesh.source, "extrusion");
+        assert!(asset.parts[0].descriptor.is_none());
+    }
+
+    /// AC1 bounds at invocation: out-of-range, unknown,
+    /// wrong-unit and missing-required overrides are rejected;
+    /// a value inside the parameter range but invalid for the
+    /// descriptor surfaces the SAI-069 code.
+    #[test]
+    fn invocation_bounds_reject_bad_overrides() {
+        let catalog = catalog_with(vec![("bollard", bollard())]);
+        let out_of_range = invocation_with(vec![("height", ParamValue::Length(Meter(99.0)))], 0);
+        assert_eq!(
+            resolve(&catalog, "bollard", &out_of_range, &Budget::default())
+                .unwrap_err()
+                .code,
+            INVALID_PARAMETER
+        );
+        let unknown = invocation_with(vec![("widht", ParamValue::Length(Meter(1.0)))], 0);
+        assert_eq!(
+            resolve(&catalog, "bollard", &unknown, &Budget::default())
+                .unwrap_err()
+                .code,
+            INVALID_PARAMETER
+        );
+        let wrong_unit = invocation_with(vec![("height", ParamValue::Count(3))], 0);
+        assert_eq!(
+            resolve(&catalog, "bollard", &wrong_unit, &Budget::default())
+                .unwrap_err()
+                .code,
+            INVALID_PARAMETER
+        );
+        let non_finite = invocation_with(vec![("height", ParamValue::Length(Meter(f32::NAN)))], 0);
+        assert_eq!(
+            resolve(&catalog, "bollard", &non_finite, &Budget::default())
+                .unwrap_err()
+                .code,
+            INVALID_PARAMETER
+        );
+
+        // Required parameter: no default, must be supplied.
+        let mut required = bollard();
+        required.parameters[0].default = None;
+        let catalog = catalog_with(vec![("bollard", required)]);
+        assert_eq!(
+            resolve(
+                &catalog,
+                "bollard",
+                &Invocation::default(),
+                &Budget::default()
+            )
+            .unwrap_err()
+            .code,
+            INVALID_PARAMETER
+        );
+
+        // radius 0 is inside the parameter range (min 0.05 is
+        // not; use a dedicated range) but invalid for a sphere.
+        let mut zeroable = bollard();
+        zeroable.parameters[1].kind = ParamKind::Length {
+            min: Meter(0.0),
+            max: Meter(1.0),
+        };
+        zeroable.parameters[1].default = Some(ParamValue::Length(Meter(0.3)));
+        zeroable.parts[0] = RecipeOp::Shape {
+            part: "post".to_string(),
+            template: ShapeTemplate::Sphere {
+                radius: pref("radius"),
+                segments: CountExpr::Literal(12),
+                rings: CountExpr::Literal(8),
+            },
+            placement: PlacementSpec::default(),
+        };
+        let catalog = catalog_with(vec![("ball", zeroable)]);
+        let zero = invocation_with(vec![("radius", ParamValue::Length(Meter(0.0)))], 0);
+        assert_eq!(
+            resolve(&catalog, "ball", &zero, &Budget::default())
+                .unwrap_err()
+                .code,
+            crate::geometry::INVALID_DIMENSION
+        );
+    }
+
+    /// SAI-070 placement: pivot, rotation and scale from the
+    /// spec compose into the emitted affine exactly as
+    /// `LocalTransform::affine` computes it; a non-positive
+    /// scale is rejected with the SAI-070 code.
+    #[test]
+    fn placement_pivot_rotation_scale_compose_as_sai070() {
+        let half = core::f32::consts::FRAC_PI_4.sin();
+        let mut recipe = bollard();
+        recipe.parts[0] = RecipeOp::Shape {
+            part: "post".to_string(),
+            template: ShapeTemplate::Box {
+                size: [lit(1.0), lit(2.0), lit(1.0)],
+            },
+            placement: PlacementSpec {
+                offset: [lit(1.0), lit(2.0), lit(3.0)],
+                pivot: Some([lit(0.0), lit(1.0), lit(0.0)]),
+                rotation: Some([0.0, half, 0.0, half]),
+                scale: Some([
+                    ScalarExpr::Literal(2.0),
+                    ScalarExpr::Literal(1.0),
+                    ScalarExpr::Literal(1.0),
+                ]),
+            },
+        };
+        let catalog = catalog_with(vec![("bollard", recipe)]);
+        let asset = resolve(
+            &catalog,
+            "bollard",
+            &Invocation::default(),
+            &Budget::default(),
+        )
+        .unwrap();
+        let expected = LocalTransform {
+            rotation: Some([0.0, half, 0.0, half]),
+            scale: Some([2.0, 1.0, 1.0]),
+            pivot: Some([Meter(0.0), Meter(1.0), Meter(0.0)]),
+        }
+        .affine(Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(
+            asset.parts[0].placement_linear,
+            expected.linear.to_cols_array_2d()
+        );
+        assert_eq!(
+            asset.parts[0].placement_translation,
+            [
+                Meter(expected.translation.x),
+                Meter(expected.translation.y),
+                Meter(expected.translation.z)
+            ]
+        );
+
+        // A zero scale component (inside a permissive scalar
+        // range) is rejected by the SAI-070 transform rules.
+        let mut bad_scale = bollard();
+        if let RecipeOp::Shape { placement, .. } = &mut bad_scale.parts[0] {
+            placement.scale = Some([
+                ScalarExpr::Literal(0.0),
+                ScalarExpr::Literal(1.0),
+                ScalarExpr::Literal(1.0),
+            ]);
+        }
+        let catalog = catalog_with(vec![("bollard", bad_scale)]);
+        let error = resolve(
+            &catalog,
+            "bollard",
+            &Invocation::default(),
+            &Budget::default(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.code,
+            crate::modules::transforms::INVALID_TRANSFORM,
+            "{error}"
+        );
+    }
+
+    /// SAI-048 seam: cancellation and an exhausted shared
+    /// budget abort resolution with no partial asset.
+    #[test]
+    fn operation_context_aborts_resolution() {
+        let catalog = catalog_with(vec![("bollard", bollard())]);
+        let cancelled = OperationContext::new(100);
+        cancelled.token().clone().cancel();
+        let error = resolve_with_context(
+            &catalog,
+            "bollard",
+            &Invocation::default(),
+            &Budget::default(),
+            &cancelled,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, OPERATION_CANCELLED, "{error}");
+
+        let exhausted = OperationContext::new(0);
+        let error = resolve_with_context(
+            &catalog,
+            "bollard",
+            &Invocation::default(),
+            &Budget::default(),
+            &exhausted,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, OPERATION_BUDGET_EXCEEDED, "{error}");
+    }
+
+    /// AC2 (part limit): emission past MAX_PARTS is rejected
+    /// instead of building an unbounded asset.
+    #[test]
+    fn part_limit_is_enforced_during_expansion() {
+        let catalog = catalog_with(vec![("fence", fence())]);
+        // 256 posts fit; wrap the fence in seventeen namespaces
+        // to exceed the cap through composition instead.
+        let mut wrapper = RecipeDef {
+            version: 1,
+            description: String::new(),
+            provenance: String::new(),
+            actor: None,
+            parameters: Vec::new(),
+            parts: Vec::new(),
+            anchors: Vec::new(),
+        };
+        for index in 0..17 {
+            wrapper.parts.push(RecipeOp::Compose {
+                as_name: format!("run{index}"),
+                recipe: RecipeRef::new("fence"),
+                parameters: BTreeMap::from([(
+                    "posts".to_string(),
+                    ParamAssignment::Literal(ParamValue::Count(256)),
+                )]),
+                placement: PlacementSpec::default(),
+                seed: None,
+            });
+        }
+        let mut catalog = catalog;
+        catalog.insert("wrapper".to_string(), wrapper);
+        // The budget must allow the triangles so the part cap
+        // is the binding rejection.
+        let bounded = Budget {
+            max_triangles: 1_000_000,
+            max_vertices: 1_000_000,
+            max_total_triangles: u32::MAX,
+        };
+        let error = resolve(&catalog, "wrapper", &Invocation::default(), &bounded).unwrap_err();
+        assert_eq!(error.code, PART_LIMIT_EXCEEDED, "{error}");
+    }
+}
