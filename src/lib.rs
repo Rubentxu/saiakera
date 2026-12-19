@@ -96,6 +96,12 @@
 //!   with explicit axes, typed swing/twist limits and rigid
 //!   attachments, plus pure deterministic forward kinematics
 //!   that preserves segment lengths; no second scene graph.
+//! - [`motion::contact`] (SAI-087): geometric queries over
+//!   physical proxies — box/capsule/sphere colliders derived
+//!   from SAI-069 descriptors placed by SAI-070 affines, with
+//!   deterministic signed-distance, penetration and ground
+//!   contact answers; Parry is an optional feature-gated
+//!   cross-check backend, never a default dependency.
 pub mod academy;
 pub mod authorization;
 pub mod budget;

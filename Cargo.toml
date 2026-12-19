@@ -31,6 +31,12 @@ mcp = []
 # builds normales; la dev-dependency interna la activa en todo build
 # de tests del paquete.
 test-support = []
+# SAI-087: optional Parry cross-check backend for motion::contact.
+# Off by default: the default and musl builds compile no Parry code.
+# parry3d 0.31 (f32) was verified to build and run alongside the
+# pinned glam 0.30 (it stacks on glamx/glam 0.33; conversion goes
+# through [f32; 3] arrays). See src/motion/contact/parry_backend.rs.
+parry-backend = ["dep:parry3d"]
 
 [dependencies]
 blake3 = "1"
@@ -43,6 +49,7 @@ schemars = "1"
 gltf = { version = "1.4", default-features = false, features = ["utils"] }
 jpeg-encoder = "0.6"
 base64 = "0.22"
+parry3d = { version = "0.31", optional = true }
 
 [dev-dependencies]
 # SAI-044: dependencia interna solo para tests. Activa `test-support`

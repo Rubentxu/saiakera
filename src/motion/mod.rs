@@ -27,3 +27,13 @@ pub mod rig;
 /// and conflicting targets are reported, never silently
 /// stretched or claimed.
 pub mod ik;
+
+/// Geometric queries and physical proxies (SAI-087):
+/// box/capsule/sphere colliders derived from SAI-069
+/// descriptors placed by SAI-070 affines, with signed
+/// distance, penetration depth/normal and ground-contact
+/// queries for IK targets, future physics and continuity
+/// checks. Deterministic, budget-bounded through SAI-048,
+/// and optionally cross-checked through Parry behind the
+/// `parry-backend` feature (off by default).
+pub mod contact;
