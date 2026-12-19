@@ -796,7 +796,11 @@ shutil.copytree(ac / "procedural/catalog-folder", folder)
 
 def contains_triple(doc, wanted):
     if isinstance(doc, list):
-        if len(doc) == 3 and all(abs(float(a) - float(b)) < 1e-9 for a, b in zip(doc, wanted)):
+        if len(doc) == 3 and all(
+            isinstance(a, (int, float)) and not isinstance(a, bool)
+            and abs(float(a) - float(b)) < 1e-9
+            for a, b in zip(doc, wanted)
+        ):
             return True
         return any(contains_triple(v, wanted) for v in doc)
     if isinstance(doc, dict):
