@@ -18,7 +18,26 @@
 #   ./scripts/gates.sh lane parry      --features parry-backend: motion::contact::
 #   ./scripts/gates.sh lane rapier     --features rapier-backend: motion::physics::
 #                                      + motion::bake:: + motion::transition::
-#   ./scripts/gates.sh lane gpu-media  g3 media checks + Vulkan GPU device probe.
+# SAI-105 GPU certification lanes (three separate guarantees; a PASS
+# in one lane claims only its own guarantee — see the GUARANTEE-RESULT
+# lines and the guarantee= field on GATE-RESULT):
+#   ./scripts/gates.sh lane media              Guarantee "media": ffmpeg/
+#                                      ffprobe encode + AV artifact checks
+#                                      (the shared g3 body). No GPU claim.
+#   ./scripts/gates.sh lane gpu-capability     Guarantee "gpu-capability":
+#                                      hardware Vulkan device/driver probe.
+#                                      No render executed, no media claim.
+#   ./scripts/gates.sh lane gpu-render-parity  Guarantee "gpu-render-parity":
+#                                      real Bevy spike `resolved` render on
+#                                      this host + CPU comparison with
+#                                      agreement metrics. No media claim.
+#   ./scripts/gates.sh lane gpu-media          Compatibility alias (the
+#                                      SAI-099 name): the union of `media`
+#                                      and `gpu-capability` ONLY, with
+#                                      separate GUARANTEE-RESULT lines. It
+#                                      never executed Bevy and still does
+#                                      not; render parity is certified
+#                                      only by lane gpu-render-parity.
 # Each lane declares its capability needs at its definition (lane_* below);
 # a missing capability prints GATE-RESULT ... result=NOT_RUN and exits 3,
 # never PASS. g0/lanes also fail (exit 1) when any filter selects zero
@@ -31,8 +50,11 @@
 # cold=true|false (sin artefactos del perfil en $CARGO_TARGET_DIR antes de
 # ejecutar = compilación fría de ese perfil; el perfil contrario no cuenta),
 # duration_s medido con reloj (%s%N) y result=PASS|FAIL|NOT_RUN.
-# Códigos de salida del script: 0 PASS, 1 FAIL, 3 NOT_RUN (sin ffmpeg en g3;
-# SAI-099: also lane capabilities — feature deps, GPU device).
+# Exit codes: 0 PASS, 1 FAIL, 3 NOT_RUN (no ffmpeg in g3; SAI-099/105:
+# also lane capabilities — feature deps, GPU device, spike toolchain/deps).
+# SAI-105 GPU lanes additionally print one GUARANTEE-RESULT line per
+# guarantee in scope and carry a guarantee= field on GATE-RESULT, so a
+# verdict line never claims more than the guarantee it names.
 # SAI-050: cada paso `cargo test` emite además una línea TEST-RESULT por
 # target (lib/bin/sai023_sdk/mcp_stdio/doc) con passed/failed/ignored/
 # measured/filtered_out y exec_s (el "finished in" de cargo), para atribuir
@@ -59,6 +81,8 @@ trap 'rm -rf "$TMP"' EXIT
 
 fallos=0
 gate_fallo=0
+# spike_run exit code (SAI-105 parity lane; set before every read).
+SPIKE_RC=0
 
 ahora_ns() { date +%s%N; }
 segundos() { # ns_inicio ns_fin -> "12.34"
@@ -95,8 +119,18 @@ run_step() {
     echo "STEP-RESULT gate=$gate cold=$frio duration_s=$(segundos "$t0" "$t1") result=$resultado cmd=$1"
     return "$rc"
 }
-gate_result() { # gate resultado duracion
-    echo "GATE-RESULT gate=$1 cold=$2 duration_s=$3 result=$4"
+gate_result() { # gate resultado duracion [guarantee]
+    if [ "$#" -ge 5 ]; then
+        echo "GATE-RESULT gate=$1 cold=$2 duration_s=$3 result=$4 guarantee=$5"
+    else
+        echo "GATE-RESULT gate=$1 cold=$2 duration_s=$3 result=$4"
+    fi
+}
+# guarantee_result <guarantee> <PASS|FAIL|NOT_RUN>: per-guarantee verdict
+# line (SAI-105). The gpu-media alias prints one per guarantee it covers;
+# the single-guarantee lanes print one matching their guarantee= field.
+guarantee_result() {
+    echo "GUARANTEE-RESULT guarantee=$1 result=$2"
 }
 # run_test_step <gate> <perfil> <args...>: como run_step, pero captura la
 # salida con tee y, tras el STEP-RESULT, emite un TEST-RESULT por target
@@ -399,13 +433,15 @@ g2() {
 }
 
 # run_media_checks <gate>: the g3 multimedia body (release build +
-# film/guide/sound with artifact verification), shared by g3 and the
-# gpu-media lane. Returns 0 PASS, 1 FAIL, 3 NOT_RUN (no ffmpeg/ffprobe).
+# film/guide/sound with artifact verification), shared by g3,
+# lane media and the gpu-media alias. Returns 0 PASS, 1 FAIL,
+# 3 NOT_RUN (no ffmpeg/ffprobe). The guarantee callers may claim from
+# it is media encode + AV artifacts only — no GPU device, no render.
 run_media_checks() {
     local gate=$1
     gate_fallo=0
     if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
-        echo "NOT_RUN $gate: falta ffmpeg/ffprobe en PATH"
+        echo "NOT_RUN $gate: ffmpeg/ffprobe not on PATH"
         return 3
     fi
     run_step "$gate" release cargo build --release --locked || true
@@ -538,13 +574,16 @@ lane_rapier() {
         'reproducibility_bit_identical' 'physics_bake_replay_matches_direct_simulation'
 }
 
-# gpu_device_available: hardware Vulkan device probe for lane gpu-media.
-# PASS requires a /dev/dri render node AND vulkaninfo reporting a discrete,
-# integrated or virtual GPU; a CPU/software device (llvmpipe) does not
-# count, and a missing vulkaninfo means the device cannot be proven, so
-# the probe reports NOT_RUN rather than guessing. Prints one GPU-PROBE line.
+# gpu_device_available: hardware Vulkan device probe (SAI-099; enriched
+# in SAI-105). PASS requires a /dev/dri render node AND vulkaninfo
+# reporting a discrete, integrated or virtual GPU; a CPU/software device
+# (llvmpipe) does not count, and a missing vulkaninfo means the device
+# cannot be proven, so the probe reports NOT_RUN rather than guessing.
+# Prints one GPU-PROBE line with device name, driver, API version and
+# device type. Returns 0 available, 1 not provable. This probe proves
+# capability only: it executes no render and runs no media check.
 gpu_device_available() {
-    local probe device
+    local probe fields dev_name dev_driver dev_api dev_type
     if ! compgen -G "/dev/dri/render*" >/dev/null 2>&1; then
         echo "GPU-PROBE result=NOT_RUN reason=no /dev/dri/render* node"
         return 1
@@ -554,35 +593,334 @@ gpu_device_available() {
         return 1
     fi
     probe=$(vulkaninfo --summary 2>/dev/null) || probe=""
-    device=$(printf '%s\n' "$probe" \
-        | grep -A1 -E "PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED|VIRTUAL)_GPU" \
-        | grep -m1 "deviceName" || true)
-    if [ -n "$device" ]; then
-        echo "GPU-PROBE result=AVAILABLE ${device#*=}"
+    # Parse per-GPU blocks (GPU0:, GPU1:, ...): apiVersion/driverVersion
+    # precede deviceType while deviceName/driverInfo follow it, so fields
+    # are collected per block and the first hardware-GPU block wins.
+    fields=$(printf '%s\n' "$probe" | awk '
+        /^GPU[0-9]+:/ { blk++ }
+        $1 == "deviceType" { typ[blk] = $3 }
+        $1 == "deviceName" { name[blk] = substr($0, index($0, "=") + 2) }
+        $1 == "driverInfo" { drv[blk] = substr($0, index($0, "=") + 2) }
+        $1 == "driverVersion" && drv[blk] == "" { drv[blk] = $3 }
+        $1 == "apiVersion" { api[blk] = $3 }
+        END {
+            for (i = 0; i <= blk; i++) {
+                if (typ[i] ~ /PHYSICAL_DEVICE_TYPE_(DISCRETE|INTEGRATED|VIRTUAL)_GPU/) {
+                    printf "%s\t%s\t%s\t%s\n", name[i], drv[i], api[i], typ[i]
+                    exit
+                }
+            }
+        }')
+    dev_name=${fields%%$'\t'*}
+    if [ -n "$dev_name" ] && [ "$dev_name" != "$fields" ]; then
+        dev_driver=$(printf '%s\n' "$fields" | cut -f2)
+        dev_api=$(printf '%s\n' "$fields" | cut -f3)
+        dev_type=$(printf '%s\n' "$fields" | cut -f4)
+        echo "GPU-PROBE result=AVAILABLE device=\"$dev_name\" driver=\"$dev_driver\" api=\"$dev_api\" type=$dev_type"
         return 0
     fi
     echo "GPU-PROBE result=NOT_RUN reason=vulkaninfo reports no discrete/integrated/virtual GPU (CPU/software devices do not count)"
     return 1
 }
 
-# lane gpu-media: capability needs = ffmpeg + ffprobe (media checks, the
-# shared g3 body) AND a hardware Vulkan device (probe above). Verdict
-# precedence: FAIL (a media check failed) dominates NOT_RUN (a capability
-# is missing); PASS means the media checks ran green and a hardware GPU
-# device was probed present. It does NOT claim a Bevy spike render: the
-# spike (spike/, own lockfile) is separate evidence (spike/RESULTADO-091.md)
-# and is never re-run or substituted here, mirroring the GPU-companion
-# declaration (docs/DISTRIBUTION.md). Missing capability = NOT_RUN exit 3.
-lane_gpu_media() {
-    local frio t0 t1 rc_media rc_gpu rc_final resultado
+# lane media (SAI-105): guarantee "media" — encode + AV artifacts.
+# Capability needs: ffmpeg + ffprobe on PATH (the shared g3 body
+# checks first). PASS claims only that the media artifacts were
+# produced and verified; it says nothing about any GPU device or
+# render. Missing ffmpeg/ffprobe = NOT_RUN exit 3.
+lane_media() {
+    local frio t0 t1 rc resultado
     frio=$(es_frio release)
     t0=$(ahora_ns)
-    echo "CAPABILITY gate=lane-gpu-media needs=ffmpeg,ffprobe,vulkan-hardware-device"
+    echo "CAPABILITY gate=lane-media needs=ffmpeg,ffprobe guarantee=media"
+    run_media_checks lane-media
+    rc=$?
+    t1=$(ahora_ns)
+    resultado=PASS
+    [ "$rc" -eq 1 ] && resultado=FAIL
+    [ "$rc" -eq 3 ] && resultado=NOT_RUN
+    guarantee_result media "$resultado"
+    gate_result lane-media "$frio" "$(segundos "$t0" "$t1")" "$resultado" media
+    return "$rc"
+}
+
+# lane gpu-capability (SAI-105): guarantee "gpu-capability" —
+# device/driver/Vulkan probe only (gpu_device_available above).
+# No render is executed and no media artifact is produced, so PASS
+# claims only that a hardware Vulkan device was probed present on
+# this host at this revision. Unprovable device = NOT_RUN exit 3.
+lane_gpu_capability() {
+    local frio=false t0 t1 rc resultado revision
+    t0=$(ahora_ns)
+    revision=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+    echo "CAPABILITY gate=lane-gpu-capability needs=vulkan-hardware-device guarantee=gpu-capability revision=$revision"
+    gpu_device_available
+    rc=$?
+    echo "GPU-EVIDENCE revision=$revision"
+    t1=$(ahora_ns)
+    resultado=PASS
+    if [ "$rc" -ne 0 ]; then
+        resultado=NOT_RUN
+    fi
+    guarantee_result gpu-capability "$resultado"
+    gate_result lane-gpu-capability "$frio" "$(segundos "$t0" "$t1")" "$resultado" gpu-capability
+    if [ "$resultado" = NOT_RUN ]; then
+        return 3
+    fi
+    return 0
+}
+
+# spike_run <label> <logfile> <cmd...>: runs one spike mode, captures
+# stdout to <logfile> (stderr beside it), times it and prints a
+# STEP-RESULT. Sets SPIKE_RC for the caller; a device_absent exit 2
+# reads NOT_RUN at step level (capability), any other nonzero FAIL.
+# The lane verdict is decided by the caller, never by this helper.
+spike_run() {
+    local label=$1 log=$2
+    shift 2
+    local t0 t1 resultado
+    t0=$(ahora_ns)
+    echo "== [lane-gpu-render-parity] $*"
+    "$@" >"$log" 2>"$TMP/parity-$label.err"
+    SPIKE_RC=$?
+    t1=$(ahora_ns)
+    resultado=PASS
+    if [ "$SPIKE_RC" -eq 2 ] && grep -q '"kind":"device_absent"' "$log" 2>/dev/null; then
+        resultado=NOT_RUN
+    elif [ "$SPIKE_RC" -ne 0 ]; then
+        resultado=FAIL
+    fi
+    echo "STEP-RESULT gate=lane-gpu-render-parity cold=false duration_s=$(segundos "$t0" "$t1") result=$resultado cmd=$label"
+}
+
+# parity_verdict <gpu-log> <cpu-log> <revision> <forced_ok>:
+# parses the captured JSONL evidence with python3 and prints one
+# PARITY-RESULT line with the agreement metrics plus device, driver
+# and revision from the GPU run's startup row. Returns 0 only when
+# every required row is present, both summaries pass, the
+# forced-no-device probe held, and every CPU/GPU agreement metric
+# is exact on this fixture (ID disagree 0, unknowns 0, mask
+# disagree 0, skin delta and union mismatch 0). Any missing row or
+# disagreement is FAIL here; the caller classifies a device_absent
+# GPU run as NOT_RUN before this parser is reached.
+parity_verdict() {
+    local gpu_log=$1 cpu_log=$2 revision=$3 forced_ok=$4
+    python3 - "$gpu_log" "$cpu_log" "$revision" "$forced_ok" <<'PYEOF'
+import json, sys
+
+gpu_path, cpu_path, revision, forced_ok = sys.argv[1:5]
+
+def load(path):
+    rows = {}
+    for line in open(path, errors="replace"):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and "row" in obj:
+            rows[obj["row"]] = obj
+    return rows
+
+gpu = load(gpu_path)
+cpu = load(cpu_path)
+problems = []
+def need(rows, name, label):
+    if name not in rows:
+        problems.append("missing_row:" + label)
+        return {}
+    return rows[name]
+
+startup = need(gpu, "startup", "gpu.startup")
+adapter = startup.get("adapter", {}) if isinstance(startup, dict) else {}
+idp = need(gpu, "cpu_gpu_id_parity", "gpu.cpu_gpu_id_parity")
+mask = need(gpu, "actor_mask_agreement", "gpu.actor_mask_agreement")
+skin = need(gpu, "skin_cpu_gpu_parity", "gpu.skin_cpu_gpu_parity")
+gsum = need(gpu, "summary", "gpu.summary")
+csum = need(cpu, "summary", "cpu.summary")
+
+def num(obj, key, label):
+    if key not in obj:
+        problems.append("missing_field:" + label)
+        return None
+    return obj[key]
+
+id_agree = num(idp, "agree_px", "id.agree_px")
+id_dis = num(idp, "disagree_px", "id.disagree_px")
+id_total = num(idp, "total_px", "id.total_px")
+id_ratio = num(idp, "agreement_ratio", "id.agreement_ratio")
+id_uc = num(idp, "cpu_unknown_px", "id.cpu_unknown_px")
+id_ug = num(idp, "gpu_unknown_px", "id.gpu_unknown_px")
+mask_dis = num(mask, "disagree_px", "mask.disagree_px")
+skin_cpu = num(skin, "cpu_skin_px", "skin.cpu_skin_px")
+skin_gpu = num(skin, "gpu_skin_px", "skin.gpu_skin_px")
+skin_delta = num(skin, "delta_px", "skin.delta_px")
+skin_union = num(skin, "union_mismatch_px", "skin.union_mismatch_px")
+skin_ratio = num(skin, "union_mismatch_ratio", "skin.union_mismatch_ratio")
+
+if gsum.get("status") != "pass":
+    problems.append("gpu_summary_not_pass")
+if csum.get("status") != "pass":
+    problems.append("cpu_summary_not_pass")
+if forced_ok != "true":
+    problems.append("forced_no_device_probe_failed")
+for label, val in [("id_disagree", id_dis), ("id_unknown_cpu", id_uc),
+                   ("id_unknown_gpu", id_ug), ("mask_disagree", mask_dis),
+                   ("skin_delta", skin_delta), ("skin_union_mismatch", skin_union)]:
+    if val is not None and val != 0:
+        problems.append(label + "_nonzero")
+if None not in (skin_cpu, skin_gpu) and skin_cpu != skin_gpu:
+    problems.append("skin_count_mismatch")
+
+verdict = "PASS" if not problems else "FAIL"
+dev = str(adapter.get("name", "unknown")).replace('"', "'")
+drv = str(adapter.get("driver_info") or adapter.get("driver", "unknown")).replace('"', "'")
+backend = str(adapter.get("backend", "unknown"))
+dtype = str(adapter.get("device_type", "unknown"))
+print(
+    f"PARITY-RESULT guarantee=gpu-render-parity result={verdict} "
+    f"id_agree={id_agree} id_disagree={id_dis} id_total={id_total} "
+    f"id_ratio={id_ratio} id_unknown_cpu={id_uc} id_unknown_gpu={id_ug} "
+    f"mask_disagree={mask_dis} skin_cpu={skin_cpu} skin_gpu={skin_gpu} "
+    f"skin_delta={skin_delta} skin_union_mismatch={skin_union} "
+    f"skin_ratio={skin_ratio} device=\"{dev}\" driver=\"{drv}\" "
+    f"backend={backend} device_type={dtype} revision={revision} "
+    f"problems={','.join(problems) if problems else 'none'}"
+)
+sys.exit(0 if verdict == "PASS" else 1)
+PYEOF
+}
+
+# lane gpu-render-parity (SAI-105): guarantee "gpu-render-parity" —
+# real Bevy execution, not a probe. Capability needs: a provable
+# hardware Vulkan device (gpu_device_available), the cargo
+# toolchain, and the spike's locked deps resolvable offline. Any
+# missing capability is NOT_RUN (exit 3), never PASS and never
+# FAIL-by-ambiguity: a device_absent exit 2 from the GPU run is
+# NOT_RUN even if the probe passed moments earlier. PASS requires
+# all of: the spike builds offline; `resolved` (real Bevy render
+# on this device) exits 0; `resolved-cpu` exits 0; the
+# forced-no-device probe (SAI091_FORCE_NO_DEVICE=1) still exits 2
+# with a device_absent limitation row, so no CPU result is ever
+# substituted for a GPU verdict; and every CPU/GPU agreement
+# metric parsed from the runs is exact (see parity_verdict).
+# Evidence is captured under $TMP and reported as PARITY-RESULT
+# metrics; tracked files under spike/evidence/ are never rewritten
+# here, and spike/ logic is executed as-is, never edited. This
+# lane claims no media/encode guarantee (that is `media`).
+lane_gpu_render_parity() {
+    local frio=false t0 t1 ft0 ft1 revision spike_bin spike_manifest
+    local rc_gpu rc_cpu rc_forced resultado forced_ok=false
+    t0=$(ahora_ns)
+    gate_fallo=0
+    spike_manifest="spike/Cargo.toml"
+    spike_bin="$CARGO_TARGET_DIR/release/sai024-bevy-spike"
+    revision=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+    echo "CAPABILITY gate=lane-gpu-render-parity needs=vulkan-hardware-device,cargo,locked-spike-deps guarantee=gpu-render-parity revision=$revision"
+    if ! gpu_device_available; then
+        echo "NOT_RUN lane-gpu-render-parity: no provable hardware Vulkan device (see GPU-PROBE above)"
+        t1=$(ahora_ns)
+        guarantee_result gpu-render-parity NOT_RUN
+        gate_result lane-gpu-render-parity "$frio" "$(segundos "$t0" "$t1")" NOT_RUN gpu-render-parity
+        return 3
+    fi
+    if ! command -v cargo >/dev/null 2>&1 || [ ! -f "$spike_manifest" ]; then
+        echo "NOT_RUN lane-gpu-render-parity: cargo toolchain or $spike_manifest missing"
+        t1=$(ahora_ns)
+        guarantee_result gpu-render-parity NOT_RUN
+        gate_result lane-gpu-render-parity "$frio" "$(segundos "$t0" "$t1")" NOT_RUN gpu-render-parity
+        return 3
+    fi
+    if ! cargo tree --locked --offline --manifest-path "$spike_manifest" --prefix none >/dev/null 2>&1; then
+        echo "NOT_RUN lane-gpu-render-parity: locked spike deps unavailable offline"
+        t1=$(ahora_ns)
+        guarantee_result gpu-render-parity NOT_RUN
+        gate_result lane-gpu-render-parity "$frio" "$(segundos "$t0" "$t1")" NOT_RUN gpu-render-parity
+        return 3
+    fi
+    if [ -x "$spike_bin" ]; then
+        echo "SPIKE-BUILD cold=false binary=$spike_bin"
+    else
+        echo "SPIKE-BUILD cold=true binary=$spike_bin"
+    fi
+    run_step lane-gpu-render-parity - cargo build --release --offline --manifest-path "$spike_manifest" || true
+    if [ "$gate_fallo" -ne 0 ] || [ ! -x "$spike_bin" ]; then
+        echo "FALLO lane-gpu-render-parity: spike build failed (see STEP-RESULT above)" >&2
+        t1=$(ahora_ns)
+        guarantee_result gpu-render-parity FAIL
+        gate_result lane-gpu-render-parity "$frio" "$(segundos "$t0" "$t1")" FAIL gpu-render-parity
+        return 1
+    fi
+    gate_fallo=0
+    spike_run resolved "$TMP/parity-gpu.jsonl" "$spike_bin" resolved
+    rc_gpu=$SPIKE_RC
+    spike_run resolved-cpu "$TMP/parity-cpu.jsonl" "$spike_bin" resolved-cpu
+    rc_cpu=$SPIKE_RC
+    # Forced-no-device honesty probe: exits before device creation
+    # with a device_absent limitation row; anything else (exit 0, a
+    # substituted image, a missing row) breaks the contract.
+    ft0=$(ahora_ns)
+    echo "== [lane-gpu-render-parity] SAI091_FORCE_NO_DEVICE=1 $spike_bin resolved"
+    SAI091_FORCE_NO_DEVICE=1 "$spike_bin" resolved >"$TMP/parity-forced.jsonl" 2>"$TMP/parity-forced.err"
+    rc_forced=$?
+    ft1=$(ahora_ns)
+    if [ "$rc_forced" -eq 2 ] && grep -q '"kind":"device_absent"' "$TMP/parity-forced.jsonl" 2>/dev/null; then
+        forced_ok=true
+    fi
+    echo "PARITY-LIMITATION forced_no_device_rc=$rc_forced kind=device_absent confirmed=$forced_ok duration_s=$(segundos "$ft0" "$ft1")"
+    # A device_absent GPU run is a missing capability (NOT_RUN),
+    # decided before metric parsing, even if the probe passed.
+    if [ "$rc_gpu" -eq 2 ] && grep -q '"kind":"device_absent"' "$TMP/parity-gpu.jsonl" 2>/dev/null; then
+        echo "NOT_RUN lane-gpu-render-parity: GPU run reported device_absent (see STEP-RESULT above); capability lost between probe and render"
+        t1=$(ahora_ns)
+        guarantee_result gpu-render-parity NOT_RUN
+        gate_result lane-gpu-render-parity "$frio" "$(segundos "$t0" "$t1")" NOT_RUN gpu-render-parity
+        return 3
+    fi
+    resultado=PASS
+    if ! parity_verdict "$TMP/parity-gpu.jsonl" "$TMP/parity-cpu.jsonl" "$revision" "$forced_ok"; then
+        resultado=FAIL
+    fi
+    if [ "$rc_gpu" -ne 0 ] || [ "$rc_cpu" -ne 0 ]; then
+        resultado=FAIL
+        echo "FALLO lane-gpu-render-parity: gpu_rc=$rc_gpu cpu_rc=$rc_cpu (limitation rows, if any:)" >&2
+        grep -h '"row":"limitation"' "$TMP/parity-gpu.jsonl" "$TMP/parity-cpu.jsonl" "$TMP/parity-forced.jsonl" 2>/dev/null >&2 || true
+    fi
+    t1=$(ahora_ns)
+    guarantee_result gpu-render-parity "$resultado"
+    gate_result lane-gpu-render-parity "$frio" "$(segundos "$t0" "$t1")" "$resultado" gpu-render-parity
+    if [ "$resultado" = PASS ]; then
+        return 0
+    fi
+    return 1
+}
+
+# lane gpu-media (SAI-105 compatibility alias for the SAI-099 name):
+# the union of lane media and lane gpu-capability ONLY, each with
+# its own GUARANTEE-RESULT line. Verdict precedence is unchanged
+# from SAI-099: FAIL (a media check failed) dominates NOT_RUN (a
+# capability is missing). The alias never executed the Bevy spike
+# and still does not: render parity is certified only by
+# lane gpu-render-parity, whose verdict this alias never implies.
+lane_gpu_media() {
+    local frio t0 t1 rc_media rc_gpu rc_final resultado media_resultado gpu_resultado
+    frio=$(es_frio release)
+    t0=$(ahora_ns)
+    echo "CAPABILITY gate=lane-gpu-media needs=ffmpeg,ffprobe,vulkan-hardware-device guarantee=media+gpu-capability (alias; parity is separate)"
     run_media_checks lane-gpu-media
     rc_media=$?
     gpu_device_available
     rc_gpu=$?
     t1=$(ahora_ns)
+    media_resultado=PASS
+    [ "$rc_media" -eq 1 ] && media_resultado=FAIL
+    [ "$rc_media" -eq 3 ] && media_resultado=NOT_RUN
+    gpu_resultado=PASS
+    [ "$rc_gpu" -ne 0 ] && gpu_resultado=NOT_RUN
+    guarantee_result media "$media_resultado"
+    guarantee_result gpu-capability "$gpu_resultado"
     resultado=PASS
     rc_final=0
     if [ "$rc_media" -eq 1 ]; then
@@ -591,9 +929,9 @@ lane_gpu_media() {
     elif [ "$rc_media" -eq 3 ] || [ "$rc_gpu" -ne 0 ]; then
         resultado=NOT_RUN
         rc_final=3
-        echo "NOT_RUN lane-gpu-media: missing capability (media_rc=$rc_media gpu_rc=$rc_gpu); media verdict above is kept separate, overall NOT_RUN never PASS"
+        echo "NOT_RUN lane-gpu-media: missing capability (media_rc=$rc_media gpu_rc=$rc_gpu); per-guarantee verdicts above stay separate, overall NOT_RUN never PASS; gpu-render-parity is not part of this alias"
     fi
-    gate_result lane-gpu-media "$frio" "$(segundos "$t0" "$t1")" "$resultado"
+    gate_result lane-gpu-media "$frio" "$(segundos "$t0" "$t1")" "$resultado" "media+gpu-capability"
     return "$rc_final"
 }
 
@@ -603,19 +941,24 @@ lane() {
         default) lane_default ;;
         parry) lane_parry ;;
         rapier) lane_rapier ;;
+        media) lane_media ;;
+        gpu-capability) lane_gpu_capability ;;
+        gpu-render-parity) lane_gpu_render_parity ;;
         gpu-media) lane_gpu_media ;;
         *) uso >&2; return 2 ;;
     esac
 }
 
 uso() {
-    echo "Uso: $0 g0 | g1 [FILTRO...] | g2 | g3 | all | lane <default|parry|rapier|gpu-media>"
+    echo "Uso: $0 g0 | g1 [FILTRO...] | g2 | g3 | all | lane <default|parry|rapier|media|gpu-capability|gpu-render-parity|gpu-media>"
     echo "  g0  fmt --check + clippy -D warnings + suite debug (rápida)"
     echo "  g1  suite release filtrada (sin filtro: completa)"
     echo "  g2  suite release completa + regresión Puerto/F72"
     echo "  g3  guide/sonido/film con verificación de artefactos (NOT_RUN sin ffmpeg)"
     echo "  all g0 + g2 + g3"
-    echo "  lane default|parry|rapier|gpu-media  SAI-099 feature lanes (exit 3 NOT_RUN when capability missing)"
+    echo "  lane default|parry|rapier  SAI-099 feature lanes (exit 3 NOT_RUN when capability missing)"
+    echo "  lane media|gpu-capability|gpu-render-parity  SAI-105 GPU guarantees (separate GUARANTEE-RESULT verdicts)"
+    echo "  lane gpu-media  SAI-105 alias: media + gpu-capability only (never Bevy parity)"
 }
 
 main() {

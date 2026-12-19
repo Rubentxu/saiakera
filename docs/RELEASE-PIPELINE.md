@@ -89,6 +89,9 @@ Puerto/F72 regression; the release lane of the proportional levels)
 → `lane-parry` / `lane-rapier` / `lane-gpu-media` (SAI-099 optional
 feature lanes; skipped unless `SAIAKERA_LANE_*=1`, rapier also when
 the physics profile is selected — see the SAI-099 note below)
+→ `lane-media` / `lane-gpu-capability` / `lane-gpu-render-parity`
+(SAI-105 separate GPU guarantees; skipped unless
+`SAIAKERA_LANE_MEDIA|_GPU_CAPABILITY|_GPU_RENDER_PARITY=1`)
 → `package` (`package-release.sh --out dist/release`, once per run)
 → `manifest` (`release-bytes-manifest.py` + `archiveArtifacts`) →
 `verify-candidate` (`verify-clean-consumer.sh` on the packaged archive)
@@ -126,6 +129,7 @@ reusing the existing gates; it adds no tracker and no publish stage:
 | `full-regression` | `scripts/gates.sh g2` | full locked release suite + Puerto/F72, recorded separately |
 | `g0-dev` | `scripts/gates.sh g0` | fmt/clippy/pure debug subset, recorded separately |
 | `lane-parry` / `lane-rapier` / `lane-gpu-media` | `scripts/gates.sh lane …` | optional SAI-099 feature lanes; skipped unless `SAIAKERA_LANE_*=1` |
+| `lane-media` / `lane-gpu-capability` / `lane-gpu-render-parity` | `scripts/gates.sh lane …` | optional SAI-105 separate GPU guarantees (`media` / `gpu-capability` / `gpu-render-parity` verdicts stay separate); skipped unless `SAIAKERA_LANE_MEDIA|_GPU_CAPABILITY|_GPU_RENDER_PARITY=1` |
 | `certified` | echo only | reached only if every stage above passed |
 
 Deliberate non-stages (no duplicate suites): unfiltered `g1` repeats
@@ -148,7 +152,20 @@ capability (feature deps unavailable, no GPU device) fails its
 stage via the lane's exit 3 with an explicit `NOT_RUN` result —
 requesting a lane is asking for its evidence. Lane verdicts stay
 separate from the default-feature stages: no feature claim is
-laundered through a default `PASS`. Note on `g0-dev`: since
+laundered through a default `PASS`.
+SAI-105 stages (both pipelines, same semantics): `lane-media`,
+`lane-gpu-capability` and `lane-gpu-render-parity` are separate
+stages requested by `SAIAKERA_LANE_MEDIA=1`,
+`SAIAKERA_LANE_GPU_CAPABILITY=1` and
+`SAIAKERA_LANE_GPU_RENDER_PARITY=1` respectively, each carrying
+only its own guarantee verdict (`GUARANTEE-RESULT` /
+`guarantee=` in the lane output). `lane-gpu-media` remains the
+compatibility alias stage for the union of the first two
+guarantees (SAI-099 semantics, per-guarantee lines added) and
+never implies the parity stage's evidence; requesting parity
+means requesting its real spike execution, and a missing device,
+toolchain or locked spike deps fail the stage via exit 3
+`NOT_RUN` before anything is packaged. Note on `g0-dev`: since
 SAI-099 `g0`'s prongs are independent, so a fmt-drift `FAIL` still
 fails the stage but clippy/test verdicts remain visible in its
 output (historical run records below predate this and describe

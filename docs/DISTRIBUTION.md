@@ -244,6 +244,12 @@ new GPU artifact is invented by the packaging machinery.
   Linux x86_64. Declared minimum driver: `NOT_MEASURED` — no
   driver boundary has been probed, so no minimum may be quoted.
   Other GPUs, drivers and platforms: `NOT_RUN`.
+- Render evidence (SAI-105): `lane gpu-render-parity` executes
+  both spike modes on the probing host and records exact CPU/GPU
+  agreement (ID parity, skin, actor masks) with device, driver
+  and revision. Execution changes nothing declared here: the
+  companion is still not bundled, and the `gpu-media` alias
+  never claims its render evidence.
 - Failure mode: a missing or unsupported device exits 2 with
   an explicit limitation row (`device_absent`); no CPU image
   is ever substituted for a GPU verdict, and a CPU-proxy mode
@@ -289,29 +295,44 @@ cameras) inside `share/saiakera/academy/**`.
   update semantics this single-binary CLI does not need.
   Revisit only if a multi-component deployment ever does.
 
-## Feature gate lanes (SAI-099)
+## Feature gate lanes (SAI-099; GPU guarantees SAI-105)
 
 The proportional gates are feature-aware since SAI-099:
-`scripts/gates.sh lane default|parry|rapier|gpu-media` credit the
-optional feature variants explicitly instead of relying on the
-default-feature `g2` suite alone, and `g0` now includes the pure
-motion/procedural/geometry subset (237 passed warm at `6a57900`)
-with a zero-selection guard — a filter matching 0 tests fails the
-gate. Each lane declares its capability needs (locked
+`scripts/gates.sh lane default|parry|rapier|media|gpu-capability|gpu-render-parity|gpu-media`
+credit the optional feature variants explicitly instead of relying
+on the default-feature `g2` suite alone, and `g0` now includes the
+pure motion/procedural/geometry subset (237 passed warm at
+`6a57900`) with a zero-selection guard — a filter matching 0 tests
+fails the gate. Each lane declares its capability needs (locked
 `parry-backend`/`rapier-backend` deps offline; `ffmpeg`/`ffprobe`
-plus a hardware Vulkan device for `gpu-media`) and reports
-`NOT_RUN` (exit 3), never `PASS`, when the capability is missing.
-The physics evidence quoted below is reproducible on a builder
-with `./scripts/gates.sh lane rapier` (42 passed at `6a57900`);
-`lane gpu-media` `PASS` means media checks green plus a probed
-hardware GPU device — the Bevy companion above stays declared,
-not bundled, and its render evidence is not claimed by the lane.
-`g0`–`g3` entrypoints and the `g2` full release gate keep their
-names and exit-code contract. Full command/capability tables and
-cold-vs-warm measurements: [gates.md](gates.md). The PipelineK
-pipelines carry the lanes as opt-in stages
-(`SAIAKERA_LANE_PARRY|_RAPIER|_GPU_MEDIA=1`; rapier also runs for
-the physics profile) — see [RELEASE-PIPELINE.md](RELEASE-PIPELINE.md).
+for `media`; a hardware Vulkan device for `gpu-capability`; that
+device plus `cargo` and the spike's locked deps offline for
+`gpu-render-parity`) and reports `NOT_RUN` (exit 3), never `PASS`,
+when the capability is missing. The physics evidence quoted below
+is reproducible on a builder with `./scripts/gates.sh lane rapier`
+(42 passed at `6a57900`).
+
+Since SAI-105 GPU certification is three separate guarantees,
+each with its own `GUARANTEE-RESULT` verdict and `guarantee=`
+field: `media` (encode + AV artifacts, the `g3` body),
+`gpu-capability` (device/driver probe, executes nothing) and
+`gpu-render-parity` (really executes the Bevy companion's
+`resolved` + `resolved-cpu` runs and requires exact CPU/GPU
+agreement, with the forced-no-device exit-2 seam re-checked).
+`lane gpu-media` is kept as a compatibility alias for the union
+of the first two guarantees only — its `PASS` means media checks
+green plus a probed hardware GPU device, each also printed
+separately — and never claimed render evidence, before or after.
+The Bevy companion above stays declared, not bundled; the parity
+lane executes it from the source tree (run-only) without adding
+any binary to an archive. `g0`–`g3` entrypoints and the `g2` full
+release gate keep their names and exit-code contract. Full
+command/capability tables, guarantee scopes and cold-vs-warm
+measurements: [gates.md](gates.md). The PipelineK pipelines carry
+the lanes as opt-in stages
+(`SAIAKERA_LANE_PARRY|_RAPIER|_GPU_MEDIA|_MEDIA|_GPU_CAPABILITY|_GPU_RENDER_PARITY=1`;
+rapier also runs for the physics profile) — see
+[RELEASE-PIPELINE.md](RELEASE-PIPELINE.md).
 
 ## Verified candidate, SAI-054 (local, unpublished; historical)
 

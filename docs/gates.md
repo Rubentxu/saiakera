@@ -1,4 +1,4 @@
-# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099)
+# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099; separate GPU guarantees in SAI-105)
 
 Reproducible mechanism: [`scripts/gates.sh`](../scripts/gates.sh).
 Each gate prints `STEP-RESULT`/`GATE-RESULT` lines with `cold`,
@@ -18,6 +18,11 @@ zero tests fails the gate instead of passing vacuously. No gate result
 is ever reused from a cache file — every invocation runs its commands;
 cargo's own fingerprint freshness may skip recompiling unchanged
 inputs, but script verdicts are never read back.
+Since SAI-105 the GPU lanes print one `GUARANTEE-RESULT guarantee=…
+result=…` line per guarantee in scope and carry a `guarantee=…` field
+on `GATE-RESULT`: a verdict line never claims more than the guarantee
+it names, and a `PASS` in one guarantee says nothing about the others
+(see the lane table and the SAI-105 section below).
 
 **Cold** = no `.fingerprint` of the profile in the target before
 the gate (compiles that profile from scratch); **warm** =
@@ -45,28 +50,38 @@ artifacts already present. The method to reproduce cold is
 ### Feature lanes (SAI-099)
 
 `scripts/gates.sh lane <name>` runs one feature/capability lane in
-debug `--lib` (except `gpu-media`, which reuses the `g3` media body).
+debug `--lib` (except the media lanes, which reuse the `g3` media
+body, and `gpu-render-parity`, which builds and executes the spike).
 Each lane declares its capability needs; a missing capability prints
 `GATE-RESULT … result=NOT_RUN` and exits `3` — distinct from `PASS`
 (`0`) and `FAIL` (`1`), following the existing `g3` vocabulary. The
 `g0`–`g3` entrypoints and the `g2` full release gate are unchanged in
 name and contract.
 
-| Lane | Capability needs | Runs (selection-guarded) |
-|---|---|---|
-| `lane default` | Locked default build only | The `g0` pure subset (below) without fmt/clippy |
-| `lane parry` | Locked `parry-backend` deps resolvable offline (`parry3d` in tree) | `--features parry-backend`, `motion::contact::` + marker `parry_backend_agrees_with_analytic` |
-| `lane rapier` | Locked `rapier-backend` deps resolvable offline (`rapier3d` in tree) | `--features rapier-backend`, `motion::physics::` + `motion::bake::` + `motion::transition::` + markers `reproducibility_bit_identical`, `physics_bake_replay_matches_direct_simulation` |
-| `lane gpu-media` | `ffmpeg` + `ffprobe` on PATH **and** a hardware Vulkan device (render node + `vulkaninfo` reporting a discrete/integrated/virtual GPU; llvmpipe CPU does not count) | Shared `g3` media checks + GPU probe; `FAIL` (media) dominates `NOT_RUN` (capability) |
+| Lane | Capability needs | Runs (selection-guarded) | Guarantee scope (PASS claims only this) |
+|---|---|---|---|
+| `lane default` | Locked default build only | The `g0` pure subset (below) without fmt/clippy | Pure debug subset |
+| `lane parry` | Locked `parry-backend` deps resolvable offline (`parry3d` in tree) | `--features parry-backend`, `motion::contact::` + marker `parry_backend_agrees_with_analytic` | Parry feature tests |
+| `lane rapier` | Locked `rapier-backend` deps resolvable offline (`rapier3d` in tree) | `--features rapier-backend`, `motion::physics::` + `motion::bake::` + `motion::transition::` + markers `reproducibility_bit_identical`, `physics_bake_replay_matches_direct_simulation` | Rapier feature tests |
+| `lane media` (SAI-105) | `ffmpeg` + `ffprobe` on PATH | Shared `g3` body: release build + film/guide/sound with ffprobe/WAV artifact checks | `media` — encode + AV artifacts; no GPU claim |
+| `lane gpu-capability` (SAI-105) | Hardware Vulkan device: render node + `vulkaninfo` reporting a discrete/integrated/virtual GPU (llvmpipe CPU does not count) | Probe only: device/driver/API/type + revision evidence. Executes no render, produces no media | `gpu-capability` — device present; no render, no media claim |
+| `lane gpu-render-parity` (SAI-105) | Hardware Vulkan device + `cargo` + locked spike deps resolvable offline | Builds the spike offline, then really executes `resolved` (GPU) and `resolved-cpu`, plus the forced-no-device probe; parses exact CPU/GPU agreement metrics | `gpu-render-parity` — real render parity on this host; no media claim |
+| `lane gpu-media` (alias) | `ffmpeg`/`ffprobe` **and** the hardware Vulkan device above | Union of `lane media` + `lane gpu-capability` with separate `GUARANTEE-RESULT` lines; `FAIL` (media) dominates `NOT_RUN` (capability) | `media+gpu-capability` — **never** render parity |
 
 Marker filters name feature-gated tests, so a lane whose feature
 silently compiled its gated tests out fails the selection guard
 instead of passing on the pure subset alone (proven by probe in the
-SAI-099 section below). `lane gpu-media` `PASS` means the media
-checks ran green and a hardware GPU device was probed present; it
-does **not** claim a Bevy spike render — the spike under `spike/`
-(own lockfile) stays separate evidence ([DISTRIBUTION.md](DISTRIBUTION.md),
-`spike/RESULTADO-091.md`) and is never re-run or substituted here.
+SAI-099 section below). `lane gpu-media` is kept as a compatibility
+alias (the SAI-099 name) for exactly the first two guarantees: its
+`PASS` means the media checks ran green and a hardware GPU device
+was probed present, with each verdict also printed separately as
+`GUARANTEE-RESULT guarantee=media` / `guarantee=gpu-capability`. It
+never executed the Bevy spike and still does not. Real render
+execution is certified only by `lane gpu-render-parity`, which runs
+the spike under `spike/` as-is (run-only: its logic and tracked
+`spike/evidence/` files are never rewritten by a lane) and records
+the agreement metrics ([DISTRIBUTION.md](DISTRIBUTION.md),
+`spike/RESULTADO-091.md`).
 
 `g0` prongs are independent since SAI-099: a failing prong (for
 example the pre-existing `cargo fmt --check` drift in
@@ -376,6 +391,89 @@ a compile/test failure after `AVAILABLE` is a `FAIL` (code
 verdict), only unavailable deps are `NOT_RUN`. No result-reuse
 caching was implemented (default per SAI-099 preserve clause).
 
+## Separate GPU guarantees (SAI-105, 2026-12-19)
+
+Before SAI-105, `lane gpu-media` fused the `g3` media checks with a
+Vulkan device probe: its `PASS` read as GPU certification although
+it never executed the Bevy renderer and never compared CPU/GPU
+output. SAI-105 splits that fused lane into three independently
+verdicted guarantees (table above), each printing
+`GUARANTEE-RESULT guarantee=<name> result=…` and carrying
+`guarantee=<name>` on its `GATE-RESULT` line:
+
+- `media` — encode + AV artifacts (the unchanged `g3` body via
+  `run_media_checks`): release `film`/`guide --sound`/`sound` runs
+  plus ffprobe frame/duration and WAV format verification.
+- `gpu-capability` — device/driver/Vulkan probe as before
+  (`gpu_device_available`), now reporting device name, driver,
+  API version and device type (`GPU-PROBE`) plus the tree revision
+  (`GPU-EVIDENCE`). Executes nothing.
+- `gpu-render-parity` — real Bevy execution: offline spike build,
+  `resolved` (GPU) and `resolved-cpu` runs captured under the
+  gate's `$TMP` (tracked `spike/evidence/` files are never
+  rewritten; `spike/` logic is executed as-is), a
+  forced-no-device honesty probe, and an exact-agreement parser.
+  `PASS` requires both summaries to pass, the forced probe to exit
+  2 with a `device_absent` row, and every metric exact on this
+  fixture: ID-buffer disagreement 0, unknowns 0/0, actor-mask
+  disagreement 0, skin delta 0 and union mismatch 0. A
+  `device_absent` exit 2 from the GPU run is `NOT_RUN` (capability
+  lost — never `FAIL`-by-ambiguity); missing device, toolchain or
+  locked spike deps are likewise `NOT_RUN` exit 3, checked before
+  any build. A build/test failure after capabilities resolve is
+  `FAIL`, mirroring the SAI-099 feature lanes.
+
+Decision recorded: `lane gpu-media` is **kept as a compatibility
+alias**, not removed. It maps to the union of `media` and
+`gpu-capability` only — exactly what its `PASS` ever meant — with
+the SAI-099 precedence preserved (`FAIL` dominates `NOT_RUN`) and
+with the two verdicts now also printed as separate
+`GUARANTEE-RESULT` lines (`guarantee=media+gpu-capability` on the
+gate line). It never runs the spike; parity is claimed only by
+`lane gpu-render-parity`. Callers that quoted the alias keep
+working; callers that need render evidence must request the
+parity lane (or its `SAIAKERA_LANE_GPU_RENDER_PARITY=1` pipeline
+stage) explicitly.
+
+Measured on this host (RTX 4060 Ti, driver 620.85.02, Vulkan API
+1.4.357 via `vulkaninfo`, revision
+`aae297a9c5de6e7e52dca723ab20b96cd35c8680` throughout; gates env
+`CARGO_TARGET_DIR=$PWD/target`). Cold spike build alone:
+4m31s (`cargo build --release --offline --manifest-path
+spike/Cargo.toml`). Lane figures are the script's own
+`duration_s` clock; the first `media` run's build step waited on
+the cargo lock behind that parallel spike build, so its wall time
+is an upper bound, not the compile cost.
+
+| Lane | Run | Verdict lines (verbatim) |
+|---|---|---|
+| `lane gpu-capability` | Warm, 0.75 s | `GPU-PROBE result=AVAILABLE device="NVIDIA GeForce RTX 4060 Ti" driver="620.85.02" api="1.4.357" type=PHYSICAL_DEVICE_TYPE_DISCRETE_GPU`; `GUARANTEE-RESULT guarantee=gpu-capability result=PASS`; `GATE-RESULT gate=lane-gpu-capability cold=false duration_s=0.75 result=PASS guarantee=gpu-capability` |
+| `lane media` | Cold, 196.12 s (build step 189.51 s incl. lock wait; guide 5.69 s) | MP4 903375 bytes, `ffprobe guia.mp4: 120 fotogramas, 5.000000s`, WAV 960044 bytes / 240000 samples — same artifacts as SAI-050 `g3`; `GATE-RESULT gate=lane-media cold=false duration_s=196.12 result=PASS guarantee=media` |
+| `lane gpu-render-parity` | First lane run 37.01 s (build step 35.02 s recompiling `saiakera`+spike after the product build; `resolved` 0.96 s, `resolved-cpu` 0.03 s); warm rerun 2.13 s (build 0.34 s, `resolved` 0.91 s) | `PARITY-RESULT guarantee=gpu-render-parity result=PASS id_agree=186624 id_disagree=0 id_total=186624 id_ratio=1.0 id_unknown_cpu=0 id_unknown_gpu=0 mask_disagree=0 skin_cpu=2032 skin_gpu=2032 skin_delta=0 skin_union_mismatch=0 skin_ratio=0.0 device="NVIDIA GeForce RTX 4060 Ti" driver="620.85.02" backend=Vulkan device_type=DiscreteGpu revision=aae297a9… problems=none`; forced probe `PARITY-LIMITATION forced_no_device_rc=2 kind=device_absent confirmed=true` |
+| `lane gpu-media` (alias) | Warm, 7.06 s (guide 5.47 s) | `GUARANTEE-RESULT guarantee=media result=PASS` + `GUARANTEE-RESULT guarantee=gpu-capability result=PASS`; `GATE-RESULT gate=lane-gpu-media cold=false duration_s=7.06 result=PASS guarantee=media+gpu-capability` |
+
+The parity numbers reproduce SAI-091/102 exactly (ID agreement
+186624/186624, ratio 1.000000 in the spike's own JSONL formatting;
+skin 2032=2032). Negative probes (same farm `PATH` without
+`vulkaninfo`/`ffmpeg`/`cargo`, removed after): `lane
+gpu-capability` → `GPU-PROBE result=NOT_RUN`, gate `NOT_RUN`,
+exit 3; `lane gpu-render-parity` → gate `NOT_RUN`, exit 3 (no
+build attempted); `lane media` → `NOT_RUN lane-media:
+ffmpeg/ffprobe not on PATH`, gate `NOT_RUN`, exit 3. Direct
+forced run `SAI091_FORCE_NO_DEVICE=1 sai024-bevy-spike resolved`
+prints `{"row":"limitation","kind":"device_absent","status":
+"simulated_absent",…}` and exits 2 — the honesty seam the parity
+lane re-checks on every run. Pipeline stages for all three
+guarantees are opt-in in both PipelineK pipelines
+(`SAIAKERA_LANE_MEDIA` / `_GPU_CAPABILITY` /
+`_GPU_RENDER_PARITY=1`, `whenEnvPresent` pattern as in SAI-099);
+unrequested stages are declared `NOT_RUN` by omission, never
+counted `PASS`. `g0` re-spot-checked at this revision: `FAIL` on
+the pre-existing fmt prong only (clippy `PASS`, all 16 filters
+`SELECTED` > 0, lib 263 passed / 16 ignored) — SAI-099 behaviour
+unchanged. No product source changed (`src/`, manifests and
+lockfiles untouched; the lanes only execute their commands).
+
 ## Dependency audit (SAI-050)
 
 Sources actually inspected on 2026-12-18: `Cargo.lock`
@@ -471,12 +569,15 @@ Risk notes from the inspected metadata only:
   hides the clippy/test verdicts.
 - **Feature lanes** — when the touched surface is feature-gated:
   `lane parry` for `motion::contact` cross-checks, `lane rapier`
-  for `motion::physics`/`bake`/`transition`, `lane gpu-media`
-  for media formats plus GPU-device presence, `lane default`
-  for the pure subset alone. A lane whose capability is missing
-  on the host reports `NOT_RUN` (exit 3), never `PASS`; run it
-  where the capability exists instead of quoting a local
-  `NOT_RUN` as coverage.
+  for `motion::physics`/`bake`/`transition`, `lane default`
+  for the pure subset alone. Since SAI-105 the GPU surface has
+  three lanes with separate guarantees: `lane media` for media
+  formats/artifacts, `lane gpu-capability` for device presence,
+  `lane gpu-render-parity` for executed render agreement; the
+  `lane gpu-media` alias covers only the first two. A lane whose
+  capability is missing on the host reports `NOT_RUN` (exit 3),
+  never `PASS`; run it where the capability exists instead of
+  quoting a local `NOT_RUN` as coverage.
 - **g1 with filters** — the task-affected release subset
   while working on a task (e.g. `g1 f72`, `g1 scene::`).
   Always name the filters; unfiltered `g1` is the full
@@ -497,13 +598,15 @@ Risk notes from the inspected metadata only:
   It is not wired into g0–g3; until run, MCP ACs are
   NOT_RUN (the no-feature build compiles it empty, 0 tests).
 - **GPU / provider gates:** the product binary is CPU-only
-  with no AI-provider calls. Since SAI-099 the `gpu-media`
-  lane probes for a hardware Vulkan device beside the media
-  checks (`NOT_RUN` when absent — see the lane table); the
-  optional Bevy spike render under `spike/` remains separate
-  evidence and is not exercised by any lane. Any future gate
-  must report explicit NOT_RUN until actually run; there is
-  no closure with a missing AC.
+  with no AI-provider calls. Since SAI-105 GPU certification is
+  three separate guarantees (see the lane table and the SAI-105
+  section): `lane media` (artifacts, no GPU claim), `lane
+  gpu-capability` (device probe, executes nothing) and `lane
+  gpu-render-parity` (really executes the optional Bevy spike
+  under `spike/` run-only and compares CPU/GPU agreement).
+  `NOT_RUN` when the capability is absent — see the lane table.
+  Any future gate must report explicit NOT_RUN until actually
+  run; there is no closure with a missing AC.
 
 ## Limits and NOT_RUN
 
@@ -511,10 +614,16 @@ Risk notes from the inspected metadata only:
   never PASS. The MCP `#[cfg(feature)]` test target is
   empty (0 tests) in g0–g3 as designed; see above.
 - Lanes without their capability: `lane parry`/`lane rapier`
-  when the locked feature tree cannot resolve offline, and
-  `lane gpu-media` without `ffmpeg`/`ffprobe` or without a
-  hardware Vulkan device (`llvmpipe` CPU device does not
-  count): `NOT_RUN` (exit 3), never PASS. In `g0`/lanes a
+  when the locked feature tree cannot resolve offline;
+  `lane media` without `ffmpeg`/`ffprobe`; `lane
+  gpu-capability` without a provable hardware Vulkan device
+  (`llvmpipe` CPU device does not count); `lane
+  gpu-render-parity` without that device, without `cargo`, or
+  without the spike's locked deps offline (a `device_absent`
+  exit 2 from the GPU run itself is likewise `NOT_RUN`); and
+  the `lane gpu-media` alias when either of its two guarantees
+  is unprovable (overall `NOT_RUN`, per-guarantee lines kept):
+  `NOT_RUN` (exit 3), never PASS. In `g0`/lanes a
   filter selecting zero tests is `FAIL` (exit 1) via the
   `SELECTED` guard; caller-supplied `g1` filters are
   deliberately not guarded (entrypoint compatibility).

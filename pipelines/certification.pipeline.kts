@@ -44,6 +44,18 @@
 //                       (cf. the SAI-095 note), and no lane verdict upgrades
 //                       the certified echo below, which still names only
 //                       academy + full-regression + g0.
+//   lane-media / lane-gpu-capability / lane-gpu-render-parity
+//                    -> scripts/gates.sh lane <media|gpu-capability|
+//                       gpu-render-parity> (SAI-105 separate GPU
+//                       guarantees). OPTIONAL stages on the same
+//                       SAIAKERA_LANE_*=1 bridge pattern; their
+//                       GUARANTEE-RESULT verdicts stay separate and
+//                       none upgrades the certified echo either.
+//                       lane-gpu-media is kept as the compatibility
+//                       alias (media + gpu-capability only, SAI-099
+//                       semantics plus SAI-105 per-guarantee lines);
+//                       render parity is certified only by the
+//                       gpu-render-parity lane, never by gpu-media.
 // Deliberate non-stages, to avoid duplicate suites:
 //   g1 unfiltered would repeat the g2 test step exactly (docs/gates.md
 //   says prefer g2); the academy script's filtered --lib runs are the
@@ -81,18 +93,30 @@ pipeline {
     // _GPU_MEDIA, when set to "1" in the operator's environment, enable
     // the matching optional lane stage below. Unset/empty keeps the
     // stage skipped — the default certification run is unchanged.
+    // SAI-105 bridges (same mechanism): SAIAKERA_LANE_MEDIA /
+    // _GPU_CAPABILITY / _GPU_RENDER_PARITY enable the matching
+    // separate-guarantee stages. _GPU_MEDIA stays the alias bridge.
     val laneParry = env("SAIAKERA_LANE_PARRY") ?: ""
     val laneRapier = env("SAIAKERA_LANE_RAPIER") ?: ""
     val laneGpuMedia = env("SAIAKERA_LANE_GPU_MEDIA") ?: ""
+    val laneMedia = env("SAIAKERA_LANE_MEDIA") ?: ""
+    val laneGpuCapability = env("SAIAKERA_LANE_GPU_CAPABILITY") ?: ""
+    val laneGpuParity = env("SAIAKERA_LANE_GPU_RENDER_PARITY") ?: ""
     // Normalized plan-time decisions ("1" or ""), OR-ed with the process
     // env in the lane shells (same pattern as the release pipeline).
     val laneParryMode = if (laneParry == "1") "1" else ""
     val laneRapierMode = if (laneRapier == "1") "1" else ""
     val laneGpuMediaMode = if (laneGpuMedia == "1") "1" else ""
+    val laneMediaMode = if (laneMedia == "1") "1" else ""
+    val laneGpuCapabilityMode = if (laneGpuCapability == "1") "1" else ""
+    val laneGpuParityMode = if (laneGpuParity == "1") "1" else ""
     environment {
         env("SAIAKERA_LANE_PARRY", laneParryMode)
         env("SAIAKERA_LANE_RAPIER", laneRapierMode)
         env("SAIAKERA_LANE_GPU_MEDIA", laneGpuMediaMode)
+        env("SAIAKERA_LANE_MEDIA", laneMediaMode)
+        env("SAIAKERA_LANE_GPU_CAPABILITY", laneGpuCapabilityMode)
+        env("SAIAKERA_LANE_GPU_RENDER_PARITY", laneGpuParityMode)
     }
     stages {
         stage("preflight") {
@@ -143,6 +167,30 @@ pipeline {
             steps {
                 timeout(time = 30, unit = "MINUTES") {
                     sh("if [ \"\$SAIAKERA_LANE_GPU_MEDIA\" = \"1\" ] || [ \"$laneGpuMediaMode\" = \"1\" ]; then ./scripts/gates.sh lane gpu-media; else echo \"NOT_RUN lane-gpu-media: SAIAKERA_LANE_GPU_MEDIA is not 1 (optional SAI-099 lane not requested)\"; fi")
+                }
+            }
+        }
+        stage("lane-media") {
+            whenEnvPresent("SAIAKERA_LANE_MEDIA")
+            steps {
+                timeout(time = 30, unit = "MINUTES") {
+                    sh("if [ \"\$SAIAKERA_LANE_MEDIA\" = \"1\" ] || [ \"$laneMediaMode\" = \"1\" ]; then ./scripts/gates.sh lane media; else echo \"NOT_RUN lane-media: SAIAKERA_LANE_MEDIA is not 1 (optional SAI-105 lane not requested)\"; fi")
+                }
+            }
+        }
+        stage("lane-gpu-capability") {
+            whenEnvPresent("SAIAKERA_LANE_GPU_CAPABILITY")
+            steps {
+                timeout(time = 10, unit = "MINUTES") {
+                    sh("if [ \"\$SAIAKERA_LANE_GPU_CAPABILITY\" = \"1\" ] || [ \"$laneGpuCapabilityMode\" = \"1\" ]; then ./scripts/gates.sh lane gpu-capability; else echo \"NOT_RUN lane-gpu-capability: SAIAKERA_LANE_GPU_CAPABILITY is not 1 (optional SAI-105 lane not requested)\"; fi")
+                }
+            }
+        }
+        stage("lane-gpu-render-parity") {
+            whenEnvPresent("SAIAKERA_LANE_GPU_RENDER_PARITY")
+            steps {
+                timeout(time = 45, unit = "MINUTES") {
+                    sh("if [ \"\$SAIAKERA_LANE_GPU_RENDER_PARITY\" = \"1\" ] || [ \"$laneGpuParityMode\" = \"1\" ]; then ./scripts/gates.sh lane gpu-render-parity; else echo \"NOT_RUN lane-gpu-render-parity: SAIAKERA_LANE_GPU_RENDER_PARITY is not 1 (optional SAI-105 lane not requested)\"; fi")
                 }
             }
         }
