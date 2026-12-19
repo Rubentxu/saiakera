@@ -1040,3 +1040,92 @@ fn stylized_fall_settles_with_contact_and_bounded_joints() {
         report.replay_max_rotation_error_rad
     );
 }
+
+/// Clock seam (SAI-101): an interval whose source starts
+/// at a different world origin than the spec declares is
+/// refused explicitly before any bake, naming the
+/// interval — a stitched track has one world clock.
+#[test]
+fn world_origin_mismatch_fails_explicitly() {
+    let request = DirectedBakeRequest::new("rev-test", chain_rig(), sweep_hold_clip(), DT, 60)
+        .with_placement(root_at(0.0, 2.0, 0.0), 7);
+    let spec = spec(vec![IntervalSpec::kinematic(request)]);
+    let err = resolve(&spec).unwrap_err();
+    assert_eq!(err.code, INVALID_TRANSITION, "{err}");
+    assert!(err.message.contains("interval 0"), "{err}");
+    assert!(err.message.contains("world origin 7"), "{err}");
+}
+
+/// Random-access replay (SAI-101, SAI-077/096
+/// invariants): stored samples are pure readings —
+/// querying them out of order, repeatedly, exactly or
+/// through a reversed montage mapping returns identical
+/// bodies every time, and every sample stores bodies in
+/// header order.
+#[test]
+fn random_access_replay_is_order_independent() {
+    let root = root_at(0.0, 2.0, 0.0);
+    let spec = spec(vec![
+        IntervalSpec::kinematic(directed(chain_rig(), sweep_hold_clip(), 60, root)),
+        IntervalSpec::kinematic(directed(
+            chain_rig(),
+            constant_clip("hold40", 40.0),
+            30,
+            root,
+        )),
+    ]);
+    let resolved = resolve(&spec).unwrap();
+    let track = &resolved.track;
+    assert_eq!(track.sample_count(), 91);
+    // Position invariant: body order is header order in
+    // every stored sample.
+    for i in 0..track.sample_count() {
+        let frame = track.sample_exact(i).unwrap();
+        assert_eq!(
+            frame.bodies.len(),
+            track.header.body_ids.len(),
+            "sample {i}"
+        );
+        for (body, id) in frame.bodies.iter().zip(&track.header.body_ids) {
+            assert_eq!(body.body.as_str(), id.as_str(), "sample {i} body order");
+        }
+    }
+    // Scrambled repeated exact reads are identical.
+    let mut seen: Vec<(u64, Vec<crate::motion::bake::SampledBody>)> = Vec::new();
+    for i in [40_u64, 0, 90, 7, 40, 90, 1, 89, 0] {
+        let frame = track.sample_exact(i).unwrap();
+        let first = seen
+            .iter()
+            .find(|(idx, _)| *idx == i)
+            .map(|(_, bodies)| bodies.clone());
+        match first {
+            Some(first) => assert_eq!(frame.bodies, first, "sample {i} changed between reads"),
+            None => seen.push((i, frame.bodies.clone())),
+        }
+    }
+    // Mapped reads out of order match exact reads:
+    // forward identity, then reverse (montage frame f
+    // reads stored sample 90 - f).
+    let forward = ShotTimeMapping {
+        interpolation: FrameInterpolation::Linear,
+        segments: vec![segment(0, 91, 1, 1, 0)],
+    };
+    let reverse = ShotTimeMapping {
+        interpolation: FrameInterpolation::Linear,
+        segments: vec![segment(0, 91, -1, 1, 90)],
+    };
+    for f in [90_u64, 0, 45, 90, 7, 0] {
+        let mapped = track.sample_mapped(&forward, LocalFrame(f as u32)).unwrap();
+        assert_eq!(
+            mapped.bodies,
+            track.sample_exact(f).unwrap().bodies,
+            "forward {f}"
+        );
+        let mapped = track.sample_mapped(&reverse, LocalFrame(f as u32)).unwrap();
+        assert_eq!(
+            mapped.bodies,
+            track.sample_exact(90 - f).unwrap().bodies,
+            "reverse {f}"
+        );
+    }
+}
