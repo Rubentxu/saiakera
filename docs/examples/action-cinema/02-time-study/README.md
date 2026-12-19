@@ -19,7 +19,7 @@ saiakera modules docs/examples/action-cinema/02-time-study/starter.json --rehear
 saiakera modules docs/examples/action-cinema/02-time-study/solution.json --rehearsal lesson-2-after.mp4
 ```
 
-Abre ambos vídeos y sus manifiestos. Si falla la validación, consulta help y schema; conserva el error. Estas escenas son candidatas no ejecutadas. Pista: cambia una sola variable cada vez. Reto: Identifica el salto temporal y explica cuándo sería un recurso expresivo.
+Abre ambos vídeos y sus manifiestos. Si falla la validación, consulta help y schema; conserva el error. Certificado en SAI-065: ambos renders salen con código 0 (MP4 de 4,0 s, 96 frames a 24 fps, 576×324) y coinciden byte a byte con los renders de las composiciones compiladas; detalles en `../production/certification-sai065.md`. Pista: cambia una sola variable cada vez. Reto: Identifica el salto temporal y explica cuándo sería un recurso expresivo.
 
 ## Práctica autónoma
 Compara los orígenes 48 y 24. Dibuja la correspondencia entre montaje y mundo; después cambia únicamente el travelling.
@@ -30,6 +30,6 @@ Explica por qué repetir tiempo no equivale a ralentizarlo.
 Registra predicción, cambio realizado, comando, resultado observado y conclusión. Si el motor no ejecuta la escena, marca NOT_RUN o FAIL según corresponda; no inventes una evidencia.
 
 ## Pistas y solución
-Primero revisa los nombres de campos y la ayuda del motor. Después compara starter.json y solution.json. La solución es candidata, no un resultado certificado.
+Primero revisa los nombres de campos y la ayuda del motor. Después compara starter.json y solution.json. La solución está certificada en SAI-065 para el binario indicado; no certifica percepción humana.
 
 [Volver al índice](../README.md)

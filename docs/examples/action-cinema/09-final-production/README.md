@@ -14,7 +14,8 @@ Pide al agente: "Dirige El último enlace. Conserva la identidad de Alex y su ab
 3. Compón estación y carretera con el catálogo compartido.
 4. Evalúa el timeline declarado de producción.
 5. Genera ensayos separados con modules --rehearsal si el motor lo permite.
-6. Compara la propuesta con el original, explica las limitaciones y solicita revisión humana.
+6. Monta ambos clips con ffmpeg (ver el bloque siguiente) y verifica el resultado con ffprobe.
+7. Compara la propuesta con el original, explica las limitaciones y solicita revisión humana.
 
 Desde la raíz, ejemplos de comandos (destinos nuevos):
 
@@ -24,9 +25,12 @@ saiakera cinematic docs/examples/action-cinema/project.json docs/examples/action
 saiakera cinematic --continuity docs/examples/action-cinema/production/timeline.json
 saiakera modules station-final.json --rehearsal station-final.mp4
 saiakera modules road-final.json --rehearsal road-final.mp4
+printf "file '%s'\nfile '%s'\n" station-final.mp4 road-final.mp4 > montage-list.txt
+ffmpeg -f concat -safe 0 -i montage-list.txt -c copy final-montage.mp4
+ffprobe -v error -count_frames -show_entries stream=avg_frame_rate,nb_read_frames -show_entries format=duration final-montage.mp4
 ```
 
-No afirmes que estos dos clips forman una película montada. El vínculo narrativo, el vestuario y la entrega de tarjeta no están renderizados. Si falta una capacidad, registra NOT_RUN y explica la alternativa.
+La certificación SAI-065 montó estos dos clips en `../production/final-montage.mp4` (concatenación ffmpeg sin re-codificar: 8,0 s, 192 frames a 24 fps), con las limitaciones declaradas en `../production/certification-sai065.md`. El vínculo narrativo, el vestuario y la entrega de tarjeta siguen sin estar renderizados: son declaración narrativa, no geometría.
 
 ## Entrega
 Usa ../production/evidence-template.md. Incluye referencias, cambios, revisiones, resultados y decisiones pendientes. Rúbrica del índice. No se requiere proveedor externo.

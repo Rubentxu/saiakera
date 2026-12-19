@@ -1,6 +1,6 @@
 # Saiakera Film Academy — Action Cinema
 
-Nueve lecciones con ejercicios originales inspirados en técnicas de Matrix, sin recursos de la película. Empieza por Puerto, luego tiempo, continuidad, tensión y persecución abstracta. Cada carpeta tiene guía, entrada editable y solución candidata. Requiere Saiakera instalado y FFmpeg/FFprobe para vídeo. Ejecuta desde la raíz; usa destinos nuevos. No se incluyen vídeos generados ni se acredita ejecución: NOT_RUN. Los ejercicios 02–05 usan el contrato de rehearsal observado en examples/el-paso-ensayo.json; no son recreaciones fotorrealistas ni certifican percepción humana. Las lecciones 01–07 pueden realizarse sin IA; 08–09 utilizan la skill con un agente. No requieren proveedores de vídeo externos.
+Nueve lecciones con ejercicios originales inspirados en técnicas de Matrix, sin recursos de la película. Empieza por Puerto, luego tiempo, continuidad, tensión y persecución abstracta. Cada carpeta tiene guía, entrada editable y solución candidata. Requiere Saiakera instalado y FFmpeg/FFprobe para vídeo. Ejecuta desde la raíz; usa destinos nuevos. Las nueve lecciones fueron ejecutadas y certificadas en SAI-065 (ver `production/certification-sai065.md`); el único vídeo incluido en el curso es el montaje final de la lección 09. Sin ffmpeg/ffprobe, los checks de vídeo son NOT_RUN, nunca PASS. Los ejercicios 02–05 usan el contrato de rehearsal observado en examples/el-paso-ensayo.json; no son recreaciones fotorrealistas ni certifican percepción humana. Las lecciones 01–07 pueden realizarse sin IA; 08–09 utilizan la skill con un agente. No requieren proveedores de vídeo externos.
 
 1. [01-pillar-reveal](01-pillar-reveal/README.md)
 2. [02-time-study](02-time-study/README.md)
@@ -42,7 +42,7 @@ saiakera modules dojo-compiled.json --rehearsal dojo-compiled.mp4
 saiakera capabilities --json
 ```
 
-Ask the tutor: “Make the runner taller in the dojo, but preserve the other scenes.” Discover that changing the shared definition affects other lessons; propose an explicit variant instead of silently editing the catalog. Compare compiled JSON and the original. Ask before changing shared identity or approved takes. The native cinematic command is integrated in source; runtime tests and renders are NOT_RUN. Check the installed binary capabilities before use.
+Ask the tutor: “Make the runner taller in the dojo, but preserve the other scenes.” Discover that changing the shared definition affects other lessons; propose an explicit variant instead of silently editing the catalog. Compare compiled JSON and the original. Ask before changing shared identity or approved takes. Runtime certified in SAI-065 at revision `37b43fd` (see `production/certification-sai065.md`): the eight compositions of lessons 02–05 compile and render byte-identical to the direct rehearsals. Check the installed binary capabilities before use.
 
 ### Context and reusable props (experimental)
 
@@ -52,7 +52,7 @@ Lesson 04 also resolves the shared column and camera definitions. Before editing
 saiakera cinematic --context docs/examples/action-cinema/project.json docs/examples/action-cinema/04-station-duel/starter.composition.json
 ```
 
-A null definition means unresolved, not permission to invent it. The projection is not a validation result. Compose with the existing three-path command and then rehearse. Try changing a camera reference rather than duplicating its definition. Narrative state remains unknown. Runtime NOT_RUN.
+A null definition means unresolved, not permission to invent it. The projection is not a validation result. Compose with the existing three-path command and then rehearse. Try changing a camera reference rather than duplicating its definition. Narrative state remains declared-only. Context commands certified in SAI-065 (lesson 04 context PASS).
 
 ## Advanced lab: narrative continuity
 
@@ -60,12 +60,12 @@ A null definition means unresolved, not permission to invent it. The projection 
 
 [07 — Propuestas creativas reversibles](07-creative-proposals/README.md) (30 minutos adicionales). Compare variants without changing originals.
 
-[08 — Dirige mediante lenguaje natural](08-director-workflow/README.md) (35 minutos adicionales). Integrates contextual skill, composition, narrative continuity and reversible proposals in a capstone exercise. Pilot NOT_RUN.
+[08 — Dirige mediante lenguaje natural](08-director-workflow/README.md) (35 minutos adicionales). Integrates contextual skill, composition, narrative continuity and reversible proposals in a capstone exercise. Underlying commands certified in SAI-065; an autonomous fresh-agent pilot remains NOT_RUN.
 
 ## Proyecto final — El último enlace
 
-[09 — Proyecto final](09-final-production/README.md) (45 minutos). Sigue el [guion](production/story.md), la [dirección artística](production/visual-bible.md), el [índice de recursos](production/resource-index.md) y el timeline declarado. El [manifiesto del curso](course.json) es un índice educativo, no un contrato del motor. Las lecciones 01–03 son ensayos técnicos; 04–05 aportan escenas de producción y 06–08 herramientas de dirección. Entrega la [plantilla de evidencias](production/evidence-template.md). Piloto y render NOT_RUN.
+[09 — Proyecto final](09-final-production/README.md) (45 minutos). Sigue el [guion](production/story.md), la [dirección artística](production/visual-bible.md), el [índice de recursos](production/resource-index.md) y el timeline declarado. El [manifiesto del curso](course.json) es un índice educativo, no un contrato del motor. Las lecciones 01–03 son ensayos técnicos; 04–05 aportan escenas de producción y 06–08 herramientas de dirección. Entrega la [plantilla de evidencias](production/evidence-template.md). La certificación SAI-065 ejecutó los renders y produjo el [montaje final](production/final-montage.mp4) con limitaciones declaradas en la [certificación](production/certification-sai065.md); el piloto autónomo con agente nuevo sigue NOT_RUN.
 
 ## Distribución autónoma
 
-Con un binario que anuncie cinematic, ejecuta `saiakera cinematic --academy academy-workspace` y entra en el directorio nuevo. El curso conserva docs/examples/action-cinema y sus rutas relativas. No requiere checkout ni Rust. Los comandos nativos y la extracción están integrados en código, no certificados en una release. Runtime NOT_RUN.
+Con un binario que anuncie cinematic, ejecuta `saiakera cinematic --academy academy-workspace` y entra en el directorio nuevo. El curso conserva docs/examples/action-cinema y sus rutas relativas. No requiere checkout ni Rust. Los comandos nativos y la extracción están certificados en código y en export limpio (SAI-065); no se afirma una release publicada. El piloto con agente nuevo de la lección 08 sigue NOT_RUN.

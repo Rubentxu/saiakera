@@ -54,5 +54,7 @@
     }
   ],
   "status": "candidate",
-  "runtime_validation": "not_run"
+  "runtime_validation": "certified_sai_065_at_37b43fd",
+  "certification": "production/certification-sai065.md",
+  "final_montage": "production/final-montage.mp4"
 }

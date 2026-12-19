@@ -9,4 +9,4 @@ Alex (identidad de catálogo traveller) debe entregar una tarjeta de acceso en u
 4. Transición: Alex deja la tarjeta en el mostrador. Este hecho está declarado, no representado por la geometría actual.
 5. Salida: dos vehículos abstractos lead/follower representan la persecución. No se presupone que Alex conduzca uno hasta que el director lo declare.
 
-La película final candidata usa las escenas de estación y carretera. Los ejercicios anteriores son preparación técnica. No se afirma que exista montaje audiovisual continuo ni que el motor represente vestuario, tarjeta o mostrador.
+El montaje final certificado (SAI-065) usa solo las escenas de estación y carretera, concatenadas con ffmpeg en `final-montage.mp4` (8,0 s, 192 frames a 24 fps; ver `certification-sai065.md`). Los ejercicios anteriores son preparación técnica y no forman parte del montaje. El motor no representa vestuario, tarjeta ni mostrador: la tarjeta solo está declarada en el timeline.

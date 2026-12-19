@@ -20,4 +20,4 @@ Compara restored.json con starter.json como valores JSON, no por espacios. Prueb
 ¿Qué cambia en la cámara B? ¿Qué permanece? ¿Por qué una propuesta válida no garantiza una buena escena? El agente debe explicar el alcance y solicitar autorización antes de sustituir una toma aprobada. El adaptador solo previsualiza: no integra el almacén de tomas ni aplica cambios.
 
 ## Evaluación
-Entrega propuesta, candidato, reversión y evidencia de rechazo obsoleto. La validación y el vídeo requieren ejecución real. Resultados esperados, NOT_RUN.
+Entrega propuesta, candidato, reversión y evidencia de rechazo obsoleto. Certificado en SAI-065: propose/preview/reverse/restored salen 0, `restored` reproduce el starter como valor JSON, la preview sobre la solución sale 1 con `stale_proposal` y el render del candidato sale 0. Ver `../production/certification-sai065.md`.

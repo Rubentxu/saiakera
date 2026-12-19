@@ -22,4 +22,4 @@ El agente debe detectar que la solución declara que la dejó en la estación, y
 Finalmente prepara una propuesta de la lección 07, cambia una copia de la base y comprueba el rechazo por revisión obsoleta. Reanuda la sesión y exige que el agente lea la revisión actual.
 
 ## Evaluación
-Entrega referencias consultadas, decisiones inferidas, preguntas necesarias, diff, comandos, resultados y límites. No se acepta una afirmación de continuidad visual sin evidencia. No se modifica ninguna toma aprobada. Resultados esperados; piloto NOT_RUN.
+Entrega referencias consultadas, decisiones inferidas, preguntas necesarias, diff, comandos, resultados y límites. No se acepta una afirmación de continuidad visual sin evidencia. No se modifica ninguna toma aprobada. Certificado en SAI-065 para los comandos subyacentes (contexto de la estación, continuidad de la solución 06 y rechazo `stale_proposal` tras cambiar la base). El piloto autónomo con una sesión de agente nueva sigue NOT_RUN y no se presenta como ejecutado.

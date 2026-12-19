@@ -20,4 +20,4 @@ Copia starter.json. Elimina wardrobe en la segunda escena: el estado pasa a desc
 Pide a saiakera-authoring que explique el diagnóstico, ofrezca alternativas y pregunte si el cambio narrativo es intencionado. No debe modificar el original ni aprobar una toma.
 
 ## Evaluación
-Entrega el JSON modificado, el informe y la explicación de cada estado. Los resultados indicados son esperados, no ejecutados en esta entrega. No hay verificación visual ni temporal automática.
+Entrega el JSON modificado, el informe y la explicación de cada estado. Certificado en SAI-065: el starter sale con código 2 y dos conflictos (`unexplained_change`, `lost_object`); la solución sale 0 con `declared_transition`. Ver `../production/certification-sai065.md`. No hay verificación visual ni temporal automática.
