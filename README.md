@@ -138,4 +138,4 @@ Licensed under MIT OR Apache-2.0, at your option. See
 
 ## Learn with Action Cinema
 
-[Beginner course: five editable cinematic exercises](docs/examples/action-cinema/README.md). Runtime validation pending.
+[Beginner course: nine editable cinematic exercises, certified end-to-end in a clean export](docs/examples/action-cinema/README.md).
