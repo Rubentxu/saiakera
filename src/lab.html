@@ -195,13 +195,73 @@ function renderDirectorInto(container,d){
      container.append(el('p','occ',o.occluder+' hides '+o.occluded+' — '+o.occluded_px+' px at montage F'+o.montage_frame+' (shot '+o.shot+', local '+o.local_frame+', world '+o.world_frame+', '+fmt(o.montage_seconds)+' s), closest covered depth '+o.depth_cm+' cm [measured · '+o.source+']'));
    }
  }
+ const md=d.motion_diagnostics;
+ if(md){
+  container.append(el('h3',null,'Motion diagnostics'));
+  const clocks=md.clocks||{},sim=clocks.simulation;
+  const statusNote=md.status==='not_run'?' — no motion producer was supplied; bones, contacts and residuals are absent, not invented.':md.status==='partial'?' — declared inputs only; without a track no sample is read.':' — samples read from the supplied track; contacts and residuals are measured, the center of mass is estimated and labelled as such.';
+  container.append(el('p',null,'Status: '+md.status+statusNote+' Clocks: montage '+(clocks.montage_frames??'—')+' frames · world '+(clocks.world_frame_min??'—')+'–'+(clocks.world_frame_max_exclusive??'—')+(sim?' · simulation dt '+sim.dt_secs+' s, world origin '+sim.world_origin+', '+sim.sample_count+' samples ('+sim.source_kind+', '+sim.solver_version+'), determinism '+sim.determinism_class+', tolerance '+sim.cross_platform_tolerance_m+' m':' · simulation clock: not run (no track supplied)')+'. First failure (legacy rules): '+(ff?('shot '+ff.shot+' · montage F'+ff.montage_frame+' · local '+ff.local_frame+' · world '+ff.world_frame+' · '+ff.reason+' [evaluated]'):'none assessed above')+'.'));
+  const fm=md.first_motion_failure;
+  if(fm)container.append(el('p',null,'First motion failure (retained samples): sample '+fm.sample_index+' · world '+fm.world_frame+' · '+fm.kind+' · '+fm.detail+' [measured]'));
+  if(md.bones&&md.bones.length){
+   container.append(el('h3',null,'Bones and joint limits (declared)'));
+   const bt=el('table');const bh=el('thead');const bhr=el('tr');
+   ['Bone','Instance','Parent','Rest translation (m)'].forEach(h=>bhr.append(el('th',null,h)));
+   bh.append(bhr);bt.append(bh);const bb=el('tbody');
+   for(const b of md.bones){const tr=el('tr');tr.append(el('td',null,b.id),el('td',null,b.instance),el('td',null,b.parent||'root'),el('td',null,'['+b.rest_translation_m.map(v=>fmt(v,2)).join(', ')+']'));bb.append(tr);}
+   bt.append(bb);container.append(bt);
+   if(md.joint_limits&&md.joint_limits.length){
+    const lt=el('table');const lh=el('thead');const lhr=el('tr');
+    ['Joint','Parent → child','Kind','Declared limits'].forEach(h=>lhr.append(el('th',null,h)));
+    lh.append(lhr);lt.append(lh);const lb=el('tbody');
+    const limitsText=j=>j.kind==='fixed'?'fixed (no freedom)':j.kind==='spherical'?('swing ≤ '+fmt(j.swing_max,4)+' rad · twist ['+fmt(j.twist_min,4)+', '+fmt(j.twist_max,4)+'] rad'):('['+fmt(j.min,4)+', '+fmt(j.max,4)+']'+(j.kind==='revolute'?' rad':' m'));
+    for(const j of md.joint_limits){const tr=el('tr');tr.append(el('td',null,j.joint),el('td',null,j.parent_bone+' → '+j.child_bone),el('td',null,j.kind),el('td',null,limitsText(j)));lb.append(tr);}
+    lt.append(lb);container.append(lt);
+   }
+   container.append(el('p',null,'Joint-limit compliance per sample: '+md.scope.joint_limit_status+' — pose values are not stored in a track, so the limits above are declared, not measured. Segment errors in the samples are measured from the resolved affines.'));
+  }else if(md.bones){
+   container.append(el('p',null,'The supplied rig declares no bones.'));
+  }else{
+   container.append(el('p',null,'No rig supplied: sample bones come from track bodies and there are no declared joint limits to show.'));
+  }
+  const mDetails=el('details');mDetails.append(el('summary',null,'Motion samples (bones, colliders, measured contacts, estimated center of mass)'));
+  if(!md.samples.length){
+   mDetails.append(el('p',null,md.status==='not_run'?'No motion samples: no track was supplied (not run).':md.status==='partial'?'No motion samples: declared inputs only, no track to read (not run).':'No motion samples retained for this film (see scope below).'));
+  }else{
+   for(const s of md.samples){
+    mDetails.append(el('p','occ','Sample '+s.sample_index+' · world '+s.world_frame+' · '+fmt(s.track_seconds)+' s · '+s.bones.length+' bone(s) · '+s.colliders.length+' collider(s) [bones and proxies from the resolved sample]'));
+    for(const b of s.bones)if(b.segment_error_m!==undefined&&b.segment_error_m!==null)mDetails.append(el('p','occ','  bone '+b.id+' segment error '+fmt(b.segment_error_m,4)+' m [measured]'));
+    for(const g of s.ground_contacts)mDetails.append(el('p','occ','  ground contact '+g.collider+' ('+g.body+'): clearance '+fmt(g.clearance_m,4)+' m at ['+g.point_m.map(v=>fmt(v,3)).join(', ')+']'+(g.penetrating?' — penetrating':'')+' [measured]'));
+    for(const p of s.pair_contacts)mDetails.append(el('p','occ','  pair contact '+p.a+' / '+p.b+': '+p.state+', distance '+fmt(p.distance_m,4)+' m [measured]'));
+    const com=s.estimated_center_of_mass;
+    if(com)mDetails.append(el('p','occ','  center of mass ['+com.position_m.map(v=>fmt(v,3)).join(', ')+'] m — estimated ('+com.method+', '+fmt(com.total_mass_kg,2)+' kg over '+com.bodies_included.join(', ')+'); an estimate, never a measurement.'));
+   }
+  }
+  mDetails.append(el('p',null,'Scope: '+md.scope.retained_sample_indices.length+' of '+md.scope.sample_candidates+' candidate sample(s) retained'+(md.scope.samples_truncated?' (truncated to the cap)':'')+' · bodies covered: '+(md.scope.bodies_covered.length?md.scope.bodies_covered.join(', '):'none')+' · world frames covered: '+(md.scope.covered_world_frame_min!==undefined&&md.scope.covered_world_frame_min!==null?md.scope.covered_world_frame_min+'–'+md.scope.covered_world_frame_max:'none')+' · notes: '+md.notes.join(', ')+'.'));
+  container.append(mDetails);
+  if(md.residuals){
+   const r=md.residuals;
+   container.append(el('h3',null,'Transition residuals (measured)'));
+   container.append(el('p',null,'Max joint (segment) error '+fmt(r.max_joint_error_m,4)+' m · min ground clearance '+(r.min_ground_clearance_m!==undefined&&r.min_ground_clearance_m!==null?fmt(r.min_ground_clearance_m,4)+' m':'not declared')+' · final ground clearance '+(r.final_ground_clearance_m!==undefined&&r.final_ground_clearance_m!==null?fmt(r.final_ground_clearance_m,4)+' m':'not declared')+' · final speeds '+fmt(r.final_max_linear_speed_mps,4)+' m/s, '+fmt(r.final_max_angular_speed_radps,4)+' rad/s · replay error '+fmt(r.replay_max_translation_error_m,4)+' m, '+fmt(r.replay_max_rotation_error_rad,4)+' rad [measured]'));
+   const rDetails=el('details');rDetails.append(el('summary',null,'Residual boundaries ('+r.transitions.length+' of '+r.transitions_total+')'));
+   for(const t of r.transitions){
+    rDetails.append(el('p','occ','Boundary sample '+t.boundary_sample+' ('+t.from_ownership+' → '+t.to_ownership+'): pose '+fmt(t.pose_error_m,4)+' m · rotation '+fmt(t.rotation_error_rad,4)+' rad · velocity '+fmt(t.velocity_error_mps,4)+' m/s · joint '+fmt(t.joint_error_m,4)+' m'+(t.ground_clearance_m!==undefined&&t.ground_clearance_m!==null?' · ground clearance '+fmt(t.ground_clearance_m,4)+' m':' · ground: not declared')+' [measured]'));
+   }
+   container.append(rDetails);
+  }
+  if(md.ik_residual){
+   const ik=md.ik_residual;
+   container.append(el('p',null,'IK residual (measured by the producer): '+(ik.reached?'reached':'not reached')+' · distance '+fmt(ik.residual_distance_m,4)+' m'+(ik.causes.length?' · causes: '+ik.causes.join(', '):'')+'.'));
+  }
+ }
  const contactDetails=el('details');contactDetails.append(el('summary',null,'Contact sheet (bounded, synchronized views)'));
  contactDetails.append(el('p',null,'Synchronized views of the same montage frame: RGB from the shot camera · top view, a plan projection over the scope window (pier footprint in slate, subject disc in orange, camera cross in white, line of sight in yellow; +x to the right, camera side at the bottom) · actor mask (green = subject pixels seen, red = subject pixels covered, slate = pier, dark = background). The frame/time overlay — montage frame, local frame, world frame and seconds — is burned into every image, not only captioned.'));
+ if(md&&md.samples.length)contactDetails.append(el('p',null,'Motion overlay in the top view, aligned samples only: bone segments in pale green, collider proxies in pink, measured contact points in red. The RGB and actor-mask views carry no motion overlay.'));
  const grid=el('div','director-contact');
  if(!d.contact_sheet.length)grid.append(el('p',null,'No frames retained.'));
  for(const c of d.contact_sheet){
    const fig=el('figure');
-   fig.append(el('figcaption',null,c.shot+' · montage F'+c.montage_frame+' · local '+c.local_frame+' · world '+c.world_frame+' · '+fmt(c.montage_seconds)+' s · '+c.kind+' · '+fmt(c.visible_pct,1)+' % visible'+(c.reason?' · '+c.reason:'')+' · burned overlay “'+c.overlay+'”'));
+   fig.append(el('figcaption',null,c.shot+' · montage F'+c.montage_frame+' · local '+c.local_frame+' · world '+c.world_frame+' · '+fmt(c.montage_seconds)+' s · '+c.kind+' · '+fmt(c.visible_pct,1)+' % visible'+(c.reason?' · '+c.reason:'')+' · burned overlay “'+c.overlay+'”'+(c.motion_sample_index!==undefined&&c.motion_sample_index!==null?' · motion sample '+c.motion_sample_index+' in top view':' · no motion sample')));
    const row=el('div','director-sync');
    for(const [label,key] of [['RGB','image'],['TOP VIEW','top_view'],['ACTOR MASK','actor_mask']]){
      const cell=el('figure');const img=el('img');img.src=src(c[key]);img.alt=label+' in '+c.shot+' F'+c.montage_frame+' ('+c.overlay+')';

@@ -8,6 +8,14 @@
 use crate::film::{
     self, Clock, ContinuityRule, Film, FilmRules, FilmSubjectFrameObservation, Shot,
 };
+use crate::modules::transforms::Affine3;
+use crate::motion::bake::{DeterminismClass, MotionTrack, TrackSourceKind};
+use crate::motion::contact::{
+    Collider, ColliderKind, ContactOptions, PairState, find_contacts_with_context, ground_query,
+};
+use crate::motion::ik::{IkCause, IkSolution};
+use crate::motion::rig::{JointKind, Rig};
+use crate::motion::transition::{Ownership, ResidualReport};
 use crate::operation::OperationContext;
 use crate::planner::evidence::{
     ConstraintKind, EvidenceClock, EvidenceKey, EvidenceWindows, OccluderShare, ShotEvidence,
@@ -20,14 +28,15 @@ use crate::planner::{
     measure_view, render_fingerprint_for,
 };
 use crate::render;
-use crate::scene::{H, Layout, Surface, View, W};
+use crate::scene::{H, Layout, Meter, Surface, View, W};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use glam::Vec3;
 use jpeg_encoder::{ColorType, Encoder};
 
 use serde::Serialize;
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::io::Write;
 
@@ -865,11 +874,28 @@ pub const MAX_DIRECTOR_OCCLUSIONS: usize = 32;
 /// Maximum serialized Director View payload, in bytes. A report
 /// over the cap is refused before anything is published. Sized for
 /// the bounded worst case — two takes of 32 contact frames with
-/// three synchronized views each — as measured by the caps test
-/// (single-take payload at the caps: 2,511,778 bytes; two-take
-/// compare payload: 5,142,151 bytes); the bound stays structural
-/// (caps × views × takes), never film-length dependent.
+/// three synchronized views each — as measured by the caps tests
+/// (film-only single-take payload at the caps: 2,513,181 bytes;
+/// film-only two-take compare payload: 5,144,957 bytes; with
+/// SAI-092 motion diagnostics on both takes at the motion caps:
+/// 2,581,340 and 5,277,287 bytes respectively); the bound stays
+/// structural (caps × views × takes), never film-length dependent.
 pub const MAX_DIRECTOR_REPORT_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum retained motion-diagnostic samples in a Director View
+/// (SAI-092): contact-aligned samples first, then transition
+/// boundary samples, then the track endpoints. Structural, never
+/// film- or track-length dependent.
+pub const MAX_DIRECTOR_MOTION_SAMPLES: usize = 32;
+/// Maximum declared bones (or per-sample bone entries) retained
+/// from a supplied rig or track, mirroring the SAI-085 rig cap.
+pub const MAX_DIRECTOR_MOTION_BONES: usize = 64;
+/// Maximum collider templates retained from a supplied input.
+pub const MAX_DIRECTOR_MOTION_COLLIDERS: usize = 32;
+/// Maximum measured pair contacts retained per motion sample.
+pub const MAX_DIRECTOR_MOTION_PAIR_CONTACTS: usize = 16;
+/// Maximum transition residual records retained from a supplied
+/// residual report, mirroring the SAI-090 interval cap.
+pub const MAX_DIRECTOR_MOTION_RESIDUALS: usize = 64;
 
 // ---------------------------------------------------------------------
 // Synchronized views (SAI-079 AC1/AC2 remainder): for every retained
@@ -1093,6 +1119,21 @@ fn top_view_bounds(film: &Film, layout: Layout) -> [f64; 4] {
 /// the `W × H` canvas (centered letterbox), so one report shows
 /// every frame at the same scale.
 fn top_view_rgb(view: &View, bounds: [f64; 4]) -> Vec<u8> {
+    top_view_rgb_with_motion(view, bounds, None)
+}
+
+/// [`top_view_rgb`] with the SAI-092 motion overlay of one
+/// resolved sample drawn in plan: bone segments (pale green)
+/// between parent and child body origins, collider proxies
+/// (pink: sphere discs, capsule segments, box footprints) and
+/// measured contact points (red, white core). Positions outside
+/// the window clip at the canvas edge, as every other element;
+/// the motion scope declares when that happens.
+fn top_view_rgb_with_motion(
+    view: &View,
+    bounds: [f64; 4],
+    motion: Option<&MotionSampleDiagnostics>,
+) -> Vec<u8> {
     const BG: [u8; 3] = [18, 26, 32];
     const PIER: [u8; 3] = [96, 120, 136];
     const PIER_EDGE: [u8; 3] = [150, 175, 190];
@@ -1100,6 +1141,9 @@ fn top_view_rgb(view: &View, bounds: [f64; 4]) -> Vec<u8> {
     const SUBJECT_CORE: [u8; 3] = [255, 240, 220];
     const LOS: [u8; 3] = [255, 214, 120];
     const EYE: [u8; 3] = [245, 245, 245];
+    const MOTION_BONE: [u8; 3] = [150, 255, 170];
+    const MOTION_COLLIDER: [u8; 3] = [255, 110, 205];
+    const MOTION_CONTACT: [u8; 3] = [255, 64, 54];
     let layout = view.layout();
     let [x_min, x_max, z_min, z_max] = bounds;
     let scale = ((W as f64) / (x_max - x_min)).min((H as f64) / (z_max - z_min));
@@ -1151,6 +1195,98 @@ fn top_view_rgb(view: &View, bounds: [f64; 4]) -> Vec<u8> {
                     y,
                     if core { SUBJECT_CORE } else { SUBJECT },
                 );
+            }
+        }
+    }
+    // SAI-092 motion overlay of the aligned resolved sample, in
+    // plan: bones, collider proxies and measured contact points.
+    if let Some(sample) = motion {
+        let draw_segment = |buf: &mut Vec<u8>, a: [f32; 3], b: [f32; 3], color: [u8; 3]| {
+            let (ax, ay) = at(f64::from(a[0]), f64::from(a[2]));
+            let (bx, by) = at(f64::from(b[0]), f64::from(b[2]));
+            let steps = ((bx - ax).abs()).max((by - ay).abs()).max(1);
+            for i in 0..=steps {
+                let x = ax + (bx - ax) * i / steps;
+                let y = ay + (by - ay) * i / steps;
+                put_px(buf, W, H, x, y, color);
+                put_px(buf, W, H, x + 1, y, color);
+            }
+        };
+        let by_id: HashMap<&str, [f32; 3]> = sample
+            .bones
+            .iter()
+            .map(|b| (b.id.as_str(), b.translation_m))
+            .collect();
+        for bone in &sample.bones {
+            if let Some(parent) = &bone.parent
+                && let Some(parent_pos) = by_id.get(parent.as_str())
+            {
+                draw_segment(&mut buf, *parent_pos, bone.translation_m, MOTION_BONE);
+            }
+        }
+        // Contact points first, collider outlines after: a
+        // contact block centered on a small proxy would
+        // otherwise paint over its whole outline.
+        let contact_point = |buf: &mut Vec<u8>, x_m: f32, z_m: f32| {
+            let (cx, cy) = at(f64::from(x_m), f64::from(z_m));
+            for dy in -2..=2 {
+                for dx in -2..=2 {
+                    put_px(buf, W, H, cx + dx, cy + dy, MOTION_CONTACT);
+                }
+            }
+            put_px(buf, W, H, cx, cy, EYE);
+        };
+        for ground in &sample.ground_contacts {
+            contact_point(&mut buf, ground.point_m[0], ground.point_m[2]);
+        }
+        for pair in &sample.pair_contacts {
+            contact_point(
+                &mut buf,
+                (pair.point_a_m[0] + pair.point_b_m[0]) * 0.5,
+                (pair.point_a_m[2] + pair.point_b_m[2]) * 0.5,
+            );
+        }
+        for collider in &sample.colliders {
+            if let Some([a, b]) = collider.segment_m {
+                draw_segment(&mut buf, a, b, MOTION_COLLIDER);
+            }
+            if let Some(corners) = &collider.plan_corners_m {
+                for pair in corners.windows(2) {
+                    draw_segment(
+                        &mut buf,
+                        [pair[0][0], 0.0, pair[0][1]],
+                        [pair[1][0], 0.0, pair[1][1]],
+                        MOTION_COLLIDER,
+                    );
+                }
+                if let (Some(first), Some(last)) = (corners.first(), corners.last())
+                    && corners.len() > 2
+                {
+                    draw_segment(
+                        &mut buf,
+                        [last[0], 0.0, last[1]],
+                        [first[0], 0.0, first[1]],
+                        MOTION_COLLIDER,
+                    );
+                }
+            }
+            if let Some(radius) = collider.radius_m {
+                let (cx, cy) = at(
+                    f64::from(collider.center_m[0]),
+                    f64::from(collider.center_m[2]),
+                );
+                let r = f64::from(radius) * scale;
+                let ri = r.ceil() as i32;
+                for y in cy - ri..=cy + ri {
+                    for x in cx - ri..=cx + ri {
+                        let d2 =
+                            (x - cx) as f64 * (x - cx) as f64 + (y - cy) as f64 * (y - cy) as f64;
+                        let edge = (d2 - r * r).abs() <= r.max(1.0) * 1.5;
+                        if edge {
+                            put_px(&mut buf, W, H, x, y, MOTION_COLLIDER);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1229,6 +1365,14 @@ pub struct ContactFrame {
     /// seconds, followed by the view label (`RGB`, `TOP` or
     /// `MASK`) in each image.
     pub overlay: String,
+    /// SAI-092: track sample index aligned with this frame's
+    /// world frame (`world_frame − track.world_origin`, when
+    /// the track holds that world frame and the sample was
+    /// retained), whose bones, collider proxies and measured
+    /// contact points are drawn in the top view. `null` means
+    /// no motion sample covers this frame; nothing is drawn
+    /// instead of fabricating one.
+    pub motion_sample_index: Option<u64>,
 }
 
 /// Declared subjects of one shot, as the Director View shows them:
@@ -1303,6 +1447,456 @@ pub struct DirectorScope {
     pub notes: Vec<&'static str>,
 }
 
+/// Provenance label of a value measured by a SAI-087/089/090
+/// query or read from a sealed track sample. Never used for
+/// the center of mass, which is always [`MOTION_ESTIMATED`].
+pub const MOTION_MEASURED: &str = "measured";
+/// Provenance label of a computed estimate (SAI-092 center of
+/// mass). An estimate is never relabelled as a measurement.
+pub const MOTION_ESTIMATED: &str = "estimated";
+/// Provenance label of caller-declared data (track header,
+/// rig bones and joint limits) shown verbatim, not measured.
+pub const MOTION_DECLARED: &str = "declared";
+/// Method of the estimated center of mass: caller-supplied
+/// masses (kg, per body id) weighted over the resolved track
+/// body origins of the sample. `MotionTrack` samples carry
+/// no mass or density surface, so the masses are the
+/// caller's declared input, named here rather than assumed.
+pub const MOTION_COM_METHOD: &str = "mass_weighted_track_body_origins_caller_masses";
+
+/// One resolved collider proxy bound rigidly to a track body,
+/// consumed by the SAI-092 motion diagnostics. The template
+/// collider is placed as the proxy at the body's pose in
+/// track sample 0; for every later retained sample the lab
+/// applies the body's rigid delta between its sample-0 and
+/// sample-n resolved affines (pure reading of stored
+/// samples, never a physics or FK step) and measures the
+/// placed proxies with SAI-087 queries.
+#[derive(Clone, Debug)]
+pub struct MotionColliderTemplate {
+    /// Track body this proxy follows rigidly.
+    pub body: String,
+    /// Proxy as placed at that body's sample-0 pose.
+    pub collider: Collider,
+}
+
+impl MotionColliderTemplate {
+    /// Binds `collider` (placed at `body`'s sample-0 pose) to
+    /// `body`.
+    pub fn new(body: impl Into<String>, collider: Collider) -> Self {
+        Self {
+            body: body.into(),
+            collider,
+        }
+    }
+}
+
+/// Resolved inputs of the SAI-092 motion diagnostics, all
+/// borrowed: the lab steps no physics and evaluates no FK
+/// beyond reading these resolved values. Every field is
+/// optional; an absent producer is declared `not_run` in the
+/// sheet semantics, never replaced by fabricated data.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MotionDiagnosticsInput<'a> {
+    /// Sealed SAI-089 track to read samples from.
+    pub track: Option<&'a MotionTrack>,
+    /// SAI-085 rig whose declared bones and joint limits are
+    /// shown, and against whose rest segment lengths the
+    /// resolved joint anchors are measured.
+    pub rig: Option<&'a Rig>,
+    /// Collider proxies placed at their body's sample-0 pose.
+    pub collider_templates: &'a [MotionColliderTemplate],
+    /// SAI-090 residual report, shown verbatim.
+    pub residuals: Option<&'a ResidualReport>,
+    /// One SAI-086 IK solution, shown as its FK-measured
+    /// residual summary.
+    pub ik: Option<&'a IkSolution>,
+    /// Ground plane height in meters for measured ground
+    /// contact, when declared.
+    pub ground_y_m: Option<f32>,
+    /// Caller-supplied body masses in kilograms, by track
+    /// body id, for the estimated center of mass.
+    pub mass_weights_kg: &'a [(String, f32)],
+}
+
+/// The three clocks of the motion diagnostics, kept distinct
+/// (SAI-076 discipline): the film's montage clock, the world
+/// clock the shots declare, and the track's simulation
+/// sample clock when a track was supplied.
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionClocks {
+    /// Montage frames of the film (`film.frames()`), numbered
+    /// from 0.
+    pub montage_frames: u32,
+    /// First world frame declared by any shot.
+    pub world_frame_min: u32,
+    /// End (exclusive) of the last world interval declared
+    /// by any shot.
+    pub world_frame_max_exclusive: u32,
+    /// Simulation sample clock of the supplied track,
+    /// absent when no track was supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub simulation: Option<MotionSimulationClock>,
+}
+
+/// Simulation clock and publication stamp of a supplied
+/// SAI-089 track, read from its sealed header (`declared`).
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionSimulationClock {
+    /// Sample timestep, seconds (sample `i` at `i × dt_secs`).
+    pub dt_secs: f32,
+    /// World frame of sample 0: stored samples answer world
+    /// frames `[world_origin, world_origin + sample_count)`.
+    pub world_origin: u32,
+    /// Stored samples count.
+    pub sample_count: u64,
+    /// Steps taken to bake the track (`sample_count − 1`).
+    pub steps_taken: u64,
+    /// Last stored track time, seconds.
+    pub duration_seconds: f64,
+    /// How the samples were resolved: `physics` or
+    /// `directed`.
+    pub source_kind: &'static str,
+    /// Solver/evaluator stamp of the track header.
+    pub solver_version: String,
+    /// Source revision stamp of the track header
+    /// (provenance only).
+    pub source_revision: String,
+    /// Reuse key over the physical bake inputs.
+    pub input_digest: String,
+    /// Seal over header and samples.
+    pub content_digest: String,
+    /// Recorded determinism class name.
+    pub determinism_class: &'static str,
+    /// Cross-platform comparison tolerance, meters.
+    pub cross_platform_tolerance_m: f32,
+    /// Declared track units.
+    pub units: String,
+    /// Body identifiers in stored order.
+    pub body_ids: Vec<String>,
+    /// SAI-075 clip fingerprint, when the source is directed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directed_clip_fingerprint: Option<String>,
+    /// Provenance of this block: the sealed header verbatim.
+    pub provenance: &'static str,
+}
+
+/// One bone declared by the supplied rig (`declared`).
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionBoneInfo {
+    pub id: String,
+    pub instance: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Rest origin offset in the parent frame, meters.
+    pub rest_translation_m: [f32; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+}
+
+/// One joint limit declared by the supplied rig (`declared`).
+/// Pose values are not stored in a `MotionTrack`, so whether
+/// a sample respects these limits is declared `not_run` in
+/// the scope instead of being re-derived here.
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionJointLimit {
+    pub joint: String,
+    pub parent_bone: String,
+    pub child_bone: String,
+    /// `fixed`, `revolute`, `spherical` or `prismatic`.
+    pub kind: &'static str,
+    /// Declared axis (revolute/prismatic) or twist axis
+    /// (spherical) in the parent frame, when the kind has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axis: Option<[f32; 3]>,
+    /// Revolute angle or prismatic displacement minimum.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f32>,
+    /// Revolute angle or prismatic displacement maximum.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f32>,
+    /// Spherical maximum swing magnitude, radians.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swing_max: Option<f32>,
+    /// Spherical signed twist minimum, radians.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub twist_min: Option<f32>,
+    /// Spherical signed twist maximum, radians.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub twist_max: Option<f32>,
+}
+
+/// One bone in one retained resolved sample (`measured` from
+/// the stored sample). The segment error compares the
+/// resolved joint-anchor distance with the rig's rest
+/// segment length; it is absent for roots and whenever no
+/// rig was supplied.
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionBoneSample {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// World translation of the bone frame, meters.
+    pub translation_m: [f32; 3],
+    /// World rotation quaternion `[x, y, z, w]`.
+    pub rotation_xyzw: [f32; 4],
+    /// `|measured anchor distance − rest segment length|`,
+    /// meters, measured on the resolved affines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segment_error_m: Option<f32>,
+    pub provenance: &'static str,
+}
+
+/// One collider proxy as placed in one retained sample by
+/// the rigid delta of its template body (`declared` shape,
+/// placed from resolved affines). Heights included here do
+/// not enter the plan overlay beyond the footprint.
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionColliderSample {
+    pub id: String,
+    pub body: String,
+    /// `sphere`, `capsule` or `box`.
+    pub kind: &'static str,
+    /// Proxy center (capsule: segment midpoint), meters.
+    pub center_m: [f32; 3],
+    /// Sphere/capsule radius, meters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radius_m: Option<f32>,
+    /// Capsule segment endpoints, meters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segment_m: Option<[[f32; 3]; 2]>,
+    /// Box footprint corners in plan `[x, z]`, meters, in
+    /// corner order around the center.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_corners_m: Option<Vec<[f32; 2]>>,
+}
+
+/// One measured pair contact of a retained sample (SAI-087
+/// batch query over the placed proxies, same-actor pairs
+/// filtered as in [`ContactOptions::default`]).
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionPairContact {
+    pub a: String,
+    pub b: String,
+    /// `separated`, `touching` or `penetrating`.
+    pub state: &'static str,
+    /// Signed distance, meters (negative = penetration).
+    pub distance_m: f32,
+    /// Unit normal from `a` toward `b`, world space.
+    pub normal: [f32; 3],
+    pub point_a_m: [f32; 3],
+    pub point_b_m: [f32; 3],
+    pub provenance: &'static str,
+}
+
+/// One measured ground contact of a retained sample (SAI-087
+/// ground query of the placed proxy against the declared
+/// ground plane).
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionGroundContact {
+    pub collider: String,
+    pub body: String,
+    /// Lowest point minus ground height, meters (negative =
+    /// below ground).
+    pub clearance_m: f32,
+    /// Lowest point in world space, meters.
+    pub point_m: [f32; 3],
+    pub penetrating: bool,
+    pub provenance: &'static str,
+}
+
+/// Estimated center of mass of one retained sample. Always
+/// labelled `estimated` with its method named; it is never
+/// reported as measured contact or as a track quantity.
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionCenterOfMass {
+    pub position_m: [f32; 3],
+    /// Sum of the caller-supplied masses that entered, kg.
+    pub total_mass_kg: f32,
+    /// Bodies with a supplied mass present in the sample.
+    pub bodies_included: Vec<String>,
+    pub provenance: &'static str,
+    pub method: &'static str,
+}
+
+/// Diagnostics of one retained track sample, resolved by
+/// pure reading of the stored sample plus SAI-087 queries
+/// over the placed proxies.
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionSampleDiagnostics {
+    /// Track sample index.
+    pub sample_index: u64,
+    /// World frame this sample answers
+    /// (`world_origin + sample_index`).
+    pub world_frame: u32,
+    /// Stored track time of the sample, seconds.
+    pub track_seconds: f64,
+    pub bones: Vec<MotionBoneSample>,
+    pub colliders: Vec<MotionColliderSample>,
+    pub pair_contacts: Vec<MotionPairContact>,
+    /// Ground measurements, present only when a ground plane
+    /// was declared; empty otherwise (see scope notes).
+    pub ground_contacts: Vec<MotionGroundContact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_center_of_mass: Option<MotionCenterOfMass>,
+}
+
+/// One dropped velocity of a SAI-090 boundary residual,
+/// verbatim from the producer report.
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionDroppedVelocity {
+    pub body: String,
+    pub linear_velocity_mps: [f32; 3],
+    pub angular_velocity_radps: [f32; 3],
+}
+
+/// One SAI-090 boundary residual, verbatim from the producer
+/// report (`measured` while resolving the transition).
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionTransitionResidual {
+    pub from_interval: usize,
+    pub to_interval: usize,
+    pub from_ownership: &'static str,
+    pub to_ownership: &'static str,
+    pub boundary_sample: u64,
+    pub pose_error_m: f32,
+    pub rotation_error_rad: f32,
+    pub velocity_error_mps: f32,
+    pub angular_velocity_error_radps: f32,
+    pub transferred_max_linear_speed_mps: f32,
+    pub transferred_max_angular_speed_radps: f32,
+    pub dropped: Vec<MotionDroppedVelocity>,
+    pub joint_error_m: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ground_clearance_m: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ground_penetration_m: Option<f32>,
+}
+
+/// Whole-track SAI-090 residuals of a supplied report,
+/// verbatim (`measured`).
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionResidualSummary {
+    pub max_joint_error_m: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_ground_clearance_m: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub final_ground_clearance_m: Option<f32>,
+    pub final_max_linear_speed_mps: f32,
+    pub final_max_angular_speed_radps: f32,
+    pub replay_max_translation_error_m: f32,
+    pub replay_max_rotation_error_rad: f32,
+    /// Boundary records retained under the cap, in order.
+    pub transitions: Vec<MotionTransitionResidual>,
+    /// Boundary records in the producer report.
+    pub transitions_total: usize,
+    pub transitions_truncated: bool,
+    pub provenance: &'static str,
+}
+
+/// FK-measured residual summary of one supplied SAI-086 IK
+/// solution, verbatim numbers (`measured` by the producer).
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionIkResidual {
+    pub reached: bool,
+    pub residual_distance_m: f32,
+    pub residual_m: [f32; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orientation_residual_rad: Option<f32>,
+    /// Cause names in encounter order (`too_far`,
+    /// `joint_limit`, `swing_limit`, …).
+    pub causes: Vec<&'static str>,
+    pub provenance: &'static str,
+}
+
+/// First retained sample exhibiting a measured failure:
+/// ground penetration, pair penetration, or a joint segment
+/// error beyond the track's declared cross-platform
+/// tolerance. Scoped to the retained samples, which the
+/// scope enumerates; it is not a whole-track scan claim.
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionFirstFailure {
+    pub sample_index: u64,
+    pub world_frame: u32,
+    /// `ground_penetration`, `pair_penetration` or
+    /// `joint_segment_error`.
+    pub kind: &'static str,
+    pub detail: String,
+}
+
+/// Evidence scope of the motion diagnostics: which frames
+/// and bodies they actually cover, and what was truncated
+/// by the caps. Absences are declared here and in `notes`,
+/// never papered over.
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionDiagnosticsScope {
+    /// Retained track sample indices, in order.
+    pub retained_sample_indices: Vec<u64>,
+    /// Retained world frames, aligned with the indices.
+    pub retained_world_frames: Vec<u32>,
+    /// Distinct candidate samples before the cap.
+    pub sample_candidates: u32,
+    pub samples_truncated: bool,
+    /// Bodies declared by the track header (or, without a
+    /// track, the rig bones declared).
+    pub bodies_covered: Vec<String>,
+    /// First retained world frame, when any sample retained.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub covered_world_frame_min: Option<u32>,
+    /// Last retained world frame, when any sample retained.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub covered_world_frame_max: Option<u32>,
+    /// Declared bones retained from the rig.
+    pub bones_declared: usize,
+    pub bones_truncated: bool,
+    /// Declared joints retained from the rig.
+    pub joints_declared: usize,
+    /// Collider templates retained.
+    pub colliders_declared: usize,
+    pub colliders_truncated: bool,
+    /// Templates skipped: duplicate collider id, or a body
+    /// the track does not hold at sample 0.
+    pub collider_templates_skipped: usize,
+    /// Whether per-sample joint-limit compliance was
+    /// measured: always `not_run` here, because pose values
+    /// are not stored in a track; declared limits are shown
+    /// verbatim beside this status.
+    pub joint_limit_status: &'static str,
+}
+
+/// SAI-092 motion diagnostics of one Director View: bones,
+/// joint limits, collider proxies, measured contacts,
+/// residuals and the estimated center of mass, resolved
+/// from the supplied producers. With no producer supplied
+/// the block is present and `not_run`, so an absent track
+/// reads as absent in the payload itself.
+#[derive(Clone, Debug, Serialize)]
+pub struct MotionDiagnostics {
+    /// `measured` (track read), `partial` (declared inputs
+    /// only, no track) or `not_run` (nothing supplied).
+    pub status: &'static str,
+    /// Machine-readable scope notes, in stable order.
+    pub notes: Vec<&'static str>,
+    pub clocks: MotionClocks,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bones: Option<Vec<MotionBoneInfo>>,
+    /// Present (possibly empty) whenever a rig was supplied;
+    /// absent only when no rig was supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint_limits: Option<Vec<MotionJointLimit>>,
+    /// Retained sample diagnostics, sample order.
+    pub samples: Vec<MotionSampleDiagnostics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_motion_failure: Option<MotionFirstFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub residuals: Option<MotionResidualSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ik_residual: Option<MotionIkResidual>,
+    pub scope: MotionDiagnosticsScope,
+}
+
 /// Compact visual evidence for one film revision (SAI-079).
 #[derive(Clone, Debug, Serialize)]
 pub struct DirectorReport {
@@ -1331,6 +1925,11 @@ pub struct DirectorReport {
     pub occlusions: Vec<OcclusionExplanation>,
     /// Bounded contact sheet, frame order.
     pub contact_sheet: Vec<ContactFrame>,
+    /// SAI-092 motion diagnostics. Always present: with no
+    /// producer supplied it declares `not_run` instead of
+    /// being absent, so the film-only sheet stays honest
+    /// about the coverage it does not have.
+    pub motion_diagnostics: MotionDiagnostics,
     pub scope: DirectorScope,
     pub build: BuildProvenance,
 }
@@ -1362,6 +1961,799 @@ fn effective_constraints(declared: &[ConstraintKind]) -> Vec<String> {
     }
 }
 
+fn ownership_name(ownership: Ownership) -> &'static str {
+    match ownership {
+        Ownership::Kinematic => "kinematic",
+        Ownership::Dynamic => "dynamic",
+    }
+}
+
+fn pair_state_name(state: PairState) -> &'static str {
+    match state {
+        PairState::Separated => "separated",
+        PairState::Touching => "touching",
+        PairState::Penetrating => "penetrating",
+    }
+}
+
+fn ik_cause_name(cause: &IkCause) -> &'static str {
+    match cause {
+        IkCause::TooFar => "too_far",
+        IkCause::TooClose => "too_close",
+        IkCause::OutOfPlane => "out_of_plane",
+        IkCause::SingularTarget => "singular_target",
+        IkCause::JointLimit { .. } => "joint_limit",
+        IkCause::SwingLimit { .. } => "swing_limit",
+        IkCause::TwistLimit { .. } => "twist_limit",
+        IkCause::OrientationUnmet => "orientation_unmet",
+        IkCause::TargetConflict { .. } => "target_conflict",
+        IkCause::ResidualAboveTolerance => "residual_above_tolerance",
+    }
+}
+
+/// Declared bones and joint limits of a supplied rig,
+/// verbatim and capped. Producers stay SAI-085; this only
+/// reads their public fields.
+fn declared_rig_view(rig: &Rig) -> (Vec<MotionBoneInfo>, Vec<MotionJointLimit>, bool) {
+    let bones: Vec<MotionBoneInfo> = rig
+        .bones
+        .iter()
+        .take(MAX_DIRECTOR_MOTION_BONES)
+        .map(|b| MotionBoneInfo {
+            id: b.id.as_str().to_string(),
+            instance: b.instance.clone(),
+            parent: b.parent.as_ref().map(|p| p.as_str().to_string()),
+            rest_translation_m: [
+                b.rest_translation[0].0,
+                b.rest_translation[1].0,
+                b.rest_translation[2].0,
+            ],
+            actor: b.actor.clone(),
+            part: b.part.clone(),
+        })
+        .collect();
+    let bones_truncated = rig.bones.len() > MAX_DIRECTOR_MOTION_BONES;
+    let joint_limits: Vec<MotionJointLimit> = rig
+        .joints
+        .iter()
+        .take(MAX_DIRECTOR_MOTION_BONES)
+        .map(|j| {
+            let (kind, axis, min, max, swing_max, twist_min, twist_max) = match &j.kind {
+                JointKind::Fixed => ("fixed", None, None, None, None, None, None),
+                JointKind::Revolute { axis, min, max } => (
+                    "revolute",
+                    Some(*axis),
+                    Some(min.0),
+                    Some(max.0),
+                    None,
+                    None,
+                    None,
+                ),
+                JointKind::Spherical {
+                    twist_axis,
+                    swing_max,
+                    twist_min,
+                    twist_max,
+                } => (
+                    "spherical",
+                    Some(*twist_axis),
+                    None,
+                    None,
+                    Some(swing_max.0),
+                    Some(twist_min.0),
+                    Some(twist_max.0),
+                ),
+                JointKind::Prismatic { axis, min, max } => (
+                    "prismatic",
+                    Some(*axis),
+                    Some(min.0),
+                    Some(max.0),
+                    None,
+                    None,
+                    None,
+                ),
+            };
+            MotionJointLimit {
+                joint: j.id.as_str().to_string(),
+                parent_bone: j.parent_bone.as_str().to_string(),
+                child_bone: j.child_bone.as_str().to_string(),
+                kind,
+                axis,
+                min,
+                max,
+                swing_max,
+                twist_min,
+                twist_max,
+            }
+        })
+        .collect();
+    (bones, joint_limits, bones_truncated)
+}
+
+fn residual_summary(report: &ResidualReport) -> MotionResidualSummary {
+    let transitions_total = report.transitions.len();
+    MotionResidualSummary {
+        max_joint_error_m: report.max_joint_error_m,
+        min_ground_clearance_m: report.min_ground_clearance_m,
+        final_ground_clearance_m: report.final_ground_clearance_m,
+        final_max_linear_speed_mps: report.final_max_linear_speed_mps,
+        final_max_angular_speed_radps: report.final_max_angular_speed_radps,
+        replay_max_translation_error_m: report.replay_max_translation_error_m,
+        replay_max_rotation_error_rad: report.replay_max_rotation_error_rad,
+        transitions: report
+            .transitions
+            .iter()
+            .take(MAX_DIRECTOR_MOTION_RESIDUALS)
+            .map(|t| MotionTransitionResidual {
+                from_interval: t.from_interval,
+                to_interval: t.to_interval,
+                from_ownership: ownership_name(t.from_ownership),
+                to_ownership: ownership_name(t.to_ownership),
+                boundary_sample: t.boundary_sample,
+                pose_error_m: t.pose_error_m,
+                rotation_error_rad: t.rotation_error_rad,
+                velocity_error_mps: t.velocity_error_mps,
+                angular_velocity_error_radps: t.angular_velocity_error_radps,
+                transferred_max_linear_speed_mps: t.transferred_max_linear_speed_mps,
+                transferred_max_angular_speed_radps: t.transferred_max_angular_speed_radps,
+                dropped: t
+                    .dropped
+                    .iter()
+                    .map(|d| MotionDroppedVelocity {
+                        body: d.body.clone(),
+                        linear_velocity_mps: d.linear_velocity,
+                        angular_velocity_radps: d.angular_velocity,
+                    })
+                    .collect(),
+                joint_error_m: t.joint_error_m,
+                ground_clearance_m: t.ground_clearance_m,
+                ground_penetration_m: t.ground_penetration_m,
+            })
+            .collect(),
+        transitions_total,
+        transitions_truncated: transitions_total > MAX_DIRECTOR_MOTION_RESIDUALS,
+        provenance: MOTION_MEASURED,
+    }
+}
+
+/// Rigid delta carrying a template placed at sample 0 to a
+/// later resolved pose: `sample ∘ sample0⁻¹` over rotation
+/// affines (track affines are rotation-only by construction).
+fn rigid_delta(sample0: &Affine3, sample: &Affine3) -> Affine3 {
+    let linear = sample.linear * sample0.linear.transpose();
+    Affine3 {
+        linear,
+        translation: sample.translation - linear * sample0.translation,
+    }
+}
+
+fn place_collider(template: &Collider, delta: &Affine3) -> Collider {
+    let kind = match &template.kind {
+        ColliderKind::Sphere { center, radius } => ColliderKind::Sphere {
+            center: delta.apply_point(*center),
+            radius: *radius,
+        },
+        ColliderKind::Capsule {
+            seg_a,
+            seg_b,
+            radius,
+        } => ColliderKind::Capsule {
+            seg_a: delta.apply_point(*seg_a),
+            seg_b: delta.apply_point(*seg_b),
+            radius: *radius,
+        },
+        ColliderKind::Box {
+            center,
+            rotation,
+            half_extents,
+        } => ColliderKind::Box {
+            center: delta.apply_point(*center),
+            rotation: delta.linear * *rotation,
+            half_extents: *half_extents,
+        },
+    };
+    Collider {
+        id: template.id.clone(),
+        actor: template.actor.clone(),
+        part: template.part.clone(),
+        kind,
+    }
+}
+
+fn collider_sample(placed: &Collider, body: &str) -> MotionColliderSample {
+    let (kind, center_m, radius_m, segment_m, plan_corners_m) = match &placed.kind {
+        ColliderKind::Sphere { center, radius } => {
+            ("sphere", center.to_array(), Some(radius.0), None, None)
+        }
+        ColliderKind::Capsule {
+            seg_a,
+            seg_b,
+            radius,
+        } => (
+            "capsule",
+            ((*seg_a + *seg_b) * 0.5).to_array(),
+            Some(radius.0),
+            Some([seg_a.to_array(), seg_b.to_array()]),
+            None,
+        ),
+        ColliderKind::Box {
+            center,
+            rotation,
+            half_extents,
+        } => {
+            let col0 = rotation.col(0);
+            let col2 = rotation.col(2);
+            let corners = [(1.0f32, 1.0f32), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)]
+                .iter()
+                .map(|(sx, sz)| {
+                    let p = *center + col0 * (sx * half_extents.x) + col2 * (sz * half_extents.z);
+                    [p.x, p.z]
+                })
+                .collect();
+            ("box", center.to_array(), None, None, Some(corners))
+        }
+    };
+    MotionColliderSample {
+        id: placed.id.as_str().to_string(),
+        body: body.to_string(),
+        kind,
+        center_m,
+        radius_m,
+        segment_m,
+        plan_corners_m,
+    }
+}
+
+/// Internal resolution of the motion diagnostics: the
+/// payload block plus the retained samples by index (for
+/// the top-view overlay) and the world-frame alignment.
+struct MotionResolution {
+    diagnostics: MotionDiagnostics,
+    retained: BTreeMap<u64, MotionSampleDiagnostics>,
+    aligned_by_world: HashMap<u32, u64>,
+}
+
+/// Resolves the SAI-092 diagnostics from the supplied
+/// producers. Pure reading of the sealed track plus SAI-087
+/// queries over rigidly placed template proxies (charged to
+/// `ctx`); absent producers become declared absences.
+fn resolve_motion_diagnostics(
+    film: &Film,
+    input: &MotionDiagnosticsInput<'_>,
+    contact_world_frames: &[u32],
+    top_bounds: [f64; 4],
+    ctx: &OperationContext,
+) -> Result<MotionResolution, Box<dyn Error>> {
+    let track = input.track;
+    if let Some(track) = track {
+        track.validate()?;
+    }
+    if let Some(rig) = input.rig {
+        rig.validate()?;
+    }
+    let (bones_declared, joint_limits_opt, bones_truncated) = match input.rig {
+        Some(rig) => {
+            let (bones, limits, truncated) = declared_rig_view(rig);
+            (Some(bones), Some(limits), truncated)
+        }
+        None => (None, None, false),
+    };
+    let joints_declared = joint_limits_opt.as_ref().map_or(0, Vec::len);
+
+    // Templates: canonical (body, id) order, deduplicated by
+    // collider id, capped, and — with a track — restricted to
+    // bodies the track holds at sample 0.
+    let mut sorted_templates: Vec<&MotionColliderTemplate> =
+        input.collider_templates.iter().collect();
+    sorted_templates.sort_by(|a, b| {
+        a.body
+            .cmp(&b.body)
+            .then_with(|| a.collider.id.as_str().cmp(b.collider.id.as_str()))
+    });
+    let mut templates: Vec<MotionColliderTemplate> = Vec::new();
+    let mut seen_ids: BTreeSet<String> = BTreeSet::new();
+    let mut templates_skipped = 0usize;
+    let mut colliders_truncated = false;
+    for template in sorted_templates {
+        if !seen_ids.insert(template.collider.id.as_str().to_string()) {
+            templates_skipped += 1;
+            continue;
+        }
+        if templates.len() >= MAX_DIRECTOR_MOTION_COLLIDERS {
+            colliders_truncated = true;
+            templates_skipped += 1;
+            continue;
+        }
+        templates.push(template.clone());
+    }
+    let mut affine0_by_body: BTreeMap<String, Affine3> = BTreeMap::new();
+    if let Some(track) = track {
+        let sample0 = track.sample_exact(0)?;
+        for body in &sample0.bodies {
+            if let Some(affine) = sample0.affine_of(body.body.as_str()) {
+                affine0_by_body.insert(body.body.as_str().to_string(), affine);
+            }
+        }
+        let before = templates.len();
+        templates.retain(|t| affine0_by_body.contains_key(&t.body));
+        templates_skipped += before - templates.len();
+    }
+
+    let weights: BTreeMap<String, f32> = input
+        .mass_weights_kg
+        .iter()
+        .map(|(body, mass)| (body.clone(), *mass))
+        .collect();
+    let ground_y = input.ground_y_m.filter(|y| y.is_finite());
+    let ground_invalid = input.ground_y_m.is_some() && ground_y.is_none();
+
+    // Retained sample plan: contact-aligned first, then
+    // residual boundaries, then the track endpoints.
+    let mut plan: BTreeMap<u64, u8> = BTreeMap::new();
+    let mut aligned_by_world: HashMap<u32, u64> = HashMap::new();
+    if let Some(track) = track {
+        let origin = u64::from(track.header.world_origin);
+        let count = track.header.sample_count;
+        let offer = |plan: &mut BTreeMap<u64, u8>, index: u64, priority: u8| {
+            let entry = plan.entry(index).or_insert(priority);
+            if priority < *entry {
+                *entry = priority;
+            }
+        };
+        for world in contact_world_frames {
+            if let Some(index) = u64::from(*world).checked_sub(origin)
+                && index < count
+            {
+                aligned_by_world.insert(*world, index);
+                offer(&mut plan, index, 0);
+            }
+        }
+        if let Some(residuals) = input.residuals {
+            for transition in &residuals.transitions {
+                if transition.boundary_sample < count {
+                    offer(&mut plan, transition.boundary_sample, 1);
+                }
+            }
+        }
+        if count > 0 {
+            offer(&mut plan, 0, 2);
+            offer(&mut plan, count - 1, 2);
+        }
+    }
+    let sample_candidates = plan.len() as u32;
+    let mut ranked: Vec<(u8, u64)> = plan
+        .iter()
+        .map(|(index, priority)| (*priority, *index))
+        .collect();
+    ranked.sort();
+    let samples_truncated = ranked.len() > MAX_DIRECTOR_MOTION_SAMPLES;
+    ranked.truncate(MAX_DIRECTOR_MOTION_SAMPLES);
+    let retained_indices: Vec<u64> = ranked.iter().map(|(_, index)| *index).collect();
+
+    let rig_bones: BTreeMap<String, &crate::motion::rig::Bone> =
+        input.rig.map_or_else(BTreeMap::new, |rig| {
+            rig.bones
+                .iter()
+                .map(|b| (b.id.as_str().to_string(), b))
+                .collect()
+        });
+    let mut retained: BTreeMap<u64, MotionSampleDiagnostics> = BTreeMap::new();
+    let mut pairs_truncated_any = false;
+    let mut com_seen = false;
+    let mut sample_bones_truncated = false;
+    if let Some(track) = track {
+        for index in &retained_indices {
+            let resolved = track.sample_exact(*index)?;
+            // Bones: rig bones present in the sample, or every
+            // stored body when no rig was supplied.
+            let mut bones: Vec<MotionBoneSample> = Vec::new();
+            if let Some(rig) = input.rig {
+                for bone in rig.bones.iter().take(MAX_DIRECTOR_MOTION_BONES) {
+                    let Some(body) = resolved.body(bone.id.as_str()) else {
+                        continue;
+                    };
+                    let segment_error_m = match &bone.parent {
+                        None => None,
+                        Some(parent_id) => {
+                            let parent_bone = rig_bones.get(parent_id.as_str());
+                            let child_affine = resolved.affine_of(bone.id.as_str());
+                            let parent_affine = resolved.affine_of(parent_id.as_str());
+                            match (
+                                parent_bone,
+                                child_affine,
+                                parent_affine,
+                                rig.segment_length(bone.id.as_str()),
+                            ) {
+                                (
+                                    Some(parent_bone),
+                                    Some(child_affine),
+                                    Some(parent_affine),
+                                    Some(expected),
+                                ) => {
+                                    let pivot = |p: &[Meter; 3]| Vec3::new(p[0].0, p[1].0, p[2].0);
+                                    let child_anchor = child_affine.apply_point(pivot(&bone.pivot));
+                                    let parent_anchor =
+                                        parent_affine.apply_point(pivot(&parent_bone.pivot));
+                                    let measured = (child_anchor - parent_anchor).length();
+                                    Some((measured - expected).abs())
+                                }
+                                _ => None,
+                            }
+                        }
+                    };
+                    bones.push(MotionBoneSample {
+                        id: bone.id.as_str().to_string(),
+                        parent: bone.parent.as_ref().map(|p| p.as_str().to_string()),
+                        translation_m: body.translation,
+                        rotation_xyzw: body.rotation,
+                        segment_error_m,
+                        provenance: MOTION_MEASURED,
+                    });
+                }
+                if rig.bones.len() > bones.len() && bones.len() >= MAX_DIRECTOR_MOTION_BONES {
+                    sample_bones_truncated = true;
+                }
+            } else {
+                if resolved.bodies.len() > MAX_DIRECTOR_MOTION_BONES {
+                    sample_bones_truncated = true;
+                }
+                for body in resolved.bodies.iter().take(MAX_DIRECTOR_MOTION_BONES) {
+                    bones.push(MotionBoneSample {
+                        id: body.body.as_str().to_string(),
+                        parent: None,
+                        translation_m: body.translation,
+                        rotation_xyzw: body.rotation,
+                        segment_error_m: None,
+                        provenance: MOTION_MEASURED,
+                    });
+                }
+            }
+            // Colliders placed by the rigid delta of their body.
+            let mut placed: Vec<(String, Collider)> = Vec::new();
+            for template in &templates {
+                let (Some(a0), Some(ai)) = (
+                    affine0_by_body.get(&template.body),
+                    resolved.affine_of(&template.body),
+                ) else {
+                    continue;
+                };
+                let delta = rigid_delta(a0, &ai);
+                placed.push((
+                    template.body.clone(),
+                    place_collider(&template.collider, &delta),
+                ));
+            }
+            let colliders: Vec<MotionColliderSample> = placed
+                .iter()
+                .map(|(body, collider)| collider_sample(collider, body))
+                .collect();
+            let pair_contacts: Vec<MotionPairContact> = if placed.len() >= 2 {
+                let placed_colliders: Vec<Collider> =
+                    placed.iter().map(|(_, c)| c.clone()).collect();
+                let reports =
+                    find_contacts_with_context(ctx, &placed_colliders, &ContactOptions::default())?;
+                if reports.len() > MAX_DIRECTOR_MOTION_PAIR_CONTACTS {
+                    pairs_truncated_any = true;
+                }
+                reports
+                    .iter()
+                    .take(MAX_DIRECTOR_MOTION_PAIR_CONTACTS)
+                    .map(|r| MotionPairContact {
+                        a: r.a.as_str().to_string(),
+                        b: r.b.as_str().to_string(),
+                        state: pair_state_name(r.state),
+                        distance_m: r.distance.0,
+                        normal: r.normal,
+                        point_a_m: r.point_a,
+                        point_b_m: r.point_b,
+                        provenance: MOTION_MEASURED,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let ground_contacts: Vec<MotionGroundContact> = match ground_y {
+                Some(ground_y) => {
+                    let mut entries: Vec<MotionGroundContact> = Vec::new();
+                    for (body, collider) in &placed {
+                        ctx.charge(1)?;
+                        let report = ground_query(collider, Meter(ground_y))?;
+                        entries.push(MotionGroundContact {
+                            collider: report.collider.as_str().to_string(),
+                            body: body.clone(),
+                            clearance_m: report.clearance.0,
+                            point_m: report.point,
+                            penetrating: report.penetrating,
+                            provenance: MOTION_MEASURED,
+                        });
+                    }
+                    entries.sort_by(|a, b| a.collider.cmp(&b.collider));
+                    entries
+                }
+                None => Vec::new(),
+            };
+            // Estimated center of mass from caller masses over
+            // resolved body origins; labelled estimated.
+            let estimated_center_of_mass = {
+                let mut total = 0.0f32;
+                let mut acc = [0.0f32; 3];
+                let mut included: Vec<String> = Vec::new();
+                for body in &resolved.bodies {
+                    if let Some(mass) = weights.get(body.body.as_str())
+                        && mass.is_finite()
+                        && *mass > 0.0
+                    {
+                        total += mass;
+                        for (sum, component) in acc.iter_mut().zip(body.translation.iter()) {
+                            *sum += mass * component;
+                        }
+                        included.push(body.body.as_str().to_string());
+                    }
+                }
+                if total > 0.0 {
+                    com_seen = true;
+                    Some(MotionCenterOfMass {
+                        position_m: [acc[0] / total, acc[1] / total, acc[2] / total],
+                        total_mass_kg: total,
+                        bodies_included: included,
+                        provenance: MOTION_ESTIMATED,
+                        method: MOTION_COM_METHOD,
+                    })
+                } else {
+                    None
+                }
+            };
+            retained.insert(
+                *index,
+                MotionSampleDiagnostics {
+                    sample_index: *index,
+                    world_frame: track.header.world_origin + *index as u32,
+                    track_seconds: resolved.time_seconds,
+                    bones,
+                    colliders,
+                    pair_contacts,
+                    ground_contacts,
+                    estimated_center_of_mass,
+                },
+            );
+        }
+    }
+
+    // First measured failure among the retained samples.
+    let tolerance = track.map_or(0.0, |t| t.header.cross_platform_tolerance);
+    let mut first_motion_failure: Option<MotionFirstFailure> = None;
+    if track.is_some() {
+        for sample in retained.values() {
+            if let Some(ground) = sample.ground_contacts.iter().find(|g| g.penetrating) {
+                first_motion_failure = Some(MotionFirstFailure {
+                    sample_index: sample.sample_index,
+                    world_frame: sample.world_frame,
+                    kind: "ground_penetration",
+                    detail: format!("{} clearance {:.6} m", ground.collider, ground.clearance_m),
+                });
+                break;
+            }
+            if let Some(pair) = sample
+                .pair_contacts
+                .iter()
+                .find(|p| p.state == "penetrating")
+            {
+                first_motion_failure = Some(MotionFirstFailure {
+                    sample_index: sample.sample_index,
+                    world_frame: sample.world_frame,
+                    kind: "pair_penetration",
+                    detail: format!("{} / {} distance {:.6} m", pair.a, pair.b, pair.distance_m),
+                });
+                break;
+            }
+            if let Some(bone) = sample
+                .bones
+                .iter()
+                .find(|b| b.segment_error_m.is_some_and(|e| e > tolerance))
+            {
+                first_motion_failure = Some(MotionFirstFailure {
+                    sample_index: sample.sample_index,
+                    world_frame: sample.world_frame,
+                    kind: "joint_segment_error",
+                    detail: format!(
+                        "{} segment error {:.6} m exceeds tolerance {:.6} m",
+                        bone.id,
+                        bone.segment_error_m.expect("found above"),
+                        tolerance
+                    ),
+                });
+                break;
+            }
+        }
+    }
+
+    let outside_top_bounds = retained.values().any(|sample| {
+        let outside = |x: f32, z: f32| {
+            f64::from(x) < top_bounds[0]
+                || f64::from(x) > top_bounds[1]
+                || f64::from(z) < top_bounds[2]
+                || f64::from(z) > top_bounds[3]
+        };
+        sample
+            .bones
+            .iter()
+            .any(|b| outside(b.translation_m[0], b.translation_m[2]))
+            || sample
+                .colliders
+                .iter()
+                .any(|c| outside(c.center_m[0], c.center_m[2]))
+    });
+
+    let any_input = track.is_some()
+        || input.rig.is_some()
+        || input.residuals.is_some()
+        || input.ik.is_some()
+        || !input.collider_templates.is_empty()
+        || !input.mass_weights_kg.is_empty()
+        || input.ground_y_m.is_some();
+    let status = if track.is_some() {
+        "measured"
+    } else if any_input {
+        "partial"
+    } else {
+        "not_run"
+    };
+    let mut notes: Vec<&'static str> = Vec::new();
+    if status == "not_run" {
+        notes.push("no_motion_producer_supplied");
+    }
+    if track.is_some() {
+        notes.push("motion_track_read_by_pure_sampling");
+        notes.push("sample_addressing_world_frame_minus_world_origin");
+    } else if any_input {
+        notes.push("no_motion_track_supplied_samples_not_run");
+    }
+    if ground_invalid {
+        notes.push("ground_height_not_finite_ignored");
+    }
+    if input.rig.is_some() {
+        notes.push("rig_bones_and_limits_declared");
+        notes.push("joint_pose_values_not_stored_in_track_limits_not_run");
+        if track.is_some() {
+            notes.push("joint_segment_errors_measured_from_resolved_anchors");
+        }
+    } else if track.is_some() {
+        notes.push("no_rig_supplied_bones_from_track_bodies");
+    }
+    if bones_truncated || sample_bones_truncated {
+        notes.push("bones_truncated_to_cap");
+    }
+    if !templates.is_empty() && track.is_some() {
+        notes.push("collider_proxies_placed_by_rigid_body_delta");
+        if ground_y.is_some() {
+            notes.push("contacts_measured_with_sai087_queries");
+        } else {
+            notes.push("pair_contacts_measured_ground_not_declared");
+            notes.push("ground_contact_not_declared");
+        }
+    }
+    if templates_skipped > 0 {
+        notes.push("collider_templates_skipped_duplicate_or_without_body");
+    }
+    if colliders_truncated {
+        notes.push("collider_templates_truncated_to_cap");
+    }
+    if pairs_truncated_any {
+        notes.push("pair_contacts_truncated_per_sample");
+    }
+    if com_seen {
+        notes.push("estimated_center_of_mass_from_caller_masses");
+    } else if track.is_some() {
+        notes.push("center_of_mass_not_run_without_mass_weights");
+    }
+    if let Some(residuals) = input.residuals {
+        notes.push("residuals_from_transition_report");
+        if residuals.transitions.len() > MAX_DIRECTOR_MOTION_RESIDUALS {
+            notes.push("residual_transitions_truncated_to_cap");
+        }
+    }
+    if input.ik.is_some() {
+        notes.push("ik_residual_from_supplied_solution");
+    }
+    if samples_truncated {
+        notes.push("motion_samples_truncated_to_cap");
+    }
+    if outside_top_bounds {
+        notes.push("motion_positions_outside_top_view_bounds");
+    }
+
+    let world_frame_min = film
+        .shots
+        .iter()
+        .map(|s| s.world_interval().start)
+        .min()
+        .unwrap_or(0);
+    let world_frame_max_exclusive = film
+        .shots
+        .iter()
+        .map(|s| s.world_interval().end)
+        .max()
+        .unwrap_or(0);
+    let simulation = track.map(|track| {
+        let header = &track.header;
+        MotionSimulationClock {
+            dt_secs: header.dt_secs,
+            world_origin: header.world_origin,
+            sample_count: header.sample_count,
+            steps_taken: header.steps_taken,
+            duration_seconds: track.duration_seconds(),
+            source_kind: match header.source_kind {
+                TrackSourceKind::Physics => "physics",
+                TrackSourceKind::Directed => "directed",
+            },
+            solver_version: header.solver_version.clone(),
+            source_revision: header.source_revision.clone(),
+            input_digest: header.input_digest.clone(),
+            content_digest: header.content_digest.clone(),
+            determinism_class: match header.determinism_class {
+                DeterminismClass::SamePlatformBitIdentical => "same_platform_bit_identical",
+            },
+            cross_platform_tolerance_m: header.cross_platform_tolerance,
+            units: header.units.clone(),
+            body_ids: header.body_ids.clone(),
+            directed_clip_fingerprint: header.directed_clip_fingerprint.clone(),
+            provenance: MOTION_DECLARED,
+        }
+    });
+    let bodies_covered: Vec<String> = match track {
+        Some(track) => track.header.body_ids.clone(),
+        None => bones_declared.as_ref().map_or_else(Vec::new, |bones| {
+            bones.iter().map(|b| b.id.clone()).collect()
+        }),
+    };
+    let retained_vec: Vec<MotionSampleDiagnostics> = retained.values().cloned().collect();
+    let bones_declared_count = bones_declared.as_ref().map_or(0, Vec::len);
+    let diagnostics = MotionDiagnostics {
+        status,
+        notes,
+        clocks: MotionClocks {
+            montage_frames: film.frames(),
+            world_frame_min,
+            world_frame_max_exclusive,
+            simulation,
+        },
+        bones: bones_declared,
+        joint_limits: joint_limits_opt,
+        samples: retained_vec,
+        first_motion_failure,
+        residuals: input.residuals.map(residual_summary),
+        ik_residual: input.ik.map(|solution| MotionIkResidual {
+            reached: solution.reached,
+            residual_distance_m: solution.residual_distance,
+            residual_m: solution.residual.to_array(),
+            orientation_residual_rad: solution.orientation_residual,
+            causes: solution.causes.iter().map(ik_cause_name).collect(),
+            provenance: MOTION_MEASURED,
+        }),
+        scope: MotionDiagnosticsScope {
+            retained_sample_indices: retained.keys().copied().collect(),
+            retained_world_frames: retained.values().map(|s| s.world_frame).collect(),
+            sample_candidates,
+            samples_truncated,
+            bodies_covered,
+            covered_world_frame_min: retained.values().next().map(|s| s.world_frame),
+            covered_world_frame_max: retained.values().last().map(|s| s.world_frame),
+            bones_declared: bones_declared_count,
+            bones_truncated,
+            joints_declared,
+            colliders_declared: templates.len(),
+            colliders_truncated,
+            collider_templates_skipped: templates_skipped,
+            joint_limit_status: "not_run",
+        },
+    };
+    Ok(MotionResolution {
+        diagnostics,
+        retained,
+        aligned_by_world,
+    })
+}
+
 /// Builds the Director View of a film, charging every measured
 /// frame to `ctx` (SAI-048). Supplied subject observations (from
 /// group measurement over a resolved assembly) merge over the
@@ -1373,6 +2765,37 @@ fn effective_constraints(declared: &[ConstraintKind]) -> Vec<String> {
 pub fn director_report_with_ctx(
     film: &Film,
     supplied: &[FilmSubjectFrameObservation],
+    ctx: &OperationContext,
+) -> Result<DirectorReport, Box<dyn Error>> {
+    director_report_impl(film, supplied, &MotionDiagnosticsInput::default(), ctx)
+}
+
+/// Builds the Director View with SAI-092 motion diagnostics
+/// resolved from `motion` (see [`MotionDiagnosticsInput`]),
+/// charging every measured frame and contact query to `ctx`.
+pub fn director_report_with_motion_ctx(
+    film: &Film,
+    supplied: &[FilmSubjectFrameObservation],
+    motion: &MotionDiagnosticsInput<'_>,
+    ctx: &OperationContext,
+) -> Result<DirectorReport, Box<dyn Error>> {
+    director_report_impl(film, supplied, motion, ctx)
+}
+
+/// Builds the Director View with motion diagnostics under an
+/// unlimited operation context.
+pub fn director_report_with_motion(
+    film: &Film,
+    supplied: &[FilmSubjectFrameObservation],
+    motion: &MotionDiagnosticsInput<'_>,
+) -> Result<DirectorReport, Box<dyn Error>> {
+    director_report_with_motion_ctx(film, supplied, motion, &OperationContext::unlimited())
+}
+
+fn director_report_impl(
+    film: &Film,
+    supplied: &[FilmSubjectFrameObservation],
+    motion: &MotionDiagnosticsInput<'_>,
     ctx: &OperationContext,
 ) -> Result<DirectorReport, Box<dyn Error>> {
     film.validate()?;
@@ -1664,6 +3087,16 @@ pub fn director_report_with_ctx(
     // One top-view window for the whole report (same scale on
     // every frame), from the same layout `view_of` builds with.
     let top_bounds = top_view_bounds(film, Layout::puerto());
+    // SAI-092: resolve the motion diagnostics for the
+    // retained samples (contact-aligned first) before
+    // rendering, so the aligned sample can be drawn into
+    // the same top view the payload numbers describe.
+    let contact_world_frames: Vec<u32> = selected
+        .iter()
+        .map(|frame| film.locate(*frame).map(|p| p.world_frame))
+        .collect::<Result<Vec<u32>, _>>()?;
+    let motion_resolution =
+        resolve_motion_diagnostics(film, motion, &contact_world_frames, top_bounds, ctx)?;
     let mut contact_sheet: Vec<ContactFrame> = Vec::with_capacity(selected.len());
     for frame in selected {
         let kind = contact_candidates[&frame].1;
@@ -1677,7 +3110,17 @@ pub fn director_report_with_ctx(
         let mut rgb_buf = render::rgb(&view);
         burn_overlay(&mut rgb_buf, W, H, &format!("{overlay} RGB"));
         let image = STANDARD.encode(jpeg_rgb(&rgb_buf, W, H)?);
-        let mut top_buf = top_view_rgb(&view, top_bounds);
+        let motion_sample_index = motion_resolution
+            .aligned_by_world
+            .get(&q.world_frame)
+            .copied()
+            .filter(|index| motion_resolution.retained.contains_key(index));
+        let motion_sample =
+            motion_sample_index.and_then(|index| motion_resolution.retained.get(&index));
+        let mut top_buf = match motion_sample {
+            Some(sample) => top_view_rgb_with_motion(&view, top_bounds, Some(sample)),
+            None => top_view_rgb(&view, top_bounds),
+        };
         burn_overlay(&mut top_buf, W, H, &format!("{overlay} TOP"));
         let top_view = STANDARD.encode(jpeg_rgb(&top_buf, W, H)?);
         let (mut mask_buf, _, _) = actor_mask_rgb(&view);
@@ -1699,6 +3142,7 @@ pub fn director_report_with_ctx(
             top_view,
             actor_mask,
             overlay,
+            motion_sample_index,
         });
     }
 
@@ -1721,6 +3165,11 @@ pub fn director_report_with_ctx(
     }
     notes.push("synchronized_rgb_top_view_actor_mask");
     notes.push("frame_time_overlay_burned_into_images");
+    if motion_resolution.diagnostics.status == "not_run" {
+        notes.push("motion_diagnostics_not_run_no_producer_supplied");
+    } else {
+        notes.push("motion_diagnostics_included");
+    }
     if contact_sheet_truncated {
         notes.push("contact_sheet_truncated_to_cap");
     }
@@ -1778,6 +3227,7 @@ pub fn director_report_with_ctx(
         shots,
         occlusions,
         contact_sheet,
+        motion_diagnostics: motion_resolution.diagnostics,
         scope: DirectorScope {
             measured_frames: total_frames,
             charged_frames: ctx.used().saturating_sub(charged_before),
@@ -1816,8 +3266,71 @@ pub fn director_compare_report_with_ctx(
     supplied_after: &[FilmSubjectFrameObservation],
     ctx: &OperationContext,
 ) -> Result<DirectorCompareReport, Box<dyn Error>> {
-    let before_report = director_report_with_ctx(before, supplied_before, ctx)?;
-    let after_report = director_report_with_ctx(after, supplied_after, ctx)?;
+    director_compare_report_impl(
+        before,
+        after,
+        supplied_before,
+        supplied_after,
+        &MotionDiagnosticsInput::default(),
+        &MotionDiagnosticsInput::default(),
+        ctx,
+    )
+}
+
+/// Builds a two-take Director View with SAI-092 motion
+/// diagnostics resolved per take from the supplied producers.
+pub fn director_compare_report_with_motion_ctx(
+    before: &Film,
+    after: &Film,
+    supplied_before: &[FilmSubjectFrameObservation],
+    supplied_after: &[FilmSubjectFrameObservation],
+    motion_before: &MotionDiagnosticsInput<'_>,
+    motion_after: &MotionDiagnosticsInput<'_>,
+    ctx: &OperationContext,
+) -> Result<DirectorCompareReport, Box<dyn Error>> {
+    director_compare_report_impl(
+        before,
+        after,
+        supplied_before,
+        supplied_after,
+        motion_before,
+        motion_after,
+        ctx,
+    )
+}
+
+/// Builds a two-take Director View with motion diagnostics
+/// under an unlimited operation context.
+pub fn director_compare_report_with_motion(
+    before: &Film,
+    after: &Film,
+    supplied_before: &[FilmSubjectFrameObservation],
+    supplied_after: &[FilmSubjectFrameObservation],
+    motion_before: &MotionDiagnosticsInput<'_>,
+    motion_after: &MotionDiagnosticsInput<'_>,
+) -> Result<DirectorCompareReport, Box<dyn Error>> {
+    director_compare_report_with_motion_ctx(
+        before,
+        after,
+        supplied_before,
+        supplied_after,
+        motion_before,
+        motion_after,
+        &OperationContext::unlimited(),
+    )
+}
+
+fn director_compare_report_impl(
+    before: &Film,
+    after: &Film,
+    supplied_before: &[FilmSubjectFrameObservation],
+    supplied_after: &[FilmSubjectFrameObservation],
+    motion_before: &MotionDiagnosticsInput<'_>,
+    motion_after: &MotionDiagnosticsInput<'_>,
+    ctx: &OperationContext,
+) -> Result<DirectorCompareReport, Box<dyn Error>> {
+    let before_report = director_report_impl(before, supplied_before, motion_before, ctx)?;
+    let after_report = director_report_impl(after, supplied_after, motion_after, ctx)?;
     let mut compare = compare_films(before, after)?;
     for sample in &mut compare.samples {
         sample.image.clear();
@@ -1883,6 +3396,68 @@ pub fn write_director(
     path: &str,
 ) -> Result<DirectorReport, Box<dyn Error>> {
     write_director_with_ctx(film, supplied, path, &OperationContext::unlimited())
+}
+
+/// Writes the Director View with SAI-092 motion diagnostics
+/// to a new destination under `ctx` and returns the report.
+pub fn write_director_with_motion_ctx(
+    film: &Film,
+    supplied: &[FilmSubjectFrameObservation],
+    motion: &MotionDiagnosticsInput<'_>,
+    path: &str,
+    ctx: &OperationContext,
+) -> Result<DirectorReport, Box<dyn Error>> {
+    if std::path::Path::new(path).exists() {
+        return Err("The destination already exists".into());
+    }
+    let report = director_report_with_motion_ctx(film, supplied, motion, ctx)?;
+    let data = json!({"director": report});
+    check_director_payload_size(&data)?;
+    write_payload_html(&data, path)?;
+    Ok(report)
+}
+
+/// Writes the Director View with motion diagnostics to a new
+/// destination under an unlimited context.
+pub fn write_director_with_motion(
+    film: &Film,
+    supplied: &[FilmSubjectFrameObservation],
+    motion: &MotionDiagnosticsInput<'_>,
+    path: &str,
+) -> Result<DirectorReport, Box<dyn Error>> {
+    write_director_with_motion_ctx(film, supplied, motion, path, &OperationContext::unlimited())
+}
+
+/// Writes a two-take Director View with per-take motion
+/// diagnostics to a new destination under `ctx` and returns
+/// the computed report.
+#[allow(clippy::too_many_arguments)]
+pub fn write_director_compare_with_motion_ctx(
+    before: &Film,
+    after: &Film,
+    supplied_before: &[FilmSubjectFrameObservation],
+    supplied_after: &[FilmSubjectFrameObservation],
+    motion_before: &MotionDiagnosticsInput<'_>,
+    motion_after: &MotionDiagnosticsInput<'_>,
+    path: &str,
+    ctx: &OperationContext,
+) -> Result<DirectorCompareReport, Box<dyn Error>> {
+    if std::path::Path::new(path).exists() {
+        return Err("The destination already exists".into());
+    }
+    let report = director_compare_report_with_motion_ctx(
+        before,
+        after,
+        supplied_before,
+        supplied_after,
+        motion_before,
+        motion_after,
+        ctx,
+    )?;
+    let data = json!({"director_compare": report});
+    check_director_payload_size(&data)?;
+    write_payload_html(&data, path)?;
+    Ok(report)
 }
 
 /// Writes a two-take Director View to a new destination and
@@ -3132,7 +4707,13 @@ mod tests {
             "burning adds the overlay glyphs"
         );
         assert!(
-            rgb_buf.as_chunks::<3>().0.iter().filter(|p| **p == bar).count() > 1_000,
+            rgb_buf
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|p| **p == bar)
+                .count()
+                > 1_000,
             "overlay bar present"
         );
         // Burning is deterministic.
@@ -3142,16 +4723,22 @@ mod tests {
         // The top view draws the subject disc and the pier footprint.
         let top_plain = top_view_rgb(&view, b);
         let orange = top_plain
-            .as_chunks::<3>().0.iter()
+            .as_chunks::<3>()
+            .0
+            .iter()
             .filter(|p| p[0] > 200 && (80..=180).contains(&p[1]) && p[2] < 120)
             .count();
         assert!(orange > 100, "subject disc drawn: {orange}");
         let pier = top_plain
-            .as_chunks::<3>().0.iter()
+            .as_chunks::<3>()
+            .0
+            .iter()
             .filter(|p| **p == MASK_PIER)
             .count()
             + top_plain
-                .as_chunks::<3>().0.iter()
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .filter(|p| **p == [96, 120, 136])
                 .count();
         assert!(pier > 100, "pier footprint drawn: {pier}");
@@ -3169,6 +4756,669 @@ mod tests {
         assert!(html.contains("burned into every image"));
         assert!(html.contains("\"overlay\":\"F102 L42 W72 4.25S\""));
         assert!(html.contains("\"top_view_bounds\""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------
+    // SAI-092 motion diagnostics in Director View. Fixtures reuse
+    // the SAI-089/090 chain shape (b0 -> b1 revolute-Z, 1 m link)
+    // produced by the real directed-bake and transition seams;
+    // expected values below are hand arithmetic over those
+    // resolved samples, never lab-internal recomputation.
+    // -----------------------------------------------------------------
+    use crate::geometry::Radian;
+    use crate::motion::bake::{BakeLimits, DirectedBakeRequest, MotionTrack, bake_directed};
+    use crate::motion::clip::{ClipDef, ClipId, Keyframe, LoopMode, RootMotionPolicy};
+    use crate::motion::ik::IkCause;
+    use crate::motion::rig::{Bone, BoneId, Joint, JointId, JointKind, Pose, Rig};
+    use crate::motion::transition::{IntervalSpec, TransitionSpec, resolve_transition};
+
+    const SAI092_DT: f32 = 1.0 / 60.0;
+
+    fn sai092_chain_rig() -> Rig {
+        Rig {
+            bones: vec![
+                Bone::new("b0", "i-b0", None, [Meter(0.0), Meter(0.0), Meter(0.0)]),
+                Bone::new(
+                    "b1",
+                    "i-b1",
+                    Some(BoneId::new("b0")),
+                    [Meter(1.0), Meter(0.0), Meter(0.0)],
+                ),
+            ],
+            joints: vec![Joint {
+                id: JointId::new("j1"),
+                parent_bone: BoneId::new("b0"),
+                child_bone: BoneId::new("b1"),
+                kind: JointKind::Revolute {
+                    axis: [0.0, 0.0, 1.0],
+                    min: Radian(-std::f32::consts::PI),
+                    max: Radian(std::f32::consts::PI),
+                },
+            }],
+            attachments: Vec::new(),
+        }
+    }
+
+    fn sai092_root(x: f32, y: f32, z: f32) -> Affine3 {
+        Affine3 {
+            linear: glam::Mat3::IDENTITY,
+            translation: Vec3::new(x, y, z),
+        }
+    }
+
+    /// Directed sweep track (0 -> 40 degrees on j1) plus the
+    /// rig, three collider templates placed at sample 0
+    /// (a penetrating cross-actor pair on b1) and caller
+    /// masses b0=2 kg, b1=1 kg.
+    fn sai092_scene(
+        root: Affine3,
+        world_origin: u32,
+        steps: u64,
+        sweep_seconds: f32,
+    ) -> (
+        MotionTrack,
+        Rig,
+        Vec<MotionColliderTemplate>,
+        Vec<(String, f32)>,
+    ) {
+        let rig = sai092_chain_rig();
+        let clip = ClipDef::new(
+            ClipId::new("sai092-sweep"),
+            sweep_seconds,
+            LoopMode::Once,
+            RootMotionPolicy::External,
+            vec![
+                Keyframe::new(0.0, Pose::rest()),
+                Keyframe::new(
+                    sweep_seconds,
+                    Pose::rest().with_angle("j1", Radian::from_degrees(40.0)),
+                ),
+            ],
+        );
+        let request = DirectedBakeRequest::new("rev-sai092", rig.clone(), clip, SAI092_DT, steps)
+            .with_placement(root, world_origin);
+        let track = bake_directed(&request, &BakeLimits::default()).unwrap();
+        let sample0 = track.sample_exact(0).unwrap();
+        let b0 = Vec3::from_array(sample0.body("b0").unwrap().translation);
+        let b1 = Vec3::from_array(sample0.body("b1").unwrap().translation);
+        let templates = vec![
+            MotionColliderTemplate::new(
+                "b0",
+                Collider::sphere("c-b0", "rig", None, b0, Meter(0.08)).unwrap(),
+            ),
+            MotionColliderTemplate::new(
+                "b1",
+                Collider::sphere("c-b1a", "rig", None, b1, Meter(0.08)).unwrap(),
+            ),
+            MotionColliderTemplate::new(
+                "b1",
+                Collider::sphere(
+                    "c-b1b",
+                    "other",
+                    None,
+                    b1 + Vec3::new(0.1, 0.0, 0.0),
+                    Meter(0.08),
+                )
+                .unwrap(),
+            ),
+        ];
+        let weights = vec![("b0".to_string(), 2.0f32), ("b1".to_string(), 1.0f32)];
+        (track, rig, templates, weights)
+    }
+
+    /// Kinematic-only two-interval transition (resolves in
+    /// every build): boundary at sample 60, no ground declared.
+    fn sai092_transition_report() -> crate::motion::transition::ResidualReport {
+        let root = sai092_root(0.0, 2.0, 0.0);
+        let directed = |clip: ClipDef, steps: u64| {
+            DirectedBakeRequest::new("rev-sai092", sai092_chain_rig(), clip, SAI092_DT, steps)
+                .with_placement(root, 0)
+        };
+        let sweep_hold = ClipDef::new(
+            ClipId::new("sai092-hold"),
+            1.0,
+            LoopMode::Once,
+            RootMotionPolicy::External,
+            vec![
+                Keyframe::new(0.0, Pose::rest()),
+                Keyframe::new(
+                    0.5,
+                    Pose::rest().with_angle("j1", Radian::from_degrees(40.0)),
+                ),
+                Keyframe::new(
+                    1.0,
+                    Pose::rest().with_angle("j1", Radian::from_degrees(40.0)),
+                ),
+            ],
+        );
+        let hold40 = ClipDef::new(
+            ClipId::new("sai092-constant"),
+            0.5,
+            LoopMode::Once,
+            RootMotionPolicy::External,
+            vec![
+                Keyframe::new(
+                    0.0,
+                    Pose::rest().with_angle("j1", Radian::from_degrees(40.0)),
+                ),
+                Keyframe::new(
+                    0.5,
+                    Pose::rest().with_angle("j1", Radian::from_degrees(40.0)),
+                ),
+            ],
+        );
+        let spec = TransitionSpec::new(
+            "rev-sai092",
+            vec![
+                IntervalSpec::kinematic(directed(sweep_hold, 60)),
+                IntervalSpec::kinematic(directed(hold40, 30)),
+            ],
+            SAI092_DT,
+        );
+        resolve_transition(&spec, &BakeLimits::default())
+            .unwrap()
+            .report
+    }
+
+    #[test]
+    fn sai092_motion_payload_contains_bones_limits_contacts_residuals_and_clocks() {
+        let film = abc_film(400);
+        let (track, rig, templates, weights) = sai092_scene(sai092_root(0.0, 1.0, 0.0), 0, 60, 1.0);
+        let residuals = sai092_transition_report();
+        let ik = IkSolution {
+            pose: Pose::rest(),
+            achieved_position: Vec3::new(0.9, 1.0, 0.0),
+            residual: Vec3::new(0.1, 0.0, 0.0),
+            residual_distance: 0.1,
+            orientation_residual: None,
+            causes: vec![IkCause::TooFar],
+            reached: false,
+        };
+        let input = MotionDiagnosticsInput {
+            track: Some(&track),
+            rig: Some(&rig),
+            collider_templates: &templates,
+            residuals: Some(&residuals),
+            ik: Some(&ik),
+            ground_y_m: Some(0.0),
+            mass_weights_kg: &weights,
+        };
+        let report = director_report_with_motion(&film, &[], &input).unwrap();
+        let md = &report.motion_diagnostics;
+        assert_eq!(md.status, "measured");
+        // Clocks: film montage/world plus the track simulation clock.
+        assert_eq!(md.clocks.montage_frames, 180);
+        assert_eq!(md.clocks.world_frame_min, 0);
+        assert_eq!(md.clocks.world_frame_max_exclusive, 120);
+        let sim = md.clocks.simulation.as_ref().expect("simulation clock");
+        assert!((sim.dt_secs - SAI092_DT).abs() < 1e-9);
+        assert_eq!(sim.world_origin, 0);
+        assert_eq!(sim.sample_count, 61);
+        assert_eq!(sim.source_kind, "directed");
+        assert_eq!(sim.body_ids, ["b0", "b1"]);
+        assert_eq!(sim.provenance, MOTION_DECLARED);
+        // Declared bones and joint limits, verbatim.
+        let bones = md.bones.as_ref().expect("declared bones");
+        assert_eq!(bones.len(), 2);
+        assert_eq!(bones[1].id, "b1");
+        assert_eq!(bones[1].parent.as_deref(), Some("b0"));
+        let limits = md.joint_limits.as_ref().expect("declared limits");
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits[0].joint, "j1");
+        assert_eq!(limits[0].kind, "revolute");
+        assert!((limits[0].min.unwrap() + std::f32::consts::PI).abs() < 1e-6);
+        assert!((limits[0].max.unwrap() - std::f32::consts::PI).abs() < 1e-6);
+        assert_eq!(md.scope.joint_limit_status, "not_run");
+        assert!(
+            md.notes
+                .contains(&"joint_pose_values_not_stored_in_track_limits_not_run")
+        );
+        assert!(
+            md.notes
+                .contains(&"sample_addressing_world_frame_minus_world_origin")
+        );
+        // Sample 0: hand values over the resolved rest pose.
+        let sample0 = md
+            .samples
+            .iter()
+            .find(|s| s.sample_index == 0)
+            .expect("sample 0 retained");
+        assert_eq!(sample0.world_frame, 0);
+        let b1 = sample0.bones.iter().find(|b| b.id == "b1").unwrap();
+        assert!((b1.translation_m[0] - 1.0).abs() < 1e-6);
+        assert!((b1.translation_m[1] - 1.0).abs() < 1e-6);
+        assert_eq!(b1.provenance, MOTION_MEASURED);
+        assert!(b1.segment_error_m.unwrap() < 1e-4, "segment error measured");
+        let ground_b0 = sample0
+            .ground_contacts
+            .iter()
+            .find(|g| g.collider == "c-b0")
+            .expect("ground contact c-b0");
+        // Center y=1, radius 0.08, ground y=0 -> clearance 0.92.
+        assert!((ground_b0.clearance_m - 0.92).abs() < 1e-5, "{ground_b0:?}");
+        assert!(!ground_b0.penetrating);
+        assert_eq!(ground_b0.provenance, MOTION_MEASURED);
+        let pair = sample0
+            .pair_contacts
+            .iter()
+            .find(|p| p.a == "c-b1a" && p.b == "c-b1b")
+            .expect("penetrating pair retained");
+        // Centers 0.1 m apart, radii sum 0.16 -> distance -0.06.
+        assert_eq!(pair.state, "penetrating");
+        assert!((pair.distance_m + 0.06).abs() < 1e-5, "{pair:?}");
+        assert_eq!(pair.provenance, MOTION_MEASURED);
+        // Estimated center of mass: (2*(0,1,0) + 1*(1,1,0)) / 3.
+        let com = sample0
+            .estimated_center_of_mass
+            .as_ref()
+            .expect("estimated center of mass");
+        assert_eq!(com.provenance, MOTION_ESTIMATED);
+        assert_eq!(com.method, MOTION_COM_METHOD);
+        assert!((com.position_m[0] - 1.0 / 3.0).abs() < 1e-6, "{com:?}");
+        assert!((com.position_m[1] - 1.0).abs() < 1e-6);
+        assert!((com.total_mass_kg - 3.0).abs() < 1e-6);
+        // Last sample: bone origins are joint anchors (fixed by
+        // the rest translation in the parent frame, SAI-085);
+        // the 40-degree sweep lives in b1's orientation
+        // quaternion (sin/cos of 20 degrees about Z).
+        let last = md.samples.last().unwrap();
+        assert_eq!(last.sample_index, 60);
+        let b1_last = last.bones.iter().find(|b| b.id == "b1").unwrap();
+        assert!((b1_last.translation_m[0] - 1.0).abs() < 1e-6);
+        assert!((b1_last.translation_m[1] - 1.0).abs() < 1e-6);
+        let half = 20.0f64.to_radians();
+        assert!((f64::from(b1_last.rotation_xyzw[2]) - half.sin()).abs() < 1e-4);
+        assert!((f64::from(b1_last.rotation_xyzw[3]) - half.cos()).abs() < 1e-4);
+        let com_last = last.estimated_center_of_mass.as_ref().unwrap();
+        assert!((com_last.position_m[0] - 1.0 / 3.0).abs() < 1e-6);
+        assert!((com_last.position_m[1] - 1.0).abs() < 1e-6);
+        // Residuals verbatim from the producer report.
+        let summary = md.residuals.as_ref().expect("residual summary");
+        assert_eq!(summary.provenance, MOTION_MEASURED);
+        assert_eq!(summary.max_joint_error_m, residuals.max_joint_error_m);
+        assert_eq!(summary.transitions.len(), 1);
+        assert_eq!(summary.transitions[0].boundary_sample, 60);
+        assert_eq!(
+            summary.transitions[0].joint_error_m,
+            residuals.transitions[0].joint_error_m
+        );
+        assert!(summary.transitions[0].ground_clearance_m.is_none());
+        let ik_sum = md.ik_residual.as_ref().expect("ik residual");
+        assert!(!ik_sum.reached);
+        assert!((ik_sum.residual_distance_m - 0.1).abs() < 1e-6);
+        assert_eq!(ik_sum.causes, ["too_far"]);
+        // First retained failure is the measured pair penetration.
+        let failure = md.first_motion_failure.as_ref().expect("first failure");
+        assert_eq!(failure.sample_index, 0);
+        assert_eq!(failure.kind, "pair_penetration");
+        // Contact alignment: world 0 and 30 are covered, 72 is not.
+        let frame60 = report
+            .contact_sheet
+            .iter()
+            .find(|c| c.montage_frame == 60)
+            .unwrap();
+        assert_eq!(frame60.motion_sample_index, Some(30));
+        let frame102 = report
+            .contact_sheet
+            .iter()
+            .find(|c| c.montage_frame == 102)
+            .unwrap();
+        assert_eq!(frame102.motion_sample_index, None);
+        // The aligned top view actually draws bones, proxies and
+        // contact points (extracted pixel byte checks), unlike
+        // the plain film-only top view of the same frame.
+        let plain = director_report(&film, &[]).unwrap();
+        let plain60 = plain
+            .contact_sheet
+            .iter()
+            .find(|c| c.montage_frame == 60)
+            .unwrap();
+        let top60 = report
+            .contact_sheet
+            .iter()
+            .find(|c| c.montage_frame == 60)
+            .unwrap();
+        assert_ne!(top60.top_view, plain60.top_view);
+        let view = view_of(&film, 60).unwrap();
+        let sample30 = md.samples.iter().find(|s| s.sample_index == 30).unwrap();
+        let buf = top_view_rgb_with_motion(&view, report.scope.top_view_bounds, Some(sample30));
+        let count_color = |c: [u8; 3]| buf.as_chunks::<3>().0.iter().filter(|p| **p == c).count();
+        assert!(count_color([150, 255, 170]) > 10, "bone segments drawn");
+        assert!(count_color([255, 110, 205]) > 0, "collider proxies drawn");
+        assert!(count_color([255, 64, 54]) > 0, "contact points drawn");
+        let plain_buf = top_view_rgb(&view, report.scope.top_view_bounds);
+        assert_eq!(
+            plain_buf
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|p| **p == [150, 255, 170])
+                .count(),
+            0,
+            "no bone color without motion"
+        );
+        // The written sheet carries the diagnostics payload.
+        let dir = temp_dir("sai092-motion");
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("director.html");
+        write_director_with_motion(&film, &[], &input, &out.to_string_lossy()).unwrap();
+        let html = std::fs::read_to_string(&out).unwrap();
+        for needle in [
+            "Motion diagnostics",
+            "\"status\":\"measured\"",
+            "estimated",
+            MOTION_COM_METHOD,
+            "\"joint_limit_status\":\"not_run\"",
+            "\"motion_sample_index\":30",
+            "sample_addressing_world_frame_minus_world_origin",
+        ] {
+            assert!(html.contains(needle), "sheet contains {needle}");
+        }
+        assert!(html.len() < MAX_DIRECTOR_REPORT_BYTES);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sai092_motion_absent_producers_are_declared_not_run_never_fabricated() {
+        let film = abc_film(400);
+        // Nothing supplied: present but not_run.
+        let report = director_report(&film, &[]).unwrap();
+        let md = &report.motion_diagnostics;
+        assert_eq!(md.status, "not_run");
+        assert!(md.notes.contains(&"no_motion_producer_supplied"));
+        assert!(md.samples.is_empty());
+        assert!(md.bones.is_none());
+        assert!(md.joint_limits.is_none());
+        assert!(md.residuals.is_none());
+        assert!(md.ik_residual.is_none());
+        assert!(md.first_motion_failure.is_none());
+        assert!(md.clocks.simulation.is_none());
+        assert_eq!(md.clocks.montage_frames, 180);
+        assert_eq!(md.scope.sample_candidates, 0);
+        assert!(md.scope.bodies_covered.is_empty());
+        assert!(
+            report
+                .scope
+                .notes
+                .contains(&"motion_diagnostics_not_run_no_producer_supplied")
+        );
+        assert!(
+            report
+                .contact_sheet
+                .iter()
+                .all(|c| c.motion_sample_index.is_none())
+        );
+
+        let (track, rig, templates, _weights) =
+            sai092_scene(sai092_root(0.0, 1.0, 0.0), 0, 60, 1.0);
+        // Track only: bones from bodies, no limits, no CoM.
+        let track_only = MotionDiagnosticsInput {
+            track: Some(&track),
+            ..Default::default()
+        };
+        let md = director_report_with_motion(&film, &[], &track_only)
+            .unwrap()
+            .motion_diagnostics;
+        assert_eq!(md.status, "measured");
+        assert!(md.bones.is_none() && md.joint_limits.is_none());
+        assert!(!md.samples.is_empty());
+        assert!(
+            md.samples
+                .iter()
+                .all(|s| s.estimated_center_of_mass.is_none())
+        );
+        assert!(
+            md.samples
+                .iter()
+                .all(|s| s.bones.iter().all(|b| b.segment_error_m.is_none()))
+        );
+        assert!(
+            md.notes
+                .contains(&"no_rig_supplied_bones_from_track_bodies")
+        );
+        assert!(
+            md.notes
+                .contains(&"center_of_mass_not_run_without_mass_weights")
+        );
+
+        // Rig only: declared view, no samples.
+        let rig_only = MotionDiagnosticsInput {
+            rig: Some(&rig),
+            ..Default::default()
+        };
+        let md = director_report_with_motion(&film, &[], &rig_only)
+            .unwrap()
+            .motion_diagnostics;
+        assert_eq!(md.status, "partial");
+        assert_eq!(md.bones.as_ref().unwrap().len(), 2);
+        assert_eq!(md.joint_limits.as_ref().unwrap().len(), 1);
+        assert!(md.samples.is_empty());
+        assert!(
+            md.notes
+                .contains(&"no_motion_track_supplied_samples_not_run")
+        );
+        assert_eq!(md.scope.bodies_covered, ["b0", "b1"]);
+
+        // Templates without ground or weights: pairs measured,
+        // ground and center of mass declared not run.
+        let partial = MotionDiagnosticsInput {
+            track: Some(&track),
+            rig: Some(&rig),
+            collider_templates: &templates,
+            ..Default::default()
+        };
+        let md = director_report_with_motion(&film, &[], &partial)
+            .unwrap()
+            .motion_diagnostics;
+        let sample0 = md.samples.iter().find(|s| s.sample_index == 0).unwrap();
+        assert!(sample0.ground_contacts.is_empty());
+        assert!(!sample0.pair_contacts.is_empty(), "pairs still measured");
+        assert!(md.notes.contains(&"ground_contact_not_declared"));
+        assert!(
+            md.notes
+                .contains(&"center_of_mass_not_run_without_mass_weights")
+        );
+
+        // A template bound to a body the track does not hold is
+        // skipped and declared, never placed by invention.
+        let ghost = MotionColliderTemplate::new(
+            "ghost",
+            Collider::sphere(
+                "c-ghost",
+                "rig",
+                None,
+                Vec3::new(0.0, 1.0, 0.0),
+                Meter(0.08),
+            )
+            .unwrap(),
+        );
+        let mut with_ghost = templates.clone();
+        with_ghost.push(ghost);
+        let ghost_input = MotionDiagnosticsInput {
+            track: Some(&track),
+            rig: Some(&rig),
+            collider_templates: &with_ghost,
+            ground_y_m: Some(0.0),
+            ..Default::default()
+        };
+        let md = director_report_with_motion(&film, &[], &ghost_input)
+            .unwrap()
+            .motion_diagnostics;
+        assert!(md.scope.collider_templates_skipped >= 1);
+        assert!(
+            md.notes
+                .contains(&"collider_templates_skipped_duplicate_or_without_body")
+        );
+        assert!(
+            md.samples
+                .iter()
+                .all(|s| s.colliders.iter().all(|c| c.id != "c-ghost"))
+        );
+    }
+
+    #[test]
+    fn sai092_motion_clocks_first_failure_and_scope_match_film_and_track() {
+        let film = abc_film(400);
+        // Root sunk 3 cm into the c-b0 sphere radius: ground
+        // penetration is measured at every retained sample.
+        let (track, rig, templates, weights) =
+            sai092_scene(sai092_root(0.0, 0.05, 0.0), 30, 60, 1.0);
+        let input = MotionDiagnosticsInput {
+            track: Some(&track),
+            rig: Some(&rig),
+            collider_templates: &templates,
+            ground_y_m: Some(0.0),
+            mass_weights_kg: &weights,
+            ..Default::default()
+        };
+        let report = director_report_with_motion(&film, &[], &input).unwrap();
+        let md = &report.motion_diagnostics;
+        let sim = md.clocks.simulation.as_ref().unwrap();
+        assert_eq!(sim.world_origin, 30);
+        assert_eq!(sim.sample_count, 61);
+        // Film first failure (montage 102, world 72) aligns with
+        // track sample 42 under world_origin 30 addressing.
+        assert_eq!(report.first_failure.as_ref().unwrap().world_frame, 72);
+        let frame102 = report
+            .contact_sheet
+            .iter()
+            .find(|c| c.montage_frame == 102)
+            .unwrap();
+        assert_eq!(frame102.motion_sample_index, Some(42));
+        let sample42 = md.samples.iter().find(|s| s.sample_index == 42).unwrap();
+        assert_eq!(sample42.world_frame, 72);
+        assert!((sample42.track_seconds - 42.0 * f64::from(SAI092_DT)).abs() < 1e-6);
+        // Scope enumerates exactly the retained coverage.
+        assert!(md.scope.retained_world_frames.contains(&72));
+        assert_eq!(
+            md.scope.covered_world_frame_min,
+            md.samples.first().map(|s| s.world_frame)
+        );
+        assert_eq!(
+            md.scope.covered_world_frame_max,
+            md.samples.last().map(|s| s.world_frame)
+        );
+        assert_eq!(md.scope.bodies_covered, ["b0", "b1"]);
+        for sample in &md.samples {
+            assert_eq!(sample.world_frame, 30 + sample.sample_index as u32);
+        }
+        // First motion failure: sample 0, ground clearance
+        // 0.05 - 0.08 - 0 = -0.03 m (hand value).
+        let failure = md.first_motion_failure.as_ref().unwrap();
+        assert_eq!(failure.sample_index, 0);
+        assert_eq!(failure.world_frame, 30);
+        assert_eq!(failure.kind, "ground_penetration");
+        let ground0 = md
+            .samples
+            .iter()
+            .find(|s| s.sample_index == 0)
+            .unwrap()
+            .ground_contacts
+            .iter()
+            .find(|g| g.collider == "c-b0")
+            .unwrap();
+        assert!((ground0.clearance_m + 0.03).abs() < 1e-5, "{ground0:?}");
+        assert!(ground0.penetrating);
+        let ground42 = sample42
+            .ground_contacts
+            .iter()
+            .find(|g| g.collider == "c-b0")
+            .unwrap();
+        assert!(ground42.penetrating);
+    }
+
+    #[test]
+    fn sai092_motion_caps_bounded_worst_cases_measured() {
+        // Forty shots: contact starts alone exceed every cap.
+        let shots: Vec<Shot> = (0..40u32)
+            .map(|i| Shot {
+                id: format!("S{i:02}").into(),
+                start: i * 10,
+                end: (i + 1) * 10,
+                world_origin: i * 10,
+                camera_end_cm: 200,
+                subjects: Vec::new(),
+                time_mapping: None,
+            })
+            .collect();
+        let mut film = abc_film(400);
+        film.film = "many-shots-motion".into();
+        film.shots = shots;
+        let steps = 400u64;
+        let (track, rig, templates, weights) = sai092_scene(
+            sai092_root(0.0, 1.0, 0.0),
+            0,
+            steps,
+            steps as f32 * SAI092_DT,
+        );
+        let input = MotionDiagnosticsInput {
+            track: Some(&track),
+            rig: Some(&rig),
+            collider_templates: &templates,
+            ground_y_m: Some(0.0),
+            mass_weights_kg: &weights,
+            ..Default::default()
+        };
+        let report = director_report_with_motion(&film, &[], &input).unwrap();
+        let md = &report.motion_diagnostics;
+        assert_eq!(report.contact_sheet.len(), MAX_DIRECTOR_CONTACT_FRAMES);
+        assert_eq!(md.samples.len(), MAX_DIRECTOR_MOTION_SAMPLES);
+        assert!(md.scope.samples_truncated);
+        assert!(md.scope.sample_candidates > MAX_DIRECTOR_MOTION_SAMPLES as u32);
+        assert_eq!(md.scope.retained_sample_indices.len(), md.samples.len());
+        assert!(md.notes.contains(&"motion_samples_truncated_to_cap"));
+        let payload = serde_json::to_vec(&json!({"director": report})).unwrap();
+        println!(
+            "SAI-092 caps payload={} bytes (cap {})",
+            payload.len(),
+            MAX_DIRECTOR_REPORT_BYTES
+        );
+        assert!(payload.len() < MAX_DIRECTOR_REPORT_BYTES);
+        // Two-take worst case at the same caps sizes the bound.
+        let mut other = film.clone();
+        other.film = "many-shots-motion-b".into();
+        for shot in &mut other.shots {
+            shot.camera_end_cm = 300;
+        }
+        let compare =
+            director_compare_report_with_motion(&film, &other, &[], &[], &input, &input).unwrap();
+        let compare_payload = serde_json::to_vec(&json!({"director_compare": compare})).unwrap();
+        println!(
+            "SAI-092 caps compare payload={} bytes (cap {})",
+            compare_payload.len(),
+            MAX_DIRECTOR_REPORT_BYTES
+        );
+        assert!(compare_payload.len() < MAX_DIRECTOR_REPORT_BYTES);
+    }
+
+    #[test]
+    fn sai092_motion_sheet_determinism_byte_identical() {
+        let film = abc_film(400);
+        let (track, rig, templates, weights) = sai092_scene(sai092_root(0.0, 1.0, 0.0), 0, 60, 1.0);
+        let input = MotionDiagnosticsInput {
+            track: Some(&track),
+            rig: Some(&rig),
+            collider_templates: &templates,
+            ground_y_m: Some(0.0),
+            mass_weights_kg: &weights,
+            ..Default::default()
+        };
+        let dir = temp_dir("sai092-determinism");
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("one.html");
+        let second = dir.join("two.html");
+        write_director_with_motion(&film, &[], &input, &first.to_string_lossy()).unwrap();
+        write_director_with_motion(&film, &[], &input, &second.to_string_lossy()).unwrap();
+        let bytes_one = std::fs::read(&first).unwrap();
+        let bytes_two = std::fs::read(&second).unwrap();
+        assert_eq!(bytes_one, bytes_two, "same inputs, byte-identical sheet");
+        // Occupied destination stays intact, motion or not.
+        let err = write_director_with_motion(&film, &[], &input, &first.to_string_lossy())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(std::fs::read(&first).unwrap().len(), bytes_one.len());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
