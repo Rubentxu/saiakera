@@ -1,10 +1,20 @@
-// Saiakera release pipeline (SAI-055) — PipelineK is the local release
-// authority. There is deliberately NO GitHub Actions workflow in this
-// repository; this file is the only release automation.
+// Saiakera release pipeline (SAI-055; cinematic surface SAI-068) —
+// PipelineK is the local release authority. There is deliberately NO
+// GitHub Actions workflow in this repository; this file is the only
+// release automation.
 //
 // Flow: preflight (committed revision) -> proportional gates (g2) ->
 // package once -> bytes manifest -> verify candidate from its extracted
-// bytes -> CERTIFIED -> (gated) publish.
+// bytes -> CERTIFIED -> (gated) publish. No second pipeline was created
+// for the cinematic requalification: the verify-candidate stage runs
+// the extended scripts/verify-clean-consumer.sh, whose guarantees now
+// include capabilities_cinematic, cinematic_academy_export,
+// cinematic_smoke, cinematic_catalog_folder and director_view_lab
+// alongside the SAI-054 set, with the MCP handshake rooted at the
+// packaged academy and calling the five cinematic MCP tools. The
+// certification pipeline (SAI-066) is unchanged: its academy gate
+// remains the build-machine certification, this stage is the
+// clean-consumer distribution check over the exact same candidate.
 //
 // Two guarantees are kept distinct on purpose:
 //   CERTIFIED  = stages up to verify-candidate passed for the exact
@@ -83,7 +93,7 @@ pipeline {
         }
         stage("certified") {
             steps {
-                echo("CERTIFIED (local): the candidate in dist/release passed gates, packaging, bytes manifest and clean-consumer verification for this revision. Nothing has been published; PUBLISHED requires the publish stage below.")
+                echo("CERTIFIED (local): the candidate in dist/release passed gates, packaging, bytes manifest and clean-consumer verification (including the cinematic academy, catalog-folder, Director View lab and MCP cinematic guarantees) for this revision. Nothing has been published; PUBLISHED requires the publish stage below.")
             }
         }
         stage("publish") {

@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # Verify a Saiakera release candidate from its extracted bytes in
-# a clean consumer (SAI-054): no Rust, no source checkout.
+# a clean consumer (SAI-054; cinematic requalification SAI-068):
+# no Rust, no source checkout. The cinematic surface added since
+# SAI-054 is exercised from the packaged bytes only: the embedded
+# academy export, cinematic compile/context/impact/continuity/
+# proposals, the folder catalog (including a packaged standard
+# recipe document), the lab Director View report for a compiled
+# cinematic document, and the MCP cinematic tools.
 #
 # Usage:
 #   ./scripts/verify-clean-consumer.sh ARCHIVE.tar.gz \
@@ -19,8 +25,21 @@
 #   no_cargo_in_consumer_env, internal_sha256sums, layout_allowlist,
 #   help, version, doctor, schema_equality, init_inspect_plan,
 #   puerto_regression (diagnose F72), lab, demo, guide_ffmpeg,
+#   capabilities_cinematic, cinematic_academy_export,
+#   cinematic_smoke, cinematic_catalog_folder, director_view_lab,
 #   mcp_handshake, update_reinstall_preserves_projects,
 #   uninstall_preserves_projects, rollback_restores_bytes
+# The exact allowlist is the 12 SAI-054 base files plus every path
+# VERSION.json declares under cinematic_academy_files and
+# standard_files; any other extracted file fails the layout check.
+# Procedural recipe *resolution* and motion rig/clip/IK/contact
+# evaluation are library SDK surfaces with no CLI command at this
+# revision: the binary-side guarantees here are that the packaged
+# standard documents parse, a packaged recipe document loads and
+# validates through `cinematic --catalog-folder`, and compiled
+# cinematic documents (trajectories included) measure through
+# inspect/plan/lab. Library-level resolution stays with the
+# build-machine gates (g2), recorded separately by the pipeline.
 # Exit code: 0 when no guarantee FAILs (NOT_RUN is declared, not
 # hidden), 1 when any guarantee FAILs, 2 on usage errors.
 # Rollback without --rollback is NOT_RUN (single archive supplied).
@@ -39,7 +58,7 @@ while [ $# -gt 0 ]; do
         --work) WORK_ARG=${2:?--work needs a value}; shift 2 ;;
         --work=*) WORK_ARG=${1#--work=}; shift ;;
         --clean) CLEAN=1; shift ;;
-        -h | --help) sed -n '2,33p' "$0"; exit 0 ;;
+        -h | --help) awk 'NR == 1 { next } /^set -/ { exit } { print }' "$0"; exit 0 ;;
         -*) echo "unknown argument: $1" >&2; exit 2 ;;
         *)
             [ -z "$ARCHIVE_ARG" ] || { echo "multiple archives given" >&2; exit 2; }
@@ -127,24 +146,67 @@ else
     record_fail internal_sha256sums "sha256sum -c failed; see $WORK/sha256sum-check.txt"
 fi
 
-EXPECTED_LAYOUT='LICENSE-APACHE
-LICENSE-MIT
-SHA256SUMS
-VERSION.json
-bin/saiakera
-docs/MANUAL.es.md
-docs/QUICKSTART.md
-share/saiakera/examples/near.json
-share/saiakera/examples/puerto.json
-share/saiakera/examples/two-views.json
-share/saiakera/sbom.json
-share/saiakera/schema.json'
-ACTUAL_LAYOUT=$(cd "$INSTALL" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)
-if [ "$ACTUAL_LAYOUT" = "$EXPECTED_LAYOUT" ]; then
-    record layout_allowlist PASS "exact 12-file allowlist"
+# Exact allowlist (SAI-068): the 12 SAI-054 base files plus the
+# two declared trees. VERSION.json (written by the packager from
+# the staged bytes) carries the sorted relative file lists; this
+# check rebuilds the expected layout from that declaration and
+# diffs it against the extracted tree, so any undeclared file,
+# missing declared file, or unsafe list entry fails here.
+LAYOUT_DETAIL=$(python3 - "$INSTALL" <<'PYEOF' 2>"$WORK/layout.err" || echo PARSE_ERROR
+import json, pathlib, sys
+
+install = pathlib.Path(sys.argv[1])
+release = json.load(open(install / "VERSION.json"))
+
+
+def checked_files(key, prefix):
+    files = release.get(key)
+    assert isinstance(files, list) and files, f"{key} missing or empty"
+    assert files == sorted(files), f"{key} is not sorted"
+    assert len(files) == len(set(files)), f"{key} has duplicates"
+    for rel in files:
+        parts = pathlib.PurePosixPath(rel).parts
+        assert rel and not rel.startswith("/") and ".." not in parts, rel
+    actual = sorted(
+        str(p.relative_to(install / prefix))
+        for p in (install / prefix).rglob("*")
+        if p.is_file()
+    ) if (install / prefix).is_dir() else []
+    assert actual == files, f"{prefix} differs from declared {key}: extra={sorted(set(actual) - set(files))} missing={sorted(set(files) - set(actual))}"
+    return [f"{prefix}/{rel}" for rel in files]
+
+
+base = [
+    "LICENSE-APACHE", "LICENSE-MIT", "SHA256SUMS", "VERSION.json",
+    "bin/saiakera", "docs/MANUAL.es.md", "docs/QUICKSTART.md",
+    "share/saiakera/examples/near.json",
+    "share/saiakera/examples/puerto.json",
+    "share/saiakera/examples/two-views.json",
+    "share/saiakera/sbom.json", "share/saiakera/schema.json",
+]
+expected = sorted(
+    base
+    + checked_files("cinematic_academy_files", "share/saiakera/academy")
+    + checked_files("standard_files", "share/saiakera/standard")
+)
+actual = sorted(
+    str(p.relative_to(install)) for p in install.rglob("*") if p.is_file()
+)
+if actual != expected:
+    print("extra:", sorted(set(actual) - set(expected)))
+    print("missing:", sorted(set(expected) - set(actual)))
+    sys.exit(1)
+print(
+    f"exact allowlist: {len(base)} base + "
+    f"{len(release['cinematic_academy_files'])} academy + "
+    f"{len(release['standard_files'])} standard = {len(expected)} files"
+)
+PYEOF
+)
+if [ "$LAYOUT_DETAIL" != "PARSE_ERROR" ]; then
+    record layout_allowlist PASS "$LAYOUT_DETAIL"
 else
-    record_fail layout_allowlist "layout differs from allowlist; diff (expected vs actual):"
-    diff <(printf '%s\n' "$EXPECTED_LAYOUT") <(printf '%s\n' "$ACTUAL_LAYOUT") || true
+    record_fail layout_allowlist "extracted layout differs from the exact declared allowlist: $(tail -n 1 "$WORK/layout.err" 2>/dev/null)"
 fi
 
 # --- help / version / doctor -------------------------------------
@@ -175,7 +237,9 @@ for key in ("name", "version", "build_revision"):
     assert release[key] == value[key], (key, release[key], value[key])
 assert release["features"] == ["mcp"], release["features"]
 assert release["schema"] == "saiakera.release.v1", release["schema"]
-print(f"version={value['version']} build_revision={rev} target={release['target']}")
+assert release["cinematic_academy"] == "share/saiakera/academy", release.get("cinematic_academy")
+assert release["standard_catalog"] == "share/saiakera/standard", release.get("standard_catalog")
+print(f"version={value['version']} build_revision={rev} target={release['target']} academy_files={len(release['cinematic_academy_files'])} standard_files={len(release['standard_files'])}")
 PYEOF
 )
 if [ "$VERSION_DETAIL" != "PARSE_ERROR" ]; then
@@ -313,26 +377,331 @@ else
     record guide_ffmpeg NOT_RUN "ffmpeg/ffprobe absent in sim PATH; video guarantee not exercised"
 fi
 
+# --- capabilities: cinematic operations + MCP tool registry -------
+sim "$WORK" capabilities --json >"$WORK/capabilities.json" 2>"$WORK/capabilities.err"
+rc_caps=$?
+CAPS_DETAIL=$(python3 - "$WORK/capabilities.json" "$INSTALL/VERSION.json" "$rc_caps" <<'PYEOF' 2>/dev/null || echo PARSE_ERROR
+import json, sys
+
+if sys.argv[3] != "0":
+    sys.exit(f"capabilities exit={sys.argv[3]}")
+report = json.load(open(sys.argv[1]))
+release = json.load(open(sys.argv[2]))
+for key in ("name", "version", "build_revision"):
+    assert report[key] == release[key], (key, report[key], release[key])
+ops = {o["name"] for o in report["cinematic"]["operations"]}
+expected_ops = {
+    "compose", "context", "impact", "continuity", "propose",
+    "preview-proposal", "reverse-proposal", "catalog-folder", "academy",
+}
+assert ops == expected_ops, sorted(ops)
+tools = [t["name"] for t in report["mcp"]["tools"]]
+expected_tools = [
+    "saiakera_discover", "saiakera_diagnose", "saiakera_film_report",
+    "saiakera_repair", "saiakera_check_film", "saiakera_list_takes",
+    "saiakera_open_take", "saiakera_read_frame",
+    "saiakera_cinematic_context", "saiakera_cinematic_impact",
+    "saiakera_cinematic_continuity", "saiakera_cinematic_compose_preview",
+    "saiakera_cinematic_preview_proposal",
+]
+assert tools == expected_tools, tools
+print(f"cinematic ops={len(ops)} mcp tools={len(tools)} revision={report['build_revision'][:12]}")
+PYEOF
+)
+if [ "$CAPS_DETAIL" != "PARSE_ERROR" ]; then
+    record capabilities_cinematic PASS "$CAPS_DETAIL"
+else
+    record_fail capabilities_cinematic "capabilities --json missing cinematic ops / MCP registry or revision mismatch"
+fi
+
+# --- cinematic academy: binary export == packaged academy ---------
+rm -rf "$WORK/academy-export"
+sim "$WORK" cinematic --academy "$WORK/academy-export" >"$WORK/academy-export.json" 2>"$WORK/academy-export.err"
+rc_acad=$?
+ACAD_DETAIL=$(python3 - "$WORK/academy-export" "$INSTALL/share/saiakera/academy" "$rc_acad" <<'PYEOF' 2>/dev/null || echo PARSE_ERROR
+import pathlib, sys
+
+if sys.argv[3] != "0":
+    sys.exit(f"academy export exit={sys.argv[3]}")
+export = pathlib.Path(sys.argv[1])
+packaged = pathlib.Path(sys.argv[2])
+assert (export / ".saiakera-complete").is_file(), "completion marker missing"
+exported = {
+    str(p.relative_to(export)): p.read_bytes()
+    for p in export.rglob("*") if p.is_file() and p.name != ".saiakera-complete"
+}
+shipped = {
+    str(p.relative_to(packaged)): p.read_bytes()
+    for p in packaged.rglob("*") if p.is_file()
+}
+assert exported == shipped, (
+    f"export set differs: extra={sorted(set(exported) - set(shipped))} "
+    f"missing={sorted(set(shipped) - set(exported))} "
+    f"byte-differing={[k for k in exported.keys() & shipped.keys() if exported[k] != shipped[k]]}"
+)
+print(f"academy export byte-identical to packaged copy ({len(shipped)} files)")
+PYEOF
+)
+if [ "$ACAD_DETAIL" != "PARSE_ERROR" ]; then
+    record cinematic_academy_export PASS "$ACAD_DETAIL"
+else
+    record_fail cinematic_academy_export "cinematic --academy export failed or differs from packaged share/saiakera/academy"
+fi
+
+# --- cinematic smoke from the packaged academy (SAI-065 subset) ---
+# One python driver under the same clean env as the MCP probe:
+# every binary call is a subprocess with PATH=/usr/bin:/bin, so
+# cargo/rustc absence is by construction, and every source
+# document comes from the packaged academy tree.
+mkdir -p "$WORK/cinematic"
+SMOKE_DETAIL=$(python3 - "$BIN" "$INSTALL/share/saiakera/academy/docs/examples/action-cinema" "$WORK" <<'PYEOF' 2>/dev/null || echo PARSE_ERROR
+import json, pathlib, subprocess, sys
+
+binary = sys.argv[1]
+ac = pathlib.Path(sys.argv[2])
+work = pathlib.Path(sys.argv[3])
+out = work / "cinematic"
+env = {"PATH": "/usr/bin:/bin", "HOME": str(work / "home"),
+       "LANG": "C.UTF-8", "TMPDIR": str(work / ".tmp")}
+checks = []
+
+
+def run(args, expect):
+    proc = subprocess.run([binary, *args], capture_output=True, text=True,
+                          cwd=work, env=env, timeout=120)
+    assert proc.returncode == expect, (args, proc.returncode, proc.stderr[:300])
+    return proc
+
+
+def run_json(args, expect=0):
+    proc = run(args, expect)
+    return json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+
+def check(name, fn):
+    fn()
+    checks.append(name)
+
+
+def lesson01():
+    starter = run_json(["inspect", str(ac / "01-pillar-reveal/starter.json")], 2)
+    ev = starter["evaluation"]
+    assert ev["first_failure"] and ev["first_failure"][0] == 72 and ev["passed"] is False, ev
+    solution = run_json(["inspect", str(ac / "01-pillar-reveal/solution.json")])
+    ev = solution["evaluation"]
+    assert ev["passed"] is True and ev["failed_frames"] == 0, ev
+    plan = run_json(["plan", str(ac / "01-pillar-reveal/starter.json")])
+    assert plan["patch"] and plan["patch"]["end_cm"] == 550, plan.get("patch")
+
+
+check("lesson01 inspect/plan", lesson01)
+
+
+def compile04():
+    for variant in ("starter", "solution"):
+        dest = out / f"compiled-04-{variant}.json"
+        run(["cinematic", str(ac / "project.json"),
+             str(ac / f"04-station-duel/{variant}.composition.json"), str(dest)])
+        assert dest.is_file() and json.loads(dest.read_bytes()), variant
+
+
+check("compile04 starter+solution", compile04)
+
+
+def continuity():
+    starter = run_json(["cinematic", "--continuity",
+                        str(ac / "06-narrative-continuity/starter.json")], 2)
+    codes = {x["code"] for x in starter["diagnostics"]}
+    assert starter["conflict"] is True and {"unexplained_change", "lost_object"} <= codes, codes
+    solution = run_json(["cinematic", "--continuity",
+                         str(ac / "06-narrative-continuity/starter.json").replace("starter", "solution")])
+    assert solution["conflict"] is False
+    timeline = run_json(["cinematic", "--continuity", str(ac / "production/timeline.json")])
+    tcodes = {x["code"] for x in timeline["diagnostics"]}
+    assert timeline["conflict"] is False and "declared_transition" in tcodes, tcodes
+
+
+check("continuity06+09", continuity)
+
+
+def context():
+    data = run_json(["cinematic", "--context", str(ac / "project.json"),
+                     str(ac / "04-station-duel/starter.composition.json")])
+    assert data["schema"] == "saiakera.cinematic-context.v1", data.get("schema")
+
+
+check("context04", context)
+
+
+def proposals():
+    proc = run(["cinematic", "--propose",
+                str(ac / "03-dojo-continuity/starter.json"),
+                str(ac / "03-dojo-continuity/solution.json"), "Preserve direction"])
+    proposal = json.loads(proc.stdout)
+    candidate = run_json(["cinematic", "--preview-proposal",
+                          str(ac / "03-dojo-continuity/starter.json"),
+                          _write(out / "proposal.json", proc.stdout)])
+    solution = json.load(open(ac / "03-dojo-continuity/solution.json"))
+    assert candidate == solution, "candidate != solution"
+    reverse = run_json(["cinematic", "--reverse-proposal", str(out / "proposal.json")])
+    restored = run_json(["cinematic", "--preview-proposal",
+                         _write(out / "candidate.json", json.dumps(candidate)),
+                         _write(out / "reverse.json", json.dumps(reverse))])
+    starter = json.load(open(ac / "03-dojo-continuity/starter.json"))
+    assert restored == starter, "restored != starter"
+    stale = run(["cinematic", "--preview-proposal",
+                 str(ac / "03-dojo-continuity/solution.json"),
+                 str(out / "proposal.json")], 1)
+    assert "stale_proposal" in stale.stderr, stale.stderr[:300]
+
+
+def _write(path, text):
+    path.write_text(text)
+    return str(path)
+
+
+check("proposals round-trip + stale rejection", proposals)
+print(f"cinematic smoke subchecks={len(checks)} ({'; '.join(checks)})")
+PYEOF
+)
+if [ "$SMOKE_DETAIL" != "PARSE_ERROR" ]; then
+    record cinematic_smoke PASS "$SMOKE_DETAIL"
+else
+    record_fail cinematic_smoke "packaged-academy cinematic smoke failed (lesson01/compile04/continuity/context/proposals)"
+fi
+
+# --- folder catalog: packaged project kinds + packaged recipe -----
+FOLDER_DETAIL=$(python3 - "$BIN" "$INSTALL/share/saiakera/academy/docs/examples/action-cinema" "$INSTALL/share/saiakera/standard" "$WORK" <<'PYEOF' 2>/dev/null || echo PARSE_ERROR
+import json, pathlib, shutil, subprocess, sys
+
+binary = sys.argv[1]
+ac = pathlib.Path(sys.argv[2])
+standard = pathlib.Path(sys.argv[3])
+work = pathlib.Path(sys.argv[4])
+out = work / "cinematic"
+env = {"PATH": "/usr/bin:/bin", "HOME": str(work / "home"),
+       "LANG": "C.UTF-8", "TMPDIR": str(work / ".tmp")}
+
+
+def run(args, expect=0):
+    proc = subprocess.run([binary, *args], capture_output=True, text=True,
+                          cwd=work, env=env, timeout=120)
+    assert proc.returncode == expect, (args, proc.returncode, proc.stderr[:300])
+    return proc
+
+
+project = json.load(open(ac / "project.json"))
+catalog = out / "folder-catalog"
+if catalog.exists():
+    shutil.rmtree(catalog)
+kind_dirs = {
+    "characters": "characters", "props": "props", "vehicles": "vehicles",
+    "environments": "environments", "cameras": "cameras", "actions": "actions",
+}
+entries = 0
+for key, subdir in kind_dirs.items():
+    defs = project.get(key) or {}
+    if not defs:
+        continue
+    directory = catalog / subdir
+    directory.mkdir(parents=True, exist_ok=True)
+    for ident, definition in defs.items():
+        (directory / f"{ident}.json").write_text(json.dumps(definition))
+        entries += 1
+recipes = catalog / "recipes"
+recipes.mkdir(parents=True, exist_ok=True)
+shutil.copy(standard / "vehicles/boat.json", recipes / "boat.json")
+entries += 1
+composition = str(ac / "04-station-duel/starter.composition.json")
+run(["cinematic", "--catalog-folder", str(catalog), composition,
+     str(out / "folder-compiled.json")])
+run(["cinematic", str(ac / "project.json"), composition,
+     str(out / "single-compiled.json")])
+folder_doc = json.load(open(out / "folder-compiled.json"))
+single_doc = json.load(open(out / "single-compiled.json"))
+assert folder_doc == single_doc, "folder-catalog compile differs from single-file catalog"
+# Negative probe: an unparseable recipe document must be refused,
+# never silently dropped from the catalog.
+(recipes / "bad.json").write_text("not json")
+run(["cinematic", "--catalog-folder", str(catalog), composition,
+     str(out / "folder-bad.json")], expect=1)
+print(f"folder catalog entries={entries} incl. packaged recipes/boat.json; compile==single-file; bad recipe refused")
+PYEOF
+)
+if [ "$FOLDER_DETAIL" != "PARSE_ERROR" ]; then
+    record cinematic_catalog_folder PASS "$FOLDER_DETAIL"
+else
+    record_fail cinematic_catalog_folder "cinematic --catalog-folder from packaged kinds did not reproduce the single-file compile (or bad recipe not refused)"
+fi
+
+# --- Director View (lab) over a compiled cinematic document -------
+if [ -f "$WORK/cinematic/compiled-04-solution.json" ]; then
+    sim "$WORK" lab "$WORK/cinematic/compiled-04-solution.json" \
+        "$WORK/cinematic/director-lab.html" >"$WORK/cinematic/lab.json" 2>"$WORK/cinematic/lab.err"
+    rc_dlab=$?
+    if [ "$rc_dlab" -eq 0 ] && [ -s "$WORK/cinematic/director-lab.html" ] \
+        && grep -qi '<html' "$WORK/cinematic/director-lab.html"; then
+        record director_view_lab PASS \
+            "lab over compiled station solution exit 0; director-lab.html $(stat -c %s "$WORK/cinematic/director-lab.html") bytes (lab at this revision; SAI-079 Director View extension is parallel work, NOT_RUN here)"
+    else
+        record_fail director_view_lab "lab over compiled cinematic document exit=$rc_dlab"
+    fi
+else
+    record_fail director_view_lab "compiled-04-solution.json missing; cinematic smoke did not produce it"
+fi
+
 # --- MCP handshake over stdio with the packaged binary ------------
-MCP_DETAIL=$(python3 - "$BIN" "$INSTALL/share/saiakera/examples" "$WORK" <<'PYEOF' 2>/dev/null || echo PARSE_ERROR
-import json, subprocess, sys, os
+# Rooted at the packaged academy tree so the host-fixed scene,
+# catalog, composition and timeline all come from shipped bytes.
+# The five cinematic tools (SAI-064) are called, not just listed:
+# context, scoped impact, continuity, compose preview and
+# proposal preview each must return structuredContent.
+MCP_DETAIL=$(python3 - "$BIN" "$INSTALL/share/saiakera/academy" "$WORK" <<'PYEOF' 2>/dev/null || echo PARSE_ERROR
+import json, pathlib, subprocess, sys, os
 
 binary, root, work = sys.argv[1], sys.argv[2], sys.argv[3]
 env = {"PATH": "/usr/bin:/bin", "HOME": os.path.join(work, "home"),
        "LANG": "C.UTF-8", "TMPDIR": os.path.join(work, ".tmp")}
 store = os.path.join(work, "mcp-store")
+ac_rel = "docs/examples/action-cinema"
+
+def call(msg_id, name, arguments):
+    return {"jsonrpc": "2.0", "id": msg_id, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}}
+
+
+# Proposal document as data, generated by the packaged binary's CLI.
+ac = pathlib.Path(root) / ac_rel
+proc0 = subprocess.run(
+    [binary, "cinematic", "--propose",
+     str(ac / "03-dojo-continuity/starter.json"),
+     str(ac / "03-dojo-continuity/solution.json"), "Preserve direction"],
+    capture_output=True, text=True, cwd=work, env=env, timeout=120)
+assert proc0.returncode == 0, (proc0.returncode, proc0.stderr)
+proposal = json.loads(proc0.stdout)
+starter = json.load(open(ac / "03-dojo-continuity/starter.json"))
 messages = [
     {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2024-11-05", "capabilities": {},
         "clientInfo": {"name": "verify-clean-consumer", "version": "0"}}},
     {"jsonrpc": "2.0", "method": "notifications/initialized"},
     {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
-        "name": "saiakera_discover", "arguments": {}}},
+    call(3, "saiakera_discover", {}),
+    call(4, "saiakera_cinematic_context", {}),
+    call(5, "saiakera_cinematic_impact", {"target": "instance:traveller"}),
+    call(6, "saiakera_cinematic_continuity", {}),
+    call(7, "saiakera_cinematic_compose_preview", {}),
+    call(8, "saiakera_cinematic_preview_proposal",
+         {"current": starter, "proposal": proposal}),
 ]
 payload = "\n".join(json.dumps(m) for m in messages) + "\n"
 proc = subprocess.run(
-    [binary, "mcp", "--root", root, "--scene", "puerto.json", "--store", store],
+    [binary, "mcp", "--root", root,
+     "--scene", f"{ac_rel}/01-pillar-reveal/starter.json",
+     "--catalog", f"{ac_rel}/project.json",
+     "--composition", f"{ac_rel}/04-station-duel/starter.composition.json",
+     "--timeline", f"{ac_rel}/production/timeline.json",
+     "--store", store],
     input=payload, capture_output=True, text=True, cwd=work, env=env, timeout=120)
 assert proc.returncode == 0, (proc.returncode, proc.stderr)
 responses = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
@@ -341,35 +710,44 @@ assert by_id[1]["result"]["protocolVersion"] == "2024-11-05", by_id.get(1)
 tools = [t["name"] for t in by_id[2]["result"]["tools"]]
 expected = ["saiakera_discover", "saiakera_diagnose", "saiakera_film_report",
             "saiakera_repair", "saiakera_check_film", "saiakera_list_takes",
-            "saiakera_open_take", "saiakera_read_frame"]
+            "saiakera_open_take", "saiakera_read_frame",
+            "saiakera_cinematic_context", "saiakera_cinematic_impact",
+            "saiakera_cinematic_continuity", "saiakera_cinematic_compose_preview",
+            "saiakera_cinematic_preview_proposal"]
 assert tools == expected, tools
-assert "structuredContent" in by_id[3]["result"], by_id.get(3)
-print("protocol=2024-11-05 tools=8 discover=ok")
+for msg_id in (3, 4, 5, 6, 7, 8):
+    assert "structuredContent" in by_id[msg_id].get("result", {}), (msg_id, by_id.get(msg_id))
+print("protocol=2024-11-05 tools=13 discover+cinematic(5)=ok")
 PYEOF
 )
 if [ "$MCP_DETAIL" != "PARSE_ERROR" ]; then
     record mcp_handshake PASS "$MCP_DETAIL"
 else
-    record_fail mcp_handshake "initialize/tools/list/discover handshake failed"
+    record_fail mcp_handshake "initialize/tools/list/discover+cinematic handshake failed"
 fi
 
 # --- update simulation: reinstall over itself, projects survive ---
 HASH_BEFORE=$(bin_sha)
 printf 'user sentinel - do not delete\n' >"$PROJECTS/SENTINEL.txt"
+mkdir -p "$PROJECTS/my-cinematic"
+printf '{"sentinel":"cinematic user project - do not delete"}\n' \
+    >"$PROJECTS/my-cinematic/project.json"
 extract_to_install "$ARCHIVE"
 HASH_AFTER=$(bin_sha)
-if [ -f "$PROJECTS/SENTINEL.txt" ] && [ -f "$PROJ/puerto.json" ] \
-    && [ "$HASH_BEFORE" = "$HASH_AFTER" ]; then
+if [ -f "$PROJECTS/SENTINEL.txt" ] && [ -f "$PROJECTS/my-cinematic/project.json" ] \
+    && grep -q 'cinematic user project' "$PROJECTS/my-cinematic/project.json" \
+    && [ -f "$PROJ/puerto.json" ] && [ "$HASH_BEFORE" = "$HASH_AFTER" ]; then
     record update_reinstall_preserves_projects PASS \
-        "reinstall over install prefix kept sentinel+project; binary sha256=$HASH_BEFORE"
+        "reinstall over install prefix kept sentinel+cinematic project+puerto project; binary sha256=$HASH_BEFORE"
 else
     record_fail update_reinstall_preserves_projects "sentinel/project lost or binary changed on identical reinstall"
 fi
 
 # --- uninstall: remove only the install prefix --------------------
 rm -rf "$INSTALL"
-if [ ! -e "$BIN" ] && [ -f "$PROJECTS/SENTINEL.txt" ] && [ -f "$PROJ/puerto.json" ]; then
-    record uninstall_preserves_projects PASS "install prefix removed; sentinel+project intact in $PROJECTS"
+if [ ! -e "$BIN" ] && [ -f "$PROJECTS/SENTINEL.txt" ] \
+    && [ -f "$PROJECTS/my-cinematic/project.json" ] && [ -f "$PROJ/puerto.json" ]; then
+    record uninstall_preserves_projects PASS "install prefix removed; sentinel+cinematic+puerto projects intact in $PROJECTS"
 else
     record_fail uninstall_preserves_projects "binary remains or user projects were deleted"
 fi
