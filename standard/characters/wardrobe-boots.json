@@ -1,0 +1,207 @@
+{
+  "version": 1,
+  "description": "Boot wardrobe (SAI-073): shin shaft cylinder plus foot box authored in the foot bone frame (origin at foot center, +Y up the shin, +Z toe). One asset instantiated on both feet.",
+  "provenance": "saiakera standard characters (SAI-073)",
+  "parameters": [
+    {
+      "name": "boot_r",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 0.5
+        }
+      },
+      "default": {
+        "length": 0.07616
+      }
+    },
+    {
+      "name": "boot_shaft_h",
+      "kind": {
+        "length": {
+          "min": 0.005,
+          "max": 1.5
+        }
+      },
+      "default": {
+        "length": 0.146
+      }
+    },
+    {
+      "name": "boot_shaft_cy",
+      "kind": {
+        "length": {
+          "min": -0.5,
+          "max": 1.5
+        }
+      },
+      "default": {
+        "length": 0.093
+      }
+    },
+    {
+      "name": "boot_shaft_cz",
+      "kind": {
+        "length": {
+          "min": -1.0,
+          "max": 1.0
+        }
+      },
+      "default": {
+        "length": -0.07105
+      }
+    },
+    {
+      "name": "bootfoot_w",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.10325
+      }
+    },
+    {
+      "name": "bootfoot_h",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.0644
+      }
+    },
+    {
+      "name": "bootfoot_len",
+      "kind": {
+        "length": {
+          "min": 0.01,
+          "max": 1.2
+        }
+      },
+      "default": {
+        "length": 0.268975
+      }
+    },
+    {
+      "name": "bootfoot_cy",
+      "kind": {
+        "length": {
+          "min": -0.5,
+          "max": 0.5
+        }
+      },
+      "default": {
+        "length": -0.004
+      }
+    },
+    {
+      "name": "bootfoot_cz",
+      "kind": {
+        "length": {
+          "min": -1.0,
+          "max": 1.0
+        }
+      },
+      "default": {
+        "length": 0.004
+      }
+    },
+    {
+      "name": "boot_toe_z",
+      "kind": {
+        "length": {
+          "min": -0.5,
+          "max": 1.5
+        }
+      },
+      "default": {
+        "length": 0.138487
+      }
+    }
+  ],
+  "parts": [
+    {
+      "shape": {
+        "part": "boot-shaft",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "param": "boot_r"
+            },
+            "height": {
+              "param": "boot_shaft_h"
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "boot_shaft_cy"
+            },
+            {
+              "param": "boot_shaft_cz"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "foot",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "bootfoot_w"
+              },
+              {
+                "param": "bootfoot_h"
+              },
+              {
+                "param": "bootfoot_len"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "bootfoot_cy"
+            },
+            {
+              "param": "bootfoot_cz"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "anchors": [
+    {
+      "name": "toe",
+      "at": [
+        {
+          "literal": 0.0
+        },
+        {
+          "param": "bootfoot_cy"
+        },
+        {
+          "param": "boot_toe_z"
+        }
+      ],
+      "part": "foot"
+    }
+  ]
+}

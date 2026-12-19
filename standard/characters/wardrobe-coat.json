@@ -1,0 +1,297 @@
+{
+  "version": 1,
+  "description": "Coat wardrobe (SAI-073): extruded rounded-profile shell plus collar, authored in the torso bone frame (origin at torso center, +Y up, front +Z). Attached rigidly to the torso bone; the profile is a convex counter-clockwise rounded rectangle.",
+  "provenance": "saiakera standard characters (SAI-073)",
+  "parameters": [
+    {
+      "name": "coat_pw",
+      "kind": {
+        "length": {
+          "min": 0.02,
+          "max": 0.9
+        }
+      },
+      "default": {
+        "length": 0.193
+      }
+    },
+    {
+      "name": "coat_pd",
+      "kind": {
+        "length": {
+          "min": 0.02,
+          "max": 0.9
+        }
+      },
+      "default": {
+        "length": 0.13175
+      }
+    },
+    {
+      "name": "coat_iw",
+      "kind": {
+        "length": {
+          "min": 0.005,
+          "max": 0.9
+        }
+      },
+      "default": {
+        "length": 0.11966
+      }
+    },
+    {
+      "name": "coat_id",
+      "kind": {
+        "length": {
+          "min": 0.005,
+          "max": 0.9
+        }
+      },
+      "default": {
+        "length": 0.081685
+      }
+    },
+    {
+      "name": "coat_pwn",
+      "kind": {
+        "length": {
+          "min": -0.9,
+          "max": -0.005
+        }
+      },
+      "default": {
+        "length": -0.193
+      }
+    },
+    {
+      "name": "coat_iwn",
+      "kind": {
+        "length": {
+          "min": -0.9,
+          "max": -0.005
+        }
+      },
+      "default": {
+        "length": -0.11966
+      }
+    },
+    {
+      "name": "coat_pdn",
+      "kind": {
+        "length": {
+          "min": -0.9,
+          "max": -0.005
+        }
+      },
+      "default": {
+        "length": -0.13175
+      }
+    },
+    {
+      "name": "coat_idn",
+      "kind": {
+        "length": {
+          "min": -0.9,
+          "max": -0.005
+        }
+      },
+      "default": {
+        "length": -0.081685
+      }
+    },
+    {
+      "name": "coat_depth",
+      "kind": {
+        "length": {
+          "min": 0.02,
+          "max": 2.0
+        }
+      },
+      "default": {
+        "length": 0.50155
+      }
+    },
+    {
+      "name": "coat_y0",
+      "kind": {
+        "length": {
+          "min": -1.5,
+          "max": 0.5
+        }
+      },
+      "default": {
+        "length": -0.27475
+      }
+    },
+    {
+      "name": "collar_r",
+      "kind": {
+        "length": {
+          "min": 0.005,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.1085
+      }
+    },
+    {
+      "name": "collar_h",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 0.5
+        }
+      },
+      "default": {
+        "length": 0.07
+      }
+    },
+    {
+      "name": "collar_y",
+      "kind": {
+        "length": {
+          "min": -0.5,
+          "max": 1.5
+        }
+      },
+      "default": {
+        "length": 0.2018
+      }
+    }
+  ],
+  "parts": [
+    {
+      "extrude": {
+        "part": "coat-body",
+        "profile": [
+          [
+            {
+              "param": "coat_iwn"
+            },
+            {
+              "param": "coat_pd"
+            }
+          ],
+          [
+            {
+              "param": "coat_pwn"
+            },
+            {
+              "param": "coat_id"
+            }
+          ],
+          [
+            {
+              "param": "coat_pwn"
+            },
+            {
+              "param": "coat_idn"
+            }
+          ],
+          [
+            {
+              "param": "coat_iwn"
+            },
+            {
+              "param": "coat_pdn"
+            }
+          ],
+          [
+            {
+              "param": "coat_iw"
+            },
+            {
+              "param": "coat_pdn"
+            }
+          ],
+          [
+            {
+              "param": "coat_pw"
+            },
+            {
+              "param": "coat_idn"
+            }
+          ],
+          [
+            {
+              "param": "coat_pw"
+            },
+            {
+              "param": "coat_id"
+            }
+          ],
+          [
+            {
+              "param": "coat_iw"
+            },
+            {
+              "param": "coat_pd"
+            }
+          ]
+        ],
+        "depth": {
+          "param": "coat_depth"
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "coat_y0"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "coat-collar",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "param": "collar_r"
+            },
+            "height": {
+              "param": "collar_h"
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "collar_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "anchors": [
+    {
+      "name": "hem",
+      "at": [
+        {
+          "literal": 0.0
+        },
+        {
+          "param": "coat_y0"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "coat-body"
+    }
+  ]
+}

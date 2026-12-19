@@ -41,11 +41,17 @@
 //! ambiguous references are rejected with stable codes.
 
 pub mod catalog;
+pub mod humanoid;
 pub mod resolve;
 pub mod schema;
 pub mod world;
 
 pub use catalog::RecipeCatalog;
+pub use humanoid::{
+    BOOTS_RECIPE, COAT_RECIPE, CharacterBounds, FACE_DIRECTION, GeneratedCharacter, HAIR_RECIPE,
+    HAT_RECIPE, HUMANOID_RECIPE, HairStyle, HumanoidSpec, INVALID_HUMANOID_PARAMETER,
+    INVALID_PROPORTIONS, Palette, Proportions, generate, generate_proxy, standard_catalog,
+};
 pub use resolve::{
     GENERATOR_VERSION, RecipeFingerprint, ResolutionCache, ResolvedAnchor, ResolvedAsset,
     ResolvedPart, recipe_fingerprint, resolve, resolve_cached, resolve_with_context,

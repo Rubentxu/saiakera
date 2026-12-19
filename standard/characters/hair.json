@@ -1,0 +1,212 @@
+{
+  "version": 1,
+  "description": "Hair (SAI-073): cap ellipsoid plus back panel authored in the head bone frame (origin at head center, +Y up, back -Z). Back length distinguishes short and long styles. Attached rigidly to the head bone.",
+  "provenance": "saiakera standard characters (SAI-073)",
+  "parameters": [
+    {
+      "name": "hair_cap_rx",
+      "kind": {
+        "length": {
+          "min": 0.005,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.090606
+      }
+    },
+    {
+      "name": "hair_cap_ry",
+      "kind": {
+        "length": {
+          "min": 0.005,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.107669
+      }
+    },
+    {
+      "name": "hair_cap_rz",
+      "kind": {
+        "length": {
+          "min": 0.005,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.100144
+      }
+    },
+    {
+      "name": "hair_cap_cy",
+      "kind": {
+        "length": {
+          "min": -0.5,
+          "max": 1.0
+        }
+      },
+      "default": {
+        "length": 0.0161
+      }
+    },
+    {
+      "name": "hair_cap_cz",
+      "kind": {
+        "length": {
+          "min": -1.0,
+          "max": 1.0
+        }
+      },
+      "default": {
+        "length": -0.009187
+      }
+    },
+    {
+      "name": "hair_back_w",
+      "kind": {
+        "length": {
+          "min": 0.005,
+          "max": 0.8
+        }
+      },
+      "default": {
+        "length": 0.142975
+      }
+    },
+    {
+      "name": "hair_back_len",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 2.0
+        }
+      },
+      "default": {
+        "length": 0.070438
+      }
+    },
+    {
+      "name": "hair_back_t",
+      "kind": {
+        "length": {
+          "min": 0.001,
+          "max": 0.5
+        }
+      },
+      "default": {
+        "length": 0.047775
+      }
+    },
+    {
+      "name": "hair_back_cy",
+      "kind": {
+        "length": {
+          "min": -1.0,
+          "max": 1.0
+        }
+      },
+      "default": {
+        "length": 0.04025
+      }
+    },
+    {
+      "name": "hair_back_cz",
+      "kind": {
+        "length": {
+          "min": -1.0,
+          "max": 1.0
+        }
+      },
+      "default": {
+        "length": -0.084525
+      }
+    }
+  ],
+  "parts": [
+    {
+      "shape": {
+        "part": "hair-cap",
+        "template": {
+          "ellipsoid": {
+            "radii": [
+              {
+                "param": "hair_cap_rx"
+              },
+              {
+                "param": "hair_cap_ry"
+              },
+              {
+                "param": "hair_cap_rz"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "hair_cap_cy"
+            },
+            {
+              "param": "hair_cap_cz"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "hair-back",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "hair_back_w"
+              },
+              {
+                "param": "hair_back_len"
+              },
+              {
+                "param": "hair_back_t"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "hair_back_cy"
+            },
+            {
+              "param": "hair_back_cz"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "anchors": [
+    {
+      "name": "back",
+      "at": [
+        {
+          "literal": 0.0
+        },
+        {
+          "param": "hair_back_cy"
+        },
+        {
+          "param": "hair_back_cz"
+        }
+      ],
+      "part": "hair-back"
+    }
+  ]
+}

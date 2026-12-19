@@ -1,0 +1,166 @@
+{
+  "version": 1,
+  "description": "Hat wardrobe (SAI-073): brim and crown cylinders authored in the head bone frame (origin at head center, +Y up). Attached rigidly to the head bone.",
+  "provenance": "saiakera standard characters (SAI-073)",
+  "parameters": [
+    {
+      "name": "hat_brim_r",
+      "kind": {
+        "length": {
+          "min": 0.01,
+          "max": 0.8
+        }
+      },
+      "default": {
+        "length": 0.142406
+      }
+    },
+    {
+      "name": "hat_brim_t",
+      "kind": {
+        "length": {
+          "min": 0.001,
+          "max": 0.2
+        }
+      },
+      "default": {
+        "length": 0.012
+      }
+    },
+    {
+      "name": "hat_brim_y",
+      "kind": {
+        "length": {
+          "min": -0.5,
+          "max": 1.5
+        }
+      },
+      "default": {
+        "length": 0.052325
+      }
+    },
+    {
+      "name": "hat_crown_r",
+      "kind": {
+        "length": {
+          "min": 0.005,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.104737
+      }
+    },
+    {
+      "name": "hat_crown_h",
+      "kind": {
+        "length": {
+          "min": 0.002,
+          "max": 0.8
+        }
+      },
+      "default": {
+        "length": 0.085531
+      }
+    },
+    {
+      "name": "hat_crown_y",
+      "kind": {
+        "length": {
+          "min": -0.5,
+          "max": 1.5
+        }
+      },
+      "default": {
+        "length": 0.101091
+      }
+    },
+    {
+      "name": "hat_top_y",
+      "kind": {
+        "length": {
+          "min": -0.5,
+          "max": 2.0
+        }
+      },
+      "default": {
+        "length": 0.143856
+      }
+    }
+  ],
+  "parts": [
+    {
+      "shape": {
+        "part": "hat-brim",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "param": "hat_brim_r"
+            },
+            "height": {
+              "param": "hat_brim_t"
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "hat_brim_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "hat-crown",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "param": "hat_crown_r"
+            },
+            "height": {
+              "param": "hat_crown_h"
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "hat_crown_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "anchors": [
+    {
+      "name": "top",
+      "at": [
+        {
+          "literal": 0.0
+        },
+        {
+          "param": "hat_top_y"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "hat-crown"
+    }
+  ]
+}
