@@ -960,8 +960,9 @@ fn hostile_declared_shape_saturates_into_limit_refusal() {
 #[test]
 fn publish_and_store_apply_the_consumer_limits() {
     // SAI-097 AC1: publication and store ingress apply
-    // the same caps as loading; the limit-free entry
-    // points still refuse semantically invalid tracks.
+    // the same caps as loading; the ordinary entry
+    // points now apply the default caps (SAI-103) and
+    // still refuse semantically invalid tracks.
     let track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
     let dir = std::env::temp_dir().join(format!("sai097-publish-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -1015,8 +1016,10 @@ fn publish_and_store_apply_the_consumer_limits() {
         .insert_with_limits(track.clone(), &BakeLimits::default())
         .unwrap();
     assert_eq!(store.len(), 1);
-    // Limit-free publish/insert still refuse a resealed
-    // semantically invalid track (bad quaternion norm).
+    // Ordinary publish/insert (default caps since
+    // SAI-103) still refuse a resealed semantically
+    // invalid track whose shape is within the defaults
+    // (bad quaternion norm).
     let mut bad = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
     bad.samples[0].bodies[0].rotation = [0.0, 0.0, 0.0, 0.0];
     bad.header.content_digest = compute_content_digest(&bad.header, &bad.samples);
@@ -1343,10 +1346,19 @@ fn store_accounting_overflow_hostiles_refuse_without_wrap() {
         .insert_with_limits(hostile.clone(), &BakeLimits::default())
         .unwrap_err();
     assert_eq!(err.code, BAKE_LIMIT_EXCEEDED, "{err}");
+    // SAI-103 behavior change (declared): ordinary
+    // insert now applies BakeLimits::default(), whose
+    // saturating shape check runs inside
+    // validate_with_limits before validate(), so the
+    // hostile declared shape is refused as
+    // BAKE_LIMIT_EXCEEDED — the same code the explicit
+    // insert_with_limits(default) above reports — instead
+    // of the pre-SAI-103 limit-free CORRUPT_TRACK from
+    // the declared-vs-stored shape check in validate().
     assert_eq!(
         store.insert(hostile).unwrap_err().code,
-        CORRUPT_TRACK,
-        "limit-free insert validates the declared-vs-stored shape first"
+        BAKE_LIMIT_EXCEEDED,
+        "default-limit insert refuses the hostile declared shape at ingress"
     );
     assert_eq!(store.len(), 1);
     assert_eq!(store.resident_bytes(), before);
@@ -1508,4 +1520,174 @@ fn store_budget_measurement_report() {
         assert_eq!(hits, 1000);
         assert_eq!(misses, 0);
     }
+}
+
+// ---------------------------------------------------------------------
+// SAI-103: canonical sealing owned by MotionTrack, and
+// safe default limits on the ordinary publish/insert APIs.
+
+#[test]
+fn sealed_constructor_reproduces_bake_seal_and_refuses_bad_body_order() {
+    // The canonical constructor is the one sealing path:
+    // resealing a freshly baked track's own header shell
+    // and samples reproduces the identical track, digests
+    // included.
+    let track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    let mut shell = track.header.clone();
+    shell.content_digest = String::new();
+    shell.sample_count = 0;
+    shell.steps_taken = 0;
+    let resealed = MotionTrack::sealed(shell, track.samples.clone()).unwrap();
+    assert_eq!(resealed, track);
+    assert_eq!(resealed.content_digest(), track.content_digest());
+    // A sample whose bodies are not in declared order is
+    // refused before any seal is stamped.
+    let mut swapped = track.samples.clone();
+    swapped[0].bodies.swap(0, 1);
+    let mut shell = track.header.clone();
+    shell.content_digest = String::new();
+    let err = MotionTrack::sealed(shell, swapped).unwrap_err();
+    assert_eq!(err.code, CORRUPT_TRACK, "{err}");
+    assert_eq!(err.path.as_deref(), Some("samples[0]"), "{err}");
+}
+
+#[test]
+fn ordinary_publish_and_insert_apply_default_limits() {
+    // SAI-103 AC2 (H08): a semantically valid, correctly
+    // sealed track one step over the default step cap —
+    // baked under explicit generous limits — must be
+    // refused by the ordinary publish()/insert() with
+    // BAKE_LIMIT_EXCEEDED, exactly as a consumer loading
+    // it under the defaults refuses it. Before SAI-103
+    // both ordinary routes published/stored it.
+    let generous = BakeLimits {
+        max_steps: DEFAULT_MAX_BAKE_STEPS + 1,
+        ..BakeLimits::default()
+    };
+    let oversized =
+        bake_directed(&directed_request(DEFAULT_MAX_BAKE_STEPS + 1), &generous).unwrap();
+    oversized.validate().unwrap();
+    assert_eq!(oversized.header.steps_taken, DEFAULT_MAX_BAKE_STEPS + 1);
+    // The consumer under defaults refuses it at ingress.
+    assert_eq!(
+        MotionTrack::from_bytes(&oversized.to_bytes(), &BakeLimits::default())
+            .unwrap_err()
+            .code,
+        BAKE_LIMIT_EXCEEDED,
+        "default ingress refuses the oversized track"
+    );
+    let dir = std::env::temp_dir().join(format!("sai103-default-limits-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Ordinary publish: refused, nothing written.
+    let dest = dir.join("oversized.json");
+    assert_eq!(
+        oversized.publish(&dest).unwrap_err().code,
+        BAKE_LIMIT_EXCEEDED,
+        "ordinary publish applies the default caps"
+    );
+    assert!(!dest.exists());
+    // Ordinary insert: refused, nothing stored.
+    let mut store = MotionTrackStore::with_default_capacity();
+    assert_eq!(
+        store.insert(oversized.clone()).unwrap_err().code,
+        BAKE_LIMIT_EXCEEDED,
+        "ordinary insert applies the default caps"
+    );
+    assert!(store.is_empty());
+    assert_eq!(store.resident_bytes(), 0);
+    // The explicit custom route still admits it: the
+    // generous limits publish and load it unchanged.
+    oversized.publish_with_limits(&dest, &generous).unwrap();
+    assert_eq!(MotionTrack::load(&dest, &generous).unwrap(), oversized);
+    let mut generous_store = MotionTrackStore::with_default_capacity();
+    generous_store
+        .insert_with_limits(oversized.clone(), &generous)
+        .unwrap();
+    assert_eq!(generous_store.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stitch_produced_track_loads_and_validates_via_canonical_path() {
+    // SAI-103 AC1 (H09): the transition stitcher delivers
+    // its header shell and samples to MotionTrack::sealed;
+    // the produced track therefore passes validate() and
+    // reloads through from_bytes/load unchanged, and the
+    // tamper taxonomy is preserved on the stitched track
+    // (unsealed alteration -> CORRUPT_TRACK).
+    use crate::motion::transition::{IntervalSpec, TransitionSpec, resolve_transition};
+
+    fn pose_at(degrees: f32) -> Pose {
+        Pose::rest().with_angle("j1", Radian::from_degrees(degrees))
+    }
+    // Sweep 0 -> 40 degrees by 0.5 s, then hold: the end
+    // velocity is zero, and the hold interval starts
+    // exactly at the outgoing end pose.
+    let sweep_hold = ClipDef {
+        version: 1,
+        id: ClipId::new("sai103-sweep-hold"),
+        description: String::new(),
+        duration: 1.0,
+        loop_mode: LoopMode::Once,
+        root_motion: RootMotionPolicy::External,
+        keyframes: vec![
+            Keyframe::new(0.0, Pose::rest()),
+            Keyframe::new(0.5, pose_at(40.0)),
+            Keyframe::new(1.0, pose_at(40.0)),
+        ],
+    };
+    let hold40 = ClipDef {
+        version: 1,
+        id: ClipId::new("sai103-hold40"),
+        description: String::new(),
+        duration: 0.5,
+        loop_mode: LoopMode::Once,
+        root_motion: RootMotionPolicy::External,
+        keyframes: vec![
+            Keyframe::new(0.0, pose_at(40.0)),
+            Keyframe::new(0.5, pose_at(40.0)),
+        ],
+    };
+    let first = DirectedBakeRequest::new("film-rev-base", chain_rig(), sweep_hold, 1.0 / 60.0, 60);
+    let second = DirectedBakeRequest::new("film-rev-base", chain_rig(), hold40, 1.0 / 60.0, 30);
+    let spec = TransitionSpec::new(
+        "film-rev-base",
+        vec![
+            IntervalSpec::kinematic(first),
+            IntervalSpec::kinematic(second),
+        ],
+        1.0 / 60.0,
+    );
+    let resolved = resolve_transition(&spec, &BakeLimits::default()).unwrap();
+    let track = resolved.track;
+    assert_eq!(track.sample_count(), 91);
+    track.validate().unwrap();
+    track.validate_with_limits(&BakeLimits::default()).unwrap();
+    // Canonical read-back: bytes and publication round-trip
+    // with digests preserved.
+    let content_before = track.content_digest().to_string();
+    let reloaded = MotionTrack::from_bytes(&track.to_bytes(), &BakeLimits::default()).unwrap();
+    assert_eq!(reloaded, track);
+    assert_eq!(reloaded.content_digest(), content_before);
+    let dir = std::env::temp_dir().join(format!("sai103-stitch-path-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dest = dir.join("stitched.json");
+    track.publish(&dest).unwrap();
+    assert_eq!(
+        MotionTrack::load(&dest, &BakeLimits::default()).unwrap(),
+        track
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    // Unsealed alteration of the stitched track is an
+    // integrity failure, not a silent near-miss.
+    let mut tampered = track.clone();
+    tampered.samples[1].bodies[0].translation[0] += 1.0;
+    assert_eq!(
+        MotionTrack::from_bytes(&tampered.to_bytes(), &BakeLimits::default())
+            .unwrap_err()
+            .code,
+        CORRUPT_TRACK
+    );
 }

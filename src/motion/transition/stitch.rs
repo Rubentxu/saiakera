@@ -22,7 +22,6 @@ use crate::motion::bake::{
 use crate::motion::physics::{GroundDesc, PhysicsConfig};
 use crate::operation::OperationContext;
 use glam::Vec3;
-use serde::Serialize;
 
 fn push_chunk(buf: &mut Vec<u8>, chunk: &[u8]) {
     buf.extend_from_slice(&(chunk.len() as u64).to_le_bytes());
@@ -145,26 +144,6 @@ fn track_settings(config: &PhysicsConfig) -> crate::motion::bake::TrackPhysicsSe
     }
 }
 
-/// Content digest sealing, recomputed with the SAI-089
-/// recipe (domain-separated Blake3 over the header with
-/// its seal blanked, plus every sample): the stitched
-/// track must pass [`MotionTrack::validate`] unchanged.
-fn seal_content_digest(header: &TrackHeader, samples: &[TrackSample]) -> String {
-    #[derive(Serialize)]
-    struct ContentView<'a> {
-        header: &'a TrackHeader,
-        samples: &'a [TrackSample],
-    }
-    let mut sealed = header.clone();
-    sealed.content_digest = String::new();
-    let bytes = serde_json::to_vec(&ContentView {
-        header: &sealed,
-        samples,
-    })
-    .expect("track content serializes");
-    crate::planner::hash_document_revision(b"saiakera:motion-track-content:v1", &bytes)
-}
-
 /// Rig/collider digest field of a stitched header: hash
 /// over the body universe and every interval's source
 /// digest (ownership enters through the input digest;
@@ -228,20 +207,20 @@ impl BakedInterval {
 /// shared boundary sample is the predecessor's, skipped
 /// here), charges one operation unit per stored sample
 /// and rewrites sample times on the owned sample clock;
-/// [`Stitcher::seal`] builds and seals the header —
-/// input digest, rig digest, content digest, solver
-/// stamp, determinism class and tolerance — and
-/// validates the finished track before returning it.
+/// [`Stitcher::seal`] builds the header shell —
+/// input digest, rig digest, solver stamp, determinism
+/// class and tolerance — and delivers it with the
+/// stitched samples to the canonical
+/// [`MotionTrack::sealed`] constructor (SAI-103), which
+/// stamps the counts and the content seal and validates
+/// the finished track. This seam computes no seal of its
+/// own: the one recipe lives in `bake`.
 ///
-/// Bake-seam finding (reported, not edited here): the
-/// SAI-089 helpers this seam recomputes — the physics
-/// body-id listing, the content-seal recipe and the
-/// rig-digest recipe — are private to `bake`, so the
-/// transition seam keeps its single local implementation
-/// of each (body listing in `handoff`, seal/digests
-/// here). Exporting them from `bake` would remove the
-/// duplication across the seam; until then this module
-/// is the one place a recipe change must be mirrored.
+/// Remaining bake-seam note: the physics body-id listing
+/// and the SAI-089 rig-digest recipe are still private to
+/// `bake` (body listing in `handoff`, digests here are
+/// transition-specific), so no content-seal recipe is
+/// mirrored here any longer.
 pub(super) struct Stitcher {
     universe: Vec<String>,
     ground: Option<GroundDesc>,
@@ -361,10 +340,13 @@ impl Stitcher {
         Ok(delta)
     }
     /// Seals the stitched samples into the resolved
-    /// track: header (solver stamp from the interval
-    /// ownership mix, digests, tolerance by presence of
-    /// dynamic intervals, first dynamic settings),
-    /// content digest, and `MotionTrack::validate`.
+    /// track through the canonical [`MotionTrack::sealed`]
+    /// constructor: this seam supplies the header shell
+    /// (solver stamp from the interval ownership mix,
+    /// input/rig digests, tolerance by presence of
+    /// dynamic intervals, first dynamic settings) and the
+    /// samples; `bake` stamps the counts and the content
+    /// seal and validates the finished track.
     pub(super) fn seal(self, spec: &TransitionSpec) -> Result<MotionTrack, TransitionError> {
         let any_dynamic = spec
             .intervals
@@ -382,7 +364,7 @@ impl Stitcher {
             (true, false) => format!("{TRANSITION_SOLVER_VERSION}:{PHYSICS_SOLVER_VERSION}"),
             _ => format!("{TRANSITION_SOLVER_VERSION}:{DIRECTED_SOLVER_VERSION}"),
         };
-        let mut header = TrackHeader {
+        let header = TrackHeader {
             version: TRACK_VERSION,
             generator_version: GENERATOR_VERSION,
             solver_version: solver_stamp,
@@ -410,14 +392,6 @@ impl Stitcher {
             physics_settings: self.first_physics_settings,
             directed_clip_fingerprint: None,
         };
-        header.sample_count = self.samples.len() as u64;
-        header.steps_taken = header.sample_count.saturating_sub(1);
-        header.content_digest = seal_content_digest(&header, &self.samples);
-        let track = MotionTrack {
-            header,
-            samples: self.samples,
-        };
-        track.validate()?;
-        Ok(track)
+        Ok(MotionTrack::sealed(header, self.samples)?)
     }
 }

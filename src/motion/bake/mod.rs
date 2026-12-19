@@ -52,7 +52,13 @@
 //!   reordered sample set is [`CORRUPT_TRACK`], never a
 //!   silent near-miss. Reuse against an expected input
 //!   digest is [`STALE_TRACK`] on mismatch; a version this
-//!   build cannot read is [`INCOMPATIBLE_TRACK`].
+//!   build cannot read is [`INCOMPATIBLE_TRACK`]. Exactly
+//!   one implementation seals a track —
+//!   `MotionTrack::sealed`, owned by this module — and
+//!   every production construction path goes through it:
+//!   both bakes here and the transition stitcher, which
+//!   delivers its header shell and samples to it instead
+//!   of keeping a second copy of the recipe (SAI-103).
 //!
 //! Semantic validity is explicit, not inherited from the
 //! seal (SAI-097): the digest proves integrity only. A
@@ -102,7 +108,18 @@
 //! stored body-samples, saturating arithmetic throughout)
 //! at ingress and publication; `load` reads through a
 //! capped reader on a single handle, so its memory is
-//! bounded by construction whatever the file does. The `*_with_context` bakes charge one
+//! bounded by construction whatever the file does.
+//! Since SAI-103 the ordinary publication and store
+//! entry points ([`MotionTrack::publish`],
+//! [`MotionTrackStore::insert`]) apply
+//! [`BakeLimits::default`] — the same defaults ingress
+//! uses — so no public route is accidentally unlimited:
+//! a track over the default shape or byte caps is
+//! refused with [`BAKE_LIMIT_EXCEEDED`] and nothing is
+//! written or stored, exactly as a consumer loading it
+//! under the defaults would refuse it. Callers needing
+//! a different policy use the `*_with_limits` forms
+//! explicitly. The `*_with_context` bakes charge one
 //! SAI-048 unit per body/joint built (inside SAI-088) and
 //! one per step/sample taken, so cancellation or budget
 //! exhaustion aborts with the operation code and returns
@@ -851,11 +868,18 @@ impl ResolvedFrame {
 }
 
 /// Immutable bounded motion track: header stamp plus the
-/// stored samples in declaration order. Constructed only
-/// by a bake (or read back by [`MotionTrack::from_bytes`] /
-/// [`MotionTrack::load`], which validate the seal), so a
-/// `MotionTrack` value in hand is always a complete,
-/// checked resolution.
+/// stored samples in declaration order. Production
+/// construction goes through the canonical
+/// [`MotionTrack::sealed`] constructor (both bakes and
+/// the transition stitcher) or read-back by
+/// [`MotionTrack::from_bytes`] / [`MotionTrack::load`],
+/// which validate the seal, so a track produced by any
+/// of those paths passed [`MotionTrack::validate`] at
+/// construction. The fields stay public for reading and
+/// for the tamper tests that mutate a track to prove
+/// validation catches it; mutating them after
+/// construction voids that guarantee until the track is
+/// validated again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MotionTrack {
@@ -873,6 +897,15 @@ struct ContentView<'a> {
     samples: &'a [TrackSample],
 }
 
+/// The one content-seal recipe (SAI-103): domain-
+/// separated Blake3 over the canonical JSON of the
+/// header with its own `content_digest` blanked, plus
+/// every sample in stored order. [`MotionTrack::sealed`]
+/// is the only production caller that stamps a digest;
+/// [`MotionTrack::validate`] recomputes it to check a
+/// track. No other module may reimplement this recipe —
+/// a second copy would seal with a potentially divergent
+/// header view, sample order or domain string.
 fn compute_content_digest(header: &TrackHeader, samples: &[TrackSample]) -> String {
     let mut sealed = header.clone();
     sealed.content_digest = String::new();
@@ -1224,41 +1257,6 @@ fn sampled_of(state: &crate::motion::physics::BodyState) -> SampledBody {
     }
 }
 
-/// Seals samples under a header shell: computes the
-/// content digest and checks the shape invariant
-/// (`sample_count == samples.len()`, uniform body order)
-/// before the track exists.
-fn finish_track(
-    mut header: TrackHeader,
-    samples: Vec<TrackSample>,
-) -> Result<MotionTrack, BakeError> {
-    header.sample_count = samples.len() as u64;
-    header.steps_taken = header.sample_count.saturating_sub(1);
-    for (index, sample) in samples.iter().enumerate() {
-        if sample.bodies.len() != header.body_ids.len()
-            || sample
-                .bodies
-                .iter()
-                .zip(header.body_ids.iter())
-                .any(|(b, id)| b.body.as_str() != id)
-        {
-            return Err(BakeError::at(
-                CORRUPT_TRACK,
-                "sample bodies do not match the declared body order",
-                format!("samples[{index}]"),
-            ));
-        }
-    }
-    header.content_digest = compute_content_digest(&header, &samples);
-    let track = MotionTrack { header, samples };
-    // Generation seals and fully validates (SAI-097): a
-    // bake that produces a semantically invalid track
-    // (e.g. a non-unit quaternion from a scaled root)
-    // publishes nothing instead of entering circulation.
-    track.validate()?;
-    Ok(track)
-}
-
 /// [`bake_physics_with_context`] under an unlimited
 /// context (structural caps still bind).
 pub fn bake_physics(
@@ -1314,7 +1312,7 @@ pub fn bake_physics_with_context(
     let _ = ctx;
     #[cfg(not(feature = "rapier-backend"))]
     let samples = physics_samples_unavailable(request)?;
-    finish_track(
+    MotionTrack::sealed(
         TrackHeader {
             version: TRACK_VERSION,
             generator_version: GENERATOR_VERSION,
@@ -1501,7 +1499,7 @@ pub fn bake_directed_with_context(
             bodies,
         });
     }
-    finish_track(
+    MotionTrack::sealed(
         TrackHeader {
             version: TRACK_VERSION,
             generator_version: GENERATOR_VERSION,
@@ -1615,6 +1613,63 @@ impl MotionTrack {
     /// The content seal of this track.
     pub fn content_digest(&self) -> &str {
         &self.header.content_digest
+    }
+    /// The canonical validated constructor (SAI-103):
+    /// the single construction and sealing path owned by
+    /// `MotionTrack`. Every production producer delivers
+    /// its header shell plus samples here — the physics
+    /// and directed bakes in this module, and the
+    /// transition stitcher, which computes no seal of its
+    /// own — so the header serialization the seal covers,
+    /// the prior-digest exclusion, the sample order, the
+    /// hash domain and the format version exist in exactly
+    /// one place (`compute_content_digest`).
+    ///
+    /// The supplied `header.sample_count`, `steps_taken`
+    /// and `content_digest` are overwritten from `samples`
+    /// (callers may pass a blank shell): `sample_count` is
+    /// `samples.len()`, `steps_taken` is `sample_count - 1`
+    /// (saturating), and `content_digest` is the recomputed
+    /// seal. Samples whose bodies do not match
+    /// `header.body_ids` in count and order are refused as
+    /// [`CORRUPT_TRACK`] before sealing. The sealed track
+    /// must then pass [`MotionTrack::validate`] — integrity
+    /// and, after the seal, semantic validity — or no track
+    /// is returned: generation that produces a semantically
+    /// invalid track (e.g. a non-unit quaternion from a
+    /// scaled root) publishes nothing instead of entering
+    /// circulation.
+    ///
+    /// Resource caps are not checked here: they are the
+    /// generating caller's policy, already enforced
+    /// pre-simulation by the bakes (and, for a stitched
+    /// track, by the transition handoff check over the
+    /// total shape). Consumers enforce their caps at
+    /// ingress and publication — under the defaults in
+    /// [`MotionTrack::publish`] / [`MotionTrackStore::insert`],
+    /// or explicitly via the `*_with_limits` forms.
+    pub fn sealed(mut header: TrackHeader, samples: Vec<TrackSample>) -> Result<Self, BakeError> {
+        header.sample_count = samples.len() as u64;
+        header.steps_taken = header.sample_count.saturating_sub(1);
+        for (index, sample) in samples.iter().enumerate() {
+            if sample.bodies.len() != header.body_ids.len()
+                || sample
+                    .bodies
+                    .iter()
+                    .zip(header.body_ids.iter())
+                    .any(|(b, id)| b.body.as_str() != id)
+            {
+                return Err(BakeError::at(
+                    CORRUPT_TRACK,
+                    "sample bodies do not match the declared body order",
+                    format!("samples[{index}]"),
+                ));
+            }
+        }
+        header.content_digest = compute_content_digest(&header, &samples);
+        let track = MotionTrack { header, samples };
+        track.validate()?;
+        Ok(track)
     }
     /// Whether this track answers the physical inputs
     /// identified by `expected_input_digest` (see
@@ -2086,11 +2141,16 @@ impl MotionTrack {
     /// [`TRACK_ALREADY_EXISTS`] with the first track intact.
     /// The track is validated first; a corrupt or
     /// semantically invalid track is never published.
-    /// Consumers that hold a [`BakeLimits`] policy should
-    /// use [`MotionTrack::publish_with_limits`] so the
-    /// same caps bind here as at ingress (SAI-097).
+    /// Since SAI-103 this ordinary entry point applies
+    /// [`BakeLimits::default`] — the same defaults ingress
+    /// uses — so a track over the default shape or byte
+    /// caps is refused with [`BAKE_LIMIT_EXCEEDED`] and
+    /// nothing is written, exactly as a consumer loading
+    /// it under the defaults would refuse it. Callers
+    /// that need a different policy use
+    /// [`MotionTrack::publish_with_limits`] explicitly.
     pub fn publish(&self, destination: &Path) -> Result<(), BakeError> {
-        self.publish_inner(destination, None)
+        self.publish_inner(destination, &BakeLimits::default())
     }
 
     /// [`MotionTrack::publish`] under the consumer's
@@ -2104,23 +2164,15 @@ impl MotionTrack {
         destination: &Path,
         limits: &BakeLimits,
     ) -> Result<(), BakeError> {
-        self.publish_inner(destination, Some(limits))
+        self.publish_inner(destination, limits)
     }
 
-    fn publish_inner(
-        &self,
-        destination: &Path,
-        limits: Option<&BakeLimits>,
-    ) -> Result<(), BakeError> {
-        if let Some(limits) = limits {
-            limits.validate()?;
-            limits.check_track_shape(self)?;
-        }
+    fn publish_inner(&self, destination: &Path, limits: &BakeLimits) -> Result<(), BakeError> {
+        limits.validate()?;
+        limits.check_track_shape(self)?;
         self.validate()?;
         let bytes = self.to_bytes();
-        if let Some(limits) = limits
-            && bytes.len() > limits.max_track_bytes
-        {
+        if bytes.len() > limits.max_track_bytes {
             return Err(BakeError::at(
                 BAKE_LIMIT_EXCEEDED,
                 format!(
@@ -2410,15 +2462,20 @@ impl MotionTrackStore {
     /// alone exceeds the byte budget refuses with
     /// [`TRACK_STORE_BYTE_BUDGET_EXCEEDED`] and evicts
     /// nothing. Either refusal stores nothing new and
-    /// leaves accounting untouched. Consumers that hold a
-    /// [`BakeLimits`] policy should use
-    /// [`MotionTrackStore::insert_with_limits`] so the
-    /// same caps bind here as at ingress (SAI-097); the
-    /// store budget is a second, distinct bound applied
-    /// after them, so a track can pass ingress and still
-    /// be refused — or admitted by evicting — here.
+    /// leaves accounting untouched. Since SAI-103 this
+    /// ordinary entry point applies
+    /// [`BakeLimits::default`] — the same defaults ingress
+    /// uses — so a track over the default caps is refused
+    /// with [`BAKE_LIMIT_EXCEEDED`] before any hit, budget
+    /// or eviction logic runs, and never causes an
+    /// eviction. Callers that need a different policy use
+    /// [`MotionTrackStore::insert_with_limits`] explicitly
+    /// (SAI-097); the store budget is a second, distinct
+    /// bound applied after the ingress caps, so a track
+    /// can pass ingress and still be refused — or admitted
+    /// by evicting — here.
     pub fn insert(&mut self, track: MotionTrack) -> Result<String, BakeError> {
-        self.insert_inner(track, None)
+        self.insert_inner(track, &BakeLimits::default())
     }
 
     /// [`MotionTrackStore::insert`] under the consumer's
@@ -2433,7 +2490,7 @@ impl MotionTrackStore {
         track: MotionTrack,
         limits: &BakeLimits,
     ) -> Result<String, BakeError> {
-        self.insert_inner(track, Some(limits))
+        self.insert_inner(track, limits)
     }
 
     /// Drops the oldest-inserted entry and subtracts its
@@ -2452,12 +2509,9 @@ impl MotionTrackStore {
     fn insert_inner(
         &mut self,
         track: MotionTrack,
-        limits: Option<&BakeLimits>,
+        limits: &BakeLimits,
     ) -> Result<String, BakeError> {
-        match limits {
-            Some(limits) => track.validate_with_limits(limits)?,
-            None => track.validate()?,
-        }
+        track.validate_with_limits(limits)?;
         let key = track.header.input_digest.clone();
         if self.tracks.contains_key(&key) {
             return Ok(key);
