@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "id": "idle",
+  "description": "Standing idle for the SAI-073 humanoid rig: 2.4 s smoothstep breathing loop (slight waist pitch, neck and head drift, shoulders settling), external root motion.",
+  "duration": 2.4,
+  "loop_mode": "loop",
+  "root_motion": "external",
+  "keyframes": [
+    {
+      "time": 0.0,
+      "interpolation": "smoothstep",
+      "pose": {
+        "values": {
+          "waist": { "angle": 0.0 },
+          "shoulder-l": { "rotation": [0.0262, 0.0, 0.0, 0.9997] },
+          "shoulder-r": { "rotation": [-0.0262, 0.0, 0.0, 0.9997] },
+          "elbow-l": { "angle": -0.05 },
+          "elbow-r": { "angle": -0.05 }
+        }
+      }
+    },
+    {
+      "time": 1.2,
+      "interpolation": "smoothstep",
+      "pose": {
+        "values": {
+          "waist": { "angle": 0.03 },
+          "neck": { "rotation": [0.061, 0.0, 0.0, 0.9981] },
+          "head-turn": { "angle": 0.06 },
+          "shoulder-l": { "rotation": [0.0872, 0.0, 0.0, 0.9962] },
+          "shoulder-r": { "rotation": [-0.0872, 0.0, 0.0, 0.9962] },
+          "elbow-l": { "angle": -0.08 },
+          "elbow-r": { "angle": -0.08 }
+        }
+      }
+    },
+    {
+      "time": 2.4,
+      "interpolation": "smoothstep",
+      "pose": {
+        "values": {
+          "waist": { "angle": 0.0 },
+          "shoulder-l": { "rotation": [0.0262, 0.0, 0.0, 0.9997] },
+          "shoulder-r": { "rotation": [-0.0262, 0.0, 0.0, 0.9997] },
+          "elbow-l": { "angle": -0.05 },
+          "elbow-r": { "angle": -0.05 }
+        }
+      }
+    }
+  ]
+}

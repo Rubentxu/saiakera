@@ -1,0 +1,571 @@
+use super::*;
+use crate::film::FrameRate;
+use crate::geometry::Radian;
+use crate::motion::rig::{Bone, BoneId, INVALID_POSE, Joint, JointKind};
+use crate::operation::{OPERATION_BUDGET_EXCEEDED, OperationContext};
+
+const HALF_PI: f32 = std::f32::consts::FRAC_PI_2;
+const S: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+fn meters(x: f32, y: f32, z: f32) -> [Meter; 3] {
+    [Meter(x), Meter(y), Meter(z)]
+}
+
+fn assert_vec(actual: Vec3, expected: Vec3) {
+    assert!(
+        (actual - expected).length() < 1e-5,
+        "expected {expected:?}, got {actual:?}"
+    );
+}
+
+/// Root at the origin, one child at rest `x = 1.0` driven by
+/// joint `j1` (the SAI-085 fixture shape).
+fn two_bone_rig(kind: JointKind) -> Rig {
+    Rig {
+        bones: vec![
+            Bone::new("root", "i-root", None, meters(0.0, 0.0, 0.0)),
+            Bone::new(
+                "child",
+                "i-child",
+                Some(BoneId::new("root")),
+                meters(1.0, 0.0, 0.0),
+            ),
+        ],
+        joints: vec![Joint {
+            id: JointId::new("j1"),
+            parent_bone: BoneId::new("root"),
+            child_bone: BoneId::new("child"),
+            kind,
+        }],
+        attachments: vec![],
+    }
+}
+
+fn revolute_z(min_deg: f32, max_deg: f32) -> JointKind {
+    JointKind::Revolute {
+        axis: [0.0, 0.0, 1.0],
+        min: Radian::from_degrees(min_deg),
+        max: Radian::from_degrees(max_deg),
+    }
+}
+
+/// One-revolute clip: angle 0 at t=0 to `end` at t=duration.
+fn angle_clip(end: f32, mode: LoopMode, interpolation: Interpolation) -> ClipDef {
+    ClipDef::new(
+        "swing",
+        1.0,
+        mode,
+        RootMotionPolicy::External,
+        vec![
+            Keyframe::new(0.0, Pose::rest()).with_interpolation(interpolation),
+            Keyframe::new(1.0, Pose::rest().with_angle("j1", Radian(end))),
+        ],
+    )
+}
+
+fn angle_of(sample: &ClipSample) -> f32 {
+    match sample.pose.values[&JointId::new("j1")] {
+        JointValue::Angle(a) => a.0,
+        other => panic!("expected an angle, got {other:?}"),
+    }
+}
+
+/// AC (known answer): linear interpolation midpoint through
+/// FK lands exactly where the rig contract puts it, and the
+/// segment length is preserved.
+#[test]
+fn linear_midpoint_matches_fk_known_answer() {
+    let rig = two_bone_rig(revolute_z(-180.0, 180.0));
+    let clip = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Linear);
+    clip.validate_against(&rig).unwrap();
+    let sample = clip.sample(0.5).unwrap();
+    assert!((angle_of(&sample) - std::f32::consts::FRAC_PI_4).abs() < 1e-6);
+    let world = clip
+        .evaluate_for_rig(&rig, 0.5, Affine3::identity())
+        .unwrap();
+    // The bone origin sits on the pivot (zero pivot), so the
+    // origin stays at rest; the rotated direction is the
+    // linear part — a distal point lands at 1 + (cos45, sin45).
+    let child = world.bone("child").unwrap().world;
+    assert_vec(child.translation, Vec3::new(1.0, 0.0, 0.0));
+    assert_vec(child.apply_point(Vec3::X), Vec3::new(1.0 + S, S, 0.0));
+    assert_eq!(rig.segment_length("child"), Some(1.0));
+}
+
+/// AC (explicit curves): smoothstep at u=0.25 is exactly
+/// 0.15625 of the way; step holds the start key all segment.
+#[test]
+fn easing_curves_are_exact_and_explicit() {
+    let smooth = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Smoothstep);
+    let at_quarter = smooth.sample(0.25).unwrap();
+    assert!((angle_of(&at_quarter) - HALF_PI * 0.15625).abs() < 1e-6);
+
+    let step = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Step);
+    assert_eq!(angle_of(&step.sample(0.25).unwrap()), 0.0);
+    assert_eq!(angle_of(&step.sample(0.999).unwrap()), 0.0);
+    assert_eq!(angle_of(&step.sample(1.0).unwrap()), HALF_PI);
+}
+
+/// AC (boundaries): Once holds outside the range; Loop wraps
+/// at the seam to the first key (forwards and backwards);
+/// PingPong mirrors with period 2·duration.
+#[test]
+fn boundary_times_follow_declared_looping() {
+    let once = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Linear);
+    assert_eq!(once.sample(-5.0).unwrap().pose, Pose::rest());
+    assert_eq!(angle_of(&once.sample(99.0).unwrap()), HALF_PI);
+    // Exact keyframe times return the authored pose verbatim
+    // (the first key authored the empty rest pose).
+    assert_eq!(once.sample(0.0).unwrap().pose, Pose::rest());
+    assert_eq!(clip_time(&once.sample(1.0).unwrap()), 1.0);
+
+    let looping = angle_clip(HALF_PI, LoopMode::Loop, Interpolation::Linear);
+    assert_eq!(
+        looping.sample(1.0).unwrap().pose,
+        looping.sample(0.0).unwrap().pose,
+        "the loop seam shows the first keyframe"
+    );
+    assert_eq!(
+        looping.sample(1.5).unwrap().pose,
+        looping.sample(0.5).unwrap().pose
+    );
+    assert_eq!(
+        looping.sample(-0.25).unwrap().pose,
+        looping.sample(0.75).unwrap().pose
+    );
+    assert_eq!(
+        looping.sample_phase(1.0).unwrap().pose,
+        looping.sample(0.0).unwrap().pose
+    );
+
+    let pong = angle_clip(HALF_PI, LoopMode::PingPong, Interpolation::Linear);
+    assert_eq!(angle_of(&pong.sample(1.0).unwrap()), HALF_PI);
+    assert_eq!(
+        pong.sample(1.5).unwrap().pose,
+        pong.sample(0.5).unwrap().pose
+    );
+    assert_eq!(pong.sample(2.0).unwrap().pose, Pose::rest());
+    assert_eq!(
+        pong.sample(-0.5).unwrap().pose,
+        pong.sample(0.5).unwrap().pose
+    );
+}
+
+fn clip_time(sample: &ClipSample) -> f64 {
+    sample.time
+}
+
+/// AC (phase control): phase sampling is time sampling scaled
+/// by the duration; out-of-range phases are rejected.
+#[test]
+fn phase_sampling_scales_time_and_rejects_out_of_range() {
+    let clip = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Linear);
+    assert_eq!(
+        clip.sample_phase(0.5).unwrap().pose,
+        clip.sample(0.5).unwrap().pose
+    );
+    assert_eq!(angle_of(&clip.sample_phase(1.0).unwrap()), HALF_PI);
+    for bad in [-0.1_f32, 1.1, f32::NAN, f32::INFINITY] {
+        let err = clip.sample_phase(bad).unwrap_err();
+        assert_eq!(err.code, INVALID_CLIP_TIME, "{bad}: {err}");
+    }
+    let err = clip.sample(f64::NAN).unwrap_err();
+    assert_eq!(err.code, INVALID_CLIP_TIME);
+}
+
+/// AC (determinism): random-access sampling equals sequential
+/// sampling, bit for bit, and a context-bounded range agrees
+/// with the singles.
+#[test]
+fn random_access_equals_sequential_evaluation() {
+    let clip = ClipDef::new(
+        "gait",
+        1.2,
+        LoopMode::Loop,
+        RootMotionPolicy::External,
+        vec![
+            Keyframe::new(0.0, Pose::rest().with_angle("j1", Radian(0.2))),
+            Keyframe::new(0.6, Pose::rest().with_angle("j1", Radian(-0.4))),
+            Keyframe::new(1.2, Pose::rest().with_angle("j1", Radian(0.2))),
+        ],
+    );
+    let times = [0.0, 0.17, 0.83, 1.19, 2.4, 5.03, 0.6, 0.17];
+    let singles: Vec<ClipSample> = times.iter().map(|t| clip.sample(*t).unwrap()).collect();
+    // Reordered single evaluations reproduce the same samples.
+    for (k, t) in times.iter().enumerate() {
+        assert_eq!(clip.sample(*t).unwrap(), singles[k], "time {t}");
+    }
+    let range = clip
+        .sample_range_with_context(0.0, 1.0, 0.25, &OperationContext::unlimited())
+        .unwrap();
+    for (k, sample) in range.iter().enumerate() {
+        assert_eq!(*sample, clip.sample(k as f64 * 0.25).unwrap());
+    }
+}
+
+/// AC (limits): an out-of-limit key is admitted (SAI-085) and
+/// FK clamps it to the declared bound — the known-answer
+/// clamp position.
+#[test]
+fn out_of_limit_keys_admit_and_clamp_at_fk() {
+    let rig = two_bone_rig(JointKind::Revolute {
+        axis: [0.0, 0.0, 1.0],
+        min: Radian(-0.5),
+        max: Radian(0.5),
+    });
+    let clip = angle_clip(2.0, LoopMode::Once, Interpolation::Linear);
+    clip.validate_against(&rig).unwrap();
+    assert_eq!(angle_of(&clip.sample(1.0).unwrap()), 2.0);
+    let world = clip
+        .evaluate_for_rig(&rig, 1.0, Affine3::identity())
+        .unwrap();
+    let child = world.bone("child").unwrap().world;
+    assert_vec(
+        child.apply_point(Vec3::X),
+        Vec3::new(1.0 + 0.5_f32.cos(), 0.5_f32.sin(), 0.0),
+    );
+}
+
+/// AC (pose validation): wrong-kind, unknown-joint and
+/// fixed-joint values reject with the SAI-085 pose code;
+/// non-finite and kind-changing values reject standalone.
+#[test]
+fn invalid_poses_reject_with_rig_and_clip_codes() {
+    let rig = two_bone_rig(revolute_z(-180.0, 180.0));
+    let wrong_kind = ClipDef::new(
+        "bad",
+        1.0,
+        LoopMode::Once,
+        RootMotionPolicy::External,
+        vec![
+            Keyframe::new(0.0, Pose::rest().with_rotation("j1", [0.0, 0.0, 0.0, 1.0])),
+            Keyframe::new(1.0, Pose::rest()),
+        ],
+    );
+    let err = wrong_kind.validate_against(&rig).unwrap_err();
+    assert_eq!(err.code, INVALID_POSE, "{err}");
+
+    let unknown = ClipDef::new(
+        "bad",
+        1.0,
+        LoopMode::Once,
+        RootMotionPolicy::External,
+        vec![
+            Keyframe::new(0.0, Pose::rest().with_angle("nope", Radian(0.1))),
+            Keyframe::new(1.0, Pose::rest()),
+        ],
+    );
+    assert_eq!(
+        unknown.validate_against(&rig).unwrap_err().code,
+        INVALID_POSE
+    );
+
+    let fixed_rig = two_bone_rig(JointKind::Fixed);
+    let fixed = angle_clip(0.5, LoopMode::Once, Interpolation::Linear);
+    assert_eq!(
+        fixed.validate_against(&fixed_rig).unwrap_err().code,
+        INVALID_POSE
+    );
+
+    let nonfinite = ClipDef::new(
+        "bad",
+        1.0,
+        LoopMode::Once,
+        RootMotionPolicy::External,
+        vec![
+            Keyframe::new(0.0, Pose::rest().with_angle("j1", Radian(f32::NAN))),
+            Keyframe::new(1.0, Pose::rest()),
+        ],
+    );
+    assert_eq!(nonfinite.validate().unwrap_err().code, INVALID_CLIP);
+
+    let kind_change = ClipDef::new(
+        "bad",
+        1.0,
+        LoopMode::Once,
+        RootMotionPolicy::External,
+        vec![
+            Keyframe::new(0.0, Pose::rest().with_angle("j1", Radian(0.0))),
+            Keyframe::new(1.0, Pose::rest().with_rotation("j1", [0.0, 0.0, 0.0, 1.0])),
+        ],
+    );
+    assert_eq!(kind_change.validate().unwrap_err().code, INVALID_CLIP);
+}
+
+/// AC (spherical): quaternions slerp shortest-path; the exact
+/// key returns the authored value verbatim, interiors are
+/// normalized.
+#[test]
+fn spherical_keys_slerp_shortest_path() {
+    let rig = two_bone_rig(JointKind::Spherical {
+        twist_axis: [0.0, 0.0, 1.0],
+        swing_max: Radian(std::f32::consts::PI),
+        twist_min: Radian(-std::f32::consts::PI),
+        twist_max: Radian(std::f32::consts::PI),
+    });
+    let quarter_turn = [0.0, 0.0, S, S];
+    let clip = ClipDef::new(
+        "ball",
+        1.0,
+        LoopMode::Once,
+        RootMotionPolicy::External,
+        vec![
+            Keyframe::new(0.0, Pose::rest().with_rotation("j1", [0.0, 0.0, 0.0, 2.0])),
+            Keyframe::new(1.0, Pose::rest().with_rotation("j1", quarter_turn)),
+        ],
+    );
+    clip.validate_against(&rig).unwrap();
+    // Verbatim at the key, even un-normalized.
+    assert_eq!(
+        clip.sample(0.0).unwrap().pose.values[&JointId::new("j1")],
+        JointValue::Rotation([0.0, 0.0, 0.0, 2.0])
+    );
+    let mid = clip.sample(0.5).unwrap();
+    let JointValue::Rotation(q) = mid.pose.values[&JointId::new("j1")] else {
+        panic!("expected a rotation");
+    };
+    // Halfway (in slerp) to the 90-degree turn: 45 degrees.
+    assert!((q[2] - 0.3826834).abs() < 1e-5, "got {q:?}");
+    assert!((q[3] - 0.9238795).abs() < 1e-5, "got {q:?}");
+    let world = rig.evaluate(&mid.pose).unwrap();
+    assert_vec(
+        world.bone("child").unwrap().world.apply_point(Vec3::X),
+        Vec3::new(1.0 + S, S, 0.0),
+    );
+}
+
+/// AC (root policy): the declared owner is enforced against
+/// the tracks; External samples are root-silent; ClipOwned
+/// yaw composes as a rigid placement.
+#[test]
+fn root_motion_policy_is_enforced_and_silent_when_external() {
+    let root = RootPose {
+        translation: meters(0.0, -0.3, 0.0),
+        yaw: Radian(HALF_PI),
+    };
+    let stray = ClipDef::new(
+        "stray",
+        1.0,
+        LoopMode::Once,
+        RootMotionPolicy::External,
+        vec![
+            Keyframe::new(0.0, Pose::rest()).with_root(root),
+            Keyframe::new(1.0, Pose::rest()),
+        ],
+    );
+    assert_eq!(stray.validate().unwrap_err().code, INVALID_CLIP);
+
+    let bare = ClipDef::new(
+        "bare",
+        1.0,
+        LoopMode::Once,
+        RootMotionPolicy::ClipOwned,
+        vec![
+            Keyframe::new(0.0, Pose::rest()),
+            Keyframe::new(1.0, Pose::rest()),
+        ],
+    );
+    assert_eq!(bare.validate().unwrap_err().code, INVALID_CLIP);
+
+    let owned = ClipDef::new(
+        "owned",
+        1.0,
+        LoopMode::Once,
+        RootMotionPolicy::ClipOwned,
+        vec![
+            Keyframe::new(0.0, Pose::rest()).with_root(RootPose {
+                translation: meters(0.0, 0.0, 0.0),
+                yaw: Radian::ZERO,
+            }),
+            Keyframe::new(1.0, Pose::rest()).with_root(root),
+        ],
+    );
+    let end = owned.sample(1.0).unwrap();
+    assert_eq!(end.root_yaw, Radian(HALF_PI));
+    assert_vec(
+        end.root_local_affine().apply_point(Vec3::X),
+        Vec3::new(0.0, -0.3, -1.0),
+    );
+
+    let external = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Linear);
+    let sample = external.sample(0.5).unwrap();
+    assert_eq!(sample.root_translation, [Meter::default(); 3]);
+    assert_eq!(sample.root_yaw, Radian::ZERO);
+    assert_eq!(sample.root_local_affine(), Affine3::identity());
+}
+
+/// AC (transitions): blends are exact at their factors under
+/// the declared curves; sparse poses fade through neutral;
+/// bad factors and kind mismatches are explicit errors.
+#[test]
+fn blends_are_the_transition_primitive() {
+    let a = Pose::rest().with_angle("j1", Radian(0.0));
+    let b = Pose::rest().with_angle("j1", Radian(HALF_PI));
+    let j1 = JointId::new("j1");
+    let mid = blend_poses(&a, &b, 0.5, Interpolation::Linear).unwrap();
+    assert_eq!(mid.values[&j1], JointValue::Angle(Radian(HALF_PI * 0.5)));
+    let quarter = blend_poses(&a, &b, 0.25, Interpolation::Smoothstep).unwrap();
+    assert_eq!(
+        quarter.values[&j1],
+        JointValue::Angle(Radian(HALF_PI * 0.15625))
+    );
+    // Absent side blends from neutral (0), matching Pose semantics.
+    let sparse = blend_poses(&Pose::rest(), &b, 0.5, Interpolation::Linear).unwrap();
+    assert_eq!(sparse.values[&j1], JointValue::Angle(Radian(HALF_PI * 0.5)));
+
+    let err = blend_poses(&a, &b, f32::NAN, Interpolation::Linear).unwrap_err();
+    assert_eq!(err.code, INVALID_CLIP_TIME);
+    let c = Pose::rest().with_rotation("j1", [0.0, 0.0, 0.0, 1.0]);
+    let err = blend_poses(&a, &c, 0.5, Interpolation::Linear).unwrap_err();
+    assert_eq!(err.code, INVALID_CLIP);
+
+    // Sample blends carry the root track along.
+    let s0 = ClipSample::rest();
+    let s1 = ClipSample {
+        pose: b.clone(),
+        root_translation: meters(0.0, -0.4, 0.0),
+        root_yaw: Radian(HALF_PI),
+        time: 1.0,
+        phase: 1.0,
+    };
+    let blended = blend_samples(&s0, &s1, 0.5, Interpolation::Linear).unwrap();
+    assert_eq!(blended.root_translation[1], Meter(-0.2));
+    assert_eq!(blended.root_yaw, Radian(HALF_PI * 0.5));
+    assert_eq!(blended.phase, 0.5);
+}
+
+/// AC (bounded evaluation): a starved context aborts before
+/// publishing a sample or a range, with the SAI-048 code; the
+/// range cap rejects oversized sweeps.
+#[test]
+fn bounded_evaluation_charges_and_aborts_cleanly() {
+    let clip = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Linear);
+    let starved = OperationContext::new(2);
+    let err = clip.sample_with_context(0.5, &starved).unwrap_err();
+    assert_eq!(err.code, OPERATION_BUDGET_EXCEEDED, "{err}");
+
+    let err = clip
+        .sample_range_with_context(0.0, 100_000.0, 0.01, &OperationContext::unlimited())
+        .unwrap_err();
+    assert_eq!(err.code, INVALID_CLIP_TIME);
+
+    let err = clip
+        .sample_range_with_context(1.0, 0.0, 0.1, &OperationContext::unlimited())
+        .unwrap_err();
+    assert_eq!(err.code, INVALID_CLIP_TIME);
+}
+
+/// AC (catalog round-trip): serialization parses back equal
+/// with an equal fingerprint; an edit rotates the
+/// fingerprint; duplicate registration preserves the first.
+#[test]
+fn catalog_round_trip_fingerprint_and_duplicates() {
+    let clip = angle_clip(HALF_PI, LoopMode::Loop, Interpolation::Smoothstep);
+    let bytes = serde_json::to_vec(&clip).unwrap();
+    let parsed = ClipDef::parse(&bytes).unwrap();
+    assert_eq!(parsed, clip);
+    assert_eq!(parsed.fingerprint(), clip.fingerprint());
+
+    let edited = angle_clip(HALF_PI * 0.9, LoopMode::Loop, Interpolation::Smoothstep);
+    assert_ne!(edited.fingerprint(), clip.fingerprint());
+
+    let mut catalog = ClipCatalog::new();
+    catalog.register("swing", clip.clone()).unwrap();
+    let err = catalog.register("swing", edited).unwrap_err();
+    assert_eq!(err.code, DUPLICATE_CLIP, "{err}");
+    assert_eq!(catalog.get("swing").unwrap(), &clip);
+    assert_eq!(catalog.fingerprint("swing").unwrap(), clip.fingerprint());
+    assert!(catalog.fingerprint("ghost").is_err());
+}
+
+/// AC (data only): executable keys, unknown fields and
+/// duplicated keys never parse into a clip.
+#[test]
+fn parse_rejects_execution_keys_and_unknown_fields() {
+    let smuggled = br#"{"version":1,"id":"x","duration":1.0,"keyframes":[
+        {"time":0.0,"pose":{"values":{}}},
+        {"time":1.0,"script":"run()","pose":{"values":{}}}]}"#;
+    assert_eq!(ClipDef::parse(smuggled).unwrap_err().code, INVALID_CLIP);
+
+    let unknown = br#"{"version":1,"id":"x","duration":1.0,"surprise":true,"keyframes":[
+        {"time":0.0,"pose":{"values":{}}},{"time":1.0,"pose":{"values":{}}}]}"#;
+    assert!(ClipDef::parse(unknown).is_err());
+
+    let duplicate = br#"{"version":1,"version":1,"id":"x","duration":1.0,"keyframes":[
+        {"time":0.0,"pose":{"values":{}}},{"time":1.0,"pose":{"values":{}}}]}"#;
+    assert!(ClipDef::parse(duplicate).is_err());
+}
+
+/// Structural validation names its defects.
+#[test]
+fn structural_validation_rejects_bad_shapes() {
+    let mut clip = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Linear);
+    clip.keyframes[0].time = 0.1;
+    assert_eq!(clip.validate().unwrap_err().code, INVALID_CLIP);
+
+    let mut clip = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Linear);
+    clip.keyframes[1].time = 0.0;
+    assert_eq!(clip.validate().unwrap_err().code, INVALID_CLIP);
+
+    let mut clip = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Linear);
+    clip.duration = 2.0;
+    assert_eq!(clip.validate().unwrap_err().code, INVALID_CLIP);
+
+    let mut clip = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Linear);
+    clip.version = 2;
+    assert_eq!(clip.validate().unwrap_err().code, INVALID_CLIP);
+
+    let mut clip = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Linear);
+    clip.keyframes = (0..=MAX_KEYFRAMES)
+        .map(|i| Keyframe::new(i as f32 * 0.01, Pose::rest()))
+        .collect();
+    clip.duration = MAX_KEYFRAMES as f32 * 0.01;
+    assert_eq!(clip.validate().unwrap_err().code, INVALID_CLIP);
+}
+
+/// AC (world clock): a world frame converts through the exact
+/// rational rate to the identical sample as the same seconds;
+/// montage time never enters the clip.
+#[test]
+fn world_frame_sampling_uses_exact_rate_conversion() {
+    let clip = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Linear);
+    let rate = FrameRate {
+        numerator: 24,
+        denominator: 1,
+    };
+    assert_eq!(
+        clip.sample_world_frame(WorldFrame::from(12_u32), rate)
+            .unwrap()
+            .pose,
+        clip.sample(0.5).unwrap().pose
+    );
+    // 24000/1001: frame 24000 starts at exactly 1001 s.
+    let ntsc = FrameRate {
+        numerator: 24000,
+        denominator: 1001,
+    };
+    let looping = angle_clip(HALF_PI, LoopMode::Loop, Interpolation::Linear);
+    assert_eq!(
+        looping
+            .sample_world_frame(WorldFrame::from(24000_u32), ntsc)
+            .unwrap()
+            .pose,
+        looping.sample(0.0).unwrap().pose
+    );
+}
+
+/// Absent joints blend from neutral inside a clip segment.
+#[test]
+fn absent_joints_blend_from_neutral() {
+    let clip = ClipDef::new(
+        "sparse",
+        1.0,
+        LoopMode::Once,
+        RootMotionPolicy::External,
+        vec![
+            Keyframe::new(0.0, Pose::rest()),
+            Keyframe::new(1.0, Pose::rest().with_angle("j1", Radian(HALF_PI))),
+        ],
+    );
+    assert_eq!(angle_of(&clip.sample(0.5).unwrap()), HALF_PI * 0.5);
+}

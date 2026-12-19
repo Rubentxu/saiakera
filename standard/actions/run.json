@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "id": "run",
+  "description": "In-place run cycle for the SAI-073 humanoid rig: 0.8 s loop with larger hip/knee excursion, tucked elbows and forward waist lean, external root motion (the caller owns travel).",
+  "duration": 0.8,
+  "loop_mode": "loop",
+  "root_motion": "external",
+  "keyframes": [
+    {
+      "time": 0.0,
+      "interpolation": "linear",
+      "pose": {
+        "values": {
+          "hip-l": { "rotation": [-0.342, 0.0, 0.0, 0.9397] },
+          "knee-l": { "angle": 0.5 },
+          "ankle-l": { "angle": 0.3 },
+          "hip-r": { "rotation": [0.2419, 0.0, 0.0, 0.9703] },
+          "knee-r": { "angle": 1.1 },
+          "ankle-r": { "angle": 0.5 },
+          "shoulder-l": { "rotation": [0.2419, 0.0, 0.0, 0.9703] },
+          "elbow-l": { "angle": -0.9 },
+          "shoulder-r": { "rotation": [-0.342, 0.0, 0.0, 0.9397] },
+          "elbow-r": { "angle": -1.2 },
+          "waist": { "angle": 0.18 }
+        }
+      }
+    },
+    {
+      "time": 0.2,
+      "interpolation": "linear",
+      "pose": {
+        "values": {
+          "hip-l": { "rotation": [-0.1247, 0.0, 0.0, 0.9922] },
+          "knee-l": { "angle": 0.9 },
+          "ankle-l": { "angle": -0.1 },
+          "hip-r": { "rotation": [0.0, 0.0, 0.0, 1.0] },
+          "knee-r": { "angle": 0.4 },
+          "ankle-r": { "angle": 0.0 },
+          "shoulder-l": { "rotation": [-0.061, 0.0, 0.0, 0.9981] },
+          "elbow-l": { "angle": -1.0 },
+          "shoulder-r": { "rotation": [0.061, 0.0, 0.0, 0.9981] },
+          "elbow-r": { "angle": -1.0 },
+          "waist": { "angle": 0.22 }
+        }
+      }
+    },
+    {
+      "time": 0.4,
+      "interpolation": "linear",
+      "pose": {
+        "values": {
+          "hip-l": { "rotation": [0.2419, 0.0, 0.0, 0.9703] },
+          "knee-l": { "angle": 1.1 },
+          "ankle-l": { "angle": 0.5 },
+          "hip-r": { "rotation": [-0.342, 0.0, 0.0, 0.9397] },
+          "knee-r": { "angle": 0.5 },
+          "ankle-r": { "angle": 0.3 },
+          "shoulder-l": { "rotation": [-0.342, 0.0, 0.0, 0.9397] },
+          "elbow-l": { "angle": -1.2 },
+          "shoulder-r": { "rotation": [0.2419, 0.0, 0.0, 0.9703] },
+          "elbow-r": { "angle": -0.9 },
+          "waist": { "angle": 0.18 }
+        }
+      }
+    },
+    {
+      "time": 0.6,
+      "interpolation": "linear",
+      "pose": {
+        "values": {
+          "hip-l": { "rotation": [0.0, 0.0, 0.0, 1.0] },
+          "knee-l": { "angle": 0.4 },
+          "ankle-l": { "angle": 0.0 },
+          "hip-r": { "rotation": [-0.1247, 0.0, 0.0, 0.9922] },
+          "knee-r": { "angle": 0.9 },
+          "ankle-r": { "angle": -0.1 },
+          "shoulder-l": { "rotation": [0.061, 0.0, 0.0, 0.9981] },
+          "elbow-l": { "angle": -1.0 },
+          "shoulder-r": { "rotation": [-0.061, 0.0, 0.0, 0.9981] },
+          "elbow-r": { "angle": -1.0 },
+          "waist": { "angle": 0.22 }
+        }
+      }
+    },
+    {
+      "time": 0.8,
+      "interpolation": "linear",
+      "pose": {
+        "values": {
+          "hip-l": { "rotation": [-0.342, 0.0, 0.0, 0.9397] },
+          "knee-l": { "angle": 0.5 },
+          "ankle-l": { "angle": 0.3 },
+          "hip-r": { "rotation": [0.2419, 0.0, 0.0, 0.9703] },
+          "knee-r": { "angle": 1.1 },
+          "ankle-r": { "angle": 0.5 },
+          "shoulder-l": { "rotation": [0.2419, 0.0, 0.0, 0.9703] },
+          "elbow-l": { "angle": -0.9 },
+          "shoulder-r": { "rotation": [-0.342, 0.0, 0.0, 0.9397] },
+          "elbow-r": { "angle": -1.2 },
+          "waist": { "angle": 0.18 }
+        }
+      }
+    }
+  ]
+}

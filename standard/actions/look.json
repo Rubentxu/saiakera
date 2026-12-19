@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "id": "look",
+  "description": "Head look-around for the SAI-073 humanoid rig: 1.6 s once-only clip (turn right, pitch down, turn left, recenter) driven by head-turn and neck only, external root motion.",
+  "duration": 1.6,
+  "loop_mode": "once",
+  "root_motion": "external",
+  "keyframes": [
+    {
+      "time": 0.0,
+      "interpolation": "smoothstep",
+      "pose": { "values": {} }
+    },
+    {
+      "time": 0.4,
+      "interpolation": "smoothstep",
+      "pose": {
+        "values": {
+          "head-turn": { "angle": 0.65 },
+          "neck": { "rotation": [-0.0872, 0.0, 0.0, 0.9962] }
+        }
+      }
+    },
+    {
+      "time": 0.8,
+      "interpolation": "smoothstep",
+      "pose": {
+        "values": {
+          "head-turn": { "angle": 0.1 },
+          "neck": { "rotation": [0.1494, 0.0, 0.0, 0.9888] }
+        }
+      }
+    },
+    {
+      "time": 1.2,
+      "interpolation": "smoothstep",
+      "pose": {
+        "values": {
+          "head-turn": { "angle": -0.55 }
+        }
+      }
+    },
+    {
+      "time": 1.6,
+      "interpolation": "smoothstep",
+      "pose": { "values": {} }
+    }
+  ]
+}

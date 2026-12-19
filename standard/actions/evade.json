@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "id": "evade",
+  "description": "Backward evade/duck for the SAI-073 humanoid rig: 0.7 s once-only clip owning the root step back (0.55 m) and sink, ducked head, tucked guard arms and bent knees.",
+  "duration": 0.7,
+  "loop_mode": "once",
+  "root_motion": "clip_owned",
+  "keyframes": [
+    {
+      "time": 0.0,
+      "interpolation": "smoothstep",
+      "root": { "translation": [0.0, 0.0, 0.0], "yaw": 0.0 },
+      "pose": { "values": {} }
+    },
+    {
+      "time": 0.35,
+      "interpolation": "smoothstep",
+      "root": { "translation": [0.0, -0.18, -0.35], "yaw": 0.0 },
+      "pose": {
+        "values": {
+          "waist": { "angle": 0.5 },
+          "neck": { "rotation": [0.2164, 0.0, 0.0, 0.9763] },
+          "head-turn": { "angle": 0.2 },
+          "hip-l": { "rotation": [-0.342, 0.0, 0.0, 0.9397] },
+          "hip-r": { "rotation": [-0.342, 0.0, 0.0, 0.9397] },
+          "knee-l": { "angle": 1.3 },
+          "knee-r": { "angle": 1.3 },
+          "ankle-l": { "angle": -0.3 },
+          "ankle-r": { "angle": -0.3 },
+          "shoulder-l": { "rotation": [-0.342, 0.0, 0.0, 0.9397] },
+          "shoulder-r": { "rotation": [-0.342, 0.0, 0.0, 0.9397] },
+          "elbow-l": { "angle": -1.4 },
+          "elbow-r": { "angle": -1.4 }
+        }
+      }
+    },
+    {
+      "time": 0.7,
+      "interpolation": "smoothstep",
+      "root": { "translation": [0.0, -0.05, -0.55], "yaw": 0.2 },
+      "pose": {
+        "values": {
+          "waist": { "angle": 0.25 },
+          "neck": { "rotation": [0.1045, 0.0, 0.0, 0.9945] },
+          "head-turn": { "angle": 0.1 },
+          "hip-l": { "rotation": [-0.1736, 0.0, 0.0, 0.9848] },
+          "hip-r": { "rotation": [-0.1736, 0.0, 0.0, 0.9848] },
+          "knee-l": { "angle": 0.6 },
+          "knee-r": { "angle": 0.6 },
+          "ankle-l": { "angle": -0.15 },
+          "ankle-r": { "angle": -0.15 },
+          "shoulder-l": { "rotation": [-0.1494, 0.0, 0.0, 0.9888] },
+          "shoulder-r": { "rotation": [-0.1494, 0.0, 0.0, 0.9888] },
+          "elbow-l": { "angle": -0.8 },
+          "elbow-r": { "angle": -0.8 }
+        }
+      }
+    }
+  ]
+}

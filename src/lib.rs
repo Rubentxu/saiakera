@@ -102,6 +102,13 @@
 //!   deterministic signed-distance, penetration and ground
 //!   contact answers; Parry is an optional feature-gated
 //!   cross-check backend, never a default dependency.
+//! - [`motion::clip`] (SAI-075): deterministic poses and
+//!   procedural action clips over typed rigs — timed keyframe
+//!   tracks sampled as a pure function of world time (no
+//!   playback state), with explicit interpolation, looping
+//!   and root-motion ownership, the seven standard presets
+//!   (idle/walk/run/turn/look/crouch/evade) as catalog data,
+//!   and explicit SAI-086 refinement of sampled poses.
 pub mod academy;
 pub mod authorization;
 pub mod budget;

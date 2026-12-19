@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "id": "crouch",
+  "description": "Crouch down for the SAI-073 humanoid rig: 1.2 s once-only clip owning the root sink (0.34 m down, slight backward settle) with deep hip/knee flexion and forward lean.",
+  "duration": 1.2,
+  "loop_mode": "once",
+  "root_motion": "clip_owned",
+  "keyframes": [
+    {
+      "time": 0.0,
+      "interpolation": "smoothstep",
+      "root": { "translation": [0.0, 0.0, 0.0], "yaw": 0.0 },
+      "pose": { "values": {} }
+    },
+    {
+      "time": 0.6,
+      "interpolation": "smoothstep",
+      "root": { "translation": [0.0, -0.28, -0.08], "yaw": 0.0 },
+      "pose": {
+        "values": {
+          "hip-l": { "rotation": [-0.5446, 0.0, 0.0, 0.8387] },
+          "hip-r": { "rotation": [-0.5446, 0.0, 0.0, 0.8387] },
+          "knee-l": { "angle": 1.9 },
+          "knee-r": { "angle": 1.9 },
+          "ankle-l": { "angle": -0.55 },
+          "ankle-r": { "angle": -0.55 },
+          "waist": { "angle": 0.38 },
+          "neck": { "rotation": [-0.1494, 0.0, 0.0, 0.9888] },
+          "shoulder-l": { "rotation": [-0.2164, 0.0, 0.0, 0.9763] },
+          "shoulder-r": { "rotation": [-0.2164, 0.0, 0.0, 0.9763] },
+          "elbow-l": { "angle": -0.35 },
+          "elbow-r": { "angle": -0.35 }
+        }
+      }
+    },
+    {
+      "time": 1.2,
+      "interpolation": "smoothstep",
+      "root": { "translation": [0.0, -0.34, -0.12], "yaw": 0.0 },
+      "pose": {
+        "values": {
+          "hip-l": { "rotation": [-0.5736, 0.0, 0.0, 0.8192] },
+          "hip-r": { "rotation": [-0.5736, 0.0, 0.0, 0.8192] },
+          "knee-l": { "angle": 2.15 },
+          "knee-r": { "angle": 2.15 },
+          "ankle-l": { "angle": -0.65 },
+          "ankle-r": { "angle": -0.65 },
+          "waist": { "angle": 0.45 },
+          "neck": { "rotation": [-0.1494, 0.0, 0.0, 0.9888] },
+          "shoulder-l": { "rotation": [-0.2419, 0.0, 0.0, 0.9703] },
+          "shoulder-r": { "rotation": [-0.2419, 0.0, 0.0, 0.9703] },
+          "elbow-l": { "angle": -0.5 },
+          "elbow-r": { "angle": -0.5 }
+        }
+      }
+    }
+  ]
+}

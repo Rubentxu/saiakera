@@ -37,3 +37,11 @@ pub mod ik;
 /// and optionally cross-checked through Parry behind the
 /// `parry-backend` feature (off by default).
 pub mod contact;
+/// Deterministic poses and procedural action clips (SAI-075):
+/// timed keyframe tracks over rig [`rig::Pose`]s, sampled as a
+/// pure function of world time (no playback state), with
+/// explicit interpolation curves, looping/boundary rules and
+/// root-motion ownership; the standard idle/walk/run/turn/
+/// look/crouch/evade presets as catalog data under
+/// `standard/actions/`.
+pub mod clip;

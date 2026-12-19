@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "id": "turn",
+  "description": "In-place 180-degree turn for the SAI-073 humanoid rig: 1.0 s once-only clip owning the root yaw track (0 to pi radians); the caller composes the root offset exactly once and adds no travel of its own.",
+  "duration": 1.0,
+  "loop_mode": "once",
+  "root_motion": "clip_owned",
+  "keyframes": [
+    {
+      "time": 0.0,
+      "interpolation": "smoothstep",
+      "root": { "translation": [0.0, 0.0, 0.0], "yaw": 0.0 },
+      "pose": {
+        "values": {
+          "waist": { "angle": -0.08 },
+          "head-turn": { "angle": -0.25 },
+          "shoulder-l": { "rotation": [-0.061, 0.0, 0.0, 0.9981] },
+          "shoulder-r": { "rotation": [0.061, 0.0, 0.0, 0.9981] },
+          "elbow-l": { "angle": -0.2 },
+          "elbow-r": { "angle": -0.2 }
+        }
+      }
+    },
+    {
+      "time": 0.5,
+      "interpolation": "smoothstep",
+      "root": { "translation": [0.0, 0.0, 0.0], "yaw": 1.5708 },
+      "pose": {
+        "values": {
+          "waist": { "angle": 0.06 },
+          "head-turn": { "angle": 0.15 },
+          "shoulder-l": { "rotation": [-0.1247, 0.0, 0.0, 0.9922] },
+          "shoulder-r": { "rotation": [0.1247, 0.0, 0.0, 0.9922] },
+          "elbow-l": { "angle": -0.35 },
+          "elbow-r": { "angle": -0.35 }
+        }
+      }
+    },
+    {
+      "time": 1.0,
+      "interpolation": "smoothstep",
+      "root": { "translation": [0.0, 0.0, 0.0], "yaw": 3.1416 },
+      "pose": {
+        "values": {
+          "waist": { "angle": 0.0 },
+          "head-turn": { "angle": 0.0 },
+          "shoulder-l": { "rotation": [0.0262, 0.0, 0.0, 0.9997] },
+          "shoulder-r": { "rotation": [-0.0262, 0.0, 0.0, 0.9997] },
+          "elbow-l": { "angle": -0.05 },
+          "elbow-r": { "angle": -0.05 }
+        }
+      }
+    }
+  ]
+}
