@@ -31,8 +31,16 @@
 //! W=576 H=324, vertical half-FOV 19 deg, smoothstep dolly, drone bob
 //! 0.12*sin(seconds*2.7) with seconds = frame/24.
 //!
-//! Usage: sai025-bevy-spike [sequential|reordered|sweep12|two-obstacles|limitations]
+//! Usage: sai025-bevy-spike [sequential|reordered|sweep12|two-obstacles|limitations|procedural|capabilities]
 //! Output: one JSON object per line (startup row, then per-mode rows).
+//!
+//! SAI-072 adds two modes beside the Puerto probes: `procedural`
+//! renders the generic contract scene (SAI-069 descriptors +
+//! SAI-070 resolved affines; RGB lit/shadow pass, integer ID and
+//! linear depth passes, CPU-oracle parity row), and
+//! `capabilities` prints the declared capability matrix without
+//! creating a GPU device. Puerto modes now also carry live CPU
+//! oracle columns computed through the `saiakera` core.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::OnceLock;
@@ -57,8 +65,14 @@ use bevy::render::{RenderApp, RenderPlugin};
 use bevy::shader::{Shader, ShaderRef};
 use bevy::window::ExitCondition;
 
-const W: u32 = 576;
-const H: u32 = 324;
+// SAI-072: the promoted generic adapter (contract + procedural
+// renderer) lives beside the proven Puerto probe below; both
+// share ProbeMaterial, the u24 decode and the readback sizing.
+mod contract;
+mod procedural;
+
+pub(crate) const W: u32 = 576;
+pub(crate) const H: u32 = 324;
 const FRAMES: f32 = 120.0;
 const FPS: f32 = 24.0;
 const RADIUS: f32 = 1.21;
@@ -93,7 +107,7 @@ const BASE_END_CM: u16 = 200;
 /// The twelve Puerto variants: base 200 plus the eleven candidates.
 const SWEEP_ENDS_CM: [u16; 12] = [200, 250, 300, 350, 400, 450, 500, 550, 600, 650, 700, 800];
 
-const PROBE_WGSL: &str = r#"
+pub(crate) const PROBE_WGSL: &str = r#"
 #import bevy_pbr::forward_io::{VertexOutput, FragmentOutput};
 #import bevy_pbr::mesh_view_bindings::view;
 
@@ -124,16 +138,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) _front: bool) -> FragmentOu
 }
 "#;
 
-static PROBE_SHADER: OnceLock<Handle<Shader>> = OnceLock::new();
+pub(crate) static PROBE_SHADER: OnceLock<Handle<Shader>> = OnceLock::new();
 
 /// One material type for both passes: `kind=0` writes the actor ID,
 /// `kind=1` writes the linear depth in millimetres.
 #[derive(AsBindGroup, Debug, Clone, Asset, TypePath)]
-struct ProbeMaterial {
+pub(crate) struct ProbeMaterial {
     #[uniform(0)]
-    id: u32,
+    pub(crate) id: u32,
     #[uniform(1)]
-    kind: u32,
+    pub(crate) kind: u32,
 }
 
 impl Material for ProbeMaterial {
@@ -158,7 +172,7 @@ fn pose(frame: u16, end_cm: u16) -> (Vec3, Vec3) {
 }
 
 /// Decodes one pixel's RGB bytes as the u24le integer (actor ID or mm depth).
-fn decode24(px: &[u8]) -> u32 {
+pub(crate) fn decode24(px: &[u8]) -> u32 {
     u32::from(px[0]) | (u32::from(px[1]) << 8) | (u32::from(px[2]) << 16)
 }
 
@@ -293,10 +307,10 @@ fn depth_min_cm(iso: &[u8], full: &[u8], depth: &[u8], occ_id: u32) -> Option<f6
 }
 
 #[derive(Clone, Copy)]
-struct Times {
-    submit_ms: f64,
-    gpu_wait_ms: f64,
-    read_ms: f64,
+pub(crate) struct Times {
+    pub(crate) submit_ms: f64,
+    pub(crate) gpu_wait_ms: f64,
+    pub(crate) read_ms: f64,
 }
 
 fn ms(d: std::time::Duration) -> f64 {
@@ -959,8 +973,18 @@ fn run_gpu_mode(mode: &str) -> i32 {
                     0.0
                 };
                 let sum_ok = m.iso_px == m.vis_px + m.occ_by_pier + m.occ_by_pier2;
+                // SAI-072: live CPU oracle from the product core
+                // (same frame/end), replacing the copied Puerto
+                // constants as the in-process reference.
+                let cpu = saiakera::planner::measure_view(
+                    &saiakera::scene::View::new(frame, 120, 24, end),
+                    frame,
+                );
+                let cpu_occ_depth = cpu
+                    .occlusion
+                    .map_or_else(|| "null".to_string(), |o| o.depth_cm.to_string());
                 println!(
-                    "{{\"row\":\"pair\",\"mode\":\"{}\",\"end_cm\":{},\"frame\":{},\"iso_px\":{},\"vis_px\":{},\"occ_pier_px\":{},\"unknown_iso\":{},\"unknown_vis\":{},\"clipped\":{},\"pct\":{:.4},\"occ_depth_cm\":{},\"sum_ok\":{},\"iso_submit_ms\":{:.3},\"iso_gpu_wait_ms\":{:.3},\"iso_read_ms\":{:.3},\"vis_submit_ms\":{:.3},\"vis_gpu_wait_ms\":{:.3},\"vis_read_ms\":{:.3},\"depth_total_ms\":{:.3}}}",
+                    "{{\"row\":\"pair\",\"mode\":\"{}\",\"end_cm\":{},\"frame\":{},\"iso_px\":{},\"vis_px\":{},\"occ_pier_px\":{},\"unknown_iso\":{},\"unknown_vis\":{},\"clipped\":{},\"pct\":{:.4},\"occ_depth_cm\":{},\"sum_ok\":{},\"iso_submit_ms\":{:.3},\"iso_gpu_wait_ms\":{:.3},\"iso_read_ms\":{:.3},\"vis_submit_ms\":{:.3},\"vis_gpu_wait_ms\":{:.3},\"vis_read_ms\":{:.3},\"depth_total_ms\":{:.3},\"cpu_iso_px\":{},\"cpu_vis_px\":{},\"cpu_occ_depth_cm\":{}}}",
                     mode,
                     end,
                     frame,
@@ -979,7 +1003,10 @@ fn run_gpu_mode(mode: &str) -> i32 {
                     t_vis.submit_ms,
                     t_vis.gpu_wait_ms,
                     t_vis.read_ms,
-                    t_d.submit_ms + t_d.gpu_wait_ms + t_d.read_ms
+                    t_d.submit_ms + t_d.gpu_wait_ms + t_d.read_ms,
+                    cpu.isolated_px,
+                    cpu.visible_px,
+                    cpu_occ_depth
                 );
             }
             0
@@ -1027,6 +1054,32 @@ fn main() {
     if mode == "limitations" {
         std::process::exit(run_limitations());
     }
+    // SAI-072 capability discovery needs no device: it declares
+    // what the adapter does and does not support up front.
+    if mode == "capabilities" {
+        println!("{}", contract::capabilities_json());
+        std::process::exit(0);
+    }
+    // SAI-072 generic procedural renderer. Contract rejections
+    // print their own limitation row inside run_procedural;
+    // a device panic lands in the same explicit
+    // device_unavailable shape as the Puerto modes, never in a
+    // verdict and never in a CPU fallback image.
+    if mode == "procedural" {
+        let force_absent = std::env::var("SAI072_FORCE_NO_DEVICE").as_deref() == Ok("1");
+        if let Err(l) = ensure_device(force_absent) {
+            println!("{}", limitation_json(&l));
+            std::process::exit(2);
+        }
+        match std::panic::catch_unwind(AssertUnwindSafe(procedural::run_procedural)) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                let l = Limitation::DeviceAbsentReal(panic_message(&e));
+                println!("{}", limitation_json(&l));
+                std::process::exit(2);
+            }
+        }
+    }
     // Same guards as the probes, on every GPU mode.
     if let Err(l) = ensure_opaque(&default_specs()) {
         println!("{}", limitation_json(&l));
@@ -1068,7 +1121,7 @@ mod tests {
         // Background (0) differs from every actor ID by construction.
         for id in [SUBJECT_ID, PIER_ID, PIER2_ID] {
             assert_ne!(id, BACKGROUND_ID);
-            assert!(id >= 1 && id <= MAX_ACTOR_ID);
+            assert!((1..=MAX_ACTOR_ID).contains(&id));
         }
     }
 

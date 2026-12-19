@@ -3,7 +3,7 @@ name = "sai024-bevy-spike"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "SAI-025 spike: headless Bevy integer-ID occlusion vs CPU Puerto (isolated from the saiakera crate)"
+description = "SAI-072 optional Bevy renderer adapter: headless integer-ID/depth + lit RGB passes over saiakera descriptors (SAI-069/070); isolated from the default saiakera build"
 
 # Standalone workspace: this spike is deliberately NOT a member of any parent
 # workspace, so the default saiakera build/test/lockfile stay untouched.
@@ -13,6 +13,17 @@ description = "SAI-025 spike: headless Bevy integer-ID occlusion vs CPU Puerto (
 # (no window/event loop), no audio/animation/gltf/UI. DefaultPlugins still
 # adapts: its winit/audio entries are feature-gated off.
 [dependencies]
+# SAI-072: the adapter consumes the product core directly (SAI-069
+# descriptors/meshes, SAI-070 resolved affines, CPU oracle) instead of
+# copying values. Path dependency on the parent crate; this package
+# stays a standalone workspace, so the default saiakera build,
+# lockfile and musl binary are unaffected.
+saiakera = { path = ".." }
+# Core-facing glam: saiakera uses glam 0.30 while Bevy 0.19 uses glam
+# 0.32, so the two Vec3/Mat3 types are distinct. The contract bridges
+# them with plain [f32; 3] / row arrays; this direct dependency is the
+# 0.30 instance the core types are built with.
+glam = "0.30"
 bevy = { version = "=0.19.0", default-features = false, features = [
     "std",
     "bevy_asset",
