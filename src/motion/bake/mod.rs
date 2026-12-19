@@ -54,6 +54,19 @@
 //!   digest is [`STALE_TRACK`] on mismatch; a version this
 //!   build cannot read is [`INCOMPATIBLE_TRACK`].
 //!
+//! Semantic validity is explicit, not inherited from the
+//! seal (SAI-097): the digest proves integrity only. A
+//! correctly sealed track whose `steps_taken` disagrees
+//! with its stored samples, whose body ids repeat, or
+//! whose rotation quaternions are not unit within
+//! [`QUATERNION_NORM_TOLERANCE`] is rejected as
+//! [`INVALID_TRACK`] — checked after the seal, so the
+//! same alteration left unsealed still reports
+//! [`CORRUPT_TRACK`] (integrity) and a shape over the
+//! consumer's caps reports [`BAKE_LIMIT_EXCEEDED`]
+//! (resources): callers can tell the three failure
+//! classes apart by code alone.
+//!
 //! ## Determinism class: recorded, never assumed
 //!
 //! SAI-088 measured its determinism scope and carried the
@@ -80,7 +93,16 @@
 //! linearly with samples × bodies, bounded by
 //! `max_sample_values`; streaming is not provided.
 //! Exceeding a cap is [`BAKE_LIMIT_EXCEEDED`] before any
-//! step is taken. The `*_with_context` bakes charge one
+//! step is taken. One resource policy binds every path
+//! (SAI-097): generation checks the caps pre-simulation;
+//! [`MotionTrack::from_bytes`], [`MotionTrack::load`],
+//! [`MotionTrack::publish_with_limits`] and
+//! [`MotionTrackStore::insert_with_limits`] check the
+//! same consumer-supplied caps (bytes, steps, bodies,
+//! stored body-samples, saturating arithmetic throughout)
+//! at ingress and publication; `load` reads through a
+//! capped reader on a single handle, so its memory is
+//! bounded by construction whatever the file does. The `*_with_context` bakes charge one
 //! SAI-048 unit per body/joint built (inside SAI-088) and
 //! one per step/sample taken, so cancellation or budget
 //! exhaustion aborts with the operation code and returns
@@ -125,9 +147,10 @@ use crate::motion::rig::Rig;
 use crate::operation::{OperationContext, OperationError};
 use glam::{Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
+use std::io::Read;
 use std::path::Path;
 
 #[cfg(test)]
@@ -162,6 +185,18 @@ pub const SAMPLE_OUT_OF_RANGE: &str = "sample_out_of_range";
 /// A track already occupies the publication destination.
 /// The existing track stays intact (SAI-049 semantics).
 pub const TRACK_ALREADY_EXISTS: &str = "track_already_exists";
+/// The track is semantically invalid although its bytes
+/// may be intact and correctly sealed: duplicate body
+/// ids, a non-unit rotation quaternion, or a
+/// `steps_taken` that disagrees with the stored samples
+/// (SAI-097). Distinct from [`CORRUPT_TRACK`] (integrity:
+/// the seal does not recompute, the document is truncated
+/// or malformed) and from [`BAKE_LIMIT_EXCEEDED`] (the
+/// consumer's resource caps): a resealed-but-nonsensical
+/// track is INVALID_TRACK, an altered-after-publication
+/// track is CORRUPT_TRACK even when the alteration also
+/// breaks semantics, because the seal is checked first.
+pub const INVALID_TRACK: &str = "invalid_track";
 
 /// Track document version; only this version is read.
 pub const TRACK_VERSION: u32 = 1;
@@ -200,6 +235,17 @@ pub const PHYSICS_CROSS_PLATFORM_TOLERANCE: f32 = 1.0e-3;
 /// directed tracks, in meters (pure f32 clip/FK math;
 /// transcendentals in slerp can still diverge by ulps).
 pub const DIRECTED_CROSS_PLATFORM_TOLERANCE: f32 = 1.0e-4;
+/// Tolerance on the stored rotation quaternion norm:
+/// `|rotation| − 1` must not exceed this (SAI-097).
+/// The magnitude follows the existing replay tolerance
+/// discipline (`PHYSICS_CROSS_PLATFORM_TOLERANCE` /
+/// `ik::ORIENTATION_TOLERANCE`, both 1e-3): legitimate
+/// producers land far inside it (Rapier-normalized
+/// quaternions and matrix-derived quaternions are unit
+/// to f32 rounding, ~1e-6), so the bound admits honest
+/// rounding while rejecting scaled, zero or otherwise
+/// non-rotation quaternions outright.
+pub const QUATERNION_NORM_TOLERANCE: f32 = 1.0e-3;
 
 /// Bake error with stable code, message and datum path —
 /// the same shape as `rig::RigError`,
@@ -532,7 +578,7 @@ impl BakeLimits {
             return Err(BakeError::at(
                 BAKE_LIMIT_EXCEEDED,
                 format!(
-                    "the bake needs {steps} steps and max_steps is {}",
+                    "the {path} needs {steps} steps and max_steps is {}",
                     self.max_steps
                 ),
                 format!("{path}.steps"),
@@ -542,24 +588,49 @@ impl BakeLimits {
             return Err(BakeError::at(
                 BAKE_LIMIT_EXCEEDED,
                 format!(
-                    "the bake stores {bodies} bodies per sample and max_bodies is {}",
+                    "the {path} stores {bodies} bodies per sample and max_bodies is {}",
                     self.max_bodies
                 ),
                 format!("{path}.bodies"),
             ));
         }
-        let values = (steps + 1).saturating_mul(bodies);
+        // Saturating throughout (SAI-097): a hostile header
+        // declaring u64::MAX steps must saturate into a
+        // limit refusal, never wrap into a small product.
+        let values = steps.saturating_add(1).saturating_mul(bodies);
         if values > self.max_sample_values {
             return Err(BakeError::at(
                 BAKE_LIMIT_EXCEEDED,
                 format!(
-                    "the bake would store {values} body-samples and max_sample_values is {}",
+                    "the {path} would store {values} body-samples and max_sample_values is {}",
                     self.max_sample_values
                 ),
                 format!("{path}.steps"),
             ));
         }
         Ok(())
+    }
+
+    /// The one resource policy applied at every track
+    /// ingress and publication (SAI-097): the step, body
+    /// and stored-body-sample caps of the consumer's
+    /// limits, checked against the largest shape the
+    /// track declares or stores (header declarations and
+    /// actual sample vectors alike, so a header that
+    /// understates its shape cannot slip under the caps;
+    /// any residual disagreement between declaration and
+    /// storage is then named by [`MotionTrack::validate`]).
+    fn check_track_shape(&self, track: &MotionTrack) -> Result<(), BakeError> {
+        let steps = track
+            .header
+            .steps_taken
+            .max(track.header.sample_count.saturating_sub(1))
+            .max(track.samples.len().saturating_sub(1) as u64);
+        let mut bodies = track.header.body_ids.len() as u64;
+        for sample in &track.samples {
+            bodies = bodies.max(sample.bodies.len() as u64);
+        }
+        self.check_shape(steps, bodies, "track")
     }
 }
 
@@ -1128,7 +1199,13 @@ fn finish_track(
         }
     }
     header.content_digest = compute_content_digest(&header, &samples);
-    Ok(MotionTrack { header, samples })
+    let track = MotionTrack { header, samples };
+    // Generation seals and fully validates (SAI-097): a
+    // bake that produces a semantically invalid track
+    // (e.g. a non-unit quaternion from a scaled root)
+    // publishes nothing instead of entering circulation.
+    track.validate()?;
+    Ok(track)
 }
 
 /// [`bake_physics_with_context`] under an unlimited
@@ -1236,7 +1313,8 @@ fn simulate_physics(
 ) -> Result<Vec<TrackSample>, BakeError> {
     let mut world = PhysicsWorld::build_with_context(&request.desc, &request.config, ctx)
         .map_err(BakeError::from)?;
-    let mut samples: Vec<TrackSample> = Vec::with_capacity((request.steps + 1) as usize);
+    let mut samples: Vec<TrackSample> =
+        Vec::with_capacity(request.steps.saturating_add(1) as usize);
     let initial: Vec<SampledBody> = world.snapshot().bodies.iter().map(sampled_of).collect();
     debug_assert_eq!(
         initial.iter().map(|b| b.body.as_str()).collect::<Vec<_>>(),
@@ -1337,7 +1415,8 @@ pub fn bake_directed_with_context(
         )
         .collect();
     limits.check_shape(request.steps, body_ids.len() as u64, "request")?;
-    let mut samples: Vec<TrackSample> = Vec::with_capacity((request.steps + 1) as usize);
+    let mut samples: Vec<TrackSample> =
+        Vec::with_capacity(request.steps.saturating_add(1) as usize);
     for step in 0..=request.steps {
         ctx.charge(1).map_err(BakeError::from)?;
         let t = step as f64 * f64::from(request.dt_secs);
@@ -1443,6 +1522,20 @@ fn lerp_frame(a: &TrackSample, b: &TrackSample, u: f32, time_seconds: f64) -> Re
     }
 }
 
+/// Reads at most `max_bytes + 1` bytes from `reader`
+/// through a capped reader (the SAI-039 `Read::take`
+/// pattern): memory is bounded by construction whatever
+/// the source does afterwards — a file grown between
+/// open and read exhausts the cap and is refused by the
+/// caller, never buffered whole (SAI-097). Saturating
+/// arithmetic keeps `max_bytes == usize::MAX` from
+/// wrapping the cap to zero.
+fn read_bounded(reader: &mut impl Read, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    Read::take(&mut *reader, (max_bytes as u64).saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn exact_frame(sample: &TrackSample) -> ResolvedFrame {
     ResolvedFrame {
         time_seconds: sample.time_seconds,
@@ -1474,14 +1567,22 @@ impl MotionTrack {
         f64::from(self.header.dt_secs) * self.header.sample_count.saturating_sub(1) as f64
     }
 
-    /// Full integrity check of a track value: version and
-    /// units compatibility, shape (sample count, uniform
-    /// body order, finite values, sample clock), and the
-    /// content seal. Order matters for the code a caller
-    /// sees: an unreadable version is
-    /// [`INCOMPATIBLE_TRACK`] even though its seal would
-    /// also fail; a readable-but-tampered track is
-    /// [`CORRUPT_TRACK`].
+    /// Full integrity and semantic check of a track
+    /// value: version and units compatibility, shape
+    /// (sample count, uniform body order, finite values,
+    /// sample clock), the content seal, and — after the
+    /// seal, because the seal proves integrity only —
+    /// semantic validity (SAI-097: `steps_taken` against
+    /// the stored samples, duplicate body ids, unit
+    /// rotation quaternions) as [`INVALID_TRACK`]. Order
+    /// matters for the code a caller sees: an unreadable
+    /// version is [`INCOMPATIBLE_TRACK`] even though its
+    /// seal would also fail; a readable-but-tampered
+    /// track is [`CORRUPT_TRACK`]; a correctly sealed
+    /// track whose samples are nonetheless nonsensical
+    /// is [`INVALID_TRACK`]. Resource caps are not
+    /// checked here (they belong to the consumer's
+    /// [`BakeLimits`]): see [`MotionTrack::validate_with_limits`].
     pub fn validate(&self) -> Result<(), BakeError> {
         if self.header.version != TRACK_VERSION {
             return Err(BakeError::at(
@@ -1576,7 +1677,78 @@ impl MotionTrack {
                 "header.content_digest",
             ));
         }
+        // Semantic validity (SAI-097), checked after the
+        // seal: the digest proves the bytes are the ones
+        // that were published, not that they mean a valid
+        // track. A resealed-but-nonsensical track fails
+        // here as INVALID_TRACK; the same alteration
+        // without resealing already failed above as
+        // CORRUPT_TRACK. sample_count >= 1 is established
+        // by the shape checks above.
+        let expected_steps = self.header.sample_count.saturating_sub(1);
+        if self.header.steps_taken != expected_steps {
+            return Err(BakeError::at(
+                INVALID_TRACK,
+                format!(
+                    "steps_taken is {} but the track stores {} samples ({expected_steps} steps)",
+                    self.header.steps_taken, self.header.sample_count
+                ),
+                "header.steps_taken",
+            ));
+        }
+        let mut seen_bodies: BTreeSet<&str> = BTreeSet::new();
+        for (position, body_id) in self.header.body_ids.iter().enumerate() {
+            if !seen_bodies.insert(body_id.as_str()) {
+                return Err(BakeError::at(
+                    INVALID_TRACK,
+                    format!("body id `{body_id}` is declared more than once"),
+                    format!("header.body_ids[{position}]"),
+                ));
+            }
+        }
+        for (index, sample) in self.samples.iter().enumerate() {
+            for (body_index, body) in sample.bodies.iter().enumerate() {
+                // f64 accumulation: f32 squares of large
+                // finite components overflow to infinity,
+                // which would masquerade as a norm failure
+                // mode instead of a plain too-large norm.
+                let norm_squared: f64 = body
+                    .rotation
+                    .iter()
+                    .map(|component| {
+                        let component = f64::from(*component);
+                        component * component
+                    })
+                    .sum();
+                let norm = norm_squared.sqrt();
+                if !norm.is_finite() || (norm - 1.0).abs() > f64::from(QUATERNION_NORM_TOLERANCE) {
+                    return Err(BakeError::at(
+                        INVALID_TRACK,
+                        format!(
+                            "the rotation quaternion of body `{}` has norm {norm}, \
+                             outside the unit tolerance {QUATERNION_NORM_TOLERANCE}",
+                            body.body
+                        ),
+                        format!("samples[{index}].bodies[{body_index}].rotation"),
+                    ));
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// [`MotionTrack::validate`] under the consumer's
+    /// resource policy (SAI-097): the limits themselves
+    /// are validated, then the track's step/body/sample
+    /// shape is checked against them
+    /// ([`BAKE_LIMIT_EXCEEDED`]), then the full integrity
+    /// and semantic checks run. This is the one policy
+    /// every ingress and publication path applies;
+    /// generation applies the same caps before simulating.
+    pub fn validate_with_limits(&self, limits: &BakeLimits) -> Result<(), BakeError> {
+        limits.validate()?;
+        limits.check_track_shape(self)?;
+        self.validate()
     }
 
     /// Refuses reuse when the expected physical inputs are
@@ -1727,7 +1899,10 @@ impl MotionTrack {
     /// Reads a track from bytes under `limits`: rejects
     /// oversized input before parsing
     /// ([`BAKE_LIMIT_EXCEEDED`]), unparseable or truncated
-    /// bytes as [`CORRUPT_TRACK`], and any track failing
+    /// bytes as [`CORRUPT_TRACK`], a shape over the
+    /// consumer's step/body/sample caps as
+    /// [`BAKE_LIMIT_EXCEEDED`] (SAI-097: the same caps
+    /// generation enforces), and any track failing
     /// [`MotionTrack::validate`] with that check's code.
     pub fn from_bytes(bytes: &[u8], limits: &BakeLimits) -> Result<Self, BakeError> {
         limits.validate()?;
@@ -1749,7 +1924,7 @@ impl MotionTrack {
                 "bytes",
             )
         })?;
-        track.validate()?;
+        track.validate_with_limits(limits)?;
         Ok(track)
     }
 
@@ -1758,11 +1933,54 @@ impl MotionTrack {
     /// destination appears complete or not at all, and a
     /// second publication to the same path is
     /// [`TRACK_ALREADY_EXISTS`] with the first track intact.
-    /// The track is validated first; a corrupt track is
-    /// never published.
+    /// The track is validated first; a corrupt or
+    /// semantically invalid track is never published.
+    /// Consumers that hold a [`BakeLimits`] policy should
+    /// use [`MotionTrack::publish_with_limits`] so the
+    /// same caps bind here as at ingress (SAI-097).
     pub fn publish(&self, destination: &Path) -> Result<(), BakeError> {
+        self.publish_inner(destination, None)
+    }
+
+    /// [`MotionTrack::publish`] under the consumer's
+    /// limits (SAI-097): the track's step/body/sample
+    /// shape and its serialized byte size are checked
+    /// against `limits` before anything is written, so
+    /// a track this consumer would refuse to load is
+    /// never published by it either.
+    pub fn publish_with_limits(
+        &self,
+        destination: &Path,
+        limits: &BakeLimits,
+    ) -> Result<(), BakeError> {
+        self.publish_inner(destination, Some(limits))
+    }
+
+    fn publish_inner(
+        &self,
+        destination: &Path,
+        limits: Option<&BakeLimits>,
+    ) -> Result<(), BakeError> {
+        if let Some(limits) = limits {
+            limits.validate()?;
+            limits.check_track_shape(self)?;
+        }
         self.validate()?;
-        crate::publish::publish_bytes(destination, &self.to_bytes()).map_err(|err| {
+        let bytes = self.to_bytes();
+        if let Some(limits) = limits
+            && bytes.len() > limits.max_track_bytes
+        {
+            return Err(BakeError::at(
+                BAKE_LIMIT_EXCEEDED,
+                format!(
+                    "the serialized track is {} bytes and max_track_bytes is {}",
+                    bytes.len(),
+                    limits.max_track_bytes
+                ),
+                "destination",
+            ));
+        }
+        crate::publish::publish_bytes(destination, &bytes).map_err(|err| {
             if err.kind() == std::io::ErrorKind::AlreadyExists {
                 BakeError::at(
                     TRACK_ALREADY_EXISTS,
@@ -1783,35 +2001,36 @@ impl MotionTrack {
     }
 
     /// Loads a published track from `destination` under
-    /// `limits` (size checked from metadata before reading,
-    /// then the full [`MotionTrack::from_bytes`] checks).
+    /// `limits`. The file is opened once and read through
+    /// a capped reader ([`read_bounded`], the SAI-039
+    /// pattern): at most `max_track_bytes + 1` bytes are
+    /// ever buffered, so a file grown (or swapped)
+    /// between open and read is refused as
+    /// [`BAKE_LIMIT_EXCEEDED`] instead of reserving
+    /// unbounded memory — no metadata-then-read race
+    /// (SAI-097). The buffered bytes then pass the full
+    /// [`MotionTrack::from_bytes`] checks.
     pub fn load(destination: &Path, limits: &BakeLimits) -> Result<Self, BakeError> {
         limits.validate()?;
-        let len = std::fs::metadata(destination).map_err(|err| {
+        let unreadable = |err: std::io::Error| {
             BakeError::at(
                 CORRUPT_TRACK,
                 format!("cannot read the track at {}: {err}", destination.display()),
                 "destination",
             )
-        })?;
-        if len.len() > limits.max_track_bytes as u64 {
+        };
+        let mut file = std::fs::File::open(destination).map_err(unreadable)?;
+        let bytes = read_bounded(&mut file, limits.max_track_bytes).map_err(unreadable)?;
+        if bytes.len() > limits.max_track_bytes {
             return Err(BakeError::at(
                 BAKE_LIMIT_EXCEEDED,
                 format!(
-                    "the track file is {} bytes and max_track_bytes is {}",
-                    len.len(),
+                    "the track file exceeds max_track_bytes of {} bytes",
                     limits.max_track_bytes
                 ),
                 "destination",
             ));
         }
-        let bytes = std::fs::read(destination).map_err(|err| {
-            BakeError::at(
-                CORRUPT_TRACK,
-                format!("cannot read the track at {}: {err}", destination.display()),
-                "destination",
-            )
-        })?;
         Self::from_bytes(&bytes, limits)
     }
 }
@@ -1861,9 +2080,37 @@ impl MotionTrackStore {
     /// that digest. Re-inserting the same inputs is a hit,
     /// not an error: the stored track is kept. A full store
     /// refuses with [`BAKE_LIMIT_EXCEEDED`] and stores
-    /// nothing new.
+    /// nothing new. Consumers that hold a [`BakeLimits`]
+    /// policy should use
+    /// [`MotionTrackStore::insert_with_limits`] so the
+    /// same caps bind here as at ingress (SAI-097).
     pub fn insert(&mut self, track: MotionTrack) -> Result<String, BakeError> {
-        track.validate()?;
+        self.insert_inner(track, None)
+    }
+
+    /// [`MotionTrackStore::insert`] under the consumer's
+    /// limits (SAI-097): the track's step/body/sample
+    /// shape is checked against `limits` before the
+    /// store's capacity and hit logic run, so a track
+    /// over this consumer's caps — or a corrupt or
+    /// semantically invalid one — is never stored.
+    pub fn insert_with_limits(
+        &mut self,
+        track: MotionTrack,
+        limits: &BakeLimits,
+    ) -> Result<String, BakeError> {
+        self.insert_inner(track, Some(limits))
+    }
+
+    fn insert_inner(
+        &mut self,
+        track: MotionTrack,
+        limits: Option<&BakeLimits>,
+    ) -> Result<String, BakeError> {
+        match limits {
+            Some(limits) => track.validate_with_limits(limits)?,
+            None => track.validate()?,
+        }
         let key = track.header.input_digest.clone();
         if self.tracks.contains_key(&key) {
             return Ok(key);

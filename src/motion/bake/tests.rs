@@ -762,6 +762,307 @@ fn physics_bake_feature_off_is_explicit_never_silent() {
     assert_eq!(track.sample_count(), 11);
 }
 
+/// SAI-097 repro helper: reseal a mutated track so the
+/// content digest is intact and only the mutated semantic
+/// or shape property can trigger rejection.
+fn resealed_bytes(track: &MotionTrack) -> Vec<u8> {
+    let mut sealed = track.clone();
+    sealed.header.content_digest = compute_content_digest(&sealed.header, &sealed.samples);
+    sealed.to_bytes()
+}
+
+#[test]
+fn ingress_oversized_shape_rejected_under_consumer_limits() {
+    // SAI-097 H01: a track within the byte cap but over the
+    // consumer's body/step/sample caps must be refused at
+    // ingress, exactly as generation refuses it.
+    let track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    let bytes = track.to_bytes();
+    let tight_bodies = BakeLimits {
+        max_bodies: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        MotionTrack::from_bytes(&bytes, &tight_bodies)
+            .unwrap_err()
+            .code,
+        BAKE_LIMIT_EXCEEDED,
+        "body cap at ingress"
+    );
+    let tight_steps = BakeLimits {
+        max_steps: 5,
+        ..Default::default()
+    };
+    assert_eq!(
+        MotionTrack::from_bytes(&bytes, &tight_steps)
+            .unwrap_err()
+            .code,
+        BAKE_LIMIT_EXCEEDED,
+        "step cap at ingress"
+    );
+    // 11 samples x 2 bodies = 22 stored body-samples > 10.
+    let tight_values = BakeLimits {
+        max_sample_values: 10,
+        ..Default::default()
+    };
+    assert_eq!(
+        MotionTrack::from_bytes(&bytes, &tight_values)
+            .unwrap_err()
+            .code,
+        BAKE_LIMIT_EXCEEDED,
+        "sample-values cap at ingress"
+    );
+}
+
+#[test]
+fn ingress_duplicate_body_ids_rejected_even_when_resealed() {
+    // SAI-097 H04: duplicate body ids are semantic defects
+    // even when an attacker recomputes the content seal.
+    let mut track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    track.header.body_ids[1] = track.header.body_ids[0].clone();
+    for sample in &mut track.samples {
+        sample.bodies[1].body = sample.bodies[0].body.clone();
+    }
+    let err = MotionTrack::from_bytes(&resealed_bytes(&track), &BakeLimits::default()).unwrap_err();
+    assert_eq!(err.code, INVALID_TRACK, "{err}");
+}
+
+#[test]
+fn ingress_bad_quaternion_norm_rejected_even_when_resealed() {
+    // SAI-097 H04: stored rotations must be unit quaternions
+    // within the declared tolerance, seal or no seal.
+    let mut track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    track.samples[0].bodies[0].rotation = [2.0, 0.0, 0.0, 0.0];
+    let err = MotionTrack::from_bytes(&resealed_bytes(&track), &BakeLimits::default()).unwrap_err();
+    assert_eq!(err.code, INVALID_TRACK, "{err}");
+    // The zero quaternion is not a rotation either.
+    let mut track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    track.samples[3].bodies[1].rotation = [0.0, 0.0, 0.0, 0.0];
+    let err = MotionTrack::from_bytes(&resealed_bytes(&track), &BakeLimits::default()).unwrap_err();
+    assert_eq!(err.code, INVALID_TRACK, "{err}");
+    // Without resealing, the same alteration is an integrity
+    // failure first: CORRUPT_TRACK, not INVALID_TRACK.
+    let mut track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    track.samples[0].bodies[0].rotation = [2.0, 0.0, 0.0, 0.0];
+    assert_eq!(
+        MotionTrack::from_bytes(&track.to_bytes(), &BakeLimits::default())
+            .unwrap_err()
+            .code,
+        CORRUPT_TRACK
+    );
+}
+
+#[test]
+fn ingress_inconsistent_steps_taken_rejected_even_when_resealed() {
+    // SAI-097 H04: steps_taken must equal sample_count - 1.
+    let mut track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    track.header.steps_taken = 5;
+    let err = MotionTrack::from_bytes(&resealed_bytes(&track), &BakeLimits::default()).unwrap_err();
+    assert_eq!(err.code, INVALID_TRACK, "{err}");
+    assert_eq!(err.path.as_deref(), Some("header.steps_taken"), "{err}");
+}
+
+#[test]
+fn ingress_oversized_shape_rejected_on_load() {
+    // SAI-097 H01/H02: the file path applies the same
+    // consumer shape and byte caps as from_bytes.
+    let track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    let dir = std::env::temp_dir().join(format!("sai097-load-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dest = dir.join("track.json");
+    track.publish(&dest).unwrap();
+    let tight_bodies = BakeLimits {
+        max_bodies: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        MotionTrack::load(&dest, &tight_bodies).unwrap_err().code,
+        BAKE_LIMIT_EXCEEDED,
+        "body cap on load"
+    );
+    let tiny_bytes = BakeLimits {
+        max_track_bytes: 16,
+        ..Default::default()
+    };
+    assert_eq!(
+        MotionTrack::load(&dest, &tiny_bytes).unwrap_err().code,
+        BAKE_LIMIT_EXCEEDED,
+        "byte cap on load"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A reader whose content grows after the first read,
+/// simulating a file appended to while it is being read
+/// (SAI-097 H02): the first chunk is available at once,
+/// then the backing store grows far past any cap.
+struct GrowingReader {
+    data: Vec<u8>,
+    position: usize,
+    grew: bool,
+}
+
+impl std::io::Read for GrowingReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if !self.grew {
+            self.grew = true;
+            self.data.extend_from_slice(&[b'x'; 1_000_000]);
+        }
+        let available = &self.data[self.position..];
+        let count = available.len().min(buf.len());
+        buf[..count].copy_from_slice(&available[..count]);
+        self.position += count;
+        Ok(count)
+    }
+}
+
+#[test]
+fn bounded_reader_caps_a_growing_source() {
+    // SAI-097 H02: whatever the source does after the
+    // first read, the bounded reader buffers at most
+    // limit + 1 bytes; the caller refuses the overflow.
+    let mut reader = GrowingReader {
+        data: vec![b'{'; 8],
+        position: 0,
+        grew: false,
+    };
+    let bytes = read_bounded(&mut reader, 64).unwrap();
+    assert_eq!(bytes.len(), 65);
+    // A source under the cap is read whole.
+    let mut small = GrowingReader {
+        data: vec![b'a'; 10],
+        position: 0,
+        grew: true,
+    };
+    assert_eq!(read_bounded(&mut small, 64).unwrap().len(), 10);
+    // Saturating cap arithmetic: limit + 1 never wraps.
+    let mut tiny = std::io::Cursor::new(vec![1u8; 4]);
+    assert_eq!(read_bounded(&mut tiny, usize::MAX).unwrap().len(), 4);
+}
+
+#[test]
+fn hostile_declared_shape_saturates_into_limit_refusal() {
+    // SAI-097 AC1: a header declaring u64::MAX steps must
+    // saturate into BAKE_LIMIT_EXCEEDED, never wrap into
+    // an admissible product.
+    let mut track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    track.header.steps_taken = u64::MAX;
+    track.header.sample_count = u64::MAX;
+    let err = MotionTrack::from_bytes(&resealed_bytes(&track), &BakeLimits::default()).unwrap_err();
+    assert_eq!(err.code, BAKE_LIMIT_EXCEEDED, "{err}");
+}
+
+#[test]
+fn publish_and_store_apply_the_consumer_limits() {
+    // SAI-097 AC1: publication and store ingress apply
+    // the same caps as loading; the limit-free entry
+    // points still refuse semantically invalid tracks.
+    let track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    let dir = std::env::temp_dir().join(format!("sai097-publish-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Tight byte cap: refused before anything is written.
+    let tiny_bytes = BakeLimits {
+        max_track_bytes: 16,
+        ..Default::default()
+    };
+    let dest = dir.join("tight.json");
+    assert_eq!(
+        track
+            .publish_with_limits(&dest, &tiny_bytes)
+            .unwrap_err()
+            .code,
+        BAKE_LIMIT_EXCEEDED
+    );
+    assert!(!dest.exists());
+    // Tight body cap: refused, nothing written.
+    let tight_bodies = BakeLimits {
+        max_bodies: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        track
+            .publish_with_limits(&dest, &tight_bodies)
+            .unwrap_err()
+            .code,
+        BAKE_LIMIT_EXCEEDED
+    );
+    assert!(!dest.exists());
+    // Within limits: publishes and round-trips unchanged.
+    track
+        .publish_with_limits(&dest, &BakeLimits::default())
+        .unwrap();
+    assert_eq!(
+        MotionTrack::load(&dest, &BakeLimits::default()).unwrap(),
+        track
+    );
+    // Store: tight limits refuse and store nothing.
+    let mut store = MotionTrackStore::new(4);
+    assert_eq!(
+        store
+            .insert_with_limits(track.clone(), &tight_bodies)
+            .unwrap_err()
+            .code,
+        BAKE_LIMIT_EXCEEDED
+    );
+    assert!(store.is_empty());
+    store
+        .insert_with_limits(track.clone(), &BakeLimits::default())
+        .unwrap();
+    assert_eq!(store.len(), 1);
+    // Limit-free publish/insert still refuse a resealed
+    // semantically invalid track (bad quaternion norm).
+    let mut bad = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    bad.samples[0].bodies[0].rotation = [0.0, 0.0, 0.0, 0.0];
+    bad.header.content_digest = compute_content_digest(&bad.header, &bad.samples);
+    let bad_dest = dir.join("bad.json");
+    assert_eq!(bad.publish(&bad_dest).unwrap_err().code, INVALID_TRACK);
+    assert!(!bad_dest.exists());
+    let mut store2 = MotionTrackStore::new(4);
+    assert_eq!(store2.insert(bad).unwrap_err().code, INVALID_TRACK);
+    assert!(store2.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn valid_legacy_track_roundtrip_preserves_digests() {
+    // SAI-097 AC3: a valid track baked, stored and
+    // reloaded is bit-identical, digests included; a
+    // quaternion inside the declared tolerance loads.
+    let track = bake_directed(&directed_request(30), &BakeLimits::default()).unwrap();
+    let content_before = track.content_digest().to_string();
+    let input_before = track.input_digest().to_string();
+    let mut store = MotionTrackStore::with_default_capacity();
+    store.insert(track.clone()).unwrap();
+    let reloaded = MotionTrack::from_bytes(&track.to_bytes(), &BakeLimits::default()).unwrap();
+    assert_eq!(reloaded, track);
+    assert_eq!(reloaded.content_digest(), content_before);
+    assert_eq!(reloaded.input_digest(), input_before);
+    assert_eq!(
+        store.get_by_input(&input_before).unwrap().content_digest(),
+        content_before
+    );
+    // Norm 1.0005 is inside QUATERNION_NORM_TOLERANCE
+    // (1e-3): honest rounding still loads.
+    let mut near = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    near.samples[0].bodies[0].rotation = [1.0005, 0.0, 0.0, 0.0];
+    let loaded = MotionTrack::from_bytes(&resealed_bytes(&near), &BakeLimits::default()).unwrap();
+    assert_eq!(
+        loaded.samples[0].bodies[0].rotation,
+        [1.0005, 0.0, 0.0, 0.0]
+    );
+    // Norm 1.01 is outside it and refuses.
+    let mut far = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    far.samples[0].bodies[0].rotation = [1.01, 0.0, 0.0, 0.0];
+    assert_eq!(
+        MotionTrack::from_bytes(&resealed_bytes(&far), &BakeLimits::default())
+            .unwrap_err()
+            .code,
+        INVALID_TRACK
+    );
+}
+
 #[cfg(feature = "rapier-backend")]
 #[test]
 fn physics_bake_twice_same_digest_same_platform() {
