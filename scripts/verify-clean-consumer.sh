@@ -637,20 +637,29 @@ else
     record_fail cinematic_catalog_folder "cinematic --catalog-folder from packaged kinds did not reproduce the single-file compile (or bad recipe not refused): $(tail -n 1 "$WORK/cinematic-folder.err" 2>/dev/null)"
 fi
 
-# --- Director View (lab) over a compiled cinematic document -------
-if [ -f "$WORK/cinematic/compiled-04-solution.json" ]; then
-    sim "$WORK" lab "$WORK/cinematic/compiled-04-solution.json" \
+# --- Director View (lab) over a packaged academy scene ------------
+# lab takes a single-scene document (the compiled cinematic
+# rehearsal ensemble is a modules/rehearsal input, not a lab
+# input: feeding it to lab is refused with invalid_input, which
+# the first SAI-068 run recorded before this correction). The
+# academy lesson-01 starter scene is the packaged cinematic
+# single-scene document, so the Director View HTML report is
+# generated from shipped bytes in the clean env.
+DLAB_INPUT="$INSTALL/share/saiakera/academy/docs/examples/action-cinema/01-pillar-reveal/starter.json"
+if [ -f "$DLAB_INPUT" ]; then
+    rm -f "$WORK/cinematic/director-lab.html"
+    sim "$WORK" lab "$DLAB_INPUT" \
         "$WORK/cinematic/director-lab.html" >"$WORK/cinematic/lab.json" 2>"$WORK/cinematic/lab.err"
     rc_dlab=$?
     if [ "$rc_dlab" -eq 0 ] && [ -s "$WORK/cinematic/director-lab.html" ] \
         && grep -qi '<html' "$WORK/cinematic/director-lab.html"; then
         record director_view_lab PASS \
-            "lab over compiled station solution exit 0; director-lab.html $(stat -c %s "$WORK/cinematic/director-lab.html") bytes (lab at this revision; SAI-079 Director View extension is parallel work, NOT_RUN here)"
+            "lab over packaged academy lesson-01 scene exit 0; director-lab.html $(stat -c %s "$WORK/cinematic/director-lab.html") bytes (lab at this revision; SAI-079 Director View extension is parallel work, NOT_RUN here)"
     else
-        record_fail director_view_lab "lab over compiled cinematic document exit=$rc_dlab"
+        record_fail director_view_lab "lab over packaged academy scene exit=$rc_dlab: $(tail -n 1 "$WORK/cinematic/lab.err" 2>/dev/null)"
     fi
 else
-    record_fail director_view_lab "compiled-04-solution.json missing; cinematic smoke did not produce it"
+    record_fail director_view_lab "packaged academy lesson-01 scene missing at $DLAB_INPUT"
 fi
 
 # --- MCP handshake over stdio with the packaged binary ------------
