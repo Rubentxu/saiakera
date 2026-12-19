@@ -1691,3 +1691,197 @@ fn stitch_produced_track_loads_and_validates_via_canonical_path() {
         CORRUPT_TRACK
     );
 }
+
+// ---------------------------------------------------------------------
+// SAI-104: bounded serialization on the publish path. A track
+// over `max_track_bytes` must abort the serialization at the
+// budget — never materializing the oversized document — and
+// leave no artifact behind; a track within budget publishes
+// bytes identical to `to_bytes`.
+
+/// A valid sealed track of the given shape with identity
+/// rotations and times exactly on the declared clock: the
+/// large-track fixture for bounded-serialization tests,
+/// whose serialized size grows past any budget the test
+/// chooses by construction (body-samples × ~155 bytes).
+fn synthetic_track(sample_count: usize, body_count: usize) -> MotionTrack {
+    let body_ids: Vec<String> = (0..body_count).map(|i| format!("body-{i:03}")).collect();
+    let dt = 1.0f32 / 60.0;
+    let header = TrackHeader {
+        version: TRACK_VERSION,
+        generator_version: GENERATOR_VERSION,
+        solver_version: DIRECTED_SOLVER_VERSION.to_string(),
+        source_kind: TrackSourceKind::Directed,
+        source_revision: "sai104-synthetic".to_string(),
+        rig_collider_digest: "0".repeat(64),
+        input_digest: "1".repeat(64),
+        content_digest: String::new(),
+        determinism_class: DeterminismClass::SamePlatformBitIdentical,
+        cross_platform_tolerance: DIRECTED_CROSS_PLATFORM_TOLERANCE,
+        units: TRACK_UNITS.to_string(),
+        dt_secs: dt,
+        world_origin: 0,
+        body_ids: body_ids.clone(),
+        sample_count: 0,
+        steps_taken: 0,
+        physics_settings: None,
+        directed_clip_fingerprint: None,
+    };
+    let samples: Vec<TrackSample> = (0..sample_count)
+        .map(|s| TrackSample {
+            time_seconds: s as f64 * f64::from(dt),
+            bodies: body_ids
+                .iter()
+                .enumerate()
+                .map(|(b, id)| SampledBody {
+                    body: BodyIdText(id.clone()),
+                    translation: [
+                        s as f32 * 0.001 + b as f32 * 0.01,
+                        1.5 + (s % 7) as f32 * 0.001,
+                        -0.25 * b as f32,
+                    ],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    linear_velocity: [0.0, 0.0, 0.0],
+                    angular_velocity: [0.0, 0.0, 0.0],
+                })
+                .collect(),
+        })
+        .collect();
+    MotionTrack::sealed(header, samples).unwrap()
+}
+
+#[test]
+fn bounded_writer_aborts_at_budget_without_materializing_more() {
+    // SAI-104 AC1: the counting writer refuses the write that
+    // crosses the budget, so the sink holds at most the
+    // budget — with zero slack — however large the document
+    // behind it is. The instrumented sink here is a Vec the
+    // writer accepted bytes into: its length is the counted
+    // materialization.
+    let track = synthetic_track(40, 6);
+    let full = track.to_bytes();
+    let budget = full.len() / 2;
+    assert!(budget > 0 && budget < full.len());
+    let mut bounded = BoundedWriter::new(Vec::new(), budget);
+    let err = serde_json::to_writer(&mut bounded, &track).unwrap_err();
+    assert!(bounded.exceeded());
+    assert!(
+        err.is_io(),
+        "budget refusal surfaces as sink I/O error: {err}"
+    );
+    assert_eq!(
+        bounded.written(),
+        budget,
+        "abort point is exact (zero slack)"
+    );
+    assert_eq!(
+        bounded.inner.len(),
+        budget,
+        "sink never held more than the budget"
+    );
+    // Exact fit succeeds and is byte-identical to `to_bytes`;
+    // one byte short aborts at the budget.
+    let mut exact = BoundedWriter::new(Vec::new(), full.len());
+    serde_json::to_writer(&mut exact, &track).unwrap();
+    assert!(!exact.exceeded());
+    assert_eq!(exact.inner, full);
+    let mut short = BoundedWriter::new(Vec::new(), full.len() - 1);
+    assert!(serde_json::to_writer(&mut short, &track).is_err());
+    assert!(short.exceeded());
+    assert_eq!(short.written(), full.len() - 1);
+    assert_eq!(short.inner.len(), full.len() - 1);
+    // The no-materialization length counter agrees with
+    // `to_bytes().len()` (the store charge uses it).
+    assert_eq!(track.serialized_len(), full.len());
+    assert_eq!(
+        MotionTrackStore::resident_charge(&track),
+        track
+            .estimated_resident_bytes()
+            .max(full.len())
+            .saturating_add(2 * track.header.input_digest.len())
+            .saturating_add(STORE_BOOKKEEPING_OVERHEAD_BYTES)
+    );
+}
+
+#[test]
+fn publish_over_byte_budget_aborts_atomically() {
+    // SAI-104 AC1+AC2: publish over the byte budget aborts
+    // mid-stream with BAKE_LIMIT_EXCEEDED and leaves nothing
+    // behind — no destination, no temporary — whether the
+    // destination was absent or already held a track (which
+    // stays byte-identical). Success stays byte-identical
+    // to `to_bytes`.
+    let track = synthetic_track(60, 8);
+    let full_len = track.to_bytes().len();
+    let dir = std::env::temp_dir().join(format!("sai104-publish-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dest = dir.join("track.json");
+    let one_short = BakeLimits {
+        max_track_bytes: full_len - 1,
+        ..BakeLimits::default()
+    };
+    let err = track.publish_with_limits(&dest, &one_short).unwrap_err();
+    assert_eq!(err.code, BAKE_LIMIT_EXCEEDED, "{err}");
+    assert!(
+        err.message.contains(&format!("{} bytes", full_len - 1)),
+        "refusal names the budget: {err}"
+    );
+    assert!(!dest.exists(), "aborted publish creates no destination");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        0,
+        "aborted publish leaves no temporary behind"
+    );
+    // Exact fit publishes; bytes are the canonical document.
+    let exact = BakeLimits {
+        max_track_bytes: full_len,
+        ..BakeLimits::default()
+    };
+    track.publish_with_limits(&dest, &exact).unwrap();
+    let published = std::fs::read(&dest).unwrap();
+    assert_eq!(published, track.to_bytes());
+    assert_eq!(published, serde_json::to_vec(&track).unwrap());
+    // Over-budget retry against the occupied destination:
+    // the budget refusal fires (before the already-exists
+    // link step) and the existing track is untouched.
+    let err = track.publish_with_limits(&dest, &one_short).unwrap_err();
+    assert_eq!(err.code, BAKE_LIMIT_EXCEEDED, "{err}");
+    assert_eq!(std::fs::read(&dest).unwrap(), published);
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "only the published track remains; no temporary leftovers"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ordinary_publish_aborts_past_default_byte_cap() {
+    // SAI-104 AC1: the ordinary `publish()` (default limits,
+    // SAI-103) shares the bounded path: a track within the
+    // default shape caps but over the default 32 MiB byte
+    // cap is refused with BAKE_LIMIT_EXCEEDED, nothing is
+    // written, and the explicit generous route still
+    // publishes it unchanged.
+    let track = synthetic_track(1000, 220);
+    assert!(
+        track.serialized_len() > DEFAULT_MAX_TRACK_BYTES,
+        "fixture exceeds the default byte cap by construction"
+    );
+    let dir = std::env::temp_dir().join(format!("sai104-default-bytes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dest = dir.join("big.json");
+    assert_eq!(track.publish(&dest).unwrap_err().code, BAKE_LIMIT_EXCEEDED);
+    assert!(!dest.exists());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    let generous = BakeLimits {
+        max_track_bytes: DEFAULT_MAX_TRACK_BYTES + 16 * 1024 * 1024,
+        ..BakeLimits::default()
+    };
+    track.publish_with_limits(&dest, &generous).unwrap();
+    assert_eq!(MotionTrack::load(&dest, &generous).unwrap(), track);
+    assert_eq!(std::fs::read(&dest).unwrap(), track.to_bytes());
+    let _ = std::fs::remove_dir_all(&dir);
+}

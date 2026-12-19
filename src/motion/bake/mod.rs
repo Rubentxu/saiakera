@@ -125,11 +125,15 @@
 //! exhaustion aborts with the operation code and returns
 //! no track — a cancelled bake publishes nothing, in
 //! memory or on disk. File publication reuses SAI-049
-//! ([`crate::publish::publish_bytes`]): the JSON track is
-//! written to a synced temporary and hard-linked into
-//! place, so the destination appears complete or not at
-//! all; a second publication to the same path is
-//! [`TRACK_ALREADY_EXISTS`]. The declared file form is one
+//! ([`crate::publish::publish_new`]): the JSON track is
+//! streamed to a synced temporary through a counting
+//! writer capped at `max_track_bytes` (SAI-104) and
+//! hard-linked into place, so the destination appears
+//! complete or not at all and an over-budget track aborts
+//! the write at the budget — having materialized at most
+//! the budget, in memory or on disk — with no destination
+//! and no temporary left behind; a second publication to
+//! the same path is [`TRACK_ALREADY_EXISTS`]. The declared file form is one
 //! JSON document per track (suggested name
 //! `<input-digest>.json` under a caller-chosen
 //! motion-tracks directory); no catalog directory is
@@ -189,7 +193,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 #[cfg(test)]
@@ -1598,6 +1602,75 @@ fn read_bounded(reader: &mut impl Read, max_bytes: usize) -> std::io::Result<Vec
     Ok(bytes)
 }
 
+/// Counting sink for bounded track serialization
+/// (SAI-104): forwards writes to `inner` while the running
+/// total stays within `budget`; the first write that would
+/// cross the budget is truncated to the remaining allowance,
+/// recorded (`exceeded`), and refused — so the sink never
+/// holds more than `budget` bytes and serialization aborts
+/// before any oversized document is materialized, in memory
+/// or on disk. Invariant: `written <= budget` at all times
+/// (a `usize::MAX` budget counts without ever refusing, for
+/// exact-length measurement over a discard sink). The
+/// refusal surfaces to `serde_json` as an I/O error; callers
+/// observe the abort through [`BoundedWriter::exceeded`] and
+/// [`BoundedWriter::written`], never through the error kind.
+struct BoundedWriter<W: Write> {
+    inner: W,
+    budget: usize,
+    written: usize,
+    exceeded: bool,
+}
+
+impl<W: Write> BoundedWriter<W> {
+    fn new(inner: W, budget: usize) -> Self {
+        Self {
+            inner,
+            budget,
+            written: 0,
+            exceeded: false,
+        }
+    }
+
+    /// Bytes accepted by the sink so far (at most `budget`).
+    fn written(&self) -> usize {
+        self.written
+    }
+
+    /// Whether a write was refused for crossing the budget.
+    fn exceeded(&self) -> bool {
+        self.exceeded
+    }
+}
+
+impl<W: Write> Write for BoundedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.exceeded {
+            return Err(std::io::Error::other(
+                "serialized track exceeds max_track_bytes",
+            ));
+        }
+        let remaining = self.budget - self.written;
+        if buf.len() > remaining {
+            if remaining > 0 {
+                self.inner.write_all(&buf[..remaining])?;
+                self.written += remaining;
+            }
+            self.exceeded = true;
+            return Err(std::io::Error::other(
+                "serialized track exceeds max_track_bytes",
+            ));
+        }
+        self.inner.write_all(buf)?;
+        self.written += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 fn exact_frame(sample: &TrackSample) -> ResolvedFrame {
     ResolvedFrame {
         time_seconds: sample.time_seconds,
@@ -2097,9 +2170,24 @@ impl MotionTrack {
     }
 
     /// Canonical JSON bytes of this track (the declared
-    /// file form: one document per track).
+    /// file form: one document per track). Kept for
+    /// read-back and interchange callers; publication does
+    /// not use it — `publish` streams the same bytes through
+    /// a bounded counting writer instead (SAI-104), so the
+    /// publish peak is the track plus a small serializer
+    /// buffer, never the track plus its whole document.
     pub fn to_bytes(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("track serializes")
+    }
+
+    /// Exact length of [`MotionTrack::to_bytes`] without
+    /// materializing the document (SAI-104): serializes
+    /// through a counting discard sink, so the cost is the
+    /// formatting pass only, with no document-sized buffer.
+    fn serialized_len(&self) -> usize {
+        let mut counter = BoundedWriter::new(std::io::sink(), usize::MAX);
+        serde_json::to_writer(&mut counter, self).expect("track serializes");
+        counter.written()
     }
 
     /// Reads a track from bytes under `limits`: rejects
@@ -2155,10 +2243,14 @@ impl MotionTrack {
 
     /// [`MotionTrack::publish`] under the consumer's
     /// limits (SAI-097): the track's step/body/sample
-    /// shape and its serialized byte size are checked
-    /// against `limits` before anything is written, so
-    /// a track this consumer would refuse to load is
-    /// never published by it either.
+    /// shape is checked against `limits` before anything
+    /// is written, and its serialized byte size is enforced
+    /// while streaming into the synced temporary (SAI-104):
+    /// a track over `max_track_bytes` aborts the write at
+    /// the budget with [`BAKE_LIMIT_EXCEEDED`], having
+    /// materialized at most the budget, and nothing is
+    /// published — so a track this consumer would refuse
+    /// to load is never published by it either.
     pub fn publish_with_limits(
         &self,
         destination: &Path,
@@ -2171,36 +2263,69 @@ impl MotionTrack {
         limits.validate()?;
         limits.check_track_shape(self)?;
         self.validate()?;
-        let bytes = self.to_bytes();
-        if bytes.len() > limits.max_track_bytes {
-            return Err(BakeError::at(
+        // Bounded streaming publication (SAI-104): the
+        // canonical JSON streams straight into the synced
+        // temporary through a counting writer capped at
+        // `max_track_bytes`, so a track over the byte budget
+        // aborts the write having materialized at most the
+        // budget — in memory or on disk — instead of first
+        // building the whole oversized document and only
+        // then measuring it. The destination is linked only
+        // after the whole document fits (the SAI-049
+        // discipline is unchanged): an abort removes the
+        // temporary and leaves the destination absent or,
+        // when it already existed, byte-identical. Slack is
+        // zero: the counting writer never accepts more than
+        // the budget, so the abort point is exact.
+        let budget = limits.max_track_bytes;
+        let written = std::cell::Cell::new(0usize);
+        let exceeded = std::cell::Cell::new(false);
+        let result = crate::publish::publish_new(destination, |file| {
+            // The counting writer stays outermost (the
+            // budget decision is exact at acceptance); the
+            // buffer below it only groups the serializer's
+            // many small token writes into file-sized
+            // chunks — accepted bytes still never exceed
+            // the budget on disk.
+            let mut bounded =
+                BoundedWriter::new(std::io::BufWriter::with_capacity(64 * 1024, file), budget);
+            let outcome: std::io::Result<()> = (|| {
+                serde_json::to_writer(&mut bounded, self).map_err(|err| {
+                    std::io::Error::other(format!(
+                        "cannot serialize the track for publication: {err}"
+                    ))
+                })?;
+                bounded.flush()
+            })();
+            written.set(bounded.written());
+            exceeded.set(bounded.exceeded());
+            outcome
+        });
+        match result {
+            Ok(()) => Ok(()),
+            Err(_) if exceeded.get() => Err(BakeError::at(
                 BAKE_LIMIT_EXCEEDED,
                 format!(
-                    "the serialized track is {} bytes and max_track_bytes is {}",
-                    bytes.len(),
-                    limits.max_track_bytes
+                    "the serialized track exceeds max_track_bytes of {budget} bytes \
+                     (serialization aborted after {} bytes; nothing was published)",
+                    written.get()
                 ),
                 "destination",
-            ));
+            )),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(BakeError::at(
+                TRACK_ALREADY_EXISTS,
+                format!("a track already occupies {}", destination.display()),
+                "destination",
+            )),
+            Err(err) => Err(BakeError::at(
+                INVALID_BAKE,
+                format!(
+                    "cannot publish the track to {}: {err}",
+                    destination.display()
+                ),
+                "destination",
+            )),
         }
-        crate::publish::publish_bytes(destination, &bytes).map_err(|err| {
-            if err.kind() == std::io::ErrorKind::AlreadyExists {
-                BakeError::at(
-                    TRACK_ALREADY_EXISTS,
-                    format!("a track already occupies {}", destination.display()),
-                    "destination",
-                )
-            } else {
-                BakeError::at(
-                    INVALID_BAKE,
-                    format!(
-                        "cannot publish the track to {}: {err}",
-                        destination.display()
-                    ),
-                    "destination",
-                )
-            }
-        })
     }
 
     /// Loads a published track from `destination` under
@@ -2414,7 +2539,10 @@ impl MotionTrackStore {
     /// length + bookkeeping allowance`, where the lean
     /// estimate is
     /// [`MotionTrack::estimated_resident_bytes`], the
-    /// serialized size is `track.to_bytes().len()`, the
+    /// serialized size is the exact canonical JSON length
+    /// counted through a discard sink without materializing
+    /// the document (SAI-104; identical value to
+    /// `track.to_bytes().len()`), the
     /// key term prices the two extra copies of the
     /// input digest the store keeps (the map key and
     /// the FIFO queue entry), and the allowance
@@ -2439,7 +2567,7 @@ impl MotionTrackStore {
     /// bounded at ingress by [`BakeLimits`].
     pub fn resident_charge(track: &MotionTrack) -> usize {
         let lean = track.estimated_resident_bytes();
-        let serialized = track.to_bytes().len();
+        let serialized = track.serialized_len();
         let body = lean.max(serialized);
         let key_bytes = sat_mul(2, track.header.input_digest.len());
         sat_add(sat_add(body, key_bytes), STORE_BOOKKEEPING_OVERHEAD_BYTES)
