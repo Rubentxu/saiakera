@@ -73,7 +73,7 @@ segundos() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.2f", (b - a) / 100000000
 san() { printf '%s' "$1" | tr '\t\n\r' '   '; }
 
 record_step() { # name category expected exit duration result command-display
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(san "$1")" "$(san "$2")" "$(san "$3")" "$(san "$4")" "$(san "$5")" "$(san "${6:-}")" >>"$STEPS"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(san "$1")" "$(san "$2")" "$(san "$3")" "$(san "$4")" "$(san "$5")" "$(san "$6")" "$(san "${7:-}")" >>"$STEPS"
 }
 guarantee() { # name result detail
     printf '%s\t%s\t%s\n' "$(san "$1")" "$(san "$2")" "$(san "$3")" >>"$GUARANTEES"
@@ -200,7 +200,7 @@ for line in open(steps_path, errors="replace"):
     if len(parts) < 6:
         continue
     name, cat, exp, code, dur, result = parts[:6]
-    steps.append({"name": name, "category": cat, "expected_exit": exp,
+    steps.append({"name": name, "category": cat, "expected_exit": None if exp == "-" else int(exp),
                   "exit_code": None if code == "-" else int(code),
                   "duration_s": float(dur) if dur else 0.0, "result": result,
                   "command": "\t".join(parts[6:]) if len(parts) > 6 else ""})
