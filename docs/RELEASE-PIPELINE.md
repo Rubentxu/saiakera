@@ -234,13 +234,70 @@ recorded-evidence commit changes no compiled input except the
 embedded build revision; rerun the entrypoint at the new HEAD to
 re-attest it.
 
+## Cinematic distribution requalification (SAI-068)
+
+SAI-068 recertifies the cinematic surface added since SAI-054
+from a clean consumer, reusing this pipeline unchanged in stages:
+no second pipeline was created and the certification pipeline
+above is untouched. What changed is inside the two existing
+scripts: `package-release.sh` now also ships the candidate
+binary's own academy export (41 files) and the standard catalog
+documents (32 files) with both lists declared exactly in
+`VERSION.json` (85-file allowlist; see
+[DISTRIBUTION.md](DISTRIBUTION.md)), and
+`verify-clean-consumer.sh` gained five guarantees —
+`capabilities_cinematic`, `cinematic_academy_export`,
+`cinematic_smoke`, `cinematic_catalog_folder`,
+`director_view_lab` — plus a 13-tool MCP handshake rooted at the
+packaged academy that calls the five cinematic MCP tools. The
+`verify-candidate` stage therefore certifies the cinematic
+distribution surface over the same candidate bytes; rollback
+inside the pipeline stage stays NOT_RUN by design (single
+archive), and the direct verifier run with `--rollback` on the
+base-revision fixture is the rollback evidence.
+
+Recorded run at revision
+`f0a1d90e743fb5dab28f92bb0d005a7e8001947c`, PipelineK 0.103.0
+(real binary
+`/home/rubentxu/.asdf/installs/pipelinek/0.103.0/bin/pipelinek`),
+journal/control and synthetic empty credential store under
+`/tmp/sai068-pipeline-state2` (700 permissions; no real
+credential in this evidence), run
+`ba324c50-171d-45ed-8b4a-8d63beced074`, exit 0,
+`Finished: success`, 433.24 s wall:
+
+| Stage | Result |
+|---|---|
+| preflight | success (tracked tree clean) |
+| gates | `g2` success (lib 480 passed / 1 ignored; all targets green) |
+| package | success — archive 3,437,928 bytes, sha256 `d0b0c318…13d43` |
+| manifest | success (85 members) |
+| verify-candidate | PASS — 20 guarantees PASS, `rollback_restores_bytes` NOT_RUN (single archive, declared) |
+| certified | success |
+| publish | skipped (`SAIAKERA_PUBLISH` empty); never invoked |
+
+Determinism evidence: a direct `./scripts/package-release.sh`
+run at the same revision produced the identical archive sha256
+before the pipeline run. The direct verifier run with
+`--rollback` on the `8149958…` fixture archive passed all 21
+guarantees including rollback A→B→A (56 s). Publication remains
+NOT_RUN without explicit authorization; `publish = false` is
+unchanged and no credential was used.
+
+First pipeline launch attempt at this revision failed before any
+stage (exit 1, credential-store POSIX permission enforcement on
+a 755 `/tmp` store); the recorded run above is the retry with a
+700 store. Compile-only validation of both pipelines exits 0.
+
 ## Guarantees: CERTIFIED is not PUBLISHED
 
 - **CERTIFIED** (local): `gates`, `package`, `manifest` and
   `verify-candidate` passed for the exact candidate bytes of this
   revision. The per-guarantee evidence (help, version/schema equality,
-  doctor, Puerto regression, lab, demo, guide, MCP handshake, internal
-  sums, allowlist, update/uninstall/rollback where an older archive is
+  doctor, Puerto regression, lab, demo, guide, capabilities and
+  cinematic academy/smoke/catalog-folder/Director-View checks,
+  MCP handshake with the cinematic tools, internal sums,
+  allowlist, update/uninstall/rollback where an older archive is
   supplied) is the `verify-clean-consumer.sh` output in the run console.
 - **PUBLISHED** (remote): additionally, the `publish` stage ran and
   `publish-release.sh` read the GitHub Release back and matched both
