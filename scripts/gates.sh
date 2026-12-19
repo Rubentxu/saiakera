@@ -541,8 +541,9 @@ reuse_forget() {
 # --- SAI-106: impact classification (map corrected in SAI-111) -----------
 # Path-level classes; a change set is only the named class when EVERY
 # changed path is eligible for it, otherwise unknown (full coverage).
-# Eligibility is deliberately narrow: cargo manifests, gate logic and
-# embedded example trees are unknown, never guessed into a class.
+# Eligibility is deliberately narrow: cargo manifests and embedded
+# example trees are unknown, never guessed into a class (gate
+# definitions are their own certification class, SAI-111).
 # SAI-111 guarantees by construction (path-only classification):
 # - physics-engine is only the solver backends behind contracts defined
 #   elsewhere (Rapier stepping in physics/rapier_backend.rs, whose public

@@ -172,12 +172,16 @@ means requesting its real spike execution, and a missing device,
 toolchain or locked spike deps fail the stage via exit 3
 `NOT_RUN` before anything is packaged.
 SAI-106 impact stages (both pipelines, same plan-time bridge
-pattern): `SAIAKERA_IMPACT_BASE=<rev>` selects the change set and
+pattern; class map corrected in SAI-111):
+`SAIAKERA_IMPACT_BASE=<rev>` selects the change set and
 `SAIAKERA_IMPACT_CLASS=<class>` optionally declares the expected
 class at plan time (`camera-only` also requests `lane-media`,
 `physics-engine` also requests `lane-parry` + `lane-rapier`,
-`unknown` requests every lane stage, `docs-only`/`packaging`
-request none). The always-run `impact` stage recomputes the class
+`motion-contract` also `lane-parry` + `lane-rapier` +
+`lane-gpu-render-parity`, `render-resolution` also `lane-media` +
+`lane-gpu-render-parity`, `certification`/`unknown` request every
+lane stage, `docs-only`/`packaging` request none). The
+always-run `impact` stage recomputes the class
 from git (`scripts/gates.sh impact-check`) and fails the pipeline
 on a declared/computed mismatch, before academy or packaging, so
 a stale declaration can never under-select silently. Routing

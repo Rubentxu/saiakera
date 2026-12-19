@@ -1,4 +1,4 @@
-# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099; separate GPU guarantees in SAI-105; evidence reuse and impact routing in SAI-106)
+# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099; separate GPU guarantees in SAI-105; evidence reuse and impact routing in SAI-106; impact map corrected in SAI-111)
 
 Reproducible mechanism: [`scripts/gates.sh`](../scripts/gates.sh).
 Each gate prints `STEP-RESULT`/`GATE-RESULT` lines with `cold`,
@@ -561,20 +561,28 @@ mixed, empty, unclassifiable or un-diffable is `unknown`.
 |---|---|---|
 | `docs-only` | `*.md`, `LICENSE*`, `docs/**` — except `docs/examples/**`, which the binary embeds (`src/academy.rs`) and is therefore `unknown` | none |
 | `camera-only` | `examples/camera.json`, `docs/examples/action-cinema/procedural/catalog-folder/cameras/*.json` (camera declarations only; the SAI-089 bake discipline — a camera never enters a bake input digest — is the product analogue) | `lane default`, `lane media` |
-| `physics-engine` | `src/motion/**` | `lane default`, `lane parry`, `lane rapier` |
-| `packaging` | `pipelines/*.kts`, `scripts/package-release.sh`, `scripts/publish-release.sh`, `scripts/release-bytes-manifest.py`, `scripts/release-pipeline.sh` | none (packaging is verified by the release pipeline's package/manifest/verify stages, not by a gate lane) |
-| `unknown` | everything else, incl. `Cargo.toml`/`Cargo.lock`, `scripts/gates.sh`, mixed sets, empty diffs, any git/base failure | `g0`, `g2`, `lane parry`, `lane rapier`, `lane media`, `lane gpu-capability`, `lane gpu-render-parity` (full coverage; `lane default`'s subset is inside `g0`) |
+| `physics-engine` (SAI-111: narrowed) | solver backends behind contracts defined elsewhere, plus their tests: `src/motion/physics/rapier_backend.rs`, `src/motion/physics/tests.rs`, `src/motion/contact/parry_backend.rs`, `src/motion/contact/tests.rs` (SAI-106 routed all of `src/motion/**` here; new files under `physics/`/`contact/` are `unknown`) | `lane default`, `lane parry`, `lane rapier` |
+| `motion-contract` (SAI-111: new) | public pose/track contracts: `src/motion/rig/**`, `src/motion/ik/**`, `src/motion/clip/**`, `src/motion/bake/**` (MotionTrack format/seal/digests), `src/motion/transition/**`, `src/motion/physics/mod.rs`, `src/motion/contact/mod.rs`, `src/motion/mod.rs` | `lane default`, `lane parry`, `lane rapier`, `lane gpu-render-parity` |
+| `render-resolution` (SAI-111: new) | renderer-adjacent resolution and the spike contract surface: `src/lab.rs`, `src/render.rs`, `src/modules.rs`, `src/modules/**`, `spike/src/**`, `spike/Cargo.toml` — never `none` | `lane default`, `lane media`, `lane gpu-render-parity` |
+| `certification` (SAI-111: new) | what defines certification: `pipelines/certification.pipeline.kts`, `scripts/gates.sh`, `scripts/verify-cinematic-academy.sh`, `scripts/release-pipeline.sh` (the shared runner also dispatches certification) | `g0`, `g2`, `lane parry`, `lane rapier`, `lane media`, `lane gpu-capability`, `lane gpu-render-parity` (full set, as `unknown`) |
+| `packaging` (SAI-111: narrowed to publication) | `pipelines/release.pipeline.kts`, `scripts/package-release.sh`, `scripts/publish-release.sh`, `scripts/release-bytes-manifest.py` (packaging is verified by the release pipeline's package/manifest/verify stages, not by a gate lane) | none |
+| `unknown` | everything else, incl. `Cargo.toml`/`Cargo.lock`, `build.rs`, planner/scene/film sources, `standard/**`, embedded example trees, `spike/evidence/**`, `scripts/verify-clean-consumer.sh`, mixed sets, empty diffs, any git/base failure | `g0`, `g2`, `lane parry`, `lane rapier`, `lane media`, `lane gpu-capability`, `lane gpu-render-parity` (full coverage; `lane default`'s subset is inside `g0`) |
 
 In both PipelineK pipelines an always-run `impact` stage (after
 `preflight`) calls `scripts/gates.sh impact-check <declared>`,
 cross-checking an optional plan-time `SAIAKERA_IMPACT_CLASS`
 declaration (`SAIAKERA_IMPACT_BASE` selects the base) against the
 computed class and failing on mismatch — so plan-time lane
-pre-selection (physics-engine ⇒ parry+rapier, camera-only ⇒ media,
-unknown ⇒ every lane stage) can never silently under-select. The
+pre-selection (physics-engine ⇒ parry+rapier, motion-contract ⇒
+parry+rapier+gpu-render-parity, render-resolution ⇒
+media+gpu-render-parity, camera-only ⇒ media, certification/unknown
+⇒ every lane stage) can never silently under-select. The
 release pipeline's `gates` stage remains the unconditional `g2` in
 every class; certification stages are likewise never removed.
-See [RELEASE-PIPELINE.md](RELEASE-PIPELINE.md).
+See [RELEASE-PIPELINE.md](RELEASE-PIPELINE.md). The SAI-111
+correction section below justifies each lane set per contract
+family and records its probes; the SAI-106 session tables that
+follow it remain the historical record of the superseded map.
 
 ### Measured savings, probes and coverage accounting (SAI-106 session)
 
@@ -682,6 +690,153 @@ Proposals measured against, not relaxed: SAI-099's warm budgets
 reuse hits (0.2–0.8 s) are a different, explicitly-labelled mode
 (`REUSE-RESULT state=hit`, no `TEST-RESULT`), never silently
 counted as executions.
+
+### Impact map correction (SAI-111)
+
+Finding (re-checked at `aae297a`): the SAI-106 map sent **any**
+`src/motion/*` change to `physics-engine` (`default,parry,rapier`
+only) and **any** `pipelines/*.kts` change to `packaging`
+(`lanes=none`). Rig, bake and transition feed pose resolution and
+rendering guarantees — the SAI-091 spike parity subject consumes
+rig FK worlds, clip fixtures and bake `ResolvedFrame`s directly,
+the SAI-092 Director evidence consumes rig/bake/transition/ik
+contracts in `src/lab.rs`, and SAI-104/109 bake work owns the
+`MotionTrack` format — so a rig/bake/transition regression could
+pass a routed run that never executed a rendering lane. Likewise
+conflating the certification pipeline (which defines what gets
+certified) with publication hid certification-definition changes
+behind `lanes=none`. The corrected map is the table in the Impact
+routing section above; per-family lane justification:
+
+- `physics-engine` (narrowed to solver backends + their tests):
+  Rapier stepping lives in `physics/rapier_backend.rs` behind the
+  public types of `physics/mod.rs` (no Rapier type crosses the API),
+  and the Parry dispatcher in `contact/parry_backend.rs` must answer
+  the analytic `PairReport` contract of `contact/mod.rs`. Their
+  measured claims — reproducibility, physics-bake replay vs direct
+  simulation, analytic-vs-Parry agreement — are exactly the
+  `rapier`/`parry` lane assertions. Physical-correctness changes
+  alter baked samples, but CPU/GPU parity metrics compare both
+  renderers over the *same* resolved transforms, so parity adds no
+  signal for stepping numerics; the contract files that define
+  snapshots, configs and digests are `motion-contract`, below. New
+  files under `physics/` or `contact/` fall to `unknown`.
+- `motion-contract` (`default,parry,rapier,gpu-render-parity`):
+  rig FK (`RigWorld`), clip sampling, bake replay
+  (`MotionTrack::sample_exact`/`sample_mapped`, `ResolvedFrame`),
+  transition stitching through the bake seam, ik solutions feeding
+  poses, and the `physics/mod.rs`/`contact/mod.rs` contract types
+  feeding bake input digests are the spike `resolved` subject's
+  inputs, so parity is routed. `media` is deliberately excluded:
+  the media fixture path (film/guide/sonido over
+  `examples/two-views.json`) imports no motion contract — verified
+  by import search (`film.rs`/`guide.rs`/`main.rs` contain no
+  `motion::` use) — so its artifacts cannot change with pose/track
+  bytes; the release-binary compile it adds is already covered by
+  the `default` `--lib` build (which includes `lab`) and by the
+  spike build inside parity. `gpu-capability` is not listed
+  separately because the parity lane probes the device itself.
+  Director/academy evidence (`lab`, academy script) is not a gate
+  lane and is never claimed by a routed subset verdict: the
+  pipelines' unconditional `g2`/academy stages remain its
+  authority. By construction `src/modules.rs` work (SAI-108) is
+  `render-resolution` and `src/motion/bake/**` work (SAI-109) is
+  `motion-contract`.
+- `render-resolution` (`default,media,gpu-render-parity`, never
+  `none`): `modules` assembly/resolution feeds both the media
+  guide frames and the spike's `Resolved` inputs; `lab`/`render`
+  feed the product rendering path exercised by `media`; spike
+  sources are the parity subject itself (parity builds them from
+  the tree). `spike/evidence/**` and `spike/Cargo.lock` stay
+  `unknown`.
+- `certification` (full set, as `unknown`): the certification
+  pipeline, `scripts/gates.sh` lane definitions, the academy gate
+  script and the shared `release-pipeline.sh` runner (it also
+  dispatches certification) define what any verdict means; a
+  subset would trust the very definitions under change. PipelineK
+  `validate` plus the always-run `impact` cross-check verify the
+  wiring; the full lane set verifies the definitions execute.
+- `packaging` (publication only, `lanes=none`): the release
+  pipeline and package/publish scripts. A routed `none` never
+  removes the release pipeline's unconditional `g2` stage.
+
+Reuse keys are unchanged (SAI-106 components verbatim): the class
+selects lanes, each lane still keys on its own inputs, and
+`scripts/gates.sh` bytes were already in every key — so this
+correction itself misses soundly on first use. Pipeline `.kts`
+bytes are not lane inputs (no lane reads them), so a
+pipeline-only change can still hit a reusable lane soundly;
+parity/capability/gpu-media never reuse, as before.
+SAI-111 reuse probes (this worktree, base `7d6bb26`): `lane
+default` cold execute **124.19 s PASS** (269 passed, key
+`82e8bd…`, `REUSE-STORED`), immediate rerun **hit 0.18 s** (same
+key), touch `docs/gates.md` → **hit 0.18 s** (docs are not a
+`--lib` input), touch `src/motion/bake/mod.rs` → **miss** (new key
+`03ad3c…`, execute 96.55 s PASS incl. rebuild), revert the touch →
+**hit on the original key** (0.19 s). Content-keyed miss-on-change
+and restore are therefore demonstrated, not assumed.
+
+Per-class classification probes (single-path touches vs base
+`HEAD`, each reverted; `IMPACT-RESULT` lines verbatim, trimmed):
+
+| Probe | IMPACT-RESULT (class … lanes=…) |
+|---|---|
+| `src/motion/bake/mod.rs` only | `class=motion-contract … lanes=default,parry,rapier,gpu-render-parity` |
+| `src/motion/physics/rapier_backend.rs` only | `class=physics-engine … lanes=default,parry,rapier` |
+| `src/motion/physics/mod.rs` only (boundary) | `class=motion-contract … lanes=default,parry,rapier,gpu-render-parity` |
+| `src/motion/rig/mod.rs` only | `class=motion-contract … lanes=default,parry,rapier,gpu-render-parity` |
+| `pipelines/certification.pipeline.kts` only | `class=certification … lanes=g0,g2,parry,rapier,media,gpu-capability,gpu-render-parity` |
+| `pipelines/release.pipeline.kts` only | `class=packaging … lanes=none` |
+| `scripts/package-release.sh` only | `class=packaging … lanes=none` |
+| untracked `docs/*.md` only | `class=docs-only … lanes=none` |
+| `src/modules.rs` only | `class=render-resolution … lanes=default,media,gpu-render-parity` |
+| `src/planner.rs` only | `class=unknown … lanes=g0,g2,parry,rapier,media,gpu-capability,gpu-render-parity` |
+| mixed docs+packaging | `class=unknown reason=mixed-or-unclassified:… lanes=g0,g2,…` (full) |
+
+Declared-class cross-check: against a bake-only touch,
+`impact-check docs-only` exited 1 (declared ≠ computed
+`motion-contract`, refused before any lane), `impact-check
+motion-contract` exited 0, and an invalid class exited 1.
+PipelineK 0.103.0 `validate` passed for both pipelines
+(`VALIDATION SUCCESSFUL`), including fresh compiles of the
+corrected `.kts` bridges; a full routed PipelineK run was not
+executed this session (**NOT_RUN**, declared: the SAI-106 routed
+release run already exercised the same stage shapes end-to-end,
+and the corrected bridges only widen plan-time lane selection,
+which `validate` compiles).
+
+Savings vs the SAI-106 baseline (same-lane warm figures from the
+SAI-106 session table above; classification itself is ~0.1 s):
+
+| Routed class | SAI-106 routed | SAI-111 routed | Δ coverage |
+|---|---|---|---|
+| bake/rig/transition/clip/ik contract | `default,parry,rapier` (parity skipped — the defect) | `default,parry,rapier,gpu-render-parity` (+~2 s warm spike execution after first build) | parity evidence gained; nothing lost |
+| physics solver backend only | `default,parry,rapier` | unchanged | none (same set, now provably backend-only paths) |
+| certification pipeline/gate definitions | `none` (as packaging) or `unknown` for `gates.sh` | full set incl. `g2` | certification evidence gained |
+| publication pipeline/package scripts | `none` | unchanged `none` | none |
+| docs-only / camera-only | `none` / `default,media` | unchanged | none |
+| unknown/mixed/git failure | full set | unchanged full set | none |
+
+Mandatory release gate (zero coverage loss): `g2` executed
+unchanged after the correction, twice with the same assertions —
+cold **381.08 s PASS** (741 passed + 1 ignored across all targets;
+lib 558/1, bin 93) and a clean warm rerun **212.08 s PASS, exit 0,
+zero `REUSE` lines**. Reuse never applies to `g2`, and both
+pipelines still run it unconditionally. Per-lane spots this
+session (all `REUSE-STORED` on execute): `lane media` execute
+9.08 s PASS, rerun hit 1.07 s; `lane parry` 99.56 s PASS (19
+passed, first feature compile); `lane rapier` 134.81 s PASS (69
+passed). `g0`'s pre-existing fmt-prong FAIL is preserved exactly
+(owner drift in `src/cinematic_project.rs` and `src/main.rs:3747`,
+not addressed here): this session `g0` exited 1 in 116.09 s with
+fmt `FAIL`, clippy `PASS`, pure subset `PASS` (269 passed) — no
+record stored, so routed `certification`/`unknown` runs still
+report `g0` FAIL honestly while clippy/tests stay visible. A
+standalone routed execution of the new `motion-contract` /
+`render-resolution` / `certification` cases was **NOT_RUN** by
+cost (parity spike cold build); their lane sets are proven by the
+classification probes above plus the per-lane executions, and
+`bash -n` + `shellcheck` are clean.
 
 ## Dependency audit (SAI-050)
 

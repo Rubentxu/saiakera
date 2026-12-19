@@ -340,13 +340,17 @@ revision/lockfile/semantic-version/file digests (gate-side records
 under the gitignored target dir; `FAIL`/`NOT_RUN` never reuse, any
 missing key component executes), and `scripts/gates.sh impact|routed`
 routes task runs by change class (`camera-only` / `physics-engine` /
-`docs-only` / `packaging` / `unknown` = full coverage). Distribution
+`motion-contract` / `render-resolution` / `certification` /
+`docs-only` / `packaging` / `unknown` = full coverage; SAI-111
+corrected the SAI-106 map so pose/track contracts also route the
+render-parity lane and certification definitions are distinct from
+publication). Distribution
 verification is unaffected: the release pipeline's `g2` stage and
 the package/manifest/clean-consumer stages always execute for a
 candidate, in every impact class — reuse and routing select task
 evidence, never the release authority. Key tables, measured
 savings and the coverage accounting: [gates.md](gates.md) (SAI-106
-section).
+section, with the SAI-111 correction that follows it).
 
 ## Verified candidate, SAI-054 (local, unpublished; historical)
 
