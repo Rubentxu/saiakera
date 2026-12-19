@@ -80,8 +80,9 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<bool> {
     if args.len() == 3 && args[0] == "--preview-proposal" {
         let current = read::<Value>(&PathBuf::from(&args[1]))?;
         let proposal = read::<crate::creative_proposal::Proposal>(&PathBuf::from(&args[2]))?;
-        // Read-only preview; never writes or approves a document.
-        let candidate = crate::creative_proposal::candidate(&current, &proposal, false)?;
+        // Read-only preview (SAI-063); never writes or approves a document.
+        let ctx = crate::operation::OperationContext::with_default_budget();
+        let candidate = crate::creative_proposal::candidate(&current, &proposal, None, &ctx)?;
         println!("{}", serde_json::to_string_pretty(&candidate)?);
         return Ok(true);
     }

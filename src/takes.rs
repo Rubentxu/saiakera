@@ -993,6 +993,40 @@ pub fn select(
     })
 }
 
+/// Actual take authority of a store for one film, read from the
+/// store itself (SAI-063): which take is selected, the montage
+/// effectively selected, and whether an approved take therefore
+/// protects the document. Derived by [`authority`] from
+/// `selection.json` plus the rebuilt take chain — callers never
+/// supply it, and a missing store is the unprotected original.
+#[derive(Clone, Debug)]
+pub struct AuthoritySnapshot {
+    /// Take selected in the store, or `None` for the original.
+    pub selected_take_id: Option<TakeId>,
+    /// SAI-047 revision of the effectively selected montage.
+    pub effective_revision: String,
+    /// Whether an approved take is selected and thus protects the
+    /// effective document from proposals made against another base.
+    pub protected: bool,
+    /// The effectively selected montage, rebuilt from the store.
+    pub effective: Film,
+}
+
+/// Reads the store's actual authority for `film` without creating
+/// or modifying anything: a missing store is the original,
+/// unprotected montage, and a store belonging to another film is
+/// refused with [`STORE_MISMATCH`].
+pub fn authority(film: &Film, store: &Path) -> Result<AuthoritySnapshot, TakesError> {
+    let selection = read_selection(store, &film.film)?;
+    let (effective, selected_take_id) = resolve_effective(film, store, selection.as_ref())?;
+    Ok(AuthoritySnapshot {
+        protected: selected_take_id.is_some(),
+        effective_revision: effective.revision(),
+        selected_take_id,
+        effective,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1312,6 +1346,23 @@ mod tests {
             assert!(!lock_path.exists(), "on drop it removes only its own");
         }
         let _ = fs::remove_dir_all(&store);
+    }
+
+    /// SAI-063: authority over a missing store is the original,
+    /// unprotected montage, and reading it creates nothing.
+    #[test]
+    fn authority_on_missing_store_is_the_original_and_creates_nothing() {
+        let f = free_film();
+        let store = store_dir("authority-missing").join("no-such-store");
+        let auth = authority(&f, &store).unwrap();
+        assert!(!auth.protected);
+        assert_eq!(auth.selected_take_id, None);
+        assert_eq!(auth.effective_revision, f.revision());
+        assert_eq!(
+            serde_json::to_value(&auth.effective).unwrap(),
+            serde_json::to_value(&f).unwrap()
+        );
+        assert!(!store.exists(), "reading authority creates nothing");
     }
 
     /// An altered take (content not deriving its identifier) is
