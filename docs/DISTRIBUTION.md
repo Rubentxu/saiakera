@@ -1,4 +1,4 @@
-# Distribution: release candidate machinery (SAI-054; cinematic requalification SAI-068; portable recertification SAI-084)
+# Distribution: release candidate machinery (SAI-054; cinematic requalification SAI-068; portable recertification SAI-084; final recertification SAI-095)
 
 Use distribution-first-release and PipelineK local CI. Do not introduce a parallel GitHub Actions workflow.
 
@@ -24,6 +24,16 @@ recipe packs offline and digest-locked, optional GPU companion
 with explicit measured requirements and independent versioning,
 local PipelineK gates with a real rollback archive). Nothing is
 published by SAI-084 either; candidate artifacts stay local.
+SAI-095 is the final recertification on the articulated-motion
+evolutive: the locked CPU musl baseline is recertified and an
+OPTIONAL physics profile archive (`--features mcp,rapier-backend`,
+declared in `VERSION.json`, never required by the baseline) is
+packaged and verified distinctly beside it, with honest
+capability discovery, measured size/runtime/memory and recorded
+determinism scope. `publish = false` stays intact, no GitHub
+Release and no crates.io publication happens, and
+`scripts/publish-release.sh` is never executed against remotes
+in SAI-095 (the PipelineK publish stage is skipped).
 
 ## License
 
@@ -88,9 +98,14 @@ commands, exit codes, PASS/FAIL/NOT_RUN per gate).
 
 ## Packaging machinery (implemented)
 
-`scripts/package-release.sh [--target TRIPLE] [--out DIR]`
+`scripts/package-release.sh [--target TRIPLE] [--out DIR]
+[--profile baseline|physics]`
 builds the locked release binary twice (default features and
 `--features mcp`), measures both, and packages the MCP build.
+Since SAI-095, `--profile physics` additionally builds
+`--features mcp,rapier-backend` and packages that binary as
+the optional `-physics` archive (exact feature set and
+reachability honesty in the SAI-095 section below).
 It never uploads anything. `scripts/verify-clean-consumer.sh`
 proves a candidate from its extracted bytes (below).
 
@@ -130,20 +145,25 @@ Archive allowlist (exact; `saiakera-<version>-<target>.tar.gz`):
 
 ```text
 LICENSE-APACHE, LICENSE-MIT
-SHA256SUMS                     hashes of the other 154 packaged files
+SHA256SUMS                     hashes of the other 186 packaged files
 VERSION.json                   schema saiakera.release.v1:
-                               name/version/build_revision/target/features
-                               (+ measured sizes, binary path, measured
-                               binary_linkage/binary_file, gpu_companion
-                               and recipe_packs declarations, and the
+                               name/version/build_revision/target/profile/
+                               features (+ measured sizes, binary path,
+                               measured binary_linkage/binary_file,
+                               gpu_companion, recipe_packs and
+                               physics_profile declarations, and the
                                exact sorted cinematic_academy_files /
                                standard_files lists below)
-bin/saiakera                   built --locked --features mcp (only binary)
+bin/saiakera                   built --locked (baseline: --features mcp;
+                               physics profile: --features
+                               mcp,rapier-backend; only binary)
 docs/MANUAL.es.md, docs/QUICKSTART.md
 share/saiakera/examples/       puerto.json, near.json, two-views.json
-share/saiakera/sbom.json       generated dependency inventory (37 packages)
+share/saiakera/sbom.json       generated dependency inventory for the
+                               shipped feature set (37 packages baseline,
+                               85 physics)
 share/saiakera/schema.json     output of the candidate's `saiakera schema`
-share/saiakera/academy/**      111 files: the candidate binary's own
+share/saiakera/academy/**      143 files: the candidate binary's own
                                `cinematic --academy` export (the export
                                completion marker is not packaged)
 share/saiakera/standard/**     32 files: standard catalog documents
@@ -151,17 +171,25 @@ share/saiakera/standard/**     32 files: standard catalog documents
                                characters, materials, lighting)
 ```
 
+The same allowlist serves both SAI-095 profiles; the physics
+archive is `saiakera-<version>-<target>-physics.tar.gz` with a
+`-physics` root directory and the same 187 files inside. The
+external `SHA256SUMS` next to the archives lists whichever of
+the two profile archives for this version/target are present.
+
 Allowlist delta vs SAI-054: the 12 base files are unchanged; the
 archive adds the academy tree (41 files at SAI-068; 111 files
 since SAI-083 added the procedural requalification and harbor
-trees) and the 32-file standard tree (155 files total).
+trees; 143 since SAI-094 added the 32-file articulated-motion
+module) and the 32-file standard tree (187 files total at
+SAI-095).
 `VERSION.json` declares both lists exactly (sorted, relative,
 duplicate-free); the verifier rebuilds the expected layout from
 that declaration and fails on any extra or missing extracted
 file. The academy copy is generated by the candidate binary at
 packaging time, never hand-copied, and the verifier re-exports
 it from the extracted binary and compares byte for byte (count
-pinned at 111 for SAI-084). Standard documents must all parse
+pinned at 111 for SAI-084, 143 for SAI-095). Standard documents must all parse
 as JSON at packaging time and are re-parsed by the verifier.
 Recipe *resolution to geometry* and motion rig/clip/IK/contact
 evaluation are library SDK surfaces (`saiakera::procedural`,
@@ -501,11 +529,234 @@ Linux arm64/macOS/Windows (table below); recipe resolution to
 geometry as a CLI verdict (library SDK surface, `g2`-covered);
 crates.io publication (SAI-057 criteria unchanged).
 
+## Verified candidates, SAI-095 final recertification (local, unpublished)
+
+Built at revision `9f848e9d55b343cd5d827285a3eb944d2d080f29`
+(two distribution-only commits over `c57e9f8…` SAI-094:
+`3df7179` machinery — `--profile physics` packaging, four new
+verifier guarantees, PipelineK profile bridges, QUICKSTART
+physics section — plus `9f848e9`, the one-directory-per-profile
+pipeline fix the first both-profile PipelineK attempt forced,
+below; no product sources change, so engine behaviour is
+`c57e9f8`'s. This distribution document is edited after the
+candidate revision; it is not packaged. Host: Intel Xeon
+E5-2682 v4, Linux 7.3.6 x86_64, rustc/cargo 1.99.0; every cargo
+run with `CARGO_TARGET_DIR=$PWD/target TMPDIR=$PWD/target/tmp`):
+
+| Profile | Archive bytes | Archive sha256 | Binary bytes | Binary sha256 |
+|---|---|---|---|---|
+| baseline (`--features mcp`) | 10,258,264 | `0fa02210330d25bf5e4a78a16d90568198bbe0e4fdd466f0ac06960deb2578d1` | 14,160,880 | `661d2043b30ab379e73f7c73eaf75b70c13b3ef303d4c6e109a6e23bba0fa70f` |
+| physics, optional (`--features mcp,rapier-backend`) | 10,268,772 | `8da1cebecc6183921d927d582319a41e450202abc8a68cb62877bd01b3fbbf8e` | 14,164,976 | `14eeb2f1328e66ee7c3fb7e7295dde6f2797aa408bb516e1693e39ee0e783bba` |
+
+Measured alongside, identical in both packaging runs: default
+(no-feature) musl binary 13,947,824 bytes, so the mcp delta is
++213,056 bytes and the rapier delta vs mcp-only is +4,096 bytes
+(`rapier_size_delta_vs_mcp_bytes` in `VERSION.json`; baseline
+records 0). Linkage from the extracted bytes, both profiles:
+`ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV),
+static-pie linked, … stripped`; `ldd` prints `statically
+linked`. SBOM (generated with the shipped features):
+37 packages baseline, 85 physics (rapier3d/parry3d stack
+included only where compiled). Internal `SHA256SUMS` locks 186
+files in each archive (187 total: 12 base + 143 academy + 32
+standard); the external `SHA256SUMS` in each
+`dist/` output directory verifies against its archive.
+
+**Feature-set decision (declared exactly).** Shipping features
+are `["mcp"]` (baseline) and `["mcp", "rapier-backend"]`
+(physics) — `parry-backend` is NOT enabled in either profile.
+Why: analytic contact is the always-on default/oracle and the
+physics seams consume its `Collider` proxies without the Parry
+wrapper; `rapier3d 0.36.1` already stacks on `parry3d 0.31.1`
+internally (one Parry in the lockfile, so the wrapper feature
+adds no crate); and `parry-backend` is a cross-check the
+packaged CLI never calls. Builder cross-check evidence
+(separate from the shipped profile, both features on):
+`parry_backend_agrees_with_analytic` and
+`parry_backend_agrees_on_resting_contact` PASS.
+
+**Reachability honesty (why the delta is only 4,096 bytes).**
+No CLI command steps Rapier at this revision: `src/main.rs`
+and the lab reference no `PhysicsWorld` (checked by search;
+the only `rapier` strings in the stripped physics binary are
+academy-documentation text). The reachable solver code in the
+packaged CLI is therefore nil and the linker garbage-collects
+the compiled Rapier stack; the physics profile's real content
+is the library SDK surface (`saiakera::motion::physics`, bake,
+dynamic transitions) for SDK consumers who build with the
+feature. Solver evidence is builder library tests, recorded
+below — never a packaged-CLI physics verdict. Without the
+feature those seams fail explicitly with `backend_disabled`;
+directed bake, analytic contact and FK/IK work in every build,
+so the baseline needs no physics archive for any CLI command.
+
+Capability discovery, actually run from the extracted physics
+binary (`env -i PATH=/usr/bin:/bin`):
+
+```json
+{
+  "build_revision": "9f848e9d55b343cd5d827285a3eb944d2d080f29",
+  "name": "saiakera",
+  "schema": "saiakera.version.v1",
+  "version": "0.1.0"
+}
+```
+
+`capabilities --json` top-level keys are exactly
+`build_revision, cinematic, commands, limits, mcp, name,
+schema, version` with `mcp.available=true` and 13 tools;
+`doctor --json` keys are exactly `build_revision, checks,
+mcp_feature_enabled, name, overall, schema, version` with
+`mcp_feature_enabled=true`. In BOTH profiles none of
+`version`/`capabilities`/`doctor` advertises a compiled-in
+rapier/parry backend — discovery declares MCP availability
+only. That absence is the honest state at this revision (an
+engine-side declaration gap, out of SAI-095's write scope to
+change): `VERSION.json`'s `physics_profile` block is the
+packager record of the shipped feature set, and the
+`capability_discovery_honesty` guarantee PASSes precisely
+while the binary overclaims nothing in either profile.
+
+Clean-consumer verification (extracted bytes only, cargo
+absent by construction, ffmpeg present): direct verifier runs
+at `3df7179…` exit 0 for both archives, and the certified
+PipelineK run below re-verified both final archives — 28
+guarantees × 2 archives PASS, no FAIL/NOT_RUN lines. Beyond
+the 24 SAI-084 guarantees:
+
+- `physics_profile_declaration`: profile/features exact per
+  archive, `parry_backend_feature_enabled=false`,
+  `required_by_baseline=false`, determinism scope pinned
+  (below); a baseline silently carrying rapier would FAIL.
+- `capability_discovery_honesty`: the discovery excerpts above.
+- `articulated_fixture_smoke`: from packaged academy bytes —
+  bullet frame mapping 59→59, 60→60, 95→60 (frozen), 119→83;
+  Director clocks montage 120 / world max-exclusive 84;
+  `motion_diagnostics=not_run` (`no_motion_producer_supplied`,
+  no CLI verdict claimed); `04-fall/fall-clip.json` ships as
+  parseable library data (its bake is builder-test evidence).
+- `determinism_rerun`: two clean-env processes produce a
+  byte-identical Director sheet (HTML 192,792 B and JSON
+  stdout 155,453 B identical between reruns).
+
+Size/runtime/memory, measured with `/usr/bin/time -v` on the
+SAME packaged workloads (3 runs each, median elapsed and
+median maxrss; `env -i PATH=/usr/bin:/bin`, this host; no
+targets are asserted — these are measurements, and CLI
+workloads do not step Rapier, see reachability above):
+
+| Workload | Baseline median | Physics median |
+|---|---|---|
+| `plan` on packaged `puerto.json` | 2.94 s, 3,584 KiB | 2.96 s, 3,076 KiB |
+| `frame bullet-film.json 95` (articulated) | <0.01 s*, 3,072 KiB | <0.01 s*, 3,076 KiB |
+| `lab --director bullet-film.json` (articulated) | 0.40 s, 5,916 KiB | 0.40 s, 5,484 KiB |
+
+\* below `/usr/bin/time -v` reporting resolution (0.00 s),
+never a measured zero. Plan run ranges overlap (baseline
+2.92–2.95 s, physics 2.93–2.98 s): no measurable CLI
+delta between profiles on this host. Library solver-workload
+evidence on the builder: `--features rapier-backend` motion
+subsets PASS (42 tests, 0.12 s execution after compile),
+including `reproducibility_bit_identical` (same-platform
+bit-identical snapshots, 120 steps) and
+`stylized_fall_settles_with_contact_and_bounded_joints`;
+SAI-094 step04 re-measured `samples=73 bake_vs_direct=0.000e0
+max_seg_err=1.192e-7 fore_drop=0.9100
+settled_clearance=0.000000`, step05 freeze reads stored
+sample 30 verbatim.
+
+Determinism scope (recorded, machine-checked where the
+product guarantees it): bake replay =
+`SamePlatformBitIdentical` on the same platform/build/config
+(SAI-088 measured scope, carried in every bake track header);
+cross-platform comparison within the physics tolerance
+1e-3 m / directed tolerance 1e-4 m (transition track headers);
+cross-platform bit-identity NEVER claimed (reading stored
+samples is exact anywhere). Rerun proof in the clean consumer
+is `determinism_rerun` above; bake-replay equality is the
+builder tests just cited. No other determinism claim is made.
+
+Rollback, per profile, inside the verifier (older binary must
+execute, then A→B→A restores A's sha256 exactly, projects
+preserved throughout):
+
+- Baseline fixture rebuilt in scratch at `0764ae6…` with that
+  revision's own packager reproduces the SAI-084 bytes exactly:
+  archive 3,588,869 bytes, sha256 `c4275be6…34d7e2f4`; binary
+  9,372,656 bytes, sha256 `f14594bb…757dcd`. Final chain:
+  A=`f14594bb…` → B=`661d2043…` → A restored.
+- Physics fixture built in scratch at `4b42dda…` (SAI-090,
+  the newest pre-094 revision carrying the full rapier stack)
+  by running the SAI-095 packager `--profile physics` in that
+  tree (binary built at that revision; archive
+  `…-physics.tar.gz` 3,591,214 bytes, sha256 `4213faac…99ad8`;
+  binary 9,384,944 bytes, sha256 `185a370d…fb23`, revision
+  `4b42dda9…`, runs in the clean env; its measured rapier
+  delta at that revision is −36,864 bytes — linker layout
+  variance with nil reachable solver, recorded as measured).
+  Final chain: A=`185a370d…` → B=`14eeb2f1…` → A restored.
+
+Update/reinstall and uninstall preserve the sentinel,
+cinematic, articulated-adjacent and Puerto projects in both
+profiles (verifier guarantees, PASS).
+
+PipelineK evidence (0.103.0; synthetic empty credential store
+and throwaway state roots — see failures first, they are part
+of the evidence):
+
+- First both-profile attempt (revision `3df7179…`, run failed
+  at `manifest`): the bytes-manifest script asserts exactly
+  one archive per directory and found 2. Fixed at the
+  orchestration level in `9f848e9…` (one output directory per
+  profile; the manifest script itself is unchanged and was
+  out of SAI-095's write scope). An earlier launch in the
+  same attempt died before any stage on credential-store
+  POSIX ancestor checking under `/tmp` in this sandbox
+  (`Operación no permitida`); evidence runs therefore used a
+  synthetic empty 700 store under
+  `$HOME/.local/state/sai095-credstore` with throwaway state
+  roots. No real credential exists in any evidence run.
+- Release run `4f13b760-b3d4-412d-b347-6cac237ca9a6` at
+  `9f848e9…` (`SAIAKERA_TARGET=x86_64-unknown-linux-musl`,
+  `SAIAKERA_PROFILE=both`, both rollback bridges set,
+  `SAIAKERA_PUBLISH` unset): preflight, gates (`g2` PASS
+  warm), package, manifest (one per profile directory),
+  verify-candidate (28×2 PASS) and certified all success;
+  publish skipped (`variable 'SAIAKERA_PUBLISH' is empty`);
+  `inspect --state` = `terminal outcome=succeeded`.
+- Certification run `dc95e60a-ba41-4ea5-8cfe-74129baada5a`
+  at the same revision: academy `CERT-RESULT required=PASS
+  video=PASS` (150.31 s, bundle retained outside the repo),
+  full-regression `g2` PASS (187.77 s warm), then `g0-dev`
+  FAIL on the pre-existing `cargo fmt --check` drift in
+  `src/cinematic_project.rs` (untouched by SAI-095; overall
+  cert exit 1 with the academy PASS kept distinct, exactly
+  as the certification pipeline header declares). Both
+  pipelines pass `validate` (compile-only) at this revision.
+- Direct gate on this branch: `cargo test --release --locked`
+  exit 0 at `3df7179…` (709 passed / 1 ignored summed over
+  all targets, 4m11s; engine sources identical at the final
+  revision, whose suite the pipeline `g2` stage re-ran PASS).
+  Costs: musl probe builds ~1–2 min each (warm deps);
+  fixture builds 2–4 min each in scratch.
+
+NOT_RUN in this increment: publication in any form — no
+GitHub Release exists or was created, `publish-release.sh`
+was never executed against remotes, `publish = false` is
+intact, and the physics archive has no publication wiring
+(the gated publish stage consumes the baseline
+`dist/release` only); crates.io; GPU anything beyond the
+SAI-091 reference host and any minimum-driver claim
+(`NOT_MEASURED`); Linux arm64/macOS/Windows; any physics
+solver verdict from the packaged CLI (library-only, above);
+cross-platform bit-identity (never claimed).
+
 ## Platform state (never claim without proof)
 
 | Target | State | Evidence |
 |---|---|---|
 | Linux x86_64 musl static (`x86_64-unknown-linux-musl`) | Tested locally; NOT published | SAI-084 candidate + clean-consumer run below (static linkage re-measured from extracted bytes) |
+| Linux x86_64 musl static, physics profile (`x86_64-unknown-linux-musl`, `--features mcp,rapier-backend`) | Tested locally; NOT published | SAI-095 optional candidate above: packaged distinctly, clean-consumer 28/28, static linkage re-measured; solver verdicts library-only (see reachability honesty) |
 | Linux x86_64 (`x86_64-unknown-linux-gnu`) | Tested locally; NOT published | SAI-068 candidate above + clean-consumer run |
 | Linux arm64 | NOT TESTED | No build/run proof on this machine |
 | macOS | NOT TESTED | No build/run proof on this machine |
