@@ -65,3 +65,14 @@ pub mod contact;
 /// vs impulse) and the measured determinism scope are
 /// declared in the module docs.
 pub mod physics;
+/// Explicit kinematic/dynamic ownership transitions
+/// (SAI-090): declared ownership per interval and body,
+/// exactly-once pose/velocity handoff at boundaries
+/// (impossible transfers and undeclared drops fail with
+/// structured errors), resolved once through the SAI-089
+/// bake seam into one stitched track with a residual
+/// report (pose/joint/ground-contact/replay), plus the
+/// original stylized loss-of-balance-and-fall fixture.
+/// Dynamic intervals need `rapier-backend`; kinematic-only
+/// specs resolve in every build.
+pub mod transition;

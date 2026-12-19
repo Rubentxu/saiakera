@@ -126,6 +126,13 @@
 //!   frozen/slow/reverse sampling over stored samples);
 //!   camera-only edits reuse the track, physical changes
 //!   invalidate it; determinism class recorded, not assumed.
+//! - [`motion::transition`] (SAI-090): explicit
+//!   kinematic/dynamic ownership per interval and body —
+//!   exactly-once pose/velocity handoff at boundaries with
+//!   structured failures for impossible transfers,
+//!   unresolved into one SAI-089 track plus a residual
+//!   report (joint, ground-contact and replay residuals);
+//!   includes the original stylized fall fixture.
 pub mod academy;
 pub mod authorization;
 pub mod budget;
