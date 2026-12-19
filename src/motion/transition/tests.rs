@@ -441,7 +441,7 @@ fn replay_matches_direct_sampling_within_tolerances() {
         resolved.report.replay_max_translation_error_m
     );
     assert_eq!(
-        track.header.cross_platform_tolerance,
+        track.header().cross_platform_tolerance,
         DIRECTED_CROSS_PLATFORM_TOLERANCE
     );
     // Direct clip+FK at t = 0.5 s equals stored sample 30.
@@ -595,9 +595,9 @@ fn directed_to_dynamic_continuity_at_rest_release() {
     let resolved = resolve(&spec).unwrap();
     let track = &resolved.track;
     assert_eq!(track.sample_count(), 121);
-    assert_eq!(track.header.body_ids, ["b0", "b1"]);
+    assert_eq!(track.header().body_ids, ["b0", "b1"]);
     assert_eq!(
-        track.header.cross_platform_tolerance,
+        track.header().cross_platform_tolerance,
         PHYSICS_CROSS_PLATFORM_TOLERANCE
     );
     track.validate().unwrap();
@@ -903,7 +903,7 @@ fn stylized_fall_settles_with_contact_and_bounded_joints() {
     let report = &resolved.report;
     assert_eq!(track.sample_count(), 373);
     assert_eq!(
-        track.header.body_ids,
+        track.header().body_ids,
         [
             "ground",
             "pelvis",
@@ -921,13 +921,13 @@ fn stylized_fall_settles_with_contact_and_bounded_joints() {
     );
     track.validate().unwrap();
     assert_eq!(
-        track.header.cross_platform_tolerance,
+        track.header().cross_platform_tolerance,
         PHYSICS_CROSS_PLATFORM_TOLERANCE
     );
     assert!(
-        track.header.solver_version.contains("transition"),
+        track.header().solver_version.contains("transition"),
         "{}",
-        track.header.solver_version
+        track.header().solver_version
     );
 
     let transition = &report.transitions[0];
@@ -1083,10 +1083,10 @@ fn random_access_replay_is_order_independent() {
         let frame = track.sample_exact(i).unwrap();
         assert_eq!(
             frame.bodies.len(),
-            track.header.body_ids.len(),
+            track.header().body_ids.len(),
             "sample {i}"
         );
-        for (body, id) in frame.bodies.iter().zip(&track.header.body_ids) {
+        for (body, id) in frame.bodies.iter().zip(&track.header().body_ids) {
             assert_eq!(body.body.as_str(), id.as_str(), "sample {i} body order");
         }
     }

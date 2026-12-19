@@ -175,8 +175,8 @@ fn physics_bake_replay_matches_direct_simulation() {
     let request = pendulum_request(80.0, 120);
     let track = bake_physics(&request, &BakeLimits::default()).unwrap();
     assert_eq!(track.sample_count(), 121);
-    assert_eq!(track.header.steps_taken, 120);
-    assert_eq!(track.header.body_ids, ["b0", "b1"]);
+    assert_eq!(track.header().steps_taken, 120);
+    assert_eq!(track.header().body_ids, ["b0", "b1"]);
     // Direct simulation through the same seam: stored
     // samples must equal the snapshots step for step
     // (bit-identical on this platform, SAI-088 scope).
@@ -236,24 +236,24 @@ fn physics_bake_known_freefall_trajectory() {
         ball.linear_velocity
     );
     // Header stamp completeness (AC1).
-    assert_eq!(track.header.version, TRACK_VERSION);
-    assert_eq!(track.header.generator_version, GENERATOR_VERSION);
-    assert_eq!(track.header.solver_version, PHYSICS_SOLVER_VERSION);
-    assert_eq!(track.header.source_kind, TrackSourceKind::Physics);
+    assert_eq!(track.header().version, TRACK_VERSION);
+    assert_eq!(track.header().generator_version, GENERATOR_VERSION);
+    assert_eq!(track.header().solver_version, PHYSICS_SOLVER_VERSION);
+    assert_eq!(track.header().source_kind, TrackSourceKind::Physics);
     assert_eq!(
-        track.header.determinism_class,
+        track.header().determinism_class,
         DeterminismClass::SamePlatformBitIdentical
     );
     assert_eq!(
-        track.header.cross_platform_tolerance,
+        track.header().cross_platform_tolerance,
         PHYSICS_CROSS_PLATFORM_TOLERANCE
     );
-    assert_eq!(track.header.units, TRACK_UNITS);
+    assert_eq!(track.header().units, TRACK_UNITS);
     assert_eq!(
-        track.header.physics_settings.as_ref().unwrap().dt_secs,
+        track.header().physics_settings.as_ref().unwrap().dt_secs,
         1.0 / 60.0
     );
-    assert!(track.header.directed_clip_fingerprint.is_none());
+    assert!(track.header().directed_clip_fingerprint.is_none());
     track.validate().unwrap();
 }
 
@@ -262,15 +262,15 @@ fn directed_bake_matches_fk_and_header_stamp() {
     let request = directed_request(60);
     let track = bake_directed(&request, &BakeLimits::default()).unwrap();
     assert_eq!(track.sample_count(), 61);
-    assert_eq!(track.header.source_kind, TrackSourceKind::Directed);
-    assert_eq!(track.header.solver_version, DIRECTED_SOLVER_VERSION);
+    assert_eq!(track.header().source_kind, TrackSourceKind::Directed);
+    assert_eq!(track.header().solver_version, DIRECTED_SOLVER_VERSION);
     assert_eq!(
-        track.header.cross_platform_tolerance,
+        track.header().cross_platform_tolerance,
         DIRECTED_CROSS_PLATFORM_TOLERANCE
     );
-    assert!(track.header.physics_settings.is_none());
+    assert!(track.header().physics_settings.is_none());
     assert_eq!(
-        track.header.directed_clip_fingerprint.as_deref(),
+        track.header().directed_clip_fingerprint.as_deref(),
         Some(sweep_clip().fingerprint().as_str())
     );
     track.validate().unwrap();
@@ -407,15 +407,18 @@ fn replay_after_reload_steps_nothing() {
     // reading returns the stored samples in descending
     // order, and the recorded step count never moves.
     let track = bake_directed(&directed_request(60), &BakeLimits::default()).unwrap();
-    let steps_before = track.header.steps_taken;
+    let steps_before = track.header().steps_taken;
     let reloaded = MotionTrack::from_bytes(&track.to_bytes(), &BakeLimits::default()).unwrap();
     assert_eq!(reloaded, track);
     let reverse = mapping(FrameInterpolation::Hold, vec![seg(0, 61, -1, 1, 60)]);
     for local in (0..61u32).rev() {
         let frame = reloaded.sample_mapped(&reverse, LocalFrame(local)).unwrap();
-        assert_eq!(frame.bodies, reloaded.samples[(60 - local) as usize].bodies);
+        assert_eq!(
+            frame.bodies,
+            reloaded.samples()[(60 - local) as usize].bodies
+        );
     }
-    assert_eq!(reloaded.header.steps_taken, steps_before);
+    assert_eq!(reloaded.header().steps_taken, steps_before);
     // Random access costs the same as sequential access:
     // sampling 59, then 3, then 59 again is stable.
     let a = reloaded.sample_exact(59).unwrap();
@@ -559,7 +562,7 @@ fn store_hit_miss_and_capacity() {
     let first = bake_physics(&pendulum_request(80.0, 30), &BakeLimits::default()).unwrap();
     let first_key = tiny.insert(first).unwrap();
     let second = bake_physics(&pendulum_request(10.0, 30), &BakeLimits::default()).unwrap();
-    let second_key = second.header.input_digest.clone();
+    let second_key = second.header().input_digest.clone();
     assert_eq!(tiny.insert(second).unwrap(), second_key);
     assert_eq!(tiny.len(), 1);
     assert!(tiny.get_by_input(&first_key).is_none());
@@ -766,13 +769,48 @@ fn physics_bake_feature_off_is_explicit_never_silent() {
     assert_eq!(track.sample_count(), 11);
 }
 
-/// SAI-097 repro helper: reseal a mutated track so the
-/// content digest is intact and only the mutated semantic
-/// or shape property can trigger rejection.
-fn resealed_bytes(track: &MotionTrack) -> Vec<u8> {
-    let mut sealed = track.clone();
-    sealed.header.content_digest = compute_content_digest(&sealed.header, &sealed.samples);
-    sealed.to_bytes()
+/// SAI-109 repro helpers: tamper at the raw JSON level.
+/// `MotionTrack` fields are private and no invalid track
+/// value can be constructed, so a tampered track exists
+/// only as document bytes; these helpers mutate the
+/// serialized form and (for the resealed variants)
+/// recompute the content seal over the mutated document,
+/// so only the mutated property can trigger rejection.
+fn track_value(track: &MotionTrack) -> serde_json::Value {
+    serde_json::to_value(track).unwrap()
+}
+
+/// Reseal a mutated document value: blank the digest,
+/// recompute it over the typed header+samples parsed
+/// from the value, stamp it back, and serialize.
+fn reseal_value(value: &mut serde_json::Value) -> Vec<u8> {
+    value["header"]["content_digest"] = serde_json::json!("");
+    let header: TrackHeader = serde_json::from_value(value["header"].clone()).unwrap();
+    let samples: Vec<TrackSample> = serde_json::from_value(value["samples"].clone()).unwrap();
+    let digest = compute_content_digest(&header, &samples);
+    value["header"]["content_digest"] = serde_json::json!(digest);
+    serde_json::to_vec(value).unwrap()
+}
+
+/// Bytes of `track` with `mutate` applied to its JSON
+/// document and the content seal recomputed (the
+/// attacker-knows-the-recipe case).
+fn mutated_resealed_bytes(
+    track: &MotionTrack,
+    mutate: impl FnOnce(&mut serde_json::Value),
+) -> Vec<u8> {
+    let mut value = track_value(track);
+    mutate(&mut value);
+    reseal_value(&mut value)
+}
+
+/// Bytes of `track` with `mutate` applied to its JSON
+/// document and the original (now stale) seal left in
+/// place (the unsealed-alteration case).
+fn mutated_bytes(track: &MotionTrack, mutate: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+    let mut value = track_value(track);
+    mutate(&mut value);
+    serde_json::to_vec(&value).unwrap()
 }
 
 #[test]
@@ -822,12 +860,17 @@ fn ingress_oversized_shape_rejected_under_consumer_limits() {
 fn ingress_duplicate_body_ids_rejected_even_when_resealed() {
     // SAI-097 H04: duplicate body ids are semantic defects
     // even when an attacker recomputes the content seal.
-    let mut track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
-    track.header.body_ids[1] = track.header.body_ids[0].clone();
-    for sample in &mut track.samples {
-        sample.bodies[1].body = sample.bodies[0].body.clone();
-    }
-    let err = MotionTrack::from_bytes(&resealed_bytes(&track), &BakeLimits::default()).unwrap_err();
+    // SAI-109 rewrite: the tamper is applied to the raw
+    // JSON document (no `MotionTrack` value can carry it).
+    let track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    let bytes = mutated_resealed_bytes(&track, |value| {
+        let first = value["header"]["body_ids"][0].clone();
+        value["header"]["body_ids"][1] = first.clone();
+        for sample in value["samples"].as_array_mut().unwrap() {
+            sample["bodies"][1]["body"] = sample["bodies"][0]["body"].clone();
+        }
+    });
+    let err = MotionTrack::from_bytes(&bytes, &BakeLimits::default()).unwrap_err();
     assert_eq!(err.code, INVALID_TRACK, "{err}");
 }
 
@@ -835,21 +878,29 @@ fn ingress_duplicate_body_ids_rejected_even_when_resealed() {
 fn ingress_bad_quaternion_norm_rejected_even_when_resealed() {
     // SAI-097 H04: stored rotations must be unit quaternions
     // within the declared tolerance, seal or no seal.
-    let mut track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
-    track.samples[0].bodies[0].rotation = [2.0, 0.0, 0.0, 0.0];
-    let err = MotionTrack::from_bytes(&resealed_bytes(&track), &BakeLimits::default()).unwrap_err();
+    // SAI-109 rewrite: JSON-level tamper + reseal.
+    let track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    let bytes = mutated_resealed_bytes(&track, |value| {
+        value["samples"][0]["bodies"][0]["rotation"] =
+            serde_json::json!(["2.0", "0.0", "0.0", "0.0"]);
+    });
+    let err = MotionTrack::from_bytes(&bytes, &BakeLimits::default()).unwrap_err();
     assert_eq!(err.code, INVALID_TRACK, "{err}");
     // The zero quaternion is not a rotation either.
-    let mut track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
-    track.samples[3].bodies[1].rotation = [0.0, 0.0, 0.0, 0.0];
-    let err = MotionTrack::from_bytes(&resealed_bytes(&track), &BakeLimits::default()).unwrap_err();
+    let bytes = mutated_resealed_bytes(&track, |value| {
+        value["samples"][3]["bodies"][1]["rotation"] =
+            serde_json::json!(["0.0", "0.0", "0.0", "0.0"]);
+    });
+    let err = MotionTrack::from_bytes(&bytes, &BakeLimits::default()).unwrap_err();
     assert_eq!(err.code, INVALID_TRACK, "{err}");
     // Without resealing, the same alteration is an integrity
     // failure first: CORRUPT_TRACK, not INVALID_TRACK.
-    let mut track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
-    track.samples[0].bodies[0].rotation = [2.0, 0.0, 0.0, 0.0];
+    let bytes = mutated_bytes(&track, |value| {
+        value["samples"][0]["bodies"][0]["rotation"] =
+            serde_json::json!(["2.0", "0.0", "0.0", "0.0"]);
+    });
     assert_eq!(
-        MotionTrack::from_bytes(&track.to_bytes(), &BakeLimits::default())
+        MotionTrack::from_bytes(&bytes, &BakeLimits::default())
             .unwrap_err()
             .code,
         CORRUPT_TRACK
@@ -859,9 +910,12 @@ fn ingress_bad_quaternion_norm_rejected_even_when_resealed() {
 #[test]
 fn ingress_inconsistent_steps_taken_rejected_even_when_resealed() {
     // SAI-097 H04: steps_taken must equal sample_count - 1.
-    let mut track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
-    track.header.steps_taken = 5;
-    let err = MotionTrack::from_bytes(&resealed_bytes(&track), &BakeLimits::default()).unwrap_err();
+    // SAI-109 rewrite: JSON-level tamper + reseal.
+    let track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    let bytes = mutated_resealed_bytes(&track, |value| {
+        value["header"]["steps_taken"] = serde_json::json!(5);
+    });
+    let err = MotionTrack::from_bytes(&bytes, &BakeLimits::default()).unwrap_err();
     assert_eq!(err.code, INVALID_TRACK, "{err}");
     assert_eq!(err.path.as_deref(), Some("header.steps_taken"), "{err}");
 }
@@ -950,10 +1004,13 @@ fn hostile_declared_shape_saturates_into_limit_refusal() {
     // SAI-097 AC1: a header declaring u64::MAX steps must
     // saturate into BAKE_LIMIT_EXCEEDED, never wrap into
     // an admissible product.
-    let mut track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
-    track.header.steps_taken = u64::MAX;
-    track.header.sample_count = u64::MAX;
-    let err = MotionTrack::from_bytes(&resealed_bytes(&track), &BakeLimits::default()).unwrap_err();
+    // SAI-109 rewrite: JSON-level tamper + reseal.
+    let track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    let bytes = mutated_resealed_bytes(&track, |value| {
+        value["header"]["steps_taken"] = serde_json::json!(u64::MAX);
+        value["header"]["sample_count"] = serde_json::json!(u64::MAX);
+    });
+    let err = MotionTrack::from_bytes(&bytes, &BakeLimits::default()).unwrap_err();
     assert_eq!(err.code, BAKE_LIMIT_EXCEEDED, "{err}");
 }
 
@@ -1016,19 +1073,24 @@ fn publish_and_store_apply_the_consumer_limits() {
         .insert_with_limits(track.clone(), &BakeLimits::default())
         .unwrap();
     assert_eq!(store.len(), 1);
-    // Ordinary publish/insert (default caps since
-    // SAI-103) still refuse a resealed semantically
-    // invalid track whose shape is within the defaults
-    // (bad quaternion norm).
-    let mut bad = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
-    bad.samples[0].bodies[0].rotation = [0.0, 0.0, 0.0, 0.0];
-    bad.header.content_digest = compute_content_digest(&bad.header, &bad.samples);
-    let bad_dest = dir.join("bad.json");
-    assert_eq!(bad.publish(&bad_dest).unwrap_err().code, INVALID_TRACK);
-    assert!(!bad_dest.exists());
-    let mut store2 = MotionTrackStore::new(4);
-    assert_eq!(store2.insert(bad).unwrap_err().code, INVALID_TRACK);
-    assert!(store2.is_empty());
+    // SAI-109 rewrite: a resealed semantically invalid
+    // track (bad quaternion norm, shape within the
+    // defaults) can no longer exist as a `MotionTrack`
+    // value, so publish/insert can never receive one —
+    // the case that used to be refused at
+    // publish/insert is now refused at the `from_bytes`
+    // frontier, as INVALID_TRACK, before any track
+    // value exists. Nothing is published or stored.
+    let bad_bytes = mutated_resealed_bytes(&track, |value| {
+        value["samples"][0]["bodies"][0]["rotation"] =
+            serde_json::json!(["0.0", "0.0", "0.0", "0.0"]);
+    });
+    assert_eq!(
+        MotionTrack::from_bytes(&bad_bytes, &BakeLimits::default())
+            .unwrap_err()
+            .code,
+        INVALID_TRACK
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1052,18 +1114,24 @@ fn valid_legacy_track_roundtrip_preserves_digests() {
     );
     // Norm 1.0005 is inside QUATERNION_NORM_TOLERANCE
     // (1e-3): honest rounding still loads.
-    let mut near = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
-    near.samples[0].bodies[0].rotation = [1.0005, 0.0, 0.0, 0.0];
-    let loaded = MotionTrack::from_bytes(&resealed_bytes(&near), &BakeLimits::default()).unwrap();
+    // SAI-109 rewrite: JSON-level tamper + reseal.
+    let near_base = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
+    let near_bytes = mutated_resealed_bytes(&near_base, |value| {
+        value["samples"][0]["bodies"][0]["rotation"] =
+            serde_json::json!(["1.0005", "0.0", "0.0", "0.0"]);
+    });
+    let loaded = MotionTrack::from_bytes(&near_bytes, &BakeLimits::default()).unwrap();
     assert_eq!(
-        loaded.samples[0].bodies[0].rotation,
+        loaded.samples()[0].bodies[0].rotation,
         [1.0005, 0.0, 0.0, 0.0]
     );
     // Norm 1.01 is outside it and refuses.
-    let mut far = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
-    far.samples[0].bodies[0].rotation = [1.01, 0.0, 0.0, 0.0];
+    let far_bytes = mutated_resealed_bytes(&near_base, |value| {
+        value["samples"][0]["bodies"][0]["rotation"] =
+            serde_json::json!(["1.01", "0.0", "0.0", "0.0"]);
+    });
     assert_eq!(
-        MotionTrack::from_bytes(&resealed_bytes(&far), &BakeLimits::default())
+        MotionTrack::from_bytes(&far_bytes, &BakeLimits::default())
             .unwrap_err()
             .code,
         INVALID_TRACK
@@ -1080,7 +1148,7 @@ fn physics_bake_twice_same_digest_same_platform() {
     // Same-platform bit-identity (the recorded class):
     // a re-bake here reproduces the samples exactly.
     assert_eq!(a.content_digest(), b.content_digest());
-    assert_eq!(a.samples, b.samples);
+    assert_eq!(a.samples(), b.samples());
 }
 
 // ---------------------------------------------------------------------
@@ -1104,7 +1172,7 @@ fn estimated_resident_bytes_matches_documented_formula() {
     // Independent recomputation of the documented lean
     // formula from the public shape of the track.
     let mut expected = std::mem::size_of::<MotionTrack>();
-    let header = &track.header;
+    let header = track.header();
     for text in [
         &header.solver_version,
         &header.source_revision,
@@ -1127,8 +1195,8 @@ fn estimated_resident_bytes_matches_documented_formula() {
         .unwrap_or(0);
     expected += header.body_ids.len() * std::mem::size_of::<String>()
         + header.body_ids.iter().map(|s| s.len()).sum::<usize>();
-    expected += track.samples.len() * std::mem::size_of::<TrackSample>();
-    for sample in &track.samples {
+    expected += std::mem::size_of_val(track.samples());
+    for sample in track.samples() {
         expected += sample.bodies.len() * std::mem::size_of::<SampledBody>()
             + sample.bodies.iter().map(|b| b.body.0.len()).sum::<usize>();
     }
@@ -1151,7 +1219,7 @@ fn estimated_resident_bytes_matches_documented_formula() {
     let lean = track.estimated_resident_bytes();
     let serialized = track.to_bytes().len();
     let expected_charge = lean.max(serialized)
-        + 2 * track.header.input_digest.len()
+        + 2 * track.header().input_digest.len()
         + STORE_BOOKKEEPING_OVERHEAD_BYTES;
     assert_eq!(charge(&track), expected_charge);
     assert!(charge(&track) >= lean);
@@ -1164,7 +1232,7 @@ fn store_byte_budget_refuses_oversized_single_track_without_evicting() {
     // the byte budget is refused with the distinct store
     // code; the store (entries and accounting) is unchanged.
     let kept = directed_track(10);
-    let kept_key = kept.header.input_digest.clone();
+    let kept_key = kept.header().input_digest.clone();
     let kept_charge = charge(&kept);
     let mut store = MotionTrackStore::with_byte_budget(4, kept_charge);
     store.insert(kept.clone()).unwrap();
@@ -1194,9 +1262,9 @@ fn store_byte_budget_evicts_oldest_fifo_deterministically() {
     let b = directed_track(11);
     let c = directed_track(12);
     let (key_a, key_b, key_c) = (
-        a.header.input_digest.clone(),
-        b.header.input_digest.clone(),
-        c.header.input_digest.clone(),
+        a.header().input_digest.clone(),
+        b.header().input_digest.clone(),
+        c.header().input_digest.clone(),
     );
     assert_ne!(key_a, key_b);
     assert_ne!(key_b, key_c);
@@ -1253,8 +1321,8 @@ fn store_dual_bound_count_and_bytes_bind_independently() {
     by_count.insert(c.clone()).unwrap();
     assert_eq!(by_count.len(), 2);
     assert_eq!(by_count.resident_bytes(), charge(&b) + charge(&c));
-    assert!(by_count.get_by_input(&a.header.input_digest).is_none());
-    assert_eq!(by_count.get_by_input(&c.header.input_digest).unwrap(), &c);
+    assert!(by_count.get_by_input(&a.header().input_digest).is_none());
+    assert_eq!(by_count.get_by_input(&c.header().input_digest).unwrap(), &c);
     // Both bounds at their tightest still admit one.
     let mut single = MotionTrackStore::with_byte_budget(1, charge(&a));
     single.insert(a.clone()).unwrap();
@@ -1274,7 +1342,7 @@ fn store_hit_returns_identical_track_camera_only_reinsert_is_hit() {
     let mut camera_request = directed_request(30);
     camera_request.source_revision = "film-rev-camera-moved".to_string();
     let camera_key = directed_input_digest(&camera_request);
-    assert_eq!(camera_key, first.header.input_digest);
+    assert_eq!(camera_key, first.header().input_digest);
     let camera_track = bake_directed(&camera_request, &BakeLimits::default()).unwrap();
     assert_ne!(camera_track.content_digest(), content_before);
     // Byte budget fits exactly one such track; the hit
@@ -1330,36 +1398,34 @@ fn store_accounting_overflow_hostiles_refuse_without_wrap() {
     assert_eq!(sat_mul(2, usize::MAX), usize::MAX);
     assert_eq!(sat_mul(usize::MAX, 0), 0);
     // A hostile declared shape (u64::MAX steps/samples)
-    // saturates into the SAI-097 ingress refusal at the
-    // store too — never wraps into admission — and
-    // causes no eviction or accounting drift.
+    // saturates into the SAI-097 ingress refusal — never
+    // wraps into admission — and causes no eviction or
+    // accounting drift.
+    // SAI-109 rewrite: the hostile header can no longer
+    // be carried by a `MotionTrack` value, so it cannot
+    // reach the store at all; the refusal now happens
+    // at the `from_bytes` frontier (default limits:
+    // BAKE_LIMIT_EXCEEDED, the same code the pre-SAI-109
+    // insert paths reported), and the store accounting
+    // assertions below hold unchanged because no hostile
+    // admission — let alone eviction — can occur.
     let kept = directed_track(10);
-    let kept_key = kept.header.input_digest.clone();
-    let mut hostile = directed_track(10);
-    hostile.header.steps_taken = u64::MAX;
-    hostile.header.sample_count = u64::MAX;
-    hostile.header.input_digest = "f".repeat(64);
+    let kept_key = kept.header().input_digest.clone();
+    let hostile_bytes = mutated_resealed_bytes(&kept, |value| {
+        value["header"]["steps_taken"] = serde_json::json!(u64::MAX);
+        value["header"]["sample_count"] = serde_json::json!(u64::MAX);
+        value["header"]["input_digest"] = serde_json::json!("f".repeat(64));
+    });
+    assert_eq!(
+        MotionTrack::from_bytes(&hostile_bytes, &BakeLimits::default())
+            .unwrap_err()
+            .code,
+        BAKE_LIMIT_EXCEEDED,
+        "default-limit frontier refuses the hostile declared shape"
+    );
     let mut store = MotionTrackStore::with_default_capacity();
     store.insert(kept.clone()).unwrap();
     let before = store.resident_bytes();
-    let err = store
-        .insert_with_limits(hostile.clone(), &BakeLimits::default())
-        .unwrap_err();
-    assert_eq!(err.code, BAKE_LIMIT_EXCEEDED, "{err}");
-    // SAI-103 behavior change (declared): ordinary
-    // insert now applies BakeLimits::default(), whose
-    // saturating shape check runs inside
-    // validate_with_limits before validate(), so the
-    // hostile declared shape is refused as
-    // BAKE_LIMIT_EXCEEDED — the same code the explicit
-    // insert_with_limits(default) above reports — instead
-    // of the pre-SAI-103 limit-free CORRUPT_TRACK from
-    // the declared-vs-stored shape check in validate().
-    assert_eq!(
-        store.insert(hostile).unwrap_err().code,
-        BAKE_LIMIT_EXCEEDED,
-        "default-limit insert refuses the hostile declared shape at ingress"
-    );
     assert_eq!(store.len(), 1);
     assert_eq!(store.resident_bytes(), before);
     assert_eq!(store.get_by_input(&kept_key).unwrap(), &kept);
@@ -1434,7 +1500,11 @@ fn publish_then_evict_then_load_still_works() {
     store.insert(published.clone()).unwrap();
     store.insert(b).unwrap();
     store.insert(c).unwrap();
-    assert!(store.get_by_input(&published.header.input_digest).is_none());
+    assert!(
+        store
+            .get_by_input(&published.header().input_digest)
+            .is_none()
+    );
     assert_eq!(
         MotionTrack::load(&dest, &BakeLimits::default()).unwrap(),
         published
@@ -1464,8 +1534,8 @@ fn store_budget_measurement_report() {
         let lean = track.estimated_resident_bytes();
         println!(
             "sai100 steps={steps} samples={} bodies={} serialized={serialized} lean={lean} charge={} lean/serialized={:.3}",
-            track.samples.len(),
-            track.header.body_ids.len(),
+            track.samples().len(),
+            track.header().body_ids.len(),
             charge(&track),
             lean as f64 / serialized as f64
         );
@@ -1533,18 +1603,18 @@ fn sealed_constructor_reproduces_bake_seal_and_refuses_bad_body_order() {
     // and samples reproduces the identical track, digests
     // included.
     let track = bake_directed(&directed_request(10), &BakeLimits::default()).unwrap();
-    let mut shell = track.header.clone();
+    let mut shell = track.header().clone();
     shell.content_digest = String::new();
     shell.sample_count = 0;
     shell.steps_taken = 0;
-    let resealed = MotionTrack::sealed(shell, track.samples.clone()).unwrap();
+    let resealed = MotionTrack::sealed(shell, track.samples().to_vec()).unwrap();
     assert_eq!(resealed, track);
     assert_eq!(resealed.content_digest(), track.content_digest());
     // A sample whose bodies are not in declared order is
     // refused before any seal is stamped.
-    let mut swapped = track.samples.clone();
+    let mut swapped = track.samples().to_vec();
     swapped[0].bodies.swap(0, 1);
-    let mut shell = track.header.clone();
+    let mut shell = track.header().clone();
     shell.content_digest = String::new();
     let err = MotionTrack::sealed(shell, swapped).unwrap_err();
     assert_eq!(err.code, CORRUPT_TRACK, "{err}");
@@ -1567,7 +1637,7 @@ fn ordinary_publish_and_insert_apply_default_limits() {
     let oversized =
         bake_directed(&directed_request(DEFAULT_MAX_BAKE_STEPS + 1), &generous).unwrap();
     oversized.validate().unwrap();
-    assert_eq!(oversized.header.steps_taken, DEFAULT_MAX_BAKE_STEPS + 1);
+    assert_eq!(oversized.header().steps_taken, DEFAULT_MAX_BAKE_STEPS + 1);
     // The consumer under defaults refuses it at ingress.
     assert_eq!(
         MotionTrack::from_bytes(&oversized.to_bytes(), &BakeLimits::default())
@@ -1682,10 +1752,19 @@ fn stitch_produced_track_loads_and_validates_via_canonical_path() {
     let _ = std::fs::remove_dir_all(&dir);
     // Unsealed alteration of the stitched track is an
     // integrity failure, not a silent near-miss.
-    let mut tampered = track.clone();
-    tampered.samples[1].bodies[0].translation[0] += 1.0;
+    // SAI-109 rewrite: JSON-level tamper, seal left stale.
+    let tampered = mutated_bytes(&track, |value| {
+        // Exact-float fields serialize as strings.
+        let current: f32 = value["samples"][1]["bodies"][0]["translation"][0]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        value["samples"][1]["bodies"][0]["translation"][0] =
+            serde_json::json!((current + 1.0).to_string());
+    });
     assert_eq!(
-        MotionTrack::from_bytes(&tampered.to_bytes(), &BakeLimits::default())
+        MotionTrack::from_bytes(&tampered, &BakeLimits::default())
             .unwrap_err()
             .code,
         CORRUPT_TRACK
@@ -1798,7 +1877,7 @@ fn bounded_writer_aborts_at_budget_without_materializing_more() {
         track
             .estimated_resident_bytes()
             .max(full.len())
-            .saturating_add(2 * track.header.input_digest.len())
+            .saturating_add(2 * track.header().input_digest.len())
             .saturating_add(STORE_BOOKKEEPING_OVERHEAD_BYTES)
     );
 }
@@ -1884,4 +1963,149 @@ fn ordinary_publish_aborts_past_default_byte_cap() {
     assert_eq!(MotionTrack::load(&dest, &generous).unwrap(), track);
     assert_eq!(std::fs::read(&dest).unwrap(), track.to_bytes());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------
+// SAI-109: private fields + streaming content digest. The
+// golden digests below were captured from the pre-SAI-109
+// `serde_json::to_vec` implementation on these exact
+// fixtures; the streaming hasher must reproduce them
+// byte-identically (serialized format unchanged).
+
+#[test]
+fn content_digest_matches_pre_streaming_golden_values() {
+    // Directed fixture shapes (SAI-089/090 family).
+    for (steps, golden) in [
+        (
+            10u64,
+            "a57bf079b581bbc67a959890280f4d37d3a0158a521ba023d23faf8996ffd7fa",
+        ),
+        (
+            30,
+            "014eb0ee83360fd8370780ff9e933ebda8f0c8902780256e301ebca59bb2d3d1",
+        ),
+        (
+            60,
+            "5e8626c0b83c496dc23f88375a1762a794969575cba611244ca1bf0b2c726389",
+        ),
+        (
+            90,
+            "14a15e543cfc49f9e8212f22b86572440dbdd0044fd5cd2a2815cdcd30ae432d",
+        ),
+    ] {
+        let track = bake_directed(&directed_request(steps), &BakeLimits::default()).unwrap();
+        assert_eq!(track.content_digest(), golden, "directed steps={steps}");
+        // Round-trip through the frontier preserves it.
+        let reloaded = MotionTrack::from_bytes(&track.to_bytes(), &BakeLimits::default()).unwrap();
+        assert_eq!(
+            reloaded.content_digest(),
+            golden,
+            "round-trip steps={steps}"
+        );
+    }
+    // Synthetic sealed shape.
+    let synthetic = synthetic_track(11, 2);
+    assert_eq!(
+        synthetic.content_digest(),
+        "cd355408e421d4cb0576f11ae0be500fc8991689807ac1f22cd96369528b77b4"
+    );
+}
+
+#[test]
+fn streaming_digest_equals_legacy_materialized_digest() {
+    // Independent recomputation with the pre-SAI-109
+    // recipe (materialize the whole ContentView JSON,
+    // then hash_document_revision) must equal the
+    // streaming seal on every shape tried.
+    for track in [
+        bake_directed(&directed_request(60), &BakeLimits::default()).unwrap(),
+        synthetic_track(40, 6),
+        synthetic_track(11, 2),
+    ] {
+        let mut sealed = track.header().clone();
+        sealed.content_digest = String::new();
+        let bytes = serde_json::to_vec(&ContentView {
+            header: &sealed,
+            samples: track.samples(),
+        })
+        .unwrap();
+        let legacy = crate::planner::hash_document_revision(CONTENT_DIGEST_DOMAIN, &bytes);
+        assert_eq!(legacy, track.content_digest());
+    }
+}
+
+/// Counting layer over [`HashWriter`]: records how many
+/// writes the serializer makes and the largest single
+/// write, proving the hasher is fed incrementally.
+struct CountingHashWriter<'a> {
+    inner: HashWriter<'a>,
+    writes: usize,
+    total: usize,
+    max_write: usize,
+}
+
+impl std::io::Write for CountingHashWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.writes += 1;
+        self.total += buf.len();
+        self.max_write = self.max_write.max(buf.len());
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+#[test]
+fn content_digest_streams_without_materializing_the_document() {
+    // SAI-109 AC2: the digest path feeds the hasher in
+    // serializer-sized pieces — many writes, none of
+    // them the whole document — and lands on the same
+    // digest as the one-shot recipe.
+    let track = synthetic_track(100, 8);
+    let mut sealed = track.header().clone();
+    sealed.content_digest = String::new();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(CONTENT_DIGEST_DOMAIN);
+    hasher.update(&crate::planner::DOCUMENT_REVISION_VERSION.to_le_bytes());
+    let doc_len = {
+        let bytes = serde_json::to_vec(&ContentView {
+            header: &sealed,
+            samples: track.samples(),
+        })
+        .unwrap();
+        bytes.len()
+    };
+    let (writes, total, max_write) = {
+        let mut counting = CountingHashWriter {
+            inner: HashWriter::new(&mut hasher),
+            writes: 0,
+            total: 0,
+            max_write: 0,
+        };
+        serde_json::to_writer(
+            &mut counting,
+            &ContentView {
+                header: &sealed,
+                samples: track.samples(),
+            },
+        )
+        .unwrap();
+        std::io::Write::flush(&mut counting).unwrap();
+        (counting.writes, counting.total, counting.max_write)
+    };
+    assert_eq!(total, doc_len, "streamed bytes are the canonical document");
+    assert!(
+        writes > 100,
+        "hasher fed incrementally, not in one shot ({writes} writes)"
+    );
+    assert!(
+        max_write < doc_len,
+        "no single write is the whole document (max {max_write} of {doc_len})"
+    );
+    assert_eq!(
+        hasher.finalize().to_hex().to_string(),
+        track.content_digest()
+    );
 }

@@ -2292,8 +2292,8 @@ fn resolve_motion_diagnostics(
     let mut plan: BTreeMap<u64, u8> = BTreeMap::new();
     let mut aligned_by_world: HashMap<u32, u64> = HashMap::new();
     if let Some(track) = track {
-        let origin = u64::from(track.header.world_origin);
-        let count = track.header.sample_count;
+        let origin = u64::from(track.header().world_origin);
+        let count = track.header().sample_count;
         let offer = |plan: &mut BTreeMap<u64, u8>, index: u64, priority: u8| {
             let entry = plan.entry(index).or_insert(priority);
             if priority < *entry {
@@ -2507,7 +2507,7 @@ fn resolve_motion_diagnostics(
                 *index,
                 MotionSampleDiagnostics {
                     sample_index: *index,
-                    world_frame: track.header.world_origin + *index as u32,
+                    world_frame: track.header().world_origin + *index as u32,
                     track_seconds: resolved.time_seconds,
                     bones,
                     colliders,
@@ -2520,7 +2520,7 @@ fn resolve_motion_diagnostics(
     }
 
     // First measured failure among the retained samples.
-    let tolerance = track.map_or(0.0, |t| t.header.cross_platform_tolerance);
+    let tolerance = track.map_or(0.0, |t| t.header().cross_platform_tolerance);
     let mut first_motion_failure: Option<MotionFirstFailure> = None;
     if track.is_some() {
         for sample in retained.values() {
@@ -2675,7 +2675,7 @@ fn resolve_motion_diagnostics(
         .max()
         .unwrap_or(0);
     let simulation = track.map(|track| {
-        let header = &track.header;
+        let header = track.header();
         MotionSimulationClock {
             dt_secs: header.dt_secs,
             world_origin: header.world_origin,
@@ -2701,7 +2701,7 @@ fn resolve_motion_diagnostics(
         }
     });
     let bodies_covered: Vec<String> = match track {
-        Some(track) => track.header.body_ids.clone(),
+        Some(track) => track.header().body_ids.clone(),
         None => bones_declared.as_ref().map_or_else(Vec::new, |bones| {
             bones.iter().map(|b| b.id.clone()).collect()
         }),

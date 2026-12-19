@@ -108,8 +108,8 @@ fn reorder_track(
     universe: &[String],
     ground: Option<&GroundDesc>,
 ) -> Vec<TrackSample> {
-    let mut out = Vec::with_capacity(source.samples.len());
-    for sample in &source.samples {
+    let mut out = Vec::with_capacity(source.samples().len());
+    for sample in source.samples() {
         let mut bodies = Vec::with_capacity(universe.len());
         for id in universe {
             if let Some(body) = sample.bodies.iter().find(|b| b.body.as_str() == id) {
@@ -312,7 +312,7 @@ impl Stitcher {
                 continue;
             }
             ctx.charge(1)?;
-            if let Some(source_sample) = baked.source_track.samples.get(local_index) {
+            if let Some(source_sample) = baked.source_track.samples().get(local_index) {
                 for body in &sample.bodies {
                     if Some(body.body.as_str()) == self.ground_id.as_deref() {
                         continue;

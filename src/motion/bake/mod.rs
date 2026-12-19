@@ -119,7 +119,17 @@
 //! written or stored, exactly as a consumer loading it
 //! under the defaults would refuse it. Callers needing
 //! a different policy use the `*_with_limits` forms
-//! explicitly. The `*_with_context` bakes charge one
+//! explicitly. Since SAI-109 [`MotionTrack`]'s fields
+//! are private and its only constructors are the
+//! validating `sealed` and the `from_bytes` / `load`
+//! frontier, every in-memory track is valid by
+//! construction: publication and store insertion apply
+//! only the consumer's caps and do not re-run the full
+//! seal/semantic validation (the digest itself streams
+//! through the hasher, never materializing the
+//! document), while untrusted bytes still validate
+//! fully at ingress.
+//! The `*_with_context` bakes charge one
 //! SAI-048 unit per body/joint built (inside SAI-088) and
 //! one per step/sample taken, so cancellation or budget
 //! exhaustion aborts with the operation code and returns
@@ -872,25 +882,46 @@ impl ResolvedFrame {
 }
 
 /// Immutable bounded motion track: header stamp plus the
-/// stored samples in declaration order. Production
-/// construction goes through the canonical
-/// [`MotionTrack::sealed`] constructor (both bakes and
-/// the transition stitcher) or read-back by
-/// [`MotionTrack::from_bytes`] / [`MotionTrack::load`],
-/// which validate the seal, so a track produced by any
-/// of those paths passed [`MotionTrack::validate`] at
-/// construction. The fields stay public for reading and
-/// for the tamper tests that mutate a track to prove
-/// validation catches it; mutating them after
-/// construction voids that guarantee until the track is
-/// validated again.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// stored samples in declaration order.
+///
+/// The fields are private (SAI-109): a track can only be
+/// obtained through the validated paths of this module —
+/// the canonical [`MotionTrack::sealed`] constructor
+/// (both bakes and the transition stitcher) or read-back
+/// by [`MotionTrack::from_bytes`] / [`MotionTrack::load`]
+/// — and every path returns a track that already passed
+/// [`MotionTrack::validate`]. There is no setter, no
+/// public field and no `Deserialize` impl on this type,
+/// so mutation-after-validation is unrepresentable
+/// through the public API: an altered track exists only
+/// as raw bytes or JSON, and re-entering through
+/// `from_bytes` / `load` revalidates it at that frontier.
+/// That is what lets `publish` and store insertion skip
+/// re-validation for in-memory tracks (they still apply
+/// the consumer's resource caps): integrity and semantic
+/// validity are properties of the type's only
+/// constructors, not a hope about stored state. Read the
+/// pieces through [`MotionTrack::header`] /
+/// [`MotionTrack::samples`].
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct MotionTrack {
-    /// Publication stamp (see [`TrackHeader`]).
-    pub header: TrackHeader,
-    /// Stored samples, index `0` at track time 0.
-    pub samples: Vec<TrackSample>,
+    header: TrackHeader,
+    samples: Vec<TrackSample>,
+}
+
+/// Untrusted ingress mirror of [`MotionTrack`]: the only
+/// deserialization target for a track document. Fields
+/// keep the document's exact names and order so ingress
+/// parses the canonical bytes byte-for-byte;
+/// [`MotionTrack::from_bytes`] converts it into a
+/// `MotionTrack` only after full validation. Private:
+/// outside this module the document form is reachable
+/// only through `from_bytes` / `load` / `to_bytes`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMotionTrack {
+    header: TrackHeader,
+    samples: Vec<TrackSample>,
 }
 
 /// Header-plus-samples view the content digest seals (the
@@ -899,6 +930,64 @@ pub struct MotionTrack {
 struct ContentView<'a> {
     header: &'a TrackHeader,
     samples: &'a [TrackSample],
+}
+
+/// Domain separator of the content seal (SAI-103).
+const CONTENT_DIGEST_DOMAIN: &[u8] = b"saiakera:motion-track-content:v1";
+
+/// `io::Write` adapter feeding a Blake3 hasher
+/// incrementally (SAI-109): the digest path streams the
+/// canonical JSON through the serializer instead of
+/// materializing the whole document first. A fixed
+/// staging buffer groups the serializer's many small
+/// token writes into hasher-sized chunks, so digest
+/// memory stays O(1) in the track size (the immutable
+/// header clone aside) whatever the document length.
+struct HashWriter<'a> {
+    hasher: &'a mut blake3::Hasher,
+    stage: [u8; 8 * 1024],
+    staged: usize,
+}
+
+impl<'a> HashWriter<'a> {
+    fn new(hasher: &'a mut blake3::Hasher) -> Self {
+        Self {
+            hasher,
+            stage: [0; 8 * 1024],
+            staged: 0,
+        }
+    }
+
+    /// Pushes any staged bytes into the hasher (called
+    /// before finalizing; `flush` does the same).
+    fn finish(&mut self) {
+        if self.staged > 0 {
+            self.hasher.update(&self.stage[..self.staged]);
+            self.staged = 0;
+        }
+    }
+}
+
+impl Write for HashWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut rest = buf;
+        while !rest.is_empty() {
+            if self.staged == self.stage.len() {
+                self.hasher.update(&self.stage);
+                self.staged = 0;
+            }
+            let take = (self.stage.len() - self.staged).min(rest.len());
+            self.stage[self.staged..self.staged + take].copy_from_slice(&rest[..take]);
+            self.staged += take;
+            rest = &rest[take..];
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.finish();
+        Ok(())
+    }
 }
 
 /// The one content-seal recipe (SAI-103): domain-
@@ -910,15 +999,35 @@ struct ContentView<'a> {
 /// track. No other module may reimplement this recipe —
 /// a second copy would seal with a potentially divergent
 /// header view, sample order or domain string.
+///
+/// Since SAI-109 the hasher is fed streaming:
+/// `serde_json::to_writer` pushes the identical byte
+/// sequence the previous `serde_json::to_vec` produced
+/// (same `ContentView`, same field order) through
+/// [`HashWriter`] in serializer-sized writes, after the
+/// same domain + document-version prefix
+/// [`crate::planner::hash_document_revision`] applies —
+/// so every existing digest is byte-identical and no
+/// full-document buffer is ever materialized here.
 fn compute_content_digest(header: &TrackHeader, samples: &[TrackSample]) -> String {
     let mut sealed = header.clone();
     sealed.content_digest = String::new();
-    let bytes = serde_json::to_vec(&ContentView {
-        header: &sealed,
-        samples,
-    })
-    .expect("track content serializes");
-    crate::planner::hash_document_revision(b"saiakera:motion-track-content:v1", &bytes)
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(CONTENT_DIGEST_DOMAIN);
+    hasher.update(&crate::planner::DOCUMENT_REVISION_VERSION.to_le_bytes());
+    {
+        let mut writer = HashWriter::new(&mut hasher);
+        serde_json::to_writer(
+            &mut writer,
+            &ContentView {
+                header: &sealed,
+                samples,
+            },
+        )
+        .expect("track content serializes");
+        writer.finish();
+    }
+    hasher.finalize().to_hex().to_string()
 }
 
 /// Appends one length-prefixed chunk to a canonical byte
@@ -1679,6 +1788,18 @@ fn exact_frame(sample: &TrackSample) -> ResolvedFrame {
 }
 
 impl MotionTrack {
+    /// Publication stamp of this track (see
+    /// [`TrackHeader`]). Read-only: the fields are
+    /// private, so the stamp a validated track carries
+    /// cannot be edited after construction (SAI-109).
+    pub fn header(&self) -> &TrackHeader {
+        &self.header
+    }
+    /// Stored samples in declaration order, index `0`
+    /// at track time 0. Read-only slice (SAI-109).
+    pub fn samples(&self) -> &[TrackSample] {
+        &self.samples
+    }
     /// The reuse key of this track (its input digest).
     pub fn input_digest(&self) -> &str {
         &self.header.input_digest
@@ -2211,13 +2332,24 @@ impl MotionTrack {
                 "bytes",
             ));
         }
-        let track: MotionTrack = serde_json::from_slice(bytes).map_err(|err| {
+        // Untrusted frontier (SAI-109): parse into the
+        // private ingress mirror, never directly into
+        // `MotionTrack` (which has no `Deserialize`
+        // impl), and convert only after full validation
+        // under the consumer's limits — so every track
+        // that reaches a caller here is proven valid,
+        // whatever the bytes claimed.
+        let raw: RawMotionTrack = serde_json::from_slice(bytes).map_err(|err| {
             BakeError::at(
                 CORRUPT_TRACK,
                 format!("the track document does not parse (truncated or malformed): {err}"),
                 "bytes",
             )
         })?;
+        let track = MotionTrack {
+            header: raw.header,
+            samples: raw.samples,
+        };
         track.validate_with_limits(limits)?;
         Ok(track)
     }
@@ -2227,8 +2359,13 @@ impl MotionTrack {
     /// destination appears complete or not at all, and a
     /// second publication to the same path is
     /// [`TRACK_ALREADY_EXISTS`] with the first track intact.
-    /// The track is validated first; a corrupt or
-    /// semantically invalid track is never published.
+    /// The track needs no re-validation before
+    /// publication (SAI-109): it was fully validated at
+    /// construction (`sealed` / `from_bytes` are the only
+    /// paths, and the fields are private), so a corrupt
+    /// or semantically invalid track cannot be
+    /// represented in memory at all — only the
+    /// consumer's resource caps are re-checked here.
     /// Since SAI-103 this ordinary entry point applies
     /// [`BakeLimits::default`] — the same defaults ingress
     /// uses — so a track over the default shape or byte
@@ -2262,7 +2399,18 @@ impl MotionTrack {
     fn publish_inner(&self, destination: &Path, limits: &BakeLimits) -> Result<(), BakeError> {
         limits.validate()?;
         limits.check_track_shape(self)?;
-        self.validate()?;
+        // No `validate()` re-run (SAI-109): with private
+        // fields and `sealed()` / `from_bytes` as the only
+        // constructors, every `MotionTrack` value in
+        // memory already passed full validation at
+        // construction and cannot have changed since —
+        // integrity and semantic validity hold by
+        // construction. What remains call-specific is
+        // the consumer's resource policy, checked just
+        // above (shape caps here, the byte cap while
+        // streaming below). Bytes arriving from outside
+        // still validate fully at the `from_bytes` /
+        // `load` frontier before any track exists.
         // Bounded streaming publication (SAI-104): the
         // canonical JSON streams straight into the synced
         // temporary through a counting writer capped at
@@ -2601,7 +2749,10 @@ impl MotionTrackStore {
     /// (SAI-097); the store budget is a second, distinct
     /// bound applied after the ingress caps, so a track
     /// can pass ingress and still be refused — or admitted
-    /// by evicting — here.
+    /// by evicting — here. No integrity re-validation
+    /// runs (SAI-109): the track was validated at
+    /// construction and, its fields being private, cannot
+    /// have been altered since; only the caps apply.
     pub fn insert(&mut self, track: MotionTrack) -> Result<String, BakeError> {
         self.insert_inner(track, &BakeLimits::default())
     }
@@ -2610,9 +2761,12 @@ impl MotionTrackStore {
     /// limits (SAI-097): the track's step/body/sample
     /// shape is checked against `limits` before the
     /// store's hit, budget and eviction logic run, so a
-    /// track over this consumer's caps — or a corrupt or
-    /// semantically invalid one — is never stored and
-    /// never causes an eviction.
+    /// track over this consumer's caps is never stored
+    /// and never causes an eviction. A corrupt or
+    /// semantically invalid track cannot reach this
+    /// entry point at all (SAI-109): no such
+    /// `MotionTrack` value can be constructed — bytes
+    /// are refused at the `from_bytes` frontier instead.
     pub fn insert_with_limits(
         &mut self,
         track: MotionTrack,
@@ -2639,7 +2793,15 @@ impl MotionTrackStore {
         track: MotionTrack,
         limits: &BakeLimits,
     ) -> Result<String, BakeError> {
-        track.validate_with_limits(limits)?;
+        // Consumer caps only (SAI-109): as in
+        // `publish_inner`, the incoming track is
+        // sealed-by-construction, so the integrity and
+        // semantic half of `validate_with_limits` would
+        // re-prove what the only constructors already
+        // proved; the shape half is call-specific and
+        // stays.
+        limits.validate()?;
+        limits.check_track_shape(&track)?;
         let key = track.header.input_digest.clone();
         if self.tracks.contains_key(&key) {
             return Ok(key);

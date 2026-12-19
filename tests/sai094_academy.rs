@@ -266,7 +266,7 @@ fn fall_track() -> (Rig, ClipDef, MotionTrack) {
 fn step04_fall_directed_bake() {
     let (rig, clip, track) = fall_track();
     assert_eq!(track.sample_count(), 73);
-    assert_eq!(track.header.source_kind, TrackSourceKind::Directed);
+    assert_eq!(track.header().source_kind, TrackSourceKind::Directed);
 
     // Bake vs direct evaluation at t = 0 (same FK path, stored).
     let direct = clip
