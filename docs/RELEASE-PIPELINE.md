@@ -185,6 +185,55 @@ per-stage durations plus each step's `duration_s` in the manifest —
 measure them per run; the SAI-038/050 warm budgets (`docs/gates.md`)
 apply to `g0`/`g2` unchanged and are not relaxed here.
 
+### Recorded certification run (SAI-066)
+
+PipelineK 0.103.0 (real binary
+`/home/rubentxu/.asdf/installs/pipelinek/0.103.0/bin/pipelinek`,
+buildCommit `2df4497a2737bb660f3543182cc832877ddaec46`), journal and
+evidence under the throwaway state root `/tmp/sai066-pipeline-state`
+(`SAIAKERA_PIPELINE_STATE` override, synthetic empty credential store
+— no real credential in this evidence), at clean revision
+`67667e5c908d2272c4717793974186e3ffb4514d`. Run
+`3c24f2dd-7b31-46b4-b18a-e6517ac30b84`, pipeline exit 1:
+
+| Stage | Result | Measured cost |
+|---|---|---|
+| preflight | success (tracked tree clean) | — |
+| academy | success | bundle elapsed 158.32 s (60 steps PASS; slowest `build-release-mcp` 83.41 s, `unit-cinematic_project` 63.53 s — revision-change recompiles) |
+| full-regression | `g2` PASS | 255.14 s (test step 190.42 s, build 59.34 s, Puerto regression ≈5 s; 583 passed / 1 ignored across targets) |
+| g0-dev | FAIL (declared) | 1.55 s — `cargo fmt --check` step only (3 hunks in `src/cinematic_project.rs`, 1 in `src/main.rs:3746`); clippy/lib steps NOT_RUN inside `g0` per `gates.sh` design |
+| certified | not reached | `Finished: failure` |
+
+Bundle
+`certification/20261219T020815Z-67667e5c908d-2569862` (`latest/`):
+revision `67667e5…`, dirty=false, binary sha256
+`6d9cd437cad8e9be7744fc9414ab0eeb49b6bf00f717114a4f9273eddff7e458`
+(8,785,624 bytes), `required=PASS video=PASS
+full_regression=NOT_RUN`, 18 guarantees (16 PASS; `lesson08-pilot`
+and `full-regression` NOT_RUN), 35 artifacts with digests, every step
+with command/expected/exit/duration. Resume adopted the same runId
+in 6 s wall, replaying completed stages without re-executing them
+and without writing a new bundle; the journal outcome stays
+`failed` (the g0 fmt step). Direct probes on the pre-commit tree:
+gate PASS warm in 73.21 s (video PASS); with ffmpeg/ffprobe removed
+from PATH (symlink farm), exit 0, `required=PASS video=NOT_RUN`, zero
+FAIL steps; an in-worktree evidence root exits 2 creating nothing.
+
+Costs against the SAI-038/050 budgets, honestly: this run's `g2`
+(255.14 s) exceeds the 180 s warm target because the revision change
+forced lib/test recompilation (`cold=false` tracks profile
+fingerprints, not revision freshness; lib test exec was 49.50 s of it).
+Warm comparables remain the `docs/gates.md` figures (g2 warm
+59.67–100.06 s); no budget was relaxed. Two defects were caught by
+the development runs and fixed before this recorded run: the step
+`command` column was dropped from the manifest, and a cached binary
+embedding an older `build_revision` failed the HEAD assertion — the
+gate now forces a build-script rerun (mtime-only `touch build.rs`)
+when the embedded revision differs from HEAD. This
+recorded-evidence commit changes no compiled input except the
+embedded build revision; rerun the entrypoint at the new HEAD to
+re-attest it.
+
 ## Guarantees: CERTIFIED is not PUBLISHED
 
 - **CERTIFIED** (local): `gates`, `package`, `manifest` and
