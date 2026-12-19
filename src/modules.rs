@@ -91,7 +91,7 @@
 //! or resolving a subject proves no render, and a measurement
 //! is not an approval.
 use crate::geometry::Radian;
-use crate::motion::bake::MotionTrack;
+use crate::motion::bake::{BakeLimits, MotionTrack};
 use crate::motion::clip::ClipDef;
 use crate::motion::rig::{Pose, Rig};
 use crate::planner::{Diagnostic, Provenance};
@@ -535,11 +535,26 @@ pub struct ClipBinding {
 /// `MotionTrack::publish` travels unchanged; the wrapper
 /// exists because the track type carries no JSON Schema,
 /// and the schema published for this field is honestly
-/// generic — [`Assembly::validate`] runs the track's own
-/// seal validation, which is the gate.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// generic. Ingress runs the track's own frontier
+/// ([`MotionTrack::from_bytes`] under the default bake
+/// limits), so no invalid track parses; [`Assembly::validate`]
+/// adds the referential checks (rig coverage, windows).
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct MotionTrackDocument(pub MotionTrack);
+
+impl<'de> Deserialize<'de> for MotionTrackDocument {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let bytes = serde_json::to_vec(&value).map_err(serde::de::Error::custom)?;
+        MotionTrack::from_bytes(&bytes, &BakeLimits::default())
+            .map(MotionTrackDocument)
+            .map_err(serde::de::Error::custom)
+    }
+}
 
 impl JsonSchema for MotionTrackDocument {
     fn inline_schema() -> bool {
@@ -1173,9 +1188,9 @@ impl Assembly {
             frames.push(end);
         }
         if let Some(track) = &self.motion_track {
-            let origin = track.0.header.world_origin;
+            let origin = track.0.header().world_origin;
             let last = origin
-                .saturating_add(track.0.header.sample_count as u32)
+                .saturating_add(track.0.header().sample_count as u32)
                 .saturating_sub(1);
             frames.push(origin);
             frames.push(last);
@@ -1343,7 +1358,7 @@ impl Assembly {
             })?;
             let stored = |id: &str, instance: &str| {
                 track
-                    .header
+                    .header()
                     .body_ids
                     .iter()
                     .any(|b| b == id || b == instance)
@@ -1793,11 +1808,11 @@ fn articulation_overrides(
     let placement: Affine3;
     if let (Some(track), Some(f)) = (&scene.motion_track, frame) {
         let track = &track.0;
-        let count = track.header.sample_count;
-        if count == 0 || track.samples.is_empty() {
+        let count = track.header().sample_count;
+        if count == 0 || track.samples().is_empty() {
             return None;
         }
-        let origin = track.header.world_origin;
+        let origin = track.header().world_origin;
         let index = u64::from(f.saturating_sub(origin)).min(count - 1);
         let stored = track.sample_exact(index).ok()?;
         placement = Affine3::identity();
