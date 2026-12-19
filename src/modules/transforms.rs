@@ -461,9 +461,112 @@ pub fn measure_actor(
     camera: &super::ResolvedCamera,
     actor: &str,
 ) -> ActorMeasurement {
+    let core = measure_matching(resolved, camera, &|r| r.actor == actor);
+    ActorMeasurement {
+        actor: actor.to_string(),
+        parts: core.parts,
+        isolated_px: core.isolated_px,
+        visible_px: core.visible_px,
+        occluded_px: core.isolated_px - core.visible_px,
+    }
+}
+
+/// One covering instance in a [`GroupMeasurement`]: how many of
+/// the group's pixels it covers and the depth of the closest
+/// covered point, in centimeters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupOccluder {
+    /// Instance identifier of the covering part.
+    pub by: String,
+    /// Group pixels covered by that instance.
+    pub px: u32,
+    /// Depth of the closest covered point, in centimeters.
+    pub depth_cm: u32,
+}
+
+/// Pixel measure of a group of semantic actors over their parts
+/// (SAI-077): the union generalization of [`measure_actor`] to
+/// several SAI-070 actor identities. `isolated_px` counts each
+/// pixel hit by any part of any actor in the group exactly
+/// once — never the sum over actors or parts — and
+/// `visible_px` counts pixels whose nearest hit belongs to the
+/// group. One pass measures the whole group per frame however
+/// many constraints later judge the observation, so bounded
+/// cost does not grow with the number of constraints.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupMeasurement {
+    /// Actors measured, sorted and deduplicated.
+    pub actors: Vec<String>,
+    /// Renderable parts carrying any of the actors.
+    pub parts: usize,
+    /// Pixels hit by at least one group part (union, counted once).
+    pub isolated_px: u32,
+    /// Pixels whose nearest hit belongs to the group.
+    pub visible_px: u32,
+    /// `isolated_px - visible_px`.
+    pub occluded_px: u32,
+    /// Whether any group pixel touches the frame edge.
+    pub clipped: bool,
+    /// Covering instances, sorted by instance identifier.
+    pub occluders: Vec<GroupOccluder>,
+}
+
+/// Measures a group of actors' mask union against a resolved
+/// scene in a single pass. Pure and deterministic like
+/// [`measure_actor`]: reordering instances changes no count
+/// and the occluder breakdown is sorted by instance identifier.
+pub fn measure_group(
+    resolved: &[Resolved],
+    camera: &super::ResolvedCamera,
+    actors: &[String],
+) -> GroupMeasurement {
+    let mut group: Vec<String> = actors.to_vec();
+    group.sort();
+    group.dedup();
+    let core = measure_matching(resolved, camera, &|r| group.contains(&r.actor));
+    let occluders: Vec<GroupOccluder> = core
+        .occluders
+        .into_iter()
+        .map(|(by, (px, depth))| GroupOccluder {
+            by,
+            px,
+            depth_cm: (100.0 * depth).round() as u32,
+        })
+        .collect();
+    GroupMeasurement {
+        actors: group,
+        parts: core.parts,
+        isolated_px: core.isolated_px,
+        visible_px: core.visible_px,
+        occluded_px: core.isolated_px - core.visible_px,
+        clipped: core.clipped,
+        occluders,
+    }
+}
+
+struct CoreMeasure {
+    parts: usize,
+    isolated_px: u32,
+    visible_px: u32,
+    clipped: bool,
+    occluders: std::collections::BTreeMap<String, (u32, f32)>,
+}
+
+/// Shared single-pass union measure behind [`measure_actor`]
+/// and [`measure_group`]: `in_group` selects the parts whose
+/// masks union into `isolated_px`.
+fn measure_matching(
+    resolved: &[Resolved],
+    camera: &super::ResolvedCamera,
+    in_group: &dyn Fn(&Resolved) -> bool,
+) -> CoreMeasure {
     let ids: Vec<String> = resolved.iter().map(|r| r.id.clone()).collect();
+    let parts = resolved.iter().filter(|r| in_group(r)).count();
     let mut isolated = 0u32;
     let mut visible = 0u32;
+    let mut clipped = false;
+    let mut occluders: std::collections::BTreeMap<String, (u32, f32)> =
+        std::collections::BTreeMap::new();
     for y in 0..crate::scene::H {
         for x in 0..crate::scene::W {
             let d = camera.ray(x, y);
@@ -474,24 +577,33 @@ pub fn measure_actor(
                     continue;
                 };
                 first = super::better(first, t, i, &ids);
-                if r.actor == actor {
+                if in_group(r) {
                     own = super::better(own, t, i, &ids);
                 }
             }
             if own.is_some() {
                 isolated += 1;
+                if x == 0 || y == 0 || x == crate::scene::W - 1 || y == crate::scene::H - 1 {
+                    clipped = true;
+                }
                 if first.map(|(_, i)| i) == own.map(|(_, i)| i) {
                     visible += 1;
+                } else if let Some((t, i)) = first {
+                    let entry = occluders
+                        .entry(resolved[i].id.clone())
+                        .or_insert((0, f32::INFINITY));
+                    entry.0 += 1;
+                    entry.1 = entry.1.min(t);
                 }
             }
         }
     }
-    ActorMeasurement {
-        actor: actor.to_string(),
-        parts: resolved.iter().filter(|r| r.actor == actor).count(),
+    CoreMeasure {
+        parts,
         isolated_px: isolated,
         visible_px: visible,
-        occluded_px: isolated - visible,
+        clipped,
+        occluders,
     }
 }
 

@@ -123,6 +123,7 @@ fn film_setup() -> Film {
             end,
             world_origin,
             camera_end_cm: puente.camera_end_cm,
+            subjects: Vec::new(),
         })
         .collect();
     Film {

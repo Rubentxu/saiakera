@@ -7,6 +7,10 @@
 //!   (the decision's only input, buildable synthetically) say what was seen.
 //! - Assessment: [`failure_at`] and [`assess_samples`] judge measurements
 //!   against declared windows; they render nothing.
+//! - Evidence semantics (SAI-077, [`evidence`]): per-shot subject
+//!   declarations, per-subject observations and applicability-aware
+//!   verdicts (`Pass`/`Fail`/`Unknown`/`Inapplicable`, never coerced)
+//!   over the same declared windows.
 //! - Decision: [`select_candidate`], [`decide_plan`] and
 //!   [`best_failure_candidate`] are pure over observations (SAI-037).
 //! - Repair: [`Brief::plan`] turns a decision into the proposed [`Patch`];
@@ -31,7 +35,15 @@ use std::collections::BTreeSet;
 /// Local reuse of opaque measures per scene, view and frame
 /// (SAI-019): geometric key separate from the authorship revision and
 /// the rule hash.
+pub mod evidence;
 pub mod measure_cache;
+pub use evidence::{
+    ConstraintKind, ConstraintVerdict, EvidenceClock, EvidenceKey, EvidenceWindows, OccluderShare,
+    RepresentationComparison, ShotEvidence, SubjectDeclaration, SubjectDeclarationError,
+    SubjectFrameObservation, SubjectObservation, SubjectRepresentationComparison, SubjectVerdict,
+    Verdict, aggregate_verdicts, assess_shot_evidence, compare_representations, legacy_declaration,
+    observation_from_group, validate_subject_actors, validate_subjects,
+};
 pub use measure_cache::{MEASURER_SEMANTIC_VERSION, MeasureCache, MeasureStats};
 
 /// Epistemic provenance of a value in the shot/assembly pipeline (SAI-046).

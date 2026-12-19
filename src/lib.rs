@@ -45,7 +45,11 @@
 //!   semantic actor/part identity separated from renderable
 //!   parts, composing deterministically over the legacy
 //!   translation-only documents.
-//! - [`planner`]: the shot brief (`Brief`) and its revision.
+//! - [`planner`]: the shot brief (`Brief`) and its revision,
+//!   plus the SAI-077 shot-evidence semantics
+//!   ([`planner::evidence`]): per-shot subject declarations,
+//!   per-subject observations and applicability-aware verdicts
+//!   that never coerce `Unknown`/`Inapplicable` into a pass.
 //! - [`scene`]: Puerto's geometry and the measurable subject.
 //! - [`operation`] (SAI-048): the shared per-operation cancellation
 //!   token and cumulative frame budget threaded through the long

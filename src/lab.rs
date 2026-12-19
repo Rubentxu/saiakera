@@ -845,6 +845,7 @@ mod tests {
                     end: 60,
                     world_origin: 0,
                     camera_end_cm: 200,
+                    subjects: Vec::new(),
                 },
                 Shot {
                     id: "B".into(),
@@ -852,6 +853,7 @@ mod tests {
                     end: 120,
                     world_origin: 30,
                     camera_end_cm: b_end_cm,
+                    subjects: Vec::new(),
                 },
                 Shot {
                     id: "C".into(),
@@ -859,6 +861,7 @@ mod tests {
                     end: 180,
                     world_origin: 60,
                     camera_end_cm: 200,
+                    subjects: Vec::new(),
                 },
             ],
             subject: "probe".into(),

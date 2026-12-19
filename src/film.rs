@@ -25,6 +25,10 @@
 //!   selection ([`select_repair_candidate`]) are pure decisions, and a
 //!   proposal is never an approval (see `planner::Provenance`).
 use crate::operation::{OperationContext, OperationError};
+use crate::planner::evidence::{
+    EvidenceKey, EvidenceWindows, ShotEvidence, SubjectDeclaration, SubjectFrameObservation,
+    SubjectObservation, assess_shot_evidence, validate_subjects,
+};
 use crate::planner::{
     CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, CutVerdict, Diagnostic, Displacement,
     Measurement, Occlusion, Provenance, assess_cut, failure_at, measure_view,
@@ -649,6 +653,14 @@ pub struct Shot {
     pub world_origin: u32,
     /// Final travel of the shot's camera, in centimeters.
     pub camera_end_cm: u16,
+    /// Subjects this shot declares (SAI-077): actor groups
+    /// measured per shot with their applicable constraints.
+    /// Optional and legacy-compatible: documents without the
+    /// field declare no subjects and keep the legacy
+    /// single-subject assessment unchanged; the field is
+    /// omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subjects: Vec<SubjectDeclaration>,
 }
 
 impl Shot {
@@ -1145,6 +1157,71 @@ pub fn assess_assembly(
     verdict
 }
 
+/// One observed assembly frame for subject-evidence
+/// assessment (SAI-077): typed positions plus the per-subject
+/// observations taken in that frame. The legacy
+/// [`AssemblyFrameObservation`] stays the single-subject
+/// input of [`assess_assembly`]; this parallel input feeds
+/// [`assess_film_evidence`] without changing legacy behavior.
+#[derive(Clone, Debug)]
+pub struct FilmSubjectFrameObservation {
+    /// Assembly frame.
+    pub montage: MontageFrame,
+    /// Shot the frame belongs to.
+    pub shot: ShotId,
+    /// Frame inside the shot.
+    pub local: LocalFrame,
+    /// World frame.
+    pub world: WorldFrame,
+    /// Per-subject observations taken in this frame.
+    pub observations: Vec<SubjectObservation>,
+}
+impl FilmSubjectFrameObservation {
+    /// A subject-frame observation is measured evidence.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Measured
+    }
+}
+
+/// Assesses declared shot subjects over subject observations
+/// (SAI-077): the film-level wrapper of
+/// [`planner::evidence::assess_shot_evidence`]. Frame
+/// positions resolve through the rules' declared clock
+/// exactly as in [`assess_assembly`]; shots are reported in
+/// declaration order — pass `Film::shots` subjects as
+/// `(shot.id, shot.subjects)` pairs — and `key` stamps every
+/// evidence with the identity of the measures behind it.
+/// Pure over its inputs: it measures nothing, and a declared
+/// subject without observations is `Unknown`, never a pass.
+pub fn assess_film_evidence(
+    observations: &[FilmSubjectFrameObservation],
+    declarations: &[(ShotId, Vec<SubjectDeclaration>)],
+    rules: &FilmRules,
+    key: &EvidenceKey,
+) -> Vec<ShotEvidence> {
+    let windows = EvidenceWindows {
+        keep_hidden_until: rules.keep_hidden_until,
+        max_visible_before_pct: rules.max_visible_before_pct,
+        show_from: rules.show_from,
+        min_visible_pct: rules.min_visible_pct,
+        min_screen_pct: rules.min_screen_pct,
+    };
+    let frames: Vec<SubjectFrameObservation> = observations
+        .iter()
+        .map(|o| SubjectFrameObservation {
+            shot: o.shot.to_string(),
+            at: rules.clock.value(o.montage, o.world).get(),
+            observations: o.observations.clone(),
+        })
+        .collect();
+    declarations
+        .iter()
+        .map(|(shot, subjects)| {
+            assess_shot_evidence(shot.as_str(), subjects, &frames, &windows, key)
+        })
+        .collect()
+}
+
 impl Film {
     /// Effective rate of the assembly: the declared rational or, failing that, v1's
     /// whole `fps` as a fraction over 1.
@@ -1301,6 +1378,12 @@ impl Film {
                         "$.shots[{index}].world_origin: shot {}'s world clock overflows the budget",
                         shot.id
                     ),
+                ));
+            }
+            if let Err(error) = validate_subjects(&shot.subjects) {
+                return Err(FilmError::new(
+                    error.code,
+                    format!("$.shots[{index}].subjects: {}", error.message),
                 ));
             }
             if shot.start < expected {
@@ -2865,6 +2948,7 @@ mod tests {
             end: 120,
             world_origin: 0,
             camera_end_cm: 200,
+            subjects: Vec::new(),
         }];
         continuo.validate().unwrap();
         let x60 = continuo.query(60).unwrap();
