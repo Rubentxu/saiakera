@@ -2,24 +2,39 @@
 # Package a Saiakera release candidate (SAI-054; cinematic
 # requalification SAI-068; portable-distribution recertification
 # SAI-084: static musl core, GPU companion declared not bundled,
-# recipe packs digest-locked).
+# recipe packs digest-locked; final recertification SAI-095:
+# locked CPU musl baseline plus an OPTIONAL physics profile).
 #
 # Usage:
-#   ./scripts/package-release.sh [--target TRIPLE] [--out DIR]
+#   ./scripts/package-release.sh [--target TRIPLE] [--out DIR] \
+#       [--profile baseline|physics]
 #
-# Builds the locked release binary twice (default features and
-# --features mcp) to measure the MCP cost, then packages the MCP
-# build — the distribution contract ships the MCP surface — as
+# Baseline profile (default): builds the locked release binary
+# twice (default features and --features mcp) to measure the MCP
+# cost, then packages the MCP build — the distribution contract
+# ships the MCP surface — as
 # saiakera-<version>-<target>.tar.gz under --out (default: dist/).
+# Physics profile (--profile physics, SAI-095): additionally
+# builds --features mcp,rapier-backend and packages THAT binary
+# as saiakera-<version>-<target>-physics.tar.gz. The exact
+# shipped feature set is declared in VERSION.json (`features` +
+# `physics_profile` block); the physics archive is optional and
+# the baseline never requires it. `parry-backend` is deliberately
+# NOT part of the profile: the analytic contact seams (and
+# physics colliders) work without it, rapier3d 0.36.1 already
+# stacks on parry3d 0.31.1 internally, and the crate's
+# parry-backend wrapper is a cross-check the packaged CLI never
+# calls (see the `physics_profile` block in VERSION.json).
 #
 # Archive allowlist (exact, nothing else is added):
 #   bin/saiakera
 #   LICENSE-MIT, LICENSE-APACHE
 #   SHA256SUMS            hashes of the other packaged files
-#   VERSION.json          name/version/build_revision/target/features,
-#                         measured binary linkage, the GPU-companion
-#                         and recipe-pack declarations (SAI-084), plus
-#                         the exact cinematic_academy_files and
+#   VERSION.json          name/version/build_revision/target/profile/
+#                         features, measured binary linkage, the
+#                         GPU-companion, recipe-pack and (SAI-095)
+#                         physics_profile declarations, plus the
+#                         exact cinematic_academy_files and
 #                         standard_files lists (sorted, relative)
 #   docs/MANUAL.es.md, docs/QUICKSTART.md
 #   share/saiakera/examples/{puerto,near,two-views}.json
@@ -48,6 +63,22 @@
 # profile tuning is applied. Archive size/digest are printed by
 # every run and recorded in docs/DISTRIBUTION.md, never copied
 # here by hand.
+#
+# SAI-095 physics-profile honesty (measured at the probe
+# revision c57e9f8, musl: default 13,947,824 B, mcp 14,160,880 B,
+# mcp+rapier-backend 14,164,976 B): no CLI command steps Rapier
+# at this revision (src/main.rs and the lab reference no
+# PhysicsWorld), so the packaged physics binary's reachable
+# solver code is nil and its size delta vs the mcp-only build is
+# the small measured rapier_size_delta_vs_mcp_bytes in
+# VERSION.json — the Rapier stepping surface is library SDK
+# (saiakera::motion::physics / bake / transition), exercised by
+# library tests on the builder, never claimed from the packaged
+# CLI. Likewise `capabilities --json`, `version --json` and
+# `doctor --json` advertise NO compiled-in optional backend
+# (only mcp availability); the packager declaration in
+# VERSION.json is the record, and the clean-consumer verifier
+# checks the binary does not overclaim in either profile.
 #
 # SAI-084 recertification: the portable candidate is the static
 # musl build (--target x86_64-unknown-linux-musl where the
@@ -87,12 +118,15 @@ touch build.rs
 
 TARGET_ARG=""
 OUT_DIR="dist"
+PROFILE="baseline"
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) TARGET_ARG=${2:?--target needs a value}; shift 2 ;;
         --target=*) TARGET_ARG=${1#--target=}; shift ;;
         --out) OUT_DIR=${2:?--out needs a value}; shift 2 ;;
         --out=*) OUT_DIR=${1#--out=}; shift ;;
+        --profile) PROFILE=${2:?--profile needs a value}; shift 2 ;;
+        --profile=*) PROFILE=${1#--profile=}; shift ;;
         -h | --help)
             awk 'NR == 1 { next } /^set -/ { exit } { print }' "$0"
             exit 0
@@ -103,6 +137,15 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+case "$PROFILE" in
+    baseline) FEATURES_SHIPPED="mcp" ;;
+    physics) FEATURES_SHIPPED="mcp,rapier-backend" ;;
+    *)
+        echo "unknown profile: $PROFILE (want baseline|physics)" >&2
+        exit 2
+        ;;
+esac
 
 for tool in cargo rustc python3 tar gzip sha256sum; do
     command -v "$tool" >/dev/null 2>&1 || {
@@ -154,27 +197,37 @@ print(root["name"], root["version"])
 ')
 EOF
 
-echo "== package $PKG_NAME $PKG_VERSION target=$TARGET host=$HOST_TARGET"
+echo "== package $PKG_NAME $PKG_VERSION target=$TARGET host=$HOST_TARGET profile=$PROFILE features=$FEATURES_SHIPPED"
 echo "== build without features (size measurement)"
 cargo build --release --locked "${CARGO_TARGET_FLAGS[@]}"
 SIZE_DEFAULT=$(stat -c %s "$CARGO_TARGET_DIR/$BIN_REL")
 cp "$CARGO_TARGET_DIR/$BIN_REL" "$WORK/saiakera-default"
 
-echo "== build with --features mcp (the shipped binary)"
+echo "== build with --features mcp (baseline-equivalent measurement)"
 cargo build --release --locked --features mcp "${CARGO_TARGET_FLAGS[@]}"
 SIZE_MCP=$(stat -c %s "$CARGO_TARGET_DIR/$BIN_REL")
+cp "$CARGO_TARGET_DIR/$BIN_REL" "$WORK/saiakera-mcp"
+
+if [ "$PROFILE" = physics ]; then
+    echo "== build with --features mcp,rapier-backend (the shipped physics binary)"
+    cargo build --release --locked --features mcp,rapier-backend "${CARGO_TARGET_FLAGS[@]}"
+    SIZE_SHIPPED=$(stat -c %s "$CARGO_TARGET_DIR/$BIN_REL")
+else
+    echo "== shipped binary is the mcp build (baseline profile)"
+    SIZE_SHIPPED=$SIZE_MCP
+fi
 cp "$CARGO_TARGET_DIR/$BIN_REL" "$WORK/saiakera-candidate"
 CANDIDATE="$WORK/saiakera-candidate"
 chmod +x "$CANDIDATE"
 
 # Measured strip delta on a copy (informational; see header note).
-SIZE_STRIPPED=$SIZE_MCP
+SIZE_STRIPPED=$SIZE_SHIPPED
 if command -v strip >/dev/null 2>&1; then
     cp "$CANDIDATE" "$WORK/saiakera-stripped"
     strip "$WORK/saiakera-stripped" 2>/dev/null || true
     SIZE_STRIPPED=$(stat -c %s "$WORK/saiakera-stripped")
 fi
-echo "sizes: default=$SIZE_DEFAULT mcp=$SIZE_MCP mcp_stripped_copy=$SIZE_STRIPPED"
+echo "sizes: default=$SIZE_DEFAULT mcp=$SIZE_MCP shipped=$SIZE_SHIPPED rapier_delta_vs_mcp=$((SIZE_SHIPPED - SIZE_MCP)) shipped_stripped_copy=$SIZE_STRIPPED"
 
 # Linkage measured from the candidate bytes (SAI-084): a musl
 # candidate must be static (no libc to match on the consumer
@@ -212,6 +265,9 @@ for f in examples/puerto.json examples/near.json examples/two-views.json \
 done
 
 ROOT_NAME="saiakera-$PKG_VERSION-$TARGET"
+if [ "$PROFILE" = physics ]; then
+    ROOT_NAME="$ROOT_NAME-physics"
+fi
 STAGE="$WORK/stage/$ROOT_NAME"
 mkdir -p "$STAGE/bin" "$STAGE/share/saiakera/examples" "$STAGE/docs"
 install -m 0755 "$CANDIDATE" "$STAGE/bin/saiakera"
@@ -271,16 +327,21 @@ PYEOF
 echo "cinematic_academy_files=$ACADEMY_FILES standard_files=$STANDARD_FILES"
 
 # SBOM: generated inventory of the resolved (locked) dependency
-# set from `cargo metadata`, root package excluded (it is the
-# product, recorded separately). Declared modulo licenses exactly
-# as each package declares them; NOASSERTION when undeclared.
-cargo metadata --locked --format-version 1 >"$WORK/metadata.json"
+# set from `cargo metadata` WITH the shipped features (SAI-095:
+# without them the inventory silently omits the optional
+# rapier3d/parry3d stack the physics binary compiles — measured
+# 37 packages for mcp-only vs 85 for mcp+rapier-backend), root
+# package excluded (it is the product, recorded separately).
+# Declared modulo licenses exactly as each package declares
+# them; NOASSERTION when undeclared.
+cargo metadata --locked --features "$FEATURES_SHIPPED" --format-version 1 >"$WORK/metadata.json"
 python3 - "$WORK/metadata.json" "$PKG_NAME" "$PKG_VERSION" "$BUILD_REVISION" \
-    >"$STAGE/share/saiakera/sbom.json" <<'PYEOF'
+    "$FEATURES_SHIPPED" >"$STAGE/share/saiakera/sbom.json" <<'PYEOF'
 import json, sys
 
 meta = json.load(open(sys.argv[1]))
 root_name, root_version, revision = sys.argv[2], sys.argv[3], sys.argv[4]
+shipped_features = sys.argv[5]
 root_id = (meta.get("resolve") or {}).get("root")
 packages = []
 for pkg in meta["packages"]:
@@ -296,7 +357,7 @@ for pkg in meta["packages"]:
 packages.sort(key=lambda p: (p["name"], p["version"]))
 print(json.dumps({
     "schema": "saiakera.sbom.v1",
-    "generated_from": "cargo metadata --locked --format-version 1 (resolved packages, root excluded)",
+    "generated_from": f"cargo metadata --locked --features {shipped_features} --format-version 1 (resolved packages for the shipped feature set, root excluded)",
     "notice": "Generated dependency inventory at packaging time. NOT a signed attestation or SLSA provenance claim; licenses are as declared by each package.",
     "root": {"name": root_name, "version": root_version, "build_revision": revision},
     "package_count": len(packages),
@@ -307,12 +368,18 @@ PYEOF
 python3 - "$STAGE/VERSION.json" "$PKG_NAME" "$PKG_VERSION" \
     "$BUILD_REVISION" "$TARGET" "$SIZE_DEFAULT" "$SIZE_MCP" "$SIZE_STRIPPED" \
     "$STAGE/share/saiakera/academy" "$STAGE/share/saiakera/standard" \
-    "$LINKAGE" "$BINARY_FILE" <<'PYEOF'
+    "$LINKAGE" "$BINARY_FILE" "$SIZE_SHIPPED" "$PROFILE" \
+    "$FEATURES_SHIPPED" <<'PYEOF'
 import json, pathlib, sys
 
 path = sys.argv[1]
 name, version, revision, target = sys.argv[2:6]
 size_default, size_mcp, size_stripped = (int(sys.argv[i]) for i in (6, 7, 8))
+size_shipped = int(sys.argv[13])
+profile = sys.argv[14]
+features = sys.argv[15].split(",")
+assert profile in ("baseline", "physics"), profile
+assert features == (["mcp"] if profile == "baseline" else ["mcp", "rapier-backend"]), features
 
 
 def relative_files(root: pathlib.Path):
@@ -330,13 +397,17 @@ payload = {
     "version": version,
     "build_revision": revision,
     "target": target,
-    "features": ["mcp"],
+    "profile": profile,
+    "optional_profile": profile == "physics",
+    "features": features,
     "binary": "bin/saiakera",
-    "binary_size_bytes": size_mcp,
+    "binary_size_bytes": size_shipped,
     "size_without_mcp_bytes": size_default,
+    "size_mcp_only_bytes": size_mcp,
     "mcp_size_delta_bytes": size_mcp - size_default,
+    "rapier_size_delta_vs_mcp_bytes": size_shipped - size_mcp,
     "stripped_by_packaging": False,
-    "strip_measured_saving_bytes": size_mcp - size_stripped,
+    "strip_measured_saving_bytes": size_shipped - size_stripped,
     "cinematic_academy": "share/saiakera/academy",
     "cinematic_academy_files": academy_files,
     "standard_catalog": "share/saiakera/standard",
@@ -366,6 +437,27 @@ payload = {
         "integrity": "every packaged file, recipe and catalog documents included, is digest-locked by the internal SHA256SUMS",
         "resolution": "recipe resolution to geometry is a library SDK surface (saiakera::procedural, fingerprints per SAI-071); the CLI validates packaged recipe documents through cinematic --catalog-folder",
     },
+    # Optional physics profile (SAI-095): declared in every
+    # archive so neither profile can be mistaken for the other.
+    # The verifier fails on any drift from these exact values.
+    "physics_profile": {
+        "included": profile == "physics",
+        "optional": profile == "physics",
+        "required_by_baseline": False,
+        "shipped_features": features,
+        "backend": "rapier3d 0.36.1 via the crate rapier-backend feature (pure Rust, no FFI; enhanced-determinism enabled, parallel stepping off)",
+        "parry_backend_feature_enabled": False,
+        "parry_note": "rapier3d 0.36.1 stacks on parry3d 0.31.1 internally (one Parry in the lockfile); the crate parry-backend feature is a contact cross-check wrapper the analytic contact/physics seams do not need, so the profile does not enable it",
+        "without_feature_behavior": "without rapier-backend the library physics seams (motion::physics worlds, bake_physics, dynamic transition intervals) fail explicitly with backend_disabled; directed bake, analytic contact, FK/IK and clip evaluation work in every build. The baseline archive therefore needs no physics archive to run any CLI command",
+        "cli_reachability": "no CLI command steps Rapier at this revision (the CLI/lab reference no PhysicsWorld), so this archive's rapier_size_delta_vs_mcp_bytes is the measured compiled-in delta and solver evidence is library tests on the builder (reproducibility_bit_identical, bake replay, stylized_fall), NOT_RUN from the packaged CLI — never quoted as a packaged-CLI physics verdict",
+        "cli_discovery": "capabilities --json, version --json and doctor --json advertise no compiled-in optional backend at this revision (they declare mcp availability only); this VERSION.json block is the packager declaration of the shipped feature set, and the clean-consumer verifier checks the extracted binary overclaims nothing in either profile",
+        "determinism_scope": {
+            "class": "same_platform_bit_identical for bake replay on the same platform/build/config (SAI-088 measured scope, recorded in every bake track header)",
+            "physics_cross_platform_tolerance_m": 0.001,
+            "directed_cross_platform_tolerance_m": 0.0001,
+            "cross_platform_bit_identity": "never claimed; re-resolving elsewhere is compared within the recorded tolerances, reading stored samples is exact",
+        },
+    },
 }
 open(path, "w").write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
 PYEOF
@@ -384,7 +476,20 @@ ARCHIVE="$OUT_ABS/$ROOT_NAME.tar.gz"
 tar --sort=name --numeric-owner --owner=0 --group=0 --mtime="@$MTIME" \
     -cf - -C "$WORK/stage" "$ROOT_NAME" | gzip -n >"$ARCHIVE.tmp"
 mv "$ARCHIVE.tmp" "$ARCHIVE"
-(cd "$OUT_ABS" && sha256sum "$ROOT_NAME.tar.gz" >SHA256SUMS)
+# External SHA256SUMS covers whichever of this version/target's
+# two profile archives are present in --out (SAI-095: packaging
+# baseline then physics into one directory yields both hashes;
+# stale archives of other versions are never swept in).
+(
+    cd "$OUT_ABS" || exit 1
+    : >SHA256SUMS
+    for candidate in "saiakera-$PKG_VERSION-$TARGET.tar.gz" \
+        "saiakera-$PKG_VERSION-$TARGET-physics.tar.gz"; do
+        if [ -f "$candidate" ]; then
+            sha256sum "$candidate" >>SHA256SUMS
+        fi
+    done
+)
 
 echo "archive: $ARCHIVE"
 echo "archive_size_bytes: $(stat -c %s "$ARCHIVE")"

@@ -8,22 +8,29 @@ archive; `saiakera help` always wins over both.
 Archive layout (exact allowlist):
 
 ```text
-saiakera-<version>-<target>/
-  bin/saiakera                     the binary (built --features mcp)
+saiakera-<version>-<target>/            baseline archive
+saiakera-<version>-<target>-physics/    optional physics archive (section 5)
+  bin/saiakera                     the binary (baseline: --features mcp;
+                                   physics: --features mcp,rapier-backend)
   LICENSE-MIT, LICENSE-APACHE
   SHA256SUMS                       hashes of every file above/below
-  VERSION.json                     name/version/build_revision/target/features,
-                                   measured binary linkage, GPU-companion and
-                                   recipe-pack declarations (see section 5)
+  VERSION.json                     name/version/build_revision/target/profile/
+                                   features, measured binary linkage,
+                                   GPU-companion, recipe-pack and
+                                   physics-profile declarations (section 5)
   docs/MANUAL.es.md, docs/QUICKSTART.md
   share/saiakera/examples/         puerto.json, near.json, two-views.json
   share/saiakera/schema.json       output of `saiakera schema`
   share/saiakera/sbom.json         dependency inventory (see Limits)
-  share/saiakera/academy/**        embedded cinematic course (111 files;
+  share/saiakera/academy/**        embedded cinematic course (143 files;
                                    re-exportable with `cinematic --academy`)
   share/saiakera/standard/**       standard recipe/catalog documents
                                    (32 files; section 5)
 ```
+
+Both archives carry the same layout and the same CLI/MCP surface.
+Pick ONE profile per install directory (section 5 explains the
+difference); the baseline never needs the physics archive.
 
 The musl archive (`...-x86_64-unknown-linux-musl.tar.gz`) carries a
 statically linked binary: it needs no matching consumer libc.
@@ -106,6 +113,13 @@ prove the installed bytes are the old ones:
 cd "$HOME/.local/saiakera" && sha256sum -c SHA256SUMS
 ```
 
+Rollback is per profile: re-extracting the older archive of the
+SAME profile restores that profile's exact bytes. Switching
+profiles (for example physics → baseline) is the same operation
+with the other profile's archive — there is no mixed install;
+every file in the prefix always comes from the last archive you
+extracted, and `sha256sum -c SHA256SUMS` proves which one it was.
+
 Uninstall — remove the install directory and your `PATH` line:
 
 ```sh
@@ -136,6 +150,47 @@ the same boundary. Standard documents under
 `standard/{characters,vehicles,environments,actions}/` are SDK
 documents too: they ship as data files (parse- and digest-checked
 at packaging time), not as catalog-folder kind documents.
+
+### Optional physics profile archive
+
+Alongside the baseline archive (`...-<target>.tar.gz`, built
+`--features mcp`, `profile: "baseline"` in `VERSION.json`) there
+is an optional physics archive (`...-<target>-physics.tar.gz`,
+built `--features mcp,rapier-backend`,
+`profile: "physics"`). It has the same layout, licenses,
+academy and standard trees, CLI commands and MCP tools; only
+the binary's compiled-in feature set differs, and
+`VERSION.json`'s `physics_profile` block says exactly which
+profile you downloaded (`included: true/false`,
+`required_by_baseline: false`).
+
+Choose the baseline unless you build Rust SDK consumers against
+the physics seams: no CLI command steps the Rapier solver at
+this revision, so the packaged physics binary behaves — command
+for command — like the baseline (its measured size delta over
+the baseline binary is recorded as
+`rapier_size_delta_vs_mcp_bytes` in `VERSION.json`). Physics
+stepping itself is a library surface
+(`saiakera::motion::physics`, bake and dynamic transitions):
+without the `rapier-backend` feature those seams fail
+explicitly with `backend_disabled`, while directed bake,
+analytic contact and FK/IK work in every build. The crate's
+`parry-backend` cross-check feature is not enabled in either
+profile (Rapier already stacks on Parry internally).
+
+Discovery honesty: `saiakera version --json`,
+`saiakera capabilities --json` and `saiakera doctor --json`
+advertise MCP availability but NO compiled-in physics backend
+in either profile — check `VERSION.json` (`profile`,
+`features`, `physics_profile`), not capability output, to tell
+which archive you installed. Determinism scope (also recorded
+in `VERSION.json`): bake replay is bit-identical on the same
+platform/build (`same_platform_bit_identical`); across
+platforms compare physics trajectories within 1e-3 m and
+directed motion within 1e-4 m — cross-platform bit-identity is
+never claimed. Install one profile per directory (section 2);
+update/rollback/uninstall work exactly as in section 4, per
+profile archive.
 
 Rendering on a GPU is optional and separate. This archive never
 includes a GPU binary. The Bevy adapter lives in its own package

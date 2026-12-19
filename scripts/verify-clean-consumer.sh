@@ -33,12 +33,30 @@
 #   no_cargo_in_consumer_env, internal_sha256sums, layout_allowlist,
 #   help, version, static_linkage, doctor, schema_equality,
 #   init_inspect_plan, puerto_regression (diagnose F72), lab, demo,
-#   guide_ffmpeg, capabilities_cinematic, cinematic_academy_export,
+#   guide_ffmpeg, capabilities_cinematic, capability_discovery_honesty,
+#   cinematic_academy_export,
 #   cinematic_smoke, cinematic_catalog_folder,
 #   procedural_standard_catalog, gpu_companion_declaration,
-#   director_view_lab, mcp_handshake,
+#   physics_profile_declaration, director_view_lab,
+#   articulated_fixture_smoke, determinism_rerun, mcp_handshake,
 #   update_reinstall_preserves_projects, uninstall_preserves_projects,
 #   rollback_restores_bytes
+# SAI-095 adds the last four physics/articulated guarantees:
+# physics_profile_declaration pins VERSION.json's profile block
+# (baseline features [mcp] vs optional physics [mcp,
+# rapier-backend], parry-backend off, determinism scope);
+# capability_discovery_honesty proves the extracted binary's
+# version/capabilities/doctor JSON advertise NO compiled-in
+# optional backend in either profile (the VERSION.json block is
+# the declaration; the binary must not overclaim); the
+# articulated smoke runs the SAI-094 bullet freeze/orbit frame
+# mapping and Director sheet from packaged bytes (the fall bake
+# itself is library-only and stays builder-test evidence);
+# determinism_rerun replays the Director sheet twice and
+# requires byte-identical HTML + JSON stdout, the rerun scope
+# the product guarantees (bake SamePlatformBitIdentical replay
+# is builder-test evidence; cross-platform bit-identity is
+# never claimed).
 # The exact allowlist is the 12 SAI-054 base files plus every path
 # VERSION.json declares under cinematic_academy_files and
 # standard_files; any other extracted file fails the layout check.
@@ -245,8 +263,8 @@ sim "$WORK" --version >"$WORK/version.txt" 2>&1
 rc_plain=$?
 sim "$WORK" version --json >"$WORK/version.json" 2>"$WORK/version.err"
 rc_json=$?
-VERSION_DETAIL=$(python3 - "$WORK/version.json" "$INSTALL/VERSION.json" "$rc_plain" "$rc_json" <<'PYEOF' 2>/dev/null || echo PARSE_ERROR
-import json, sys
+VERSION_DETAIL=$(python3 - "$WORK/version.json" "$INSTALL/VERSION.json" "$rc_plain" "$rc_json" "$BIN" <<'PYEOF' 2>/dev/null || echo PARSE_ERROR
+import json, os, sys
 rc_plain, rc_json = sys.argv[3], sys.argv[4]
 if rc_plain != "0" or rc_json != "0":
     sys.exit(f"exit codes plain={rc_plain} json={rc_json}")
@@ -257,11 +275,21 @@ assert rev == "unknown" or (7 <= len(rev) <= 40 and all(c in "0123456789abcdef" 
 release = json.load(open(sys.argv[2]))
 for key in ("name", "version", "build_revision"):
     assert release[key] == value[key], (key, release[key], value[key])
-assert release["features"] == ["mcp"], release["features"]
+# SAI-095: the shipped feature set is profile-exact — baseline
+# is [mcp] only; the optional physics archive is
+# [mcp, rapier-backend]. Anything else (including a baseline
+# silently carrying rapier) fails here.
+profile = release.get("profile")
+expected_features = {"baseline": ["mcp"], "physics": ["mcp", "rapier-backend"]}.get(profile)
+assert expected_features is not None, f"unknown profile {profile!r}"
+assert release["features"] == expected_features, (profile, release["features"])
+assert release.get("optional_profile") is (profile == "physics"), release.get("optional_profile")
+assert release["binary_size_bytes"] == os.path.getsize(sys.argv[5]), (
+    release["binary_size_bytes"], os.path.getsize(sys.argv[5]))
 assert release["schema"] == "saiakera.release.v1", release["schema"]
 assert release["cinematic_academy"] == "share/saiakera/academy", release.get("cinematic_academy")
 assert release["standard_catalog"] == "share/saiakera/standard", release.get("standard_catalog")
-print(f"version={value['version']} build_revision={rev} target={release['target']} academy_files={len(release['cinematic_academy_files'])} standard_files={len(release['standard_files'])}")
+print(f"version={value['version']} build_revision={rev} target={release['target']} profile={profile} features={release['features']} binary_bytes={release['binary_size_bytes']} academy_files={len(release['cinematic_academy_files'])} standard_files={len(release['standard_files'])}")
 PYEOF
 )
 if [ "$VERSION_DETAIL" != "PARSE_ERROR" ]; then
@@ -483,6 +511,46 @@ else
     record_fail capabilities_cinematic "capabilities --json missing cinematic ops / MCP registry or revision mismatch"
 fi
 
+# --- capability-discovery honesty (SAI-095) -----------------------
+# Real discovery from the extracted binary, recorded exactly:
+# `version --json` carries {name,version,build_revision} only (no
+# features), `capabilities --json` declares mcp availability +
+# the 13 tools, `doctor --json` declares mcp_feature_enabled —
+# and NONE of the three advertises a compiled-in physics/parry
+# backend in EITHER profile at this revision. That absence is
+# the honest state (physics presence is declared by the
+# packager in VERSION.json's physics_profile block, checked by
+# physics_profile_declaration below); this guarantee PASSes
+# precisely when the binary overclaims nothing — a future
+# engine change that advertises backends must update this
+# check deliberately, never drift into it.
+HONESTY_DETAIL=$(python3 - "$WORK/version.json" "$WORK/capabilities.json" "$WORK/doctor.json" "$INSTALL/VERSION.json" <<'PYEOF' 2>"$WORK/discovery-honesty.err" || echo PARSE_ERROR
+import json, sys
+
+version = json.load(open(sys.argv[1]))
+caps = json.load(open(sys.argv[2]))
+doctor = json.load(open(sys.argv[3]))
+release = json.load(open(sys.argv[4]))
+assert set(version) == {"schema", "name", "version", "build_revision"}, sorted(version)
+assert set(caps) == {"schema", "name", "version", "build_revision",
+                     "commands", "cinematic", "limits", "mcp"}, sorted(caps)
+assert caps["mcp"]["available"] is True and len(caps["mcp"]["tools"]) == 13, caps["mcp"]
+assert doctor["mcp_feature_enabled"] is True, doctor.get("mcp_feature_enabled")
+for label, doc in (("version", version), ("capabilities", caps), ("doctor", doctor)):
+    text = json.dumps(doc).lower()
+    assert "rapier" not in text and "parry" not in text, f"{label} advertises a physics backend: overclaim"
+profile = release.get("profile")
+print(f"profile={profile} version_keys=4(no features) capabilities.mcp.available=true tools=13 "
+      f"doctor.mcp_feature_enabled=true; no rapier/parry advertisement in any discovery document "
+      f"(VERSION.json physics_profile.included={release.get('physics_profile', {}).get('included')})")
+PYEOF
+)
+if [ "$HONESTY_DETAIL" != "PARSE_ERROR" ]; then
+    record capability_discovery_honesty PASS "$HONESTY_DETAIL"
+else
+    record_fail capability_discovery_honesty "binary discovery overclaims or changed shape (version/capabilities/doctor): $(tail -n 1 "$WORK/discovery-honesty.err" 2>/dev/null)"
+fi
+
 # --- cinematic academy: binary export == packaged academy ---------
 rm -rf "$WORK/academy-export"
 sim "$WORK" cinematic --academy "$WORK/academy-export" >"$WORK/academy-export.json" 2>"$WORK/academy-export.err"
@@ -508,12 +576,13 @@ assert exported == shipped, (
     f"missing={sorted(set(shipped) - set(exported))} "
     f"byte-differing={[k for k in exported.keys() & shipped.keys() if exported[k] != shipped[k]]}"
 )
-# SAI-084 count pin: the embedded export at this requalification
-# carries 111 files (SAI-083 procedural + harbor trees included).
+# SAI-095 count pin: the embedded export at this requalification
+# carries 143 files (SAI-083 procedural + harbor trees plus the
+# 32-file SAI-094 articulated-motion module; 111 at SAI-084).
 # A different count is a distribution change that needs its own
 # requalification, not a silent pass (same discipline as the
 # 13-tool MCP pin below).
-assert len(shipped) == 111, f"academy export count {len(shipped)} != 111 pinned at SAI-084"
+assert len(shipped) == 143, f"academy export count {len(shipped)} != 143 pinned at SAI-095"
 print(f"academy export byte-identical to packaged copy ({len(shipped)} files)")
 PYEOF
 )
@@ -862,6 +931,54 @@ else
     record_fail gpu_companion_declaration "VERSION.json GPU declaration missing/overstated or extra binary bundled: $(tail -n 1 "$WORK/gpu-companion.err" 2>/dev/null)"
 fi
 
+# --- physics profile declaration (SAI-095) ------------------------
+# VERSION.json must distinguish the two profiles exactly:
+# baseline ships [mcp] with physics included=false; the
+# optional physics archive ships [mcp, rapier-backend] with
+# included=true. parry-backend stays off in both (cross-check
+# wrapper; rapier3d stacks on parry3d internally), the baseline
+# never requires the physics archive, and the determinism
+# scope is the recorded one — same-platform bit-identical bake
+# replay, 1e-3 m physics / 1e-4 m directed cross-platform
+# tolerances, cross-platform bit-identity never claimed.
+PHYSICS_DETAIL=$(python3 - "$INSTALL/VERSION.json" <<'PYEOF' 2>"$WORK/physics-profile.err" || echo PARSE_ERROR
+import json, pathlib, sys
+
+release = json.load(open(sys.argv[1]))
+profile = release.get("profile")
+phys = release.get("physics_profile") or {}
+expected = {"baseline": ["mcp"], "physics": ["mcp", "rapier-backend"]}.get(profile)
+assert expected is not None, f"unknown profile {profile!r}"
+assert release.get("features") == expected, (profile, release.get("features"))
+assert phys.get("shipped_features") == expected, phys
+assert phys.get("included") is (profile == "physics"), phys
+assert phys.get("optional") is (profile == "physics"), phys
+assert phys.get("required_by_baseline") is False, phys
+assert phys.get("parry_backend_feature_enabled") is False, phys
+assert "rapier3d 0.36.1" in (phys.get("backend") or ""), phys.get("backend")
+assert "backend_disabled" in (phys.get("without_feature_behavior") or ""), phys
+assert "NOT_RUN" in (phys.get("cli_reachability") or ""), phys
+scope = phys.get("determinism_scope") or {}
+assert "same_platform_bit_identical" in (scope.get("class") or ""), scope
+assert scope.get("physics_cross_platform_tolerance_m") == 0.001, scope
+assert scope.get("directed_cross_platform_tolerance_m") == 0.0001, scope
+assert "never claimed" in (scope.get("cross_platform_bit_identity") or ""), scope
+assert release["rapier_size_delta_vs_mcp_bytes"] == (
+    release["binary_size_bytes"] - release["size_mcp_only_bytes"])
+if profile == "baseline":
+    assert release["rapier_size_delta_vs_mcp_bytes"] == 0, release["rapier_size_delta_vs_mcp_bytes"]
+print(f"profile={profile} features={expected} physics.included={phys['included']} "
+      f"parry_backend_feature=false required_by_baseline=false "
+      f"rapier_delta_vs_mcp={release['rapier_size_delta_vs_mcp_bytes']}B "
+      f"determinism=same_platform_bit_identical tol=1e-3/1e-4 never-cross-platform")
+PYEOF
+)
+if [ "$PHYSICS_DETAIL" != "PARSE_ERROR" ]; then
+    record physics_profile_declaration PASS "$PHYSICS_DETAIL"
+else
+    record_fail physics_profile_declaration "VERSION.json physics profile declaration missing/overstated: $(tail -n 1 "$WORK/physics-profile.err" 2>/dev/null)"
+fi
+
 # --- Director View (lab) over a packaged academy scene ------------
 # lab takes a single-scene document (the compiled cinematic
 # rehearsal ensemble is a modules/rehearsal input, not a lab
@@ -886,6 +1003,104 @@ if [ -f "$DLAB_INPUT" ]; then
     fi
 else
     record_fail director_view_lab "packaged academy lesson-01 scene missing at $DLAB_INPUT"
+fi
+
+# --- articulated-motion fixture from packaged bytes (SAI-095) -----
+# The CLI-real half of SAI-094 step 05 (freeze/orbit) runs from
+# the packaged academy: frame probes must map montage
+# 59->59, 60->60, 95->60 (frozen), 119->83, and the Director
+# sheet must report the mapped world clock (max-exclusive 84)
+# while honestly staying not_run on motion diagnostics (the
+# CLI director has no motion producer; SAI-092). The fall
+# fixture (step 04) is library-only: here it is parse-checked
+# as packaged data; its bake equality is builder-test evidence
+# (tests/sai094_academy.rs via g2), never claimed from the CLI.
+ARTIC_DETAIL=$(python3 - "$BIN" "$INSTALL/share/saiakera/academy/docs/examples/action-cinema" "$WORK" <<'PYEOF' 2>"$WORK/articulated.err" || echo PARSE_ERROR
+import json, pathlib, subprocess, sys
+
+binary = sys.argv[1]
+ac = pathlib.Path(sys.argv[2])
+work = pathlib.Path(sys.argv[3])
+out = work / "cinematic"
+env = {"PATH": "/usr/bin:/bin", "HOME": str(work / "home"),
+       "LANG": "C.UTF-8", "TMPDIR": str(work / ".tmp")}
+artic = ac / "articulated-motion"
+fall = artic / "04-fall/fall-clip.json"
+bullet = artic / "05-freeze-orbit/bullet.json"
+film = artic / "05-freeze-orbit/bullet-film.json"
+for path in (fall, bullet, film):
+    assert path.is_file(), f"packaged articulated fixture missing: {path}"
+json.loads(fall.read_bytes())  # library fixture ships as parseable data
+
+def run(args, expect=0):
+    proc = subprocess.run([binary, *args], capture_output=True, text=True,
+                          cwd=work, env=env, timeout=300)
+    assert proc.returncode == expect, (args, proc.returncode, proc.stderr[:300])
+    return proc
+
+mapped = []
+for montage in (59, 60, 95, 119):
+    data = json.loads(run(["frame", str(film), str(montage)]).stdout)
+    mapped.append(data["world_frame"])
+assert mapped == [59, 60, 60, 83], mapped
+dest = out / "articulated-director.html"
+dest.unlink(missing_ok=True)
+report = json.loads(run(["lab", "--director", str(film), str(dest)]).stdout)
+assert dest.is_file() and dest.stat().st_size > 0, "director sheet not written"
+diag = report["motion_diagnostics"]
+assert diag["status"] == "not_run", diag
+assert "no_motion_producer_supplied" in diag["notes"], diag
+assert diag["clocks"]["montage_frames"] == 120, diag["clocks"]
+assert diag["clocks"]["world_frame_max_exclusive"] == 84, diag["clocks"]
+print("bullet frame mapping 59->59 60->60 95->60(frozen) 119->83; "
+      "director clocks montage=120 world_max_exclusive=84; "
+      "motion_diagnostics=not_run(no_motion_producer_supplied); fall-clip.json parses as packaged data")
+PYEOF
+)
+if [ "$ARTIC_DETAIL" != "PARSE_ERROR" ]; then
+    record articulated_fixture_smoke PASS "$ARTIC_DETAIL"
+else
+    record_fail articulated_fixture_smoke "articulated bullet/fall fixture from packaged bytes failed: $(tail -n 1 "$WORK/articulated.err" 2>/dev/null)"
+fi
+
+# --- determinism rerun: Director sheet byte-identity (SAI-095) ----
+# The rerun scope the product guarantees, exercised across two
+# processes in the clean env: same inputs -> byte-identical
+# HTML sheet and JSON stdout (the SAI-092 in-process guarantee
+# sai092_motion_sheet_determinism_byte_identical, replayed here
+# from packaged bytes). Bake replay bit-identity is the
+# library SamePlatformBitIdentical class (builder tests);
+# cross-platform bit-identity is never claimed.
+RERUN_DETAIL=$(python3 - "$BIN" "$INSTALL/share/saiakera/academy/docs/examples/action-cinema" "$WORK" <<'PYEOF' 2>"$WORK/determinism-rerun.err" || echo PARSE_ERROR
+import pathlib, subprocess, sys
+
+binary = sys.argv[1]
+ac = pathlib.Path(sys.argv[2])
+work = pathlib.Path(sys.argv[3])
+out = work / "cinematic"
+env = {"PATH": "/usr/bin:/bin", "HOME": str(work / "home"),
+       "LANG": "C.UTF-8", "TMPDIR": str(work / ".tmp")}
+film = ac / "articulated-motion/05-freeze-orbit/bullet-film.json"
+
+def director(name):
+    dest = out / name
+    dest.unlink(missing_ok=True)
+    proc = subprocess.run([binary, "lab", "--director", str(film), str(dest)],
+                          capture_output=True, cwd=work, env=env, timeout=300)
+    assert proc.returncode == 0, (proc.returncode, proc.stderr[:300])
+    return dest.read_bytes(), proc.stdout
+
+html_a, json_a = director("rerun-director-a.html")
+html_b, json_b = director("rerun-director-b.html")
+assert html_a == html_b, "director HTML differs between reruns"
+assert json_a == json_b, "director JSON stdout differs between reruns"
+print(f"director rerun byte-identical: html={len(html_a)}B json_stdout={len(json_a)}B (2 processes, clean env)")
+PYEOF
+)
+if [ "$RERUN_DETAIL" != "PARSE_ERROR" ]; then
+    record determinism_rerun PASS "$RERUN_DETAIL"
+else
+    record_fail determinism_rerun "Director sheet rerun not byte-identical: $(tail -n 1 "$WORK/determinism-rerun.err" 2>/dev/null)"
 fi
 
 # --- MCP handshake over stdio with the packaged binary ------------

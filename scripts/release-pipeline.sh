@@ -22,6 +22,16 @@
 #   SAIAKERA_ROLLBACK_ARCHIVE=/path/older.tar.gz ./scripts/release-pipeline.sh run
 #       # SAI-084: supply an older candidate so the certified run
 #       # exercises rollback_restores_bytes instead of NOT_RUN
+#   SAIAKERA_PROFILE=baseline|physics|both ./scripts/release-pipeline.sh run
+#       # SAI-095: package/verify the locked CPU baseline, the
+#       # optional physics profile (--features mcp,rapier-backend),
+#       # or both archives into dist/release (default: baseline,
+#       # preserving the pre-SAI-095 single-archive behaviour)
+#   SAIAKERA_PHYSICS_ROLLBACK_ARCHIVE=/path/older-physics.tar.gz \
+#       ./scripts/release-pipeline.sh run
+#       # SAI-095: older physics-profile candidate paired with the
+#       # physics archive in the verify loop (unset = that
+#       # archive's rollback_restores_bytes is declared NOT_RUN)
 #
 # This wrapper only resolves the real PipelineK binary, prints its
 # identity, and pins the durable journal + control root to a state
@@ -72,10 +82,16 @@ echo "pipeline_db: $STATE/run.sqlite"
 echo "pipeline_control_root: $STATE/control"
 echo "pipeline_mode: $MODE"
 echo "pipeline_target: ${SAIAKERA_TARGET:-host-default}"
+echo "pipeline_profile: ${SAIAKERA_PROFILE:-baseline}"
 if [ -n "${SAIAKERA_ROLLBACK_ARCHIVE:-}" ]; then
     echo "pipeline_rollback_archive: $SAIAKERA_ROLLBACK_ARCHIVE"
 else
-    echo "pipeline_rollback_archive: unset (rollback_restores_bytes will be NOT_RUN)"
+    echo "pipeline_rollback_archive: unset (baseline rollback_restores_bytes will be NOT_RUN)"
+fi
+if [ -n "${SAIAKERA_PHYSICS_ROLLBACK_ARCHIVE:-}" ]; then
+    echo "pipeline_physics_rollback_archive: $SAIAKERA_PHYSICS_ROLLBACK_ARCHIVE"
+else
+    echo "pipeline_physics_rollback_archive: unset (physics rollback_restores_bytes will be NOT_RUN)"
 fi
 if [ "$MODE" = certification ]; then
     SAIAKERA_CERT_EVIDENCE=${SAIAKERA_CERT_EVIDENCE:-$STATE/certification}

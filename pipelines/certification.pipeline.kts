@@ -4,6 +4,16 @@
 // tracker, no GitHub Actions workflow and no publish stage. Publishing
 // stays with pipelines/release.pipeline.kts behind its own gate.
 //
+// SAI-095 note: this pipeline is unchanged. Its g2 stage runs the
+// default-feature test suite, so the optional rapier-backend
+// library tests (physics reproducibility, bake replay,
+// stylized_fall) are NOT certification-pipeline stages; their
+// builder evidence for the physics profile is recorded in
+// docs/DISTRIBUTION.md with exact commands, and the packaged
+// physics archive is certified by the release pipeline's
+// clean-consumer stage. No physics claim is laundered through
+// this pipeline's default-feature PASS.
+//
 // Reuse map (existing mechanisms, called as-is):
 //   academy          -> scripts/verify-cinematic-academy.sh: targeted
 //                       --lib filters, native CLI, clean export, every
