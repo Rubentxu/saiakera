@@ -18,15 +18,54 @@
 //! rotation now propagates to its children, while a document
 //! declaring neither field resolves exactly as v1 did. There is
 //! still no rigid-body engine or skeletal animation here.
+//!
+//! ## Subject identity (SAI-108)
+//!
+//! One vocabulary for "subject" across validation, the preview
+//! renderer and the planner evidence layer (SAI-077):
+//!
+//! | Term | Meaning | Declared by |
+//! |---|---|---|
+//! | Actor / character | Narrative identity (SAI-070 `actor`) | `Instance.actor`, defaulting to the instance id |
+//! | Instance / part | Renderable piece (`Instance.id`, `Instance.part`) | `Instance.id` |
+//! | Declared subject | `Assembly.subject`: actor identity, or a legacy instance id naming that instance's actor | `Assembly.subject` |
+//! | Measured subject | Union of every part of the resolved actor (SAI-091 mask-collapse semantics) | [`draw_with`] / [`transforms::measure_group`] |
+//!
+//! Resolution ([`resolve_subject`]) is deterministic: parts
+//! whose actor equals the declared subject win first; otherwise
+//! a declared instance id expands to the union of its actor's
+//! parts. A single-part actor therefore measures exactly its
+//! one legacy instance — byte-identical verdicts for v1 scenes
+//! — while a multi-part character (a procedural humanoid's
+//! pelvis, torso, limbs, …) is measured as a whole, so its own
+//! parts can never occlude it in its own verdict. Parts of the
+//! same actor are never reported as occluders of the subject.
+//! Per-instance measurement stays available explicitly through
+//! [`draw_with_instance`] for callers that mean one renderable
+//! part, and the camera `target_actor` keeps its point-anchor
+//! reading: an instance id anchors at that instance, an actor
+//! identity anchors at its first part
+//! ([`transforms::actor_world`]).
+//!
+//! The epistemology chain is preserved end to end and never
+//! short-circuited: Declared (`Assembly.subject`) ->
+//! Resolved ([`resolve_subject`], admission in
+//! [`Assembly::validate`]) -> Observed (pixels hit in
+//! [`draw_with`]) -> Measured ([`Measurement`], provenance
+//! `Measured`) -> Evaluated (SAI-077 verdicts in
+//! `crate::planner::evidence`, which judge observations and
+//! report `Pass`/`Fail`/`Unknown`/`Inapplicable`). Declaring
+//! or resolving a subject proves no render, and a measurement
+//! is not an approval.
 use crate::geometry::Radian;
-use crate::planner::Diagnostic;
+use crate::planner::{Diagnostic, Provenance};
 use crate::render::{Appearance, AppearanceView, grade, simplified_water};
 use crate::scene::{H, Meter, W};
 use glam::{Vec3, vec3};
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 use std::fs;
@@ -481,8 +520,11 @@ pub struct Camera {
     /// Point the camera looks at, in meters. Point target: it rules if no
     /// `target_actor` is declared.
     pub target: [f32; 3],
-    /// Target actor: instance whose world position is the target.
-    /// It prevails over `target` when declared.
+    /// Target actor: point anchor of the camera. An instance id
+    /// anchors at that instance (the legacy reading); an actor
+    /// identity with no such instance anchors at the actor's
+    /// first part ([`transforms::actor_world`]). It prevails
+    /// over `target` when declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_actor: Option<String>,
     /// Vertical field of view in degrees.
@@ -719,7 +761,11 @@ pub struct Assembly {
     pub road: Road,
     /// Preview camera.
     pub camera: Camera,
-    /// Instance measured by the preview.
+    /// Declared subject measured by the preview (SAI-108): an
+    /// actor identity, or a legacy instance id naming that
+    /// instance's actor. Measurement unions every part of the
+    /// resolved actor; a single-part actor measures exactly
+    /// that instance, as v1 did. See [`resolve_subject`].
     pub subject: String,
     /// Instances of the scene, in declaration order.
     pub instances: Vec<Instance>,
@@ -931,10 +977,21 @@ impl Assembly {
             .map(|inst| inst.parent.as_deref())
             .collect();
         transforms::check_hierarchy_depth(&ids, &parents)?;
-        if !ids.contains_key(self.subject.as_str()) {
+        // Declared subject (SAI-108): an instance id or an actor
+        // identity (the effective actor of some instance) names
+        // a resolvable subject; anything else could never be
+        // observed and is rejected here instead of judging later.
+        let subject_known = self.instances.iter().any(|inst| {
+            inst.id == self.subject
+                || transforms::effective_actor(&inst.id, inst.actor.as_deref()) == self.subject
+        });
+        if !subject_known {
             return Err(SceneError::with_path(
                 UNKNOWN_INSTANCE,
-                format!("The scene does not declare the subject {}", self.subject),
+                format!(
+                    "The scene does not declare the subject {} as an instance or actor",
+                    self.subject
+                ),
                 "subject",
             ));
         }
@@ -947,7 +1004,14 @@ impl Assembly {
                     "camera.target_actor",
                 ));
             }
-            if !ids.contains_key(actor.as_str()) {
+            // Point anchor (SAI-108): an instance id anchors at
+            // that instance; an actor identity anchors at its
+            // first part. Either reading must resolve.
+            let target_known = ids.contains_key(actor.as_str())
+                || self.instances.iter().any(|inst| {
+                    transforms::effective_actor(&inst.id, inst.actor.as_deref()) == *actor
+                });
+            if !target_known {
                 return Err(SceneError::with_path(
                     UNKNOWN_INSTANCE,
                     format!("The scene does not declare the target actor {actor}"),
@@ -1519,12 +1583,17 @@ fn smooth(u: f32) -> f32 {
 
 /// Resolved camera target: declared actor or point (SAI-013).
 ///
-/// A missing actor is signaled before certifying, with its path.
+/// Point-anchor reading (SAI-108): an instance id anchors at
+/// that instance exactly as v1 did; an actor identity with no
+/// instance of that id anchors at the actor's first part
+/// ([`transforms::actor_world`]). A missing anchor is signaled
+/// before certifying, with its path.
 pub fn resolve_target(camera: &Camera, resolved: &[Resolved]) -> Result<Vec3, SceneError> {
     match &camera.target_actor {
         Some(actor) => resolved
             .iter()
             .find(|r| &r.id == actor)
+            .or_else(|| transforms::actor_world(resolved, actor))
             .map(|r| r.world)
             .ok_or_else(|| {
                 SceneError::with_path(
@@ -1822,20 +1891,92 @@ fn better(actual: Option<(f32, usize)>, t: f32, i: usize, ids: &[String]) -> Opt
     }
 }
 
-/// Measurement of the subject in the preview.
+/// Declared subject resolved to its actor parts (SAI-108):
+/// the `Resolved` step of the epistemology chain (see the
+/// module docs). Resolving declares which renderable parts a
+/// measurement will union; it proves nothing about visibility.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubjectResolution {
+    /// Declared subject, as written (`Assembly.subject`).
+    pub declared: String,
+    /// Semantic actor measured: every part listed carries it.
+    pub actor: String,
+    /// Whether the measure unions several parts, so it differs
+    /// from measuring a single instance. A one-part actor —
+    /// every legacy scene — is `false` and measures exactly
+    /// that instance.
+    pub actor_level: bool,
+    /// Instance identifiers of the actor's parts, in
+    /// resolution order.
+    pub parts: Vec<String>,
+}
+
+/// Indices of the resolved parts a declared subject measures.
+///
+/// An exact actor match wins; otherwise a declared instance
+/// expands to every part of its actor. `None`-equivalent
+/// (empty) when neither matches — the draw then observes no
+/// subject, exactly as an unknown instance did in v1.
+fn subject_part_indices(resolved: &[Resolved], subject: &str) -> Vec<usize> {
+    let actor_parts: Vec<usize> = resolved
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.actor == subject)
+        .map(|(i, _)| i)
+        .collect();
+    if !actor_parts.is_empty() {
+        return actor_parts;
+    }
+    resolved
+        .iter()
+        .position(|r| r.id == subject)
+        .map(|index| {
+            let actor = &resolved[index].actor;
+            resolved
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| &r.actor == actor)
+                .map(|(i, _)| i)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Resolves a declared subject to the actor parts it measures
+/// (SAI-108): actor identity first, then a legacy instance id
+/// expanding to its actor. `None` when the subject names no
+/// instance and no actor of the resolved scene.
+pub fn resolve_subject(resolved: &[Resolved], subject: &str) -> Option<SubjectResolution> {
+    let indices = subject_part_indices(resolved, subject);
+    if indices.is_empty() {
+        return None;
+    }
+    Some(SubjectResolution {
+        declared: subject.to_string(),
+        actor: resolved[indices[0]].actor.clone(),
+        actor_level: indices.len() > 1,
+        parts: indices.iter().map(|&i| resolved[i].id.clone()).collect(),
+    })
+}
+
+/// Measurement of the subject in the preview: the union of the
+/// resolved actor's parts (SAI-108), counted once per pixel.
+/// `subject` keeps the declared string; `occluded_by` names a
+/// covering *instance* outside the subject actor — a sibling
+/// part can never cover its own actor's measure.
 #[derive(Clone, Debug, Serialize)]
 pub struct Measurement {
-    /// Measured instance.
+    /// Declared subject measured, as written.
     pub subject: String,
     /// Geometric state of the subject in view.
     pub diagnostic: Diagnostic,
-    /// Subject pixels inside the view.
+    /// Subject pixels inside the view (union of parts).
     pub isolated_px: u32,
     /// Subject pixels that are seen.
     pub visible_px: u32,
     /// Subject pixels that stay covered.
     pub occluded_px: u32,
-    /// Whether the subject touches the view edge.
+    /// Whether any subject pixel touches the view edge.
     pub clipped: bool,
     /// Instance covering the subject, if any covers it.
     pub occluded_by: Option<String>,
@@ -1843,6 +1984,13 @@ pub struct Measurement {
     pub depth_cm: Option<u32>,
     /// Whether the subject is seen whole and uncropped.
     pub passed: bool,
+}
+impl Measurement {
+    /// A measurement is measured evidence: pixels were observed
+    /// and counted; no SAI-077 verdict has judged them yet.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::Measured
+    }
 }
 
 /// Legibility of the lenses in the preview (SAI-016 AC2): how much the
@@ -1890,7 +2038,37 @@ pub fn draw(
     (image, measure)
 }
 
+/// Draws the preview with no appearance effects, measuring one
+/// exact instance (SAI-108 compatibility path): sibling parts
+/// of its actor count as occluders. [`draw`] is the actor-level
+/// reading used for `Assembly.subject`.
+pub fn draw_instance(
+    resolved: &[Resolved],
+    camera: &ResolvedCamera,
+    road: &Road,
+    instance: &str,
+) -> (Vec<u8>, Measurement) {
+    let (image, measure, _) = draw_with_instance(
+        resolved,
+        camera,
+        road,
+        instance,
+        &Appearance::no_effects(),
+        false,
+    );
+    (image, measure)
+}
+
 /// Draws the preview with an appearance and measures the subject.
+///
+/// The declared subject resolves through [`resolve_subject`]
+/// (SAI-108): an actor identity, or a legacy instance id naming
+/// its actor, measures the union of the actor's parts — the
+/// same mask-collapse semantics as
+/// [`transforms::measure_group`]. A single-part actor therefore
+/// produces exactly the v1 measurement. Parts of the subject
+/// actor never occlude it; `occluded_by` names only covering
+/// instances outside the actor.
 ///
 /// Geometry is traversed once and appearance only recolors the result
 /// (render::grade, simplified water and sphere amber), so coverage,
@@ -1905,7 +2083,51 @@ pub fn draw_with(
     ap: &Appearance,
     legibility_mark: bool,
 ) -> (Vec<u8>, Measurement, Legibility) {
-    let subject_index = resolved.iter().position(|r| r.id == subject);
+    let parts = subject_part_indices(resolved, subject);
+    draw_with_parts(resolved, camera, road, subject, &parts, ap, legibility_mark)
+}
+
+/// Draws the preview with an appearance, measuring one exact
+/// instance (SAI-108): the pre-SAI-108 per-instance reading,
+/// kept for callers that mean a single renderable part. An
+/// unknown instance id observes no subject, as in v1.
+pub fn draw_with_instance(
+    resolved: &[Resolved],
+    camera: &ResolvedCamera,
+    road: &Road,
+    instance: &str,
+    ap: &Appearance,
+    legibility_mark: bool,
+) -> (Vec<u8>, Measurement, Legibility) {
+    let parts: Vec<usize> = resolved
+        .iter()
+        .position(|r| r.id == instance)
+        .into_iter()
+        .collect();
+    draw_with_parts(
+        resolved,
+        camera,
+        road,
+        instance,
+        &parts,
+        ap,
+        legibility_mark,
+    )
+}
+
+/// Shared single pass behind [`draw_with`] and
+/// [`draw_with_instance`]: `subject_parts` selects the resolved
+/// indices whose union mask is the measured subject.
+fn draw_with_parts(
+    resolved: &[Resolved],
+    camera: &ResolvedCamera,
+    road: &Road,
+    subject: &str,
+    subject_parts: &[usize],
+    ap: &Appearance,
+    legibility_mark: bool,
+) -> (Vec<u8>, Measurement, Legibility) {
+    let subject_set: BTreeSet<usize> = subject_parts.iter().copied().collect();
     let halos: Vec<(f32, f32, f32)> = resolved
         .iter()
         .filter(|r| r.form == Form::Sphere)
@@ -1933,7 +2155,7 @@ pub fn draw_with(
                 let Some((t, _)) = impact(r, camera.eye, d) else {
                     continue;
                 };
-                if subject_index == Some(i) {
+                if subject_set.contains(&i) {
                     sujeto_t = Some(t);
                 } else {
                     otro = better(otro, t, i, &ids);
@@ -1945,7 +2167,7 @@ pub fn draw_with(
                 if x == 0 || y == 0 || x == W - 1 || y == H - 1 {
                     clipped = true;
                 }
-                if first_hit.map(|(_, i)| i) == subject_index {
+                if first_hit.is_some_and(|(_, i)| subject_set.contains(&i)) {
                     visible += 1;
                 } else if let Some((t, i)) = otro {
                     let entry = tapados
