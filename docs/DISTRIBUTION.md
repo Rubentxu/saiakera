@@ -775,6 +775,29 @@ SAI-091 reference host and any minimum-driver claim
 solver verdict from the packaged CLI (library-only, above);
 cross-platform bit-identity (never claimed).
 
+## Cross-surface recertification, SAI-102 (local, unpublished)
+
+Final-task runtime certification on `0aaae66` (SAI-101):
+full record in [certification-sai102.md](certification-sai102.md).
+Freshly built musl candidates from that tree were
+clean-consumer verified exit 0 in both profiles (26
+guarantees PASS each; `rollback_restores_bytes` NOT_RUN —
+no fixture supplied): baseline archive 10,265,841 B, sha256
+`308e62b266db18775401bcdb78a9d13102cf035a1d1d7d57f62d3a82b03febc0`
+(binary 14,164,976 B, `[mcp]`); physics archive
+10,269,414 B, sha256
+`094f54aa6b85a5abd1c6e94b3193505d694c28ac83114d6be2ffe79f1d927d4f`
+(binary 14,169,072 B, `[mcp, rapier-backend]`, delta vs mcp
+4096 B). The same run re-proved Puerto F72, repair→check-film
+exactness, bake/replay + ingress, SAI-094 fall/bullet
+(package A validates; shot-B `keyframe_out_of_range` gap
+unchanged), order independence, spike CPU/GPU resolved
+parity 186 624/186 624, MCP 13-tool coherence with no
+rapier/parry advertisement (declared), all four SAI-099
+lanes PASS, and `g0` FAIL on the fmt prong only (declared
+owner drift). Nothing is published by SAI-102; candidates
+stay local under `dist/`.
+
 ## Platform state (never claim without proof)
 
 | Target | State | Evidence |
