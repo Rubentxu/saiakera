@@ -721,3 +721,126 @@ fn parry_backend_agrees_with_analytic() {
         assert_eq!(parry.state, analytic.state, "{analytic:?} vs {parry:?}");
     }
 }
+
+/// SAI-098 helper: `n` far-apart spheres sharing one actor
+/// (lexicographic ids, so pair order is deterministic).
+fn same_actor_batch(n: usize, actor: &str) -> Vec<Collider> {
+    (0..n)
+        .map(|i| {
+            sphere(
+                &format!("c{i:03}"),
+                actor,
+                Vec3::new(10.0 * i as f32, 0.0, 0.0),
+                1.0,
+            )
+        })
+        .collect()
+}
+
+/// SAI-098 repro: filtered same-actor pairs count against
+/// `max_pairs` — 60 colliders are 1770 pairs, so a cap of
+/// 100 must fail explicitly instead of returning empty.
+#[test]
+fn same_actor_pairs_charge_pair_cap() {
+    let all = same_actor_batch(60, "hero");
+    let capped = ContactOptions {
+        max_pairs: 100,
+        ..ContactOptions::default()
+    };
+    let err = find_contacts(&all, &capped).unwrap_err();
+    assert_eq!(err.code, PAIR_BUDGET_EXCEEDED);
+}
+
+/// SAI-098 repro: filtered same-actor pairs charge the
+/// shared operation budget — a limit of 100 over 1770
+/// filtered pairs must fail with the operation code and
+/// leave exactly the limit charged (no partial result).
+#[test]
+fn same_actor_pairs_charge_operation_budget() {
+    let all = same_actor_batch(60, "hero");
+    let ctx = OperationContext::new(100);
+    let err = find_contacts_with_context(&ctx, &all, &ContactOptions::default()).unwrap_err();
+    assert_eq!(err.code, OPERATION_BUDGET_EXCEEDED);
+    assert_eq!(ctx.used(), 100);
+}
+
+/// SAI-098 repro: cancellation is observed on a scan of
+/// only filtered pairs — a pre-cancelled token over 1770
+/// same-actor pairs must abort with the cancelled code
+/// having charged nothing.
+#[test]
+fn same_actor_only_batch_observes_cancellation() {
+    let all = same_actor_batch(60, "hero");
+    let token = crate::operation::CancellationToken::new();
+    let ctx = OperationContext::with_token(token.clone(), 1_000_000);
+    token.cancel();
+    let err = find_contacts_with_context(&ctx, &all, &ContactOptions::default()).unwrap_err();
+    assert_eq!(err.code, OPERATION_CANCELLED);
+    assert_eq!(ctx.used(), 0);
+}
+
+/// SAI-098 counters: examined (every pair), tested
+/// (geometry run) and reported (within margin) stay
+/// distinct and reconcile on a mixed-actor scene, in both
+/// same-actor modes; detailed reports equal the plain
+/// `find_contacts` list (results unchanged).
+#[test]
+fn batch_counters_distinguish_examined_tested_reported() {
+    let all = vec![
+        sphere("h1", "hero", Vec3::new(0.0, 0.0, 0.0), 1.0),
+        sphere("h2", "hero", Vec3::new(10.0, 0.0, 0.0), 1.0),
+        sphere("v1", "villain", Vec3::new(20.0, 0.0, 0.0), 1.0),
+        sphere("v2", "villain", Vec3::new(30.0, 0.0, 0.0), 1.0),
+    ];
+    // 6 pairs total; 2 same-actor (h1-h2, v1-v2) filtered.
+    let detailed = find_contacts_detailed(&all, &ContactOptions::default()).unwrap();
+    assert_eq!(detailed.examined_pairs, 6);
+    assert_eq!(detailed.filtered_pairs, 2);
+    assert_eq!(detailed.tested_pairs, 4);
+    assert!(detailed.reports.is_empty(), "far apart, margin zero");
+    assert_eq!(
+        detailed.reports,
+        find_contacts(&all, &ContactOptions::default()).unwrap()
+    );
+
+    let incl = ContactOptions {
+        include_same_actor: true,
+        ..ContactOptions::default()
+    };
+    let detailed = find_contacts_detailed(&all, &incl).unwrap();
+    assert_eq!(detailed.examined_pairs, 6);
+    assert_eq!(detailed.filtered_pairs, 0);
+    assert_eq!(detailed.tested_pairs, 6);
+    assert_eq!(detailed.reports, find_contacts(&all, &incl).unwrap());
+
+    let wide = ContactOptions {
+        contact_margin: m(100.0),
+        ..ContactOptions::default()
+    };
+    let detailed = find_contacts_detailed(&all, &wide).unwrap();
+    assert_eq!(detailed.reports.len() as u64, detailed.tested_pairs);
+    assert_eq!(
+        detailed.examined_pairs,
+        detailed.tested_pairs + detailed.filtered_pairs
+    );
+}
+
+/// SAI-098 accounting at scale: a 300-collider same-actor
+/// scan examines and charges all 44 850 pairs, tests none
+/// and reports none. The pair cap is raised explicitly
+/// because it now bounds total examined pairs.
+#[test]
+fn same_actor_scan_is_fully_accounted() {
+    let all = same_actor_batch(300, "hero");
+    let opts = ContactOptions {
+        max_pairs: u32::MAX,
+        ..ContactOptions::default()
+    };
+    let ctx = OperationContext::new(u64::MAX);
+    let detailed = find_contacts_with_context_detailed(&ctx, &all, &opts).unwrap();
+    assert_eq!(detailed.examined_pairs, 44_850);
+    assert_eq!(detailed.filtered_pairs, 44_850);
+    assert_eq!(detailed.tested_pairs, 0);
+    assert!(detailed.reports.is_empty());
+    assert_eq!(ctx.used(), 44_850);
+}

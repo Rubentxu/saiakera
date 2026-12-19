@@ -69,12 +69,18 @@
 //! (coincident centers or segments) use a documented fixed
 //! fallback axis instead of a zero normal. Cost is bounded
 //! two ways: [`ContactOptions::max_pairs`] caps the pairs
-//! examined (exceeding is [`PAIR_BUDGET_EXCEEDED`], never a
-//! silently truncated result), and the `*_with_context`
-//! entry points charge one SAI-048 unit per queried pair
-//! through the shared [`OperationContext`], so cancellation
-//! or budget exhaustion aborts with the operation code and
-//! publishes nothing.
+//! examined — every pair in the scan, filtered same-actor
+//! pairs included (exceeding is [`PAIR_BUDGET_EXCEEDED`],
+//! never a silently truncated result) — and the
+//! `*_with_context` entry points charge one SAI-048 unit
+//! per examined pair through the shared
+//! [`OperationContext`] before any filtering or geometry,
+//! so cancellation or budget exhaustion on any pair,
+//! filtered or tested, aborts with the operation code and
+//! publishes nothing. Batch counters distinguish examined
+//! pairs (all of them), tested pairs (geometry run) and
+//! reported pairs (within margin); see
+//! [`ContactBatchReport`].
 //!
 //! ## Parry backend (optional, feature-gated)
 //!
@@ -1306,17 +1312,18 @@ pub fn pair_query_with_context(
 pub struct ContactOptions {
     /// Keep pairs whose colliders share an actor (self-
     /// contact: parts of one rigged actor). Default `false`:
-    /// same-actor pairs are filtered out unexamined, since
-    /// adjacent parts of one actor routinely overlap by
-    /// construction.
+    /// same-actor pairs are charged and counted as
+    /// examined, then filtered out before geometric
+    /// testing, since adjacent parts of one actor routinely
+    /// overlap by construction.
     pub include_same_actor: bool,
     /// Report pairs whose signed distance is at most this
     /// margin, in meters (negative values report only
     /// penetrating pairs). Default zero: touching or worse.
     pub contact_margin: Meter,
-    /// Maximum pairs examined (after the same-actor filter).
-    /// Exceeding it is [`PAIR_BUDGET_EXCEEDED`], never a
-    /// truncated result.
+    /// Maximum pairs examined, filtered same-actor pairs
+    /// included. Exceeding it is [`PAIR_BUDGET_EXCEEDED`],
+    /// never a truncated result.
     pub max_pairs: u32,
 }
 impl Default for ContactOptions {
@@ -1329,26 +1336,80 @@ impl Default for ContactOptions {
     }
 }
 
-/// Batch contact search over `colliders`: every examined
+/// Result of a batch contact search with its work
+/// counters (SAI-098). Every pair in the scan is examined:
+/// counted against [`ContactOptions::max_pairs`] and, on
+/// the `*_with_context` entry points, charged one SAI-048
+/// unit before any filtering — so budget exhaustion
+/// ([`PAIR_BUDGET_EXCEEDED`] or the operation budget code)
+/// or cancellation aborts the whole search with no result,
+/// never a partial one. A pair is then either filtered
+/// (same actor, unless
+/// [`ContactOptions::include_same_actor`]) or tested
+/// (geometric query run); tested pairs within
+/// [`ContactOptions::contact_margin`] are reported.
+/// Invariant: `examined_pairs == tested_pairs +
+/// filtered_pairs` and `reports.len() <= tested_pairs`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContactBatchReport {
+    /// Reported pairs, in sorted-id lexicographic order.
+    pub reports: Vec<PairReport>,
+    /// Every pair considered in the scan, filtered
+    /// same-actor pairs included.
+    pub examined_pairs: u64,
+    /// Examined pairs whose geometric query ran (all
+    /// examined pairs when same-actor pairs are kept).
+    pub tested_pairs: u64,
+    /// Examined pairs skipped before geometry by the
+    /// same-actor filter (zero when same-actor pairs are
+    /// kept).
+    pub filtered_pairs: u64,
+}
+
+/// Batch contact search over `colliders`: every tested
 /// pair (in sorted-id lexicographic order) whose signed
 /// distance is within `options.contact_margin`, minus
-/// same-actor pairs unless requested. Duplicate ids are
-/// [`INVALID_COLLIDER`]; the pair cap is documented on
-/// [`ContactOptions`]. Input order never affects the output.
+/// same-actor pairs unless requested. Every pair in the
+/// scan — filtered ones included — counts against
+/// `max_pairs`. Duplicate ids are [`INVALID_COLLIDER`];
+/// the pair cap is documented on [`ContactOptions`].
+/// Input order never affects the output.
 pub fn find_contacts(
     colliders: &[Collider],
     options: &ContactOptions,
 ) -> Result<Vec<PairReport>, ContactError> {
-    find_contacts_inner(colliders, options, None)
+    Ok(find_contacts_detailed(colliders, options)?.reports)
 }
 
 /// [`find_contacts`] additionally charging one SAI-048 unit
-/// per examined pair to `ctx` before querying it.
+/// per examined pair to `ctx` before filtering or querying
+/// it, so cancellation or budget exhaustion on any pair
+/// aborts the search with the operation code.
 pub fn find_contacts_with_context(
     ctx: &OperationContext,
     colliders: &[Collider],
     options: &ContactOptions,
 ) -> Result<Vec<PairReport>, ContactError> {
+    Ok(find_contacts_with_context_detailed(ctx, colliders, options)?.reports)
+}
+
+/// [`find_contacts`] with its work counters; see
+/// [`ContactBatchReport`].
+pub fn find_contacts_detailed(
+    colliders: &[Collider],
+    options: &ContactOptions,
+) -> Result<ContactBatchReport, ContactError> {
+    find_contacts_inner(colliders, options, None)
+}
+
+/// [`find_contacts_with_context`] with its work counters;
+/// see [`ContactBatchReport`].
+pub fn find_contacts_with_context_detailed(
+    ctx: &OperationContext,
+    colliders: &[Collider],
+    options: &ContactOptions,
+) -> Result<ContactBatchReport, ContactError> {
     find_contacts_inner(colliders, options, Some(ctx))
 }
 
@@ -1356,7 +1417,7 @@ fn find_contacts_inner(
     colliders: &[Collider],
     options: &ContactOptions,
     ctx: Option<&OperationContext>,
-) -> Result<Vec<PairReport>, ContactError> {
+) -> Result<ContactBatchReport, ContactError> {
     if !options.contact_margin.0.is_finite() {
         return Err(ContactError::at(
             INVALID_COLLIDER,
@@ -1375,16 +1436,19 @@ fn find_contacts_inner(
             ));
         }
     }
-    let mut examined: u32 = 0;
+    let mut examined: u64 = 0;
+    let mut tested: u64 = 0;
+    let mut filtered: u64 = 0;
     let mut out = Vec::new();
     for i in 0..sorted.len() {
         for j in (i + 1)..sorted.len() {
             let (a, b) = (sorted[i], sorted[j]);
-            if !options.include_same_actor && a.actor == b.actor {
-                continue;
-            }
+            // Every pair in the scan is examined: counted
+            // against the pair cap and charged (which also
+            // observes cancellation) before the same-actor
+            // filter decides whether geometry runs (SAI-098).
             examined += 1;
-            if examined > options.max_pairs {
+            if examined > u64::from(options.max_pairs) {
                 return Err(ContactError::new(
                     PAIR_BUDGET_EXCEEDED,
                     format!(
@@ -1396,13 +1460,23 @@ fn find_contacts_inner(
             if let Some(ctx) = ctx {
                 ctx.charge(1).map_err(ContactError::from)?;
             }
+            if !options.include_same_actor && a.actor == b.actor {
+                filtered += 1;
+                continue;
+            }
+            tested += 1;
             let rep = pair_query(a, b);
             if rep.distance.0 <= options.contact_margin.0 {
                 out.push(rep);
             }
         }
     }
-    Ok(out)
+    Ok(ContactBatchReport {
+        reports: out,
+        examined_pairs: examined,
+        tested_pairs: tested,
+        filtered_pairs: filtered,
+    })
 }
 
 /// Ground contact of one collider against the plane
