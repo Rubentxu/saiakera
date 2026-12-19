@@ -28,6 +28,18 @@ pub mod rig;
 /// stretched or claimed.
 pub mod ik;
 
+/// Revision-bound motion bake and replay (SAI-089):
+/// physics as a compiler. Resolves motion once — Rapier
+/// simulation (SAI-088 seam) or directed clip evaluation
+/// (SAI-075 + SAI-085 FK) — into an immutable bounded
+/// [`bake::MotionTrack`] stamped with source revision,
+/// rig/collider digest, solver/generator version,
+/// settings, units and sample clock, then replays it by
+/// pure reading (SAI-076 frozen/slow/reverse/reordered
+/// sampling over stored samples, never re-simulated).
+/// Reuse is by input digest: camera-only edits hit,
+/// physical changes miss and re-bake.
+pub mod bake;
 /// Deterministic poses and procedural action clips (SAI-075):
 /// timed keyframe tracks over rig [`rig::Pose`]s, sampled as a
 /// pure function of world time (no playback state), with

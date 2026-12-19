@@ -119,6 +119,13 @@
 //!   default, impulse compared and kept) publishing resolved
 //!   states; off by default behind `rapier-backend`, with
 //!   measured determinism scope and structural caps.
+//! - [`motion::bake`] (SAI-089): revision-bound motion
+//!   tracks — resolve physics or directed clips once into
+//!   immutable bounded tracks identified by physical-input
+//!   digest, then replay by pure reading (SAI-076
+//!   frozen/slow/reverse sampling over stored samples);
+//!   camera-only edits reuse the track, physical changes
+//!   invalidate it; determinism class recorded, not assumed.
 pub mod academy;
 pub mod authorization;
 pub mod budget;

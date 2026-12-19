@@ -1,0 +1,1885 @@
+//! Revision-bound motion bake and replay (SAI-089):
+//! physics as a compiler.
+//!
+//! A motion track is resolved **once** — by stepping the
+//! SAI-088 Rapier world ([`bake_physics`]) or by evaluating a
+//! SAI-075 directed clip through SAI-085 forward kinematics
+//! ([`bake_directed`]) — and published as an immutable,
+//! bounded [`MotionTrack`]: the resolved translation and
+//! rotation (plus velocities for physics tracks) of every
+//! body at every declared sample, stamped with its source
+//! revision, rig/collider digest, solver/generator version,
+//! settings, units and sample clock. Replay is pure reading:
+//! [`MotionTrack::sample_mapped`] applies the SAI-076 shot
+//! time mapping (normal, slow, freeze, reverse, repeat) to
+//! the stored samples and interpolates translation linearly
+//! and orientation by quaternion slerp. No replay entry point
+//! takes a physics world — the type signature is the proof
+//! that re-simulation cannot happen: reverse reading
+//! addresses stored samples in descending order, never
+//! re-integrates them. Baking a fall once therefore serves
+//! any number of camera alternatives at zero extra
+//! simulation cost.
+//!
+//! ## Identity: what invalidates a track (SAI-047 discipline)
+//!
+//! Two digests, both Blake3 over domain-separated canonical
+//! bytes ([`crate::planner::hash_document_revision`], the
+//! SAI-047/071 recipe — not public API, reused in-crate):
+//!
+//! - The **input digest** is the reuse key. It covers exactly
+//!   the physical inputs: generator version, the
+//!   rig/collider/initial-state digest of the descriptors
+//!   (rigs, poses, root placements, colliders, properties,
+//!   ground, insertion order — [`rig_collider_digest`]),
+//!   the physics settings or the directed clip fingerprint
+//!   plus rig and root placement, and the sample clock
+//!   (dt, step count, world origin). A camera is never an
+//!   input to a bake, so a camera-only edit cannot rotate
+//!   the input digest: the same physical inputs hit the
+//!   same track ([`MotionTrackStore::get_by_input`]). Any
+//!   physical change — gravity, dt, solver iterations,
+//!   joint modality, an initial pose, a collider — rotates
+//!   it. The full film/document revision is recorded in the
+//!   header as provenance (`source_revision`) and is
+//!   deliberately **excluded** from the input digest (it
+//!   names cameras too); callers that need a finer physical
+//!   revision pass it as `source_revision` and rely on the
+//!   digest for reuse decisions.
+//! - The **content digest** covers the header (minus
+//!   itself) and every sample. Loading or validating a
+//!   track recomputes it: a tampered, truncated or
+//!   reordered sample set is [`CORRUPT_TRACK`], never a
+//!   silent near-miss. Reuse against an expected input
+//!   digest is [`STALE_TRACK`] on mismatch; a version this
+//!   build cannot read is [`INCOMPATIBLE_TRACK`].
+//!
+//! ## Determinism class: recorded, never assumed
+//!
+//! SAI-088 measured its determinism scope and carried the
+//! cross-platform risk here: with `enhanced-determinism`
+//! and stepping single-threaded, repeating a build yields
+//! bit-identical snapshots **on the measured platform**,
+//! while f32 rounding, FMA contraction and libm
+//! availability can diverge across targets/CPUs. Every
+//! track therefore records its
+//! [`DeterminismClass::SamePlatformBitIdentical`] class and
+//! a `cross_platform_tolerance` in meters: cross-platform
+//! replay comparisons are made within that tolerance,
+//! never bit-wise. The class is a statement about the
+//! stored samples (they are read back exactly on any
+//! platform); it is not a promise that re-baking elsewhere
+//! reproduces them bit-for-bit.
+//!
+//! ## Bounds, cancellation, publication
+//!
+//! Baking is bounded before anything is simulated:
+//! [`BakeLimits`] caps steps, bodies, stored body-samples
+//! and (on load) serialized bytes, on top of the SAI-088
+//! structural caps in [`PhysicsConfig`]. Memory grows
+//! linearly with samples × bodies, bounded by
+//! `max_sample_values`; streaming is not provided.
+//! Exceeding a cap is [`BAKE_LIMIT_EXCEEDED`] before any
+//! step is taken. The `*_with_context` bakes charge one
+//! SAI-048 unit per body/joint built (inside SAI-088) and
+//! one per step/sample taken, so cancellation or budget
+//! exhaustion aborts with the operation code and returns
+//! no track — a cancelled bake publishes nothing, in
+//! memory or on disk. File publication reuses SAI-049
+//! ([`crate::publish::publish_bytes`]): the JSON track is
+//! written to a synced temporary and hard-linked into
+//! place, so the destination appears complete or not at
+//! all; a second publication to the same path is
+//! [`TRACK_ALREADY_EXISTS`]. The declared file form is one
+//! JSON document per track (suggested name
+//! `<input-digest>.json` under a caller-chosen
+//! motion-tracks directory); no catalog directory is
+//! imposed by this module.
+//!
+//! ## Feature honesty and the SAI-090 seam
+//!
+//! Physics baking needs the `rapier-backend` feature:
+//! without it, [`bake_physics`] returns the SAI-088
+//! [`BACKEND_DISABLED`](crate::motion::physics::BACKEND_DISABLED)
+//! code explicitly, never a silent fallback. Directed
+//! baking is clip evaluation plus FK — pure functions that
+//! need no Rapier — and works in every build, which the
+//! tests exercise in both configurations. Both sources
+//! produce the same [`MotionTrack`] shape (directed tracks
+//! store zero velocities): the directed-to-dynamic
+//! transition of SAI-090 can therefore consume a baked
+//! directed track and a baked physics track uniformly,
+//! and blend between stored samples without either source
+//! being re-evaluated. This module consumes only the
+//! SAI-088 build/step/snapshot seam; no physics internals
+//! are touched. Units throughout: meters, radians,
+//! seconds, right-handed Y-up, quaternions `[x, y, z, w]`.
+
+use crate::film::{Interpolation as FrameInterpolation, LocalFrame, ShotTimeMapping};
+use crate::modules::transforms::Affine3;
+use crate::motion::clip::ClipDef;
+use crate::motion::physics::{
+    JointModality, MotionKind, PhysicsConfig, PhysicsSceneDesc, PhysicsWorld,
+};
+use crate::motion::rig::Rig;
+use crate::operation::{OperationContext, OperationError};
+use glam::{Mat3, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt;
+use std::path::Path;
+
+#[cfg(test)]
+mod tests;
+
+/// The bake request is invalid: a non-finite or out-of-range
+/// clock, an empty source revision, a clip that does not
+/// validate against its rig, or limits that admit nothing.
+pub const INVALID_BAKE: &str = "invalid_bake";
+/// A structural bake cap — steps, bodies, stored
+/// body-samples, tracks in the store, or loaded bytes —
+/// would be exceeded. Nothing is truncated and no step is
+/// taken to discover it.
+pub const BAKE_LIMIT_EXCEEDED: &str = "bake_limit_exceeded";
+/// The track's input digest is not the expected one: the
+/// physical inputs changed since the track was baked, so
+/// reusing it would replay a different action.
+pub const STALE_TRACK: &str = "stale_track";
+/// The stored bytes do not recompute to the published
+/// content digest, or the sample set is truncated or
+/// malformed: the track is rejected whole.
+pub const CORRUPT_TRACK: &str = "corrupt_track";
+/// The track version (or units) is one this build does not
+/// read. Distinct from corruption: the bytes are intact,
+/// the contract is not.
+pub const INCOMPATIBLE_TRACK: &str = "incompatible_track";
+/// A replay address outside the stored samples: a time
+/// before the first or after the last sample, or a mapped
+/// world frame the track does not hold. Never clamped,
+/// never extrapolated (the SAI-076 range semantics).
+pub const SAMPLE_OUT_OF_RANGE: &str = "sample_out_of_range";
+/// A track already occupies the publication destination.
+/// The existing track stays intact (SAI-049 semantics).
+pub const TRACK_ALREADY_EXISTS: &str = "track_already_exists";
+
+/// Track document version; only this version is read.
+pub const TRACK_VERSION: u32 = 1;
+/// Bake generator version: bumped when the resolution
+/// semantics change (what a step or a directed sample
+/// means), rotating every input digest. A refactor that
+/// preserves semantics does not bump it (SAI-047 policy).
+pub const GENERATOR_VERSION: u32 = 1;
+/// Solver stamp of physics tracks (the pinned Rapier).
+pub const PHYSICS_SOLVER_VERSION: &str = "rapier3d-0.36.1";
+/// Solver stamp of directed tracks (clip + FK evaluation;
+/// no solver runs).
+pub const DIRECTED_SOLVER_VERSION: &str = "saiakera-clip-fk-v1";
+/// Declared units of every stored number.
+pub const TRACK_UNITS: &str =
+    "meter/radian/second; right-handed Y-up; quaternion [x, y, z, w] Hamilton";
+/// Default cap on simulated steps (and therefore samples
+/// minus one) of one bake: 60 s at 60 Hz.
+pub const DEFAULT_MAX_BAKE_STEPS: u64 = 3_600;
+/// Default cap on bodies stored per sample (the SAI-088
+/// default world cap).
+pub const DEFAULT_MAX_BAKE_BODIES: u32 = 256;
+/// Default cap on stored body-samples (samples × bodies):
+/// the linear memory bound of one track.
+pub const DEFAULT_MAX_SAMPLE_VALUES: u64 = 1_000_000;
+/// Default cap on the serialized size of one track read
+/// from bytes, in bytes (32 MiB).
+pub const DEFAULT_MAX_TRACK_BYTES: usize = 32 * 1024 * 1024;
+/// Default capacity of an in-memory [`MotionTrackStore`].
+pub const DEFAULT_MAX_TRACKS: usize = 64;
+/// Cross-platform comparison tolerance recorded on physics
+/// tracks, in meters (SAI-088's carried risk: bit-identity
+/// is same-platform only).
+pub const PHYSICS_CROSS_PLATFORM_TOLERANCE: f32 = 1.0e-3;
+/// Cross-platform comparison tolerance recorded on
+/// directed tracks, in meters (pure f32 clip/FK math;
+/// transcendentals in slerp can still diverge by ulps).
+pub const DIRECTED_CROSS_PLATFORM_TOLERANCE: f32 = 1.0e-4;
+
+/// Bake error with stable code, message and datum path —
+/// the same shape as `rig::RigError`,
+/// `contact::ContactError`, `physics::PhysicsError` and
+/// `clip::ClipError`, serialized as
+/// `{"error": {"code", "message", "path"}}`.
+#[derive(Debug, Clone)]
+pub struct BakeError {
+    /// Stable code, readable without interpreting human text.
+    pub code: &'static str,
+    /// Explanation for the person reading the error.
+    pub message: String,
+    /// Path of the failing datum, like `steps` or
+    /// `samples[12]`.
+    pub path: Option<String>,
+}
+impl BakeError {
+    /// Error at `path` (like `steps`).
+    pub fn at(code: &'static str, message: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            path: Some(path.into()),
+        }
+    }
+    /// Error without a single datum path.
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            path: None,
+        }
+    }
+}
+impl fmt::Display for BakeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.path {
+            Some(p) => write!(f, "{}: {} ({})", self.code, self.message, p),
+            None => write!(f, "{}: {}", self.code, self.message),
+        }
+    }
+}
+impl Error for BakeError {}
+impl Serialize for BakeError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Detail<'a> {
+            code: &'a str,
+            message: &'a str,
+            path: Option<&'a str>,
+        }
+        #[derive(Serialize)]
+        struct Body<'a> {
+            error: Detail<'a>,
+        }
+        Body {
+            error: Detail {
+                code: self.code,
+                message: &self.message,
+                path: self.path.as_deref(),
+            },
+        }
+        .serialize(serializer)
+    }
+}
+impl From<OperationError> for BakeError {
+    /// SAI-048 aborts keep their stable code so callers see
+    /// one code set across the resolver, rig, contact,
+    /// physics, clip and bake.
+    fn from(err: OperationError) -> Self {
+        Self::new(err.code, err.message)
+    }
+}
+impl From<crate::motion::physics::PhysicsError> for BakeError {
+    /// Defects found by SAI-088 (including
+    /// `backend_disabled` in feature-off builds) keep their
+    /// code, message and path: the bake consumes the
+    /// physics seam, it does not re-judge it.
+    fn from(err: crate::motion::physics::PhysicsError) -> Self {
+        match err.path {
+            Some(path) => Self::at(err.code, err.message, path),
+            None => Self::new(err.code, err.message),
+        }
+    }
+}
+impl From<crate::motion::clip::ClipError> for BakeError {
+    /// Clip defects keep their SAI-075 code, message and path.
+    fn from(err: crate::motion::clip::ClipError) -> Self {
+        match err.path {
+            Some(path) => Self::at(err.code, err.message, path),
+            None => Self::new(err.code, err.message),
+        }
+    }
+}
+impl From<crate::motion::rig::RigError> for BakeError {
+    /// Rig defects keep their SAI-085 code, message and path.
+    fn from(err: crate::motion::rig::RigError) -> Self {
+        match err.path {
+            Some(path) => Self::at(err.code, err.message, path),
+            None => Self::new(err.code, err.message),
+        }
+    }
+}
+
+/// What a stored track guarantees about reproduction,
+/// recorded in the header so no consumer has to assume it
+/// (see the module docs on the SAI-088 determinism scope).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeterminismClass {
+    /// Repeating the same bake on the same platform and
+    /// build yields bit-identical samples (measured for
+    /// the physics backend in SAI-088; clip/FK evaluation
+    /// is a pure function by construction in SAI-075).
+    /// Cross-platform, compare within the recorded
+    /// tolerance, never bit-wise.
+    SamePlatformBitIdentical,
+}
+
+/// How a track was resolved. Both kinds publish the same
+/// [`MotionTrack`] shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackSourceKind {
+    /// Fixed-step Rapier simulation (SAI-088 seam).
+    Physics,
+    /// Directed clip evaluation through rig FK (SAI-075 +
+    /// SAI-085); velocities stored as zero.
+    Directed,
+}
+
+/// Serializable mirror of the SAI-088 settings a physics
+/// track was baked under. [`PhysicsConfig`] itself is
+/// serialize-only upstream (not modified by this task), so
+/// the track carries this document form; `modality` is the
+/// snake-case joint modality name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrackPhysicsSettings {
+    /// Fixed timestep, seconds (exact string float).
+    #[serde(with = "exact_f32")]
+    pub dt_secs: f32,
+    /// Gravity, m/s² world space (exact string floats).
+    #[serde(with = "exact_f32x3")]
+    pub gravity: [f32; 3],
+    /// Solver iterations per step.
+    pub solver_iterations: u32,
+    /// Joint modality name (`multibody` / `impulse`).
+    pub modality: String,
+    /// Structural caps the bake ran under.
+    pub max_bodies: u32,
+    /// Structural caps the bake ran under.
+    pub max_joints: u32,
+    /// Structural caps the bake ran under.
+    pub max_colliders_per_body: u32,
+    /// Structural caps the bake ran under.
+    pub max_steps: u64,
+}
+
+/// Exact float (de)serialization for the track document.
+///
+/// `serde_json` parses numbers through `f64`, so a stored
+/// `f32` can come back one ulp off (double rounding) —
+/// enough to break the content seal on an honest
+/// round-trip. Track floats therefore travel as decimal
+/// strings: `Display` emits the shortest representation
+/// that rounds to the value and `str::parse` is correctly
+/// rounded, so write→read is the identity on every float.
+/// The seal then covers exactly the values a loader gets.
+mod exact_f32 {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &f32, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&value.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse::<f32>()
+            .map_err(|_| serde::de::Error::custom("invalid f32 value in track document"))
+    }
+}
+
+/// Exact `f64` counterpart of [`exact_f32`].
+mod exact_f64 {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&value.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse::<f64>()
+            .map_err(|_| serde::de::Error::custom("invalid f64 value in track document"))
+    }
+}
+
+/// Exact `[f32; 3]` (see [`exact_f32`]).
+mod exact_f32x3 {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &[f32; 3], serializer: S) -> Result<S::Ok, S::Error> {
+        let parts: Vec<String> = value.iter().map(|v| v.to_string()).collect();
+        parts.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f32; 3], D::Error> {
+        let parts = Vec::<String>::deserialize(deserializer)?;
+        if parts.len() != 3 {
+            return Err(serde::de::Error::custom(
+                "expected exactly 3 components in track document",
+            ));
+        }
+        let mut out = [0.0f32; 3];
+        for (dst, text) in out.iter_mut().zip(parts.iter()) {
+            *dst = text
+                .parse::<f32>()
+                .map_err(|_| serde::de::Error::custom("invalid f32 component in track document"))?;
+        }
+        Ok(out)
+    }
+}
+
+/// Exact `[f32; 4]` (see [`exact_f32`]).
+mod exact_f32x4 {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &[f32; 4], serializer: S) -> Result<S::Ok, S::Error> {
+        let parts: Vec<String> = value.iter().map(|v| v.to_string()).collect();
+        parts.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f32; 4], D::Error> {
+        let parts = Vec::<String>::deserialize(deserializer)?;
+        if parts.len() != 4 {
+            return Err(serde::de::Error::custom(
+                "expected exactly 4 components in track document",
+            ));
+        }
+        let mut out = [0.0f32; 4];
+        for (dst, text) in out.iter_mut().zip(parts.iter()) {
+            *dst = text
+                .parse::<f32>()
+                .map_err(|_| serde::de::Error::custom("invalid f32 component in track document"))?;
+        }
+        Ok(out)
+    }
+}
+
+fn settings_of(config: &PhysicsConfig) -> TrackPhysicsSettings {
+    TrackPhysicsSettings {
+        dt_secs: config.dt_secs,
+        gravity: config.gravity,
+        solver_iterations: config.solver_iterations,
+        modality: match config.modality {
+            JointModality::Multibody => "multibody".to_string(),
+            JointModality::Impulse => "impulse".to_string(),
+        },
+        max_bodies: config.max_bodies,
+        max_joints: config.max_joints,
+        max_colliders_per_body: config.max_colliders_per_body,
+        max_steps: config.max_steps,
+    }
+}
+
+/// Structural caps of one bake and of track loading.
+/// Validated before anything is simulated or read;
+/// exceeding a cap is [`BAKE_LIMIT_EXCEEDED`], never a
+/// truncation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BakeLimits {
+    /// Most steps one bake may take (samples = steps + 1,
+    /// the initial sample included).
+    pub max_steps: u64,
+    /// Most bodies stored per sample.
+    pub max_bodies: u32,
+    /// Most stored body-samples: `(steps + 1) × bodies`.
+    /// This is the linear memory bound of one track.
+    pub max_sample_values: u64,
+    /// Most serialized bytes accepted by
+    /// [`MotionTrack::from_bytes`] / [`MotionTrack::load`].
+    pub max_track_bytes: usize,
+}
+
+impl Default for BakeLimits {
+    fn default() -> Self {
+        Self {
+            max_steps: DEFAULT_MAX_BAKE_STEPS,
+            max_bodies: DEFAULT_MAX_BAKE_BODIES,
+            max_sample_values: DEFAULT_MAX_SAMPLE_VALUES,
+            max_track_bytes: DEFAULT_MAX_TRACK_BYTES,
+        }
+    }
+}
+
+impl BakeLimits {
+    /// Validates that every cap admits at least one sample
+    /// of one body.
+    pub fn validate(&self) -> Result<(), BakeError> {
+        for (field, value) in [
+            ("max_steps", self.max_steps),
+            ("max_bodies", u64::from(self.max_bodies)),
+            ("max_sample_values", self.max_sample_values),
+        ] {
+            if value == 0 {
+                return Err(BakeError::at(
+                    INVALID_BAKE,
+                    format!("{field} must be at least 1"),
+                    format!("limits.{field}"),
+                ));
+            }
+        }
+        if self.max_track_bytes == 0 {
+            return Err(BakeError::at(
+                INVALID_BAKE,
+                "max_track_bytes must be at least 1",
+                "limits.max_track_bytes",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Pre-simulation bound check shared by both bake
+    /// kinds: `steps` against the step cap, `bodies`
+    /// against the body cap, and their product (initial
+    /// sample included) against the value cap.
+    fn check_shape(&self, steps: u64, bodies: u64, path: &str) -> Result<(), BakeError> {
+        if steps > self.max_steps {
+            return Err(BakeError::at(
+                BAKE_LIMIT_EXCEEDED,
+                format!(
+                    "the bake needs {steps} steps and max_steps is {}",
+                    self.max_steps
+                ),
+                format!("{path}.steps"),
+            ));
+        }
+        if bodies > u64::from(self.max_bodies) {
+            return Err(BakeError::at(
+                BAKE_LIMIT_EXCEEDED,
+                format!(
+                    "the bake stores {bodies} bodies per sample and max_bodies is {}",
+                    self.max_bodies
+                ),
+                format!("{path}.bodies"),
+            ));
+        }
+        let values = (steps + 1).saturating_mul(bodies);
+        if values > self.max_sample_values {
+            return Err(BakeError::at(
+                BAKE_LIMIT_EXCEEDED,
+                format!(
+                    "the bake would store {values} body-samples and max_sample_values is {}",
+                    self.max_sample_values
+                ),
+                format!("{path}.steps"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The stamp every published track carries. `input_digest`
+/// is the reuse key (physical inputs only);
+/// `content_digest` seals header-plus-samples;
+/// `source_revision` is provenance and takes no part in
+/// either digest (see the module docs).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrackHeader {
+    /// Track document version ([`TRACK_VERSION`]).
+    pub version: u32,
+    /// Bake generator version ([`GENERATOR_VERSION`]).
+    pub generator_version: u32,
+    /// Solver/evaluator stamp ([`PHYSICS_SOLVER_VERSION`]
+    /// or [`DIRECTED_SOLVER_VERSION`]).
+    pub solver_version: String,
+    /// How the samples were resolved.
+    pub source_kind: TrackSourceKind,
+    /// Caller-supplied source revision (provenance; a
+    /// full film revision names cameras too, which is why
+    /// it is excluded from the input digest).
+    pub source_revision: String,
+    /// Digest of the rig/collider/initial-state inputs
+    /// ([`rig_collider_digest`] for physics descriptors;
+    /// for directed bakes, the digest of rig + clip
+    /// fingerprint + root placement).
+    pub rig_collider_digest: String,
+    /// Reuse key over the physical inputs (see module docs).
+    pub input_digest: String,
+    /// Seal over this header (minus itself) and all samples.
+    pub content_digest: String,
+    /// Recorded determinism guarantee.
+    pub determinism_class: DeterminismClass,
+    /// Cross-platform comparison tolerance, meters.
+    /// Re-baking elsewhere is compared within this, never
+    /// bit-wise; reading the stored samples is exact.
+    #[serde(with = "exact_f32")]
+    pub cross_platform_tolerance: f32,
+    /// Declared units ([`TRACK_UNITS`]).
+    pub units: String,
+    /// Sample clock: fixed timestep, seconds. Sample `i`
+    /// sits at track time `i × dt_secs`.
+    #[serde(with = "exact_f32")]
+    pub dt_secs: f32,
+    /// World frame of the first sample: stored samples
+    /// answer world frames
+    /// `[world_origin, world_origin + sample_count)`.
+    pub world_origin: u32,
+    /// Body identifiers in stored (declaration) order.
+    pub body_ids: Vec<String>,
+    /// Number of stored samples (`steps + 1`).
+    pub sample_count: u64,
+    /// Steps actually simulated/evaluated (samples − 1).
+    pub steps_taken: u64,
+    /// Physics settings, when the source is physics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physics_settings: Option<TrackPhysicsSettings>,
+    /// SAI-075 clip fingerprint, when the source is directed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directed_clip_fingerprint: Option<String>,
+}
+
+/// One body in one stored sample: resolved translation
+/// (meters), rotation quaternion `[x, y, z, w]`, and —
+/// for physics tracks — world velocities. Directed
+/// tracks store zero velocities (FK has none to report).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SampledBody {
+    /// Body this state belongs to (header order).
+    pub body: BodyIdText,
+    /// World translation, meters (exact string floats).
+    #[serde(with = "exact_f32x3")]
+    pub translation: [f32; 3],
+    /// World rotation quaternion `[x, y, z, w]`, normalized
+    /// (exact string floats).
+    #[serde(with = "exact_f32x4")]
+    pub rotation: [f32; 4],
+    /// Linear velocity, m/s (zero for directed tracks).
+    #[serde(with = "exact_f32x3")]
+    pub linear_velocity: [f32; 3],
+    /// Angular velocity, rad/s (zero for directed tracks).
+    #[serde(with = "exact_f32x3")]
+    pub angular_velocity: [f32; 3],
+}
+
+/// Transparent body identifier text (the stored form of
+/// the physics [`BodyId`](crate::motion::physics::BodyId)
+/// and the rig bone/attachment ids, which share one
+/// namespace per world).
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct BodyIdText(pub String);
+impl BodyIdText {
+    /// Builds the identifier from any text.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+    /// The text of the identifier.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl From<&str> for BodyIdText {
+    fn from(value: &str) -> Self {
+        Self(value.to_string())
+    }
+}
+impl From<String> for BodyIdText {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+impl fmt::Display for BodyIdText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// One stored sample: every body resolved at `time_seconds`
+/// (`index × dt_secs`, computed as the f64 product at bake
+/// time, SAI-088 style).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrackSample {
+    /// Track time of this sample, seconds (exact string float).
+    #[serde(with = "exact_f64")]
+    pub time_seconds: f64,
+    /// Body states in header order.
+    pub bodies: Vec<SampledBody>,
+}
+
+/// One replayed frame: the stored (or interpolated) body
+/// states at a track time. Pure output of reading a track —
+/// producing it steps no physics and evaluates no clip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedFrame {
+    /// Track time this frame answers, seconds.
+    pub time_seconds: f64,
+    /// Body states in header order.
+    pub bodies: Vec<SampledBody>,
+}
+
+impl ResolvedFrame {
+    /// State of body `id`, when stored.
+    pub fn body(&self, id: &str) -> Option<&SampledBody> {
+        self.bodies.iter().find(|b| b.body.as_str() == id)
+    }
+    /// Rigid world placement of body `id` (identity scale):
+    /// the SAI-070 [`Affine3`] a renderer composes under.
+    pub fn affine_of(&self, id: &str) -> Option<Affine3> {
+        let state = self.body(id)?;
+        let quat = Quat::from_xyzw(
+            state.rotation[0],
+            state.rotation[1],
+            state.rotation[2],
+            state.rotation[3],
+        )
+        .normalize();
+        Some(Affine3 {
+            linear: Mat3::from_quat(quat),
+            translation: Vec3::from_array(state.translation),
+        })
+    }
+}
+
+/// Immutable bounded motion track: header stamp plus the
+/// stored samples in declaration order. Constructed only
+/// by a bake (or read back by [`MotionTrack::from_bytes`] /
+/// [`MotionTrack::load`], which validate the seal), so a
+/// `MotionTrack` value in hand is always a complete,
+/// checked resolution.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MotionTrack {
+    /// Publication stamp (see [`TrackHeader`]).
+    pub header: TrackHeader,
+    /// Stored samples, index `0` at track time 0.
+    pub samples: Vec<TrackSample>,
+}
+
+/// Header-plus-samples view the content digest seals (the
+/// header with its own `content_digest` blanked).
+#[derive(Serialize)]
+struct ContentView<'a> {
+    header: &'a TrackHeader,
+    samples: &'a [TrackSample],
+}
+
+fn compute_content_digest(header: &TrackHeader, samples: &[TrackSample]) -> String {
+    let mut sealed = header.clone();
+    sealed.content_digest = String::new();
+    let bytes = serde_json::to_vec(&ContentView {
+        header: &sealed,
+        samples,
+    })
+    .expect("track content serializes");
+    crate::planner::hash_document_revision(b"saiakera:motion-track-content:v1", &bytes)
+}
+
+/// Appends one length-prefixed chunk to a canonical byte
+/// buffer, so field boundaries can never be ambiguous.
+fn push_chunk(buf: &mut Vec<u8>, chunk: &[u8]) {
+    buf.extend_from_slice(&(chunk.len() as u64).to_le_bytes());
+    buf.extend_from_slice(chunk);
+}
+
+fn push_str(buf: &mut Vec<u8>, value: &str) {
+    push_chunk(buf, value.as_bytes());
+}
+
+fn push_f32(buf: &mut Vec<u8>, value: f32) {
+    push_chunk(buf, &value.to_bits().to_le_bytes());
+}
+
+fn push_u64(buf: &mut Vec<u8>, value: u64) {
+    push_chunk(buf, &value.to_le_bytes());
+}
+
+fn push_vec3(buf: &mut Vec<u8>, value: Vec3) {
+    push_f32(buf, value.x);
+    push_f32(buf, value.y);
+    push_f32(buf, value.z);
+}
+
+fn push_affine(buf: &mut Vec<u8>, affine: &Affine3) {
+    for component in affine.linear.to_cols_array() {
+        push_f32(buf, component);
+    }
+    push_vec3(buf, affine.translation);
+}
+
+fn push_collider(buf: &mut Vec<u8>, collider: &crate::motion::contact::Collider) {
+    use crate::motion::contact::ColliderKind;
+    push_str(buf, collider.id.as_str());
+    push_str(buf, &collider.actor);
+    push_str(buf, collider.part.as_deref().unwrap_or(""));
+    match collider.kind {
+        ColliderKind::Sphere { center, radius } => {
+            push_str(buf, "sphere");
+            push_vec3(buf, center);
+            push_f32(buf, radius.0);
+        }
+        ColliderKind::Capsule {
+            seg_a,
+            seg_b,
+            radius,
+        } => {
+            push_str(buf, "capsule");
+            push_vec3(buf, seg_a);
+            push_vec3(buf, seg_b);
+            push_f32(buf, radius.0);
+        }
+        ColliderKind::Box {
+            center,
+            rotation,
+            half_extents,
+        } => {
+            push_str(buf, "box");
+            push_vec3(buf, center);
+            for component in rotation.to_cols_array() {
+                push_f32(buf, component);
+            }
+            push_vec3(buf, half_extents);
+        }
+    }
+}
+
+fn push_props(buf: &mut Vec<u8>, props: &crate::motion::physics::BodyProps) {
+    push_f32(buf, props.friction);
+    push_f32(buf, props.restitution);
+    push_f32(buf, props.density);
+    push_chunk(buf, &[u8::from(props.ccd)]);
+}
+
+/// Canonical digest of everything about a physics scene
+/// description that can change the trajectory: ground,
+/// each rig (declaration, initial pose, root placement,
+/// root motion, bone colliders and property overrides in
+/// order) and each loose body (collider, motion kind,
+/// initial velocities, properties), in insertion order.
+/// Two descriptions with the same digest are the same
+/// initial state; any physical edit rotates it. Floats
+/// enter as bit patterns, so the digest itself is
+/// cross-platform stable for equal inputs.
+pub fn rig_collider_digest(desc: &PhysicsSceneDesc) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    match &desc.ground {
+        None => push_str(&mut buf, "no-ground"),
+        Some(ground) => {
+            push_str(&mut buf, "ground");
+            push_str(&mut buf, ground.id.as_str());
+            push_f32(&mut buf, ground.ground_y.0);
+            push_f32(&mut buf, ground.half_extents_xz[0]);
+            push_f32(&mut buf, ground.half_extents_xz[1]);
+            push_f32(&mut buf, ground.thickness);
+        }
+    }
+    push_u64(&mut buf, desc.rigs.len() as u64);
+    for rig_desc in &desc.rigs {
+        let rig_bytes = serde_json::to_vec(&rig_desc.rig).expect("rig serializes");
+        push_chunk(&mut buf, &rig_bytes);
+        let pose_bytes = serde_json::to_vec(&rig_desc.pose).expect("pose serializes");
+        push_chunk(&mut buf, &pose_bytes);
+        push_affine(&mut buf, &rig_desc.root_affine);
+        push_str(
+            &mut buf,
+            match rig_desc.root_motion {
+                MotionKind::Fixed => "fixed",
+                MotionKind::Dynamic => "dynamic",
+            },
+        );
+        push_u64(&mut buf, rig_desc.bone_colliders.len() as u64);
+        for (bone, collider) in &rig_desc.bone_colliders {
+            push_str(&mut buf, bone.as_str());
+            push_collider(&mut buf, collider);
+        }
+        push_u64(&mut buf, rig_desc.bone_props.len() as u64);
+        for (bone, props) in &rig_desc.bone_props {
+            push_str(&mut buf, bone.as_str());
+            push_props(&mut buf, props);
+        }
+    }
+    push_u64(&mut buf, desc.bodies.len() as u64);
+    for body in &desc.bodies {
+        push_str(&mut buf, body.id.as_str());
+        push_collider(&mut buf, &body.collider);
+        push_str(
+            &mut buf,
+            match body.motion {
+                MotionKind::Fixed => "fixed",
+                MotionKind::Dynamic => "dynamic",
+            },
+        );
+        push_vec3(&mut buf, Vec3::from_array(body.linear_velocity));
+        push_vec3(&mut buf, Vec3::from_array(body.angular_velocity));
+        push_props(&mut buf, &body.props);
+    }
+    crate::planner::hash_document_revision(b"saiakera:motion-track-rig:v1", &buf)
+}
+
+/// Bodies a physics description will store, in SAI-088
+/// snapshot (declaration) order: ground, then per rig its
+/// bones and attachments, then loose bodies.
+fn physics_body_ids(desc: &PhysicsSceneDesc) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(ground) = &desc.ground {
+        ids.push(ground.id.as_str().to_string());
+    }
+    for rig_desc in &desc.rigs {
+        for bone in &rig_desc.rig.bones {
+            ids.push(bone.id.as_str().to_string());
+        }
+        for attachment in &rig_desc.rig.attachments {
+            ids.push(attachment.id.as_str().to_string());
+        }
+    }
+    for body in &desc.bodies {
+        ids.push(body.id.as_str().to_string());
+    }
+    ids
+}
+
+/// One physics bake: descriptors, settings, step count
+/// and world origin, plus the caller-supplied source
+/// revision recorded as provenance. A camera never
+/// appears here — that absence is what makes camera-only
+/// edits reuse the track.
+#[derive(Clone, Debug)]
+pub struct PhysicsBakeRequest {
+    /// Source revision stamp recorded in the header
+    /// (provenance only; excluded from the input digest).
+    pub source_revision: String,
+    /// World descriptors (SAI-088 seam input).
+    pub desc: PhysicsSceneDesc,
+    /// Simulation settings (also the sample clock `dt`).
+    pub config: PhysicsConfig,
+    /// Steps to simulate; the track stores `steps + 1`
+    /// samples (the initial state included).
+    pub steps: u64,
+    /// World frame of the first sample.
+    pub world_origin: u32,
+}
+
+impl PhysicsBakeRequest {
+    /// A bake of `steps` steps at world origin 0.
+    pub fn new(
+        source_revision: impl Into<String>,
+        desc: PhysicsSceneDesc,
+        config: PhysicsConfig,
+        steps: u64,
+    ) -> Self {
+        Self {
+            source_revision: source_revision.into(),
+            desc,
+            config,
+            steps,
+            world_origin: 0,
+        }
+    }
+    /// This bake with its world origin set.
+    pub fn with_world_origin(mut self, world_origin: u32) -> Self {
+        self.world_origin = world_origin;
+        self
+    }
+}
+
+/// Input digest of a physics bake: generator version +
+/// rig/collider digest + full settings + steps + world
+/// origin. This is the store lookup key — equal digests
+/// mean the stored track answers the same physical
+/// question, whatever camera or document revision the
+/// caller is currently editing.
+pub fn physics_input_digest(request: &PhysicsBakeRequest) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    push_str(&mut buf, "physics");
+    push_u64(&mut buf, u64::from(GENERATOR_VERSION));
+    push_str(&mut buf, PHYSICS_SOLVER_VERSION);
+    push_str(&mut buf, &rig_collider_digest(&request.desc));
+    let s = settings_of(&request.config);
+    push_f32(&mut buf, s.dt_secs);
+    for component in s.gravity {
+        push_f32(&mut buf, component);
+    }
+    push_u64(&mut buf, u64::from(s.solver_iterations));
+    push_str(&mut buf, &s.modality);
+    push_u64(&mut buf, u64::from(s.max_bodies));
+    push_u64(&mut buf, u64::from(s.max_joints));
+    push_u64(&mut buf, u64::from(s.max_colliders_per_body));
+    push_u64(&mut buf, s.max_steps);
+    push_u64(&mut buf, request.steps);
+    push_u64(&mut buf, u64::from(request.world_origin));
+    crate::planner::hash_document_revision(b"saiakera:motion-track-input:v1", &buf)
+}
+
+/// One directed bake: a SAI-075 clip evaluated through
+/// SAI-085 FK at a declared sample clock. No Rapier is
+/// involved in either build configuration.
+#[derive(Clone, Debug)]
+pub struct DirectedBakeRequest {
+    /// Source revision stamp recorded in the header
+    /// (provenance only; excluded from the input digest).
+    pub source_revision: String,
+    /// Rig the clip drives.
+    pub rig: Rig,
+    /// Clip to evaluate.
+    pub clip: ClipDef,
+    /// Caller root placement composed **once** over the
+    /// clip root track (`root_affine ∘ clip_root`): under
+    /// [`RootMotionPolicy::External`](crate::motion::clip::RootMotionPolicy::External)
+    /// the clip root is the identity, so this is the whole
+    /// placement; under `ClipOwned` the caller must not
+    /// also carry the same motion here (SAI-075 rule).
+    pub root_affine: Affine3,
+    /// Sample clock timestep, seconds (finite, positive).
+    pub dt_secs: f32,
+    /// Samples beyond the initial one: the track stores
+    /// `steps + 1` samples at `0, dt, …, steps × dt`.
+    pub steps: u64,
+    /// World frame of the first sample.
+    pub world_origin: u32,
+}
+
+impl DirectedBakeRequest {
+    /// A bake of `steps` samples at world origin 0 under
+    /// the identity root placement.
+    pub fn new(
+        source_revision: impl Into<String>,
+        rig: Rig,
+        clip: ClipDef,
+        dt_secs: f32,
+        steps: u64,
+    ) -> Self {
+        Self {
+            source_revision: source_revision.into(),
+            rig,
+            clip,
+            root_affine: Affine3::identity(),
+            dt_secs,
+            steps,
+            world_origin: 0,
+        }
+    }
+    /// This bake with its root placement and world origin set.
+    pub fn with_placement(mut self, root_affine: Affine3, world_origin: u32) -> Self {
+        self.root_affine = root_affine;
+        self.world_origin = world_origin;
+        self
+    }
+}
+
+/// Digest of the directed inputs that define the samples:
+/// rig declaration, clip fingerprint, root placement and
+/// sample clock. Stored in the header as the directed
+/// track's rig/collider digest.
+fn directed_rig_digest(request: &DirectedBakeRequest) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    let rig_bytes = serde_json::to_vec(&request.rig).expect("rig serializes");
+    push_chunk(&mut buf, &rig_bytes);
+    push_str(&mut buf, request.clip.fingerprint().as_str());
+    push_affine(&mut buf, &request.root_affine);
+    crate::planner::hash_document_revision(b"saiakera:motion-track-rig:v1", &buf)
+}
+
+/// Input digest of a directed bake (the store lookup key,
+/// same discipline as [`physics_input_digest`]).
+pub fn directed_input_digest(request: &DirectedBakeRequest) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    push_str(&mut buf, "directed");
+    push_u64(&mut buf, u64::from(GENERATOR_VERSION));
+    push_str(&mut buf, DIRECTED_SOLVER_VERSION);
+    push_str(&mut buf, &directed_rig_digest(request));
+    push_f32(&mut buf, request.dt_secs);
+    push_u64(&mut buf, request.steps);
+    push_u64(&mut buf, u64::from(request.world_origin));
+    crate::planner::hash_document_revision(b"saiakera:motion-track-input:v1", &buf)
+}
+
+fn check_source_revision(value: &str) -> Result<(), BakeError> {
+    if value.is_empty() {
+        return Err(BakeError::at(
+            INVALID_BAKE,
+            "source_revision must name the source document revision (non-empty)",
+            "source_revision",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "rapier-backend")]
+fn sampled_of(state: &crate::motion::physics::BodyState) -> SampledBody {
+    SampledBody {
+        body: BodyIdText(state.body.as_str().to_string()),
+        translation: state.translation,
+        rotation: state.rotation,
+        linear_velocity: state.linear_velocity,
+        angular_velocity: state.angular_velocity,
+    }
+}
+
+/// Seals samples under a header shell: computes the
+/// content digest and checks the shape invariant
+/// (`sample_count == samples.len()`, uniform body order)
+/// before the track exists.
+fn finish_track(
+    mut header: TrackHeader,
+    samples: Vec<TrackSample>,
+) -> Result<MotionTrack, BakeError> {
+    header.sample_count = samples.len() as u64;
+    header.steps_taken = header.sample_count.saturating_sub(1);
+    for (index, sample) in samples.iter().enumerate() {
+        if sample.bodies.len() != header.body_ids.len()
+            || sample
+                .bodies
+                .iter()
+                .zip(header.body_ids.iter())
+                .any(|(b, id)| b.body.as_str() != id)
+        {
+            return Err(BakeError::at(
+                CORRUPT_TRACK,
+                "sample bodies do not match the declared body order",
+                format!("samples[{index}]"),
+            ));
+        }
+    }
+    header.content_digest = compute_content_digest(&header, &samples);
+    Ok(MotionTrack { header, samples })
+}
+
+/// [`bake_physics_with_context`] under an unlimited
+/// context (structural caps still bind).
+pub fn bake_physics(
+    request: &PhysicsBakeRequest,
+    limits: &BakeLimits,
+) -> Result<MotionTrack, BakeError> {
+    bake_physics_with_context(request, limits, &OperationContext::unlimited())
+}
+
+/// Resolves a physics bake once through the SAI-088 seam
+/// (build, step, snapshot — no physics internals touched)
+/// and seals the samples into an immutable track.
+///
+/// Order of refusal, all before any step is taken:
+/// limits and config validation, step/body/value caps
+/// (`max_steps` of the config included), then the build.
+/// With the `rapier-backend` feature off, the build step
+/// reports [`BACKEND_DISABLED`](crate::motion::physics::BACKEND_DISABLED)
+/// explicitly. Under a context, one SAI-048 unit is charged
+/// per built body/joint/collider (inside SAI-088) and one
+/// per step; cancellation or budget exhaustion aborts with
+/// the operation code and returns no track.
+pub fn bake_physics_with_context(
+    request: &PhysicsBakeRequest,
+    limits: &BakeLimits,
+    ctx: &OperationContext,
+) -> Result<MotionTrack, BakeError> {
+    limits.validate()?;
+    check_source_revision(&request.source_revision)?;
+    request.config.validate().map_err(BakeError::from)?;
+    if request.steps > request.config.max_steps {
+        return Err(BakeError::at(
+            BAKE_LIMIT_EXCEEDED,
+            format!(
+                "the bake needs {} steps and the physics config max_steps is {}",
+                request.steps, request.config.max_steps
+            ),
+            "steps",
+        ));
+    }
+    let body_ids = physics_body_ids(&request.desc);
+    if body_ids.is_empty() {
+        return Err(BakeError::at(
+            INVALID_BAKE,
+            "the scene declares no bodies to bake",
+            "desc",
+        ));
+    }
+    limits.check_shape(request.steps, body_ids.len() as u64, "request")?;
+    #[cfg(feature = "rapier-backend")]
+    let samples = simulate_physics(request, ctx, &body_ids)?;
+    #[cfg(not(feature = "rapier-backend"))]
+    let _ = ctx;
+    #[cfg(not(feature = "rapier-backend"))]
+    let samples = physics_samples_unavailable(request)?;
+    finish_track(
+        TrackHeader {
+            version: TRACK_VERSION,
+            generator_version: GENERATOR_VERSION,
+            solver_version: PHYSICS_SOLVER_VERSION.to_string(),
+            source_kind: TrackSourceKind::Physics,
+            source_revision: request.source_revision.clone(),
+            rig_collider_digest: rig_collider_digest(&request.desc),
+            input_digest: physics_input_digest(request),
+            content_digest: String::new(),
+            determinism_class: DeterminismClass::SamePlatformBitIdentical,
+            cross_platform_tolerance: PHYSICS_CROSS_PLATFORM_TOLERANCE,
+            units: TRACK_UNITS.to_string(),
+            dt_secs: request.config.dt_secs,
+            world_origin: request.world_origin,
+            body_ids,
+            sample_count: 0,
+            steps_taken: 0,
+            physics_settings: Some(settings_of(&request.config)),
+            directed_clip_fingerprint: None,
+        },
+        samples,
+    )
+}
+
+/// Feature-off stand-in for [`simulate_physics`]: the
+/// SAI-088 stub build refuses with `backend_disabled`,
+/// which propagates verbatim.
+#[cfg(not(feature = "rapier-backend"))]
+fn physics_samples_unavailable(
+    request: &PhysicsBakeRequest,
+) -> Result<Vec<TrackSample>, BakeError> {
+    match PhysicsWorld::build(&request.desc, &request.config) {
+        Err(err) => Err(BakeError::from(err)),
+        Ok(_) => unreachable!("the feature-off build always refuses with backend_disabled"),
+    }
+}
+
+/// The simulation itself, feature-on only: build through
+/// the SAI-088 seam, then snapshot the initial state and
+/// one state per step. A context abort anywhere returns
+/// no samples — the caller publishes no track.
+#[cfg(feature = "rapier-backend")]
+fn simulate_physics(
+    request: &PhysicsBakeRequest,
+    ctx: &OperationContext,
+    body_ids: &[String],
+) -> Result<Vec<TrackSample>, BakeError> {
+    let mut world = PhysicsWorld::build_with_context(&request.desc, &request.config, ctx)
+        .map_err(BakeError::from)?;
+    let mut samples: Vec<TrackSample> = Vec::with_capacity((request.steps + 1) as usize);
+    let initial: Vec<SampledBody> = world.snapshot().bodies.iter().map(sampled_of).collect();
+    debug_assert_eq!(
+        initial.iter().map(|b| b.body.as_str()).collect::<Vec<_>>(),
+        body_ids.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    samples.push(TrackSample {
+        time_seconds: 0.0,
+        bodies: initial,
+    });
+    for step in 1..=request.steps {
+        world.step_with_context(ctx).map_err(BakeError::from)?;
+        samples.push(TrackSample {
+            time_seconds: step as f64 * f64::from(request.config.dt_secs),
+            bodies: world.snapshot().bodies.iter().map(sampled_of).collect(),
+        });
+    }
+    Ok(samples)
+}
+
+/// Rotation matrix → quaternion `[x, y, z, w]`, recomputed
+/// here (the SAI-087/088 helpers are private to their
+/// modules) for directed-track bodies.
+fn mat3_to_quat(m: Mat3) -> [f32; 4] {
+    let c = m.to_cols_array();
+    let (m00, m10, m20) = (c[0], c[1], c[2]);
+    let (m01, m11, m21) = (c[3], c[4], c[5]);
+    let (m02, m12, m22) = (c[6], c[7], c[8]);
+    let trace = m00 + m11 + m22;
+    if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        [(m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s]
+    } else if m00 > m11 && m00 > m22 {
+        let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
+        [0.25 * s, (m01 + m10) / s, (m12 + m21) / s, (m21 - m12) / s]
+    } else if m11 > m22 {
+        let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
+        [(m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s]
+    } else {
+        let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
+        [(m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s]
+    }
+}
+
+/// [`bake_directed_with_context`] under an unlimited context.
+pub fn bake_directed(
+    request: &DirectedBakeRequest,
+    limits: &BakeLimits,
+) -> Result<MotionTrack, BakeError> {
+    bake_directed_with_context(request, limits, &OperationContext::unlimited())
+}
+
+/// Resolves a directed bake: the clip sampled at
+/// `0, dt, …, steps × dt` (pure SAI-075 evaluation) and
+/// each pose evaluated through SAI-085 FK under
+/// `root_affine ∘ clip_root`. Works with or without the
+/// `rapier-backend` feature — no solver runs. One SAI-048
+/// unit is charged per sample under a context; an abort
+/// returns no track. Bone/attachment declaration order is
+/// the stored body order; velocities are zero (FK reports
+/// none — declaring them would invent data).
+pub fn bake_directed_with_context(
+    request: &DirectedBakeRequest,
+    limits: &BakeLimits,
+    ctx: &OperationContext,
+) -> Result<MotionTrack, BakeError> {
+    limits.validate()?;
+    check_source_revision(&request.source_revision)?;
+    if !request.dt_secs.is_finite() || request.dt_secs <= 0.0 {
+        return Err(BakeError::at(
+            INVALID_BAKE,
+            "dt_secs must be finite and positive, in seconds",
+            "dt_secs",
+        ));
+    }
+    request.clip.validate().map_err(BakeError::from)?;
+    request
+        .clip
+        .validate_against(&request.rig)
+        .map_err(BakeError::from)?;
+    if request.rig.bones.is_empty() && request.rig.attachments.is_empty() {
+        return Err(BakeError::at(
+            INVALID_BAKE,
+            "the rig declares no bodies to bake",
+            "rig",
+        ));
+    }
+    let body_ids: Vec<String> = request
+        .rig
+        .bones
+        .iter()
+        .map(|b| b.id.as_str().to_string())
+        .chain(
+            request
+                .rig
+                .attachments
+                .iter()
+                .map(|a| a.id.as_str().to_string()),
+        )
+        .collect();
+    limits.check_shape(request.steps, body_ids.len() as u64, "request")?;
+    let mut samples: Vec<TrackSample> = Vec::with_capacity((request.steps + 1) as usize);
+    for step in 0..=request.steps {
+        ctx.charge(1).map_err(BakeError::from)?;
+        let t = step as f64 * f64::from(request.dt_secs);
+        let sample = request.clip.sample(t).map_err(BakeError::from)?;
+        let root = request.root_affine.compose(&sample.root_local_affine());
+        let world = request
+            .rig
+            .evaluate_from(&sample.pose, root)
+            .map_err(BakeError::from)?;
+        let mut bodies: Vec<SampledBody> = Vec::with_capacity(body_ids.len());
+        for bone_world in &world.bones {
+            bodies.push(SampledBody {
+                body: BodyIdText(bone_world.bone.as_str().to_string()),
+                translation: bone_world.world.translation.to_array(),
+                rotation: mat3_to_quat(bone_world.world.linear),
+                linear_velocity: [0.0; 3],
+                angular_velocity: [0.0; 3],
+            });
+        }
+        for att_world in &world.attachments {
+            bodies.push(SampledBody {
+                body: BodyIdText(att_world.attachment.as_str().to_string()),
+                translation: att_world.world.translation.to_array(),
+                rotation: mat3_to_quat(att_world.world.linear),
+                linear_velocity: [0.0; 3],
+                angular_velocity: [0.0; 3],
+            });
+        }
+        samples.push(TrackSample {
+            time_seconds: t,
+            bodies,
+        });
+    }
+    finish_track(
+        TrackHeader {
+            version: TRACK_VERSION,
+            generator_version: GENERATOR_VERSION,
+            solver_version: DIRECTED_SOLVER_VERSION.to_string(),
+            source_kind: TrackSourceKind::Directed,
+            source_revision: request.source_revision.clone(),
+            rig_collider_digest: directed_rig_digest(request),
+            input_digest: directed_input_digest(request),
+            content_digest: String::new(),
+            determinism_class: DeterminismClass::SamePlatformBitIdentical,
+            cross_platform_tolerance: DIRECTED_CROSS_PLATFORM_TOLERANCE,
+            units: TRACK_UNITS.to_string(),
+            dt_secs: request.dt_secs,
+            world_origin: request.world_origin,
+            body_ids,
+            sample_count: 0,
+            steps_taken: 0,
+            physics_settings: None,
+            directed_clip_fingerprint: Some(request.clip.fingerprint().as_str().to_string()),
+        },
+        samples,
+    )
+}
+
+fn lerp_frame(a: &TrackSample, b: &TrackSample, u: f32, time_seconds: f64) -> ResolvedFrame {
+    let u = u.clamp(0.0, 1.0);
+    let bodies = a
+        .bodies
+        .iter()
+        .zip(b.bodies.iter())
+        .map(|(sa, sb)| {
+            let lerp3 = |x: [f32; 3], y: [f32; 3]| {
+                [
+                    x[0] + (y[0] - x[0]) * u,
+                    x[1] + (y[1] - x[1]) * u,
+                    x[2] + (y[2] - x[2]) * u,
+                ]
+            };
+            let qa = Quat::from_xyzw(
+                sa.rotation[0],
+                sa.rotation[1],
+                sa.rotation[2],
+                sa.rotation[3],
+            )
+            .normalize();
+            let mut qb = Quat::from_xyzw(
+                sb.rotation[0],
+                sb.rotation[1],
+                sb.rotation[2],
+                sb.rotation[3],
+            )
+            .normalize();
+            if qa.dot(qb) < 0.0 {
+                qb = -qb;
+            }
+            let q = qa.slerp(qb, u).normalize();
+            SampledBody {
+                body: sa.body.clone(),
+                translation: lerp3(sa.translation, sb.translation),
+                rotation: [q.x, q.y, q.z, q.w],
+                linear_velocity: lerp3(sa.linear_velocity, sb.linear_velocity),
+                angular_velocity: lerp3(sa.angular_velocity, sb.angular_velocity),
+            }
+        })
+        .collect();
+    ResolvedFrame {
+        time_seconds,
+        bodies,
+    }
+}
+
+fn exact_frame(sample: &TrackSample) -> ResolvedFrame {
+    ResolvedFrame {
+        time_seconds: sample.time_seconds,
+        bodies: sample.bodies.clone(),
+    }
+}
+
+impl MotionTrack {
+    /// The reuse key of this track (its input digest).
+    pub fn input_digest(&self) -> &str {
+        &self.header.input_digest
+    }
+    /// The content seal of this track.
+    pub fn content_digest(&self) -> &str {
+        &self.header.content_digest
+    }
+    /// Whether this track answers the physical inputs
+    /// identified by `expected_input_digest` (see
+    /// [`physics_input_digest`] / [`directed_input_digest`]).
+    pub fn matches_inputs(&self, expected_input_digest: &str) -> bool {
+        self.header.input_digest == expected_input_digest
+    }
+    /// Stored samples count.
+    pub fn sample_count(&self) -> u64 {
+        self.header.sample_count
+    }
+    /// Last stored track time, seconds (`(n − 1) × dt`).
+    pub fn duration_seconds(&self) -> f64 {
+        f64::from(self.header.dt_secs) * self.header.sample_count.saturating_sub(1) as f64
+    }
+
+    /// Full integrity check of a track value: version and
+    /// units compatibility, shape (sample count, uniform
+    /// body order, finite values, sample clock), and the
+    /// content seal. Order matters for the code a caller
+    /// sees: an unreadable version is
+    /// [`INCOMPATIBLE_TRACK`] even though its seal would
+    /// also fail; a readable-but-tampered track is
+    /// [`CORRUPT_TRACK`].
+    pub fn validate(&self) -> Result<(), BakeError> {
+        if self.header.version != TRACK_VERSION {
+            return Err(BakeError::at(
+                INCOMPATIBLE_TRACK,
+                format!(
+                    "track version {} is not read by this build (version {TRACK_VERSION})",
+                    self.header.version
+                ),
+                "header.version",
+            ));
+        }
+        if self.header.units != TRACK_UNITS {
+            return Err(BakeError::at(
+                INCOMPATIBLE_TRACK,
+                format!(
+                    "track units `{}` are not `{TRACK_UNITS}`",
+                    self.header.units
+                ),
+                "header.units",
+            ));
+        }
+        if !self.header.dt_secs.is_finite() || self.header.dt_secs <= 0.0 {
+            return Err(BakeError::at(
+                CORRUPT_TRACK,
+                "the sample clock dt_secs is not finite and positive",
+                "header.dt_secs",
+            ));
+        }
+        if self.samples.len() as u64 != self.header.sample_count || self.header.sample_count == 0 {
+            return Err(BakeError::at(
+                CORRUPT_TRACK,
+                format!(
+                    "track declares {} samples and stores {} (truncated or padded)",
+                    self.header.sample_count,
+                    self.samples.len()
+                ),
+                "samples",
+            ));
+        }
+        if self.header.body_ids.is_empty() {
+            return Err(BakeError::at(
+                CORRUPT_TRACK,
+                "the track declares no bodies",
+                "header.body_ids",
+            ));
+        }
+        let dt = f64::from(self.header.dt_secs);
+        for (index, sample) in self.samples.iter().enumerate() {
+            if sample.bodies.len() != self.header.body_ids.len()
+                || sample
+                    .bodies
+                    .iter()
+                    .zip(self.header.body_ids.iter())
+                    .any(|(b, id)| b.body.as_str() != id.as_str())
+            {
+                return Err(BakeError::at(
+                    CORRUPT_TRACK,
+                    "sample bodies do not match the declared body order",
+                    format!("samples[{index}]"),
+                ));
+            }
+            let expected_time = index as f64 * dt;
+            if !sample.time_seconds.is_finite()
+                || (sample.time_seconds - expected_time).abs()
+                    > 1.0e-9 * expected_time.abs().max(1.0)
+            {
+                return Err(BakeError::at(
+                    CORRUPT_TRACK,
+                    "sample time does not lie on the declared sample clock",
+                    format!("samples[{index}].time_seconds"),
+                ));
+            }
+            for body in &sample.bodies {
+                let finite = body.translation.iter().all(|v| v.is_finite())
+                    && body.rotation.iter().all(|v| v.is_finite())
+                    && body.linear_velocity.iter().all(|v| v.is_finite())
+                    && body.angular_velocity.iter().all(|v| v.is_finite());
+                if !finite {
+                    return Err(BakeError::at(
+                        CORRUPT_TRACK,
+                        "a stored body state is not finite",
+                        format!("samples[{index}]"),
+                    ));
+                }
+            }
+        }
+        let sealed = compute_content_digest(&self.header, &self.samples);
+        if sealed != self.header.content_digest {
+            return Err(BakeError::at(
+                CORRUPT_TRACK,
+                "the content digest does not recompute: the track was altered, truncated or reordered after publication",
+                "header.content_digest",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuses reuse when the expected physical inputs are
+    /// not the ones this track was baked from
+    /// ([`STALE_TRACK`]). Camera-only edits never reach
+    /// this check: they do not change the expected digest.
+    pub fn validate_for_reuse(&self, expected_input_digest: &str) -> Result<(), BakeError> {
+        self.validate()?;
+        if !self.matches_inputs(expected_input_digest) {
+            return Err(BakeError::at(
+                STALE_TRACK,
+                "the track was baked from different physical inputs (its input digest differs); re-bake instead of replaying a different action",
+                "header.input_digest",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The stored sample at `index`, verbatim — the pure
+    /// reading every other replay form is built on.
+    /// Out of range is [`SAMPLE_OUT_OF_RANGE`].
+    pub fn sample_exact(&self, index: u64) -> Result<ResolvedFrame, BakeError> {
+        let sample = self.samples.get(index as usize).ok_or_else(|| {
+            BakeError::at(
+                SAMPLE_OUT_OF_RANGE,
+                format!(
+                    "sample index {index} is outside the stored {} samples",
+                    self.samples.len()
+                ),
+                "index",
+            )
+        })?;
+        Ok(exact_frame(sample))
+    }
+
+    /// Interpolated frame at track time `t` seconds:
+    /// translation and velocities lerp, orientation slerps
+    /// (sign-aligned, normalized — the SAI-075/085
+    /// convention), between the two surrounding stored
+    /// samples. At a stored sample time the stored values
+    /// are returned verbatim. Outside
+    /// `[0, duration]` is [`SAMPLE_OUT_OF_RANGE`]: never
+    /// clamped, never extrapolated. Pure reading: this
+    /// method takes no world and steps nothing.
+    pub fn sample_at_seconds(&self, t: f64) -> Result<ResolvedFrame, BakeError> {
+        if !t.is_finite() || t < 0.0 || t > self.duration_seconds() {
+            return Err(BakeError::at(
+                SAMPLE_OUT_OF_RANGE,
+                format!(
+                    "track time {t} s is outside the stored [0, {}] s",
+                    self.duration_seconds()
+                ),
+                "time_seconds",
+            ));
+        }
+        let dt = f64::from(self.header.dt_secs);
+        let position = t / dt;
+        let lo = position.floor() as usize;
+        let frac = (position - lo as f64) as f32;
+        if frac <= 0.0 || lo + 1 >= self.samples.len() {
+            return Ok(exact_frame(&self.samples[lo.min(self.samples.len() - 1)]));
+        }
+        Ok(lerp_frame(
+            &self.samples[lo],
+            &self.samples[lo + 1],
+            frac,
+            t,
+        ))
+    }
+
+    /// Frame a SAI-076 shot time mapping reads at local
+    /// frame `local`, answered from stored samples only.
+    ///
+    /// The mapping's exact world position (SAI-076 keeps it
+    /// rational; no clamp, no extrapolation) is addressed
+    /// against the track's `[world_origin, world_origin +
+    /// sample_count)` window: `Hold`/`Nearest` return the
+    /// sampled stored frame verbatim; `Linear` interpolates
+    /// between the surrounding stored samples at the exact
+    /// fractional position. A freeze segment (rate 0)
+    /// therefore returns the same stored frame for every
+    /// local frame, slow motion walks the stored samples
+    /// fractionally, and a reverse segment (negative rate)
+    /// reads them in descending order — in every case by
+    /// addressing, never by re-integrating. A local frame
+    /// outside the mapping's segments, or a position the
+    /// track does not hold, is [`SAMPLE_OUT_OF_RANGE`].
+    /// The mapping is assumed film-validated (SAI-076
+    /// validation stays the film's); this reader only
+    /// addresses it, in any order, any number of times.
+    pub fn sample_mapped(
+        &self,
+        mapping: &ShotTimeMapping,
+        local: LocalFrame,
+    ) -> Result<ResolvedFrame, BakeError> {
+        let out_of_range = |what: &str| {
+            BakeError::at(
+                SAMPLE_OUT_OF_RANGE,
+                format!(
+                    "{what} is outside the stored world window [{}, {})",
+                    self.header.world_origin,
+                    self.header.world_origin as u64 + self.header.sample_count
+                ),
+                "local",
+            )
+        };
+        match mapping.interpolation {
+            FrameInterpolation::Linear => {
+                let exact = mapping
+                    .exact_at(local)
+                    .ok_or_else(|| out_of_range("the local frame"))?;
+                let position = exact.to_f64() - f64::from(self.header.world_origin);
+                let last = self.samples.len().saturating_sub(1) as f64;
+                if !position.is_finite() || position < 0.0 || position > last {
+                    return Err(out_of_range("the exact world position"));
+                }
+                let lo = position.floor() as usize;
+                let frac = (position - lo as f64) as f32;
+                if frac <= 0.0 || lo + 1 >= self.samples.len() {
+                    Ok(exact_frame(&self.samples[lo.min(self.samples.len() - 1)]))
+                } else {
+                    Ok(lerp_frame(
+                        &self.samples[lo],
+                        &self.samples[lo + 1],
+                        frac,
+                        position * f64::from(self.header.dt_secs),
+                    ))
+                }
+            }
+            FrameInterpolation::Hold | FrameInterpolation::Nearest => {
+                let world = mapping
+                    .sampled_at(local)
+                    .ok_or_else(|| out_of_range("the local frame"))?;
+                let index = u64::from(world.get())
+                    .checked_sub(u64::from(self.header.world_origin))
+                    .ok_or_else(|| out_of_range("the sampled world frame"))?;
+                self.sample_exact(index)
+            }
+        }
+    }
+
+    /// Canonical JSON bytes of this track (the declared
+    /// file form: one document per track).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("track serializes")
+    }
+
+    /// Reads a track from bytes under `limits`: rejects
+    /// oversized input before parsing
+    /// ([`BAKE_LIMIT_EXCEEDED`]), unparseable or truncated
+    /// bytes as [`CORRUPT_TRACK`], and any track failing
+    /// [`MotionTrack::validate`] with that check's code.
+    pub fn from_bytes(bytes: &[u8], limits: &BakeLimits) -> Result<Self, BakeError> {
+        limits.validate()?;
+        if bytes.len() > limits.max_track_bytes {
+            return Err(BakeError::at(
+                BAKE_LIMIT_EXCEEDED,
+                format!(
+                    "the track document is {} bytes and max_track_bytes is {}",
+                    bytes.len(),
+                    limits.max_track_bytes
+                ),
+                "bytes",
+            ));
+        }
+        let track: MotionTrack = serde_json::from_slice(bytes).map_err(|err| {
+            BakeError::at(
+                CORRUPT_TRACK,
+                format!("the track document does not parse (truncated or malformed): {err}"),
+                "bytes",
+            )
+        })?;
+        track.validate()?;
+        Ok(track)
+    }
+
+    /// Publishes this track at `destination` through the
+    /// SAI-049 pattern (synced temporary + hard link): the
+    /// destination appears complete or not at all, and a
+    /// second publication to the same path is
+    /// [`TRACK_ALREADY_EXISTS`] with the first track intact.
+    /// The track is validated first; a corrupt track is
+    /// never published.
+    pub fn publish(&self, destination: &Path) -> Result<(), BakeError> {
+        self.validate()?;
+        crate::publish::publish_bytes(destination, &self.to_bytes()).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                BakeError::at(
+                    TRACK_ALREADY_EXISTS,
+                    format!("a track already occupies {}", destination.display()),
+                    "destination",
+                )
+            } else {
+                BakeError::at(
+                    INVALID_BAKE,
+                    format!(
+                        "cannot publish the track to {}: {err}",
+                        destination.display()
+                    ),
+                    "destination",
+                )
+            }
+        })
+    }
+
+    /// Loads a published track from `destination` under
+    /// `limits` (size checked from metadata before reading,
+    /// then the full [`MotionTrack::from_bytes`] checks).
+    pub fn load(destination: &Path, limits: &BakeLimits) -> Result<Self, BakeError> {
+        limits.validate()?;
+        let len = std::fs::metadata(destination).map_err(|err| {
+            BakeError::at(
+                CORRUPT_TRACK,
+                format!("cannot read the track at {}: {err}", destination.display()),
+                "destination",
+            )
+        })?;
+        if len.len() > limits.max_track_bytes as u64 {
+            return Err(BakeError::at(
+                BAKE_LIMIT_EXCEEDED,
+                format!(
+                    "the track file is {} bytes and max_track_bytes is {}",
+                    len.len(),
+                    limits.max_track_bytes
+                ),
+                "destination",
+            ));
+        }
+        let bytes = std::fs::read(destination).map_err(|err| {
+            BakeError::at(
+                CORRUPT_TRACK,
+                format!("cannot read the track at {}: {err}", destination.display()),
+                "destination",
+            )
+        })?;
+        Self::from_bytes(&bytes, limits)
+    }
+}
+
+/// Bounded in-memory reuse store keyed by input digest:
+/// the cache a renderer or a second camera consults before
+/// paying for a bake. Camera-only edits hit because they
+/// never change the key; any physical change misses and
+/// the caller re-bakes. Insertion validates the track.
+#[derive(Debug, Default)]
+pub struct MotionTrackStore {
+    tracks: BTreeMap<String, MotionTrack>,
+    capacity: usize,
+}
+
+impl MotionTrackStore {
+    /// An empty store holding at most `capacity` tracks.
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            tracks: BTreeMap::new(),
+            capacity,
+        }
+    }
+    /// An empty store with [`DEFAULT_MAX_TRACKS`] capacity.
+    pub fn with_default_capacity() -> Self {
+        Self::new(DEFAULT_MAX_TRACKS)
+    }
+    /// Tracks currently stored.
+    pub fn len(&self) -> usize {
+        self.tracks.len()
+    }
+    /// Whether the store holds no track.
+    pub fn is_empty(&self) -> bool {
+        self.tracks.is_empty()
+    }
+    /// Capacity in tracks.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+    /// The track baked from exactly these physical inputs,
+    /// when stored — a cache hit. `None` is a miss: bake
+    /// (and then [`MotionTrackStore::insert`]).
+    pub fn get_by_input(&self, input_digest: &str) -> Option<&MotionTrack> {
+        self.tracks.get(input_digest)
+    }
+    /// Stores `track` under its input digest and returns
+    /// that digest. Re-inserting the same inputs is a hit,
+    /// not an error: the stored track is kept. A full store
+    /// refuses with [`BAKE_LIMIT_EXCEEDED`] and stores
+    /// nothing new.
+    pub fn insert(&mut self, track: MotionTrack) -> Result<String, BakeError> {
+        track.validate()?;
+        let key = track.header.input_digest.clone();
+        if self.tracks.contains_key(&key) {
+            return Ok(key);
+        }
+        if self.tracks.len() >= self.capacity {
+            return Err(BakeError::at(
+                BAKE_LIMIT_EXCEEDED,
+                format!(
+                    "the track store already holds {} tracks (capacity {})",
+                    self.tracks.len(),
+                    self.capacity
+                ),
+                "store",
+            ));
+        }
+        self.tracks.insert(key.clone(), track);
+        Ok(key)
+    }
+}
