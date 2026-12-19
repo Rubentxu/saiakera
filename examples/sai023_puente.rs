@@ -37,6 +37,10 @@ fn bridge_module(p: &Bridge) -> (Instance, Instance) {
         position: p.position,
         parent: None,
         trajectory: None,
+        transform: None,
+        actor: None,
+        part: None,
+        representation: None,
     };
     let beacon = Instance {
         id: format!("baliza-{}", p.sufijo),
@@ -46,6 +50,10 @@ fn bridge_module(p: &Bridge) -> (Instance, Instance) {
         position: [0.0, p.size[1] * 0.5 + 0.9, p.size[2] * 0.5 - 0.5],
         parent: Some(platform.id.clone()),
         trajectory: None,
+        transform: None,
+        actor: None,
+        part: None,
+        representation: None,
     };
     (platform, beacon)
 }

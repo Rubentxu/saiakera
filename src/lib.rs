@@ -40,7 +40,11 @@
 //! - [`modules`]: the editable scene (`Assembly`, `Instance`,
 //!   `Camera`), its validation ([`modules::Assembly::validate`])
 //!   with stable codes and pose resolution
-//!   ([`modules::resolve`]).
+//!   ([`modules::resolve`]). SAI-070 extends the resolver in
+//!   [`modules::transforms`]: local TRS with explicit pivots and
+//!   semantic actor/part identity separated from renderable
+//!   parts, composing deterministically over the legacy
+//!   translation-only documents.
 //! - [`planner`]: the shot brief (`Brief`) and its revision.
 //! - [`scene`]: Puerto's geometry and the measurable subject.
 //! - [`operation`] (SAI-048): the shared per-operation cancellation

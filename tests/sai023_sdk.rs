@@ -25,6 +25,10 @@ fn instance(
         position: pos,
         parent: padre.map(str::to_string),
         trajectory: None,
+        transform: None,
+        actor: None,
+        part: None,
+        representation: None,
     }
 }
 

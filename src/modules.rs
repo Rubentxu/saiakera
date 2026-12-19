@@ -10,9 +10,14 @@
 //! [`resolve_at`] samples the pose of a concrete frame as a pure function
 //! of that integer, with no accumulated state, so the order in which
 //! shots are read changes no pose; [`resolve`] keeps the static v1 pose
-//! (`position`) for scenes without trajectories. There is no rigid-body engine,
-//! skeletal animation or animated orientation here: each piece only translates,
-//! with its shape intact.
+//! (`position`) for scenes without trajectories.
+//!
+//! SAI-070 adds optional per-node rotation/scale/pivot
+//! ([`transforms::LocalTransform`]) and semantic actor/part
+//! identity ([`transforms`]) beside that translation: a parent's
+//! rotation now propagates to its children, while a document
+//! declaring neither field resolves exactly as v1 did. There is
+//! still no rigid-body engine or skeletal animation here.
 use crate::planner::Diagnostic;
 use crate::render::{Appearance, AppearanceView, grade, simplified_water};
 use crate::scene::{H, W};
@@ -57,6 +62,14 @@ pub mod assembly;
 /// `environment` command in `main.rs` wires it (compose/export).
 #[allow(dead_code)]
 pub mod environment;
+
+/// Hierarchical transforms, pivots and semantic part identity
+/// (SAI-070): local TRS beside the legacy `position`, explicit
+/// pivots, actor identity separated from renderable parts, and
+/// bounded deterministic composition in the canonical resolver.
+pub mod transforms;
+
+pub use transforms::{Affine3, LocalTransform};
 
 /// Identifier of the editable scene schema.
 pub const SCHEMA: &str = "saiakera.modulos.v1";
@@ -181,6 +194,26 @@ pub struct Instance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(rename = "trayectoria", alias = "trajectory")]
     pub trajectory: Option<Trajectory>,
+    /// Local rotation/scale/pivot (SAI-070). The translation of
+    /// the TRS stays `position` (or its trajectory sample), so a
+    /// document without this field is exactly the v1 node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<LocalTransform>,
+    /// Semantic actor this renderable part belongs to (SAI-070).
+    /// Absent means the instance is its own actor: the identity
+    /// defaults to `id`, as in v1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    /// Name of this part within its actor (SAI-070), e.g.
+    /// `torso`. `(actor, part)` is unique in a scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// Representation label of this part (SAI-070): `proxy`,
+    /// `articulated`, `cinematic` or any scene identifier.
+    /// Groundwork for semantic LOD; resolution never branches
+    /// geometry on it, so swapping it keeps the actor identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub representation: Option<String>,
 }
 
 /// Shape of the segment between one key and the next (SAI-012).
@@ -606,6 +639,7 @@ impl Assembly {
             ));
         }
         let mut ids: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut part_claims: BTreeMap<(String, String), usize> = BTreeMap::new();
         for (i, inst) in self.instances.iter().enumerate() {
             if !valid_id(&inst.id) {
                 return Err(SceneError::with_path(
@@ -634,6 +668,19 @@ impl Assembly {
                     ));
                 }
             }
+            // Hierarchical transform and semantic identity
+            // (SAI-070): bounded, finite, uniquely owned parts.
+            if let Some(transform) = &inst.transform {
+                transform.validate(i)?;
+            }
+            transforms::validate_identity(
+                i,
+                inst.actor.as_deref(),
+                inst.part.as_deref(),
+                inst.representation.as_deref(),
+            )?;
+            let actor = transforms::effective_actor(&inst.id, inst.actor.as_deref());
+            transforms::check_part_ownership(&mut part_claims, i, &actor, inst.part.as_deref())?;
         }
         for (i, inst) in self.instances.iter().enumerate() {
             if let Some(p) = &inst.parent
@@ -653,6 +700,14 @@ impl Assembly {
                 format!("instances[{closing}].parent"),
             ));
         }
+        // Hierarchy depth (SAI-070): the chain itself rejected
+        // past the cap, after cycles are already excluded.
+        let parents: Vec<Option<&str>> = self
+            .instances
+            .iter()
+            .map(|inst| inst.parent.as_deref())
+            .collect();
+        transforms::check_hierarchy_depth(&ids, &parents)?;
         if !ids.contains_key(self.subject.as_str()) {
             return Err(SceneError::with_path(
                 UNKNOWN_INSTANCE,
@@ -841,21 +896,57 @@ pub struct Resolved {
     /// Local position of the instance: static from [`resolve`] or sampled
     /// at the frame of [`resolve_at`] (SAI-012).
     pub local: Vec3,
-    /// Position of the instance in the world.
+    /// Position of the instance in the world: the image of its
+    /// origin under the composed world affine (SAI-070). For a
+    /// translation-only node this is the v1 parent sum.
     pub world: Vec3,
     /// Parent of the union, if any.
     pub parent: Option<String>,
+    /// Linear part of the composed world affine (rotation with
+    /// scale, SAI-070). Identity for every legacy node.
+    pub world_linear: glam::Mat3,
+    /// Semantic actor identity (SAI-070): the declared `actor`,
+    /// or this instance's id when none is declared.
+    pub actor: String,
+    /// Declared part name within the actor, if any (SAI-070).
+    pub part: Option<String>,
+    /// Declared representation label, if any (SAI-070).
+    pub representation: Option<String>,
 }
 impl Resolved {
     /// Bounding box of the piece in the world.
+    ///
+    /// Computed from the eight transformed corners, so a rotated
+    /// or scaled piece bounds its true extent; with an identity
+    /// linear part this is exactly the v1 axis-aligned box.
     pub fn bounds(&self) -> Bounds {
         let half = match self.form {
             Form::Box => Vec3::from_array(self.size.expect("box with sides")) * 0.5,
             Form::Sphere => Vec3::splat(self.radius.expect("sphere with radius")),
         };
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for sx in [-1.0, 1.0] {
+            for sy in [-1.0, 1.0] {
+                for sz in [-1.0, 1.0] {
+                    let corner = self.world
+                        + self.world_linear * Vec3::new(sx * half.x, sy * half.y, sz * half.z);
+                    min = min.min(corner);
+                    max = max.max(corner);
+                }
+            }
+        }
         Bounds {
-            min: (self.world - half).to_array(),
-            max: (self.world + half).to_array(),
+            min: min.to_array(),
+            max: max.to_array(),
+        }
+    }
+
+    /// Composed world affine of this instance (SAI-070).
+    pub fn world_affine(&self) -> Affine3 {
+        Affine3 {
+            linear: self.world_linear,
+            translation: self.world,
         }
     }
 }
@@ -880,6 +971,20 @@ pub fn resolve(scene: &Assembly) -> Vec<Resolved> {
     resolve_with(scene, None)
 }
 
+/// Resolves the scene under a shared operation context
+/// (SAI-048/070): one budget unit charged per instance, checked
+/// before that instance is composed, so an aborted operation
+/// publishes no partial pose set. Cancelling or exhausting the
+/// budget returns the operation's stable code in a
+/// [`SceneError`]; the plain [`resolve`] entry point delegates
+/// here with no context, unchanged.
+pub fn resolve_with_context(
+    scene: &Assembly,
+    ctx: &crate::operation::OperationContext,
+) -> Result<Vec<Resolved>, SceneError> {
+    resolve_core(scene, None, Some(ctx))
+}
+
 /// Resolves the scene at a world-clock frame (SAI-012).
 ///
 /// Each instance with trajectory occupies its interpolated position at that
@@ -893,30 +998,123 @@ pub fn resolve_at(scene: &Assembly, frame: u32) -> Vec<Resolved> {
     resolve_with(scene, Some(frame))
 }
 
-/// Common core of [`resolve`] and [`resolve_at`].
+/// [`resolve_at`] under a shared operation context (SAI-070);
+/// see [`resolve_with_context`] for the charging contract.
+pub fn resolve_at_with_context(
+    scene: &Assembly,
+    frame: u32,
+    ctx: &crate::operation::OperationContext,
+) -> Result<Vec<Resolved>, SceneError> {
+    resolve_core(scene, Some(frame), Some(ctx))
+}
+
+/// Common core of [`resolve`] and [`resolve_at`]. The plain
+/// entry points delegate with no context: the core can then
+/// only fail on a context abort, which cannot happen, so the
+/// `expect` names that invariant rather than hiding a path.
 fn resolve_with(scene: &Assembly, frame: Option<u32>) -> Vec<Resolved> {
+    resolve_core(scene, frame, None).expect("no context, no abort")
+}
+
+/// Folds local affines down each parent chain (SAI-070). The
+/// walk is iterative and bounded: it stops at a root, at an
+/// already-computed ancestor, at a repeated node (a cycle in an
+/// unvalidated scene — the repeated node becomes the root, the
+/// deterministic reserve [`transforms`] documents) or after
+/// [`transforms::MAX_HIERARCHY_DEPTH`] levels. Validated scenes
+/// never take the reserve paths; [`Assembly::validate`] rejects
+/// cycles and over-deep chains first.
+fn resolve_core(
+    scene: &Assembly,
+    frame: Option<u32>,
+    ctx: Option<&crate::operation::OperationContext>,
+) -> Result<Vec<Resolved>, SceneError> {
     let index: BTreeMap<&str, usize> = scene
         .instances
         .iter()
         .enumerate()
         .map(|(i, inst)| (inst.id.as_str(), i))
         .collect();
-    let mut cache: Vec<Option<Vec3>> = vec![None; scene.instances.len()];
+    let locals: Vec<Affine3> = scene
+        .instances
+        .iter()
+        .map(|inst| {
+            inst.transform
+                .unwrap_or_default()
+                .affine(local_at(inst, frame))
+        })
+        .collect();
+    let mut worlds: Vec<Option<Affine3>> = vec![None; scene.instances.len()];
+    for start in 0..scene.instances.len() {
+        transforms::charge_node(ctx)?;
+        if worlds[start].is_some() {
+            continue;
+        }
+        // Walk from `start` up to the top of its chain,
+        // collecting the not-yet-computed nodes on the way.
+        let mut path: Vec<usize> = Vec::new();
+        let mut current = start;
+        loop {
+            if worlds[current].is_some() || path.contains(&current) {
+                break;
+            }
+            if path.len() > transforms::MAX_HIERARCHY_DEPTH {
+                break;
+            }
+            path.push(current);
+            match &scene.instances[current].parent {
+                Some(p) => match index.get(p.as_str()) {
+                    Some(&next) => current = next,
+                    None => break,
+                },
+                None => break,
+            }
+        }
+        // Fold so every parent is computed before its child:
+        // top-down along the path, or — on a cycle, where the
+        // walk stopped at a repeated node — the cycle segment
+        // first (its repeated head becomes the root, its closing
+        // edge ignored) and then the tail that led into it, each
+        // node still composed onto its own parent's world.
+        let cycle_at = path.iter().position(|&n| n == current);
+        let order: Vec<usize> = match cycle_at {
+            Some(at) if worlds[current].is_none() => path[at..]
+                .iter()
+                .chain(path[..at].iter().rev())
+                .copied()
+                .collect(),
+            _ => path.iter().rev().copied().collect(),
+        };
+        for &node in &order {
+            let parent_world = scene.instances[node]
+                .parent
+                .as_ref()
+                .and_then(|p| index.get(p.as_str()))
+                .and_then(|&pi| worlds[pi]);
+            let world = parent_world
+                .unwrap_or_else(Affine3::identity)
+                .compose(&locals[node]);
+            worlds[node] = Some(world);
+        }
+    }
     let mut resolved = Vec::with_capacity(scene.instances.len());
     for (i, inst) in scene.instances.iter().enumerate() {
-        let local = local_at(inst, frame);
-        let world = world_of(scene, i, &index, &mut cache, frame);
+        let world = worlds[i].expect("every chain folded");
         resolved.push(Resolved {
             id: inst.id.clone(),
             form: inst.form,
             size: inst.size,
             radius: inst.radius,
-            local,
-            world,
+            local: local_at(inst, frame),
+            world: world.translation,
             parent: inst.parent.clone(),
+            world_linear: world.linear,
+            actor: transforms::effective_actor(&inst.id, inst.actor.as_deref()),
+            part: inst.part.clone(),
+            representation: inst.representation.clone(),
         });
     }
-    resolved
+    Ok(resolved)
 }
 
 /// Effective local position: sampled if there is a frame, static if not.
@@ -925,27 +1123,6 @@ fn local_at(inst: &Instance, frame: Option<u32>) -> Vec3 {
         Some(f) => inst.position_at(f),
         None => Vec3::from_array(inst.position),
     }
-}
-
-/// World position of an instance, following its union chain.
-fn world_of(
-    scene: &Assembly,
-    i: usize,
-    index: &BTreeMap<&str, usize>,
-    cache: &mut Vec<Option<Vec3>>,
-    frame: Option<u32>,
-) -> Vec3 {
-    if let Some(v) = cache[i] {
-        return v;
-    }
-    let inst = &scene.instances[i];
-    let local = local_at(inst, frame);
-    let value = match &inst.parent {
-        Some(p) => world_of(scene, index[p.as_str()], index, cache, frame) + local,
-        None => local,
-    };
-    cache[i] = Some(value);
-    value
 }
 
 /// Vertical effectively used when building the base (SAI-013).
@@ -1112,17 +1289,18 @@ pub fn resolve_target(camera: &Camera, resolved: &[Resolved]) -> Result<Vec3, Sc
 pub fn camera_inside_solid(eye: Vec3, resolved: &[Resolved]) -> Option<String> {
     resolved
         .iter()
-        .find(|r| match r.form {
-            Form::Box => {
-                let b = r.bounds();
-                b.min[0] < eye.x
-                    && eye.x < b.max[0]
-                    && b.min[1] < eye.y
-                    && eye.y < b.max[1]
-                    && b.min[2] < eye.z
-                    && eye.z < b.max[2]
+        .find(|r| {
+            // Local-space test (SAI-070): the eye mapped through
+            // the inverse world affine. With an identity linear
+            // part this is exactly the v1 bounds/distance test.
+            let local = r.world_affine().inverse_linear() * (eye - r.world);
+            match r.form {
+                Form::Box => {
+                    let half = Vec3::from_array(r.size.expect("box with sides")) * 0.5;
+                    local.x.abs() < half.x && local.y.abs() < half.y && local.z.abs() < half.z
+                }
+                Form::Sphere => local.length() < r.radius.expect("sphere with radius"),
             }
-            Form::Sphere => (eye - r.world).length() < r.radius.expect("sphere with radius"),
         })
         .map(|r| r.id.clone())
 }
@@ -1211,23 +1389,58 @@ pub fn camera_at(
 }
 
 /// Impact of a ray with an opaque piece: distance and face normal.
+///
+/// With an identity world linear part this is the v1 code path,
+/// bit for bit. A rotated/scaled piece (SAI-070) casts the ray
+/// into local space through the inverse affine — the ray
+/// parameter `t` is affine-invariant — and maps the local
+/// normal back with the inverse-transpose, so a scaled sphere
+/// correctly reports an ellipsoid hit.
 fn impact(r: &Resolved, o: Vec3, d: Vec3) -> Option<(f32, Vec3)> {
-    match r.form {
+    if r.world_linear == glam::Mat3::IDENTITY {
+        return match r.form {
+            Form::Box => {
+                let half = Vec3::from_array(r.size.expect("box with sides")) * 0.5;
+                hit_box(o, d, r.world - half, r.world + half)
+            }
+            Form::Sphere => {
+                let radius = r.radius.expect("sphere with radius");
+                let oc = r.world - o;
+                let b = d.dot(oc);
+                let disc = b * b - (oc.length_squared() - radius * radius);
+                (disc >= 0.0 && b > 0.0).then(|| {
+                    let t = b - disc.sqrt();
+                    (t, (o + d * t - r.world).normalize())
+                })
+            }
+        };
+    }
+    let inverse = r.world_affine().inverse_linear();
+    let local_o = inverse * (o - r.world);
+    let local_d = inverse * d;
+    let (t, local_normal) = match r.form {
         Form::Box => {
             let half = Vec3::from_array(r.size.expect("box with sides")) * 0.5;
-            hit_box(o, d, r.world - half, r.world + half)
+            hit_box(local_o, local_d, -half, half)?
         }
         Form::Sphere => {
             let radius = r.radius.expect("sphere with radius");
-            let oc = r.world - o;
-            let b = d.dot(oc);
-            let disc = b * b - (oc.length_squared() - radius * radius);
-            (disc >= 0.0 && b > 0.0).then(|| {
-                let t = b - disc.sqrt();
-                (t, (o + d * t - r.world).normalize())
-            })
+            let a = local_d.length_squared();
+            let b = 2.0 * local_o.dot(local_d);
+            let c = local_o.length_squared() - radius * radius;
+            let disc = b * b - 4.0 * a * c;
+            if !(disc >= 0.0 && a > 0.0) {
+                return None;
+            }
+            let t = (-b - disc.sqrt()) / (2.0 * a);
+            if t.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                return None;
+            }
+            (t, (local_o + local_d * t) / radius)
         }
-    }
+    };
+    let normal = (inverse.transpose() * local_normal).normalize();
+    Some((t, normal))
 }
 
 /// Impact of a ray with a box: distance and entered face normal.
