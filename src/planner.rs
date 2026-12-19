@@ -20,6 +20,13 @@
 //!   it and abort with [`OperationError`] at any boundary, so a
 //!   cancelled or over-budget sweep certifies nothing; the plain
 //!   entry points delegate with an unlimited context.
+//! - Search (SAI-080, [`search`]): optional bounded local
+//!   refinement over declared bounds by dense grid — every grid
+//!   point is evaluated, so no monotonic-visibility assumption can
+//!   prune a recovering region — with the discrete plan result
+//!   kept untouched, the director [`Preference`] applied to the
+//!   evaluated set only, and a per-candidate explanation (SAI-077
+//!   verdict, margin, first failure) plus measured cost.
 //! - Identity (SAI-047): document revision, geometry, evaluation and
 //!   render fingerprints are separate semantic hashes; see the
 //!   fingerprint constants below. None of them mixes source bytes, so
@@ -37,6 +44,7 @@ use std::collections::BTreeSet;
 /// the rule hash.
 pub mod evidence;
 pub mod measure_cache;
+pub mod search;
 pub use evidence::{
     ConstraintKind, ConstraintVerdict, EvidenceClock, EvidenceKey, EvidenceWindows, OccluderShare,
     RepresentationComparison, ShotEvidence, SubjectDeclaration, SubjectDeclarationError,
@@ -45,6 +53,14 @@ pub use evidence::{
     observation_from_group, validate_subject_actors, validate_subjects,
 };
 pub use measure_cache::{MEASURER_SEMANTIC_VERSION, MeasureCache, MeasureStats};
+pub use search::{
+    CandidateExplanation, EvaluatedCandidate, INVALID_REFINEMENT_BOUNDS, REASON_EVIDENCE_NOT_PASS,
+    REASON_FAILING, REASON_ORIGINAL_KEPT, REASON_PASSING_NOT_PREFERRED,
+    REASON_SELECTED_MINIMAL_TRAVEL, REASON_SELECTED_MINIMAL_TRAVEL_FALLBACK,
+    REASON_SELECTED_ONE_FRAME_MARGIN, REFINEMENT_CANDIDATE_BUDGET_EXCEEDED, REFINEMENT_CLAIM,
+    REFINEMENT_STRATEGY, RefinementError, RefinementReport, RefinementSpec, RobustnessSummary,
+    explain_candidates, refinement_grid, run_refinement,
+};
 
 /// Epistemic provenance of a value in the shot/assembly pipeline (SAI-046).
 ///
@@ -581,6 +597,19 @@ pub struct Failure {
 pub struct Summary {
     pub end_cm: u16,
     passed: bool,
+    /// SAI-077 verdict of this candidate's evidence (SAI-080):
+    /// judged by `plan` through the evidence layer over the same
+    /// samples, so `pass` here and `passed` above are read
+    /// together, never one in place of the other.
+    verdict: Verdict,
+    /// Absolute displacement from the original camera end (SAI-080).
+    displacement_cm: u16,
+    /// Whether the declared preference selected this candidate
+    /// among the evaluated discrete candidates (SAI-080).
+    selected: bool,
+    /// Why the policy did or did not pick it (SAI-080 vocabulary;
+    /// see [`search`]).
+    selection_reason: &'static str,
     failed_frames: u16,
     first_failure: Option<(u16, &'static str)>,
     hidden_max_pct: f64,
@@ -614,6 +643,21 @@ impl From<&Evaluation> for Summary {
         Self {
             end_cm: e.end_cm,
             passed: e.passed,
+            // Provisional until `plan` judges the evidence and
+            // applies the preference over all candidates: the
+            // legacy mapping, no selection yet.
+            verdict: if e.passed {
+                Verdict::Pass
+            } else {
+                Verdict::Fail
+            },
+            displacement_cm: 0,
+            selected: false,
+            selection_reason: if e.passed {
+                search::REASON_PASSING_NOT_PREFERRED
+            } else {
+                search::REASON_FAILING
+            },
             failed_frames: e.failed_frames,
             first_failure: e.first_failure,
             hidden_max_pct: e.hidden_max_pct,
@@ -1353,12 +1397,37 @@ impl Brief {
             }
             total
         });
-        let candidates: Vec<_> = evaluations.iter().map(Summary::from).collect();
         // The decision consumes only observations: measuring and judging above already
         // produced the evaluations; choosing among them does not look at pixels again
         // (SAI-037).
         let observations: Vec<CandidateObservation> =
             evaluations.iter().map(CandidateObservation::from).collect();
+        // Per-candidate explanations (SAI-080): the SAI-077 verdict
+        // judged over the same samples, the displacement from the
+        // original end and whether the preference selected the
+        // candidate. Pure functions of the evaluations above, so
+        // cold, warm and uncached plans explain identically; the
+        // decision itself is unchanged (`decide_plan` below).
+        let selected_index = select_candidate(self.preference, self.camera_end_cm, &observations);
+        let candidates: Vec<Summary> = evaluations
+            .iter()
+            .zip(&observations)
+            .enumerate()
+            .map(|(i, (evaluation, observation))| {
+                let mut summary = Summary::from(evaluation);
+                summary.verdict = search::evidence_verdict_for_evaluation(self, evaluation);
+                summary.displacement_cm = evaluation.end_cm.abs_diff(self.camera_end_cm);
+                summary.selected = selected_index == Some(i);
+                summary.selection_reason = search::selection_reason(
+                    self.preference,
+                    self.camera_end_cm,
+                    observation,
+                    observation.passed,
+                    summary.selected,
+                );
+                summary
+            })
+            .collect();
         let decision = decide_plan(self.preference, self.camera_end_cm, &observations);
         let (status, patch) = match decision {
             PlanDecision::Unsatisfied => ("unsatisfied", None),

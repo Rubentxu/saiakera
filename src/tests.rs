@@ -5,8 +5,9 @@ use crate::planner::measure_cache::{
 use crate::planner::{
     Brief, CandidateObservation, DOCUMENT_REVISION_VERSION, Diagnostic, EVALUATOR_SEMANTIC_VERSION,
     Evaluation, MEASURER_SEMANTIC_VERSION, MeasureCache, Measurement, Patch, PlanDecision,
-    Preference, RENDERER_SEMANTIC_VERSION, best_failure_candidate, build_provenance, decide_plan,
-    evaluation_fingerprint_for, render_fingerprint_for, select_candidate,
+    Preference, RENDERER_SEMANTIC_VERSION, RefinementSpec, Verdict, best_failure_candidate,
+    build_provenance, decide_plan, evaluation_fingerprint_for, render_fingerprint_for,
+    select_candidate,
 };
 use crate::render;
 use crate::scene::{H, Layout, Sample, Surface, W};
@@ -530,6 +531,200 @@ fn synthetic_selection_without_valid_ones_explains_the_best_failure() {
     assert_eq!(select_candidate(None, 200, &[]), None);
     assert_eq!(decide_plan(None, 200, &[]), PlanDecision::Unsatisfied);
     assert!(best_failure_candidate(200, &[]).is_none());
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "recorre todas las muestras del ejemplo en modo release"
+)]
+fn puerto_plan_summaries_explain_every_candidate() {
+    // SAI-080: every discrete candidate in the plan output now
+    // carries its SAI-077 verdict, displacement and selection
+    // reason, without changing the proposal (550 under the
+    // one-frame-margin preference of margen.json).
+    let b = port_margin();
+    let plan = b.plan();
+    assert_eq!(proposed_end(&plan), Some(550));
+    let c500 = row(&plan, 500);
+    assert_eq!(c500["verdict"], "fail");
+    assert_eq!(c500["selected"], false);
+    assert_eq!(c500["selection_reason"], "failing");
+    assert_eq!(c500["displacement_cm"], 300);
+    let c506 = row(&plan, 506);
+    assert_eq!(c506["verdict"], "pass");
+    assert_eq!(c506["selected"], false);
+    assert_eq!(c506["selection_reason"], "passing_not_preferred");
+    let c550 = row(&plan, 550);
+    assert_eq!(c550["verdict"], "pass");
+    assert_eq!(c550["selected"], true);
+    assert_eq!(c550["selection_reason"], "selected_one_frame_margin");
+    assert_eq!(c550["displacement_cm"], 350);
+    let rows = serde_json::to_value(&plan.candidates).unwrap();
+    let selected: Vec<_> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["selected"] == true)
+        .collect();
+    assert_eq!(selected.len(), 1, "exactly one candidate is selected");
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "recorre todas las muestras del ejemplo en modo release"
+)]
+fn puerto_refinement_keeps_the_discrete_proposal_and_explains_the_grid() {
+    // SAI-080 AC1/AC2: refinement is optional and additive. The
+    // discrete plan still proposes 550; the refinement reports
+    // its own selection among the grid points it evaluated, with
+    // 500 failing only at F72 and 550 passing.
+    let b = port_margin();
+    assert_eq!(proposed_end(&b.plan()), Some(550));
+    let spec = RefinementSpec::new(500, 550, 25, 10);
+    let report = b.refine(&spec).unwrap();
+    assert_eq!(report.spec, spec);
+    assert_eq!(report.evaluations, 3);
+    assert_eq!(report.frames_charged, 360);
+    assert_eq!(report.claim, crate::planner::REFINEMENT_CLAIM);
+    let ends: Vec<u16> = report.candidates.iter().map(|c| c.end_cm).collect();
+    assert_eq!(ends, vec![500, 525, 550]);
+    let c500 = &report.candidates[0];
+    assert_eq!(c500.verdict, Verdict::Fail);
+    assert_eq!(c500.first_failure, Some((72, "occluded")));
+    assert_eq!(c500.failed_frames, 1);
+    let reveal = c500.reveal_min_pct.expect("judged reveal minimum");
+    assert!((88.7..88.9).contains(&reveal), "F72 reveal {reveal}");
+    let c550 = &report.candidates[2];
+    assert!(c550.passed && c550.verdict == Verdict::Pass);
+    let passing: Vec<u16> = report
+        .candidates
+        .iter()
+        .filter(|c| c.selectable)
+        .map(|c| c.end_cm)
+        .collect();
+    assert_eq!(
+        report.minimal_passing_among_evaluated,
+        passing.first().copied()
+    );
+    let chosen = report.selected_end_cm.expect("a passing grid point");
+    assert!(passing.contains(&chosen), "selection among evaluated only");
+    let robust = report.robustness.expect("robustness summary");
+    assert_eq!(robust.selected_end_cm, chosen);
+    assert_eq!(robust.passing_among_evaluated, passing);
+    let explained = report
+        .candidates
+        .iter()
+        .find(|c| c.end_cm == chosen)
+        .unwrap();
+    assert!(explained.selected);
+    assert_eq!(robust.margin_frames, explained.margin_frames);
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "recorre todas las muestras del ejemplo en modo release"
+)]
+fn refinement_reuses_the_cache_and_changed_geometry_misses() {
+    // SAI-080 AC3: the refinement charges through the shared
+    // context and reuses SAI-042/047 geometric measures. A second
+    // identical run serves every frame from cache with identical
+    // explanations; a shifted grid (changed camera ends, hence
+    // changed geometry keys) misses and recomputes.
+    let b = port_margin();
+    let dir = cache_scratch("sai080-refine");
+    let cache = MeasureCache::open(&dir);
+    let spec = RefinementSpec::new(500, 600, 50, 10);
+    let cold = b
+        .refine_with_ctx(&spec, Some(&cache), &OperationContext::unlimited())
+        .unwrap();
+    // Every frame is accounted for; early frames coincide across
+    // ends (same starting eye), so a cold run already reuses some
+    // of its own just-published measures.
+    assert_eq!(cold.cache_computed_frames + cold.cache_reused_frames, 360);
+    assert!(cold.cache_computed_frames > 0);
+    assert_eq!(cold.cache_rejected_entries, 0);
+    let warm = b
+        .refine_with_ctx(&spec, Some(&cache), &OperationContext::unlimited())
+        .unwrap();
+    assert_eq!(warm.cache_reused_frames, 360);
+    assert_eq!(warm.cache_computed_frames, 0);
+    assert_eq!(warm.candidates, cold.candidates);
+    assert_eq!(warm.selected_end_cm, cold.selected_end_cm);
+    let shifted = RefinementSpec::new(501, 601, 50, 10);
+    let moved = b
+        .refine_with_ctx(&shifted, Some(&cache), &OperationContext::unlimited())
+        .unwrap();
+    assert_eq!(moved.cache_computed_frames + moved.cache_reused_frames, 360);
+    assert!(
+        moved.cache_computed_frames > 0,
+        "changed ends miss and recompute"
+    );
+    assert!(moved.cache_reused_frames < 360);
+    drop_scratch(&dir);
+}
+
+#[test]
+fn visual_change_keeps_the_geometry_key_and_changed_layout_misses() {
+    // SAI-080 cache seam (SAI-047): appearance rotates only the
+    // render fingerprint; the geometry key of the same view is
+    // untouched, while a changed opaque layout is new geometry.
+    let b: Brief = serde_json::from_str(include_str!("../examples/puerto.json")).unwrap();
+    let view = b.view(72, 500);
+    let geometry = b.geometry_fingerprint(&view, Layout::puerto());
+    let calm = b.render_fingerprint(
+        &view,
+        Layout::puerto(),
+        "neutral",
+        1,
+        0.0,
+        0.0,
+        [0.0; 3],
+        false,
+    );
+    let foggy = b.render_fingerprint(
+        &view,
+        Layout::puerto(),
+        "neutral",
+        1,
+        0.0,
+        0.5,
+        [0.0; 3],
+        false,
+    );
+    assert_ne!(
+        calm, foggy,
+        "the visual grade rotates the render fingerprint"
+    );
+    assert_eq!(geometry, b.geometry_fingerprint(&view, Layout::puerto()));
+    let key = key_for_view(&view, Layout::puerto(), MEASURER_SEMANTIC_VERSION);
+    let same_view = b.view(72, 500);
+    assert_eq!(
+        key,
+        key_for_view(&same_view, Layout::puerto(), MEASURER_SEMANTIC_VERSION)
+    );
+    let altered = Layout {
+        pier_lo: vec3(-0.45, -0.1, -4.0),
+        ..Layout::puerto()
+    };
+    assert_ne!(key, key_for_view(&view, altered, MEASURER_SEMANTIC_VERSION));
+}
+
+#[test]
+fn refinement_refuses_tiny_budgets_and_off_lane_bounds_on_a_real_brief() {
+    let b = brief();
+    // Three frame-measures cannot cover one 4-frame candidate.
+    let spec = RefinementSpec::new(500, 550, 50, 10);
+    let err = b
+        .refine_with_ctx(&spec, None, &OperationContext::new(3))
+        .unwrap_err();
+    assert_eq!(err.code(), OPERATION_BUDGET_EXCEEDED, "{err}");
+    // Bounds outside the declared lane refuse before measuring.
+    let off_lane = RefinementSpec::new(500, 901, 50, 25);
+    let err = b.refine(&off_lane).unwrap_err();
+    assert_eq!(err.code(), "invalid_refinement_bounds", "{err}");
 }
 
 fn cache_scratch(tag: &str) -> std::path::PathBuf {
