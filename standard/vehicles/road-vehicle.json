@@ -1,0 +1,524 @@
+{
+  "version": 1,
+  "description": "Compact road vehicle: body, cabin and four named wheels",
+  "provenance": "SAI-074 procedural world generator; original geometry generated locally, no external assets",
+  "parameters": [
+    {
+      "name": "body_length",
+      "kind": {
+        "length": {
+          "min": 2.5,
+          "max": 5.5
+        }
+      },
+      "default": {
+        "length": 4.2
+      }
+    },
+    {
+      "name": "body_width",
+      "kind": {
+        "length": {
+          "min": 1.4,
+          "max": 2.2
+        }
+      },
+      "default": {
+        "length": 1.8
+      }
+    },
+    {
+      "name": "body_height",
+      "kind": {
+        "length": {
+          "min": 0.35,
+          "max": 0.9
+        }
+      },
+      "default": {
+        "length": 0.6
+      }
+    },
+    {
+      "name": "body_center_y",
+      "kind": {
+        "length": {
+          "min": 0.4,
+          "max": 1.0
+        }
+      },
+      "default": {
+        "length": 0.65
+      }
+    },
+    {
+      "name": "cabin_length",
+      "kind": {
+        "length": {
+          "min": 1.2,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 2.0
+      }
+    },
+    {
+      "name": "cabin_width",
+      "kind": {
+        "length": {
+          "min": 1.2,
+          "max": 2.0
+        }
+      },
+      "default": {
+        "length": 1.6
+      }
+    },
+    {
+      "name": "cabin_height",
+      "kind": {
+        "length": {
+          "min": 0.35,
+          "max": 0.8
+        }
+      },
+      "default": {
+        "length": 0.55
+      }
+    },
+    {
+      "name": "cabin_center_y",
+      "kind": {
+        "length": {
+          "min": 0.9,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": 1.2
+      }
+    },
+    {
+      "name": "cabin_x",
+      "kind": {
+        "length": {
+          "min": -1.0,
+          "max": 1.0
+        }
+      },
+      "default": {
+        "length": -0.3
+      }
+    },
+    {
+      "name": "roof_y",
+      "kind": {
+        "length": {
+          "min": 1.0,
+          "max": 2.4
+        }
+      },
+      "default": {
+        "length": 1.515
+      }
+    },
+    {
+      "name": "wheel_radius",
+      "kind": {
+        "length": {
+          "min": 0.2,
+          "max": 0.45
+        }
+      },
+      "default": {
+        "length": 0.33
+      }
+    },
+    {
+      "name": "wheel_width",
+      "kind": {
+        "length": {
+          "min": 0.15,
+          "max": 0.3
+        }
+      },
+      "default": {
+        "length": 0.22
+      }
+    },
+    {
+      "name": "wheel_x_pos",
+      "kind": {
+        "length": {
+          "min": 0.8,
+          "max": 2.4
+        }
+      },
+      "default": {
+        "length": 1.35
+      }
+    },
+    {
+      "name": "wheel_x_neg",
+      "kind": {
+        "length": {
+          "min": -2.4,
+          "max": -0.8
+        }
+      },
+      "default": {
+        "length": -1.35
+      }
+    },
+    {
+      "name": "wheel_z_pos",
+      "kind": {
+        "length": {
+          "min": 0.6,
+          "max": 1.1
+        }
+      },
+      "default": {
+        "length": 0.82
+      }
+    },
+    {
+      "name": "wheel_z_neg",
+      "kind": {
+        "length": {
+          "min": -1.1,
+          "max": -0.6
+        }
+      },
+      "default": {
+        "length": -0.82
+      }
+    }
+  ],
+  "parts": [
+    {
+      "shape": {
+        "part": "body",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "body_length"
+              },
+              {
+                "param": "body_height"
+              },
+              {
+                "param": "body_width"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "body_center_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "cabin",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "cabin_length"
+              },
+              {
+                "param": "cabin_height"
+              },
+              {
+                "param": "cabin_width"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "cabin_x"
+            },
+            {
+              "param": "cabin_center_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "roof",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "cabin_length"
+              },
+              {
+                "literal": 0.08
+              },
+              {
+                "param": "cabin_width"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "cabin_x"
+            },
+            {
+              "param": "roof_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "wheel_front_left",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "param": "wheel_radius"
+            },
+            "height": {
+              "param": "wheel_width"
+            },
+            "segments": {
+              "literal": 16
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "wheel_x_pos"
+            },
+            {
+              "param": "wheel_radius"
+            },
+            {
+              "param": "wheel_z_pos"
+            }
+          ],
+          "rotation": [
+            0.70710677,
+            0.0,
+            0.0,
+            0.70710677
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "wheel_front_right",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "param": "wheel_radius"
+            },
+            "height": {
+              "param": "wheel_width"
+            },
+            "segments": {
+              "literal": 16
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "wheel_x_pos"
+            },
+            {
+              "param": "wheel_radius"
+            },
+            {
+              "param": "wheel_z_neg"
+            }
+          ],
+          "rotation": [
+            0.70710677,
+            0.0,
+            0.0,
+            0.70710677
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "wheel_rear_left",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "param": "wheel_radius"
+            },
+            "height": {
+              "param": "wheel_width"
+            },
+            "segments": {
+              "literal": 16
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "wheel_x_neg"
+            },
+            {
+              "param": "wheel_radius"
+            },
+            {
+              "param": "wheel_z_pos"
+            }
+          ],
+          "rotation": [
+            0.70710677,
+            0.0,
+            0.0,
+            0.70710677
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "wheel_rear_right",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "param": "wheel_radius"
+            },
+            "height": {
+              "param": "wheel_width"
+            },
+            "segments": {
+              "literal": 16
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "wheel_x_neg"
+            },
+            {
+              "param": "wheel_radius"
+            },
+            {
+              "param": "wheel_z_neg"
+            }
+          ],
+          "rotation": [
+            0.70710677,
+            0.0,
+            0.0,
+            0.70710677
+          ]
+        }
+      }
+    }
+  ],
+  "anchors": [
+    {
+      "name": "mount",
+      "at": [
+        {
+          "literal": 0.0
+        },
+        {
+          "literal": 0.0
+        },
+        {
+          "literal": 0.0
+        }
+      ]
+    },
+    {
+      "name": "wheel_front_left_pivot",
+      "at": [
+        {
+          "param": "wheel_x_pos"
+        },
+        {
+          "param": "wheel_radius"
+        },
+        {
+          "param": "wheel_z_pos"
+        }
+      ],
+      "part": "wheel_front_left"
+    },
+    {
+      "name": "wheel_front_right_pivot",
+      "at": [
+        {
+          "param": "wheel_x_pos"
+        },
+        {
+          "param": "wheel_radius"
+        },
+        {
+          "param": "wheel_z_neg"
+        }
+      ],
+      "part": "wheel_front_right"
+    },
+    {
+      "name": "wheel_rear_left_pivot",
+      "at": [
+        {
+          "param": "wheel_x_neg"
+        },
+        {
+          "param": "wheel_radius"
+        },
+        {
+          "param": "wheel_z_pos"
+        }
+      ],
+      "part": "wheel_rear_left"
+    },
+    {
+      "name": "wheel_rear_right_pivot",
+      "at": [
+        {
+          "param": "wheel_x_neg"
+        },
+        {
+          "param": "wheel_radius"
+        },
+        {
+          "param": "wheel_z_neg"
+        }
+      ],
+      "part": "wheel_rear_right"
+    }
+  ]
+}

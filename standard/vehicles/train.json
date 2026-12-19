@@ -1,0 +1,869 @@
+{
+  "version": 1,
+  "description": "Locomotive: boiler, cab, chimney, cowcatcher and wheel rows",
+  "provenance": "SAI-074 procedural world generator; original geometry generated locally, no external assets",
+  "parameters": [
+    {
+      "name": "loco_length",
+      "kind": {
+        "length": {
+          "min": 5.0,
+          "max": 20.0
+        }
+      },
+      "default": {
+        "length": 11.0
+      }
+    },
+    {
+      "name": "body_width",
+      "kind": {
+        "length": {
+          "min": 2.0,
+          "max": 3.2
+        }
+      },
+      "default": {
+        "length": 2.8
+      }
+    },
+    {
+      "name": "frame_y",
+      "kind": {
+        "length": {
+          "min": 0.7,
+          "max": 1.3
+        }
+      },
+      "default": {
+        "length": 0.95
+      }
+    },
+    {
+      "name": "boiler_radius",
+      "kind": {
+        "length": {
+          "min": 0.6,
+          "max": 1.2
+        }
+      },
+      "default": {
+        "length": 0.85
+      }
+    },
+    {
+      "name": "boiler_length",
+      "kind": {
+        "length": {
+          "min": 3.0,
+          "max": 9.0
+        }
+      },
+      "default": {
+        "length": 5.5
+      }
+    },
+    {
+      "name": "boiler_center_y",
+      "kind": {
+        "length": {
+          "min": 1.2,
+          "max": 2.2
+        }
+      },
+      "default": {
+        "length": 1.7
+      }
+    },
+    {
+      "name": "boiler_x",
+      "kind": {
+        "length": {
+          "min": -1.0,
+          "max": 5.0
+        }
+      },
+      "default": {
+        "length": 1.65
+      }
+    },
+    {
+      "name": "smokebox_radius",
+      "kind": {
+        "length": {
+          "min": 0.55,
+          "max": 1.15
+        }
+      },
+      "default": {
+        "length": 0.8
+      }
+    },
+    {
+      "name": "smokebox_x",
+      "kind": {
+        "length": {
+          "min": 2.0,
+          "max": 9.5
+        }
+      },
+      "default": {
+        "length": 4.6
+      }
+    },
+    {
+      "name": "chimney_height",
+      "kind": {
+        "length": {
+          "min": 0.5,
+          "max": 1.5
+        }
+      },
+      "default": {
+        "length": 0.9
+      }
+    },
+    {
+      "name": "chimney_x",
+      "kind": {
+        "length": {
+          "min": 1.5,
+          "max": 8.0
+        }
+      },
+      "default": {
+        "length": 3.8
+      }
+    },
+    {
+      "name": "chimney_center_y",
+      "kind": {
+        "length": {
+          "min": 2.0,
+          "max": 3.8
+        }
+      },
+      "default": {
+        "length": 2.9
+      }
+    },
+    {
+      "name": "chimney_lip_y",
+      "kind": {
+        "length": {
+          "min": 2.4,
+          "max": 4.2
+        }
+      },
+      "default": {
+        "length": 3.45
+      }
+    },
+    {
+      "name": "dome_x",
+      "kind": {
+        "length": {
+          "min": 0.0,
+          "max": 6.0
+        }
+      },
+      "default": {
+        "length": 2.2
+      }
+    },
+    {
+      "name": "dome_y",
+      "kind": {
+        "length": {
+          "min": 1.8,
+          "max": 3.2
+        }
+      },
+      "default": {
+        "length": 2.55
+      }
+    },
+    {
+      "name": "cab_length",
+      "kind": {
+        "length": {
+          "min": 2.0,
+          "max": 4.0
+        }
+      },
+      "default": {
+        "length": 2.8
+      }
+    },
+    {
+      "name": "cab_height",
+      "kind": {
+        "length": {
+          "min": 1.8,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 2.4
+      }
+    },
+    {
+      "name": "cab_center_y",
+      "kind": {
+        "length": {
+          "min": 1.6,
+          "max": 2.8
+        }
+      },
+      "default": {
+        "length": 2.2
+      }
+    },
+    {
+      "name": "cab_x",
+      "kind": {
+        "length": {
+          "min": -8.0,
+          "max": -1.0
+        }
+      },
+      "default": {
+        "length": -3.2
+      }
+    },
+    {
+      "name": "roof_length",
+      "kind": {
+        "length": {
+          "min": 2.2,
+          "max": 4.4
+        }
+      },
+      "default": {
+        "length": 3.1
+      }
+    },
+    {
+      "name": "roof_width",
+      "kind": {
+        "length": {
+          "min": 2.2,
+          "max": 3.5
+        }
+      },
+      "default": {
+        "length": 3.1
+      }
+    },
+    {
+      "name": "roof_y",
+      "kind": {
+        "length": {
+          "min": 2.6,
+          "max": 4.0
+        }
+      },
+      "default": {
+        "length": 3.48
+      }
+    },
+    {
+      "name": "wheel_radius",
+      "kind": {
+        "length": {
+          "min": 0.4,
+          "max": 0.9
+        }
+      },
+      "default": {
+        "length": 0.65
+      }
+    },
+    {
+      "name": "wheel_count",
+      "kind": {
+        "count": {
+          "min": 2,
+          "max": 4
+        }
+      },
+      "default": {
+        "count": 3
+      }
+    },
+    {
+      "name": "wheel_spacing",
+      "kind": {
+        "length": {
+          "min": 1.4,
+          "max": 3.5
+        }
+      },
+      "default": {
+        "length": 2.4
+      }
+    },
+    {
+      "name": "wheel_x0",
+      "kind": {
+        "length": {
+          "min": -9.0,
+          "max": -1.0
+        }
+      },
+      "default": {
+        "length": -3.6
+      }
+    },
+    {
+      "name": "wheel_z_pos",
+      "kind": {
+        "length": {
+          "min": 0.9,
+          "max": 1.6
+        }
+      },
+      "default": {
+        "length": 1.25
+      }
+    },
+    {
+      "name": "wheel_z_neg",
+      "kind": {
+        "length": {
+          "min": -1.6,
+          "max": -0.9
+        }
+      },
+      "default": {
+        "length": -1.25
+      }
+    },
+    {
+      "name": "cowcatcher_radius",
+      "kind": {
+        "length": {
+          "min": 0.8,
+          "max": 1.8
+        }
+      },
+      "default": {
+        "length": 1.3
+      }
+    },
+    {
+      "name": "cowcatcher_height",
+      "kind": {
+        "length": {
+          "min": 0.8,
+          "max": 2.5
+        }
+      },
+      "default": {
+        "length": 1.6
+      }
+    },
+    {
+      "name": "cowcatcher_x",
+      "kind": {
+        "length": {
+          "min": 3.0,
+          "max": 10.5
+        }
+      },
+      "default": {
+        "length": 6.1
+      }
+    },
+    {
+      "name": "cowcatcher_y",
+      "kind": {
+        "length": {
+          "min": 0.4,
+          "max": 1.4
+        }
+      },
+      "default": {
+        "length": 0.8
+      }
+    },
+    {
+      "name": "coupler_front_x",
+      "kind": {
+        "length": {
+          "min": 2.6,
+          "max": 10.2
+        }
+      },
+      "default": {
+        "length": 5.7
+      }
+    },
+    {
+      "name": "coupler_rear_x",
+      "kind": {
+        "length": {
+          "min": -10.2,
+          "max": -2.6
+        }
+      },
+      "default": {
+        "length": -5.7
+      }
+    }
+  ],
+  "parts": [
+    {
+      "shape": {
+        "part": "frame",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "loco_length"
+              },
+              {
+                "literal": 0.35
+              },
+              {
+                "param": "body_width"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "frame_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "boiler",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "param": "boiler_radius"
+            },
+            "height": {
+              "param": "boiler_length"
+            },
+            "segments": {
+              "literal": 20
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "boiler_x"
+            },
+            {
+              "param": "boiler_center_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.70710677,
+            0.70710677
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "smokebox",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "param": "smokebox_radius"
+            },
+            "height": {
+              "literal": 0.5
+            },
+            "segments": {
+              "literal": 20
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "smokebox_x"
+            },
+            {
+              "param": "boiler_center_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.70710677,
+            0.70710677
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "chimney",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "literal": 0.18
+            },
+            "height": {
+              "param": "chimney_height"
+            },
+            "segments": {
+              "literal": 12
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "chimney_x"
+            },
+            {
+              "param": "chimney_center_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "chimney_lip",
+        "template": {
+          "cone": {
+            "radius": {
+              "literal": 0.3
+            },
+            "height": {
+              "literal": 0.35
+            },
+            "segments": {
+              "literal": 12
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "chimney_x"
+            },
+            {
+              "param": "chimney_lip_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "steam_dome",
+        "template": {
+          "sphere": {
+            "radius": {
+              "literal": 0.35
+            },
+            "segments": {
+              "literal": 14
+            },
+            "rings": {
+              "literal": 10
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "dome_x"
+            },
+            {
+              "param": "dome_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "cab",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "cab_length"
+              },
+              {
+                "param": "cab_height"
+              },
+              {
+                "param": "body_width"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "cab_x"
+            },
+            {
+              "param": "cab_center_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "cab_roof",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "roof_length"
+              },
+              {
+                "literal": 0.15
+              },
+              {
+                "param": "roof_width"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "cab_x"
+            },
+            {
+              "param": "roof_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "cowcatcher",
+        "template": {
+          "cone": {
+            "radius": {
+              "param": "cowcatcher_radius"
+            },
+            "height": {
+              "param": "cowcatcher_height"
+            },
+            "segments": {
+              "literal": 16
+            }
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "cowcatcher_x"
+            },
+            {
+              "param": "cowcatcher_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ],
+          "rotation": [
+            -0.0,
+            -0.0,
+            -0.70710677,
+            0.70710677
+          ]
+        }
+      }
+    },
+    {
+      "repeat": {
+        "part": "wheel_left",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "param": "wheel_radius"
+            },
+            "height": {
+              "literal": 0.18
+            },
+            "segments": {
+              "literal": 16
+            }
+          }
+        },
+        "count": {
+          "param": "wheel_count"
+        },
+        "step": [
+          {
+            "param": "wheel_spacing"
+          },
+          {
+            "literal": 0.0
+          },
+          {
+            "literal": 0.0
+          }
+        ],
+        "placement": {
+          "offset": [
+            {
+              "param": "wheel_x0"
+            },
+            {
+              "param": "wheel_radius"
+            },
+            {
+              "param": "wheel_z_pos"
+            }
+          ],
+          "rotation": [
+            0.70710677,
+            0.0,
+            0.0,
+            0.70710677
+          ]
+        }
+      }
+    },
+    {
+      "repeat": {
+        "part": "wheel_right",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "param": "wheel_radius"
+            },
+            "height": {
+              "literal": 0.18
+            },
+            "segments": {
+              "literal": 16
+            }
+          }
+        },
+        "count": {
+          "param": "wheel_count"
+        },
+        "step": [
+          {
+            "param": "wheel_spacing"
+          },
+          {
+            "literal": 0.0
+          },
+          {
+            "literal": 0.0
+          }
+        ],
+        "placement": {
+          "offset": [
+            {
+              "param": "wheel_x0"
+            },
+            {
+              "param": "wheel_radius"
+            },
+            {
+              "param": "wheel_z_neg"
+            }
+          ],
+          "rotation": [
+            0.70710677,
+            0.0,
+            0.0,
+            0.70710677
+          ]
+        }
+      }
+    }
+  ],
+  "anchors": [
+    {
+      "name": "coupler_front",
+      "at": [
+        {
+          "param": "coupler_front_x"
+        },
+        {
+          "param": "frame_y"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "frame"
+    },
+    {
+      "name": "coupler_rear",
+      "at": [
+        {
+          "param": "coupler_rear_x"
+        },
+        {
+          "param": "frame_y"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "frame"
+    },
+    {
+      "name": "boiler_axis",
+      "at": [
+        {
+          "param": "boiler_x"
+        },
+        {
+          "param": "boiler_center_y"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "boiler"
+    }
+  ]
+}

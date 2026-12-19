@@ -43,6 +43,7 @@
 pub mod catalog;
 pub mod resolve;
 pub mod schema;
+pub mod world;
 
 pub use catalog::RecipeCatalog;
 pub use resolve::{
@@ -58,4 +59,10 @@ pub use schema::{
     ParamKind, ParamValue, ParameterValues, PlacementSpec, ProceduralError, RECIPE_CYCLE,
     RECURSION_LIMIT_EXCEEDED, RecipeDef, RecipeOp, RodTemplate, ScalarExpr, ShapeTemplate,
     UNKNOWN_RECIPE, UNSUPPORTED_RECIPE_KIND, UNSUPPORTED_VERSION,
+};
+pub use world::{
+    BENCH_ID, BOAT_ID, BenchParams, ROAD_ID, ROAD_VEHICLE_ID, RoadParams, RoadVehicleParams,
+    SEA_CREATURE_ID, STANDARD_SUBDIRS, STATION_ID, SeaCreatureParams, StationParams, TRAIN_ID,
+    TrainParams, asset_bounds, bench_recipe, boat_recipe, load_standard_catalog, road_recipe,
+    road_vehicle_recipe, sea_creature_recipe, standard_recipes, station_recipe, train_recipe,
 };

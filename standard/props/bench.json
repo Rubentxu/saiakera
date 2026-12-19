@@ -1,0 +1,268 @@
+{
+  "version": 1,
+  "description": "Platform bench prop: seat, backrest and legs",
+  "provenance": "SAI-074 procedural world generator; original geometry generated locally, no external assets",
+  "parameters": [
+    {
+      "name": "seat_length",
+      "kind": {
+        "length": {
+          "min": 0.9,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 1.8
+      }
+    },
+    {
+      "name": "seat_depth",
+      "kind": {
+        "length": {
+          "min": 0.3,
+          "max": 0.8
+        }
+      },
+      "default": {
+        "length": 0.45
+      }
+    },
+    {
+      "name": "seat_height",
+      "kind": {
+        "length": {
+          "min": 0.3,
+          "max": 0.7
+        }
+      },
+      "default": {
+        "length": 0.45
+      }
+    },
+    {
+      "name": "seat_thickness",
+      "kind": {
+        "length": {
+          "min": 0.03,
+          "max": 0.12
+        }
+      },
+      "default": {
+        "length": 0.06
+      }
+    },
+    {
+      "name": "back_height",
+      "kind": {
+        "length": {
+          "min": 0.15,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.35
+      }
+    },
+    {
+      "name": "back_z",
+      "kind": {
+        "length": {
+          "min": -0.4,
+          "max": -0.05
+        }
+      },
+      "default": {
+        "length": -0.165
+      }
+    },
+    {
+      "name": "leg_x_pos",
+      "kind": {
+        "length": {
+          "min": 0.3,
+          "max": 1.4
+        }
+      },
+      "default": {
+        "length": 0.78
+      }
+    },
+    {
+      "name": "leg_x_neg",
+      "kind": {
+        "length": {
+          "min": -1.4,
+          "max": -0.3
+        }
+      },
+      "default": {
+        "length": -0.78
+      }
+    }
+  ],
+  "parts": [
+    {
+      "shape": {
+        "part": "seat",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "seat_length"
+              },
+              {
+                "param": "seat_thickness"
+              },
+              {
+                "param": "seat_depth"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "seat_height"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "backrest",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "seat_length"
+              },
+              {
+                "param": "back_height"
+              },
+              {
+                "literal": 0.05
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "seat_height"
+            },
+            {
+              "param": "back_z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "leg_right",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "literal": 0.08
+              },
+              {
+                "param": "seat_height"
+              },
+              {
+                "param": "seat_depth"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "leg_x_pos"
+            },
+            {
+              "literal": 0.0
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "leg_left",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "literal": 0.08
+              },
+              {
+                "param": "seat_height"
+              },
+              {
+                "param": "seat_depth"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "leg_x_neg"
+            },
+            {
+              "literal": 0.0
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "anchors": [
+    {
+      "name": "seat_top",
+      "at": [
+        {
+          "literal": 0.0
+        },
+        {
+          "param": "seat_height"
+        },
+        {
+          "literal": 0.0
+        }
+      ],
+      "part": "seat"
+    },
+    {
+      "name": "base_center",
+      "at": [
+        {
+          "literal": 0.0
+        },
+        {
+          "literal": 0.0
+        },
+        {
+          "literal": 0.0
+        }
+      ]
+    }
+  ]
+}

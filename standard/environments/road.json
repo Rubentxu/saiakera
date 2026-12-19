@@ -1,0 +1,736 @@
+{
+  "version": 1,
+  "description": "Road set piece: slab, lane markings, sidewalks, streetlights and vehicle",
+  "provenance": "SAI-074 procedural world generator; original geometry generated locally, no external assets",
+  "parameters": [
+    {
+      "name": "road_x0",
+      "kind": {
+        "length": {
+          "min": -100.0,
+          "max": -5.0
+        }
+      },
+      "default": {
+        "length": -30.0
+      }
+    },
+    {
+      "name": "road_x1",
+      "kind": {
+        "length": {
+          "min": 5.0,
+          "max": 100.0
+        }
+      },
+      "default": {
+        "length": 30.0
+      }
+    },
+    {
+      "name": "road_z0",
+      "kind": {
+        "length": {
+          "min": -7.0,
+          "max": -1.5
+        }
+      },
+      "default": {
+        "length": -3.5
+      }
+    },
+    {
+      "name": "road_z1",
+      "kind": {
+        "length": {
+          "min": 1.5,
+          "max": 7.0
+        }
+      },
+      "default": {
+        "length": 3.5
+      }
+    },
+    {
+      "name": "slab_thickness",
+      "kind": {
+        "length": {
+          "min": 0.05,
+          "max": 0.4
+        }
+      },
+      "default": {
+        "length": 0.15
+      }
+    },
+    {
+      "name": "road_length",
+      "kind": {
+        "length": {
+          "min": 10.0,
+          "max": 200.0
+        }
+      },
+      "default": {
+        "length": 60.0
+      }
+    },
+    {
+      "name": "road_center_x",
+      "kind": {
+        "length": {
+          "min": -5.0,
+          "max": 5.0
+        }
+      },
+      "default": {
+        "length": 0.0
+      }
+    },
+    {
+      "name": "marking_count",
+      "kind": {
+        "count": {
+          "min": 3,
+          "max": 40
+        }
+      },
+      "default": {
+        "count": 12
+      }
+    },
+    {
+      "name": "marking_spacing",
+      "kind": {
+        "length": {
+          "min": 2.0,
+          "max": 10.0
+        }
+      },
+      "default": {
+        "length": 5.0
+      }
+    },
+    {
+      "name": "marking_x0",
+      "kind": {
+        "length": {
+          "min": -95.0,
+          "max": -5.0
+        }
+      },
+      "default": {
+        "length": -27.5
+      }
+    },
+    {
+      "name": "marking_length",
+      "kind": {
+        "length": {
+          "min": 1.0,
+          "max": 4.0
+        }
+      },
+      "default": {
+        "length": 2.0
+      }
+    },
+    {
+      "name": "marking_width",
+      "kind": {
+        "length": {
+          "min": 0.1,
+          "max": 0.3
+        }
+      },
+      "default": {
+        "length": 0.15
+      }
+    },
+    {
+      "name": "marking_y",
+      "kind": {
+        "length": {
+          "min": 0.1,
+          "max": 0.5
+        }
+      },
+      "default": {
+        "length": 0.16
+      }
+    },
+    {
+      "name": "edge_z_pos",
+      "kind": {
+        "length": {
+          "min": 1.4,
+          "max": 6.7
+        }
+      },
+      "default": {
+        "length": 3.2
+      }
+    },
+    {
+      "name": "edge_z_neg",
+      "kind": {
+        "length": {
+          "min": -6.7,
+          "max": -1.4
+        }
+      },
+      "default": {
+        "length": -3.2
+      }
+    },
+    {
+      "name": "sidewalk_width",
+      "kind": {
+        "length": {
+          "min": 0.5,
+          "max": 3.0
+        }
+      },
+      "default": {
+        "length": 1.5
+      }
+    },
+    {
+      "name": "sidewalk_y",
+      "kind": {
+        "length": {
+          "min": 0.15,
+          "max": 0.6
+        }
+      },
+      "default": {
+        "length": 0.24
+      }
+    },
+    {
+      "name": "sidewalk_z_pos",
+      "kind": {
+        "length": {
+          "min": 1.8,
+          "max": 10.0
+        }
+      },
+      "default": {
+        "length": 4.25
+      }
+    },
+    {
+      "name": "sidewalk_z_neg",
+      "kind": {
+        "length": {
+          "min": -10.0,
+          "max": -1.8
+        }
+      },
+      "default": {
+        "length": -4.25
+      }
+    },
+    {
+      "name": "vehicle_x",
+      "kind": {
+        "length": {
+          "min": -20.0,
+          "max": 20.0
+        }
+      },
+      "default": {
+        "length": 6.0
+      }
+    },
+    {
+      "name": "vehicle_z",
+      "kind": {
+        "length": {
+          "min": -5.0,
+          "max": 5.0
+        }
+      },
+      "default": {
+        "length": -1.75
+      }
+    },
+    {
+      "name": "streetlight_count",
+      "kind": {
+        "count": {
+          "min": 2,
+          "max": 10
+        }
+      },
+      "default": {
+        "count": 4
+      }
+    },
+    {
+      "name": "streetlight_spacing",
+      "kind": {
+        "length": {
+          "min": 6.0,
+          "max": 30.0
+        }
+      },
+      "default": {
+        "length": 14.0
+      }
+    },
+    {
+      "name": "streetlight_x0",
+      "kind": {
+        "length": {
+          "min": -90.0,
+          "max": -5.0
+        }
+      },
+      "default": {
+        "length": -21.0
+      }
+    },
+    {
+      "name": "streetlight_height",
+      "kind": {
+        "length": {
+          "min": 3.0,
+          "max": 7.0
+        }
+      },
+      "default": {
+        "length": 4.5
+      }
+    },
+    {
+      "name": "streetlight_center_y",
+      "kind": {
+        "length": {
+          "min": 1.5,
+          "max": 3.5
+        }
+      },
+      "default": {
+        "length": 2.25
+      }
+    },
+    {
+      "name": "streetlight_head_y",
+      "kind": {
+        "length": {
+          "min": 3.5,
+          "max": 7.5
+        }
+      },
+      "default": {
+        "length": 4.6
+      }
+    },
+    {
+      "name": "streetlight_z",
+      "kind": {
+        "length": {
+          "min": 2.0,
+          "max": 9.0
+        }
+      },
+      "default": {
+        "length": 4.3
+      }
+    }
+  ],
+  "parts": [
+    {
+      "extrude": {
+        "part": "roadway",
+        "profile": [
+          [
+            {
+              "param": "road_x0"
+            },
+            {
+              "param": "road_z0"
+            }
+          ],
+          [
+            {
+              "param": "road_x1"
+            },
+            {
+              "param": "road_z0"
+            }
+          ],
+          [
+            {
+              "param": "road_x1"
+            },
+            {
+              "param": "road_z1"
+            }
+          ],
+          [
+            {
+              "param": "road_x0"
+            },
+            {
+              "param": "road_z1"
+            }
+          ]
+        ],
+        "depth": {
+          "param": "slab_thickness"
+        },
+        "twist": {
+          "literal": 0.0
+        },
+        "placement": {
+          "offset": [
+            {
+              "literal": 0.0
+            },
+            {
+              "literal": 0.0
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "sidewalk_right",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "road_length"
+              },
+              {
+                "literal": 0.18
+              },
+              {
+                "param": "sidewalk_width"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "road_center_x"
+            },
+            {
+              "param": "sidewalk_y"
+            },
+            {
+              "param": "sidewalk_z_pos"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "sidewalk_left",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "road_length"
+              },
+              {
+                "literal": 0.18
+              },
+              {
+                "param": "sidewalk_width"
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "road_center_x"
+            },
+            {
+              "param": "sidewalk_y"
+            },
+            {
+              "param": "sidewalk_z_neg"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "repeat": {
+        "part": "lane_dash",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "marking_length"
+              },
+              {
+                "literal": 0.02
+              },
+              {
+                "param": "marking_width"
+              }
+            ]
+          }
+        },
+        "count": {
+          "param": "marking_count"
+        },
+        "step": [
+          {
+            "param": "marking_spacing"
+          },
+          {
+            "literal": 0.0
+          },
+          {
+            "literal": 0.0
+          }
+        ],
+        "placement": {
+          "offset": [
+            {
+              "param": "marking_x0"
+            },
+            {
+              "param": "marking_y"
+            },
+            {
+              "literal": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "edge_line_right",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "road_length"
+              },
+              {
+                "literal": 0.02
+              },
+              {
+                "literal": 0.15
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "road_center_x"
+            },
+            {
+              "param": "marking_y"
+            },
+            {
+              "param": "edge_z_pos"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shape": {
+        "part": "edge_line_left",
+        "template": {
+          "box": {
+            "size": [
+              {
+                "param": "road_length"
+              },
+              {
+                "literal": 0.02
+              },
+              {
+                "literal": 0.15
+              }
+            ]
+          }
+        },
+        "placement": {
+          "offset": [
+            {
+              "param": "road_center_x"
+            },
+            {
+              "param": "marking_y"
+            },
+            {
+              "param": "edge_z_neg"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "repeat": {
+        "part": "streetlight_post",
+        "template": {
+          "cylinder": {
+            "radius": {
+              "literal": 0.06
+            },
+            "height": {
+              "param": "streetlight_height"
+            },
+            "segments": {
+              "literal": 8
+            }
+          }
+        },
+        "count": {
+          "param": "streetlight_count"
+        },
+        "step": [
+          {
+            "param": "streetlight_spacing"
+          },
+          {
+            "literal": 0.0
+          },
+          {
+            "literal": 0.0
+          }
+        ],
+        "placement": {
+          "offset": [
+            {
+              "param": "streetlight_x0"
+            },
+            {
+              "param": "streetlight_center_y"
+            },
+            {
+              "param": "streetlight_z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "repeat": {
+        "part": "streetlight_head",
+        "template": {
+          "sphere": {
+            "radius": {
+              "literal": 0.14
+            },
+            "segments": {
+              "literal": 10
+            },
+            "rings": {
+              "literal": 8
+            }
+          }
+        },
+        "count": {
+          "param": "streetlight_count"
+        },
+        "step": [
+          {
+            "param": "streetlight_spacing"
+          },
+          {
+            "literal": 0.0
+          },
+          {
+            "literal": 0.0
+          }
+        ],
+        "placement": {
+          "offset": [
+            {
+              "param": "streetlight_x0"
+            },
+            {
+              "param": "streetlight_head_y"
+            },
+            {
+              "param": "streetlight_z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "compose": {
+        "as": "vehicle",
+        "recipe": "road-vehicle",
+        "placement": {
+          "offset": [
+            {
+              "param": "vehicle_x"
+            },
+            {
+              "literal": 0.0
+            },
+            {
+              "param": "vehicle_z"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "anchors": [
+    {
+      "name": "road_center",
+      "at": [
+        {
+          "literal": 0.0
+        },
+        {
+          "literal": 0.0
+        },
+        {
+          "literal": 0.0
+        }
+      ]
+    },
+    {
+      "name": "vehicle_mount",
+      "at": [
+        {
+          "param": "vehicle_x"
+        },
+        {
+          "literal": 0.0
+        },
+        {
+          "param": "vehicle_z"
+        }
+      ],
+      "part": "vehicle"
+    },
+    {
+      "name": "road_start",
+      "at": [
+        {
+          "param": "road_x0"
+        },
+        {
+          "literal": 0.0
+        },
+        {
+          "param": "road_z0"
+        }
+      ]
+    }
+  ]
+}
