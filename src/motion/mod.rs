@@ -18,3 +18,12 @@
 /// fixtures), swing/twist limits, rigid attachments and
 /// deterministic forward kinematics over SAI-070 affines.
 pub mod rig;
+
+/// Bounded analytic inverse kinematics and contact targets
+/// (SAI-086): two-bone (planar revolute+revolute and
+/// spherical+revolute) solving over SAI-085 rigs, with
+/// explicit bend planes, joint/swing/twist limits and
+/// FK-measured residual diagnostics — unreachable, singular
+/// and conflicting targets are reported, never silently
+/// stretched or claimed.
+pub mod ik;
