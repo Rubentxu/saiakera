@@ -6,6 +6,12 @@
 #   ./scripts/release-pipeline.sh run
 #   ./scripts/release-pipeline.sh resume
 #   ./scripts/release-pipeline.sh rerun
+#   ./scripts/release-pipeline.sh certification validate|run|resume|rerun
+#       Cinematic certification entrypoint (SAI-066): same identity and
+#       state-root rules, but pipelines/certification.pipeline.kts. The
+#       academy evidence bundle root is exported as
+#       SAIAKERA_CERT_EVIDENCE (default $STATE/certification) so the
+#       PipelineK journal and the retained evidence stay together.
 #
 #   SAIAKERA_PUBLISH=dry-run ./scripts/release-pipeline.sh run   # gate + dry
 #   SAIAKERA_PUBLISH=1       ./scripts/release-pipeline.sh run   # gate + real
@@ -15,9 +21,9 @@
 # directory OUTSIDE the repository (XDG state, keyed by the canonical
 # worktree path; override with SAIAKERA_PIPELINE_STATE). It refuses a
 # state root inside the worktree. Credential masking is forced to
-# `required` for every run. The pipeline definition itself lives in
-# pipelines/release.pipeline.kts; contract and evidence rules are in
-# docs/RELEASE-PIPELINE.md.
+# `required` for every run. The pipeline definitions live in
+# pipelines/release.pipeline.kts and pipelines/certification.pipeline.kts;
+# contract and evidence rules are in docs/RELEASE-PIPELINE.md.
 #
 # run/resume/rerun semantics (PipelineK): `run` and `resume` adopt the
 # existing durable run for the same inputs instead of duplicating
@@ -28,6 +34,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.." || exit 1
 ROOT=$PWD
 PIPELINE="$ROOT/pipelines/release.pipeline.kts"
+MODE=release
+if [ "${1:-}" = certification ]; then
+    MODE=certification
+    PIPELINE="$ROOT/pipelines/certification.pipeline.kts"
+    shift
+fi
 
 command -v pipelinek >/dev/null 2>&1 || { echo "pipelinek not on PATH" >&2; exit 1; }
 echo "pipelinek_command: $(command -v pipelinek)"
@@ -51,6 +63,12 @@ export PIPELINE_CREDENTIALS_MASKING=required
 echo "pipeline_state: $STATE"
 echo "pipeline_db: $STATE/run.sqlite"
 echo "pipeline_control_root: $STATE/control"
+echo "pipeline_mode: $MODE"
+if [ "$MODE" = certification ]; then
+    SAIAKERA_CERT_EVIDENCE=${SAIAKERA_CERT_EVIDENCE:-$STATE/certification}
+    export SAIAKERA_CERT_EVIDENCE
+    echo "certification_evidence_root: $SAIAKERA_CERT_EVIDENCE"
+fi
 
 ACTION=${1:-}
 case "$ACTION" in
@@ -70,7 +88,7 @@ case "$ACTION" in
             --control-root "$STATE/control" "$PIPELINE"
         ;;
     *)
-        echo "usage: $0 validate|run|resume|rerun" >&2
+        echo "usage: $0 [certification] validate|run|resume|rerun" >&2
         exit 2
         ;;
 esac

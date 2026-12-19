@@ -72,12 +72,14 @@ mechanism below was additionally run.
 
 ```text
 pipelines/release.pipeline.kts   the release pipeline (only automation)
+pipelines/certification.pipeline.kts  cinematic certification (SAI-066)
 scripts/release-pipeline.sh      operator wrapper: identity + state root
 scripts/release-bytes-manifest.py  bytes manifest generator (stdlib only)
 scripts/publish-release.sh       gated GitHub Releases publisher
 scripts/gates.sh                 existing proportional gates (reused as-is)
 scripts/package-release.sh       existing candidate packager (reused as-is)
 scripts/verify-clean-consumer.sh existing clean-consumer verifier (reused)
+scripts/verify-cinematic-academy.sh  academy certification gate (SAI-066 evidence)
 ```
 
 Pipeline stages: `preflight` (identity + tracked tree must be clean,
@@ -100,6 +102,88 @@ and every archive member's size and sha256. The generator exits
 nonzero on any disagreement (not exactly one archive, sums mismatch,
 missing `VERSION.json`), so a manifest is never emitted for bytes
 that were not read.
+
+## Cinematic certification pipeline (SAI-066)
+
+One local PipelineK entrypoint certifies the cinematic academy by
+reusing the existing gates; it adds no tracker and no publish stage:
+
+```bash
+./scripts/release-pipeline.sh certification validate
+./scripts/release-pipeline.sh certification run
+./scripts/release-pipeline.sh certification resume
+./scripts/release-pipeline.sh certification rerun
+# Direct gate (no PipelineK): ./scripts/verify-cinematic-academy.sh
+```
+
+| Stage | Mechanism reused | Verdict role |
+|---|---|---|
+| `preflight` | committed-revision check (as release) | refuses a dirty tracked tree |
+| `academy` | `scripts/verify-cinematic-academy.sh` | **required** certification |
+| `full-regression` | `scripts/gates.sh g2` | full locked release suite + Puerto/F72, recorded separately |
+| `g0-dev` | `scripts/gates.sh g0` | fmt/clippy/pure debug subset, recorded separately |
+| `certified` | echo only | reached only if every stage above passed |
+
+Deliberate non-stages (no duplicate suites): unfiltered `g1` repeats
+the `g2` test step (`docs/gates.md`: prefer `g2`), and the academy
+script's filtered `--lib` runs are the task-level selection; `g3`
+(guide/sound multimedia) stays a separate operator gate — the
+academy's optional-video guarantee lives inside the academy script
+(see below) rather than being duplicated as a blocking stage.
+
+The academy gate verifies, in a clean export produced by the native
+binary: targeted `--lib` unit filters; `capabilities --json` (incl.
+`build_revision` = HEAD); the export byte-identical to the in-repo
+course plus `docs/MANUAL.es.md`; lesson 01 (`inspect` starter exit 2
+at F72 / solution exit 0, `plan` patch 550 cm); lessons 02–05 starter
+and solution compositions; lesson 06 continuity (starter exit 2 with
+`unexplained_change`+`lost_object`, solution exit 0); lesson 07
+propose→preview==solution and reverse→restored==starter as JSON
+values; lesson 08 `--context` schema; lesson 09 timeline
+(`declared_transition`). Negative probes run inside the gate: a stale
+proposal preview against the moved base exits 1 with `stale_proposal`,
+and no-overwrite collisions (second `--academy` export, recompile into
+an existing output, rehearsal into an existing MP4) exit nonzero and
+leave the destination digest unchanged. Lesson 08's fresh-agent pilot
+stays NOT_RUN (underlying commands certified; no session launched).
+
+Verdicts are kept distinct in one `CERT-RESULT` line and in the
+evidence manifest: `required` (the academy gate; exit 0 only if every
+required step passes), `video` (optional: PASS when ffmpeg/ffprobe are
+present and the rehearsal render, ffprobe checks and collision all
+pass; NOT_RUN — never PASS, never a required failure — when either
+tool is missing from PATH; FAIL when a present tool's check fails),
+and `full_regression` (NOT_RUN inside the academy gate by design: it
+is recorded separately by the pipeline's `full-regression` stage, or
+by an operator's `gates.sh g2` run, and is never counted PASS here).
+
+Stage order is evidence-driven: academy, then full regression, then
+`g0` last. At the SAI-066 base, `cargo fmt --check` fails on
+pre-existing drift in `src/cinematic_project.rs` and `src/main.rs`
+(owner files; not reformatted here, and the check is not weakened).
+Because no step masks failures, the pipeline's overall outcome is
+FAIL at `g0-dev` while that drift stands — even when the academy
+stage passes — but the academy and full-regression evidence already
+exists by then, and the bundle keeps the verdicts separate. Once the
+owner reformats those files, the same entrypoint certifies cleanly.
+
+Evidence bundle (survives scratch cleanup): each academy run writes
+`manifest.json` (schema `saiakera.certification-evidence.v1`:
+revision, tracked-dirty flag, binary path/sha256/bytes, toolchain,
+started/finished/elapsed, per-step command/expected/exit/duration/
+result, per-guarantee PASS/FAIL/NOT_RUN, artifact paths/sizes/sha256),
+`summary.md`, `logs/` and `artifacts/` (compiled documents, proposals,
+captured outputs, rehearsal MP4) plus `export-manifest.tsv`, under
+`$SAIAKERA_CERT_EVIDENCE`, else `$STATE/certification` where `$STATE`
+is `$SAIAKERA_PIPELINE_STATE` or the SAI-055 default
+`${XDG_STATE_HOME:-~/.local/state}/pipelinek/<sha256(worktree)[:16]>`
+— the same outside-repo state root as the PipelineK journal, linked
+from `latest/`. An evidence root inside the worktree is refused
+(exit 2). Scratch stays in `target/.tmp` and is removed on exit; the
+bundle is the durable record. Stage costs are the pipeline journal's
+per-stage durations plus each step's `duration_s` in the manifest —
+measure them per run; the SAI-038/050 warm budgets (`docs/gates.md`)
+apply to `g0`/`g2` unchanged and are not relaxed here.
 
 ## Guarantees: CERTIFIED is not PUBLISHED
 
