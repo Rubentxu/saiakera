@@ -393,6 +393,114 @@ fresh-agent pilot (unchanged from SAI-066); other platforms
 (below). The PipelineK release-pipeline run for this revision
 is recorded in [RELEASE-PIPELINE.md](RELEASE-PIPELINE.md).
 
+## Verified candidate, SAI-084 portable recertification (local, unpublished)
+
+Built at revision `9ad778f4df02f605bb076972b91af7e1051015a0`
+(two distribution-only commits over `e32abaa`: implementation
+plus a verifier fix; no product sources change. The first
+certified run at `bd17fbe…` failed exactly one guarantee —
+`procedural_standard_catalog` on a verifier-side `TypeError` in
+the size-triple search, with the other 23 guarantees PASS —
+fixed in `9ad778f…` and proven against the already-compiled
+variant document before the rerun below. This distribution
+document is edited after the candidate revision; it is not
+packaged, so the candidate bytes already contain every packaged
+input of the final tree. `QUICKSTART.md` inside the archive is
+the SAI-084 consumer revision):
+
+- Archive: `saiakera-0.1.0-x86_64-unknown-linux-musl.tar.gz`,
+  8,060,835 bytes,
+  sha256 `385b1bfa8027bea938e92a5799db2b58a32317048a527f127744c204e0c3a6b3`.
+- Binary inside: 12,592,112 bytes (`--features mcp`; default
+  build 12,354,480, delta +237,632, +1.9%), sha256
+  `8e7e092c1ab80aff6441572918ff05d3993cc631fa452c5dd6c0589b2d2b07ad`.
+- Linkage (measured from the candidate bytes at packaging and
+  re-measured from the extracted archive): `ELF 64-bit LSB pie
+  executable, x86-64, version 1 (SYSV), static-pie linked,
+  BuildID[sha1]=045c8ac342c6b178d532529f4d4e761a59bbd63b,
+  stripped`; `ldd` prints `statically linked`. Static musl —
+  no consumer libc required.
+- Rollback fixture (older musl build at `0764ae6…`, the SAI-068
+  evidence revision, built in a scratch worktree with that
+  revision's own packager): archive 3,588,869 bytes, sha256
+  `c4275be65a02c58154ff4b20ffbe7384bf8bc63ebe43e04c8c16c33234d7e2f4`;
+  binary 9,372,656 bytes, sha256
+  `f14594bb3538fca76ebb9e0e12a44bbd9cc78ff64928ff17d50f524861757dcd`
+  (academy 41 files at that revision), independently run-checked
+  (`version --json` exit 0) before use.
+
+Clean-consumer verification (inside the certified PipelineK run
+below, extracted bytes only, `env -i PATH=/usr/bin:/bin`, HOME and
+TMPDIR inside the sim, cargo absent by construction;
+ffmpeg/ffprobe present on this machine), verify exit 0. All 24
+guarantees PASS — the 21 SAI-068 guarantees (MCP still 13 tools at
+protocol `2024-11-05`; academy export now byte-identical at the
+pinned 111 files; Director View marker asserted in the lab HTML,
+closing the SAI-079 NOT_RUN from SAI-068) plus:
+
+- `static_linkage`: musl target re-measured static from the
+  extracted bytes; declared `binary_linkage` matches.
+- `procedural_standard_catalog`: all 27 packaged standard JSON
+  documents parse; 5 packaged recipes (academy procedural
+  boat/humanoid/sea-creature/station + standard boat) validate
+  through `--catalog-folder` with compile == single-file and a
+  semantically bogus recipe refused; the packaged procedural
+  folder compiles the humanoid variant with certified sizes
+  0.46/1.75/0.30 and reproduces the packaged
+  `harbor-compiled.json` exactly. No recipe-to-geometry CLI
+  verdict is claimed (library-only, SAI-083 boundary).
+- `gpu_companion_declaration`: `bundled=false`, measured
+  RTX 4060 Ti / driver 620.85.02 / Vulkan present,
+  `minimum_driver=NOT_MEASURED`, `other_platforms=NOT_RUN`,
+  exactly one binary in `bin/`.
+- `internal_sha256sums` now reports licenses explicitly
+  (LICENSE-MIT 1,047 B + LICENSE-APACHE 11,358 B) among the 154
+  digest-locked files; layout is the exact 155-file allowlist
+  (12 + 111 + 32), SBOM 37 packages.
+- `rollback_restores_bytes` with the fixture above: the older
+  binary runs in the clean env (revision `0764ae6…`), then
+  fixture→candidate→fixture restores the fixture binary sha256
+  `f14594bb…` exactly, candidate sha `8e7e092c…` in between.
+  Update/uninstall preserve the sentinel, cinematic and Puerto
+  projects throughout (clean install → reinstall over prefix →
+  rollback → uninstall, projects intact at every step).
+
+PipelineK evidence (0.103.0, synthetic empty credential store
+and throwaway `/tmp` state per the documented evidence pattern
+in [RELEASE-PIPELINE.md](RELEASE-PIPELINE.md); no real credential
+used, `SAIAKERA_PUBLISH` unset so the publish stage was skipped):
+
+- Release run `73169374-a3ec-4479-bec6-fda96ce2dfd5`
+  (`SAIAKERA_TARGET=x86_64-unknown-linux-musl`,
+  `SAIAKERA_ROLLBACK_ARCHIVE` = fixture above): stages
+  preflight, gates, package, manifest, verify-candidate and
+  certified all success; `inspect --state` = `terminal
+  outcome=succeeded`. Gates `g2` PASS (267.25 s warm; 697 passed,
+  0 failed, 1 ignored across all targets). Both pipelines also
+  pass `validate` (compile-only).
+- Certification run at the same revision
+  (`release-pipeline.sh certification run`): academy
+  `CERT-RESULT required=PASS video=PASS` (159.90 s; bundle
+  retained outside the repo), full-regression `g2` PASS
+  (188.46 s), then `g0-dev` FAIL on pre-existing
+  `cargo fmt --check` drift in `src/cinematic_project.rs:94`
+  (untouched by SAI-084; clippy/lib steps inside `g0` are then
+  NOT_RUN by `gates.sh` design) — overall cert exit 1 with the
+  academy PASS kept distinct, exactly as the certification
+  pipeline header declares. Fixing that formatting is separate
+  owner work.
+- Direct spot proof on this tree before the pipeline:
+  `cargo test --release --locked` exit 0 (4m15s cold). Costs:
+  cold musl probe package 2m50s; rollback fixture build 2m24s.
+
+NOT_RUN in this increment: publication to GitHub Releases (no
+explicit authorization; publish stage skipped, `publish=false`
+unchanged, nothing uploaded); GPU anything beyond the SAI-091
+reference host and any minimum-driver claim (`NOT_MEASURED`);
+Linux arm64/macOS/Windows (table below); recipe resolution to
+geometry as a CLI verdict (library SDK surface, `g2`-covered);
+crates.io publication (SAI-057 criteria unchanged).
+
 ## Platform state (never claim without proof)
 
 | Target | State | Evidence |
