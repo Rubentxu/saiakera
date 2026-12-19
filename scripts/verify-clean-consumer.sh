@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 # Verify a Saiakera release candidate from its extracted bytes in
-# a clean consumer (SAI-054; cinematic requalification SAI-068):
-# no Rust, no source checkout. The cinematic surface added since
-# SAI-054 is exercised from the packaged bytes only: the embedded
-# academy export, cinematic compile/context/impact/continuity/
-# proposals, the folder catalog (including a packaged standard
-# recipe document), the lab Director View report for a compiled
-# cinematic document, and the MCP cinematic tools.
+# a clean consumer (SAI-054; cinematic requalification SAI-068;
+# portable-distribution recertification SAI-084): no Rust, no
+# source checkout. The cinematic surface added since SAI-054 is
+# exercised from the packaged bytes only: the embedded academy
+# export, cinematic compile/context/impact/continuity/proposals,
+# the folder catalog (including packaged standard and procedural
+# recipe documents and the harbor scene), the lab Director View
+# report, and the MCP cinematic tools. SAI-084 additionally
+# re-measures binary linkage (a musl candidate must be static),
+# pins the academy export count, verifies the procedural recipe
+# surface honestly (recipes validate through --catalog-folder;
+# standard kind/clip documents are library SDK documents shipped
+# digest-locked, see below), checks the declared-not-bundled GPU
+# companion requirements, and proves the older rollback binary
+# still runs before byte restoration is claimed.
 #
 # Usage:
 #   ./scripts/verify-clean-consumer.sh ARCHIVE.tar.gz \
@@ -23,23 +31,37 @@
 #
 # Guarantees (each printed as PASS/FAIL/NOT_RUN):
 #   no_cargo_in_consumer_env, internal_sha256sums, layout_allowlist,
-#   help, version, doctor, schema_equality, init_inspect_plan,
-#   puerto_regression (diagnose F72), lab, demo, guide_ffmpeg,
-#   capabilities_cinematic, cinematic_academy_export,
-#   cinematic_smoke, cinematic_catalog_folder, director_view_lab,
-#   mcp_handshake, update_reinstall_preserves_projects,
-#   uninstall_preserves_projects, rollback_restores_bytes
+#   help, version, static_linkage, doctor, schema_equality,
+#   init_inspect_plan, puerto_regression (diagnose F72), lab, demo,
+#   guide_ffmpeg, capabilities_cinematic, cinematic_academy_export,
+#   cinematic_smoke, cinematic_catalog_folder,
+#   procedural_standard_catalog, gpu_companion_declaration,
+#   director_view_lab, mcp_handshake,
+#   update_reinstall_preserves_projects, uninstall_preserves_projects,
+#   rollback_restores_bytes
 # The exact allowlist is the 12 SAI-054 base files plus every path
 # VERSION.json declares under cinematic_academy_files and
 # standard_files; any other extracted file fails the layout check.
-# Procedural recipe *resolution* and motion rig/clip/IK/contact
-# evaluation are library SDK surfaces with no CLI command at this
-# revision: the binary-side guarantees here are that the packaged
-# standard documents parse, a packaged recipe document loads and
-# validates through `cinematic --catalog-folder`, and compiled
+# Procedural recipe *resolution to geometry* and motion
+# rig/clip/IK/contact evaluation are library SDK surfaces with no
+# CLI command at this revision (SAI-083 declares the same): the
+# binary-side guarantees here are that every packaged standard
+# document parses and is digest-locked, packaged recipe documents
+# (standard boat; academy procedural boat/humanoid/sea-creature/
+# station) load and validate through `cinematic --catalog-folder`
+# — an invalid recipe is refused, never dropped — the packaged
+# procedural folder catalog compiles the humanoid variant and
+# reproduces the packaged harbor compile exactly, and compiled
 # cinematic documents (trajectories included) measure through
-# inspect/plan/lab. Library-level resolution stays with the
-# build-machine gates (g2), recorded separately by the pipeline.
+# inspect/plan/lab. Standard kind/clip documents under
+# share/saiakera/standard/{characters,vehicles,environments,
+# actions}/ are library documents, not catalog-folder kind
+# documents; claiming folder-catalog loadability for them would
+# be false, so they are covered by parse + digest-lock here and
+# by the library tests on the build machine (g2). The GPU
+# companion is not in the archive: gpu_companion_declaration
+# checks VERSION.json carries its measured requirements without
+# overstating any unmeasured minimum.
 # Exit code: 0 when no guarantee FAILs (NOT_RUN is declared, not
 # hidden), 1 when any guarantee FAILs, 2 on usage errors.
 # Rollback without --rollback is NOT_RUN (single archive supplied).
@@ -141,7 +163,7 @@ if [ ! -x "$BIN" ]; then
     exit 1
 fi
 if (cd "$INSTALL" && sha256sum -c SHA256SUMS) >"$WORK/sha256sum-check.txt" 2>&1; then
-    record internal_sha256sums PASS "sha256sum -c SHA256SUMS ok ($(wc -l <"$WORK/sha256sum-check.txt") files)"
+    record internal_sha256sums PASS "sha256sum -c SHA256SUMS ok ($(wc -l <"$WORK/sha256sum-check.txt") files digest-locked, incl. LICENSE-MIT $(stat -c %s "$INSTALL/LICENSE-MIT")B + LICENSE-APACHE $(stat -c %s "$INSTALL/LICENSE-APACHE")B + all recipe/catalog documents)"
 else
     record_fail internal_sha256sums "sha256sum -c failed; see $WORK/sha256sum-check.txt"
 fi
@@ -247,6 +269,53 @@ if [ "$VERSION_DETAIL" != "PARSE_ERROR" ]; then
 else
     record_fail version "version --json / VERSION.json mismatch (plain_rc=$rc_plain json_rc=$rc_json)"
 fi
+
+# --- static linkage re-measured from the extracted bytes (SAI-084)
+# A musl candidate is portable only if it needs no consumer libc:
+# re-measure with file/ldd on this machine and require VERSION.json's
+# declared linkage to match. Unmeasurable (no file/ldd) is NOT_RUN,
+# never a silent PASS; a dynamic musl binary is a hard FAIL.
+LINKAGE_DETAIL=$(python3 - "$BIN" "$INSTALL/VERSION.json" <<'PYEOF' 2>"$WORK/linkage.err" || echo PARSE_ERROR
+import json, shutil, subprocess, sys
+
+binary, version_path = sys.argv[1], sys.argv[2]
+release = json.load(open(version_path))
+target = release["target"]
+declared = release.get("binary_linkage", "missing")
+if not shutil.which("file"):
+    print("NOT_RUN file unavailable on the verifier host; linkage unmeasured")
+    sys.exit(0)
+file_out = subprocess.run(["file", "-b", binary], capture_output=True, text=True).stdout.strip()
+if "static-pie linked" in file_out or "statically linked" in file_out:
+    measured = "static"
+elif "dynamically linked" in file_out:
+    measured = "dynamic"
+else:
+    measured = "unmeasured"
+ldd_out = ""
+if shutil.which("ldd"):
+    proc = subprocess.run(["ldd", binary], capture_output=True, text=True)
+    ldd_out = (proc.stdout + proc.stderr).strip().splitlines()[0] if (proc.stdout + proc.stderr).strip() else ""
+if measured == "unmeasured":
+    print(f"NOT_RUN file output unclassified: {file_out[:120]}")
+    sys.exit(0)
+assert declared == measured, f"declared linkage {declared} != measured {measured} ({file_out[:120]})"
+if "musl" in target:
+    assert measured == "static", f"musl target {target} must be static, measured {measured}: {file_out[:160]}"
+print(f"target={target} linkage={measured} declared={declared} file={file_out[:110]} ldd={ldd_out[:80]}")
+PYEOF
+)
+case "$LINKAGE_DETAIL" in
+    PARSE_ERROR)
+        record_fail static_linkage "linkage re-measurement failed or declared/measured mismatch: $(tail -n 1 "$WORK/linkage.err" 2>/dev/null)"
+        ;;
+    NOT_RUN\ *)
+        record static_linkage NOT_RUN "${LINKAGE_DETAIL#NOT_RUN }"
+        ;;
+    *)
+        record static_linkage PASS "$LINKAGE_DETAIL"
+        ;;
+esac
 
 sim "$WORK" doctor --json >"$WORK/doctor.json" 2>"$WORK/doctor.err"
 rc=$?
@@ -439,6 +508,12 @@ assert exported == shipped, (
     f"missing={sorted(set(shipped) - set(exported))} "
     f"byte-differing={[k for k in exported.keys() & shipped.keys() if exported[k] != shipped[k]]}"
 )
+# SAI-084 count pin: the embedded export at this requalification
+# carries 111 files (SAI-083 procedural + harbor trees included).
+# A different count is a distribution change that needs its own
+# requalification, not a silent pass (same discipline as the
+# 13-tool MCP pin below).
+assert len(shipped) == 111, f"academy export count {len(shipped)} != 111 pinned at SAI-084"
 print(f"academy export byte-identical to packaged copy ({len(shipped)} files)")
 PYEOF
 )
@@ -637,6 +712,152 @@ else
     record_fail cinematic_catalog_folder "cinematic --catalog-folder from packaged kinds did not reproduce the single-file compile (or bad recipe not refused): $(tail -n 1 "$WORK/cinematic-folder.err" 2>/dev/null)"
 fi
 
+# --- procedural surface: recipe packs + packaged procedural folder -
+# Honest boundary (SAI-083/README): recipe *resolution to geometry*
+# is library-only, so no CLI geometry verdict is claimed. What the
+# packaged bytes prove here: (1) every packaged standard document
+# parses (digest-lock is internal_sha256sums above); (2) packaged
+# recipe documents — academy procedural boat/humanoid/sea-creature/
+# station plus the standard boat recipe — load and validate in a
+# folder catalog without changing the referenced compile, and a
+# semantically invalid recipe is refused; (3) the packaged
+# procedural folder catalog (its own characters/environments/
+# recipes trees) compiles the SAI-083 humanoid variant with the
+# certified instance sizes and reproduces the packaged harbor
+# compile exactly. Standard kind/clip documents are library SDK
+# documents, not catalog-folder kind documents (probed during
+# SAI-084: the folder parser refuses their `version` field), so
+# they are covered by (1) + digest-lock, never by a false
+# loadability claim.
+PROC_DETAIL=$(python3 - "$BIN" "$INSTALL/share/saiakera/academy/docs/examples/action-cinema" "$INSTALL/share/saiakera/standard" "$WORK" <<'PYEOF' 2>"$WORK/cinematic-procedural.err" || echo PARSE_ERROR
+import json, pathlib, shutil, subprocess, sys
+
+binary = sys.argv[1]
+ac = pathlib.Path(sys.argv[2])
+standard = pathlib.Path(sys.argv[3])
+work = pathlib.Path(sys.argv[4])
+out = work / "cinematic"
+env = {"PATH": "/usr/bin:/bin", "HOME": str(work / "home"),
+       "LANG": "C.UTF-8", "TMPDIR": str(work / ".tmp")}
+
+
+def run(args, expect=0):
+    proc = subprocess.run([binary, *args], capture_output=True, text=True,
+                          cwd=work, env=env, timeout=120)
+    assert proc.returncode == expect, (args, proc.returncode, proc.stderr[:300])
+    return proc
+
+
+# (1) every packaged standard document parses
+standard_json = sorted(standard.rglob("*.json"))
+for path in standard_json:
+    json.loads(path.read_bytes())
+
+# (2) folder catalog: project kinds + packaged recipes
+project = json.load(open(ac / "project.json"))
+catalog = out / "proc-catalog"
+if catalog.exists():
+    shutil.rmtree(catalog)
+kind_dirs = {
+    "characters": "characters", "props": "props", "vehicles": "vehicles",
+    "environments": "environments", "cameras": "cameras", "actions": "actions",
+}
+for key, subdir in kind_dirs.items():
+    directory = catalog / subdir
+    for ident, definition in (project.get(key) or {}).items():
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f"{ident}.json").write_text(json.dumps(definition))
+recipes = catalog / "recipes"
+recipes.mkdir(parents=True, exist_ok=True)
+proc_recipes = ac / "procedural/catalog-folder/recipes"
+for name in ("boat.json", "humanoid.json", "sea-creature.json", "station.json"):
+    shutil.copy(proc_recipes / name, recipes / name)
+shutil.copy(standard / "vehicles/boat.json", recipes / "boat-standard.json")
+composition = str(ac / "04-station-duel/starter.composition.json")
+for stale in ("proc-folder-compiled.json", "proc-single-compiled.json"):
+    (out / stale).unlink(missing_ok=True)
+run(["cinematic", "--catalog-folder", str(catalog), composition,
+     str(out / "proc-folder-compiled.json")])
+run(["cinematic", str(ac / "project.json"), composition,
+     str(out / "proc-single-compiled.json")])
+assert json.load(open(out / "proc-folder-compiled.json")) == json.load(open(out / "proc-single-compiled.json")), \
+    "procedural-recipe folder compile differs from single-file compile"
+# semantically invalid recipe (valid JSON, wrong shape) is refused
+(recipes / "humanoid.json").write_text('{"bogus": true}')
+run(["cinematic", "--catalog-folder", str(catalog), composition,
+     str(out / "proc-folder-compiled.json") + ".bad"], expect=1)
+
+# (3) packaged procedural folder catalog as-is: humanoid + harbor
+folder = out / "packaged-proc-folder"
+if folder.exists():
+    shutil.rmtree(folder)
+shutil.copytree(ac / "procedural/catalog-folder", folder)
+
+
+def contains_triple(doc, wanted):
+    if isinstance(doc, list):
+        if len(doc) == 3 and all(abs(float(a) - float(b)) < 1e-9 for a, b in zip(doc, wanted)):
+            return True
+        return any(contains_triple(v, wanted) for v in doc)
+    if isinstance(doc, dict):
+        return any(contains_triple(v, wanted) for v in doc.values())
+    return False
+
+
+vh = out / "variant-humanoid-compiled.json"
+vh.unlink(missing_ok=True)
+run(["cinematic", "--catalog-folder", str(folder),
+     str(ac / "04-station-duel/variant-humanoid.composition.json"), str(vh)])
+vh_doc = json.load(open(vh))
+assert contains_triple(vh_doc, [0.46, 1.75, 0.30]), "humanoid variant missing certified sizes 0.46,1.75,0.30"
+harbor = out / "harbor-compiled.json"
+harbor.unlink(missing_ok=True)
+run(["cinematic", "--catalog-folder", str(folder),
+     str(ac / "harbor/harbor.composition.json"), str(harbor)])
+assert json.load(open(harbor)) == json.load(open(ac / "harbor/harbor-compiled.json")), \
+    "harbor compile via packaged procedural folder differs from packaged harbor-compiled.json"
+print(f"standard docs parsed={len(standard_json)}; packaged recipes validated=5 (compile==single-file, bogus refused); "
+      "procedural folder: variant-humanoid sizes 0.46,1.75,0.30 + harbor compile==packaged harbor-compiled.json")
+PYEOF
+)
+if [ "$PROC_DETAIL" != "PARSE_ERROR" ]; then
+    record procedural_standard_catalog PASS "$PROC_DETAIL"
+else
+    record_fail procedural_standard_catalog "procedural surface from packaged bytes failed (parse/recipe validation/humanoid/harbor): $(tail -n 1 "$WORK/cinematic-procedural.err" 2>/dev/null)"
+fi
+
+# --- GPU companion declaration (SAI-084): declared, not bundled ----
+# The archive must carry explicit requirements without overstating
+# them: measured device/driver/API from the SAI-091 reference host,
+# minimum driver explicitly NOT_MEASURED, other platforms NOT_RUN,
+# spike versioning independent of this core archive, and exactly
+# one binary (bin/saiakera) — no bundled GPU binary exists to drift.
+GPU_DETAIL=$(python3 - "$INSTALL" <<'PYEOF' 2>"$WORK/gpu-companion.err" || echo PARSE_ERROR
+import json, pathlib, sys
+
+install = pathlib.Path(sys.argv[1])
+release = json.load(open(install / "VERSION.json"))
+gpu = release.get("gpu_companion") or {}
+assert gpu.get("bundled") is False, gpu
+for key in ("measured_device", "measured_driver", "measured_api", "failure_mode"):
+    assert isinstance(gpu.get(key), str) and gpu[key].strip(), key
+assert gpu.get("minimum_driver") == "NOT_MEASURED", gpu.get("minimum_driver")
+assert gpu.get("other_platforms") == "NOT_RUN", gpu.get("other_platforms")
+assert "independent" in (gpu.get("versioning") or ""), gpu.get("versioning")
+packs = release.get("recipe_packs") or {}
+assert "offline" in (packs.get("mode") or ""), packs
+binaries = sorted(p.name for p in (install / "bin").iterdir() if p.is_file())
+assert binaries == ["saiakera"], binaries
+print(f"gpu bundled=False measured={gpu['measured_device']} driver={gpu['measured_driver']} api={gpu['measured_api']} "
+      f"minimum=NOT_MEASURED other_platforms=NOT_RUN bin={binaries}")
+PYEOF
+)
+if [ "$GPU_DETAIL" != "PARSE_ERROR" ]; then
+    record gpu_companion_declaration PASS "$GPU_DETAIL"
+else
+    record_fail gpu_companion_declaration "VERSION.json GPU declaration missing/overstated or extra binary bundled: $(tail -n 1 "$WORK/gpu-companion.err" 2>/dev/null)"
+fi
+
 # --- Director View (lab) over a packaged academy scene ------------
 # lab takes a single-scene document (the compiled cinematic
 # rehearsal ensemble is a modules/rehearsal input, not a lab
@@ -652,11 +873,12 @@ if [ -f "$DLAB_INPUT" ]; then
         "$WORK/cinematic/director-lab.html" >"$WORK/cinematic/lab.json" 2>"$WORK/cinematic/lab.err"
     rc_dlab=$?
     if [ "$rc_dlab" -eq 0 ] && [ -s "$WORK/cinematic/director-lab.html" ] \
-        && grep -qi '<html' "$WORK/cinematic/director-lab.html"; then
+        && grep -qi '<html' "$WORK/cinematic/director-lab.html" \
+        && grep -qi 'director view' "$WORK/cinematic/director-lab.html"; then
         record director_view_lab PASS \
-            "lab over packaged academy lesson-01 scene exit 0; director-lab.html $(stat -c %s "$WORK/cinematic/director-lab.html") bytes (lab at this revision; SAI-079 Director View extension is parallel work, NOT_RUN here)"
+            "lab over packaged academy lesson-01 scene exit 0; Director View (SAI-079) marker present in director-lab.html $(stat -c %s "$WORK/cinematic/director-lab.html") bytes"
     else
-        record_fail director_view_lab "lab over packaged academy scene exit=$rc_dlab: $(tail -n 1 "$WORK/cinematic/lab.err" 2>/dev/null)"
+        record_fail director_view_lab "lab over packaged academy scene exit=$rc_dlab or Director View marker missing (SAI-079 surface): $(tail -n 1 "$WORK/cinematic/lab.err" 2>/dev/null)"
     fi
 else
     record_fail director_view_lab "packaged academy lesson-01 scene missing at $DLAB_INPUT"
@@ -765,22 +987,33 @@ else
 fi
 
 # --- rollback: A -> B -> A restores exact bytes -------------------
+# The older binary must also RUN (SAI-084): byte equality alone
+# would pass a rollback target that cannot execute. `version
+# --json` under the same clean env is the minimal execution proof.
 if [ -n "$ROLLBACK" ]; then
     extract_to_install "$ROLLBACK"
     SHA_A=$(bin_sha)
-    extract_to_install "$ARCHIVE"
-    SHA_B=$(bin_sha)
-    extract_to_install "$ROLLBACK"
-    SHA_A2=$(bin_sha)
-    if [ "$SHA_A" != "$SHA_B" ] && [ "$SHA_A" = "$SHA_A2" ]; then
-        record rollback_restores_bytes PASS \
-            "A=$SHA_A B=$SHA_B reinstall-A=$SHA_A2 (A restored exactly)"
-        # Leave the rollback archive installed (the older build).
-    elif [ "$SHA_A" = "$SHA_B" ]; then
+    sim "$WORK" version --json >"$WORK/rollback-version.json" 2>"$WORK/rollback-version.err"
+    rc_rb=$?
+    if [ "$rc_rb" -ne 0 ]; then
         record_fail rollback_restores_bytes \
-            "both archives carry identical binary bytes ($SHA_A); rollback indistinguishable - supply a different build"
+            "older binary does not run in the clean env (version exit=$rc_rb): $(tail -n 1 "$WORK/rollback-version.err" 2>/dev/null)"
     else
-        record_fail rollback_restores_bytes "A=$SHA_A B=$SHA_B A2=$SHA_A2"
+        extract_to_install "$ARCHIVE"
+        SHA_B=$(bin_sha)
+        extract_to_install "$ROLLBACK"
+        SHA_A2=$(bin_sha)
+        if [ "$SHA_A" != "$SHA_B" ] && [ "$SHA_A" = "$SHA_A2" ]; then
+            RB_REV=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["build_revision"])' "$WORK/rollback-version.json" 2>/dev/null || echo unknown)
+            record rollback_restores_bytes PASS \
+                "older binary runs (revision $RB_REV); A=$SHA_A B=$SHA_B reinstall-A=$SHA_A2 (A restored exactly)"
+            # Leave the rollback archive installed (the older build).
+        elif [ "$SHA_A" = "$SHA_B" ]; then
+            record_fail rollback_restores_bytes \
+                "both archives carry identical binary bytes ($SHA_A); rollback indistinguishable - supply a different build"
+        else
+            record_fail rollback_restores_bytes "A=$SHA_A B=$SHA_B A2=$SHA_A2"
+        fi
     fi
 else
     record rollback_restores_bytes NOT_RUN "single archive supplied; pass --rollback OLDER.tar.gz"

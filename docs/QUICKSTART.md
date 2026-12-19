@@ -12,12 +12,23 @@ saiakera-<version>-<target>/
   bin/saiakera                     the binary (built --features mcp)
   LICENSE-MIT, LICENSE-APACHE
   SHA256SUMS                       hashes of every file above/below
-  VERSION.json                     name/version/build_revision/target/features
+  VERSION.json                     name/version/build_revision/target/features,
+                                   measured binary linkage, GPU-companion and
+                                   recipe-pack declarations (see section 5)
   docs/MANUAL.es.md, docs/QUICKSTART.md
   share/saiakera/examples/         puerto.json, near.json, two-views.json
   share/saiakera/schema.json       output of `saiakera schema`
   share/saiakera/sbom.json         dependency inventory (see Limits)
+  share/saiakera/academy/**        embedded cinematic course (111 files;
+                                   re-exportable with `cinematic --academy`)
+  share/saiakera/standard/**       standard recipe/catalog documents
+                                   (32 files; section 5)
 ```
+
+The musl archive (`...-x86_64-unknown-linux-musl.tar.gz`) carries a
+statically linked binary: it needs no matching consumer libc.
+`VERSION.json` records the measured linkage (`binary_linkage`) and
+the `file` line it was measured from.
 
 ## 1. Verify the download
 
@@ -103,6 +114,40 @@ rm -rf "$HOME/.local/saiakera"
 
 Your projects (outside the install directory) are untouched by
 all three operations.
+
+## 5. Procedural recipe packs and the optional GPU companion
+
+Recipe packs are offline: every recipe and catalog document in
+`share/saiakera/standard/` and in the academy's procedural folder
+catalog is a local file, digest-locked by the internal
+`SHA256SUMS` (`sha256sum -c SHA256SUMS` after extracting). Nothing
+is fetched at runtime. The CLI validates packaged recipe documents
+when a folder catalog loads them:
+
+```sh
+saiakera cinematic --catalog-folder path/to/folder-catalog \
+    composition.json compiled.json
+```
+
+An invalid recipe document is refused, never silently dropped.
+Resolving a recipe to geometry is a library (Rust SDK) surface,
+not a CLI command; `VERSION.json`'s `recipe_packs` block states
+the same boundary. Standard documents under
+`standard/{characters,vehicles,environments,actions}/` are SDK
+documents too: they ship as data files (parse- and digest-checked
+at packaging time), not as catalog-folder kind documents.
+
+Rendering on a GPU is optional and separate. This archive never
+includes a GPU binary. The Bevy adapter lives in its own package
+(`sai024-bevy-spike` under `spike/` in the source repository),
+versioned independently of this core archive. Its measured
+reference host (SAI-091) is an NVIDIA GeForce RTX 4060 Ti with
+driver 620.85.02 over Vulkan on Linux x86_64; no minimum driver
+has been measured (`NOT_MEASURED` in `VERSION.json`), and other
+platforms are `NOT_RUN`. A missing or unsupported device fails
+explicitly (exit 2 with a limitation row); no CPU image is ever
+substituted for a GPU result. `VERSION.json`'s `gpu_companion`
+block carries these fields in every archive.
 
 ## Limits
 

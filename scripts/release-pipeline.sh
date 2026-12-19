@@ -16,6 +16,13 @@
 #   SAIAKERA_PUBLISH=dry-run ./scripts/release-pipeline.sh run   # gate + dry
 #   SAIAKERA_PUBLISH=1       ./scripts/release-pipeline.sh run   # gate + real
 #
+#   SAIAKERA_TARGET=x86_64-unknown-linux-musl ./scripts/release-pipeline.sh run
+#       # SAI-084: package the static musl candidate (plan-time bridge
+#       # in pipelines/release.pipeline.kts; unset = host target)
+#   SAIAKERA_ROLLBACK_ARCHIVE=/path/older.tar.gz ./scripts/release-pipeline.sh run
+#       # SAI-084: supply an older candidate so the certified run
+#       # exercises rollback_restores_bytes instead of NOT_RUN
+#
 # This wrapper only resolves the real PipelineK binary, prints its
 # identity, and pins the durable journal + control root to a state
 # directory OUTSIDE the repository (XDG state, keyed by the canonical
@@ -64,6 +71,12 @@ echo "pipeline_state: $STATE"
 echo "pipeline_db: $STATE/run.sqlite"
 echo "pipeline_control_root: $STATE/control"
 echo "pipeline_mode: $MODE"
+echo "pipeline_target: ${SAIAKERA_TARGET:-host-default}"
+if [ -n "${SAIAKERA_ROLLBACK_ARCHIVE:-}" ]; then
+    echo "pipeline_rollback_archive: $SAIAKERA_ROLLBACK_ARCHIVE"
+else
+    echo "pipeline_rollback_archive: unset (rollback_restores_bytes will be NOT_RUN)"
+fi
 if [ "$MODE" = certification ]; then
     SAIAKERA_CERT_EVIDENCE=${SAIAKERA_CERT_EVIDENCE:-$STATE/certification}
     export SAIAKERA_CERT_EVIDENCE

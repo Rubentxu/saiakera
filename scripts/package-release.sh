@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Package a Saiakera release candidate (SAI-054; cinematic
-# requalification SAI-068).
+# requalification SAI-068; portable-distribution recertification
+# SAI-084: static musl core, GPU companion declared not bundled,
+# recipe packs digest-locked).
 #
 # Usage:
 #   ./scripts/package-release.sh [--target TRIPLE] [--out DIR]
@@ -15,7 +17,9 @@
 #   LICENSE-MIT, LICENSE-APACHE
 #   SHA256SUMS            hashes of the other packaged files
 #   VERSION.json          name/version/build_revision/target/features,
-#                         plus the exact cinematic_academy_files and
+#                         measured binary linkage, the GPU-companion
+#                         and recipe-pack declarations (SAI-084), plus
+#                         the exact cinematic_academy_files and
 #                         standard_files lists (sorted, relative)
 #   docs/MANUAL.es.md, docs/QUICKSTART.md
 #   share/saiakera/examples/{puerto,near,two-views}.json
@@ -44,6 +48,18 @@
 # profile tuning is applied. Archive size/digest are printed by
 # every run and recorded in docs/DISTRIBUTION.md, never copied
 # here by hand.
+#
+# SAI-084 recertification: the portable candidate is the static
+# musl build (--target x86_64-unknown-linux-musl where the
+# toolchain provides it). Linkage is measured from the candidate
+# bytes (`file`) at packaging time and recorded in VERSION.json
+# (binary_linkage/binary_file); the clean-consumer verifier
+# re-measures and requires a musl target to be static. The GPU
+# companion (Bevy spike under spike/, a separate package) is
+# NOT bundled: VERSION.json declares its measured requirements
+# and its independent versioning instead of shipping a binary.
+# Recipe packs are offline local files, digest-locked by the
+# internal SHA256SUMS like every other packaged file.
 #
 # The tar is deterministic (sorted names, owner/group 0, mtime =
 # HEAD commit time, gzip -n). This script NEVER publishes or
@@ -160,6 +176,22 @@ if command -v strip >/dev/null 2>&1; then
 fi
 echo "sizes: default=$SIZE_DEFAULT mcp=$SIZE_MCP mcp_stripped_copy=$SIZE_STRIPPED"
 
+# Linkage measured from the candidate bytes (SAI-084): a musl
+# candidate must be static (no libc to match on the consumer
+# machine); the verifier re-measures from the extracted archive
+# and fails a dynamic musl binary. "unmeasured" is recorded
+# honestly when `file` is unavailable at packaging time.
+BINARY_FILE="unavailable"
+LINKAGE=unmeasured
+if command -v file >/dev/null 2>&1; then
+    BINARY_FILE=$(file -b "$CANDIDATE" 2>/dev/null || echo unavailable)
+    case "$BINARY_FILE" in
+        *"static-pie linked"* | *"statically linked"*) LINKAGE=static ;;
+        *"dynamically linked"*) LINKAGE=dynamic ;;
+    esac
+fi
+echo "linkage: $LINKAGE ($BINARY_FILE)"
+
 # The candidate must identify itself; VERSION.json and the schema
 # come from the candidate bytes, never from hand-written copies.
 VERSION_JSON_OUT=$("$CANDIDATE" version --json)
@@ -274,7 +306,8 @@ PYEOF
 
 python3 - "$STAGE/VERSION.json" "$PKG_NAME" "$PKG_VERSION" \
     "$BUILD_REVISION" "$TARGET" "$SIZE_DEFAULT" "$SIZE_MCP" "$SIZE_STRIPPED" \
-    "$STAGE/share/saiakera/academy" "$STAGE/share/saiakera/standard" <<'PYEOF'
+    "$STAGE/share/saiakera/academy" "$STAGE/share/saiakera/standard" \
+    "$LINKAGE" "$BINARY_FILE" <<'PYEOF'
 import json, pathlib, sys
 
 path = sys.argv[1]
@@ -308,6 +341,31 @@ payload = {
     "cinematic_academy_files": academy_files,
     "standard_catalog": "share/saiakera/standard",
     "standard_files": standard_files,
+    "binary_linkage": sys.argv[11],
+    "binary_file": sys.argv[12],
+    # GPU companion (SAI-084): declared, never bundled. The Bevy
+    # adapter is the separate spike/ package (sai024-bevy-spike),
+    # versioned independently of this core archive. Device facts
+    # below were measured by SAI-091 on the reference host; the
+    # minimum driver stays NOT_MEASURED until a boundary is
+    # actually probed, and other platforms stay NOT_RUN. The
+    # verifier fails if these fields are silently upgraded.
+    "gpu_companion": {
+        "bundled": False,
+        "name": "sai024-bevy-spike (Bevy adapter under spike/)",
+        "versioning": "independent of this archive: separate package and lockfile (spike/Cargo.toml, bevy pinned); the spike is not released with the core candidate and no GPU binary is included",
+        "measured_device": "NVIDIA GeForce RTX 4060 Ti",
+        "measured_driver": "620.85.02",
+        "measured_api": "Vulkan (wgpu)",
+        "minimum_driver": "NOT_MEASURED",
+        "other_platforms": "NOT_RUN",
+        "failure_mode": "a missing or unsupported device exits 2 with a limitation row; no CPU image is substituted for a GPU verdict",
+    },
+    "recipe_packs": {
+        "mode": "offline/local files only; no network fetch at runtime",
+        "integrity": "every packaged file, recipe and catalog documents included, is digest-locked by the internal SHA256SUMS",
+        "resolution": "recipe resolution to geometry is a library SDK surface (saiakera::procedural, fingerprints per SAI-071); the CLI validates packaged recipe documents through cinematic --catalog-folder",
+    },
 }
 open(path, "w").write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
 PYEOF
@@ -332,6 +390,7 @@ echo "archive: $ARCHIVE"
 echo "archive_size_bytes: $(stat -c %s "$ARCHIVE")"
 echo "archive_sha256: $(sha256sum "$ARCHIVE" | awk '{print $1}')"
 echo "external_sha256sums: $OUT_ABS/SHA256SUMS"
+echo "digest_locked_files: $(wc -l <"$STAGE/SHA256SUMS") (internal SHA256SUMS covers every packaged file, recipes included)"
 echo "contents:"
 tar -tzf "$ARCHIVE"
 echo "NOT PUBLISHED: candidate built and packaged locally only; no upload performed."

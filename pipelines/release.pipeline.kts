@@ -1,7 +1,7 @@
-// Saiakera release pipeline (SAI-055; cinematic surface SAI-068) —
-// PipelineK is the local release authority. There is deliberately NO
-// GitHub Actions workflow in this repository; this file is the only
-// release automation.
+// Saiakera release pipeline (SAI-055; cinematic surface SAI-068;
+// portable recertification SAI-084) — PipelineK is the local release
+// authority. There is deliberately NO GitHub Actions workflow in
+// this repository; this file is the only release automation.
 //
 // Flow: preflight (committed revision) -> proportional gates (g2) ->
 // package once -> bytes manifest -> verify candidate from its extracted
@@ -44,10 +44,25 @@
 // Changing the variable therefore requires a new run (--rerun or a
 // fresh state root); a resume adopts the original plan instead of
 // silently flipping the gate.
+//
+// SAI-084 bridges (same plan-time mechanism, applied to the package
+// and verify stages): SAIAKERA_TARGET, when set, is passed as
+// --target to scripts/package-release.sh (the portable candidate
+// is the static musl build, x86_64-unknown-linux-musl); unset keeps
+// the host-target default. SAIAKERA_ROLLBACK_ARCHIVE, when set to
+// an older candidate archive path, is passed as --rollback to the
+// clean-consumer verifier so rollback_restores_bytes is exercised
+// inside the certified run instead of declared NOT_RUN. Neither
+// variable gates publication; SAIAKERA_PUBLISH remains the only
+// publish bridge, unchanged.
 pipeline {
     val publishMode = env("SAIAKERA_PUBLISH") ?: ""
+    val targetTriple = env("SAIAKERA_TARGET") ?: ""
+    val rollbackArchive = env("SAIAKERA_ROLLBACK_ARCHIVE") ?: ""
     environment {
         env("SAIAKERA_PUBLISH", publishMode)
+        env("SAIAKERA_TARGET", targetTriple)
+        env("SAIAKERA_ROLLBACK_ARCHIVE", rollbackArchive)
     }
     stages {
         stage("preflight") {
@@ -66,7 +81,11 @@ pipeline {
         stage("package") {
             steps {
                 timeout(time = 30, unit = "MINUTES") {
-                    sh("./scripts/package-release.sh --out dist/release")
+                    if (targetTriple.isNotBlank()) {
+                        sh("./scripts/package-release.sh --target $targetTriple --out dist/release")
+                    } else {
+                        sh("./scripts/package-release.sh --out dist/release")
+                    }
                 }
             }
         }
@@ -87,13 +106,20 @@ pipeline {
                     // gitignored dist/: remove the previous run's sim first,
                     // or guarantees that write fixed-name outputs (guide.mp4)
                     // fail on the stale files instead of the candidate bytes.
-                    sh("rm -rf dist/consumer-sim && ./scripts/verify-clean-consumer.sh dist/release/saiakera-*.tar.gz")
+                    // With SAIAKERA_ROLLBACK_ARCHIVE set, the older archive
+                    // is supplied so rollback_restores_bytes runs (and the
+                    // older binary must execute) inside this certified run.
+                    val verifyCmd = if (rollbackArchive.isNotBlank())
+                        "./scripts/verify-clean-consumer.sh dist/release/saiakera-*.tar.gz --rollback '$rollbackArchive'"
+                    else
+                        "./scripts/verify-clean-consumer.sh dist/release/saiakera-*.tar.gz"
+                    sh("rm -rf dist/consumer-sim && $verifyCmd")
                 }
             }
         }
         stage("certified") {
             steps {
-                echo("CERTIFIED (local): the candidate in dist/release passed gates, packaging, bytes manifest and clean-consumer verification (including the cinematic academy, catalog-folder, Director View lab and MCP cinematic guarantees) for this revision. Nothing has been published; PUBLISHED requires the publish stage below.")
+                echo("CERTIFIED (local): the candidate in dist/release passed gates, packaging, bytes manifest and clean-consumer verification (including the cinematic academy, catalog-folder, procedural recipe-pack, static-linkage, GPU-companion declaration, Director View lab and MCP cinematic guarantees, plus rollback_restores_bytes when SAIAKERA_ROLLBACK_ARCHIVE was supplied) for this revision. Nothing has been published; PUBLISHED requires the publish stage below.")
             }
         }
         stage("publish") {
