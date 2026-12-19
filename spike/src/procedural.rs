@@ -44,6 +44,7 @@ use bevy::app::{AppLabel, SubApps};
 use bevy::camera::{ImageRenderTarget, PerspectiveProjection, Projection, RenderTarget};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::{AmbientLight, DirectionalLight};
+use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::{MaterialPlugin, StandardMaterial};
 use bevy::prelude::*;
@@ -85,7 +86,10 @@ const SUBJECT_ID: u32 = 1;
 const PIER_ID: u32 = 2;
 
 /// The built smoke scene: contract items plus the CPU oracle
-/// numbers for the aligned subject/pier sub-scene.
+/// numbers for the aligned subject/pier sub-scene. `skin`
+/// (SAI-091) optionally adds one gate-compatible skinned
+/// mesh rendered beside the rigid items; the Puerto/look
+/// scenes leave it `None`.
 pub(crate) struct BuiltScene {
     pub(crate) items: Vec<AdapterItem>,
     pub(crate) eye: [f32; 3],
@@ -93,6 +97,7 @@ pub(crate) struct BuiltScene {
     pub(crate) cpu_iso_px: u32,
     pub(crate) cpu_vis_px: u32,
     pub(crate) cpu_occ_depth_cm: Option<u32>,
+    pub(crate) skin: Option<crate::resolved::SkinScene>,
 }
 
 fn generate(descriptor: &ShapeDescriptor) -> saiakera::geometry::Mesh {
@@ -332,6 +337,7 @@ pub(crate) fn build_scene() -> Result<BuiltScene, AdapterError> {
         cpu_iso_px: measurement.isolated_px,
         cpu_vis_px: measurement.visible_px,
         cpu_occ_depth_cm: measurement.occlusion.map(|o| o.depth_cm),
+        skin: None,
     })
 }
 
@@ -356,6 +362,38 @@ fn bevy_mesh(baked: &BakedMesh) -> Mesh {
     .with_inserted_indices(Indices::U32(baked.indices.clone()))
 }
 
+/// Bevy `Transform` of a resolved rigid affine (SAI-091
+/// joint worlds): the linear part is orthonormal by
+/// construction (FK/track rotations), so rotation +
+/// translation is exact; no shear can enter here because
+/// the gate and the resolvers only produce rigid worlds.
+fn bevy_transform_of(affine: &AffineSpec) -> Transform {
+    use bevy::math::{Mat3, Quat, Vec3};
+    let l = &affine.linear;
+    let m = Mat3::from_cols(
+        Vec3::new(l[0][0], l[1][0], l[2][0]),
+        Vec3::new(l[0][1], l[1][1], l[2][1]),
+        Vec3::new(l[0][2], l[1][2], l[2][2]),
+    );
+    Transform {
+        translation: Vec3::from_array(affine.translation),
+        rotation: Quat::from_mat3(&m),
+        scale: Vec3::ONE,
+    }
+}
+
+/// Bevy `Mat4` of a column-major spec (glTF layout): the
+/// columns map one-to-one onto `Mat4::from_cols`.
+fn bevy_mat4(spec: &crate::resolved::Mat4Spec) -> bevy::math::Mat4 {
+    use bevy::math::Vec4;
+    bevy::math::Mat4::from_cols(
+        Vec4::from_array(spec[0]),
+        Vec4::from_array(spec[1]),
+        Vec4::from_array(spec[2]),
+        Vec4::from_array(spec[3]),
+    )
+}
+
 fn ms(d: std::time::Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
@@ -376,6 +414,12 @@ struct ProceduralSpike {
     water_entity: Entity,
     water_material: Handle<StandardMaterial>,
     water_visible: bool,
+    /// SAI-091 gate-compatible skinned mesh entity (ID pass
+    /// only), when the scene carries a skin. Joint entities
+    /// are anonymous roots at the resolved joint worlds.
+    skin_entity: Option<Entity>,
+    /// Render id of the skinned mesh (0 when absent).
+    skin_id: u32,
 }
 
 impl ProceduralSpike {
@@ -496,6 +540,73 @@ impl ProceduralSpike {
             });
         }
 
+        // SAI-091 gate-compatible skin: joint entities are
+        // roots at the resolved joint worlds (rigid TRS is
+        // exact), the mesh carries bind-space vertices with
+        // JOINTS_0/WEIGHTS_0, and the ID material rides the
+        // default mesh vertex shader, whose skinning chunk
+        // the pipeline enables from the joint attributes.
+        // The gate already ran spike-side; this spawn is
+        // only reached with a passed `SkinScene`.
+        let (skin_entity, skin_id) = match &scene.skin {
+            None => (None, 0),
+            Some(skin) => {
+                let mut joint_entities: Vec<Entity> = Vec::with_capacity(skin.joint_worlds.len());
+                for world_affine in &skin.joint_worlds {
+                    let e = apps
+                        .main
+                        .world_mut()
+                        .spawn((bevy_transform_of(world_affine),))
+                        .id();
+                    joint_entities.push(e);
+                }
+                let ibm_handle = {
+                    apps.main
+                        .world_mut()
+                        .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+                        .add(SkinnedMeshInverseBindposes::from(
+                            skin.inverse_bind.iter().map(bevy_mat4).collect::<Vec<_>>(),
+                        ))
+                };
+                let skinned_mesh = bevy_mesh(&skin.bind)
+                    .with_inserted_attribute(
+                        Mesh::ATTRIBUTE_JOINT_INDEX,
+                        bevy::mesh::VertexAttributeValues::Uint16x4(skin.joints.clone()),
+                    )
+                    .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, skin.weights.clone());
+                let mesh_handle = {
+                    apps.main
+                        .world_mut()
+                        .resource_mut::<Assets<Mesh>>()
+                        .add(skinned_mesh)
+                };
+                let material = {
+                    apps.main
+                        .world_mut()
+                        .resource_mut::<Assets<ProbeMaterial>>()
+                        .add(ProbeMaterial {
+                            id: skin.render_id,
+                            kind: 0,
+                        })
+                };
+                let entity = apps
+                    .main
+                    .world_mut()
+                    .spawn((
+                        Mesh3d(mesh_handle),
+                        MeshMaterial3d::<ProbeMaterial>(material),
+                        SkinnedMesh {
+                            inverse_bindposes: ibm_handle,
+                            joints: joint_entities,
+                        },
+                        Transform::IDENTITY,
+                        Visibility::Hidden,
+                    ))
+                    .id();
+                (Some(entity), skin.render_id)
+            }
+        };
+
         // Appearance-only wave surface (SAI-078): spawned
         // hidden with a flat grid; `apply_look` swaps its
         // mesh/material and visibility per resolved look.
@@ -589,6 +700,8 @@ impl ProceduralSpike {
                 water_entity,
                 water_material,
                 water_visible: false,
+                skin_entity,
+                skin_id,
             },
             construct_ms,
         )
@@ -798,10 +911,16 @@ impl ProceduralSpike {
     }
 
     /// RGB pass configuration: RGB entities visible, ID entities
-    /// hidden, sRGB target.
+    /// hidden, sRGB target. The SAI-091 skinned entity is
+    /// ID-pass only and stays hidden here.
     fn show_rgb(&mut self) {
         self.set_target(&self.rgb_target.clone());
         let world = self.apps.main.world_mut();
+        if let Some(entity) = self.skin_entity {
+            *world
+                .get_mut::<Visibility>(entity)
+                .expect("skin visibility") = Visibility::Hidden;
+        }
         *world
             .get_mut::<Visibility>(self.water_entity)
             .expect("water visibility") = if self.water_visible {
@@ -823,6 +942,21 @@ impl ProceduralSpike {
     /// `subject_only`, every other ID entity is hidden (the
     /// isolated silhouette, as in SAI-025's partition).
     fn show_id(&mut self, depth_pass: bool, subject_only: bool) {
+        if subject_only {
+            self.show_id_set(&[SUBJECT_ID], depth_pass);
+        } else {
+            let all: Vec<u32> = self.renders.iter().map(|r| r.actor_id).collect();
+            self.show_id_set(&all, depth_pass);
+        }
+    }
+
+    /// ID pass configuration showing exactly `visible_ids`
+    /// (SAI-091: rigid sets, per-actor isolated sets and the
+    /// skin-only set). The skinned entity shows only in a
+    /// non-depth ID pass whose set contains its render id;
+    /// depth passes never draw it (its depth is the CPU
+    /// LBS reference's concern, not a mode output).
+    fn show_id_set(&mut self, visible_ids: &[u32], depth_pass: bool) {
         self.set_target(&self.id_target.clone());
         let world = self.apps.main.world_mut();
         // SAI-078: the appearance-only wave surface never
@@ -830,11 +964,21 @@ impl ProceduralSpike {
         *world
             .get_mut::<Visibility>(self.water_entity)
             .expect("water visibility") = Visibility::Hidden;
+        if let Some(entity) = self.skin_entity {
+            let visible = !depth_pass && visible_ids.contains(&self.skin_id);
+            *world
+                .get_mut::<Visibility>(entity)
+                .expect("skin visibility") = if visible {
+                Visibility::Visible
+            } else {
+                Visibility::Hidden
+            };
+        }
         for item in &self.renders {
             *world
                 .get_mut::<Visibility>(item.rgb_entity)
                 .expect("rgb visibility") = Visibility::Hidden;
-            let visible = !subject_only || item.actor_id == SUBJECT_ID;
+            let visible = visible_ids.contains(&item.actor_id);
             *world
                 .get_mut::<Visibility>(item.id_entity)
                 .expect("id visibility") = if visible {
@@ -1128,7 +1272,13 @@ pub fn run_procedural() -> i32 {
     let gpu_vis_px = full_stats.counts.get(&SUBJECT_ID).copied().unwrap_or(0);
     let counts_json: Vec<String> = assigned
         .iter()
-        .map(|id| format!("\"{}\":{}", id, full_stats.counts.get(id).copied().unwrap_or(0)))
+        .map(|id| {
+            format!(
+                "\"{}\":{}",
+                id,
+                full_stats.counts.get(id).copied().unwrap_or(0)
+            )
+        })
         .collect();
     println!(
         "{{\"row\":\"id_mask\",\"mode\":\"procedural\",\"frame\":{},\"counts_by_actor\":{{{}}},\"background_px\":{},\"unknown_px\":{},\"iso_subject_px\":{},\"gpu_vis_px\":{},\"id_total_ms\":{:.3}}}",
@@ -1192,7 +1342,7 @@ pub fn run_procedural() -> i32 {
         occ_depth_cm.map_or_else(|| "null".into(), |v| format!("{v:.1}"))
     );
     println!(
-        "{{\"row\":\"summary\",\"mode\":\"procedural\",\"frame_clock\":{},\"passes\":[\"rgb_shadows_on\",\"rgb_shadows_off\",\"id_full\",\"id_isolated_subject\",\"depth_full\"],\"unsupported\":[\"transparent_actors\",\"textures\",\"msaa\",\"skeletal_animation\"],\"total_ms\":{:.3}}}",
+        "{{\"row\":\"summary\",\"mode\":\"procedural\",\"frame_clock\":{},\"passes\":[\"rgb_shadows_on\",\"rgb_shadows_off\",\"id_full\",\"id_isolated_subject\",\"depth_full\"],\"unsupported\":[\"transparent_actors\",\"textures\",\"msaa\"],\"total_ms\":{:.3}}}",
         FRAME,
         ms(total_start.elapsed())
     );
@@ -1438,12 +1588,346 @@ pub fn run_look() -> i32 {
         && counts_night.unknown_px == 0
         && diff_px > 0;
     println!(
-        "{{\"row\":\"summary\",\"mode\":\"look\",\"status\":\"{}\",\"frame_clock\":{},\"passes\":[\"rgb_neutral\",\"id_neutral\",\"rgb_industrial_night\",\"id_industrial_night\",\"id_isolated_subject\"],\"unsupported\":[\"transparent_actors\",\"textures\",\"custom_shaders\",\"msaa\",\"skeletal_animation\"],\"total_ms\":{:.3}}}",
+        "{{\"row\":\"summary\",\"mode\":\"look\",\"status\":\"{}\",\"frame_clock\":{},\"passes\":[\"rgb_neutral\",\"id_neutral\",\"rgb_industrial_night\",\"id_industrial_night\",\"id_isolated_subject\"],\"unsupported\":[\"transparent_actors\",\"textures\",\"custom_shaders\",\"msaa\"],\"total_ms\":{:.3}}}",
         if invariant { "pass" } else { "fail" },
         FRAME,
         ms(total_start.elapsed())
     );
     if invariant { 0 } else { 2 }
+}
+
+/// Decodes a GPU ID-pass frame (RGBA bytes) to part ids.
+fn decode_id_buffer(frame: &[u8]) -> Vec<u32> {
+    frame
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|px| decode24(px))
+        .collect()
+}
+
+/// Runs the bounded SAI-091 resolved-transform evidence:
+///
+/// 1. One fixture resolved by the core three ways (FK
+///    pose, directed-track endpoint, SAI-070 instances);
+///    both renderers consume the same converted parts.
+/// 2. Rigid pass: CPU proxy rasterizer vs Bevy ID pass
+///    over identical baked geometry — metric
+///    `id_buffer_pixel_agreement`, unknowns must be 0.
+/// 3. Actor-mask pass (separate metric): per-actor union
+///    counts (isolated + visible) CPU vs GPU and the
+///    collapsed-buffer agreement, never conflated with RGB.
+/// 4. Skin pass: CPU reference LBS vs Bevy `SkinnedMesh`
+///    GPU skinning of the gate-compatible limb, after the
+///    gate battery rows (accept + every rejection kind).
+///
+/// Returns 0 only when every structural invariant holds
+/// (unknowns 0, every part visible on both sides where it
+/// must be, gate expectations met); parity magnitudes are
+/// reported as measured numbers in every case.
+pub fn run_resolved() -> i32 {
+    use crate::resolved::{
+        ActorMap, CpuCamera, actor_counts, bind_pose_max_error, compare_buffers,
+        compare_id_buffers, count_id, cpu_render_id, cpu_render_scene, skin_gate_probes,
+    };
+    let fixture = match crate::resolved::build_fixture() {
+        Ok(f) => f,
+        Err(e) => {
+            println!(
+                "{{\"row\":\"limitation\",\"kind\":\"{}\",\"status\":\"unsupported\",\"detail\":\"{}\"}}",
+                e.kind,
+                e.detail.replace('\\', "\\\\").replace('"', "\\\"")
+            );
+            return 2;
+        }
+    };
+    let camera = CpuCamera::from_resolved(&fixture.camera);
+    let cpu_full = match cpu_render_scene(&fixture.scene, &camera, None) {
+        Ok(b) => b,
+        Err(e) => {
+            println!("{}", e.to_json_row());
+            return 2;
+        }
+    };
+    let cpu_hero_iso =
+        cpu_render_scene(&fixture.scene, &camera, Some("hero")).expect("hero isolated render");
+    let cpu_pier_iso =
+        cpu_render_scene(&fixture.scene, &camera, Some("pier")).expect("pier isolated render");
+    let cpu_skin_baked = match fixture.skin.posed_baked() {
+        Ok(b) => b,
+        Err(e) => {
+            println!("{}", e.to_json_row());
+            return 2;
+        }
+    };
+    let cpu_skin_buf = cpu_render_id(&[(fixture.skin.render_id, cpu_skin_baked)], &camera);
+    let actor_map = ActorMap::from_scene(&fixture.scene);
+    let hero_parts = fixture
+        .scene
+        .parts
+        .iter()
+        .filter(|p| p.actor == "hero")
+        .count();
+    let pier_parts = fixture
+        .scene
+        .parts
+        .iter()
+        .filter(|p| p.actor == "pier")
+        .count();
+    let cpu_hero = actor_counts(
+        &actor_map.collapse(&cpu_hero_iso),
+        &actor_map.collapse(&cpu_full),
+        &actor_map,
+        "hero",
+        hero_parts,
+    );
+
+    let built = BuiltScene {
+        items: fixture.scene.to_adapter_items(),
+        eye: fixture.camera.eye.to_array(),
+        fov_deg: 38.0,
+        cpu_iso_px: cpu_hero.isolated_px,
+        cpu_vis_px: cpu_hero.visible_px,
+        cpu_occ_depth_cm: None,
+        skin: Some(fixture.skin.clone()),
+    };
+    let total_start = Instant::now();
+    let (mut spike, construct_ms) = ProceduralSpike::new(&built);
+    let first_ms = spike.init_device();
+    let id_target = spike.id_target.clone();
+    let rgb_target = spike.rgb_target.clone();
+    println!(
+        "{{\"row\":\"startup\",\"mode\":\"resolved\",\"construct_ms\":{:.3},\"first_update_ms\":{:.3},\"adapter\":{}}}",
+        construct_ms,
+        first_ms,
+        spike.adapter_json()
+    );
+    let parts_json: Vec<String> = fixture
+        .scene
+        .parts
+        .iter()
+        .map(|p| {
+            format!(
+                "{{\"render_id\":{},\"instance\":\"{}\",\"actor\":\"{}\",\"part\":\"{}\",\"source_kind\":\"{}\",\"source_id\":\"{}\"}}",
+                p.render_id, p.instance, p.actor, p.part, p.source_kind, p.source_id
+            )
+        })
+        .collect();
+    println!(
+        "{{\"row\":\"resolved_input\",\"mode\":\"resolved\",\"sources\":[\"fk_rigworld\",\"motiontrack_sample_exact_10\",\"core_resolved\"],\"track_fk_max_diff\":{:.8},\"skin_render_id\":{},\"skin_actor\":\"{}\",\"parts\":[{}]}}",
+        fixture.track_fk_max_diff,
+        fixture.skin.render_id,
+        fixture.skin.actor,
+        parts_json.join(",")
+    );
+
+    // GPU passes. Each set renders twice (discard + measure):
+    // skin joint buffers are double-buffered in Bevy, so the
+    // first frame after a visibility/joint change can lag.
+    let render_ids = |spike: &mut ProceduralSpike, ids: &[u32]| -> Vec<u8> {
+        spike.show_id_set(ids, false);
+        let _ = spike.render(&id_target);
+        let (bytes, _) = spike.render(&id_target);
+        bytes
+    };
+    let gpu_full = decode_id_buffer(&render_ids(&mut spike, &[1, 2, 3, 4]));
+    let gpu_hero_iso = decode_id_buffer(&render_ids(&mut spike, &[1, 2, 3]));
+    let gpu_pier_iso = decode_id_buffer(&render_ids(&mut spike, &[4]));
+    let gpu_skin_buf = decode_id_buffer(&render_ids(&mut spike, &[fixture.skin.render_id]));
+    spike.show_rgb();
+    let _ = spike.render(&rgb_target);
+    let (rgb_frame, _) = spike.render(&rgb_target);
+    let rgb = rgb_stats(&rgb_frame);
+    println!(
+        "{{\"row\":\"rgb\",\"mode\":\"resolved\",\"width\":{},\"height\":{},\"content_px\":{},\"distinct_colors\":{},\"mean_luminance_0_255\":{:.3},\"note\":\"rigid lit pass only; skinned mesh is ID-pass only and RGB parity vs CPU is not claimed\"}}",
+        W, H, rgb.content_px, rgb.distinct_colors, rgb.mean_luminance
+    );
+    // Rigid parity (AC1): same baked geometry, same camera,
+    // CPU proxy buffer vs GPU ID buffer.
+    let rigid_ids = [1, 2, 3, 4];
+    let rigid_parity = compare_id_buffers(&cpu_full, &gpu_full, &rigid_ids);
+    let per_part_json: Vec<String> = rigid_parity
+        .per_part
+        .iter()
+        .map(|(id, (cpu_px, gpu_px))| {
+            format!(
+                "\"{}\":{{\"cpu_px\":{},\"gpu_px\":{},\"delta_px\":{}}}",
+                id,
+                cpu_px,
+                gpu_px,
+                *gpu_px as i64 - *cpu_px as i64
+            )
+        })
+        .collect();
+    println!(
+        "{{\"row\":\"cpu_gpu_id_parity\",\"mode\":\"resolved\",\"metric\":\"id_buffer_pixel_agreement\",\"agree_px\":{},\"disagree_px\":{},\"total_px\":{},\"agreement_ratio\":{:.6},\"per_part\":{{{}}},\"cpu_unknown_px\":{},\"gpu_unknown_px\":{}}}",
+        rigid_parity.agreement.agree_px,
+        rigid_parity.agreement.disagree_px,
+        rigid_parity.agreement.total_px,
+        rigid_parity.agreement.ratio(),
+        per_part_json.join(","),
+        rigid_parity.cpu_unknown_px,
+        rigid_parity.gpu_unknown_px
+    );
+
+    // Actor masks (AC3, separate metric): union counts per
+    // actor on both sides plus collapsed-buffer agreement.
+    let gpu_hero = actor_counts(
+        &actor_map.collapse(&gpu_hero_iso),
+        &actor_map.collapse(&gpu_full),
+        &actor_map,
+        "hero",
+        hero_parts,
+    );
+    let cpu_pier = actor_counts(
+        &actor_map.collapse(&cpu_pier_iso),
+        &actor_map.collapse(&cpu_full),
+        &actor_map,
+        "pier",
+        pier_parts,
+    );
+    let gpu_pier = actor_counts(
+        &actor_map.collapse(&gpu_pier_iso),
+        &actor_map.collapse(&gpu_full),
+        &actor_map,
+        "pier",
+        pier_parts,
+    );
+    let collapsed = compare_buffers(
+        &actor_map.collapse(&cpu_full),
+        &actor_map.collapse(&gpu_full),
+    );
+    println!(
+        "{{\"row\":\"actor_mask_agreement\",\"mode\":\"resolved\",\"metric\":\"collapsed_actor_buffer_agreement\",\"cpu_agree_px\":{},\"disagree_px\":{},\"agreement_ratio\":{:.6},\"hero\":{{\"cpu_isolated_px\":{},\"gpu_isolated_px\":{},\"delta_isolated_px\":{},\"cpu_visible_px\":{},\"gpu_visible_px\":{},\"delta_visible_px\":{}}},\"pier\":{{\"cpu_isolated_px\":{},\"gpu_isolated_px\":{},\"delta_isolated_px\":{},\"cpu_visible_px\":{},\"gpu_visible_px\":{},\"delta_visible_px\":{}}}}}",
+        collapsed.agree_px,
+        collapsed.disagree_px,
+        collapsed.ratio(),
+        cpu_hero.isolated_px,
+        gpu_hero.isolated_px,
+        gpu_hero.isolated_px as i64 - cpu_hero.isolated_px as i64,
+        cpu_hero.visible_px,
+        gpu_hero.visible_px,
+        gpu_hero.visible_px as i64 - cpu_hero.visible_px as i64,
+        cpu_pier.isolated_px,
+        gpu_pier.isolated_px,
+        gpu_pier.isolated_px as i64 - cpu_pier.isolated_px as i64,
+        cpu_pier.visible_px,
+        gpu_pier.visible_px,
+        gpu_pier.visible_px as i64 - cpu_pier.visible_px as i64
+    );
+
+    // Skin gate battery (AC2): compatible accepted, every
+    // mutation rejected with its declared kind.
+    let probes = skin_gate_probes(&fixture);
+    let gate_ok = probes.iter().all(|p| match (&p.result, p.expected_kind) {
+        (Ok(_), None) => true,
+        (Err(e), Some(kind)) => e.kind == kind,
+        _ => false,
+    });
+    let probes_json: Vec<String> = probes
+        .iter()
+        .map(|p| match (&p.result, p.expected_kind) {
+            (Ok(_), None) => {
+                format!("{{\"name\":\"{}\",\"accepted\":true}}", p.name)
+            }
+            (Err(e), Some(kind)) => format!(
+                "{{\"name\":\"{}\",\"accepted\":false,\"kind\":\"{}\",\"match\":{}}}",
+                p.name,
+                e.kind,
+                e.kind == kind
+            ),
+            (Ok(_), Some(kind)) => format!(
+                "{{\"name\":\"{}\",\"accepted\":true,\"expected\":\"{}\",\"match\":false}}",
+                p.name, kind
+            ),
+            (Err(e), None) => format!(
+                "{{\"name\":\"{}\",\"accepted\":false,\"kind\":\"{}\",\"match\":false}}",
+                p.name, e.kind
+            ),
+        })
+        .collect();
+    let rest_worlds: Vec<crate::contract::AffineSpec> = fixture
+        .rig
+        .bones
+        .iter()
+        .map(|b| {
+            crate::contract::AffineSpec::from_core(
+                &fixture
+                    .rig
+                    .evaluate_on(&fixture.assembly, &saiakera::motion::rig::Pose::default())
+                    .expect("rest evaluates")
+                    .bone(b.id.as_str())
+                    .expect("rest bone")
+                    .world,
+            )
+        })
+        .collect();
+    let (bind_t, bind_l) = bind_pose_max_error(&fixture.glb_skin, &rest_worlds);
+    println!(
+        "{{\"row\":\"skin_gate\",\"mode\":\"resolved\",\"bind_translation_error_m\":{:.8},\"bind_linear_error\":{:.8},\"gate_ok\":{},\"probes\":[{}]}}",
+        bind_t,
+        bind_l,
+        gate_ok,
+        probes_json.join(",")
+    );
+
+    // Skin parity (AC2): CPU reference LBS vs GPU skinned
+    // silhouette. Whole-buffer agreement is dominated by
+    // background, so the skin-union mismatch is the metric
+    // that can actually fail.
+    let skin_id = fixture.skin.render_id;
+    let skin_parity = compare_id_buffers(&cpu_skin_buf, &gpu_skin_buf, &[skin_id]);
+    let (mut union_px, mut union_mismatch_px) = (0u32, 0u32);
+    for (c, g) in cpu_skin_buf.iter().zip(gpu_skin_buf.iter()) {
+        if *c == skin_id || *g == skin_id {
+            union_px += 1;
+            if c != g {
+                union_mismatch_px += 1;
+            }
+        }
+    }
+    let cpu_skin_px = count_id(&cpu_skin_buf, skin_id);
+    let gpu_skin_px = count_id(&gpu_skin_buf, skin_id);
+    println!(
+        "{{\"row\":\"skin_cpu_gpu_parity\",\"mode\":\"resolved\",\"metric\":\"skin_union_pixel_mismatch\",\"cpu_skin_px\":{},\"gpu_skin_px\":{},\"delta_px\":{},\"union_px\":{},\"union_mismatch_px\":{},\"union_mismatch_ratio\":{:.6},\"whole_agree_px\":{},\"whole_disagree_px\":{},\"gpu_unknown_px\":{}}}",
+        cpu_skin_px,
+        gpu_skin_px,
+        gpu_skin_px as i64 - cpu_skin_px as i64,
+        union_px,
+        union_mismatch_px,
+        if union_px > 0 {
+            f64::from(union_mismatch_px) / f64::from(union_px)
+        } else {
+            1.0
+        },
+        skin_parity.agreement.agree_px,
+        skin_parity.agreement.disagree_px,
+        skin_parity.gpu_unknown_px
+    );
+
+    // Per-part visibility is judged in isolation for hero
+    // parts (the pier may cover a whole small part in the
+    // full frame, on both renderers equally) and in the
+    // full frame for the pier itself.
+    let parts_visible = [1, 2, 3]
+        .iter()
+        .all(|&id| count_id(&cpu_hero_iso, id) > 0 && count_id(&gpu_hero_iso, id) > 0)
+        && count_id(&cpu_full, 4) > 0
+        && count_id(&gpu_full, 4) > 0;
+    let pass = gate_ok
+        && rigid_parity.cpu_unknown_px == 0
+        && rigid_parity.gpu_unknown_px == 0
+        && skin_parity.gpu_unknown_px == 0
+        && parts_visible
+        && cpu_skin_px > 0
+        && gpu_skin_px > 0
+        && gpu_hero.isolated_px > 0;
+    println!(
+        "{{\"row\":\"summary\",\"mode\":\"resolved\",\"status\":\"{}\",\"sources\":[\"fk_rigworld\",\"motiontrack_sample_exact_10\"],\"passes\":[\"rgb_rigid\",\"id_cpu_vs_gpu\",\"actor_mask\",\"skin_cpu_vs_gpu\"],\"unsupported\":[\"transparent_actors\",\"textures\",\"msaa\",\"skinned_rgb\"],\"total_ms\":{:.3}}}",
+        if pass { "pass" } else { "fail" },
+        ms(total_start.elapsed())
+    );
+    if pass { 0 } else { 2 }
 }
 
 #[cfg(test)]

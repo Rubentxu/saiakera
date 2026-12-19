@@ -573,9 +573,29 @@ pub fn capabilities() -> Vec<Capability> {
             detail: "off by design so ID/depth bytes round-trip exactly",
         },
         Capability {
+            name: "resolved_transform_input",
+            supported: true,
+            detail: "SAI-091: MotionTrack replay frames (SAI-089) or FK RigWorlds (SAI-085) consumed as per-part affines; the backend steps no physics/FK (spike/src/resolved.rs)",
+        },
+        Capability {
+            name: "rigid_attachments",
+            supported: true,
+            detail: "SAI-085 bone parts and rigid attachments bake their resolved affines verbatim; no skinning needed for procedural/rigid subjects (SAI-091)",
+        },
+        Capability {
+            name: "actor_mask_aggregation",
+            supported: true,
+            detail: "part ID buffer collapsed per semantic actor with measure_group union semantics (SAI-070/077); mask agreement reported separately from RGB (SAI-091)",
+        },
+        Capability {
+            name: "gpu_skinning",
+            supported: true,
+            detail: "Bevy SkinnedMesh vertex skinning from resolved joint worlds, only after the compatibility gate passes (joint count/names/order and bind pose vs the core rig); incompatible skins reject explicitly, never fall back (SAI-091)",
+        },
+        Capability {
             name: "skeletal_or_deforming_animation",
-            supported: false,
-            detail: "animated mesh parity is separate (SAI-072 AC3); NOT_RUN in this promotion",
+            supported: true,
+            detail: "gate-compatible GLB-style skins only, via gpu_skinning (SAI-091); no animation-file loading in the adapter",
         },
         Capability {
             name: "exact_pixel_parity_with_cpu",
@@ -779,7 +799,13 @@ mod tests {
         assert!(find("integer_id_pass").supported);
         assert!(find("directional_light_and_shadows").supported);
         assert!(!find("transparent_actors").supported);
-        assert!(!find("skeletal_or_deforming_animation").supported);
+        // SAI-091: gate-compatible skinning is supported;
+        // the gate itself rejects incompatible skins.
+        assert!(find("resolved_transform_input").supported);
+        assert!(find("rigid_attachments").supported);
+        assert!(find("actor_mask_aggregation").supported);
+        assert!(find("gpu_skinning").supported);
+        assert!(find("skeletal_or_deforming_animation").supported);
         assert!(!find("exact_pixel_parity_with_cpu").supported);
         assert!(capabilities_json().contains("\"row\":\"capabilities\""));
     }

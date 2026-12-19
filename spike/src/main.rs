@@ -31,7 +31,7 @@
 //! W=576 H=324, vertical half-FOV 19 deg, smoothstep dolly, drone bob
 //! 0.12*sin(seconds*2.7) with seconds = frame/24.
 //!
-//! Usage: sai025-bevy-spike [sequential|reordered|sweep12|two-obstacles|limitations|procedural|capabilities|look]
+//! Usage: sai025-bevy-spike [sequential|reordered|sweep12|two-obstacles|limitations|procedural|capabilities|look|resolved|resolved-cpu]
 //! Output: one JSON object per line (startup row, then per-mode rows).
 //!
 //! SAI-072 adds two modes beside the Puerto probes: `procedural`
@@ -47,6 +47,13 @@
 //! declared `(seed, time_s)`, reporting the RGB A/B difference
 //! plus geometry/CPU/ID invariance evidence. Appearance never
 //! enters measurement: see `src/look.rs`.
+//! SAI-091 adds the `resolved` modes: both renderers consume
+//! identical resolved transforms (SAI-085 FK worlds, SAI-089
+//! track replay frames, SAI-070 resolved instances) as data —
+//! the backend steps nothing — with rigid attachments first,
+//! gate-checked Bevy skinning for compatible GLB-style skins,
+//! per-actor mask aggregation and CPU-vs-GPU agreement metrics
+//! reported separately: see `src/resolved.rs`.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::OnceLock;
@@ -77,6 +84,7 @@ use bevy::window::ExitCondition;
 mod contract;
 mod look;
 mod procedural;
+mod resolved;
 
 pub(crate) const W: u32 = 576;
 pub(crate) const H: u32 = 324;
@@ -1066,6 +1074,32 @@ fn main() {
     if mode == "capabilities" {
         println!("{}", contract::capabilities_json());
         std::process::exit(0);
+    }
+    // SAI-091 CPU-only resolved evidence: no device is
+    // created; gate, LBS and CPU-proxy rows print and the
+    // exit code carries the verdict.
+    if mode == "resolved-cpu" {
+        std::process::exit(resolved::run_resolved_cpu());
+    }
+    // SAI-091 GPU resolved renderer: same explicit-device
+    // guards as `procedural`. Fixture/resolution rejections
+    // print their own limitation row inside run_resolved
+    // before any device is created.
+    if mode == "resolved" {
+        let force_absent = std::env::var("SAI091_FORCE_NO_DEVICE").as_deref() == Ok("1")
+            || std::env::var("SAI072_FORCE_NO_DEVICE").as_deref() == Ok("1");
+        if let Err(l) = ensure_device(force_absent) {
+            println!("{}", limitation_json(&l));
+            std::process::exit(2);
+        }
+        match std::panic::catch_unwind(AssertUnwindSafe(procedural::run_resolved)) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                let l = Limitation::DeviceAbsentReal(panic_message(&e));
+                println!("{}", limitation_json(&l));
+                std::process::exit(2);
+            }
+        }
     }
     // SAI-072 generic procedural renderer. Contract rejections
     // print their own limitation row inside run_procedural;
