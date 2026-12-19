@@ -3125,14 +3125,14 @@ mod tests {
         // buffer has none of the ink.
         let ink = [245u8, 245, 245];
         let bar = [12u8, 12, 14];
-        let ink_count = |buf: &[u8]| buf.chunks_exact(3).filter(|p| *p == ink).count();
+        let ink_count = |buf: &[u8]| buf.as_chunks::<3>().0.iter().filter(|p| **p == ink).count();
         assert!(ink_count(&rgb_buf) > 50, "overlay glyphs present");
         assert!(
             ink_count(&rgb_buf) > ink_count(&plain) + 50,
             "burning adds the overlay glyphs"
         );
         assert!(
-            rgb_buf.chunks_exact(3).filter(|p| *p == bar).count() > 1_000,
+            rgb_buf.as_chunks::<3>().0.iter().filter(|p| **p == bar).count() > 1_000,
             "overlay bar present"
         );
         // Burning is deterministic.
@@ -3142,17 +3142,17 @@ mod tests {
         // The top view draws the subject disc and the pier footprint.
         let top_plain = top_view_rgb(&view, b);
         let orange = top_plain
-            .chunks_exact(3)
+            .as_chunks::<3>().0.iter()
             .filter(|p| p[0] > 200 && (80..=180).contains(&p[1]) && p[2] < 120)
             .count();
         assert!(orange > 100, "subject disc drawn: {orange}");
         let pier = top_plain
-            .chunks_exact(3)
-            .filter(|p| *p == MASK_PIER)
+            .as_chunks::<3>().0.iter()
+            .filter(|p| **p == MASK_PIER)
             .count()
             + top_plain
-                .chunks_exact(3)
-                .filter(|p| *p == [96, 120, 136])
+                .as_chunks::<3>().0.iter()
+                .filter(|p| **p == [96, 120, 136])
                 .count();
         assert!(pier > 100, "pier footprint drawn: {pier}");
 
