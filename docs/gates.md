@@ -658,12 +658,24 @@ against the mixed implementation change set exited 1 (declared ≠
 computed `unknown`); reverting `examples/camera.json` restored
 the prior key exactly (content-keyed, not mtime-keyed), and editing
 `docs/gates.md` itself left `lane default` on a hit (0.18 s — docs
-are not a `--lib` input). Routed
-`unknown` end-to-end execution and `lane gpu-render-parity` were
-**not executed** in this session (the parity lane's spike build is
-run-only and unchanged since SAI-105; its warm cost is ~2 s there);
-their classification/routing is proven above and their code paths
-are untouched.
+are not a `--lib` input). After the first commit, both remaining
+gaps were also executed at that revision: `lane gpu-render-parity`
+**PASS** (281.52 s with cold spike build 279.02 s; `resolved` 0.99 s;
+`PARITY-RESULT … id_agree=186624 id_disagree=0 … skin_cpu=2032
+skin_gpu=2032 … problems=none`, forced-no-device probe confirmed)
+and one routed PipelineK release run (PipelineK 0.103.0, run
+`61a06560-59b2-40f6-9202-e59c695a3c49`, wall 438.75 s, exit 0):
+`impact` classified the change set `unknown` (mixed
+docs/packaging/gate-logic/physics paths vs the then-current
+`origin/main`), undeclared-class lane stages stayed skipped
+(`NOT_RUN` by omission), and `gates` executed `g2` unconditional
+(**PASS**, 291.09 s under concurrent-load) through package,
+manifest, verify-candidate and `CERTIFIED`, with `publish`
+skipped. Routed `unknown` therefore executed end-to-end through
+the release pipeline; a standalone `gates.sh routed` unknown run
+(which would additionally repeat `g0` + every lane incl. parity)
+remains **NOT_RUN** by design cost, its lane set proven per-lane
+above.
 
 Proposals measured against, not relaxed: SAI-099's warm budgets
 (`g0` <30 s) and SAI-050's (15 s) still describe executed runs —
