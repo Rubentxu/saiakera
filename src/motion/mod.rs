@@ -1,0 +1,20 @@
+//! Articulation: typed rigs over the canonical scene (SAI-085).
+//!
+//! This tree adds the rig layer on top of SAI-070's hierarchical
+//! transforms — it is not a second scene graph. A [`rig::Rig`]
+//! names bones after existing assembly instances, joints after
+//! the parent links those instances already declare, and
+//! attachments as rigid bindings of further instances to a bone
+//! frame. Forward kinematics is a pure function of the rig, an
+//! explicit [`rig::Pose`] and an optional root placement: the
+//! world clock stays an input the caller resolves into a pose
+//! (SAI-075), never internal mutable playback state here, so
+//! evaluating any frame in any order gives the same transforms.
+//! Animation evolution, physics and rendering stay separate
+//! (SAI-086..091); nothing here simulates or draws.
+
+/// Typed rig and joint constraints (SAI-085): bones, fixed /
+/// revolute / spherical joints (prismatic only for mechanism
+/// fixtures), swing/twist limits, rigid attachments and
+/// deterministic forward kinematics over SAI-070 affines.
+pub mod rig;

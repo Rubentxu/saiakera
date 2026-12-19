@@ -75,6 +75,12 @@
 //!   to SAI-069 geometry plus SAI-070 parts and anchors, with
 //!   domain-separated fingerprints and a reusable recipe
 //!   catalog alongside the SAI-060 kinds.
+//! - [`motion::rig`] (SAI-085): the typed rig layer over
+//!   SAI-070 — bones naming host instances, fixed/revolute/
+//!   spherical joints (prismatic only for mechanism fixtures)
+//!   with explicit axes, typed swing/twist limits and rigid
+//!   attachments, plus pure deterministic forward kinematics
+//!   that preserves segment lengths; no second scene graph.
 pub mod academy;
 pub mod authorization;
 pub mod budget;
@@ -93,6 +99,7 @@ pub mod lab;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod modules;
+pub mod motion;
 pub mod narrative_continuity;
 pub mod operation;
 pub mod package;
