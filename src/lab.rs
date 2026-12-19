@@ -5,7 +5,14 @@
 //! by a change, which measures and images are reused as is and which must be
 //! recomputed. The comparison reuses the assembly's public API and SAI-019's
 //! observation keys; it adds no new rules over the external provider.
-use crate::film::{self, ContinuityRule, Film, Shot};
+use crate::film::{
+    self, Clock, ContinuityRule, Film, FilmRules, FilmSubjectFrameObservation, Shot,
+};
+use crate::operation::OperationContext;
+use crate::planner::evidence::{
+    ConstraintKind, EvidenceClock, EvidenceKey, EvidenceWindows, OccluderShare, ShotEvidence,
+    SubjectDeclaration, SubjectFrameObservation, SubjectObservation, assess_shot_evidence,
+};
 use crate::planner::measure_cache::{self, MEASURE_EVALUATOR_VERSION};
 use crate::planner::{
     Brief, BuildProvenance, CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, CutVerdict,
@@ -747,13 +754,13 @@ pub fn compare_films(before: &Film, after: &Film) -> Result<CompareReport, Box<d
     })
 }
 
-/// Writes the comparison sheet to a new destination, with the same protection as the single-shot rehearsal: an existing
-/// destination is not touched.
-fn write_report_html(report: &CompareReport, path: &str) -> Result<(), Box<dyn Error>> {
+/// Writes a payload into the shared lab template at a new
+/// destination, with the same protection as the single-shot
+/// rehearsal: an existing destination is not touched.
+fn write_payload_html(data: &serde_json::Value, path: &str) -> Result<(), Box<dyn Error>> {
     if std::path::Path::new(path).exists() {
         return Err("The destination already exists".into());
     }
-    let data = json!({"compare": report});
     let (a, z) = include_str!("lab.html")
         .split_once("/*PAYLOAD*/")
         .expect("Plantilla de informe");
@@ -761,7 +768,7 @@ fn write_report_html(report: &CompareReport, path: &str) -> Result<(), Box<dyn E
     // ever occupies the destination name.
     crate::publish::publish_new(std::path::Path::new(path), |out| {
         out.write_all(a.as_bytes())?;
-        serde_json::to_writer(&mut *out, &data).map_err(std::io::Error::from)?;
+        serde_json::to_writer(&mut *out, data).map_err(std::io::Error::from)?;
         out.write_all(z.as_bytes())
     })
     .map_err(|e| {
@@ -771,6 +778,11 @@ fn write_report_html(report: &CompareReport, path: &str) -> Result<(), Box<dyn E
             Box::<dyn Error>::from(e)
         }
     })
+}
+
+/// Writes the comparison sheet to a new destination.
+fn write_report_html(report: &CompareReport, path: &str) -> Result<(), Box<dyn Error>> {
+    write_payload_html(&json!({"compare": report}), path)
 }
 
 /// Compares two revisions of an assembly and writes its sheet to a new destination. Returns the computed report.
@@ -822,6 +834,790 @@ pub fn run_compare(opts: &CompareOptions) -> Result<CompareReport, Box<dyn Error
     let before = film::load(&opts.before)?;
     let after = film::load(&opts.after)?;
     write_compare(&before, &after, &opts.out)
+}
+
+// ---------------------------------------------------------------------
+// Director View (SAI-079): compact visual evidence over a film.
+//
+// Progressive disclosure: a compact structured summary first (shots,
+// declared subjects, SAI-077 verdicts, first failure), detail on
+// demand below it (contact sheet frames, per-cell evidence, the
+// measured occlusion list and the measurement scope). Every claim
+// traces to measured evidence: declarations are `declared`,
+// per-frame measures are `measured`, verdicts are `evaluated` by
+// SAI-077, and a declared subject this surface cannot measure is
+// `Unknown` there — never rendered as a pass. Sampling is charged
+// to the shared operation budget (SAI-048) and every embedded
+// image list is capped, so the report size is bounded by
+// construction instead of by the film length.
+// ---------------------------------------------------------------------
+
+/// Maximum embedded frames in a Director View contact sheet.
+pub const MAX_DIRECTOR_CONTACT_FRAMES: usize = 32;
+/// Maximum retained occlusion explanations in a Director View.
+pub const MAX_DIRECTOR_OCCLUSIONS: usize = 32;
+/// Maximum serialized Director View payload, in bytes. A report
+/// over the cap is refused before anything is published.
+pub const MAX_DIRECTOR_REPORT_BYTES: usize = 4 * 1024 * 1024;
+
+/// One measured occlusion: `occluder` covers `occluded_px` pixels
+/// of `occluded` in one assembly frame. Both names come from
+/// measurements (the dominant covering primitive of a frame
+/// measure, or the occluder breakdown of a subject observation),
+/// never from declaration or decoration.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct OcclusionExplanation {
+    pub shot: String,
+    pub montage_frame: u32,
+    pub local_frame: u32,
+    pub world_frame: u32,
+    /// Assembly instant in seconds, from the exact fraction.
+    pub montage_seconds: f64,
+    /// Subject hidden here (a declared subject id, or the film's
+    /// stable subject for a legacy frame measure).
+    pub occluded: String,
+    /// Covering instance/primitive identifier, as measured.
+    pub occluder: String,
+    /// Subject pixels covered by `occluder` in this frame.
+    pub occluded_px: u32,
+    /// Depth of the closest covered point, in centimeters.
+    pub depth_cm: u32,
+    /// `frame_measurement` (legacy dominant occluder) or
+    /// `subject_observation` (SAI-077 occluder breakdown).
+    pub source: &'static str,
+}
+
+/// One contact-sheet frame: a single retained still with the
+/// measure taken at that same frame. No other frames are embedded.
+#[derive(Clone, Debug, Serialize)]
+pub struct ContactFrame {
+    pub shot: String,
+    pub montage_frame: u32,
+    pub local_frame: u32,
+    pub world_frame: u32,
+    pub montage_seconds: f64,
+    /// `first_failure`, `reveal_start` or `shot_start`.
+    pub kind: &'static str,
+    /// Subject pixels inside the frame at this instant.
+    pub isolated_px: u32,
+    /// Subject pixels seen at this instant.
+    pub visible_px: u32,
+    /// Visible share of the silhouette, in percent (0 when the
+    /// subject projects no pixel).
+    pub visible_pct: f64,
+    pub clipped: bool,
+    /// Legacy failure reason at this frame, if it breaches.
+    pub reason: Option<&'static str>,
+    /// Frame in JPEG, in base64.
+    pub image: String,
+}
+
+/// Declared subjects of one shot, as the Director View shows them:
+/// the declaration verbatim plus the constraints it resolves to
+/// (an empty declared list means every kind, per SAI-077).
+#[derive(Clone, Debug, Serialize)]
+pub struct DirectorSubject {
+    pub id: String,
+    pub actors: Vec<String>,
+    /// Constraint kinds as declared (empty means all kinds).
+    pub constraints_declared: Vec<String>,
+    /// Constraint kinds effectively judged for this subject.
+    pub constraints_effective: Vec<String>,
+}
+
+/// One timeline row of the Director View.
+#[derive(Clone, Debug, Serialize)]
+pub struct DirectorShot {
+    pub id: String,
+    pub start: u32,
+    pub end: u32,
+    pub frames: u32,
+    pub world_origin: u32,
+    pub world_end: u32,
+    pub camera_end_cm: u16,
+    /// Time-mapping manifest (SAI-076), when the shot declares one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_mapping: Option<film::ShotMappingInfo>,
+    /// Subjects declared by the shot (empty keeps legacy behavior).
+    pub subjects: Vec<DirectorSubject>,
+    /// SAI-077 aggregated shot verdict (`pass`/`fail`/`unknown`/
+    /// `inapplicable`), absent only when no rules were declared
+    /// and therefore nothing could be assessed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence_verdict: Option<String>,
+}
+
+/// Explicit measurement scope of a Director View: what was
+/// measured, what stayed unknown, what was charged and what was
+/// truncated by the caps. Honesty lives here, not in chrome copy.
+#[derive(Clone, Debug, Serialize)]
+pub struct DirectorScope {
+    /// Frames swept for subject observations (`film.frames()`).
+    pub measured_frames: u32,
+    /// Frame-measures charged to the operation context by this
+    /// report (the legacy rules sweep, the observation sweep and
+    /// the retained contact frames).
+    pub charged_frames: u64,
+    /// Charge limit of the operation context.
+    pub charge_limit: u64,
+    /// Declared subjects that received at least one observation,
+    /// as `shot:subject`, sorted.
+    pub subjects_measured: Vec<String>,
+    /// Declared subjects that received no observation (they judge
+    /// `Unknown` wherever their constraints apply), sorted.
+    pub subjects_unknown: Vec<String>,
+    /// Distinct contact-sheet candidate frames before the cap.
+    pub contact_sheet_candidates: u32,
+    pub contact_frames_included: u32,
+    pub contact_sheet_truncated: bool,
+    /// Occlusion candidates observed before retention.
+    pub occlusion_candidates: u64,
+    pub occlusions_included: u32,
+    pub occlusions_truncated: bool,
+    /// Machine-readable scope notes, in stable order.
+    pub notes: Vec<&'static str>,
+}
+
+/// Compact visual evidence for one film revision (SAI-079).
+#[derive(Clone, Debug, Serialize)]
+pub struct DirectorReport {
+    pub schema: &'static str,
+    pub film: String,
+    pub revision: String,
+    pub fps: u16,
+    pub frame_rate: film::FrameRate,
+    pub frames: u32,
+    pub duration: film::TimeFraction,
+    /// Declared rules, if any (`declared` provenance).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<FilmRules>,
+    /// Legacy single-subject verdict over the declared rules
+    /// (`evaluated`), absent when no rules are declared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_verdict: Option<VerdictSummary>,
+    /// First legacy failure, lifted for the summary line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_failure: Option<film::FailurePoint>,
+    /// SAI-077 per-shot evidence, consumed verbatim; empty when
+    /// no rules were declared (nothing to assess against).
+    pub evidence: Vec<ShotEvidence>,
+    pub shots: Vec<DirectorShot>,
+    /// Retained measured occlusions, frame order.
+    pub occlusions: Vec<OcclusionExplanation>,
+    /// Bounded contact sheet, frame order.
+    pub contact_sheet: Vec<ContactFrame>,
+    pub scope: DirectorScope,
+    pub build: BuildProvenance,
+}
+
+/// Director View over two takes plus their affected-shot impact
+/// (the existing comparison semantics, consumed as is). Sample
+/// images are stripped from the embedded comparison — the full
+/// sheet with images stays available through `lab --compare` —
+/// so this payload stays inside the same size cap.
+#[derive(Clone, Debug, Serialize)]
+pub struct DirectorCompareReport {
+    pub schema: &'static str,
+    pub before: Box<DirectorReport>,
+    pub after: Box<DirectorReport>,
+    pub compare: CompareReport,
+    /// Always false in this payload: samples carry measures and
+    /// deltas, never images.
+    pub compare_sample_images_included: bool,
+}
+
+fn effective_constraints(declared: &[ConstraintKind]) -> Vec<String> {
+    if declared.is_empty() {
+        ConstraintKind::ALL
+            .iter()
+            .map(|k| k.name().to_string())
+            .collect()
+    } else {
+        declared.iter().map(|k| k.name().to_string()).collect()
+    }
+}
+
+/// Builds the Director View of a film, charging every measured
+/// frame to `ctx` (SAI-048). Supplied subject observations (from
+/// group measurement over a resolved assembly) merge over the
+/// legacy per-frame measures this surface can take itself: a
+/// declared subject whose actors are exactly the film's stable
+/// subject is measured here per frame (its SAI-077 legacy
+/// equivalence); any other declared group without supplied
+/// observations stays `Unknown` where it applies.
+pub fn director_report_with_ctx(
+    film: &Film,
+    supplied: &[FilmSubjectFrameObservation],
+    ctx: &OperationContext,
+) -> Result<DirectorReport, Box<dyn Error>> {
+    film.validate()?;
+    let charged_before = ctx.used();
+    let revision = film.revision();
+    let report = film.report_with_ctx(ctx)?;
+    let legacy_verdict = report.verdict.as_ref().map(|v| VerdictSummary {
+        passed: v.passed,
+        failed_frames: v.failed_frames,
+        first_failure: v.first_failure.clone(),
+    });
+    let first_failure_montage = legacy_verdict
+        .as_ref()
+        .and_then(|v| v.first_failure.as_ref())
+        .map(|f| f.montage_frame);
+
+    // Supplied observations by assembly frame; a supplied entry
+    // for a subject replaces the legacy measure at that frame.
+    let supplied_by_frame: HashMap<u32, &FilmSubjectFrameObservation> =
+        supplied.iter().map(|o| (o.montage.get(), o)).collect();
+    // Declared subjects this surface measures itself, per shot:
+    // actor groups of exactly the film's stable subject.
+    let legacy_subjects: HashMap<String, Vec<String>> = film
+        .shots
+        .iter()
+        .map(|s| {
+            (
+                s.id.to_string(),
+                s.subjects
+                    .iter()
+                    .filter(|d| d.actors.len() == 1 && d.actors[0] == film.subject.as_str())
+                    .map(|d| d.id.clone())
+                    .collect(),
+            )
+        })
+        .collect();
+
+    let rules = film.rules.as_ref();
+    let mut assess_frames: Vec<SubjectFrameObservation> = Vec::new();
+    let mut measured_subjects: std::collections::BTreeSet<String> = Default::default();
+    let mut occlusion_totals: u64 = 0;
+    let mut at_first_failure: Vec<OcclusionExplanation> = Vec::new();
+    let mut dominant_by_pair: HashMap<(String, String), OcclusionExplanation> = HashMap::new();
+    let retain_occlusion =
+        |occ: OcclusionExplanation,
+         totals: &mut u64,
+         at_first: &mut Vec<OcclusionExplanation>,
+         dominant: &mut HashMap<(String, String), OcclusionExplanation>| {
+            *totals += 1;
+            if Some(occ.montage_frame) == first_failure_montage {
+                at_first.push(occ.clone());
+            }
+            let key = (occ.shot.clone(), occ.occluded.clone());
+            let replace = match dominant.get(&key) {
+                None => true,
+                Some(best) => {
+                    occ.occluded_px > best.occluded_px
+                        || (occ.occluded_px == best.occluded_px
+                            && occ.montage_frame < best.montage_frame)
+                }
+            };
+            if replace {
+                dominant.insert(key, occ);
+            }
+        };
+
+    // Contact candidates known before the sweep: the overall
+    // first failure, every shot start and every reveal start.
+    // Priority: first failure beats reveal start beats shot start.
+    let mut contact_candidates: HashMap<u32, (u8, &'static str)> = HashMap::new();
+    let mut offer_contact = |frame: u32, rank: u8, kind: &'static str| {
+        let entry = contact_candidates.entry(frame).or_insert((rank, kind));
+        if rank < entry.0 {
+            *entry = (rank, kind);
+        }
+    };
+    if let Some(frame) = first_failure_montage {
+        offer_contact(frame, 0, "first_failure");
+    }
+    for shot in &film.shots {
+        offer_contact(shot.start, 2, "shot_start");
+    }
+    if let Some(verdict) = &report.verdict {
+        for reveal in &verdict.reveal_starts {
+            offer_contact(reveal.montage_frame, 1, "reveal_start");
+        }
+    }
+
+    let total_frames = film.frames();
+    let mut shots_with_first_failure: HashSet<String> = HashSet::new();
+    for frame in 0..total_frames {
+        let placement = film.locate(frame)?;
+        let q = film.query_with_ctx(frame, ctx)?;
+        if q.failure.is_some() && shots_with_first_failure.insert(q.shot.to_string()) {
+            offer_contact(frame, 0, "first_failure");
+        }
+        let seconds = film.time_at_frame(u64::from(frame)).to_f64();
+        if let Some(occ) = q.measurement.occlusion {
+            retain_occlusion(
+                OcclusionExplanation {
+                    shot: q.shot.to_string(),
+                    montage_frame: frame,
+                    local_frame: q.local_frame,
+                    world_frame: q.world_frame,
+                    montage_seconds: seconds,
+                    occluded: film.subject.to_string(),
+                    occluder: occ.by.to_string(),
+                    occluded_px: occ.px,
+                    depth_cm: occ.depth_cm,
+                    source: "frame_measurement",
+                },
+                &mut occlusion_totals,
+                &mut at_first_failure,
+                &mut dominant_by_pair,
+            );
+        }
+        let supplied_here = supplied_by_frame.get(&frame).copied();
+        if let Some(supplied_frame) = supplied_here {
+            for observation in &supplied_frame.observations {
+                measured_subjects.insert(format!("{}:{}", placement.shot.id, observation.subject));
+                for share in &observation.occluders {
+                    retain_occlusion(
+                        OcclusionExplanation {
+                            shot: placement.shot.id.to_string(),
+                            montage_frame: frame,
+                            local_frame: placement.local_frame,
+                            world_frame: placement.world_frame,
+                            montage_seconds: seconds,
+                            occluded: observation.subject.clone(),
+                            occluder: share.by.clone(),
+                            occluded_px: share.px,
+                            depth_cm: share.depth_cm,
+                            source: "subject_observation",
+                        },
+                        &mut occlusion_totals,
+                        &mut at_first_failure,
+                        &mut dominant_by_pair,
+                    );
+                }
+            }
+        }
+        if let Some(rules) = rules {
+            let mut observations: Vec<SubjectObservation> = Vec::new();
+            if let Some(supplied_frame) = supplied_here {
+                observations.extend(supplied_frame.observations.iter().cloned());
+            }
+            if let Some(legacy_ids) = legacy_subjects.get(placement.shot.id.as_str()) {
+                for subject_id in legacy_ids {
+                    if observations.iter().any(|o| &o.subject == subject_id) {
+                        continue;
+                    }
+                    measured_subjects.insert(format!("{}:{}", placement.shot.id, subject_id));
+                    observations.push(SubjectObservation {
+                        subject: subject_id.clone(),
+                        isolated_px: q.measurement.isolated_px,
+                        visible_px: q.measurement.visible_px,
+                        clipped: q.measurement.clipped,
+                        occluders: q.measurement.occlusion.map_or_else(Vec::new, |occ| {
+                            vec![OccluderShare {
+                                by: occ.by.to_string(),
+                                px: occ.px,
+                                depth_cm: occ.depth_cm,
+                            }]
+                        }),
+                    });
+                }
+            }
+            let at = match rules.clock {
+                Clock::World => placement.world_frame,
+                Clock::Montage => frame,
+            };
+            assess_frames.push(SubjectFrameObservation {
+                shot: placement.shot.id.to_string(),
+                at,
+                observations,
+            });
+        } else {
+            // Without rules there is nothing to assess, but the
+            // measured/unknown accounting stays factual: legacy
+            // subjects were still measured on every swept frame.
+            if let Some(legacy_ids) = legacy_subjects.get(placement.shot.id.as_str()) {
+                for subject_id in legacy_ids {
+                    let already = supplied_here.is_some_and(|supplied_frame| {
+                        supplied_frame
+                            .observations
+                            .iter()
+                            .any(|o| &o.subject == subject_id)
+                    });
+                    if !already {
+                        measured_subjects.insert(format!("{}:{}", placement.shot.id, subject_id));
+                    }
+                }
+            }
+        }
+    }
+
+    // SAI-077 evidence, consumed verbatim per shot. The evidence
+    // key names the measuring backend, the document revision as
+    // asset digest (procedural geometry carries no external
+    // asset), the shot's declared camera and the ruling clock.
+    let mut evidence: Vec<ShotEvidence> = Vec::new();
+    let mut evidence_by_shot: HashMap<String, String> = HashMap::new();
+    if let Some(rules) = rules {
+        let windows = EvidenceWindows {
+            keep_hidden_until: rules.keep_hidden_until,
+            max_visible_before_pct: rules.max_visible_before_pct,
+            show_from: rules.show_from,
+            min_visible_pct: rules.min_visible_pct,
+            min_screen_pct: rules.min_screen_pct,
+        };
+        let clock = match rules.clock {
+            Clock::World => EvidenceClock::World,
+            Clock::Montage => EvidenceClock::Montage,
+        };
+        for shot in &film.shots {
+            let judged = assess_shot_evidence(
+                shot.id.as_str(),
+                &shot.subjects,
+                &assess_frames,
+                &windows,
+                &EvidenceKey {
+                    backend: "cpu-puerto".to_string(),
+                    asset_digest: revision.clone(),
+                    camera: format!("{}:camera_end_cm={}", shot.id, shot.camera_end_cm),
+                    clock,
+                },
+            );
+            evidence_by_shot.insert(shot.id.to_string(), judged.verdict.name().to_string());
+            evidence.push(judged);
+        }
+    }
+
+    let mut declared_pairs: Vec<String> = Vec::new();
+    for shot in &film.shots {
+        for declaration in &shot.subjects {
+            declared_pairs.push(format!("{}:{}", shot.id, declaration.id));
+        }
+    }
+    declared_pairs.sort();
+    let subjects_unknown: Vec<String> = declared_pairs
+        .iter()
+        .filter(|pair| !measured_subjects.contains(pair.as_str()))
+        .cloned()
+        .collect();
+    let subjects_measured: Vec<String> = declared_pairs
+        .iter()
+        .filter(|pair| measured_subjects.contains(pair.as_str()))
+        .cloned()
+        .collect();
+
+    // Occlusions: everything measured at the first-failure frame
+    // plus each (shot, occluded) dominant, deduplicated, in frame
+    // order, under the cap.
+    let mut occlusions: Vec<OcclusionExplanation> = at_first_failure;
+    for occ in dominant_by_pair.into_values() {
+        if !occlusions.iter().any(|seen| {
+            seen.montage_frame == occ.montage_frame
+                && seen.occluded == occ.occluded
+                && seen.occluder == occ.occluder
+                && seen.source == occ.source
+        }) {
+            occlusions.push(occ);
+        }
+    }
+    occlusions.sort_by(|a, b| {
+        (a.montage_frame, &a.occluded, &a.occluder, a.source).cmp(&(
+            b.montage_frame,
+            &b.occluded,
+            &b.occluder,
+            b.source,
+        ))
+    });
+    let occlusions_truncated = occlusions.len() > MAX_DIRECTOR_OCCLUSIONS;
+    occlusions.truncate(MAX_DIRECTOR_OCCLUSIONS);
+
+    // Contact sheet: priority selection under the cap, rendered
+    // in frame order. Each retained frame is queried (charged)
+    // and rendered here; no other frames are embedded.
+    let contact_sheet_candidates = contact_candidates.len() as u32;
+    let mut ranked: Vec<(u8, u32)> = contact_candidates
+        .iter()
+        .map(|(frame, (rank, _))| (*rank, *frame))
+        .collect();
+    ranked.sort();
+    let contact_sheet_truncated = ranked.len() > MAX_DIRECTOR_CONTACT_FRAMES;
+    ranked.truncate(MAX_DIRECTOR_CONTACT_FRAMES);
+    let mut selected: Vec<u32> = ranked.iter().map(|(_, frame)| *frame).collect();
+    selected.sort_unstable();
+    let mut contact_sheet: Vec<ContactFrame> = Vec::with_capacity(selected.len());
+    for frame in selected {
+        let kind = contact_candidates[&frame].1;
+        let q = film.query_with_ctx(frame, ctx)?;
+        let view = view_of(film, frame)?;
+        contact_sheet.push(ContactFrame {
+            shot: q.shot.to_string(),
+            montage_frame: frame,
+            local_frame: q.local_frame,
+            world_frame: q.world_frame,
+            montage_seconds: film.time_at_frame(u64::from(frame)).to_f64(),
+            kind,
+            isolated_px: q.measurement.isolated_px,
+            visible_px: q.measurement.visible_px,
+            visible_pct: q.measurement.pct().unwrap_or(0.0),
+            clipped: q.measurement.clipped,
+            reason: q.failure,
+            image: STANDARD.encode(render::jpeg(&view)?),
+        });
+    }
+
+    let mut notes: Vec<&'static str> = Vec::new();
+    let has_legacy_measured = legacy_subjects.iter().any(|(shot, ids)| {
+        ids.iter()
+            .any(|id| subjects_measured.contains(&format!("{shot}:{id}")))
+    });
+    if has_legacy_measured {
+        notes.push("legacy_subject_measured_per_frame");
+    }
+    if !supplied.is_empty() {
+        notes.push("supplied_subject_observations_merged");
+    }
+    if !declared_pairs.is_empty() {
+        notes.push("declared_subjects_without_observations_are_unknown");
+    }
+    if rules.is_none() {
+        notes.push("no_rules_declared_subjects_not_assessed");
+    }
+    if contact_sheet_truncated {
+        notes.push("contact_sheet_truncated_to_cap");
+    }
+    if occlusions_truncated {
+        notes.push("occlusions_truncated_to_cap");
+    }
+
+    let shots: Vec<DirectorShot> = film
+        .shots
+        .iter()
+        .zip(&report.shots)
+        .map(|(shot, info)| DirectorShot {
+            id: shot.id.to_string(),
+            start: info.start,
+            end: info.end,
+            frames: info.frames,
+            world_origin: info.world_origin,
+            world_end: info.world_end,
+            camera_end_cm: info.camera_end_cm,
+            time_mapping: info.time_mapping.clone(),
+            subjects: shot
+                .subjects
+                .iter()
+                .map(|d: &SubjectDeclaration| DirectorSubject {
+                    id: d.id.clone(),
+                    actors: d.actors.clone(),
+                    constraints_declared: d
+                        .constraints
+                        .iter()
+                        .map(|k| k.name().to_string())
+                        .collect(),
+                    constraints_effective: effective_constraints(&d.constraints),
+                })
+                .collect(),
+            evidence_verdict: evidence_by_shot.get(shot.id.as_str()).cloned(),
+        })
+        .collect();
+
+    let contact_frames_included = contact_sheet.len() as u32;
+    let occlusions_included = occlusions.len() as u32;
+    Ok(DirectorReport {
+        schema: "saiakera.director.v1",
+        film: film.film.to_string(),
+        revision,
+        fps: report.fps,
+        frame_rate: report.frame_rate,
+        frames: report.frames,
+        duration: report.duration,
+        rules: film.rules.clone(),
+        first_failure: legacy_verdict
+            .as_ref()
+            .and_then(|v| v.first_failure.clone()),
+        legacy_verdict,
+        evidence,
+        shots,
+        occlusions,
+        contact_sheet,
+        scope: DirectorScope {
+            measured_frames: total_frames,
+            charged_frames: ctx.used().saturating_sub(charged_before),
+            charge_limit: ctx.limit(),
+            subjects_measured,
+            subjects_unknown,
+            contact_sheet_candidates,
+            contact_frames_included,
+            contact_sheet_truncated,
+            occlusion_candidates: occlusion_totals,
+            occlusions_included,
+            occlusions_truncated,
+            notes,
+        },
+        build: build_provenance(),
+    })
+}
+
+/// Builds the Director View with an unlimited operation context,
+/// like the other plain lab entry points.
+pub fn director_report(
+    film: &Film,
+    supplied: &[FilmSubjectFrameObservation],
+) -> Result<DirectorReport, Box<dyn Error>> {
+    director_report_with_ctx(film, supplied, &OperationContext::unlimited())
+}
+
+/// Builds a Director View over two takes: both films' evidence
+/// plus the existing affected-shot comparison (`compare_films`),
+/// with comparison sample images stripped for the size cap.
+pub fn director_compare_report_with_ctx(
+    before: &Film,
+    after: &Film,
+    supplied_before: &[FilmSubjectFrameObservation],
+    supplied_after: &[FilmSubjectFrameObservation],
+    ctx: &OperationContext,
+) -> Result<DirectorCompareReport, Box<dyn Error>> {
+    let before_report = director_report_with_ctx(before, supplied_before, ctx)?;
+    let after_report = director_report_with_ctx(after, supplied_after, ctx)?;
+    let mut compare = compare_films(before, after)?;
+    for sample in &mut compare.samples {
+        sample.image.clear();
+    }
+    Ok(DirectorCompareReport {
+        schema: "saiakera.director-compare.v1",
+        before: Box::new(before_report),
+        after: Box::new(after_report),
+        compare,
+        compare_sample_images_included: false,
+    })
+}
+
+/// Builds a Director View over two takes with an unlimited context.
+pub fn director_compare_report(
+    before: &Film,
+    after: &Film,
+    supplied_before: &[FilmSubjectFrameObservation],
+    supplied_after: &[FilmSubjectFrameObservation],
+) -> Result<DirectorCompareReport, Box<dyn Error>> {
+    director_compare_report_with_ctx(
+        before,
+        after,
+        supplied_before,
+        supplied_after,
+        &OperationContext::unlimited(),
+    )
+}
+
+fn check_director_payload_size(data: &serde_json::Value) -> Result<(), Box<dyn Error>> {
+    let bytes = serde_json::to_vec(data)?.len();
+    if bytes > MAX_DIRECTOR_REPORT_BYTES {
+        return Err(format!(
+            "Director View payload of {bytes} bytes exceeds the cap of {MAX_DIRECTOR_REPORT_BYTES} bytes"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Writes the Director View of a film to a new destination and
+/// returns the computed report.
+pub fn write_director_with_ctx(
+    film: &Film,
+    supplied: &[FilmSubjectFrameObservation],
+    path: &str,
+    ctx: &OperationContext,
+) -> Result<DirectorReport, Box<dyn Error>> {
+    if std::path::Path::new(path).exists() {
+        return Err("The destination already exists".into());
+    }
+    let report = director_report_with_ctx(film, supplied, ctx)?;
+    let data = json!({"director": report});
+    check_director_payload_size(&data)?;
+    write_payload_html(&data, path)?;
+    Ok(report)
+}
+
+/// Writes the Director View of a film to a new destination.
+pub fn write_director(
+    film: &Film,
+    supplied: &[FilmSubjectFrameObservation],
+    path: &str,
+) -> Result<DirectorReport, Box<dyn Error>> {
+    write_director_with_ctx(film, supplied, path, &OperationContext::unlimited())
+}
+
+/// Writes a two-take Director View to a new destination and
+/// returns the computed report.
+pub fn write_director_compare_with_ctx(
+    before: &Film,
+    after: &Film,
+    supplied_before: &[FilmSubjectFrameObservation],
+    supplied_after: &[FilmSubjectFrameObservation],
+    path: &str,
+    ctx: &OperationContext,
+) -> Result<DirectorCompareReport, Box<dyn Error>> {
+    if std::path::Path::new(path).exists() {
+        return Err("The destination already exists".into());
+    }
+    let report =
+        director_compare_report_with_ctx(before, after, supplied_before, supplied_after, ctx)?;
+    let data = json!({"director_compare": report});
+    check_director_payload_size(&data)?;
+    write_payload_html(&data, path)?;
+    Ok(report)
+}
+
+/// Arguments of the Director View: one film, or `--compare` with two.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectorOptions {
+    pub compare: bool,
+    pub films: Vec<String>,
+    pub out: String,
+}
+
+/// Reads the arguments: `[--director] FILM REPORT.html` or
+/// `[--director] --compare BEFORE.json AFTER.json REPORT.html`.
+pub fn parse_director(args: &[String]) -> Result<DirectorOptions, Box<dyn Error>> {
+    let mut rest = args.iter();
+    if rest.next().is_none_or(|first| first != "--director") {
+        // Tolerate being called without the leading flag: re-read.
+        rest = args.iter();
+    }
+    let mut compare = false;
+    let mut positional: Vec<String> = Vec::new();
+    for arg in rest {
+        if arg == "--director" {
+            continue;
+        }
+        if arg == "--compare" && positional.is_empty() && !compare {
+            compare = true;
+            continue;
+        }
+        if arg.starts_with("--") {
+            return Err(format!("Unrecognized option: {arg}").into());
+        }
+        positional.push(arg.clone());
+    }
+    let expected = if compare { 3 } else { 2 };
+    if positional.len() != expected {
+        return Err(
+            "Usage: lab --director FILM REPORT.html | lab --director --compare BEFORE.json AFTER.json REPORT.html"
+                .into(),
+        );
+    }
+    let out = positional.pop().expect("checked length");
+    Ok(DirectorOptions {
+        compare,
+        films: positional,
+        out,
+    })
+}
+
+/// Loads the film(s) from disk, writes the Director View sheet
+/// under the default operation budget and returns its JSON report.
+pub fn run_director(opts: &DirectorOptions) -> Result<serde_json::Value, Box<dyn Error>> {
+    let ctx = OperationContext::with_default_budget();
+    if opts.compare {
+        let before = film::load(&opts.films[0])?;
+        let after = film::load(&opts.films[1])?;
+        let report = write_director_compare_with_ctx(&before, &after, &[], &[], &opts.out, &ctx)?;
+        Ok(json!(report))
+    } else {
+        let film = film::load(&opts.films[0])?;
+        let report = write_director_with_ctx(&film, &[], &opts.out, &ctx)?;
+        Ok(json!(report))
+    }
 }
 
 #[cfg(test)]
@@ -1461,5 +2257,398 @@ mod tests {
             serde_json::to_value(&report).unwrap(),
             serde_json::to_value(&again).unwrap()
         );
+    }
+
+    // -----------------------------------------------------------------
+    // Director View (SAI-079)
+    // -----------------------------------------------------------------
+
+    fn director_declaration(
+        id: &str,
+        actors: &[&str],
+        constraints: &[ConstraintKind],
+    ) -> SubjectDeclaration {
+        SubjectDeclaration {
+            id: id.into(),
+            actors: actors.iter().map(|a| a.to_string()).collect(),
+            constraints: constraints.to_vec(),
+        }
+    }
+
+    fn subject_evidence<'a>(
+        report: &'a DirectorReport,
+        shot: &str,
+        subject: &str,
+    ) -> &'a crate::planner::evidence::SubjectVerdict {
+        report
+            .evidence
+            .iter()
+            .find(|e| e.shot == shot)
+            .unwrap_or_else(|| panic!("evidence for shot {shot}"))
+            .subjects
+            .iter()
+            .find(|s| s.subject == subject)
+            .unwrap_or_else(|| panic!("subject {subject} judged in {shot}"))
+    }
+
+    #[test]
+    fn sai079_director_shows_subjects_verdicts_first_failure_and_occlusion() {
+        let mut film = abc_film(400);
+        film.shots[1].subjects = vec![director_declaration("probe", &["probe"], &[])];
+        let report = director_report(&film, &[]).unwrap();
+        assert_eq!(report.schema, "saiakera.director.v1");
+        assert_eq!(report.film, "abc-022");
+        // First failure localization (legacy evaluated verdict).
+        let first = report.first_failure.as_ref().expect("first failure");
+        assert_eq!(first.montage_frame, 102);
+        assert_eq!(first.shot, "B");
+        assert_eq!(first.local_frame, 42);
+        assert_eq!(first.world_frame, 72);
+        assert_eq!(first.reason, "occluded");
+        // SAI-077 verdicts consumed verbatim: B's probe subject
+        // fails its reveal-visibility cell at world frame 72
+        // (the ruling clock), while hidden framing stays visible.
+        let b = subject_evidence(&report, "B", "probe");
+        assert_eq!(b.verdict.name(), "fail");
+        let reveal = b
+            .cells
+            .iter()
+            .find(|c| c.constraint.name() == "reveal_visibility")
+            .unwrap();
+        assert!(reveal.applicable);
+        assert_eq!(reveal.verdict.name(), "fail");
+        assert_eq!(reveal.first_failure_frame, Some(72));
+        assert_eq!(reveal.reason, Some("occluded"));
+        let shot_b = report.shots.iter().find(|s| s.id == "B").unwrap();
+        assert_eq!(shot_b.evidence_verdict.as_deref(), Some("fail"));
+        assert_eq!(shot_b.subjects.len(), 1);
+        assert_eq!(shot_b.subjects[0].id, "probe");
+        assert_eq!(shot_b.subjects[0].constraints_declared.len(), 0);
+        assert_eq!(shot_b.subjects[0].constraints_effective.len(), 4);
+        // Occlusion explanation names occluder and occluded from
+        // the frame measure at the first failure.
+        let occ = report
+            .occlusions
+            .iter()
+            .find(|o| o.montage_frame == 102)
+            .expect("occlusion at the first failure");
+        assert_eq!(occ.occluder, "pier");
+        assert_eq!(occ.occluded, "probe");
+        assert_eq!(occ.shot, "B");
+        assert!(occ.occluded_px > 0);
+        assert_eq!(occ.source, "frame_measurement");
+        assert!(
+            report
+                .scope
+                .subjects_measured
+                .contains(&"B:probe".to_string())
+        );
+        assert!(report.scope.subjects_unknown.is_empty());
+        // Exactly one first-failure still per failing shot.
+        let first_failure_frames: Vec<u32> = report
+            .contact_sheet
+            .iter()
+            .filter(|c| c.kind == "first_failure")
+            .map(|c| c.montage_frame)
+            .collect();
+        assert_eq!(first_failure_frames, [102, 132]);
+        assert!(
+            report
+                .scope
+                .notes
+                .contains(&"legacy_subject_measured_per_frame")
+        );
+
+        // The written sheet carries the same claims.
+        let dir = temp_dir("sai079-basic");
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("director.html");
+        write_director(&film, &[], &out.to_string_lossy()).unwrap();
+        let html = std::fs::read_to_string(&out).unwrap();
+        assert!(html.contains("Director View"), "director chrome");
+        assert!(html.contains("renderDirectorInto"), "director renderer");
+        assert!(html.contains("\"schema\":\"saiakera.director.v1\""));
+        assert!(html.contains("\"occluder\":\"pier\""));
+        assert!(html.contains("\"occluded\":\"probe\""));
+        assert!(html.contains("\"montage_frame\":102"));
+        assert!(html.contains("\"first_failure_frame\":72"));
+        assert!(html.contains("\"verdict\":\"fail\""));
+        assert!(html.contains(&report.revision));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sai079_director_unknown_and_inapplicable_are_never_pass() {
+        let mut film = abc_film(400);
+        // Shot A (world 0..60, reveal starts at world 72): a
+        // reveal-only cast subject never applies; a full-rule
+        // ghost subject has applicable frames but no observation.
+        film.shots[0].subjects = vec![
+            director_declaration(
+                "cast",
+                &["hero", "partner"],
+                &[ConstraintKind::RevealVisibility],
+            ),
+            director_declaration("ghost", &["hero"], &[]),
+        ];
+        let report = director_report(&film, &[]).unwrap();
+        let cast = subject_evidence(&report, "A", "cast");
+        assert_eq!(cast.verdict.name(), "inapplicable");
+        let reveal = cast
+            .cells
+            .iter()
+            .find(|c| c.constraint.name() == "reveal_visibility")
+            .unwrap();
+        assert!(!reveal.applicable);
+        assert_eq!(reveal.applicability_reason, "outside_window");
+        assert_eq!(reveal.verdict.name(), "inapplicable");
+        let hidden_kind = cast
+            .cells
+            .iter()
+            .find(|c| c.constraint.name() == "hidden_visibility")
+            .unwrap();
+        assert_eq!(hidden_kind.applicability_reason, "not_declared_for_subject");
+        let ghost = subject_evidence(&report, "A", "ghost");
+        assert_eq!(ghost.verdict.name(), "unknown");
+        let shot_a = report.evidence.iter().find(|e| e.shot == "A").unwrap();
+        assert_eq!(shot_a.verdict.name(), "unknown");
+        assert!(!shot_a.passed());
+        assert_eq!(
+            report.scope.subjects_unknown,
+            ["A:cast".to_string(), "A:ghost".to_string()]
+        );
+        assert!(report.scope.subjects_measured.is_empty());
+    }
+
+    #[test]
+    fn sai079_director_supplied_observations_name_their_occluder() {
+        let mut film = abc_film(400);
+        film.shots[1].subjects = vec![director_declaration(
+            "cast",
+            &["hero", "partner"],
+            &[ConstraintKind::RevealVisibility],
+        )];
+        // Real measured shape over a resolved assembly is the
+        // caller's supply; here the SAI-077 boundary value at the
+        // reveal frame (montage 102 = world 72 in shot B).
+        let supplied = vec![FilmSubjectFrameObservation {
+            montage: crate::film::MontageFrame(102),
+            shot: "B".into(),
+            local: crate::film::LocalFrame(42),
+            world: crate::film::WorldFrame(72),
+            observations: vec![SubjectObservation {
+                subject: "cast".into(),
+                isolated_px: 10_000,
+                visible_px: 1_000,
+                clipped: false,
+                occluders: vec![OccluderShare {
+                    by: "pillar-1".into(),
+                    px: 9_000,
+                    depth_cm: 250,
+                }],
+            }],
+        }];
+        let report = director_report(&film, &supplied).unwrap();
+        let cast = subject_evidence(&report, "B", "cast");
+        assert_eq!(cast.verdict.name(), "fail");
+        let occ = report
+            .occlusions
+            .iter()
+            .find(|o| o.occluded == "cast")
+            .expect("supplied occlusion retained");
+        assert_eq!(occ.occluder, "pillar-1");
+        assert_eq!(occ.occluded_px, 9_000);
+        assert_eq!(occ.depth_cm, 250);
+        assert_eq!(occ.montage_frame, 102);
+        assert_eq!(occ.source, "subject_observation");
+        assert!(
+            report
+                .scope
+                .subjects_measured
+                .contains(&"B:cast".to_string())
+        );
+        assert!(
+            report
+                .scope
+                .notes
+                .contains(&"supplied_subject_observations_merged")
+        );
+    }
+
+    #[test]
+    fn sai079_director_compare_reuses_affected_semantics() {
+        let before = abc_film(400);
+        let after = abc_film(500);
+        let report = director_compare_report(&before, &after, &[], &[]).unwrap();
+        assert_eq!(report.schema, "saiakera.director-compare.v1");
+        assert_eq!(report.compare.affected_shots, ["B"]);
+        assert_eq!(
+            report.compare.affected_cuts,
+            [
+                CutRef {
+                    from: "A".into(),
+                    to: "B".into()
+                },
+                CutRef {
+                    from: "B".into(),
+                    to: "C".into()
+                },
+            ]
+        );
+        // Each take keeps its own first failure.
+        assert_eq!(
+            report.before.first_failure.as_ref().unwrap().montage_frame,
+            102
+        );
+        assert_eq!(
+            report.after.first_failure.as_ref().unwrap().montage_frame,
+            132
+        );
+        // Sample images stay out of this payload (size cap); the
+        // measures and deltas remain.
+        assert!(!report.compare_sample_images_included);
+        assert!(!report.compare.samples.is_empty());
+        assert!(report.compare.samples.iter().all(|s| s.image.is_empty()));
+
+        let dir = temp_dir("sai079-compare");
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("director-compare.html");
+        write_director_compare_with_ctx(
+            &before,
+            &after,
+            &[],
+            &[],
+            &out.to_string_lossy(),
+            &OperationContext::unlimited(),
+        )
+        .unwrap();
+        let html = std::fs::read_to_string(&out).unwrap();
+        assert!(html.contains("take comparison"));
+        assert!(html.contains("\"affected_shots\":[\"B\"]"));
+        assert!(html.contains("\"from\":\"B\",\"to\":\"C\""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sai079_director_legacy_documents_without_subjects_or_rules() {
+        // Rules present, no declared subjects: SAI-077 shots are
+        // inapplicable, the legacy verdict still evaluates.
+        let film = abc_film(400);
+        let report = director_report(&film, &[]).unwrap();
+        assert!(report.legacy_verdict.is_some());
+        assert_eq!(report.first_failure.as_ref().unwrap().montage_frame, 102);
+        assert_eq!(report.evidence.len(), 3);
+        for shot in &report.evidence {
+            assert_eq!(shot.verdict.name(), "inapplicable", "{}", shot.shot);
+            assert!(shot.subjects.is_empty());
+            assert!(!shot.passed());
+        }
+        assert!(report.shots.iter().all(|s| s.subjects.is_empty()));
+
+        // No rules at all: nothing is assessed, nothing passes.
+        let mut bare = abc_film(400);
+        bare.rules = None;
+        let bare_report = director_report(&bare, &[]).unwrap();
+        assert!(bare_report.legacy_verdict.is_none());
+        assert!(bare_report.first_failure.is_none());
+        assert!(bare_report.evidence.is_empty());
+        assert!(
+            bare_report
+                .scope
+                .notes
+                .contains(&"no_rules_declared_subjects_not_assessed")
+        );
+        let value = serde_json::to_value(&bare_report).unwrap();
+        assert!(value["legacy_verdict"].is_null() || value.get("legacy_verdict").is_none());
+        assert_eq!(value["evidence"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn sai079_director_determinism_bounds_and_budget() {
+        let mut film = abc_film(400);
+        film.shots[1].subjects = vec![director_declaration("probe", &["probe"], &[])];
+        let dir = temp_dir("sai079-bounds");
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("one.html");
+        let second = dir.join("two.html");
+        write_director(&film, &[], &first.to_string_lossy()).unwrap();
+        write_director(&film, &[], &second.to_string_lossy()).unwrap();
+        let bytes_one = std::fs::read(&first).unwrap();
+        let bytes_two = std::fs::read(&second).unwrap();
+        assert_eq!(bytes_one, bytes_two, "same inputs, byte-identical report");
+        let html = String::from_utf8(bytes_one).unwrap();
+        let report = director_report(&film, &[]).unwrap();
+        assert!(report.contact_sheet.len() <= MAX_DIRECTOR_CONTACT_FRAMES);
+        assert!(report.occlusions.len() <= MAX_DIRECTOR_OCCLUSIONS);
+        assert_eq!(
+            report.scope.contact_frames_included as usize,
+            report.contact_sheet.len()
+        );
+        // Embedded frames are exactly the contact sheet: no
+        // unbounded per-frame imagery like the rehearsal sheet.
+        let embedded = html.matches("\"image\":\"").count();
+        assert_eq!(embedded, report.contact_sheet.len());
+        assert!(embedded <= MAX_DIRECTOR_CONTACT_FRAMES);
+        assert!(html.len() < MAX_DIRECTOR_REPORT_BYTES);
+        // Occupied destination stays intact.
+        let err = write_director(&film, &[], &first.to_string_lossy())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(std::fs::read(&first).unwrap().len(), html.len());
+
+        // Sampling charges the shared budget: a tiny budget
+        // aborts mid-report and certifies nothing.
+        let ctx = OperationContext::new(10);
+        assert!(director_report_with_ctx(&film, &[], &ctx).is_err());
+        assert_eq!(ctx.used(), 10);
+
+        // The CLI argument form parses both shapes.
+        let opts =
+            parse_director(&["--director".into(), "film.json".into(), "out.html".into()]).unwrap();
+        assert!(!opts.compare);
+        assert_eq!(opts.films, ["film.json"]);
+        let opts = parse_director(&[
+            "--director".into(),
+            "--compare".into(),
+            "a.json".into(),
+            "b.json".into(),
+            "out.html".into(),
+        ])
+        .unwrap();
+        assert!(opts.compare);
+        assert_eq!(opts.films, ["a.json", "b.json"]);
+        assert!(parse_director(&["--director".into(), "only.json".into()]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sai079_director_contact_sheet_caps_and_declares_truncation() {
+        // Forty shots: shot starts alone exceed the contact cap.
+        let shots: Vec<Shot> = (0..40u32)
+            .map(|i| Shot {
+                id: format!("S{i:02}").into(),
+                start: i * 10,
+                end: (i + 1) * 10,
+                world_origin: i * 10,
+                camera_end_cm: 200,
+                subjects: Vec::new(),
+                time_mapping: None,
+            })
+            .collect();
+        let mut film = abc_film(400);
+        film.film = "many-shots".into();
+        film.shots = shots;
+        let report = director_report(&film, &[]).unwrap();
+        assert_eq!(report.contact_sheet.len(), MAX_DIRECTOR_CONTACT_FRAMES);
+        assert!(report.scope.contact_sheet_truncated);
+        assert!(report.scope.contact_sheet_candidates > MAX_DIRECTOR_CONTACT_FRAMES as u32);
+        assert!(
+            report
+                .scope
+                .notes
+                .contains(&"contact_sheet_truncated_to_cap")
+        );
+        assert!(report.occlusions.len() <= MAX_DIRECTOR_OCCLUSIONS);
     }
 }

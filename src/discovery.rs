@@ -470,7 +470,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "lab",
         aliases: &[],
-        summary: "Write the HTML rehearsal sheet, or compare two report revisions with --compare",
+        summary: "Write the HTML rehearsal sheet, compare two report revisions with --compare, or write the Director View with --director",
         subcommands: &[],
     },
     CommandSpec {

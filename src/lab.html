@@ -25,6 +25,7 @@ summary{font-weight:600;margin-bottom:14px}strong{color:var(--ink)}footer{displa
 #unions{width:100%;border-collapse:collapse;font-size:14px;margin-top:6px}#unions th,#unions td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left}#unions td.hit{color:var(--base);font-weight:600}
 #samples{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:10px;margin-top:10px}#samples button{padding:6px;text-align:left}#samples button[aria-pressed=true]{outline:2px solid var(--pass)}#samples img{border-radius:3px;margin-bottom:6px}
 #sample-detail{border-left:3px solid var(--pass);padding:10px 12px;margin-top:14px;background:#16232a;white-space:pre-line;font-variant-numeric:tabular-nums}#reuse{margin-top:14px}
+#director h3{font-size:17px;margin:18px 0 6px}#director table{width:100%;border-collapse:collapse;font-size:14px;margin-top:6px}#director th,#director td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}#director .verdict-pass{color:var(--pass)}#director .verdict-fail{color:var(--base);font-weight:600}#director .verdict-unknown{color:#ffd166}#director .verdict-inapplicable{color:var(--muted)}.director-contact{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;margin-top:10px}.director-contact figure{flex:none}#director .occ{margin:4px 0}
 @media(max-width:670px){.pair{gap:10px}figcaption{flex-wrap:wrap;font-size:13px}figcaption b{font-size:18px}small{font-size:11px}.test{grid-template-columns:1fr;gap:12px}#time{margin-left:0}nav{gap:8px}button{font-size:13px;padding:8px}header{font-size:10px;letter-spacing:1px}footer{flex-wrap:wrap}#play{min-width:100px}}
 </style>
 <main>
@@ -61,6 +62,9 @@ summary{font-weight:600;margin-bottom:14px}strong{color:var(--ink)}footer{displa
 <div id="samples"></div>
 <div id="sample-detail" aria-live="polite"></div>
 <p id="reuse"></p>
+</section>
+<section id="director" hidden>
+<h2>Director View</h2>
 </section>
 <details open><summary>El parche que recibe el agente</summary>
 <p>El único cambio permitido aquí es el extremo del carril. El verificador comprueba la revisión de partida y vuelve a medir cada fotograma antes de aceptar la propuesta.</p>
@@ -131,7 +135,147 @@ function renderCompare(c){
  if(box.children.length)box.children[inicial>=0?inicial:0].click();
  show('reuse','Reutilización: '+c.reused_frames+' fotogramas conservan su medida e imagen sin recalcular; '+c.computed_frames+' se calculan de nuevo en la revisión posterior.');
 }
-if(data.compare){renderCompare(data.compare);}else{
+function renderDirectorInto(container,d){
+ const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
+ const fmt=(n,dp=2)=>Number(n).toFixed(dp);
+ const src=v=>'data:image/jpeg;base64,'+v;
+ container.append(el('h3',null,d.film+' · revision '+d.revision.slice(0,12)));
+ const legacy=d.legacy_verdict?(d.legacy_verdict.passed?'Legacy verdict: pass — every declared rule satisfied over '+d.frames+' frames.':'Legacy verdict: fail — '+d.legacy_verdict.failed_frames+' failed frame(s) under the declared rules.'):'Legacy verdict: not assessed — no rules declared (nothing passes by default).';
+ container.append(el('p',null,legacy));
+ const ff=d.first_failure!==undefined&&d.first_failure!==null?d.first_failure:null;
+ container.append(el('p',null,ff?('First failure: shot '+ff.shot+' · montage F'+ff.montage_frame+' · local '+ff.local_frame+' · world '+ff.world_frame+' · '+ff.reason+' [evaluated]'):(d.legacy_verdict?'First failure: none under the declared rules.':'First failure: not assessed — no rules declared.')));
+ const sc=d.scope;
+ container.append(el('p',null,'Measured '+sc.measured_frames+' frames · charged '+sc.charged_frames+'/'+sc.charge_limit+' frame-measures · contact sheet '+sc.contact_frames_included+' of '+sc.contact_sheet_candidates+' candidate frames'+(sc.contact_sheet_truncated?' (truncated to the cap)':'')+' · occlusions retained '+sc.occlusions_included+' of '+sc.occlusion_candidates+' observed'+(sc.occlusions_truncated?' (truncated to the cap)':'')+'.'));
+ container.append(el('h3',null,'Timeline'));
+ const tt=el('table');const thead=el('thead');const hrow=el('tr');
+ ['Shot','Montage','World','Camera','Declared subjects','Evidence verdict'].forEach(h=>hrow.append(el('th',null,h)));
+ thead.append(hrow);tt.append(thead);
+ const tbody=el('tbody');
+ for(const s of d.shots){
+   const tr=el('tr');
+   tr.append(
+     el('td',null,s.id),
+     el('td',null,s.start+'–'+(s.end-1)+' ('+s.frames+'f)'),
+     el('td',null,s.world_origin+'–'+(s.world_end-1)),
+     el('td',null,s.camera_end_cm+' cm'),
+     el('td',null,s.subjects.length?s.subjects.map(x=>x.id+' ('+x.actors.join(', ')+')').join('; '):'none declared (legacy only)'));
+   tr.append(el('td',s.evidence_verdict?'verdict-'+s.evidence_verdict:'verdict-inapplicable',s.evidence_verdict||'not assessed'));
+   tbody.append(tr);
+ }
+ tt.append(tbody);container.append(tt);
+ container.append(el('h3',null,'Subjects and verdicts'));
+ const declared=d.shots.flatMap(s=>s.subjects.map(x=>({...x,shot:s.id})));
+ if(!declared.length){
+   container.append(el('p',null,'No shot declares subjects. Only the legacy single-subject verdict above is evaluated evidence; an absent declaration is never a pass.'));
+ }else{
+   const byShot=new Map(d.evidence.map(e=>[e.shot,new Map(e.subjects.map(x=>[x.subject,x]))]));
+   const st=el('table');const sh=el('thead');const shr=el('tr');
+   ['Shot','Subject','Actors','Constraints','Verdict','First failing cell'].forEach(h=>shr.append(el('th',null,h)));
+   sh.append(shr);st.append(sh);
+   const sb=el('tbody');
+   for(const x of declared){
+     const sv=byShot.get(x.shot)?.get(x.id);
+     const cell=sv?sv.cells.find(c=>c.first_failure_frame!==undefined&&c.first_failure_frame!==null):null;
+     const missing=sv?sv.cells.find(c=>c.reason==='missing_observation'):null;
+     const tr=el('tr');
+     tr.append(
+       el('td',null,x.shot),el('td',null,x.id),el('td',null,x.actors.join(', ')),
+       el('td',null,x.constraints_effective.join(', ')+(x.constraints_declared.length?'':' (declared: all)')));
+     tr.append(el('td',sv?'verdict-'+sv.verdict:'verdict-inapplicable',sv?sv.verdict:'not assessed'));
+     tr.append(el('td',null,cell?(cell.constraint+' at frame '+cell.first_failure_frame+' ('+cell.reason+')'):(missing?'no observation — unknown':'—')));
+     sb.append(tr);
+   }
+   st.append(sb);container.append(st);
+ }
+ container.append(el('h3',null,'Occlusion (measured)'));
+ if(!d.occlusions.length){
+   container.append(el('p',null,'No covering primitive was measured in the retained occlusions.'));
+ }else{
+   for(const o of d.occlusions){
+     container.append(el('p','occ',o.occluder+' hides '+o.occluded+' — '+o.occluded_px+' px at montage F'+o.montage_frame+' (shot '+o.shot+', local '+o.local_frame+', world '+o.world_frame+', '+fmt(o.montage_seconds)+' s), closest covered depth '+o.depth_cm+' cm [measured · '+o.source+']'));
+   }
+ }
+ const contactDetails=el('details');contactDetails.append(el('summary',null,'Contact sheet (bounded)'));
+ const grid=el('div','director-contact');
+ if(!d.contact_sheet.length)grid.append(el('p',null,'No frames retained.'));
+ for(const c of d.contact_sheet){
+   const fig=el('figure');const img=el('img');img.src=src(c.image);img.alt=c.kind+' in '+c.shot+' F'+c.montage_frame;
+   fig.append(img,el('figcaption',null,c.shot+' · F'+c.montage_frame+' · '+c.kind+' · '+fmt(c.visible_pct,1)+' % visible'+(c.reason?' · '+c.reason:'')));
+   grid.append(fig);
+ }
+ contactDetails.append(grid);container.append(contactDetails);
+ const evDetails=el('details');evDetails.append(el('summary',null,'Evidence cells (SAI-077 detail)'));
+ if(!d.evidence.length){
+   evDetails.append(el('p',null,'Not assessed: no rules declared. Declared subjects above stay unjudged, never passes.'));
+ }else{
+   const et=el('table');const eh=el('thead');const ehr=el('tr');
+   ['Shot','Subject','Constraint','Applicable','Verdict','Reason'].forEach(h=>ehr.append(el('th',null,h)));
+   eh.append(ehr);et.append(eh);const eb=el('tbody');
+   for(const e of d.evidence)for(const s of e.subjects)for(const c of s.cells){
+     const tr=el('tr');
+     tr.append(el('td',null,e.shot),el('td',null,s.subject),el('td',null,c.constraint),el('td',null,c.applicable?'yes':'no'));
+     tr.append(el('td','verdict-'+c.verdict,c.verdict));
+     tr.append(el('td',null,(c.reason?c.reason+' · ':'')+c.applicability_reason+(c.first_failure_frame!==undefined&&c.first_failure_frame!==null?' · first at frame '+c.first_failure_frame:'')));
+     eb.append(tr);
+   }
+   et.append(eb);evDetails.append(et);
+ }
+ container.append(evDetails);
+ const scopeDetails=el('details');scopeDetails.append(el('summary',null,'Measurement scope'));
+ const pre=el('pre',null,JSON.stringify(sc,null,2)+'\n\ndeclared = written in the film document · measured = counted on frames · evaluated = SAI-077 verdict over measurements · unknown and inapplicable are never passes.');
+ scopeDetails.append(pre);container.append(scopeDetails);
+}
+function hideLegacyForDirector(){
+ ['goal','verdict'].forEach(id=>$(id).style.display='none');
+ document.querySelector('.pair').style.display='none';
+ document.querySelector('nav[aria-label="Reproducción"]').style.display='none';
+ $('graph').style.display='none';$('frame').style.display='none';
+ document.querySelector('.legend').style.display='none';
+ document.querySelectorAll('section:not(#director), main > details').forEach(el=>el.style.display='none');
+ $('director').hidden=false;
+}
+if(data.director){
+ hideLegacyForDirector();
+ const d=data.director;
+ document.querySelector('h1').textContent='Director View — '+d.film;
+ const meta=$('meta');meta.textContent=d.film+' · Director View · '+d.frames+' frames';
+ const hash=$('hash');hash.textContent='Revision '+d.revision.slice(0,12);
+ renderDirectorInto($('director'),d);
+}else if(data.director_compare){
+ hideLegacyForDirector();
+ const dc=data.director_compare,c=dc.compare;
+ document.querySelector('h1').textContent='Director View — take comparison';
+ const meta=$('meta');meta.textContent=c.film+' · Director View · take comparison';
+ const hash=$('hash');hash.textContent='Before '+c.before_revision.slice(0,12)+' · After '+c.after_revision.slice(0,12);
+ const box=$('director');
+ const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
+ const chip=(texto,hit)=>{const s=document.createElement('span');s.className=hit?'chip hit':'chip';s.textContent=texto;return s;};
+ box.append(el('h3',null,'Affected shots'));
+ const chips=el('div');chips.id='affected-shots';
+ const afectados=c.shots.filter(s=>c.affected_shots.includes(s.id)), intactos=c.shots.filter(s=>!c.affected_shots.includes(s.id));
+ if(afectados.length)afectados.forEach(s=>chips.append(chip(s.id+' · '+s.status+' · camera '+(s.camera_before??'—')+' → '+(s.camera_after??'—')+' cm',true)));
+ else chips.append(chip('No affected shots',false));
+ intactos.forEach(s=>chips.append(chip(s.id+' · unchanged',false)));
+ box.append(chips);
+ const ct=el('table');const ch=el('thead');const chr=el('tr');
+ ['Cut','Before','After','State'].forEach(h=>chr.append(el('th',null,h)));
+ ch.append(chr);ct.append(ch);const cb=el('tbody');
+ const estado=(v,r,cert)=>v?(v+(r?' ('+r+')':'')+' · '+(cert?'certified':'not certified')):'not evaluated';
+ for(const u of c.cuts){
+   const tr=el('tr');
+   tr.append(el('td',null,u.from+' → '+u.to),el('td',null,estado(u.verdict_before,u.reason_before,u.certified_before)),el('td',null,estado(u.verdict_after,u.reason_after,u.certified_after)));
+   tr.append(el('td',u.affected?'hit':null,u.affected?'affected':'unchanged'));
+   cb.append(tr);
+ }
+ ct.append(cb);box.append(ct);
+ const sDetails=el('details');sDetails.append(el('summary',null,'Comparison samples (measures; images stay in lab --compare)'));
+ for(const s of c.samples){
+   sDetails.append(el('p','occ',s.kind+' · '+s.revision+' · '+s.shot+' · F'+s.montage_frame+' · '+s.visible_px+'/'+s.measurement.isolated_px+' px · delta '+(s.delta_visible_px>0?'+':'')+s.delta_visible_px+' px, '+(s.delta_visible_pct>0?'+':'')+Number(s.delta_visible_pct).toFixed(1)+' % — after minus before'));
+ }
+ box.append(sDetails);
+ const beforeBox=el('div');renderDirectorInto(beforeBox,dc.before);box.append(beforeBox);
+ const afterBox=el('div');renderDirectorInto(afterBox,dc.after);box.append(afterBox);
+}else if(data.compare){renderCompare(data.compare);}else{
 const {b,before,after,plan}=data;
 const fmt=(n,d=1)=>n.toFixed(d).replace('.',','), pct=n=>fmt(n)+' %', m=x=>fmt(x/100,2)+' m';
 const show=(id,s)=>$(id).textContent=s, src=v=>'data:image/jpeg;base64,'+v;
