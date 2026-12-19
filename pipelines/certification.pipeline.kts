@@ -28,6 +28,22 @@
 //                       it and reports full_regression=NOT_RUN.
 //   g0-dev           -> scripts/gates.sh g0 (fmt --check, clippy,
 //                       pure debug subset).
+//   lane-parry / lane-rapier / lane-gpu-media
+//                    -> scripts/gates.sh lane <parry|rapier|gpu-media>
+//                       (SAI-099 feature lanes). OPTIONAL stages, skipped
+//                       unless the operator sets the matching
+//                       SAIAKERA_LANE_*=1 bridge below: an unrequested lane
+//                       is skipped (declared NOT_RUN by omission, as the
+//                       release pipeline's publish stage is skipped), never
+//                       counted PASS. A requested lane that reports NOT_RUN
+//                       (feature deps unavailable, no GPU device) fails its
+//                       stage via the lane's exit 3 — requesting a lane is
+//                       asking for its evidence. Their verdicts stay
+//                       separate from the default-feature stages above: no
+//                       physics claim is laundered through a default PASS
+//                       (cf. the SAI-095 note), and no lane verdict upgrades
+//                       the certified echo below, which still names only
+//                       academy + full-regression + g0.
 // Deliberate non-stages, to avoid duplicate suites:
 //   g1 unfiltered would repeat the g2 test step exactly (docs/gates.md
 //   says prefer g2); the academy script's filtered --lib runs are the
@@ -50,12 +66,34 @@
 // pipeline's overall outcome is FAIL at g0-dev even when the academy
 // stage passes; the bundle's CERT-RESULT line keeps the two verdicts
 // distinct. Once the owner reformats, the same order certifies cleanly.
+// SAI-099: g0's prongs are now independent (a fmt FAIL no longer hides
+// the clippy/test verdicts behind it), but the gate still FAILs overall
+// while the drift stands, so this order and its rationale are unchanged.
+// The optional lane stages sit between g0-dev and certified.
 //
 // Preflight requires a clean tracked tree, so the revision and binary
 // digest in the evidence bundle name the exact committed code. The
 // journal/control root and the certification evidence root live
 // outside the worktree (scripts/release-pipeline.sh certification ...).
 pipeline {
+    // SAI-099 lane bridges (same plan-time mechanism as the release
+    // pipeline's publish bridge): SAIAKERA_LANE_PARRY / _RAPIER /
+    // _GPU_MEDIA, when set to "1" in the operator's environment, enable
+    // the matching optional lane stage below. Unset/empty keeps the
+    // stage skipped — the default certification run is unchanged.
+    val laneParry = env("SAIAKERA_LANE_PARRY") ?: ""
+    val laneRapier = env("SAIAKERA_LANE_RAPIER") ?: ""
+    val laneGpuMedia = env("SAIAKERA_LANE_GPU_MEDIA") ?: ""
+    // Normalized plan-time decisions ("1" or ""), OR-ed with the process
+    // env in the lane shells (same pattern as the release pipeline).
+    val laneParryMode = if (laneParry == "1") "1" else ""
+    val laneRapierMode = if (laneRapier == "1") "1" else ""
+    val laneGpuMediaMode = if (laneGpuMedia == "1") "1" else ""
+    environment {
+        env("SAIAKERA_LANE_PARRY", laneParryMode)
+        env("SAIAKERA_LANE_RAPIER", laneRapierMode)
+        env("SAIAKERA_LANE_GPU_MEDIA", laneGpuMediaMode)
+    }
     stages {
         stage("preflight") {
             steps {
@@ -81,6 +119,30 @@ pipeline {
             steps {
                 timeout(time = 15, unit = "MINUTES") {
                     sh("./scripts/gates.sh g0")
+                }
+            }
+        }
+        stage("lane-parry") {
+            whenEnvPresent("SAIAKERA_LANE_PARRY")
+            steps {
+                timeout(time = 20, unit = "MINUTES") {
+                    sh("if [ \"\$SAIAKERA_LANE_PARRY\" = \"1\" ] || [ \"$laneParryMode\" = \"1\" ]; then ./scripts/gates.sh lane parry; else echo \"NOT_RUN lane-parry: SAIAKERA_LANE_PARRY is not 1 (optional SAI-099 lane not requested)\"; fi")
+                }
+            }
+        }
+        stage("lane-rapier") {
+            whenEnvPresent("SAIAKERA_LANE_RAPIER")
+            steps {
+                timeout(time = 30, unit = "MINUTES") {
+                    sh("if [ \"\$SAIAKERA_LANE_RAPIER\" = \"1\" ] || [ \"$laneRapierMode\" = \"1\" ]; then ./scripts/gates.sh lane rapier; else echo \"NOT_RUN lane-rapier: SAIAKERA_LANE_RAPIER is not 1 (optional SAI-099 lane not requested)\"; fi")
+                }
+            }
+        }
+        stage("lane-gpu-media") {
+            whenEnvPresent("SAIAKERA_LANE_GPU_MEDIA")
+            steps {
+                timeout(time = 30, unit = "MINUTES") {
+                    sh("if [ \"\$SAIAKERA_LANE_GPU_MEDIA\" = \"1\" ] || [ \"$laneGpuMediaMode\" = \"1\" ]; then ./scripts/gates.sh lane gpu-media; else echo \"NOT_RUN lane-gpu-media: SAIAKERA_LANE_GPU_MEDIA is not 1 (optional SAI-099 lane not requested)\"; fi")
                 }
             }
         }

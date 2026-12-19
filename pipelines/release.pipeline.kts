@@ -71,18 +71,45 @@
 // declares rollback_restores_bytes NOT_RUN for that archive
 // only. SAIAKERA_PROFILE/SAIAKERA_PHYSICS_ROLLBACK_ARCHIVE never
 // gate publication either.
+//
+// SAI-099 lane bridges (same mechanism): SAIAKERA_LANE_PARRY /
+// SAIAKERA_LANE_RAPIER / SAIAKERA_LANE_GPU_MEDIA opt into the matching
+// feature-lane stage between `gates` and `package`
+// (scripts/gates.sh lane <parry|rapier|gpu-media>). Unset keeps the
+// stage skipped (declared NOT_RUN by omission, never PASS). Selecting
+// the physics profile (SAIAKERA_PROFILE=physics|both) also requests
+// the rapier lane, so a physics candidate is preceded by its feature
+// tests in the same run; a requested lane whose capability is missing
+// (feature deps unavailable, no GPU device) fails its stage via the
+// lane's exit 3 before anything is packaged. No lane variable gates
+// publication; SAIAKERA_PUBLISH remains the only publish bridge.
 pipeline {
     val publishMode = env("SAIAKERA_PUBLISH") ?: ""
     val targetTriple = env("SAIAKERA_TARGET") ?: ""
     val rollbackArchive = env("SAIAKERA_ROLLBACK_ARCHIVE") ?: ""
     val profileSelection = env("SAIAKERA_PROFILE") ?: "baseline"
     val physicsRollbackArchive = env("SAIAKERA_PHYSICS_ROLLBACK_ARCHIVE") ?: ""
+    val laneParry = env("SAIAKERA_LANE_PARRY") ?: ""
+    val laneGpuMedia = env("SAIAKERA_LANE_GPU_MEDIA") ?: ""
+    val laneRapierRequested = (env("SAIAKERA_LANE_RAPIER") == "1") ||
+        profileSelection == "physics" || profileSelection == "both"
+    // Normalized plan-time decisions ("1" or ""): the lane stage shells
+    // OR this literal with the process env, because the rapier lane can
+    // be auto-requested by the physics profile without the operator
+    // setting SAIAKERA_LANE_RAPIER in the process env (sh inherits the
+    // process env; whenEnvPresent reads the map below).
+    val laneParryMode = if (laneParry == "1") "1" else ""
+    val laneRapierMode = if (laneRapierRequested) "1" else ""
+    val laneGpuMediaMode = if (laneGpuMedia == "1") "1" else ""
     environment {
         env("SAIAKERA_PUBLISH", publishMode)
         env("SAIAKERA_TARGET", targetTriple)
         env("SAIAKERA_ROLLBACK_ARCHIVE", rollbackArchive)
         env("SAIAKERA_PROFILE", profileSelection)
         env("SAIAKERA_PHYSICS_ROLLBACK_ARCHIVE", physicsRollbackArchive)
+        env("SAIAKERA_LANE_PARRY", laneParryMode)
+        env("SAIAKERA_LANE_RAPIER", laneRapierMode)
+        env("SAIAKERA_LANE_GPU_MEDIA", laneGpuMediaMode)
     }
     stages {
         stage("preflight") {
@@ -95,6 +122,30 @@ pipeline {
             steps {
                 timeout(time = 45, unit = "MINUTES") {
                     sh("./scripts/gates.sh g2")
+                }
+            }
+        }
+        stage("lane-parry") {
+            whenEnvPresent("SAIAKERA_LANE_PARRY")
+            steps {
+                timeout(time = 20, unit = "MINUTES") {
+                    sh("if [ \"\$SAIAKERA_LANE_PARRY\" = \"1\" ] || [ \"$laneParryMode\" = \"1\" ]; then ./scripts/gates.sh lane parry; else echo \"NOT_RUN lane-parry: SAIAKERA_LANE_PARRY is not 1 (optional SAI-099 lane not requested)\"; fi")
+                }
+            }
+        }
+        stage("lane-rapier") {
+            whenEnvPresent("SAIAKERA_LANE_RAPIER")
+            steps {
+                timeout(time = 30, unit = "MINUTES") {
+                    sh("if [ \"\$SAIAKERA_LANE_RAPIER\" = \"1\" ] || [ \"$laneRapierMode\" = \"1\" ]; then ./scripts/gates.sh lane rapier; else echo \"NOT_RUN lane-rapier: SAIAKERA_LANE_RAPIER is not 1 and physics profile not selected (optional SAI-099 lane not requested)\"; fi")
+                }
+            }
+        }
+        stage("lane-gpu-media") {
+            whenEnvPresent("SAIAKERA_LANE_GPU_MEDIA")
+            steps {
+                timeout(time = 30, unit = "MINUTES") {
+                    sh("if [ \"\$SAIAKERA_LANE_GPU_MEDIA\" = \"1\" ] || [ \"$laneGpuMediaMode\" = \"1\" ]; then ./scripts/gates.sh lane gpu-media; else echo \"NOT_RUN lane-gpu-media: SAIAKERA_LANE_GPU_MEDIA is not 1 (optional SAI-099 lane not requested)\"; fi")
                 }
             }
         }

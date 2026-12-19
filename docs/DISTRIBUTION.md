@@ -289,6 +289,30 @@ cameras) inside `share/saiakera/academy/**`.
   update semantics this single-binary CLI does not need.
   Revisit only if a multi-component deployment ever does.
 
+## Feature gate lanes (SAI-099)
+
+The proportional gates are feature-aware since SAI-099:
+`scripts/gates.sh lane default|parry|rapier|gpu-media` credit the
+optional feature variants explicitly instead of relying on the
+default-feature `g2` suite alone, and `g0` now includes the pure
+motion/procedural/geometry subset (237 passed warm at `6a57900`)
+with a zero-selection guard — a filter matching 0 tests fails the
+gate. Each lane declares its capability needs (locked
+`parry-backend`/`rapier-backend` deps offline; `ffmpeg`/`ffprobe`
+plus a hardware Vulkan device for `gpu-media`) and reports
+`NOT_RUN` (exit 3), never `PASS`, when the capability is missing.
+The physics evidence quoted below is reproducible on a builder
+with `./scripts/gates.sh lane rapier` (42 passed at `6a57900`);
+`lane gpu-media` `PASS` means media checks green plus a probed
+hardware GPU device — the Bevy companion above stays declared,
+not bundled, and its render evidence is not claimed by the lane.
+`g0`–`g3` entrypoints and the `g2` full release gate keep their
+names and exit-code contract. Full command/capability tables and
+cold-vs-warm measurements: [gates.md](gates.md). The PipelineK
+pipelines carry the lanes as opt-in stages
+(`SAIAKERA_LANE_PARRY|_RAPIER|_GPU_MEDIA=1`; rapier also runs for
+the physics profile) — see [RELEASE-PIPELINE.md](RELEASE-PIPELINE.md).
+
 ## Verified candidate, SAI-054 (local, unpublished; historical)
 
 Built at revision `f91cbba312d405c2bfb0b12a628713bcee05a6fd`

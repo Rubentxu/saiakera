@@ -1,4 +1,4 @@
-# Quality and cost gates (SAI-038; measured and tuned in SAI-050)
+# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099)
 
 Reproducible mechanism: [`scripts/gates.sh`](../scripts/gates.sh).
 Each gate prints `STEP-RESULT`/`GATE-RESULT` lines with `cold`,
@@ -11,6 +11,13 @@ target (`lib`, `bin`, `sai023_sdk`, `mcp_stdio`, `doc`) with
 in the step's `duration_s`).
 `CARGO_TARGET_DIR` is set to `$PWD/target` and `TMPDIR` to
 `target/.tmp` (with `/tmp` full, `cc` dies writing temporaries).
+Since SAI-099, `g0` and the `lane` commands additionally print one
+`SELECTED gate=… filter=… count=…` line per filter (plus a
+`SELECTED-RESULT` timing for the `--list` compile): a filter matching
+zero tests fails the gate instead of passing vacuously. No gate result
+is ever reused from a cache file — every invocation runs its commands;
+cargo's own fingerprint freshness may skip recompiling unchanged
+inputs, but script verdicts are never read back.
 
 **Cold** = no `.fingerprint` of the profile in the target before
 the gate (compiles that profile from scratch); **warm** =
@@ -29,11 +36,46 @@ artifacts already present. The method to reproduce cold is
 
 | Gate | What runs | When |
 |---|---|---|
-| `g0` Development | `cargo fmt -- --check`; `cargo clippy --locked --all-targets -- -D warnings`; pure `--lib` tests in debug (`scene:: film:: style:: sound:: render:: processing:: takes::`) | Work loop |
+| `g0` Development | `cargo fmt -- --check`; `cargo clippy --locked --all-targets -- -D warnings`; pure `--lib` tests in debug (historical modules + SAI-099 pure motion/procedural/geometry, see below), each filter selection-guarded | Work loop |
 | `g1 [FILTER...]` Task | `cargo test --release --locked -- <filters>` (no filter: full) | Suite affected by the task |
 | `g2` CPU integration | `cargo test --release --locked` + `cargo build --release --locked` + Puerto regression | Close/integration |
 | `g3` Multimedia | Release build + `film two-views` + `guide --sound` + `sound` with artifact verification (ffprobe/WAV) | If ffmpeg exists; else NOT_RUN |
 | `all` | g0 + g2 + g3 | Full pre-delivery |
+
+### Feature lanes (SAI-099)
+
+`scripts/gates.sh lane <name>` runs one feature/capability lane in
+debug `--lib` (except `gpu-media`, which reuses the `g3` media body).
+Each lane declares its capability needs; a missing capability prints
+`GATE-RESULT … result=NOT_RUN` and exits `3` — distinct from `PASS`
+(`0`) and `FAIL` (`1`), following the existing `g3` vocabulary. The
+`g0`–`g3` entrypoints and the `g2` full release gate are unchanged in
+name and contract.
+
+| Lane | Capability needs | Runs (selection-guarded) |
+|---|---|---|
+| `lane default` | Locked default build only | The `g0` pure subset (below) without fmt/clippy |
+| `lane parry` | Locked `parry-backend` deps resolvable offline (`parry3d` in tree) | `--features parry-backend`, `motion::contact::` + marker `parry_backend_agrees_with_analytic` |
+| `lane rapier` | Locked `rapier-backend` deps resolvable offline (`rapier3d` in tree) | `--features rapier-backend`, `motion::physics::` + `motion::bake::` + `motion::transition::` + markers `reproducibility_bit_identical`, `physics_bake_replay_matches_direct_simulation` |
+| `lane gpu-media` | `ffmpeg` + `ffprobe` on PATH **and** a hardware Vulkan device (render node + `vulkaninfo` reporting a discrete/integrated/virtual GPU; llvmpipe CPU does not count) | Shared `g3` media checks + GPU probe; `FAIL` (media) dominates `NOT_RUN` (capability) |
+
+Marker filters name feature-gated tests, so a lane whose feature
+silently compiled its gated tests out fails the selection guard
+instead of passing on the pure subset alone (proven by probe in the
+SAI-099 section below). `lane gpu-media` `PASS` means the media
+checks ran green and a hardware GPU device was probed present; it
+does **not** claim a Bevy spike render — the spike under `spike/`
+(own lockfile) stays separate evidence ([DISTRIBUTION.md](DISTRIBUTION.md),
+`spike/RESULTADO-091.md`) and is never re-run or substituted here.
+
+`g0` prongs are independent since SAI-099: a failing prong (for
+example the pre-existing `cargo fmt --check` drift in
+`src/cinematic_project.rs` and `src/main.rs`, present at `6a57900`)
+fails the gate but no longer short-circuits clippy/tests, so every
+prong's verdict stays visible in the output. While the drift stands,
+`g0` reports `FAIL` with clippy and the test subset still measured —
+previously the fmt step hid them and SAI-084/095 had to re-run those
+steps directly to prove them.
 
 Filtered `g1` examples (filters are test-name substrings):
 `g1 f72` (frame-72 integration tests), `g1 scene::`,
@@ -196,6 +238,144 @@ above: `guide` (61.42 s), `package` (71.53 s), `modules`
 (30.60 s) and `received` (28.40 s) in debug generate media
 or sweep full rehearsals and belong to g2/g3.
 
+## Feature-aware lanes and expanded g0 (SAI-099, 2026-12-19)
+
+Method: base revision `6a57900` (parallel `src/motion/bake` /
+`src/motion/contact` work was **not** merged at measurement time;
+every lane/filter below is correct-by-construction against current
+main and verified by its `SELECTED` counts in this section). Same
+host throughout: Linux x86_64, 64 cores, `rustc 1.99.0
+(b940084d7 2026-09-28)`, `cargo 1.99.0`; the machine was shared
+(1-minute `loadavg` 20–48 during the session), so wall times are
+ranges and execution counts are exact. Cold = `rm -rf target`
+before the single gate run, with the log kept outside the package
+tree (under `target/` or `/tmp`): a log file at the repo root is a
+package file whose continuous appends retrigger `build.rs`
+(no `rerun-if-changed` directive) and spurious recompiles — one
+discarded cold run showed exactly that (+38.80 s), rerun clean
+below. Warm = immediate rerun in the same target. Compile vs
+execution split: a step's `duration_s` minus its `TEST-RESULT`
+`exec_s` (cargo's `finished in`); the selection `list` compile is
+its `SELECTED-RESULT duration_s`. The first run after editing
+`scripts/gates.sh` also recompiled the crate for the same
+`build.rs` reason; warm figures are reruns after that.
+
+### Before / after (same base, same session)
+
+| Gate | Mode | Before (old `gates.sh`) | After (SAI-099) |
+|---|---|---|---|
+| `g0` script | Warm | 1.65 s FAIL — fmt prong only; clippy/tests short-circuited and hidden | 13.95 s FAIL — fmt 1.63 FAIL, clippy 0.24 PASS, list 0.27, tests 11.73 (exec 11.61); FAIL is the fmt prong alone |
+| `g0` test step (direct `cargo test`) | Warm | 98 passed / 16 ignored, exec 10.34–10.56 s | 237 passed / 16 ignored, exec 10.06–10.24 s (direct) |
+| `lane default` | Warm | — (did not exist) | 12.83 s PASS (list 0.12, exec 12.47 this run; exec range across runs 10.06–12.60 under load) |
+| `lane parry` | Warm | — | 0.45 s PASS, 14 passed / exec 0.00 s |
+| `lane rapier` | Warm | — | 14.99 s PASS, 42 passed / exec 14.42 s (debug sim cost) |
+| `lane gpu-media` | Warm | — (`g3` alone: 7.01 s PASS after) | 8.20 s PASS (guide 6.26 s; GPU probe AVAILABLE) |
+| `g2` (preserved) | Warm-ish | — | 104.59 s PASS, lib 526 passed / 1 ignored (exec 58.49 s) + Puerto/F72; `g2` code untouched |
+
+The warm `g0` script total is not comparable before/after as a
+speed figure (before skipped two prongs; after runs all of them):
+the comparable test-step exec is unchanged (the 139 added tests
+cost no measurable wall time — parallel harness, `film::` tail
+dominates). Against the SAI-099 proposal (`<30 s` warm `g0`):
+**met** — 13.95 s warm including fmt + clippy + selection list,
+verdict `FAIL` only because the pre-existing fmt prong fails. It
+also meets the SAI-050 warm target (15 s) on a tree whose debug
+lib listing has grown from 248 tests (SAI-050) to 527.
+
+### Per-filter attribution (debug `--lib`, warm, this session)
+
+Historical filters re-measured on the current tree (exec_s):
+
+| Filter | Passed | Ignored | exec_s |
+|---|---|---|---|
+| `scene::` | 32 | 0 | 0.01 |
+| `film::` | 36 | 12 | 9.42 |
+| `style::` | 4 | 0 | 0.69 |
+| `sound::` | 7 | 0 | 1.14 |
+| `render::` | 7 | 0 | 1.62 |
+| `processing::` | 10 | 0 | 4.68 |
+| `takes::` | 2 | 4 | 0.06 |
+
+SAI-099 pure additions (each ≤0.12 s exec; entered `g0` /
+`lane default`):
+
+| Filter | Passed | Ignored | exec_s |
+|---|---|---|---|
+| `motion::rig::` | 13 | 0 | 0.00 |
+| `motion::ik::` | 14 | 0 | 0.00 |
+| `motion::clip::` | 16 | 0 | 0.00 |
+| `motion::contact::` | 13 | 0 | 0.00 |
+| `motion::bake::` | 10 | 0 | 0.02 |
+| `motion::transition::` | 11 | 0 | 0.03 |
+| `procedural::` | 31 | 0 | 0.05 |
+| `geometry::` | 21 | 0 | 0.04 |
+| `modules::transforms::` | 10 | 0 | 0.12 |
+
+Left out deliberately, with counts: `motion::physics::` (2 listed
+in the default build — the feature-off honesty tests; the module
+is the Rapier seam, covered by `g2` and the rapier lane) and the
+rest of `modules::` (58 listed incl. the rehearsal/sweep tests
+SAI-038 measured at 30.60 s in debug; they stay in `g2`/`g3`).
+Feature lanes on this host: parry `motion::contact::` = 14
+(13 pure + marker 1), 14 passed; rapier `motion::physics::` = 11,
+`motion::bake::` = 15, `motion::transition::` = 16 (markers 1+1),
+42 passed. Debug lib totals listed: default 527, parry 528,
+rapier 546.
+
+### Cold vs warm (compile / execution split)
+
+| Gate | Cold total | Compile part | Execution part | Warm total (above) |
+|---|---|---|---|---|
+| `g0` | 92.99 s FAIL (fmt) | fmt 1.47 FAIL + clippy 34.90 + list 46.35 | exec 10.07 (step wall 10.19) | 13.95 s FAIL (fmt only) |
+| `lane default` | 57.99 s PASS | list 48.16 | exec 9.63 (step wall 9.76) | 12.83 s PASS |
+| `lane parry` | 54.92 s PASS | list 54.46 | exec 0.00 | 0.45 s PASS |
+| `lane rapier` | 67.70 s PASS | list 53.12 | exec 13.96 (step wall 14.26) | 14.99 s PASS |
+| `lane gpu-media` | 44.12 s PASS | release build 36.88 (`cold=true`) | guide 5.67 + film/sonido ≈0.02 + probe | 8.20 s PASS |
+
+Baseline comparison (SAI-038/050 numbers above): SAI-050 cold
+`g0` was 64.91 s and warm 6.32–6.42 s on the then-248-test tree
+(82 passed in the subset, exec ≈5.1 s, `film::` 5.50 s). On the
+current 527-test tree the old filters alone now yield 98 passed
+with a 9.42 s `film::` debug tail — the warm growth is tree
+growth, not SAI-099 overhead (expanded exec 10.06–10.24 s direct,
+same session). Cold figures are compile-bound and load-sensitive
+on both sides; the comparable invariant is execution, which the
+expansion did not measurably change. The SAI-038 full-debug-suite
+cold figure (339.65 s) is why `g0` still selects a subset: the
+selection grew from 98 to 237 passed, it did not become the
+whole suite. `lane gpu-media` on this host: media PASS (guide
+MP4 120 frames / 5.0 s, WAV 240000 samples — same artifacts as
+SAI-050 `g3`) and `GPU-PROBE result=AVAILABLE NVIDIA GeForce
+RTX 4060 Ti`; on a host without a hardware Vulkan device the
+lane reports `NOT_RUN` (exit 3) by construction — probe-proven
+below, not by removing this host's GPU.
+
+### Negative probes (selection guard + NOT_RUN paths)
+
+Run against a throwaway copy of `gates.sh` with deliberate
+breakages (copy deleted after; the committed file was never
+modified for these):
+
+- Typo filter `motion::rig_typo_probe::` in `lane default` →
+  `SELECTED … count=0`, gate `FAIL` exit 1, test step skipped
+  (no `TEST-RESULT`): zero-selection can no longer pass.
+- Rapier lane with its feature swapped away (markers compiled
+  out; pure counts still 2/10/11) → both markers `count=0`,
+  gate `FAIL` exit 1.
+- Parry package renamed to a missing name → `CAPABILITY …
+  result=NOT_RUN`, `GATE-RESULT … NOT_RUN`, exit 3, no compile.
+- `ffmpeg`/`vulkaninfo` forced missing → `GPU-PROBE
+  result=NOT_RUN`, `lane-gpu-media` `NOT_RUN` exit 3; standalone
+  `g3` under the same probe `NOT_RUN` exit 3 (contract preserved).
+
+Decisions recorded: the selection guard covers `g0` + lanes
+(our controlled filters) and deliberately not caller-supplied
+`g1` filters (entrypoint compatibility; `g2` is unfiltered). The
+feature capability probe is locked offline tree resolution;
+a compile/test failure after `AVAILABLE` is a `FAIL` (code
+verdict), only unavailable deps are `NOT_RUN`. No result-reuse
+caching was implemented (default per SAI-099 preserve clause).
+
 ## Dependency audit (SAI-050)
 
 Sources actually inspected on 2026-12-18: `Cargo.lock`
@@ -285,7 +465,18 @@ Risk notes from the inspected metadata only:
   with `-D warnings`, and the pure debug subset (rule/clock/
   parsing tests that need no rendering; render-heavy and
   media-generating modules stay out by selection, not by
-  execution cost tricks).
+  execution cost tricks). Since SAI-099 the subset also carries
+  the pure motion/procedural/geometry modules and every prong
+  reports independently: a fmt FAIL fails `g0` but no longer
+  hides the clippy/test verdicts.
+- **Feature lanes** — when the touched surface is feature-gated:
+  `lane parry` for `motion::contact` cross-checks, `lane rapier`
+  for `motion::physics`/`bake`/`transition`, `lane gpu-media`
+  for media formats plus GPU-device presence, `lane default`
+  for the pure subset alone. A lane whose capability is missing
+  on the host reports `NOT_RUN` (exit 3), never `PASS`; run it
+  where the capability exists instead of quoting a local
+  `NOT_RUN` as coverage.
 - **g1 with filters** — the task-affected release subset
   while working on a task (e.g. `g1 f72`, `g1 scene::`).
   Always name the filters; unfiltered `g1` is the full
@@ -305,16 +496,28 @@ Risk notes from the inspected metadata only:
   `cargo test --release --locked --features mcp --test mcp_stdio`.
   It is not wired into g0–g3; until run, MCP ACs are
   NOT_RUN (the no-feature build compiles it empty, 0 tests).
-- **GPU / provider gates:** none exist — the product is
-  CPU-only with no AI-provider calls. If a future task
-  adds one, its gate must report explicit NOT_RUN until
-  actually run; there is no closure with a missing AC.
+- **GPU / provider gates:** the product binary is CPU-only
+  with no AI-provider calls. Since SAI-099 the `gpu-media`
+  lane probes for a hardware Vulkan device beside the media
+  checks (`NOT_RUN` when absent — see the lane table); the
+  optional Bevy spike render under `spike/` remains separate
+  evidence and is not exercised by any lane. Any future gate
+  must report explicit NOT_RUN until actually run; there is
+  no closure with a missing AC.
 
 ## Limits and NOT_RUN
 
 - g3 without `ffmpeg`/`ffprobe` on PATH: `NOT_RUN` (exit 3),
   never PASS. The MCP `#[cfg(feature)]` test target is
   empty (0 tests) in g0–g3 as designed; see above.
+- Lanes without their capability: `lane parry`/`lane rapier`
+  when the locked feature tree cannot resolve offline, and
+  `lane gpu-media` without `ffmpeg`/`ffprobe` or without a
+  hardware Vulkan device (`llvmpipe` CPU device does not
+  count): `NOT_RUN` (exit 3), never PASS. In `g0`/lanes a
+  filter selecting zero tests is `FAIL` (exit 1) via the
+  `SELECTED` guard; caller-supplied `g1` filters are
+  deliberately not guarded (entrypoint compatibility).
 - The Puerto regression verifies codes,
   `first_failure.frame == 72` and that `still` emits a JPEG; it
   does not compare pixels against `evidence/*.jpg`.

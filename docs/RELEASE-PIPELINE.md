@@ -76,7 +76,7 @@ pipelines/certification.pipeline.kts  cinematic certification (SAI-066)
 scripts/release-pipeline.sh      operator wrapper: identity + state root
 scripts/release-bytes-manifest.py  bytes manifest generator (stdlib only)
 scripts/publish-release.sh       gated GitHub Releases publisher
-scripts/gates.sh                 existing proportional gates (reused as-is)
+scripts/gates.sh                 existing proportional gates (reused as-is; SAI-099 adds `lane` subcommands)
 scripts/package-release.sh       existing candidate packager (reused as-is)
 scripts/verify-clean-consumer.sh existing clean-consumer verifier (reused)
 scripts/verify-cinematic-academy.sh  academy certification gate (SAI-066 evidence)
@@ -86,6 +86,9 @@ Pipeline stages: `preflight` (identity + tracked tree must be clean,
 so the candidate's embedded build revision is the packaged revision)
 → `gates` (`./scripts/gates.sh g2`: full locked release suite +
 Puerto/F72 regression; the release lane of the proportional levels)
+→ `lane-parry` / `lane-rapier` / `lane-gpu-media` (SAI-099 optional
+feature lanes; skipped unless `SAIAKERA_LANE_*=1`, rapier also when
+the physics profile is selected — see the SAI-099 note below)
 → `package` (`package-release.sh --out dist/release`, once per run)
 → `manifest` (`release-bytes-manifest.py` + `archiveArtifacts`) →
 `verify-candidate` (`verify-clean-consumer.sh` on the packaged archive)
@@ -122,6 +125,7 @@ reusing the existing gates; it adds no tracker and no publish stage:
 | `academy` | `scripts/verify-cinematic-academy.sh` | **required** certification |
 | `full-regression` | `scripts/gates.sh g2` | full locked release suite + Puerto/F72, recorded separately |
 | `g0-dev` | `scripts/gates.sh g0` | fmt/clippy/pure debug subset, recorded separately |
+| `lane-parry` / `lane-rapier` / `lane-gpu-media` | `scripts/gates.sh lane …` | optional SAI-099 feature lanes; skipped unless `SAIAKERA_LANE_*=1` |
 | `certified` | echo only | reached only if every stage above passed |
 
 Deliberate non-stages (no duplicate suites): unfiltered `g1` repeats
@@ -130,6 +134,25 @@ script's filtered `--lib` runs are the task-level selection; `g3`
 (guide/sound multimedia) stays a separate operator gate — the
 academy's optional-video guarantee lives inside the academy script
 (see below) rather than being duplicated as a blocking stage.
+
+SAI-099 lane stages (both pipelines): `lane-parry`, `lane-rapier`
+and `lane-gpu-media` call `scripts/gates.sh lane …` and are
+**skipped by default** — an unrequested lane is declared `NOT_RUN`
+by omission (the same skipped-stage semantics as `publish`), never
+counted `PASS`. Set `SAIAKERA_LANE_PARRY=1`,
+`SAIAKERA_LANE_RAPIER=1` or `SAIAKERA_LANE_GPU_MEDIA=1` to request
+one; in the release pipeline a physics profile selection
+(`physics`/`both`) also requests the rapier lane. A requested lane
+runs before packaging/certification completes, and a missing
+capability (feature deps unavailable, no GPU device) fails its
+stage via the lane's exit 3 with an explicit `NOT_RUN` result —
+requesting a lane is asking for its evidence. Lane verdicts stay
+separate from the default-feature stages: no feature claim is
+laundered through a default `PASS`. Note on `g0-dev`: since
+SAI-099 `g0`'s prongs are independent, so a fmt-drift `FAIL` still
+fails the stage but clippy/test verdicts remain visible in its
+output (historical run records below predate this and describe
+the then-current short-circuit).
 
 The academy gate verifies, in a clean export produced by the native
 binary: targeted `--lib` unit filters; `capabilities --json` (incl.
