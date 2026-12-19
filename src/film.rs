@@ -1993,6 +1993,7 @@ impl Film {
                     error.code,
                     format!("$.shots[{index}].subjects: {}", error.message),
                 ));
+            }
             if let Some(mapping) = &shot.time_mapping {
                 mapping.validate(
                     shot.frame_count(),
