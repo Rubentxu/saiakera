@@ -18,9 +18,10 @@
 //! rotation now propagates to its children, while a document
 //! declaring neither field resolves exactly as v1 did. There is
 //! still no rigid-body engine or skeletal animation here.
+use crate::geometry::Radian;
 use crate::planner::Diagnostic;
 use crate::render::{Appearance, AppearanceView, grade, simplified_water};
-use crate::scene::{H, W};
+use crate::scene::{H, Meter, W};
 use glam::{Vec3, vec3};
 use jpeg_encoder::{ColorType, Encoder, EncodingError};
 use schemars::JsonSchema;
@@ -447,6 +448,12 @@ pub enum CameraMode {
     /// Requires `target_actor`.
     #[serde(rename = "seguimiento", alias = "tracking")]
     Tracking,
+    /// The eye orbits the anchor (point target or `target_actor`):
+    /// `eye` and `eye_end` are the orbit endpoints relative to the
+    /// anchor, interpolated in radius/azimuth/elevation by
+    /// [`camera_at`] (SAI-076; typed form: [`OrbitSpec`]).
+    /// Requires `eye_end`.
+    Orbital,
 }
 impl CameraMode {
     /// Stable name of the mode, for the report (published v1 value).
@@ -455,6 +462,7 @@ impl CameraMode {
             CameraMode::Fixed => "fija",
             CameraMode::Travelling => "travelling",
             CameraMode::Tracking => "seguimiento",
+            CameraMode::Orbital => "orbital",
         }
     }
 }
@@ -491,6 +499,212 @@ pub struct Camera {
 }
 fn default_fov() -> f32 {
     38.0
+}
+
+/// Typed orbital camera control (SAI-076): the camera orbits a
+/// declared anchor — a point target or a `target_actor` — at a
+/// declared radius, with azimuth and elevation interpolating
+/// between the start and end values along the same smoothed `u`
+/// the travelling modes use ([`smooth`]). Radius is a [`Meter`],
+/// angles are [`Radian`] (the SAI-043 typed units), never bare
+/// floats of the wrong kind. An absent `*_end` holds its start
+/// value: a fixed-angle orbit around a moving anchor, or a static
+/// offset around a frozen one.
+///
+/// Convention: right-handed, `up` is the orbit axis (the camera's
+/// declared `up`, world Y by default). Azimuth 0 looks along the
+/// projection of world `+Z` on the plane perpendicular to `up`
+/// (world `+X` when `up` is parallel to `Z`); azimuth grows toward
+/// `up × d0`. Elevation is the angle above that plane, bounded to
+/// ±85° so the gaze is never parallel to `up` and the stable-up
+/// reserve of [`ResolvedCamera::new`] is never needed on an orbit.
+/// Azimuth span is bounded to one full turn per shot; the typed
+/// form may declare `azimuth_end = azimuth + 2π` for it, while the
+/// endpoint-derived form ([`OrbitSpec::from_endpoints`], used by
+/// [`camera_at`] in [`CameraMode::Orbital`]) takes the shortest way.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OrbitSpec {
+    /// Distance from the anchor, in meters (`0 < radius <= 1000`).
+    pub radius: Meter,
+    /// Final radius; absent holds `radius`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_end: Option<Meter>,
+    /// Start azimuth around `up`, in radians (any finite value;
+    /// sin/cos make it periodic and deterministic).
+    pub azimuth: Radian,
+    /// Final azimuth; absent holds `azimuth`. The span
+    /// `|azimuth_end - azimuth|` may not exceed one full turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub azimuth_end: Option<Radian>,
+    /// Start elevation above the plane perpendicular to `up`, in
+    /// radians, within ±85°.
+    pub elevation: Radian,
+    /// Final elevation; absent holds `elevation`. Same bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevation_end: Option<Radian>,
+}
+impl OrbitSpec {
+    /// Largest admitted orbit radius, in meters.
+    pub const MAX_RADIUS_METERS: f32 = 1000.0;
+    /// Largest admitted |elevation|: 85°, the stable-up bound.
+    pub const MAX_ELEVATION: Radian = Radian(1.483_529_9);
+
+    /// A static orbit: constant radius, azimuth and elevation.
+    pub fn new(radius: Meter, azimuth: Radian, elevation: Radian) -> Self {
+        Self {
+            radius,
+            radius_end: None,
+            azimuth,
+            azimuth_end: None,
+            elevation,
+            elevation_end: None,
+        }
+    }
+
+    /// Validates the typed bounds (finite, radius in `(0, 1000]`,
+    /// elevation within ±85°, azimuth span within one turn) with
+    /// the datum path. [`INVALID_DIMENSION`] on failure.
+    pub fn validate(&self, path: &str) -> Result<(), SceneError> {
+        let bad = |message: &str, datum: &str| {
+            SceneError::with_path(INVALID_DIMENSION, message, format!("{path}.{datum}"))
+        };
+        let check_radius = |radius: Meter, datum: &str| -> Result<(), SceneError> {
+            if !radius.0.is_finite() || radius.0 <= 0.0 || radius.0 > Self::MAX_RADIUS_METERS {
+                Err(bad(
+                    "The orbit radius must be a finite number in (0, 1000] meters",
+                    datum,
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        check_radius(self.radius, "radius")?;
+        if let Some(end) = self.radius_end {
+            check_radius(end, "radius_end")?;
+        }
+        if !self.azimuth.is_finite() {
+            return Err(bad("The orbit azimuth must be finite", "azimuth"));
+        }
+        if let Some(end) = self.azimuth_end {
+            if !end.is_finite() {
+                return Err(bad("The orbit azimuth end must be finite", "azimuth_end"));
+            }
+            if (end.0 - self.azimuth.0).abs() > std::f32::consts::TAU {
+                return Err(bad(
+                    "The orbit azimuth span may not exceed one full turn",
+                    "azimuth_end",
+                ));
+            }
+        }
+        let check_elevation = |elevation: Radian, datum: &str| -> Result<(), SceneError> {
+            if !elevation.is_finite() || elevation.0.abs() > Self::MAX_ELEVATION.0 {
+                Err(bad(
+                    "The orbit elevation must be finite and within \u{00b1}85\u{00b0}",
+                    datum,
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        check_elevation(self.elevation, "elevation")?;
+        if let Some(end) = self.elevation_end {
+            check_elevation(end, "elevation_end")?;
+        }
+        Ok(())
+    }
+
+    /// Interpolated `(radius, azimuth, elevation)` at instant `u`
+    /// in `[0, 1]`, with the travelling modes' smoothing; exact at
+    /// both ends. Pure function of `u`: random access is safe.
+    fn params_at(&self, u: f32) -> (f32, f32, f32) {
+        let s = smooth(u);
+        let lerp = |from: f32, to: Option<f32>| from + (to.unwrap_or(from) - from) * s;
+        (
+            lerp(self.radius.0, self.radius_end.map(|m| m.0)),
+            lerp(self.azimuth.0, self.azimuth_end.map(|a| a.0)),
+            lerp(self.elevation.0, self.elevation_end.map(|e| e.0)),
+        )
+    }
+
+    /// Eye position at instant `u` of the orbit around `anchor`,
+    /// under the camera's declared up axis (`None` = world Y, the
+    /// same default as [`ResolvedCamera::new`]). Deterministic and
+    /// bounded by [`OrbitSpec::validate`]; the caller still applies
+    /// the usual inside-solid and degenerate checks ([`camera_at_orbit`]).
+    pub fn eye_at(
+        &self,
+        anchor: Vec3,
+        up_declared: Option<Vec3>,
+        u: f32,
+    ) -> Result<Vec3, SceneError> {
+        if !u.is_finite() || !(0.0..=1.0).contains(&u) {
+            return Err(SceneError::without_path(
+                INVALID_ARGUMENT,
+                "The camera instant goes from 0 to 1",
+            ));
+        }
+        self.validate("camera.orbit")?;
+        let (up, d0, d1) = orbit_basis(up_declared);
+        let (radius, azimuth, elevation) = self.params_at(u);
+        let horizontal = d0 * azimuth.cos() + d1 * azimuth.sin();
+        let direction = horizontal * elevation.cos() + up * elevation.sin();
+        Ok(anchor + direction * radius)
+    }
+
+    /// Derives the typed spec from absolute `eye`/`eye_end`
+    /// endpoints around `anchor` — the [`CameraMode::Orbital`]
+    /// reading: each endpoint becomes radius/azimuth/elevation
+    /// relative to the anchor, azimuth taking the shortest span.
+    /// Endpoint elevations beyond ±85° or radii outside `(0, 1000]`
+    /// are rejected with the endpoint's own path (`camera.eye` /
+    /// `camera.eye_end`), never silently clamped.
+    pub fn from_endpoints(
+        eye: Vec3,
+        eye_end: Vec3,
+        anchor: Vec3,
+        up_declared: Option<Vec3>,
+    ) -> Result<Self, SceneError> {
+        let (up, d0, d1) = orbit_basis(up_declared);
+        let angles = |point: Vec3, path: &str| -> Result<(Meter, Radian, Radian), SceneError> {
+            let offset = point - anchor;
+            let radius = offset.length();
+            if !offset.is_finite()
+                || radius.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
+                || radius > Self::MAX_RADIUS_METERS
+            {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "The orbit endpoint must be a finite distance in (0, 1000] meters from the anchor",
+                    path,
+                ));
+            }
+            let direction = offset / radius;
+            let elevation = direction.dot(up).clamp(-1.0, 1.0).asin();
+            if elevation.abs() > Self::MAX_ELEVATION.0 {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "The orbit endpoint elevation exceeds \u{00b1}85\u{00b0}: the stable-up bound",
+                    path,
+                ));
+            }
+            let azimuth = direction.dot(d1).atan2(direction.dot(d0));
+            Ok((Meter(radius), Radian(azimuth), Radian(elevation)))
+        };
+        let (radius, azimuth, elevation) = angles(eye, "camera.eye")?;
+        let (radius_end, azimuth_end_raw, elevation_end) = angles(eye_end, "camera.eye_end")?;
+        let delta = (azimuth_end_raw.0 - azimuth.0 + std::f32::consts::PI)
+            .rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        Ok(Self {
+            radius,
+            radius_end: Some(radius_end),
+            azimuth,
+            azimuth_end: Some(Radian(azimuth.0 + delta)),
+            elevation,
+            elevation_end: Some(elevation_end),
+        })
+    }
 }
 
 /// Editable scene of modules and their beacons.
@@ -610,6 +824,15 @@ impl Assembly {
                     return Err(SceneError::with_path(
                         INVALID_DIMENSION,
                         "Travelling needs a final end in eye_end",
+                        "camera.eye_end",
+                    ));
+                }
+            }
+            CameraMode::Orbital => {
+                if self.camera.eye_end.is_none() {
+                    return Err(SceneError::with_path(
+                        INVALID_DIMENSION,
+                        "Orbital needs a final end in eye_end (the orbit's end endpoint around the anchor)",
                         "camera.eye_end",
                     ));
                 }
@@ -1238,6 +1461,39 @@ impl ResolvedCamera {
     }
 }
 
+/// Orthonormal orbit basis `(up, d0, d1)` (SAI-076): `up` is the
+/// declared vertical (world Y if none usable), `d0` the projection
+/// of world `+Z` perpendicular to `up` (`+X` when `up` is parallel
+/// to `Z`), and `d1 = up × d0`. Pure and deterministic, so every
+/// orbit frame agrees on where azimuth zero points.
+fn orbit_basis(up_declared: Option<Vec3>) -> (Vec3, Vec3, Vec3) {
+    let up = up_declared
+        .filter(|u| u.is_finite() && u.length_squared() >= 1.0e-12)
+        .map_or(Vec3::Y, |u| u.normalize());
+    let projected = |axis: Vec3| axis - up * axis.dot(up);
+    let mut d0 = projected(Vec3::Z);
+    if d0.length_squared() < 1.0e-9 {
+        d0 = projected(Vec3::X);
+    }
+    let d0 = d0.normalize();
+    let d1 = up.cross(d0);
+    (up, d0, d1)
+}
+
+/// Signed side of an eye relative to a declared axis line (SAI-076):
+/// the sign of `dot(axis_dir × (eye − line_point), up)`. The seam
+/// with the axis-of-action discipline: an orbit resolver never
+/// rejects crossing the axis silently — callers compare
+/// `axis_side` across a cut (a sign change means the camera crossed
+/// to the other side) and hand the pair to the existing cut
+/// assessment (`planner::assess_cut`, the film continuity rule),
+/// which judges whether the crossing is declared or a conflict.
+/// Zero means the eye is on the axis line itself.
+pub fn axis_side(eye: Vec3, line_point: Vec3, line_dir: Vec3, up: Vec3) -> f32 {
+    let up = up.normalize_or_zero();
+    line_dir.cross(eye - line_point).dot(up)
+}
+
 /// Horizontal axis of the base and used vertical, or `None` if no axis serves.
 ///
 /// Documented order: declared vertical (world Y axis if none declared),
@@ -1305,6 +1561,65 @@ pub fn camera_inside_solid(eye: Vec3, resolved: &[Resolved]) -> Option<String> {
         .map(|r| r.id.clone())
 }
 
+/// Orbital rehearsal camera at instant `u` (SAI-076).
+///
+/// Composes with the existing rig surface: the anchor is the base
+/// camera's target (point `target`, or the `target_actor` resolved
+/// at this instant — a frozen actor fixture holds it still while
+/// the camera moves, a moving actor carries the orbit with it),
+/// `fov_deg` and `up` come from the base camera, and the result
+/// passes the same inside-solid and [`ResolvedCamera::new`] checks
+/// as [`camera_at`]. The base camera's `eye`/`eye_end`/`mode` do
+/// not participate: the typed [`OrbitSpec`] rules. In
+/// [`CameraMode::Orbital`] documents, [`camera_at`] derives that
+/// spec from `eye`/`eye_end` via [`OrbitSpec::from_endpoints`] and
+/// reaches this same resolver. Declared axis/framing constraints
+/// are not judged here — see [`axis_side`] for the seam.
+pub fn camera_at_orbit(
+    orbit: &OrbitSpec,
+    camera: &Camera,
+    resolved: &[Resolved],
+    u: f32,
+) -> Result<ResolvedCamera, SceneError> {
+    if !u.is_finite() || !(0.0..=1.0).contains(&u) {
+        return Err(SceneError::without_path(
+            INVALID_ARGUMENT,
+            "The camera instant goes from 0 to 1",
+        ));
+    }
+    orbit.validate("camera.orbit")?;
+    let target = resolve_target(camera, resolved)?;
+    let eye = orbit.eye_at(target, camera.up.map(Vec3::from_array), u)?;
+    if let Some(id) = camera_inside_solid(eye, resolved) {
+        return Err(SceneError::with_path(
+            CAMERA_INSIDE_SOLID,
+            format!("The camera is inside {id}"),
+            "camera.eye",
+        ));
+    }
+    if (target - eye).length_squared() < 1.0e-12 {
+        let ruta = if camera.target_actor.is_some() {
+            "camera.target_actor"
+        } else {
+            "camera.target"
+        };
+        return Err(SceneError::with_path(
+            INVALID_DIMENSION,
+            "The camera looks at its own viewpoint",
+            ruta,
+        ));
+    }
+    ResolvedCamera::new(&Camera {
+        eye: eye.to_array(),
+        eye_end: None,
+        target: target.to_array(),
+        target_actor: None,
+        fov_deg: camera.fov_deg,
+        up: camera.up,
+        mode: CameraMode::Fixed,
+    })
+}
+
 /// Rehearsal camera at instant `u` of its path (SAI-013).
 ///
 /// Director surface: position (`eye` and, if mode travels, `eye_end`),
@@ -1346,6 +1661,26 @@ pub fn camera_at(
                 ));
             }
             inicio
+        }
+        CameraMode::Orbital => {
+            // SAI-076: eye/eye_end are the orbit endpoints relative
+            // to the anchor resolved at this instant; deriving the
+            // spec per call keeps a moving anchor carrying the
+            // orbit while `u` stays a pure function of the instant.
+            let Some(fin) = camera.eye_end else {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "Orbital needs a final end in eye_end",
+                    "camera.eye_end",
+                ));
+            };
+            let spec = OrbitSpec::from_endpoints(
+                inicio,
+                Vec3::from_array(fin),
+                target,
+                camera.up.map(Vec3::from_array),
+            )?;
+            spec.eye_at(target, camera.up.map(Vec3::from_array), u)?
         }
         CameraMode::Travelling | CameraMode::Tracking => {
             let Some(fin) = camera.eye_end else {
@@ -3491,5 +3826,190 @@ mod tests {
         assert!((trajectory.position_at(150) - vec3(5.0, 0.0, -2.0)).length() < 1e-6);
         assert_eq!(trajectory.position_at(200), vec3(10.0, 0.0, -4.0));
         assert_eq!(trajectory.position_at(u32::MAX), vec3(10.0, 0.0, -4.0));
+    }
+
+    // ---- SAI-076: orbital camera ----
+
+    fn orbit_camera() -> Camera {
+        Camera {
+            eye: [0.0, 0.0, 0.0],
+            eye_end: None,
+            target: [0.0, 0.0, 0.0],
+            target_actor: None,
+            fov_deg: 38.0,
+            up: None,
+            mode: CameraMode::Orbital,
+        }
+    }
+
+    fn assert_vec_near(actual: Vec3, expected: Vec3) {
+        assert!(
+            (actual - expected).length() < 1.0e-5,
+            "{actual:?} != {expected:?}"
+        );
+    }
+
+    #[test]
+    fn sai076_orbit_known_answers() {
+        let anchor = Vec3::ZERO;
+        // Azimuth 0 is +Z under the default Y up, elevation 0.
+        let spec = OrbitSpec::new(Meter(2.0), Radian::ZERO, Radian::ZERO);
+        assert_vec_near(spec.eye_at(anchor, None, 0.0).unwrap(), vec3(0.0, 0.0, 2.0));
+        assert_vec_near(spec.eye_at(anchor, None, 1.0).unwrap(), vec3(0.0, 0.0, 2.0));
+        // A quarter turn to azimuth 90° passes +X at u=1 and 45° at
+        // the smoothed midpoint u=0.5.
+        let mut quarter = spec;
+        quarter.azimuth_end = Some(Radian::from_degrees(90.0));
+        assert_vec_near(
+            quarter.eye_at(anchor, None, 1.0).unwrap(),
+            vec3(2.0, 0.0, 0.0),
+        );
+        let mid = quarter.eye_at(anchor, None, 0.5).unwrap();
+        assert_vec_near(
+            mid,
+            vec3(std::f32::consts::SQRT_2, 0.0, std::f32::consts::SQRT_2),
+        );
+        // Deterministic: the same instant resolves bit-equal.
+        assert_eq!(quarter.eye_at(anchor, None, 0.5).unwrap(), mid);
+        // Elevation 30° at the end lifts the eye onto the cone.
+        let mut rising = spec;
+        rising.elevation_end = Some(Radian::from_degrees(30.0));
+        assert_vec_near(
+            rising.eye_at(anchor, None, 1.0).unwrap(),
+            vec3(0.0, 1.0, 3.0f32.sqrt()),
+        );
+        // Radius end stretches the orbit.
+        let mut stretching = spec;
+        stretching.radius_end = Some(Meter(4.0));
+        assert_vec_near(
+            stretching.eye_at(anchor, None, 1.0).unwrap(),
+            vec3(0.0, 0.0, 4.0),
+        );
+        // The resolved camera keeps the declared up stable: at
+        // azimuth 90° the gaze is -X and the up axis stays +Y (no
+        // reserve needed inside the elevation bound).
+        let resolved = camera_at_orbit(&quarter, &orbit_camera(), &[], 1.0).unwrap();
+        assert_vec_near(resolved.eye, vec3(2.0, 0.0, 0.0));
+        assert_vec_near(resolved.forward, vec3(-1.0, 0.0, 0.0));
+        assert_vec_near(resolved.up, Vec3::Y);
+        assert_eq!(resolved.vertical.name(), "declarada");
+    }
+
+    #[test]
+    fn sai076_orbit_bounds_rejected() {
+        let cases = [
+            OrbitSpec::new(Meter(0.0), Radian::ZERO, Radian::ZERO),
+            OrbitSpec::new(Meter(1001.0), Radian::ZERO, Radian::ZERO),
+            OrbitSpec::new(Meter(f32::NAN), Radian::ZERO, Radian::ZERO),
+            OrbitSpec::new(Meter(2.0), Radian::ZERO, Radian::from_degrees(90.0)),
+            OrbitSpec {
+                radius: Meter(2.0),
+                radius_end: None,
+                azimuth: Radian::ZERO,
+                azimuth_end: Some(Radian(std::f32::consts::TAU * 2.0)),
+                elevation: Radian::ZERO,
+                elevation_end: None,
+            },
+        ];
+        for spec in cases {
+            let err = spec.validate("camera.orbit").unwrap_err();
+            assert_eq!(err.code, INVALID_DIMENSION, "{err:?}");
+            assert!(
+                err.path.as_deref().unwrap().starts_with("camera.orbit."),
+                "{err:?}"
+            );
+        }
+        let ok = OrbitSpec::new(Meter(1000.0), Radian::ZERO, Radian::from_degrees(84.0));
+        ok.validate("camera.orbit").unwrap();
+        let err = ok.eye_at(Vec3::ZERO, None, 1.5).unwrap_err();
+        assert_eq!(err.code, INVALID_ARGUMENT);
+    }
+
+    #[test]
+    fn sai076_orbit_frozen_actor_moving_camera_fixture() {
+        let e = scene();
+        let resolved = resolve(&e);
+        let anchor = resuelta(&resolved, "M2").world;
+        let mut camera = orbit_camera();
+        camera.target_actor = Some("M2".into());
+        let mut spec = OrbitSpec::new(Meter(9.5), Radian::ZERO, Radian::ZERO);
+        spec.azimuth_end = Some(Radian::from_degrees(180.0));
+        for u in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let cam = camera_at_orbit(&spec, &camera, &resolved, u).unwrap();
+            // The actor never moved; only the camera did.
+            assert_vec_near(resuelta(&resolved, "M2").world, anchor);
+            assert!(((cam.eye - anchor).length() - 9.5).abs() < 1.0e-5, "u={u}");
+        }
+        let first = camera_at_orbit(&spec, &camera, &resolved, 0.0).unwrap();
+        assert_vec_near(first.eye, anchor + vec3(0.0, 0.0, 9.5));
+        let last = camera_at_orbit(&spec, &camera, &resolved, 1.0).unwrap();
+        assert_vec_near(last.eye, anchor + vec3(0.0, 0.0, -9.5));
+        assert!((first.eye - last.eye).length() > 9.0);
+    }
+
+    #[test]
+    fn sai076_orbit_mode_derives_from_endpoints() {
+        let mut camera = orbit_camera();
+        camera.eye = [0.0, 0.0, 2.0];
+        camera.eye_end = Some([2.0, 0.0, 0.0]);
+        assert_vec_near(
+            camera_at(&camera, &[], 0.0).unwrap().eye,
+            vec3(0.0, 0.0, 2.0),
+        );
+        assert_vec_near(
+            camera_at(&camera, &[], 1.0).unwrap().eye,
+            vec3(2.0, 0.0, 0.0),
+        );
+        assert_vec_near(
+            camera_at(&camera, &[], 0.5).unwrap().eye,
+            vec3(std::f32::consts::SQRT_2, 0.0, std::f32::consts::SQRT_2),
+        );
+        // An endpoint beyond the stable-up elevation bound is
+        // rejected at its own path, never clamped.
+        camera.eye = [0.0, 99.0, 0.01];
+        let err = camera_at(&camera, &[], 0.0).unwrap_err();
+        assert_eq!(err.code, INVALID_DIMENSION);
+        assert_eq!(err.path.as_deref(), Some("camera.eye"));
+        // Declared mode coherence: orbital without eye_end.
+        let mut e = scene();
+        e.camera.mode = CameraMode::Orbital;
+        e.camera.eye_end = None;
+        let err = e.validate().unwrap_err();
+        assert_eq!(err.code, INVALID_DIMENSION);
+        assert_eq!(err.path.as_deref(), Some("camera.eye_end"));
+    }
+
+    #[test]
+    fn sai076_orbit_axis_crossing_is_visible_not_silent() {
+        // Axis of action along X through the anchor, world Y up.
+        let line_point = Vec3::ZERO;
+        let line_dir = Vec3::X;
+        let camera = orbit_camera();
+        let mut spec = OrbitSpec::new(Meter(2.0), Radian::ZERO, Radian::ZERO);
+        spec.azimuth_end = Some(Radian::from_degrees(180.0));
+        let before = camera_at_orbit(&spec, &camera, &[], 0.0).unwrap();
+        let after = camera_at_orbit(&spec, &camera, &[], 1.0).unwrap();
+        let side_before = axis_side(before.eye, line_point, line_dir, Vec3::Y);
+        let side_after = axis_side(after.eye, line_point, line_dir, Vec3::Y);
+        assert!(side_before < 0.0, "{side_before}");
+        assert!(side_after > 0.0, "{side_after}");
+        // The resolver itself judged nothing: both instants
+        // resolve, and the sign flip is the caller's evidence for
+        // the existing cut assessment.
+        assert_eq!(axis_side(line_point, line_point, line_dir, Vec3::Y), 0.0);
+    }
+
+    #[test]
+    fn sai076_orbit_json_surface() {
+        let camera: Camera = serde_json::from_str(
+            r#"{"eye":[0,0,2],"eye_end":[2,0,0],"target":[0,0,0],"mode":"orbital"}"#,
+        )
+        .unwrap();
+        assert_eq!(camera.mode, CameraMode::Orbital);
+        assert_eq!(camera.mode.name(), "orbital");
+        let spec: OrbitSpec =
+            serde_json::from_str(r#"{"radius":2.5,"azimuth":1.5707963,"elevation":0.5}"#).unwrap();
+        assert_eq!(spec.radius, Meter(2.5));
+        assert_eq!(spec.azimuth_end, None);
     }
 }

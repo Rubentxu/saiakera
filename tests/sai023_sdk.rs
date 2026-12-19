@@ -95,6 +95,7 @@ fn film_setup() -> Film {
                 world_origin: 0,
                 camera_end_cm: 200,
                 subjects: Vec::new(),
+                time_mapping: None,
             },
             Shot {
                 id: IDS_CAMARA[1].into(),
@@ -103,6 +104,7 @@ fn film_setup() -> Film {
                 world_origin: 30,
                 camera_end_cm: 400,
                 subjects: Vec::new(),
+                time_mapping: None,
             },
             Shot {
                 id: IDS_CAMARA[2].into(),
@@ -111,6 +113,7 @@ fn film_setup() -> Film {
                 world_origin: 90,
                 camera_end_cm: 550,
                 subjects: Vec::new(),
+                time_mapping: None,
             },
         ],
         subject: "probe".into(),

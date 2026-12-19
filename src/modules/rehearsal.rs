@@ -405,6 +405,13 @@ impl Rehearsal {
                     format!("{base}.eye_end"),
                 ));
             }
+            CameraMode::Orbital if cam.eye_end.is_none() => {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "Orbital needs an end extreme in eye_end",
+                    format!("{base}.eye_end"),
+                ));
+            }
             CameraMode::Travelling if cam.eye_end.is_none() => {
                 return Err(SceneError::with_path(
                     INVALID_DIMENSION,

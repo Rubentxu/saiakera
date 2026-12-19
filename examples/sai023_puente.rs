@@ -124,6 +124,7 @@ fn film_setup() -> Film {
             world_origin,
             camera_end_cm: puente.camera_end_cm,
             subjects: Vec::new(),
+            time_mapping: None,
         })
         .collect();
     Film {

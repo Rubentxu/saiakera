@@ -100,6 +100,18 @@ pub const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 /// Stable code: the input exceeds [`MAX_INPUT_BYTES`] and is rejected
 /// before deserializing (same vocabulary as the CLI's `input_too_large`).
 pub const INPUT_TOO_LARGE: &str = "input_too_large";
+/// The declared per-shot time mapping (SAI-076) does not meet its
+/// contract: segments must tile the shot's local frames, rates must
+/// be bounded rationals, exact world positions must stay in range,
+/// and the first segment must start at the shot's `world_origin`.
+pub const INVALID_TIME_MAPPING: &str = "invalid_time_mapping";
+/// Budget of time-mapping segments declared by one shot.
+pub const MAX_TIME_MAPPING_SEGMENTS: usize = 128;
+/// Budget of a time-rate denominator (world frames per montage frame).
+pub const MAX_TIME_RATE_DENOMINATOR: u32 = 10_000;
+/// Largest admitted |rate| of a time mapping, world frames per
+/// montage frame: 8x fast-motion is the ceiling, zero is freeze.
+pub const MAX_TIME_RATE_MAGNITUDE: i64 = 8;
 
 fn default_subject() -> ActorId {
     ActorId::from(PROBE_SUBJECT)
@@ -341,6 +353,477 @@ frame_newtype!(
     LocalFrame,
     "Frame inside the shot (local clock): 0 at the shot's first frame and `len - 1` at the last; it is what moves that shot's camera."
 );
+
+/// Exact rational time rate of a mapping segment, in world frames
+/// per montage frame (SAI-076).
+///
+/// The sign carries the direction of reading: `1`, `1/4` (slow) and
+/// `4` (fast) read stored world movement forward, `0` freezes it and
+/// a negative rate reads it backwards. Reverse reading never
+/// re-integrates anything: it only addresses stored world samples in
+/// descending order, so random access stays a pure function of time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TimeRate {
+    /// Signed numerator of the rate (world frames).
+    pub numerator: i64,
+    /// Denominator of the rate (montage frames), never zero.
+    pub denominator: u32,
+}
+impl TimeRate {
+    /// Normal reading: one world frame per montage frame.
+    pub const IDENTITY: Self = Self {
+        numerator: 1,
+        denominator: 1,
+    };
+    /// Frozen reading: the world position does not advance.
+    pub const ZERO: Self = Self {
+        numerator: 0,
+        denominator: 1,
+    };
+    /// The rate as an exact `(numerator, denominator)` pair.
+    pub fn parts(self) -> (i128, i128) {
+        (i128::from(self.numerator), i128::from(self.denominator))
+    }
+}
+
+/// How an exact world position becomes the sampled world frame a
+/// montage frame shows (SAI-076). The mapping declares it; nothing
+/// samples implicitly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Interpolation {
+    /// The stored frame containing the exact position: `floor`.
+    #[default]
+    Hold,
+    /// The nearest stored frame: `floor(exact + 1/2)` (halves up).
+    Nearest,
+    /// The exact fractional position is kept and handed to whoever
+    /// reads stored movement (linear interpolation between stored
+    /// samples); the sampled frame itself is the `Hold` frame.
+    Linear,
+}
+
+/// One constant-rate segment of a shot's time mapping (SAI-076).
+///
+/// Segment bounds are *local* frames of the shot (`0` at its first
+/// montage frame), never montage frames: the mapping is declared
+/// inside the shot, and only the shot's conversion to the montage
+/// clock may speak of montage positions. The exact world position
+/// at local frame `L` of the segment is
+/// `world_at_start + (L - local_start) * rate`, kept as an exact
+/// rational so slow motion at a rational frame rate never passes
+/// through a float.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TimeSegment {
+    /// First local frame of the segment (included).
+    pub local_start: u32,
+    /// First local frame after the segment (excluded).
+    pub local_end: u32,
+    /// World frames read per montage frame, signed.
+    pub rate: TimeRate,
+    /// Exact world frame at `local_start`. The first segment of a
+    /// shot must declare the shot's `world_origin`: the origin stays
+    /// the single offset authority a mapping generalizes.
+    pub world_at_start: i64,
+}
+
+/// Per-shot mapping between montage (local) time and world time
+/// (SAI-076): rate, offset and freeze/slow/reverse/repeat segments
+/// over the shot's local frames, with explicit interpolation and
+/// range semantics. No second timeline is created: montage frames
+/// still tile the assembly and world frames still name instants of
+/// the one world clock; the mapping only says which world position
+/// each local frame reads.
+///
+/// Range semantics: no clamping, no extrapolation. A local frame
+/// outside the tiled segments, or an exact position outside
+/// `[0, u32::MAX]`, resolves to `None`; a *validated* film therefore
+/// resolves every frame of the shot. Within a segment the rate is
+/// constant, hence monotonic (non-decreasing, frozen, or
+/// non-increasing when reversed); across segments the position may
+/// jump, repeat an earlier world interval or go backwards, and
+/// every such boundary is classified by
+/// [`ShotTimeMapping::discontinuities`] instead of being rejected.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShotTimeMapping {
+    /// How exact positions become sampled world frames.
+    #[serde(default)]
+    pub interpolation: Interpolation,
+    /// Segments tiling `[0, frame_count)` of the shot, in order.
+    pub segments: Vec<TimeSegment>,
+}
+
+/// Exact world position in frame units, as a reduced fraction
+/// `numerator / denominator` (SAI-076). With a `Linear` mapping this
+/// is the position a reader of stored movement interpolates at;
+/// with `Hold`/`Nearest` only its sampled frame is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ExactWorldPosition {
+    /// Signed numerator in world frames.
+    pub numerator: i128,
+    /// Positive denominator (montage-frame units of the rate).
+    pub denominator: u32,
+}
+impl ExactWorldPosition {
+    /// The exact position of an integer world frame.
+    pub fn from_world(frame: WorldFrame) -> Self {
+        Self {
+            numerator: i128::from(frame.get()),
+            denominator: 1,
+        }
+    }
+    /// Value in world frames as a float, for surfaces that consume
+    /// positions geometrically; never to decide ranges.
+    pub fn to_f64(self) -> f64 {
+        self.numerator as f64 / f64::from(self.denominator.max(1))
+    }
+    /// Sampled world frame under `interpolation`, if the position
+    /// is inside `[0, u32::MAX]`: `Hold`/`Linear` floor it,
+    /// `Nearest` rounds halves up. Never clamps.
+    pub fn sampled(self, interpolation: Interpolation) -> Option<WorldFrame> {
+        if self.numerator < 0 {
+            return None;
+        }
+        let den = i128::from(self.denominator.max(1));
+        let frame = match interpolation {
+            Interpolation::Hold | Interpolation::Linear => floor_div(self.numerator, den),
+            Interpolation::Nearest => floor_div(2 * self.numerator + den, 2 * den),
+        };
+        u32::try_from(frame).ok().map(WorldFrame)
+    }
+}
+
+fn floor_div(a: i128, b: i128) -> i128 {
+    let q = a / b;
+    if a % b != 0 && (a < 0) != (b < 0) {
+        q - 1
+    } else {
+        q
+    }
+}
+
+fn ceil_div(a: i128, b: i128) -> i128 {
+    // b > 0 at every call site.
+    -floor_div(-a, b)
+}
+
+fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
+    a = a.abs();
+    b = b.abs();
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    if a == 0 { 1 } else { a }
+}
+
+/// Why a segment boundary is not a plain continuation (SAI-076).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MappingDiscontinuityKind {
+    /// The segment re-reads a world interval an earlier segment of
+    /// the same shot already read (takes precedence over jumps).
+    Repeat,
+    /// The segment starts ahead of where the previous one ended.
+    ForwardJump,
+    /// The segment starts behind where the previous one ended,
+    /// without overlapping any earlier interval.
+    BackwardJump,
+}
+
+/// A classified discontinuity at a segment boundary (SAI-076,
+/// acceptance 3): declared by the segment's own `world_at_start`,
+/// reported in the manifest, never an automatic error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct MappingDiscontinuity {
+    /// Local frame where the discontinuous segment starts.
+    pub local_frame: u32,
+    /// Classification of the boundary.
+    pub kind: MappingDiscontinuityKind,
+    /// Exact world position the previous segment ended at
+    /// (its `local_end`, exclusive sentinel).
+    pub from_world: ExactWorldPosition,
+    /// Exact world position the new segment starts at.
+    pub to_world: ExactWorldPosition,
+}
+
+impl ShotTimeMapping {
+    /// Segment containing a local frame, if any.
+    fn segment_at(&self, local: LocalFrame) -> Option<&TimeSegment> {
+        self.segments
+            .iter()
+            .find(|s| local.get() >= s.local_start && local.get() < s.local_end)
+    }
+
+    /// Exact world position read at a local frame: the segment's
+    /// constant-rate integration from its declared start. `None`
+    /// outside every segment (no extrapolation); for an unvalidated
+    /// mapping the exact position may still be negative, which is
+    /// reported as such here and refused only when sampled.
+    pub fn exact_at(&self, local: LocalFrame) -> Option<ExactWorldPosition> {
+        let segment = self.segment_at(local)?;
+        let (p, q) = segment.rate.parts();
+        let num = i128::from(segment.world_at_start) * q
+            + i128::from(local.get() - segment.local_start) * p;
+        let den = u32::try_from(q).unwrap_or(u32::MAX);
+        let g = gcd_i128(num, i128::from(den));
+        Some(ExactWorldPosition {
+            numerator: num / g,
+            denominator: (i128::from(den) / g) as u32,
+        })
+    }
+
+    /// World frame a local frame shows: the exact position sampled
+    /// under the declared interpolation. `None` outside the shot or
+    /// outside the world range; never clamps.
+    pub fn sampled_at(&self, local: LocalFrame) -> Option<WorldFrame> {
+        self.exact_at(local)?.sampled(self.interpolation)
+    }
+
+    /// First local frame (in montage order) whose sampled world
+    /// frame is `world`, if any: the inverse reading. Freeze and
+    /// slow motion are many-to-one, so the inverse is defined as
+    /// the earliest occurrence; a world frame skipped by a jump or
+    /// by sampling resolves to `None`, never to a neighbour.
+    pub fn local_of_world(&self, world: WorldFrame) -> Option<LocalFrame> {
+        for segment in &self.segments {
+            if let Some(local) = segment_local_of_world(segment, self.interpolation, world) {
+                return Some(local);
+            }
+        }
+        None
+    }
+
+    /// Sampled world interval `[min, max + 1)` the mapping reads:
+    /// extremes of a constant-rate segment are at its ends, so two
+    /// samples per segment decide it. For the identity mapping this
+    /// is exactly the legacy `[world_origin, world_origin + len)`.
+    pub fn world_interval(&self) -> Option<FrameInterval> {
+        let mut lo: Option<u32> = None;
+        let mut hi: Option<u32> = None;
+        for segment in &self.segments {
+            for local in [segment.local_start, segment.local_end.saturating_sub(1)] {
+                if segment.local_start >= segment.local_end || local < segment.local_start {
+                    continue;
+                }
+                let Some(frame) = self.sampled_at(LocalFrame(local)) else {
+                    continue;
+                };
+                lo = Some(lo.map_or(frame.get(), |v: u32| v.min(frame.get())));
+                hi = Some(hi.map_or(frame.get(), |v: u32| v.max(frame.get())));
+            }
+        }
+        let (lo, hi) = (lo?, hi?);
+        Some(FrameInterval {
+            start: lo,
+            end: hi.saturating_add(1),
+        })
+    }
+
+    /// Classified boundaries between consecutive segments (the
+    /// continuous ones are omitted): a boundary is a `Repeat` when
+    /// the new segment's exact world interval overlaps any earlier
+    /// segment's, else a forward/backward jump against the previous
+    /// segment's end position.
+    pub fn discontinuities(&self) -> Vec<MappingDiscontinuity> {
+        let mut result = Vec::new();
+        let mut earlier: Vec<(ExactWorldPosition, ExactWorldPosition)> = Vec::new();
+        for (index, segment) in self.segments.iter().enumerate() {
+            let (p, q) = segment.rate.parts();
+            let start = ExactWorldPosition {
+                numerator: i128::from(segment.world_at_start),
+                denominator: 1,
+            };
+            let end_num = i128::from(segment.world_at_start) * q
+                + i128::from(segment.local_end - segment.local_start) * p;
+            let end = ExactWorldPosition {
+                numerator: end_num,
+                denominator: u32::try_from(q).unwrap_or(u32::MAX),
+            };
+            let (lo, hi) = if end_num < start.numerator * q {
+                (end, start)
+            } else {
+                (start, end)
+            };
+            if index > 0 {
+                let previous = &self.segments[index - 1];
+                let (pp, pq) = previous.rate.parts();
+                let prev_end = ExactWorldPosition {
+                    numerator: i128::from(previous.world_at_start) * pq
+                        + i128::from(previous.local_end - previous.local_start) * pp,
+                    denominator: u32::try_from(pq).unwrap_or(u32::MAX),
+                };
+                // Read sets are half-open [lo, hi) over exact positions
+                // (the `end` sentinel belongs to the next segment), with
+                // a zero-rate segment reading the single point lo == hi.
+                let cmp_exact = |a: ExactWorldPosition, b: ExactWorldPosition| {
+                    (a.numerator * i128::from(b.denominator))
+                        .cmp(&(b.numerator * i128::from(a.denominator)))
+                };
+                let repeats = earlier.iter().any(|&(elo, ehi)| {
+                    use std::cmp::Ordering::{Equal, Less};
+                    let a_point = cmp_exact(lo, hi) == Equal;
+                    let b_point = cmp_exact(elo, ehi) == Equal;
+                    if a_point && b_point {
+                        cmp_exact(lo, elo) == Equal
+                    } else if a_point {
+                        cmp_exact(lo, elo) != Less && cmp_exact(lo, ehi) == Less
+                    } else if b_point {
+                        cmp_exact(elo, lo) != Less && cmp_exact(elo, hi) == Less
+                    } else {
+                        cmp_exact(lo, ehi) == Less && cmp_exact(elo, hi) == Less
+                    }
+                });
+                // A position-continuous boundary is no discontinuity,
+                // even when the next segment re-reads earlier world
+                // (a freeze releasing into motion, a reverse reading
+                // back over just-read frames): only a boundary that
+                // jumps in position can be a repeat or a jump.
+                let continuous =
+                    start.numerator * i128::from(prev_end.denominator) == prev_end.numerator;
+                let kind = if continuous {
+                    None
+                } else if repeats {
+                    Some(MappingDiscontinuityKind::Repeat)
+                } else if start.numerator * i128::from(prev_end.denominator) > prev_end.numerator {
+                    Some(MappingDiscontinuityKind::ForwardJump)
+                } else if start.numerator * i128::from(prev_end.denominator) < prev_end.numerator {
+                    Some(MappingDiscontinuityKind::BackwardJump)
+                } else {
+                    None
+                };
+                if let Some(kind) = kind {
+                    result.push(MappingDiscontinuity {
+                        local_frame: segment.local_start,
+                        kind,
+                        from_world: prev_end,
+                        to_world: start,
+                    });
+                }
+            }
+            earlier.push((lo, hi));
+        }
+        result
+    }
+
+    /// Validates the mapping for a shot of `frame_count` frames
+    /// whose single offset authority is `world_origin` (SAI-076):
+    /// segments tile `[0, frame_count)`, rates are bounded
+    /// rationals, every exact endpoint (starts and exclusive ends,
+    /// which bound each constant-rate segment) stays inside
+    /// `[0, u32::MAX]`, and the first segment starts at the origin.
+    /// Failures carry [`INVALID_TIME_MAPPING`] with the shot path.
+    pub fn validate(
+        &self,
+        frame_count: u32,
+        world_origin: u32,
+        path: &str,
+    ) -> Result<(), FilmError> {
+        let fail =
+            |detail: String| FilmError::new(INVALID_TIME_MAPPING, format!("{path}: {detail}"));
+        if self.segments.is_empty() || self.segments.len() > MAX_TIME_MAPPING_SEGMENTS {
+            return Err(fail(format!(
+                "a shot declares between 1 and {MAX_TIME_MAPPING_SEGMENTS} time-mapping segments"
+            )));
+        }
+        let mut expected = 0u32;
+        for (index, segment) in self.segments.iter().enumerate() {
+            let seg_path = format!("{path}.segments[{index}]");
+            if segment.local_start != expected || segment.local_end <= segment.local_start {
+                return Err(fail(format!(
+                    "{seg_path}: segments must tile the shot's local frames [0, {frame_count}) without gaps or overlaps (expected start {expected}, got [{}, {}))",
+                    segment.local_start, segment.local_end
+                )));
+            }
+            expected = segment.local_end;
+            let rate = segment.rate;
+            if rate.denominator == 0 || rate.denominator > MAX_TIME_RATE_DENOMINATOR {
+                return Err(fail(format!(
+                    "{seg_path}.rate.denominator: {} is outside 1..={MAX_TIME_RATE_DENOMINATOR}",
+                    rate.denominator
+                )));
+            }
+            if rate.numerator.abs() > MAX_TIME_RATE_MAGNITUDE * i64::from(rate.denominator) {
+                return Err(fail(format!(
+                    "{seg_path}.rate: {} / {} exceeds the |rate| <= {MAX_TIME_RATE_MAGNITUDE} bound",
+                    rate.numerator, rate.denominator
+                )));
+            }
+            let max_world = i128::from(u32::MAX);
+            if !(0..=max_world).contains(&i128::from(segment.world_at_start)) {
+                return Err(fail(format!(
+                    "{seg_path}.world_at_start: {} is outside the world clock range",
+                    segment.world_at_start
+                )));
+            }
+            let (p, q) = rate.parts();
+            let end_num = i128::from(segment.world_at_start) * q
+                + i128::from(segment.local_end - segment.local_start) * p;
+            if end_num < 0 || end_num > max_world * q {
+                return Err(fail(format!(
+                    "{seg_path}: the segment's exact world range leaves [0, {}] (reverse reading never clamps)",
+                    u32::MAX
+                )));
+            }
+        }
+        if expected != frame_count {
+            return Err(fail(format!(
+                "segments end at local frame {expected}, but the shot has {frame_count} frames"
+            )));
+        }
+        if i128::from(self.segments[0].world_at_start) != i128::from(world_origin) {
+            return Err(fail(format!(
+                "the first segment starts at world {}, but the shot's world_origin is {world_origin}: the origin is the single offset authority the mapping generalizes",
+                self.segments[0].world_at_start
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Smallest local frame of `segment` sampling to `world`, solved on
+/// the exact rational position (no scan): sampling `world` means
+/// the segment numerator `C + k*p` (over the rate denominator `q`)
+/// lies in `[A, B)`, with `A`/`B` per interpolation.
+fn segment_local_of_world(
+    segment: &TimeSegment,
+    interpolation: Interpolation,
+    world: WorldFrame,
+) -> Option<LocalFrame> {
+    let (p, q) = segment.rate.parts();
+    let y = i128::from(world.get());
+    let (a, b) = match interpolation {
+        Interpolation::Hold | Interpolation::Linear => (y * q, (y + 1) * q),
+        Interpolation::Nearest => (ceil_div((2 * y - 1) * q, 2), ceil_div((2 * y + 1) * q, 2)),
+    };
+    let c = i128::from(segment.world_at_start) * q;
+    let k: i128 = if p == 0 {
+        if a <= c && c < b {
+            0
+        } else {
+            return None;
+        }
+    } else if p > 0 {
+        ceil_div(a - c, p).max(0)
+    } else {
+        // Numerator decreases: first k that drops below B.
+        ceil_div(c - (b - 1), -p).max(0)
+    };
+    let num = c + k * p;
+    let local = i128::from(segment.local_start) + k;
+    if num < a
+        || num >= b
+        || local < i128::from(segment.local_start)
+        || local >= i128::from(segment.local_end)
+    {
+        return None;
+    }
+    u32::try_from(local).ok().map(LocalFrame)
+}
 
 /// Half-open interval `[start, end)` of frames on a clock: `end` is the first
 /// frame outside the interval, as in `Shot.start`/`Shot.end` and in `FilmRules` windows.
@@ -661,6 +1144,12 @@ pub struct Shot {
     /// omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subjects: Vec<SubjectDeclaration>,
+    /// Optional per-shot time mapping (SAI-076) generalizing
+    /// `world_origin`: which world position each local frame reads
+    /// (normal, slow, freeze, reverse, repeat). Absent, the shot
+    /// reads the legacy identity `world_origin + local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_mapping: Option<ShotTimeMapping>,
 }
 
 impl Shot {
@@ -677,13 +1166,48 @@ impl Shot {
         }
     }
 
-    /// Interval of the shot on the world clock, `[world_origin, world_origin + frame_count)`.
-    /// `[world_origin, world_origin + frame_count)`.
+    /// Interval of the shot on the world clock.
+    ///
+    /// Without a time mapping this is the legacy
+    /// `[world_origin, world_origin + frame_count)`. With one, it is
+    /// the sampled interval `[min, max + 1)` the mapping actually
+    /// reads (a reverse segment contributes its descending range;
+    /// for the identity mapping both readings coincide exactly).
     pub fn world_interval(&self) -> FrameInterval {
+        if let Some(mapping) = &self.time_mapping
+            && let Some(interval) = mapping.world_interval()
+        {
+            return interval;
+        }
         FrameInterval {
             start: self.world_origin,
             end: self.world_origin.saturating_add(self.frame_count()),
         }
+    }
+
+    /// The shot's declared time mapping, if any (SAI-076).
+    pub fn time_mapping(&self) -> Option<&ShotTimeMapping> {
+        self.time_mapping.as_ref()
+    }
+
+    /// Exact world position a local frame reads: under a mapping,
+    /// its exact rational position (the `Linear` reading surface);
+    /// without one, the legacy integer `world_origin + local`.
+    /// `None` outside the shot; never clamps.
+    pub fn exact_world_of_local(&self, local: LocalFrame) -> Option<ExactWorldPosition> {
+        if let Some(mapping) = &self.time_mapping {
+            return mapping.exact_at(local);
+        }
+        self.world_of_local(local)
+            .map(ExactWorldPosition::from_world)
+    }
+
+    /// Classified discontinuities of the shot's time mapping
+    /// (SAI-076): empty without a mapping.
+    pub fn mapping_discontinuities(&self) -> Vec<MappingDiscontinuity> {
+        self.time_mapping
+            .as_ref()
+            .map_or_else(Vec::new, ShotTimeMapping::discontinuities)
     }
 
     /// Whether an assembly frame belongs to this shot.
@@ -704,14 +1228,29 @@ impl Shot {
         (local.get() < self.frame_count()).then(|| MontageFrame(self.start + local.get()))
     }
 
-    /// World frame of a local frame of the shot, if `< frame_count`: shifts by `world_origin`.
-    /// `< frame_count`: desplaza por `world_origin`.
+    /// World frame of a local frame of the shot, if `< frame_count`.
+    ///
+    /// Without a time mapping this is the legacy shift by
+    /// `world_origin`. With one, it is the mapping's sampled world
+    /// frame (slow/freeze/reverse/repeat reading of stored world
+    /// movement). `None` outside the shot; never clamps.
     pub fn world_of_local(&self, local: LocalFrame) -> Option<WorldFrame> {
+        if let Some(mapping) = &self.time_mapping {
+            return mapping.sampled_at(local);
+        }
         (local.get() < self.frame_count()).then(|| WorldFrame(self.world_origin + local.get()))
     }
 
-    /// Local frame of a world frame falling in the shot's world interval, if it falls.
+    /// Local frame of a world frame of the shot, if it is read.
+    ///
+    /// Legacy: the shift against `world_interval`. Under a time
+    /// mapping: the earliest local frame sampling to `world` (see
+    /// [`ShotTimeMapping::local_of_world`]); world frames skipped
+    /// by a jump resolve to `None`.
     pub fn local_of_world(&self, world: WorldFrame) -> Option<LocalFrame> {
+        if let Some(mapping) = &self.time_mapping {
+            return mapping.local_of_world(world);
+        }
         self.world_interval()
             .contains(world.get())
             .then(|| LocalFrame(world.get() - self.world_origin))
@@ -829,6 +1368,14 @@ pub struct FrameQuery {
     /// With no declared rules the field is omitted, as in the SAI-001 reading.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<&'static str>,
+    /// Exact world position this frame reads under the shot's time
+    /// mapping (SAI-076): present only on mapped shots, so legacy
+    /// queries serialize exactly as before. The three clocks stay
+    /// distinct in the query itself: `montage_time` (montage),
+    /// `world_time_fraction`/`world_exact` (world) and
+    /// `local_frame` (local, scaled by the film rate for seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_exact: Option<ExactWorldPosition>,
 }
 
 /// Shot of the assembly, with its interval and world origin.
@@ -851,9 +1398,37 @@ pub struct ShotInfo {
     pub world_end: u32,
     /// Final travel of the shot's camera, in centimeters.
     pub camera_end_cm: u16,
+    /// Time-mapping manifest of the shot (SAI-076), present only
+    /// when the shot declares a mapping: the three clocks kept
+    /// distinct (montage interval, local interval, sampled world
+    /// interval) and every discontinuity classified. `world_origin`
+    /// above stays the declared anchor the mapping generalizes;
+    /// `world_end` is the sampled interval end under a mapping.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_mapping: Option<ShotMappingInfo>,
+}
+
+/// Manifest view of a shot's time mapping (SAI-076, acceptance 3):
+/// montage, local and world intervals side by side — never
+/// conflated — plus the classified discontinuities.
+#[derive(Clone, Debug, Serialize)]
+pub struct ShotMappingInfo {
+    /// Declared interpolation of the mapping.
+    pub interpolation: Interpolation,
+    /// Interval of the shot on the montage clock.
+    pub montage_interval: FrameInterval,
+    /// Interval of the shot on its local clock: `[0, frame_count)`.
+    pub local_interval: FrameInterval,
+    /// Sampled interval of world frames the mapping reads.
+    pub world_interval: Option<FrameInterval>,
+    /// Segment boundaries that are not continuations, classified
+    /// (`repeat` / `forward_jump` / `backward_jump`); a declared
+    /// discontinuity is reported, never an automatic error.
+    pub discontinuities: Vec<MappingDiscontinuity>,
 }
 impl ShotInfo {
     fn from_shot(s: &Shot, rate: FrameRate) -> Self {
+        let world_end = s.world_interval().end;
         Self {
             id: s.id.clone(),
             start: s.start,
@@ -862,8 +1437,18 @@ impl ShotInfo {
             start_time: rate.time_at(u64::from(s.start)),
             end_time: rate.time_at(u64::from(s.end)),
             world_origin: s.world_origin,
-            world_end: s.world_origin + (s.end - s.start),
+            world_end,
             camera_end_cm: s.camera_end_cm,
+            time_mapping: s.time_mapping.as_ref().map(|mapping| ShotMappingInfo {
+                interpolation: mapping.interpolation,
+                montage_interval: s.montage_interval(),
+                local_interval: FrameInterval {
+                    start: 0,
+                    end: s.frame_count(),
+                },
+                world_interval: mapping.world_interval(),
+                discontinuities: mapping.discontinuities(),
+            }),
         }
     }
 }
@@ -1245,6 +1830,29 @@ impl Film {
         self.rate().time_at(frame)
     }
 
+    /// Exact instant of an exact world position under a time
+    /// mapping (SAI-076): the position in world frames scaled by
+    /// the film rate's period, reduced, never through a float —
+    /// at `24000/1001`, exact world frame 2 is `1001/12000` s.
+    /// `None` for a negative position or a fraction the `u64`
+    /// denominator cannot budget (callers fall back to the sampled
+    /// frame's instant).
+    fn time_at_exact_world(&self, exact: ExactWorldPosition) -> Option<TimeFraction> {
+        if exact.numerator < 0 {
+            return None;
+        }
+        let rate = self.rate();
+        let num = exact.numerator * i128::from(rate.denominator);
+        let den = i128::from(exact.denominator) * i128::from(rate.numerator.max(1));
+        let g = gcd_i128(num, den);
+        let denominator = u64::try_from(den / g).ok()?;
+        let numerator = u128::try_from(num / g).ok()?;
+        Some(TimeFraction {
+            numerator,
+            denominator: denominator.max(1),
+        })
+    }
+
     /// Exact duration of the full assembly.
     pub fn duration(&self) -> TimeFraction {
         self.time_at_frame(u64::from(self.frames()))
@@ -1385,6 +1993,12 @@ impl Film {
                     error.code,
                     format!("$.shots[{index}].subjects: {}", error.message),
                 ));
+            if let Some(mapping) = &shot.time_mapping {
+                mapping.validate(
+                    shot.frame_count(),
+                    shot.world_origin,
+                    &format!("$.shots[{index}].time_mapping"),
+                )?;
             }
             if shot.start < expected {
                 return Err(FilmError::new(
@@ -1725,7 +2339,13 @@ impl Film {
             Some(rules) => self.failure_of(rules, &p, &m),
             None => None,
         };
-        let world_time_fraction = self.time_at_world_frame(u64::from(p.world().get()));
+        let world_exact = p.shot.exact_world_of_local(p.local());
+        let world_time_fraction = match world_exact {
+            Some(exact) if exact.numerator >= 0 && p.shot.time_mapping.is_some() => self
+                .time_at_exact_world(exact)
+                .unwrap_or_else(|| self.time_at_world_frame(u64::from(p.world().get()))),
+            _ => self.time_at_world_frame(u64::from(p.world().get())),
+        };
         Ok(FrameQuery {
             schema: "saiakera.film.frame.v1",
             film: self.film.clone(),
@@ -1742,6 +2362,12 @@ impl Film {
             probe: view.drone.into(),
             measurement: ShotMeasurement::from(m),
             failure,
+            world_exact: p
+                .shot
+                .time_mapping
+                .is_some()
+                .then_some(world_exact)
+                .flatten(),
         })
     }
 
@@ -2949,6 +3575,7 @@ mod tests {
             world_origin: 0,
             camera_end_cm: 200,
             subjects: Vec::new(),
+            time_mapping: None,
         }];
         continuo.validate().unwrap();
         let x60 = continuo.query(60).unwrap();
@@ -4357,5 +4984,321 @@ mod tests {
             .check_film_patch_with_ctx(&patch, "B", &[400, 550, 900], &ctx2)
             .expect_err("the check is a second part of the same operation");
         assert_eq!(err.code, OPERATION_BUDGET_EXCEEDED, "{err}");
+    }
+
+    // ---- SAI-076: time mapping over the one world clock ----
+
+    fn seg(
+        local_start: u32,
+        local_end: u32,
+        num: i64,
+        den: u32,
+        world_at_start: i64,
+    ) -> TimeSegment {
+        TimeSegment {
+            local_start,
+            local_end,
+            rate: TimeRate {
+                numerator: num,
+                denominator: den,
+            },
+            world_at_start,
+        }
+    }
+
+    fn mapping(interpolation: Interpolation, segments: Vec<TimeSegment>) -> ShotTimeMapping {
+        ShotTimeMapping {
+            interpolation,
+            segments,
+        }
+    }
+
+    /// Shot A of the two-view example (frames 0..60, origin 0) with
+    /// the given mapping declared.
+    fn mapped_a(m: ShotTimeMapping) -> Film {
+        let mut f = film();
+        f.shots[0].time_mapping = Some(m);
+        f
+    }
+
+    #[test]
+    fn sai076_identity_mapping_equals_legacy_everywhere() {
+        let legacy = film();
+        let mapped = mapped_a(mapping(Interpolation::Hold, vec![seg(0, 60, 1, 1, 0)]));
+        mapped.validate().unwrap();
+        for frame in 0..legacy.frames() {
+            let a = legacy.query(frame).unwrap();
+            let b = mapped.query(frame).unwrap();
+            assert!(same(&a, &b), "frame {frame}");
+            assert_eq!(a.montage_time, b.montage_time, "frame {frame}");
+            assert_eq!(
+                a.world_time_fraction, b.world_time_fraction,
+                "frame {frame}"
+            );
+        }
+        assert_eq!(
+            mapped.shots[0].world_interval(),
+            legacy.shots[0].world_interval()
+        );
+        for local in 0..60 {
+            assert_eq!(
+                mapped.shots[0].world_of_local(LocalFrame(local)),
+                legacy.shots[0].world_of_local(LocalFrame(local))
+            );
+            assert_eq!(
+                mapped.shots[0].local_of_world(WorldFrame(local)),
+                legacy.shots[0].local_of_world(WorldFrame(local))
+            );
+        }
+        assert_eq!(mapped.report().unwrap().shots[0].world_end, 60);
+    }
+
+    #[test]
+    fn sai076_slow_known_answers_per_interpolation() {
+        let cases = [
+            (Interpolation::Hold, vec![0, 0, 0, 0, 1, 1, 1, 1]),
+            (Interpolation::Nearest, vec![0, 0, 1, 1, 1, 1, 2, 2]),
+            (Interpolation::Linear, vec![0, 0, 0, 0, 1, 1, 1, 1]),
+        ];
+        for (interpolation, expected) in cases {
+            let f = mapped_a(mapping(interpolation, vec![seg(0, 60, 1, 4, 0)]));
+            f.validate().unwrap();
+            for (local, want) in expected.iter().enumerate() {
+                assert_eq!(
+                    f.shots[0].world_of_local(LocalFrame(local as u32)),
+                    Some(WorldFrame(*want)),
+                    "{interpolation:?} local {local}"
+                );
+            }
+            // The exact position is interpolation-independent.
+            assert_eq!(
+                f.shots[0].exact_world_of_local(LocalFrame(5)),
+                Some(ExactWorldPosition {
+                    numerator: 5,
+                    denominator: 4,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn sai076_freeze_segment_holds_one_world_frame() {
+        let f = mapped_a(mapping(
+            Interpolation::Hold,
+            vec![
+                seg(0, 10, 1, 1, 0),
+                seg(10, 20, 0, 1, 10),
+                seg(20, 60, 1, 1, 10),
+            ],
+        ));
+        f.validate().unwrap();
+        for local in 10..20 {
+            assert_eq!(
+                f.shots[0].world_of_local(LocalFrame(local)),
+                Some(WorldFrame(10)),
+                "frozen local {local}"
+            );
+        }
+        assert_eq!(
+            f.shots[0].world_of_local(LocalFrame(20)),
+            Some(WorldFrame(10))
+        );
+        assert_eq!(
+            f.shots[0].world_of_local(LocalFrame(21)),
+            Some(WorldFrame(11))
+        );
+        assert!(f.shots[0].mapping_discontinuities().is_empty());
+    }
+
+    #[test]
+    fn sai076_reverse_reads_stored_world_backwards() {
+        let f = mapped_a(mapping(
+            Interpolation::Hold,
+            vec![
+                seg(0, 10, 1, 1, 0),
+                seg(10, 20, 0, 1, 10),
+                seg(20, 30, -1, 1, 10),
+                seg(30, 60, 1, 1, 2),
+            ],
+        ));
+        f.validate().unwrap();
+        // Descent 10, 9, ..., 1 over locals 20..30: stored samples
+        // addressed backwards, never re-integrated.
+        for local in 20..30u32 {
+            assert_eq!(
+                f.shots[0].world_of_local(LocalFrame(local)),
+                Some(WorldFrame(30 - local)),
+                "reversed local {local}"
+            );
+        }
+        // Boundary at 30 restarts inside the already-read [0, 10).
+        let discs = f.shots[0].mapping_discontinuities();
+        assert_eq!(discs.len(), 1);
+        assert_eq!(discs[0].local_frame, 30);
+        assert_eq!(discs[0].kind, MappingDiscontinuityKind::Repeat);
+        assert_eq!(f.shots[0].world_interval().start, 0);
+        assert_eq!(f.shots[0].world_interval().end, 32);
+        // Random access: asking out of order changes nothing.
+        assert_eq!(f.query(25).unwrap().world_frame, 5);
+        assert_eq!(f.query(20).unwrap().world_frame, 10);
+        assert_eq!(f.query(25).unwrap().world_frame, 5);
+    }
+
+    #[test]
+    fn sai076_discontinuities_are_classified_not_errors() {
+        let f = mapped_a(mapping(
+            Interpolation::Hold,
+            vec![
+                seg(0, 10, 1, 1, 0),
+                seg(10, 20, 1, 1, 0),
+                seg(20, 30, 1, 1, 100),
+                seg(30, 60, 1, 1, 50),
+            ],
+        ));
+        f.validate().unwrap();
+        let discs = f.shots[0].mapping_discontinuities();
+        assert_eq!(
+            discs
+                .iter()
+                .map(|d| (d.local_frame, d.kind))
+                .collect::<Vec<_>>(),
+            vec![
+                (10, MappingDiscontinuityKind::Repeat),
+                (20, MappingDiscontinuityKind::ForwardJump),
+                (30, MappingDiscontinuityKind::BackwardJump),
+            ]
+        );
+        assert_eq!(discs[0].from_world.numerator, 10);
+        assert_eq!(discs[0].to_world.numerator, 0);
+    }
+
+    #[test]
+    fn sai076_invalid_mappings_rejected_with_stable_code() {
+        let cases: Vec<Vec<TimeSegment>> = vec![
+            // Gap between segments.
+            vec![seg(0, 10, 1, 1, 0), seg(11, 60, 1, 1, 11)],
+            // First segment does not start at the origin.
+            vec![seg(0, 60, 1, 1, 5)],
+            // Zero denominator.
+            vec![seg(0, 60, 1, 0, 0)],
+            // Rate magnitude beyond the bound.
+            vec![seg(0, 60, 9, 1, 0)],
+            // Reverse reading leaves the world range (never clamps).
+            vec![
+                seg(0, 10, 1, 1, 0),
+                seg(10, 20, -1, 1, 5),
+                seg(20, 60, 1, 1, 0),
+            ],
+            // Tile does not reach the shot's last frame.
+            vec![seg(0, 59, 1, 1, 0)],
+        ];
+        for segments in cases {
+            let f = mapped_a(mapping(Interpolation::Hold, segments));
+            let err = f.validate().expect_err("invalid mapping must be rejected");
+            assert_eq!(err.code, INVALID_TIME_MAPPING, "{err}");
+            assert!(err.message.contains("time_mapping"), "{err}");
+        }
+    }
+
+    #[test]
+    fn sai076_boundaries_and_first_occurrence_inverse() {
+        let f = mapped_a(mapping(Interpolation::Hold, vec![seg(0, 60, 1, 4, 0)]));
+        f.validate().unwrap();
+        let shot = &f.shots[0];
+        // No extrapolation past either end, no clamping.
+        assert_eq!(shot.world_of_local(LocalFrame(60)), None);
+        assert_eq!(shot.exact_world_of_local(LocalFrame(60)), None);
+        // Slow motion is many-to-one: inverse is the first occurrence.
+        assert_eq!(shot.local_of_world(WorldFrame(0)), Some(LocalFrame(0)));
+        assert_eq!(shot.local_of_world(WorldFrame(1)), Some(LocalFrame(4)));
+        assert_eq!(shot.local_of_world(WorldFrame(15)), None);
+
+        // Inverse agrees with a brute-force first-occurrence scan
+        // over a freeze + reverse + restart mapping.
+        let m = mapping(
+            Interpolation::Hold,
+            vec![
+                seg(0, 10, 1, 1, 0),
+                seg(10, 20, 0, 1, 10),
+                seg(20, 30, -1, 1, 10),
+                seg(30, 60, 1, 1, 2),
+            ],
+        );
+        for world in 0..40u32 {
+            let scanned = (0..60u32)
+                .find(|&l| m.sampled_at(LocalFrame(l)) == Some(WorldFrame(world)))
+                .map(LocalFrame);
+            assert_eq!(
+                m.local_of_world(WorldFrame(world)),
+                scanned,
+                "world {world}"
+            );
+        }
+        // A world frame skipped by a forward jump has no local.
+        let jumped = mapping(
+            Interpolation::Hold,
+            vec![seg(0, 10, 1, 1, 0), seg(10, 60, 1, 1, 100)],
+        );
+        assert_eq!(jumped.local_of_world(WorldFrame(55)), None);
+        assert_eq!(jumped.local_of_world(WorldFrame(0)), Some(LocalFrame(0)));
+    }
+
+    #[test]
+    fn sai076_rational_framerate_exact_world_time() {
+        let mut f = mapped_a(mapping(Interpolation::Hold, vec![seg(0, 60, 1, 2, 0)]));
+        f.frame_rate = Some(FrameRate {
+            numerator: 24000,
+            denominator: 1001,
+        });
+        f.validate().unwrap();
+        let q = f.query_montage(MontageFrame(8)).unwrap();
+        assert_eq!(q.world_frame, 4);
+        // Exact world position 4 frames at 24000/1001 fps:
+        // 4 * 1001/24000 s, reduced.
+        assert_eq!(q.world_time_fraction.numerator, 1001);
+        assert_eq!(q.world_time_fraction.denominator, 6000);
+        assert_eq!(
+            q.world_exact,
+            Some(ExactWorldPosition {
+                numerator: 4,
+                denominator: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn sai076_manifest_distinguishes_clocks_and_legacy_omits() {
+        let f = mapped_a(mapping(
+            Interpolation::Nearest,
+            vec![seg(0, 10, 1, 1, 0), seg(10, 60, 1, 1, 0)],
+        ));
+        f.validate().unwrap();
+        let report = f.report().unwrap();
+        let info = report.shots[0].time_mapping.as_ref().unwrap();
+        assert_eq!(info.interpolation, Interpolation::Nearest);
+        assert_eq!(info.montage_interval, FrameInterval { start: 0, end: 60 });
+        assert_eq!(info.local_interval, FrameInterval { start: 0, end: 60 });
+        // Segment two reads 0..50 again: sampled world range [0, 50).
+        assert_eq!(
+            info.world_interval,
+            Some(FrameInterval { start: 0, end: 50 })
+        );
+        assert_eq!(info.discontinuities.len(), 1);
+        assert_eq!(
+            info.discontinuities[0].kind,
+            MappingDiscontinuityKind::Repeat
+        );
+        assert_eq!(report.shots[0].world_end, 50);
+
+        // Legacy documents serialize without any mapping surface.
+        let legacy_json = serde_json::to_string(&film()).unwrap();
+        assert!(!legacy_json.contains("time_mapping"), "{legacy_json}");
+        let legacy_report = serde_json::to_string(&film().report().unwrap()).unwrap();
+        assert!(!legacy_report.contains("time_mapping"), "{legacy_report}");
+        let legacy_query = serde_json::to_string(&film().query(0).unwrap()).unwrap();
+        assert!(!legacy_query.contains("world_exact"), "{legacy_query}");
+        let mapped_query = serde_json::to_string(&f.query(0).unwrap()).unwrap();
+        assert!(mapped_query.contains("\"world_exact\""), "{mapped_query}");
+        assert!(mapped_query.contains("\"numerator\":0"), "{mapped_query}");
     }
 }

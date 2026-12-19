@@ -482,6 +482,11 @@ impl CameraRigDef {
                     return Err(bad("a tracking rig needs target_actor"));
                 }
             }
+            CameraMode::Orbital => {
+                if cam.eye_end.is_none() {
+                    return Err(bad("an orbital rig needs eye_end"));
+                }
+            }
         }
         if let Some(actor) = &cam.target_actor
             && !valid_catalog_id(actor)
