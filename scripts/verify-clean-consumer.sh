@@ -454,7 +454,7 @@ fi
 # cargo/rustc absence is by construction, and every source
 # document comes from the packaged academy tree.
 mkdir -p "$WORK/cinematic"
-SMOKE_DETAIL=$(python3 - "$BIN" "$INSTALL/share/saiakera/academy/docs/examples/action-cinema" "$WORK" <<'PYEOF' 2>/dev/null || echo PARSE_ERROR
+SMOKE_DETAIL=$(python3 - "$BIN" "$INSTALL/share/saiakera/academy/docs/examples/action-cinema" "$WORK" <<'PYEOF' 2>"$WORK/cinematic-smoke.err" || echo PARSE_ERROR
 import json, pathlib, subprocess, sys
 
 binary = sys.argv[1]
@@ -466,7 +466,7 @@ env = {"PATH": "/usr/bin:/bin", "HOME": str(work / "home"),
 checks = []
 
 
-def run(args, expect):
+def run(args, expect=0):
     proc = subprocess.run([binary, *args], capture_output=True, text=True,
                           cwd=work, env=env, timeout=120)
     assert proc.returncode == expect, (args, proc.returncode, proc.stderr[:300])
@@ -500,6 +500,7 @@ check("lesson01 inspect/plan", lesson01)
 def compile04():
     for variant in ("starter", "solution"):
         dest = out / f"compiled-04-{variant}.json"
+        dest.unlink(missing_ok=True)
         run(["cinematic", str(ac / "project.json"),
              str(ac / f"04-station-duel/{variant}.composition.json"), str(dest)])
         assert dest.is_file() and json.loads(dest.read_bytes()), variant
@@ -567,11 +568,11 @@ PYEOF
 if [ "$SMOKE_DETAIL" != "PARSE_ERROR" ]; then
     record cinematic_smoke PASS "$SMOKE_DETAIL"
 else
-    record_fail cinematic_smoke "packaged-academy cinematic smoke failed (lesson01/compile04/continuity/context/proposals)"
+    record_fail cinematic_smoke "packaged-academy cinematic smoke failed (lesson01/compile04/continuity/context/proposals): $(tail -n 1 "$WORK/cinematic-smoke.err" 2>/dev/null)"
 fi
 
 # --- folder catalog: packaged project kinds + packaged recipe -----
-FOLDER_DETAIL=$(python3 - "$BIN" "$INSTALL/share/saiakera/academy/docs/examples/action-cinema" "$INSTALL/share/saiakera/standard" "$WORK" <<'PYEOF' 2>/dev/null || echo PARSE_ERROR
+FOLDER_DETAIL=$(python3 - "$BIN" "$INSTALL/share/saiakera/academy/docs/examples/action-cinema" "$INSTALL/share/saiakera/standard" "$WORK" <<'PYEOF' 2>"$WORK/cinematic-folder.err" || echo PARSE_ERROR
 import json, pathlib, shutil, subprocess, sys
 
 binary = sys.argv[1]
@@ -613,6 +614,8 @@ recipes.mkdir(parents=True, exist_ok=True)
 shutil.copy(standard / "vehicles/boat.json", recipes / "boat.json")
 entries += 1
 composition = str(ac / "04-station-duel/starter.composition.json")
+for stale in ("folder-compiled.json", "single-compiled.json", "folder-bad.json"):
+    (out / stale).unlink(missing_ok=True)
 run(["cinematic", "--catalog-folder", str(catalog), composition,
      str(out / "folder-compiled.json")])
 run(["cinematic", str(ac / "project.json"), composition,
@@ -631,7 +634,7 @@ PYEOF
 if [ "$FOLDER_DETAIL" != "PARSE_ERROR" ]; then
     record cinematic_catalog_folder PASS "$FOLDER_DETAIL"
 else
-    record_fail cinematic_catalog_folder "cinematic --catalog-folder from packaged kinds did not reproduce the single-file compile (or bad recipe not refused)"
+    record_fail cinematic_catalog_folder "cinematic --catalog-folder from packaged kinds did not reproduce the single-file compile (or bad recipe not refused): $(tail -n 1 "$WORK/cinematic-folder.err" 2>/dev/null)"
 fi
 
 # --- Director View (lab) over a compiled cinematic document -------
@@ -656,7 +659,7 @@ fi
 # The five cinematic tools (SAI-064) are called, not just listed:
 # context, scoped impact, continuity, compose preview and
 # proposal preview each must return structuredContent.
-MCP_DETAIL=$(python3 - "$BIN" "$INSTALL/share/saiakera/academy" "$WORK" <<'PYEOF' 2>/dev/null || echo PARSE_ERROR
+MCP_DETAIL=$(python3 - "$BIN" "$INSTALL/share/saiakera/academy" "$WORK" <<'PYEOF' 2>"$WORK/mcp-handshake.err" || echo PARSE_ERROR
 import json, pathlib, subprocess, sys, os
 
 binary, root, work = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -723,7 +726,7 @@ PYEOF
 if [ "$MCP_DETAIL" != "PARSE_ERROR" ]; then
     record mcp_handshake PASS "$MCP_DETAIL"
 else
-    record_fail mcp_handshake "initialize/tools/list/discover+cinematic handshake failed"
+    record_fail mcp_handshake "initialize/tools/list/discover+cinematic handshake failed: $(tail -n 1 "$WORK/mcp-handshake.err" 2>/dev/null)"
 fi
 
 # --- update simulation: reinstall over itself, projects survive ---
