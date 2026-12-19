@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "id": "academy-fall",
+  "description": "SAI-094 step 04 directed fall for the leg-arm rig: bent stand, topple, settle with the fore capsule resting on y=0 (radius 0.09). Stylized only.",
+  "duration": 1.2,
+  "loop_mode": "once",
+  "root_motion": "clip_owned",
+  "keyframes": [
+    {
+      "time": 0.0,
+      "interpolation": "smoothstep",
+      "root": {
+        "translation": [
+          0,
+          0,
+          0
+        ],
+        "yaw": 0.0
+      },
+      "pose": {
+        "values": {
+          "j1": {
+            "angle": 1.57079632679
+          },
+          "j2": {
+            "angle": -1.57079632679
+          }
+        }
+      }
+    },
+    {
+      "time": 0.6,
+      "interpolation": "smoothstep",
+      "root": {
+        "translation": [
+          0.3,
+          0.0,
+          0
+        ],
+        "yaw": 0.0
+      },
+      "pose": {
+        "values": {
+          "j1": {
+            "angle": 0.6
+          },
+          "j2": {
+            "angle": -0.3
+          }
+        }
+      }
+    },
+    {
+      "time": 1.2,
+      "interpolation": "smoothstep",
+      "root": {
+        "translation": [
+          0.55,
+          0.09,
+          0
+        ],
+        "yaw": 0.0
+      },
+      "pose": {
+        "values": {
+          "j1": {
+            "angle": 0.0
+          },
+          "j2": {
+            "angle": 0.0
+          }
+        }
+      }
+    }
+  ]
+}

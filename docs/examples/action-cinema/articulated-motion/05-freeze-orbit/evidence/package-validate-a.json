@@ -1,0 +1,13 @@
+{
+  "schema": "saiakera.package-validate.v1",
+  "package": "docs/examples/action-cinema/articulated-motion/05-freeze-orbit/package-a",
+  "status": "ensayo",
+  "film": "bullet-time-leap",
+  "shot": "A",
+  "revision": "8ec681fd55c2ba4fd33c8860d987258d58236448831f371c77b87038b6c41181",
+  "integrity_valid": true,
+  "freshness": "unverified",
+  "expected_revision": null,
+  "valid": true,
+  "errors": []
+}

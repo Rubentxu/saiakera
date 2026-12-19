@@ -1,0 +1,66 @@
+{
+  "bones": [
+    {
+      "id": "root",
+      "instance": "i-root",
+      "rest_translation": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "upper",
+      "instance": "i-upper",
+      "parent": "root",
+      "rest_translation": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "fore",
+      "instance": "i-fore",
+      "parent": "upper",
+      "rest_translation": [
+        1,
+        0,
+        0
+      ]
+    }
+  ],
+  "joints": [
+    {
+      "id": "j1",
+      "parent_bone": "root",
+      "child_bone": "upper",
+      "kind": {
+        "kind": "revolute",
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "min": -2.9670597,
+        "max": 2.9670597
+      }
+    },
+    {
+      "id": "j2",
+      "parent_bone": "upper",
+      "child_bone": "fore",
+      "kind": {
+        "kind": "revolute",
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "min": -2.9670597,
+        "max": 2.9670597
+      }
+    }
+  ],
+  "attachments": []
+}

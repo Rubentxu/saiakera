@@ -1,0 +1,166 @@
+{
+  "kind": "film_report",
+  "report": {
+    "cuts": [
+      {
+        "after": {
+          "camera_end_cm": 0,
+          "eye": {
+            "x": 0.0,
+            "y": 2.0,
+            "z": 8.0
+          },
+          "film": "bullet-time-leap",
+          "fps": 24,
+          "frame_rate": {
+            "denominator": 1,
+            "numerator": 24
+          },
+          "local_frame": 0,
+          "measurement": {
+            "clipped": false,
+            "diagnostic": "covered",
+            "isolated_px": 10324,
+            "occlusion": {
+              "by": "pier",
+              "depth_cm": 465,
+              "px": 10324
+            },
+            "visible_px": 0
+          },
+          "montage_time": {
+            "denominator": 1,
+            "numerator": 2
+          },
+          "probe": {
+            "x": 0.0,
+            "y": 2.2472681999206543,
+            "z": -2.0
+          },
+          "schema": "saiakera.film.frame.v1",
+          "shot": "B",
+          "world_exact": {
+            "denominator": 1,
+            "numerator": 48
+          },
+          "world_frame": 48,
+          "world_time": 2.0,
+          "world_time_fraction": {
+            "denominator": 1,
+            "numerator": 2
+          }
+        },
+        "before": {
+          "camera_end_cm": 0,
+          "eye": {
+            "x": 0.0,
+            "y": 2.549999952316284,
+            "z": 8.0
+          },
+          "film": "bullet-time-leap",
+          "fps": 24,
+          "frame_rate": {
+            "denominator": 1,
+            "numerator": 24
+          },
+          "local_frame": 47,
+          "measurement": {
+            "clipped": false,
+            "diagnostic": "covered",
+            "isolated_px": 10312,
+            "occlusion": {
+              "by": "pier",
+              "depth_cm": 465,
+              "px": 10312
+            },
+            "visible_px": 0
+          },
+          "montage_time": {
+            "denominator": 24,
+            "numerator": 47
+          },
+          "probe": {
+            "x": 0.0,
+            "y": 2.2393040657043457,
+            "z": -2.0
+          },
+          "schema": "saiakera.film.frame.v1",
+          "shot": "A",
+          "world_frame": 47,
+          "world_time": 1.9583333333333333,
+          "world_time_fraction": {
+            "denominator": 24,
+            "numerator": 47
+          }
+        },
+        "from": "A",
+        "to": "B"
+      }
+    ],
+    "duration": {
+      "denominator": 1,
+      "numerator": 5
+    },
+    "film": "bullet-time-leap",
+    "fps": 24,
+    "frame_rate": {
+      "denominator": 1,
+      "numerator": 24
+    },
+    "frames": 120,
+    "schema": "saiakera.film.v1",
+    "shots": [
+      {
+        "camera_end_cm": 0,
+        "end": 48,
+        "end_time": {
+          "denominator": 1,
+          "numerator": 2
+        },
+        "frames": 48,
+        "id": "A",
+        "start": 0,
+        "start_time": {
+          "denominator": 1,
+          "numerator": 0
+        },
+        "world_end": 48,
+        "world_origin": 0
+      },
+      {
+        "camera_end_cm": 0,
+        "end": 120,
+        "end_time": {
+          "denominator": 1,
+          "numerator": 5
+        },
+        "frames": 72,
+        "id": "B",
+        "start": 48,
+        "start_time": {
+          "denominator": 1,
+          "numerator": 2
+        },
+        "time_mapping": {
+          "discontinuities": [],
+          "interpolation": "hold",
+          "local_interval": {
+            "end": 72,
+            "start": 0
+          },
+          "montage_interval": {
+            "end": 120,
+            "start": 48
+          },
+          "world_interval": {
+            "end": 84,
+            "start": 48
+          }
+        },
+        "world_end": 84,
+        "world_origin": 48
+      }
+    ]
+  },
+  "schema": "saiakera.package-measures.v1"
+}

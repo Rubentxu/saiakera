@@ -1,0 +1,19 @@
+{
+  "rest": {
+    "values": {}
+  },
+  "fore_bent_90": {
+    "values": {
+      "j2": {
+        "angle": 1.57079632679
+      }
+    }
+  },
+  "over_limit": {
+    "values": {
+      "j2": {
+        "angle": 3.0
+      }
+    }
+  }
+}

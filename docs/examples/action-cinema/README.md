@@ -81,3 +81,17 @@ shot and assembly montage. Start at the
 original fixtures remain byte-identical; the embedded academy export
 does not include this material until the engine allowlist is extended
 (declared in both guides).
+
+## Articulated motion (SAI-094, English)
+
+An extension module beside the nine lessons teaches the
+articulated-motion progression — FK, IK targets, contact, a
+directed fall, then freeze/orbit — with an original stylized
+bullet-time-inspired sequence, one baked motion seen from two
+cameras, and a generic non-humanoid mechanism rig. Start at the
+[articulated-motion overview](articulated-motion/README.md);
+measured evidence and limits in
+[certification-sai094.md](articulated-motion/certification-sai094.md).
+Library-level steps are labelled as such; original fixtures stay
+byte-identical (append-only proof in
+[original-hashes-sai094.txt](articulated-motion/original-hashes-sai094.txt)).

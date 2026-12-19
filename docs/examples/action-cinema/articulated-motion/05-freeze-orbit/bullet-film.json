@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "film": "bullet-time-leap",
+  "fps": 24,
+  "shots": [
+    {
+      "id": "A",
+      "start": 0,
+      "end": 48,
+      "world_origin": 0,
+      "camera_end_cm": 0
+    },
+    {
+      "id": "B",
+      "start": 48,
+      "end": 120,
+      "world_origin": 48,
+      "camera_end_cm": 0,
+      "time_mapping": {
+        "interpolation": "hold",
+        "segments": [
+          {
+            "local_start": 0,
+            "local_end": 12,
+            "rate": {
+              "numerator": 1,
+              "denominator": 1
+            },
+            "world_at_start": 48
+          },
+          {
+            "local_start": 12,
+            "local_end": 48,
+            "rate": {
+              "numerator": 0,
+              "denominator": 1
+            },
+            "world_at_start": 60
+          },
+          {
+            "local_start": 48,
+            "local_end": 72,
+            "rate": {
+              "numerator": 1,
+              "denominator": 1
+            },
+            "world_at_start": 60
+          }
+        ]
+      }
+    }
+  ]
+}

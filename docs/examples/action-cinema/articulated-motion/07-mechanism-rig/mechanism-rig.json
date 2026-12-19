@@ -1,0 +1,91 @@
+{
+  "bones": [
+    {
+      "id": "base",
+      "instance": "i-base",
+      "rest_translation": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "boom",
+      "instance": "i-boom",
+      "parent": "base",
+      "rest_translation": [
+        0.8,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "stick",
+      "instance": "i-stick",
+      "parent": "boom",
+      "rest_translation": [
+        0.7,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "piston",
+      "instance": "i-piston",
+      "parent": "stick",
+      "rest_translation": [
+        0.5,
+        0,
+        0
+      ]
+    }
+  ],
+  "joints": [
+    {
+      "id": "boom_j",
+      "parent_bone": "base",
+      "child_bone": "boom",
+      "kind": {
+        "kind": "revolute",
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "min": -2.9670597,
+        "max": 2.9670597
+      }
+    },
+    {
+      "id": "stick_j",
+      "parent_bone": "boom",
+      "child_bone": "stick",
+      "kind": {
+        "kind": "revolute",
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "min": -2.9670597,
+        "max": 2.9670597
+      }
+    },
+    {
+      "id": "piston_j",
+      "parent_bone": "stick",
+      "child_bone": "piston",
+      "kind": {
+        "kind": "prismatic",
+        "axis": [
+          1,
+          0,
+          0
+        ],
+        "min": 0,
+        "max": 0.4
+      }
+    }
+  ],
+  "attachments": []
+}

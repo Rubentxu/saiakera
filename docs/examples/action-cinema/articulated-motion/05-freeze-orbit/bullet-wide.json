@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "name": "bullet-time-leap-wide",
+  "scene": {
+    "version": 1,
+    "name": "bullet-time-leap",
+    "road": {
+      "x_limits": [
+        -9,
+        9
+      ],
+      "z_limits": [
+        -1.5,
+        1.5
+      ]
+    },
+    "camera": {
+      "eye": [
+        0,
+        3,
+        9
+      ],
+      "target": [
+        0,
+        1,
+        0
+      ],
+      "fov_deg": 42
+    },
+    "subject": "leaper",
+    "instances": [
+      {
+        "id": "leaper",
+        "form": "box",
+        "size": [
+          0.55,
+          0.7,
+          0.45
+        ],
+        "position": [
+          -3,
+          0.35,
+          0
+        ],
+        "trajectory": {
+          "keys": [
+            {
+              "frame": 0,
+              "position": [
+                -3,
+                0.35,
+                0
+              ]
+            },
+            {
+              "frame": 48,
+              "position": [
+                0,
+                1.45,
+                0
+              ]
+            },
+            {
+              "frame": 84,
+              "position": [
+                2.2,
+                0.35,
+                0
+              ]
+            },
+            {
+              "frame": 96,
+              "position": [
+                2.2,
+                0.35,
+                0
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "film": {
+    "version": 1,
+    "film": "bullet-time-leap",
+    "fps": 24,
+    "shots": [
+      {
+        "id": "A",
+        "start": 0,
+        "end": 48,
+        "world_origin": 0,
+        "camera_end_cm": 0
+      },
+      {
+        "id": "B",
+        "start": 48,
+        "end": 120,
+        "world_origin": 48,
+        "camera_end_cm": 0,
+        "time_mapping": {
+          "interpolation": "hold",
+          "segments": [
+            {
+              "local_start": 0,
+              "local_end": 12,
+              "rate": {
+                "numerator": 1,
+                "denominator": 1
+              },
+              "world_at_start": 48
+            },
+            {
+              "local_start": 12,
+              "local_end": 48,
+              "rate": {
+                "numerator": 0,
+                "denominator": 1
+              },
+              "world_at_start": 60
+            },
+            {
+              "local_start": 48,
+              "local_end": 72,
+              "rate": {
+                "numerator": 1,
+                "denominator": 1
+              },
+              "world_at_start": 60
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "cameras": [
+    {
+      "id": "A",
+      "camera": {
+        "eye": [
+          0,
+          5,
+          14
+        ],
+        "target": [
+          0,
+          0.8,
+          0
+        ],
+        "fov_deg": 38
+      }
+    },
+    {
+      "id": "B",
+      "camera": {
+        "eye": [
+          6,
+          2.5,
+          9
+        ],
+        "eye_end": [
+          -6,
+          2.5,
+          9
+        ],
+        "target": [
+          0.73,
+          1.08,
+          0
+        ],
+        "fov_deg": 42,
+        "mode": "travelling"
+      }
+    }
+  ],
+  "samples": [
+    0,
+    47,
+    48,
+    59,
+    60,
+    95,
+    96,
+    119
+  ]
+}

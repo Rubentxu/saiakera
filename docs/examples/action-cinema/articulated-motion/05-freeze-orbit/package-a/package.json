@@ -1,0 +1,114 @@
+{
+  "schema": "saiakera.package.v1",
+  "version": 1,
+  "status": "ensayo",
+  "film": "bullet-time-leap",
+  "revision": "8ec681fd55c2ba4fd33c8860d987258d58236448831f371c77b87038b6c41181",
+  "base_revision": "8ec681fd55c2ba4fd33c8860d987258d58236448831f371c77b87038b6c41181",
+  "shot": "A",
+  "take_id": null,
+  "parent_take_id": null,
+  "take_file_blake3": null,
+  "patch": null,
+  "fps": 24,
+  "frame_rate": {
+    "numerator": 24,
+    "denominator": 1
+  },
+  "interval": {
+    "start": 0,
+    "end": 48,
+    "frames": 48,
+    "world_origin": 0,
+    "world_end": 48,
+    "duration_seconds": {
+      "numerator": 2,
+      "denominator": 1
+    }
+  },
+  "camera": {
+    "end_cm": 0,
+    "base_end_cm": 0
+  },
+  "permissions": {
+    "usage": "ensayo local",
+    "external_delivery": false,
+    "contains_credentials": false,
+    "note": "Local rehearsal package: no file includes credentials nor machine paths, and it is not meant for external delivery"
+  },
+  "provenance": {
+    "generated_by": "saiakera package",
+    "source_kind": "original",
+    "source_file_name": "bullet-film.json"
+  },
+  "video_path": "guide.mp4",
+  "keyframes": [
+    {
+      "role": "first",
+      "frame": 0,
+      "local_frame": 0,
+      "world_frame": 0,
+      "path": "key-first.jpg",
+      "reason": "interval_start"
+    },
+    {
+      "role": "critical",
+      "frame": 24,
+      "local_frame": 24,
+      "world_frame": 24,
+      "path": "key-critical.jpg",
+      "reason": "midpoint_no_rules"
+    },
+    {
+      "role": "last",
+      "frame": 47,
+      "local_frame": 47,
+      "world_frame": 47,
+      "path": "key-last.jpg",
+      "reason": "interval_end"
+    }
+  ],
+  "channels": {
+    "audio": {
+      "presence": "absent",
+      "reason": "no solicitado: package sin --sonido no genera pista lateral"
+    },
+    "maps": {
+      "presence": "absent",
+      "reason": "no maps channel in this version: the package only declares video, key images and measurements"
+    }
+  },
+  "measurements_path": "mediciones.json",
+  "files": [
+    {
+      "path": "guide.mp4",
+      "blake3": "a28c856a398dfd828bc1305130e9e8bc82fcb4fe2701feb123fb35ce7a4e85bf",
+      "bytes": 645222
+    },
+    {
+      "path": "guide.manifest.json",
+      "blake3": "791c1d010ad73624db8488f421af1b1f8a915ac88840efbdd4cee0882e6f8e88",
+      "bytes": 22040
+    },
+    {
+      "path": "key-first.jpg",
+      "blake3": "6e790791eb281f8beccd9895f98ebf73df4cf26dfbe569405d73fdccdfdf275f",
+      "bytes": 36966
+    },
+    {
+      "path": "key-critical.jpg",
+      "blake3": "302f09d3197b174b31d87d867456e8927d8c7a9fc3f2c3f756a294d99ae54069",
+      "bytes": 37525
+    },
+    {
+      "path": "key-last.jpg",
+      "blake3": "f1e7744a91a0aa50f54fafb020dcb3abbe2be2560ce395a0b85425f13684418a",
+      "bytes": 37555
+    },
+    {
+      "path": "mediciones.json",
+      "blake3": "1e850f9ed0472310d459e5f844b446e6c494aaa2fb8e0785fe8de8ff2a54e099",
+      "bytes": 3804
+    }
+  ]
+}
