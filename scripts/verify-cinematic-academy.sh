@@ -273,6 +273,19 @@ run_step unit-creative_proposal required 0 cargo test --locked --lib creative_pr
 run_step unit-academy required 0 cargo test --locked --lib academy
 
 # --- Native binary ---
+# build.rs embeds git HEAD when the build script runs; a cached binary
+# from an earlier commit would attest that older revision while the
+# bundle names HEAD. If the existing binary's embedded revision is not
+# HEAD, touch build.rs (mtime only; the tracked tree stays clean) so
+# the build below re-embeds HEAD. Fast path: matching or missing
+# binary builds as usual.
+if [ -x "$BIN" ] && [ "$REVISION" != unknown ]; then
+    bin_rev=$("$BIN" version 2>/dev/null | sed -n 's/.*(\([0-9a-f]*\))$/\1/p')
+    if [ -n "$bin_rev" ] && [ "$bin_rev" != "$REVISION" ]; then
+        echo "stale binary build_revision $bin_rev != HEAD $REVISION; forcing build-script rerun"
+        touch build.rs
+    fi
+fi
 before=$REQUIRED_FAILS
 run_step build-release-mcp required 0 cargo build --release --locked --features mcp
 if [ ! -x "$BIN" ]; then
