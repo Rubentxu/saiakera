@@ -57,10 +57,13 @@
 // publish bridge, unchanged.
 //
 // SAI-095 bridges (same mechanism): SAIAKERA_PROFILE selects what
-// the package stage builds into dist/release — baseline (default,
-// the locked CPU archive), physics (the optional
-// --features mcp,rapier-backend archive), or both. The verify
-// stage then verifies EACH archive in dist/release in its own
+// the package stage builds — baseline (default, the locked CPU
+// archive into dist/release), physics (the optional
+// --features mcp,rapier-backend archive into
+// dist/release-physics), or both, one directory per profile
+// because the bytes-manifest script asserts exactly one archive
+// per directory. The verify stage then verifies EACH archive in
+// its own
 // clean-consumer simulation (fresh dist/consumer-sim per
 // archive), pairing the baseline archive with
 // SAIAKERA_ROLLBACK_ARCHIVE and the physics archive with
@@ -99,11 +102,25 @@ pipeline {
             steps {
                 timeout(time = 45, unit = "MINUTES") {
                     val targetArg = if (targetTriple.isNotBlank()) "--target $targetTriple " else ""
+                    // One output directory per profile (SAI-095):
+                    // baseline keeps dist/release (the publish
+                    // stage's SAIAKERA_RELEASE_DIR default), the
+                    // physics archive goes to dist/release-physics.
+                    // The bytes-manifest script legitimately asserts
+                    // exactly one archive per directory, so both
+                    // archives in one directory would fail that
+                    // candidate's manifest — found by the first
+                    // both-profile run and fixed here at the
+                    // orchestration level (the script is unchanged).
+                    // Stale archives from earlier runs are removed
+                    // first so directory contents are exactly this
+                    // run's candidates.
+                    sh("rm -rf dist/release dist/release-physics")
                     if (profileSelection == "both") {
                         sh("./scripts/package-release.sh ${targetArg}--out dist/release")
-                        sh("./scripts/package-release.sh --profile physics ${targetArg}--out dist/release")
+                        sh("./scripts/package-release.sh --profile physics ${targetArg}--out dist/release-physics")
                     } else if (profileSelection == "physics") {
-                        sh("./scripts/package-release.sh --profile physics ${targetArg}--out dist/release")
+                        sh("./scripts/package-release.sh --profile physics ${targetArg}--out dist/release-physics")
                     } else {
                         sh("./scripts/package-release.sh ${targetArg}--out dist/release")
                     }
@@ -113,28 +130,46 @@ pipeline {
         stage("manifest") {
             steps {
                 timeout(time = 10, unit = "MINUTES") {
-                    sh("python3 scripts/release-bytes-manifest.py --dir dist/release")
+                    if (profileSelection == "both") {
+                        sh("python3 scripts/release-bytes-manifest.py --dir dist/release")
+                        sh("python3 scripts/release-bytes-manifest.py --dir dist/release-physics")
+                    } else if (profileSelection == "physics") {
+                        sh("python3 scripts/release-bytes-manifest.py --dir dist/release-physics")
+                    } else {
+                        sh("python3 scripts/release-bytes-manifest.py --dir dist/release")
+                    }
                 }
                 archiveArtifacts(artifacts = "dist/release/*.tar.gz", fingerprint = true)
                 archiveArtifacts(artifacts = "dist/release/SHA256SUMS", fingerprint = true)
                 archiveArtifacts(artifacts = "dist/release/bytes-manifest.json", fingerprint = true)
+                if (profileSelection == "both" || profileSelection == "physics") {
+                    archiveArtifacts(artifacts = "dist/release-physics/*.tar.gz", fingerprint = true)
+                    archiveArtifacts(artifacts = "dist/release-physics/SHA256SUMS", fingerprint = true)
+                    archiveArtifacts(artifacts = "dist/release-physics/bytes-manifest.json", fingerprint = true)
+                }
             }
         }
         stage("verify-candidate") {
             steps {
                 timeout(time = 60, unit = "MINUTES") {
-                    // Each archive in dist/release gets its own clean
-                    // simulation: remove the previous archive's sim
-                    // first, or guarantees that write fixed-name
-                    // outputs (guide.mp4) fail on stale files instead
-                    // of the candidate bytes. The loop pairs archives
-                    // by name — baseline with SAIAKERA_ROLLBACK_ARCHIVE,
-                    // physics with SAIAKERA_PHYSICS_ROLLBACK_ARCHIVE —
-                    // so rollback_restores_bytes (and the older
+                    // Each archive (dist/release baseline and/or
+                    // dist/release-physics physics) gets its own
+                    // clean simulation: remove the previous
+                    // archive's sim first, or guarantees that write
+                    // fixed-name outputs (guide.mp4) fail on stale
+                    // files instead of the candidate bytes. The
+                    // loop pairs archives by name — baseline with
+                    // SAIAKERA_ROLLBACK_ARCHIVE, physics with
+                    // SAIAKERA_PHYSICS_ROLLBACK_ARCHIVE — so
+                    // rollback_restores_bytes (and the older
                     // binary executing) runs per profile when its
                     // fixture is supplied, and is declared NOT_RUN
-                    // for an unpaired archive only.
-                    val verifyLoop = "for a in dist/release/saiakera-*.tar.gz; do " +
+                    // for an unpaired archive only. Unmatched globs
+                    // (profile not selected) are skipped by the
+                    // [ -f ] guard; the package stage guarantees at
+                    // least one real archive reaches this loop.
+                    val verifyLoop = "for a in dist/release/saiakera-*.tar.gz dist/release-physics/saiakera-*.tar.gz; do " +
+                        "[ -f \"\$a\" ] || continue; " +
                         "rb=\"\"; case \"\$a\" in *physics*) rb='$physicsRollbackArchive';; *) rb='$rollbackArchive';; esac; " +
                         "echo \"verify \$a rollback=\${rb:-unset}\"; rm -rf dist/consumer-sim; " +
                         "if [ -n \"\$rb\" ]; then ./scripts/verify-clean-consumer.sh \"\$a\" --rollback \"\$rb\"; else ./scripts/verify-clean-consumer.sh \"\$a\"; fi; " +
@@ -145,7 +180,7 @@ pipeline {
         }
         stage("certified") {
             steps {
-                echo("CERTIFIED (local): the candidate(s) in dist/release (profile selection: $profileSelection) passed gates, packaging, bytes manifest and clean-consumer verification per archive (including the cinematic academy, catalog-folder, procedural recipe-pack, static-linkage, GPU-companion declaration, physics-profile declaration, capability-discovery honesty, articulated-fixture smoke, determinism rerun, Director View lab and MCP cinematic guarantees, plus rollback_restores_bytes per archive when its rollback bridge was supplied) for this revision. Nothing has been published; PUBLISHED requires the publish stage below.")
+                echo("CERTIFIED (local): the candidate(s) in dist/release and/or dist/release-physics (profile selection: $profileSelection) passed gates, packaging, bytes manifest and clean-consumer verification per archive (including the cinematic academy, catalog-folder, procedural recipe-pack, static-linkage, GPU-companion declaration, physics-profile declaration, capability-discovery honesty, articulated-fixture smoke, determinism rerun, Director View lab and MCP cinematic guarantees, plus rollback_restores_bytes per archive when its rollback bridge was supplied) for this revision. Nothing has been published; PUBLISHED requires the publish stage below (baseline dist/release only; physics publication is NOT_RUN).")
             }
         }
         stage("publish") {
