@@ -5,7 +5,10 @@
 //! the interval montage (`film::Film`, located with `locate`) and
 //! one SAI-013 camera per shot. When generating, each output frame
 //! resolves into its world frame, is sampled with `rough_resolve` + `camera_at` and drawn with `draw_with`: the world
-//! does not restart at cuts, only the camera changes.
+//! does not restart at cuts, only the camera changes. The scene's
+//! trajectories are prepared once per validation/encoding sweep
+//! (`PreparedScene`, SAI-124) and reused for every frame, with
+//! results identical to the stateless per-frame resolution.
 //!
 //! `guide` does not serve for this: its source is Puerto (`Film`/`Brief`
 //! rendered with `render::View`) and it offers no API to inject
@@ -39,8 +42,8 @@
 //! certified direction.
 use super::{
     Assembly, CAMERA_INSIDE_SOLID, Camera, CameraMode, DUPLICATE_ID, INVALID_ARGUMENT,
-    INVALID_DIMENSION, INVALID_SCENE, Resolved, SceneError, UNKNOWN_INSTANCE, camera_at,
-    camera_inside_solid, draw_with, impact, resolve, resolve_at, resolve_subject, subject_anchor,
+    INVALID_DIMENSION, INVALID_SCENE, PreparedScene, Resolved, SceneError, UNKNOWN_INSTANCE,
+    camera_at, camera_inside_solid, draw_with, impact, resolve, resolve_subject, subject_anchor,
     valid_id,
 };
 use crate::film::{Film, Interpolation, LocalFrame, Shot};
@@ -380,6 +383,10 @@ impl Rehearsal {
         // exactly as `Assembly::validate` admits it, instead of
         // requiring an instance with that literal id.
         let resolved_scene = resolve(&self.scene);
+        // Trajectories are prepared once for the whole validation
+        // sweep (SAI-124): every shot's endpoints sample the same
+        // immutable keys instead of re-preparing per endpoint.
+        let prepared = PreparedScene::new(&self.scene);
         for (i, shot_cam) in self.cameras.iter().enumerate() {
             let shot = self
                 .film
@@ -387,7 +394,7 @@ impl Rehearsal {
                 .iter()
                 .find(|s| s.id == shot_cam.id)
                 .expect("coverage checked above");
-            self.validate_camera(i, shot_cam, shot, &resolved_scene)?;
+            self.validate_camera(i, shot_cam, shot, &resolved_scene, &prepared)?;
         }
         for (i, frame) in self.samples.iter().enumerate() {
             if *frame >= self.film.frames() {
@@ -412,6 +419,7 @@ impl Rehearsal {
         shot_cam: &ShotCamera,
         shot: &Shot,
         resolved_scene: &[Resolved],
+        prepared: &PreparedScene,
     ) -> Result<(), SceneError> {
         let base = format!("camaras[{i}].camera");
         let cam = &shot_cam.camera;
@@ -519,7 +527,7 @@ impl Rehearsal {
             }
         };
         for (frame, u) in endpoints {
-            let resolved = resolve_at(&self.scene, frame);
+            let resolved = prepared.resolve_at(frame);
             let mut ojos: Vec<([f32; 3], &str)> = vec![(cam.eye, "eye")];
             if let Some(fin) = cam.eye_end {
                 ojos.push((fin, "eye_end"));
@@ -785,6 +793,10 @@ fn encode(
     let mut cortes_muestra: BTreeMap<u32, CutSample> = BTreeMap::new();
     let mut key_samples: Vec<KeySample> = Vec::new();
     let subject = doc.scene.subject.as_str();
+    // Trajectories are prepared once for the whole frame loop
+    // (SAI-124): each output frame reuses the same immutable keys
+    // instead of re-preparing them through stateless resolution.
+    let prepared = PreparedScene::new(&doc.scene);
     for frame in 0..frames {
         let p = doc
             .film
@@ -796,7 +808,7 @@ fn encode(
         } else {
             p.local_frame as f32 / (len - 1) as f32
         };
-        let resolved = resolve_at(&doc.scene, p.world_frame);
+        let resolved = prepared.resolve_at(p.world_frame);
         let camera = camera_at(doc.camera_of(&p.shot.id), &resolved, u)?;
         let mut ap = *apariencia;
         ap.instant = apariencia.instant + p.world_frame as f32 / fps as f32;
@@ -1247,6 +1259,50 @@ mod tests {
             segments: vec![seg(0, 2, 1, 1, 4), seg(2, 4, 0, 1, 6)],
         });
         hold.validate().unwrap();
+    }
+
+    /// SAI-124: the rehearsal's prepared sweep resolves exactly
+    /// like stateless per-frame sampling — poses, subject parts
+    /// (SAI-120 actor identity) and anchor included — on the
+    /// trajectory fixture and on the real El paso document.
+    #[test]
+    fn sai124_prepared_sweep_matches_stateless_sampling() {
+        let cases: [(Rehearsal, Vec<u32>); 2] = [
+            (mini(), (0..=8).chain([100]).collect()),
+            (
+                el_paso(),
+                vec![0, 480, 575, 576, 577, 719, 720, 814, 815, 816, 817, 959],
+            ),
+        ];
+        for (doc, frames) in &cases {
+            doc.validate().unwrap();
+            let prepared = PreparedScene::new(&doc.scene);
+            for &frame in frames {
+                let expected = resolve_at(&doc.scene, frame);
+                let actual = prepared.resolve_at(frame);
+                assert_eq!(actual.len(), expected.len(), "frame {frame}");
+                for (a, e) in actual.iter().zip(&expected) {
+                    assert_eq!(a.id, e.id, "frame {frame}");
+                    assert_eq!(a.local, e.local, "local frame {frame} {}", e.id);
+                    assert_eq!(a.world, e.world, "world frame {frame} {}", e.id);
+                    assert_eq!(
+                        a.world_linear, e.world_linear,
+                        "linear frame {frame} {}",
+                        e.id
+                    );
+                }
+                assert_eq!(
+                    resolve_subject(&actual, &doc.scene.subject).map(|r| r.parts),
+                    resolve_subject(&expected, &doc.scene.subject).map(|r| r.parts),
+                    "subject parts frame {frame}"
+                );
+                assert_eq!(
+                    subject_anchor(&actual, &doc.scene.subject),
+                    subject_anchor(&expected, &doc.scene.subject),
+                    "anchor frame {frame}"
+                );
+            }
+        }
     }
 
     /// Subject center projected in an output frame of the document.

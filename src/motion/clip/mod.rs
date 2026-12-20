@@ -1050,6 +1050,21 @@ impl ClipDef {
         ctx: Option<&OperationContext>,
     ) -> Result<ClipSample, ClipError> {
         self.validate()?;
+        self.sample_validated(world_seconds, ctx)
+    }
+
+    /// Samples a clip the caller has already validated (SAI-124):
+    /// the time mapping, the per-sample charge and the blend run
+    /// exactly as in [`ClipDef::sample_inner`], minus the
+    /// revalidation. Repeated-sampling entry points that validate
+    /// once up front (the range sampler) go through here so an
+    /// unchanged definition costs one validation per sweep, not
+    /// one per sample.
+    fn sample_validated(
+        &self,
+        world_seconds: f64,
+        ctx: Option<&OperationContext>,
+    ) -> Result<ClipSample, ClipError> {
         let local = self.local_time(world_seconds)?;
         self.charge_sample(ctx)?;
         self.sample_at_local(local)
@@ -1112,7 +1127,10 @@ impl ClipDef {
 
     /// Samples once per step over `[start, end]` inclusive
     /// (`start + k·step`, deterministic), under a shared
-    /// context charged per sample. The count is capped at
+    /// context charged per sample. The definition is
+    /// validated once for the whole range (SAI-124); charging,
+    /// cancellation and per-sample time errors are unchanged.
+    /// The count is capped at
     /// [`MAX_RANGE_SAMPLES`]; an abort publishes no partial
     /// range. This is the long-range evaluation entry point:
     /// random access to any single sample gives the identical
@@ -1153,7 +1171,9 @@ impl ClipDef {
         let mut samples = Vec::with_capacity(count as usize);
         for k in 0..count {
             let at = start + k as f64 * step;
-            samples.push(self.sample_inner(at, Some(ctx))?);
+            // Already validated once above (SAI-124): per-sample
+            // charging and time mapping still run for every sample.
+            samples.push(self.sample_validated(at, Some(ctx))?);
         }
         Ok(samples)
     }

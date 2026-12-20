@@ -563,8 +563,9 @@ impl<'a> PreparedTrajectories<'a> {
 /// Multi-frame loops should prepare once instead of paying the
 /// normalization per frame; the stateless [`resolve_at`] prepares once
 /// per resolution (shared by the locals and the published `local` of
-/// each instance) and [`Assembly::validate`] prepares once for its
-/// whole key-frame sweep.
+/// each instance), [`Assembly::validate`] prepares once for its
+/// whole key-frame sweep, and the rehearsal prepares once for its
+/// validation and encoding sweeps (SAI-124).
 pub struct PreparedScene<'a> {
     scene: &'a Assembly,
     trajectories: PreparedTrajectories<'a>,
@@ -4859,6 +4860,57 @@ mod tests {
             contradictory.validate().unwrap_err().code,
             CONTRADICTORY_KEY
         );
+    }
+
+    /// SAI-124: range sampling validates the definition once per
+    /// range call and still matches random-access sampling point
+    /// by point, while per-sample charging and invalid-input
+    /// rejection keep their exact semantics.
+    #[test]
+    fn sai124_clip_range_matches_random_access_and_charges_per_sample() {
+        use crate::geometry::Radian;
+        use crate::motion::clip::{INVALID_CLIP, Keyframe, LoopMode, RootMotionPolicy};
+        use crate::operation::{OPERATION_BUDGET_EXCEEDED, OperationContext};
+
+        let clip = ClipDef::new(
+            "sai124-range",
+            1.0,
+            LoopMode::Loop,
+            RootMotionPolicy::External,
+            vec![
+                Keyframe::new(0.0, Pose::rest()),
+                Keyframe::new(1.0, Pose::rest().with_angle("j1", Radian(1.0))),
+            ],
+        );
+        let range = clip
+            .sample_range_with_context(0.0, 1.0, 0.25, &OperationContext::unlimited())
+            .unwrap();
+        assert_eq!(range.len(), 5);
+        for (k, sample) in range.iter().enumerate() {
+            assert_eq!(
+                sample,
+                &clip.sample(k as f64 * 0.25).unwrap(),
+                "range point {k} differs from random access"
+            );
+        }
+        // Two keyframes charge 3 units per sample: 5 samples fit
+        // exactly in 15 and abort with 14, before publishing.
+        assert!(
+            clip.sample_range_with_context(0.0, 1.0, 0.25, &OperationContext::new(15))
+                .is_ok()
+        );
+        let err = clip
+            .sample_range_with_context(0.0, 1.0, 0.25, &OperationContext::new(14))
+            .unwrap_err();
+        assert_eq!(err.code, OPERATION_BUDGET_EXCEEDED);
+        // An invalid definition is rejected by the single upfront
+        // validation, before any charging happens.
+        let mut invalid = clip.clone();
+        invalid.duration = f32::NAN;
+        let err = invalid
+            .sample_range_with_context(0.0, 1.0, 0.25, &OperationContext::new(0))
+            .unwrap_err();
+        assert_eq!(err.code, INVALID_CLIP);
     }
 
     // ---- SAI-076: orbital camera ----
