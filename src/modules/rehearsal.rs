@@ -725,7 +725,7 @@ pub fn cut_sample(
     CutSample {
         montage_frame: frame,
         shot: p.shot.id.to_string(),
-        local_frame: u16::try_from(p.local_frame).unwrap_or(u16::MAX),
+        local_frame: p.local_frame,
         world_frame: p.world_frame,
         camera_end_cm: p.shot.camera_end_cm,
         projected,
@@ -1224,6 +1224,39 @@ mod tests {
             "muestras": [3, 4]
         }))
         .unwrap()
+    }
+
+    /// SAI-138 AC1: a cut sample past the `u16` boundary keeps its
+    /// full-width local frame — never clamped to 65535. The sample
+    /// is taken directly, without encoding a long film.
+    #[test]
+    fn sai138_cut_sample_keeps_full_width_local_frame() {
+        use crate::film::{LocalFrame, Placement, WorldFrame};
+        use crate::planner::Diagnostic;
+        let doc = mini();
+        let prepared = PreparedScene::new(&doc.scene);
+        let resolved = prepared.resolve_at(65536);
+        let camera = camera_at(doc.camera_of("A"), &resolved, 0.0).unwrap();
+        let measure = super::super::Measurement {
+            subject: "carro".to_string(),
+            diagnostic: Diagnostic::Clear,
+            isolated_px: 1,
+            visible_px: 1,
+            occluded_px: 0,
+            clipped: false,
+            occluded_by: None,
+            depth_cm: None,
+            passed: true,
+        };
+        let p = Placement::new(
+            doc.film.shots[0].clone(),
+            LocalFrame(65536),
+            WorldFrame(65536),
+        );
+        let sample = cut_sample(65536, &p, &resolved, &camera, "carro", &measure);
+        assert_eq!(sample.montage_frame, 65536);
+        assert_eq!(sample.local_frame, 65536);
+        assert_eq!(sample.world_frame, 65536);
     }
 
     /// SAI-114 (AC4): a fractional `linear` mapping is rejected at

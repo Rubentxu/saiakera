@@ -45,10 +45,12 @@ the A→B cut verdict `preserved`). Frame probes exit 0 with
 the pose is held while the camera moves. ffprobe: 576×324,
 24/1 fps, 120 frames, 5.000 s, matching the committed
 [bullet.mp4](bullet.mp4) and [bullet.manifest.json](bullet.manifest.json).
-Known summary wrinkle, recorded in the SAI-083 pilot: the
-manifest's shot-B `world_end` is the legacy identity end (120),
-not the mapped end (84); `frame` probes and the Director sheet
-apply the mapping correctly.
+The manifest's shot-B `world_end` is the mapped end (84,
+exclusive: one past the last sampled world frame, 83), and
+every attributed frame follows the source mapping — the
+`sai138_freeze_orbit_clock` test compares all 120 frames
+against it. `frame` probes and the Director sheet apply the
+same mapping.
 
 ## Package it
 

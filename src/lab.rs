@@ -259,7 +259,7 @@ fn continuity_lab(
         Ok(CutSample::from_view(
             frame,
             &p.shot.id,
-            p.local_frame as u16,
+            p.local_frame,
             p.world_frame,
             p.shot.camera_end_cm,
             &view,

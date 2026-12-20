@@ -2454,7 +2454,7 @@ impl Film {
         Ok(CutSample::from_view(
             p.montage().get(),
             &p.shot.id,
-            p.local().get() as u16,
+            p.local().get(),
             p.world().get(),
             p.shot.camera_end_cm,
             &view,
@@ -4337,7 +4337,7 @@ mod tests {
             let frame = aplicada.query(montage).unwrap();
             assert_eq!(sample.montage_frame, montage);
             assert_eq!(sample.shot, frame.shot);
-            assert_eq!(sample.local_frame, frame.local_frame as u16);
+            assert_eq!(sample.local_frame, frame.local_frame);
             assert_eq!(sample.world_frame, frame.world_frame);
             assert_eq!(sample.isolated_px, frame.measurement.isolated_px);
             assert_eq!(sample.visible_px, frame.measurement.visible_px);
@@ -5447,6 +5447,52 @@ mod tests {
         let legacy: Film = serde_json::from_str(LEGACY).unwrap();
         for montage in [59, 60, 95, 96, 119] {
             assert_eq!(legacy.query(montage).unwrap().world_frame, montage);
+        }
+    }
+
+    /// SAI-138 AC1: a long cut keeps full-width local indices in
+    /// continuity samples — local 65536 must neither wrap to 0
+    /// nor clamp. Only the four cut samples are measured; no long
+    /// film is rendered.
+    #[test]
+    fn sai138_long_cut_continuity_keeps_full_width_local_frames() {
+        let f: Film = serde_json::from_str(
+            r#"{"version": 1, "film": "sai138", "fps": 24, "subject": "probe",
+                "continuity": {"preserve_direction": true, "min_displacement_px": 0.25},
+                "shots": [
+                  {"id": "A", "start": 0, "end": 65538, "world_origin": 0, "camera_end_cm": 200},
+                  {"id": "B", "start": 65538, "end": 65540, "world_origin": 65538, "camera_end_cm": 200}
+                ]}"#,
+        )
+        .unwrap();
+        f.validate().unwrap();
+        let at_max = f.query(65535).unwrap();
+        assert_eq!((at_max.local_frame, at_max.world_frame), (65535, 65535));
+        let past_max = f.query(65536).unwrap();
+        assert_eq!((past_max.local_frame, past_max.world_frame), (65536, 65536));
+        let continuity = f
+            .continuity_of(
+                &ContinuityRule {
+                    preserve_direction: true,
+                    min_displacement_px: 0.25,
+                },
+                &f.shots[0],
+                &f.shots[1],
+            )
+            .unwrap();
+        assert_eq!(continuity.samples.len(), 4);
+        // Every sample coincides with the frame query of its
+        // instant, at full width on both sides of the boundary.
+        for (sample, montage) in continuity
+            .samples
+            .iter()
+            .zip([65536u32, 65537, 65538, 65539])
+        {
+            let frame = f.query(montage).unwrap();
+            assert_eq!(sample.montage_frame, montage);
+            assert_eq!(sample.shot, frame.shot);
+            assert_eq!(sample.local_frame, frame.local_frame);
+            assert_eq!(sample.world_frame, frame.world_frame);
         }
     }
 

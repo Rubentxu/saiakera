@@ -1477,7 +1477,10 @@ pub struct ScreenPosition {
 pub struct CutSample {
     pub montage_frame: u32,
     pub shot: String,
-    pub local_frame: u16,
+    /// Frame inside the shot, at full width: a long cut's local
+    /// index (65536 and beyond) is preserved, never wrapped or
+    /// clamped (SAI-138).
+    pub local_frame: u32,
     pub world_frame: u32,
     pub camera_end_cm: u16,
     /// Projected position of the subject's center, if before the camera.
@@ -1497,7 +1500,7 @@ impl CutSample {
     pub fn from_view(
         montage_frame: u32,
         shot: &str,
-        local_frame: u16,
+        local_frame: u32,
         world_frame: u32,
         camera_end_cm: u16,
         view: &View,
@@ -1747,7 +1750,7 @@ mod continuity_tests {
     ) -> CutSample {
         let view = cut_view(local, world, 60, end_cm, layout);
         let m = measure_view(&view, world as u16);
-        CutSample::from_view(montage, shot, local, world, end_cm, &view, &m)
+        CutSample::from_view(montage, shot, u32::from(local), world, end_cm, &view, &m)
     }
     /// Pillar behind the probe: the center stays visible in the frames.
     fn pilar_detras() -> Layout {
