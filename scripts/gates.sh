@@ -18,6 +18,23 @@
 #   ./scripts/gates.sh lane parry      --features parry-backend: motion::contact::
 #   ./scripts/gates.sh lane rapier     --features rapier-backend: motion::physics::
 #                                      + motion::bake:: + motion::transition::
+#   ./scripts/gates.sh lane combined-backend
+#                                      --features parry-backend,rapier-backend:
+#                                      parry_backend_agrees_on_resting_contact
+#                                      (SAI-118; the resting-contact contract
+#                                      needs both backends in one build)
+#   ./scripts/gates.sh lane mcp        --features mcp: mcp:: unit tests +
+#                                      tests/mcp_stdio.rs stdio client
+#                                      (SAI-118; always executes, never
+#                                      reuses — the test target is not in
+#                                      the reuse key paths)
+#   ./scripts/gates.sh lane direct     Release --lib direct contracts:
+#                                      lab::tests:: + modules::tests:: +
+#                                      diagnose::tests:: (camera.json) +
+#                                      academy::tests:: (embedded manual)
+#                                      (SAI-118; release because the debug
+#                                      exec of these 71 tests measured
+#                                      361.49 s vs 27.99 s release)
 # SAI-105 GPU certification lanes (three separate guarantees; a PASS
 # in one lane claims only its own guarantee — see the GUARANTEE-RESULT
 # lines and the guarantee= field on GATE-RESULT):
@@ -41,7 +58,12 @@
 # Each lane declares its capability needs at its definition (lane_* below);
 # a missing capability prints GATE-RESULT ... result=NOT_RUN and exits 3,
 # never PASS. g0/lanes also fail (exit 1) when any filter selects zero
-# tests (SELECTED lines; see assert_selected).
+# tests (SELECTED lines; see assert_selected). SAI-118: g1 carries the
+# same guard for caller-supplied filters (aggregate across all targets;
+# a misspelled selector is named with count=0 and the gate FAILs), plus
+# a post-run guard rejecting zero executed tests even when cargo exits
+# 0. Individual binaries may be empty; the aggregate must match every
+# requested selector.
 #
 # SAI-106 evidence reuse (gate-side, opt-out): the reusable lanes
 # (g0, lane default, lane parry, lane rapier, lane media) may reuse a
@@ -92,6 +114,23 @@
 #                                      own, distinct from publication.
 #                                      See impact_path_class below and
 #                                      docs/gates.md (SAI-111 section).
+#                                      SAI-118: known classes compose by
+#                                      union (each lane runs once) and
+#                                      inert docs-only/packaging
+#                                      companions never escalate a known
+#                                      change to the full lane set; any
+#                                      unknown path or scan failure
+#                                      stays conservative (full set).
+#                                      Direct contracts gained lanes:
+#                                      academy-manual (embedded manual,
+#                                      academy::tests:: via lane direct),
+#                                      mcp-contract (lane mcp) and
+#                                      combined-backend resting contact;
+#                                      lab/modules/diagnose/academy direct
+#                                      tests run in the release lane
+#                                      direct (debug exec measured
+#                                      361.49 s for those 71 tests vs
+#                                      27.99 s in release, SAI-118).
 #
 # Cada paso y cada gate imprimen una línea STEP-RESULT / GATE-RESULT con
 # cold=true|false (sin artefactos del perfil en $CARGO_TARGET_DIR antes de
@@ -297,6 +336,16 @@ G0_PURE_FILTERS=(scene:: film:: style:: sound:: render:: processing:: takes:: \
     motion::bake:: motion::transition:: procedural:: geometry:: \
     modules::transforms::)
 
+# SAI-118 direct-contract subset (lane direct, release --lib): the unit
+# tests that directly cover lab (src/lab.rs), the modules assembly
+# (src/modules.rs), diagnose over examples/camera.json
+# (diagnose::tests::valid_take_invents_no_failures reads that fixture)
+# and the embedded Academy manual (academy::tests::). They deliberately
+# stay OUT of G0_PURE_FILTERS: measured debug exec for these 71 tests
+# was 361.49 s vs 27.99 s in release on this host, so the debug subset
+# keeps its warm budget and routed runs pay release execution instead.
+DIRECT_FILTERS=(lab::tests:: modules::tests:: diagnose::tests:: academy::tests::)
+
 # assert_selected <gate> <cargo-test args...> -- <filter...>
 # Lists the tests the cargo command would run (one -- --list compile) and
 # fails the gate if any filter selects zero tests, replicating cargo's
@@ -351,6 +400,43 @@ PYEOF
         return 0
     fi
     echo "FALLO $gate: at least one filter selected zero tests (see SELECTED lines above)" >&2
+    fallos=$((fallos + 1))
+    gate_fallo=1
+    return 1
+}
+
+# assert_executed_nonzero <gate>: SAI-118 post-run guard. Parses the
+# run_test_step log for <gate> and fails when cargo emitted test-result
+# lines but the aggregate passed+failed across every binary is zero
+# (e.g. an unmatched filter: cargo exits 0 with 0 passed everywhere).
+# Individual binaries may be empty; only the aggregate decides. When
+# no test-result lines exist at all (cargo failed to compile, already
+# FAIL via gate_fallo, or a mock emitting none) this is a no-op: the
+# exit-code and selection guards already decided those cases.
+assert_executed_nonzero() {
+    local gate=$1
+    local log="$TMP/test-$gate-$$.log"
+    [ -f "$log" ] || return 0
+    if python3 - "$gate" "$log" <<'PYEOF'
+import re, sys
+
+gate, ruta = sys.argv[1], sys.argv[2]
+pasados = fallados = lineas = 0
+for linea in open(ruta, errors="replace"):
+    m = re.search(
+        r"test result: \w+\. (\d+) passed; (\d+) failed;", linea)
+    if m:
+        lineas += 1
+        pasados += int(m.group(1))
+        fallados += int(m.group(2))
+print(f"EXECUTED-RESULT gate={gate} passed={pasados} failed={fallados} "
+      f"executed={pasados + fallados} targets={lineas}")
+sys.exit(1 if lineas and pasados + fallados == 0 else 0)
+PYEOF
+    then
+        return 0
+    fi
+    echo "FALLO $gate: zero executed tests across all targets (requested selection matched nothing that ran)" >&2
     fallos=$((fallos + 1))
     gate_fallo=1
     return 1
@@ -588,13 +674,21 @@ IMPACT_LANES=""
 IMPACT_DETAIL=""
 IMPACT_PATHS_FILE=""
 
-impact_path_class() { # path -> docs-only|camera-only|physics-engine|motion-contract|render-resolution|certification|packaging|unknown
+impact_path_class() { # path -> docs-only|camera-only|physics-engine|motion-contract|render-resolution|certification|packaging|academy-manual|mcp-contract|unknown
     case "$1" in
+        # SAI-118: the Academy manual is embedded bytes (src/academy.rs
+        # include_bytes!), not an inert note — it must route its direct
+        # test (academy::tests:: via lane direct), never lanes=none.
+        docs/MANUAL.es.md) echo academy-manual ;;
+        # SAI-118: MCP surface (unit tests behind the mcp feature plus
+        # the stdio integration target) routes lane mcp; neither the
+        # default subset nor g2 (no mcp feature) ever runs them.
+        src/mcp.rs | src/mcp/* | tests/mcp_stdio.rs) echo mcp-contract ;;
         examples/camera.json | docs/examples/action-cinema/procedural/catalog-folder/cameras/*.json) echo camera-only ;;
         src/motion/physics/rapier_backend.rs | src/motion/physics/tests.rs | src/motion/contact/parry_backend.rs | src/motion/contact/tests.rs) echo physics-engine ;;
         src/motion/rig/* | src/motion/ik/* | src/motion/clip/* | src/motion/bake/* | src/motion/transition/* | src/motion/physics/mod.rs | src/motion/contact/mod.rs | src/motion/mod.rs) echo motion-contract ;;
         src/lab.rs | src/render.rs | src/modules.rs | src/modules/* | spike/src/* | spike/Cargo.toml) echo render-resolution ;;
-        pipelines/certification.pipeline.kts | scripts/gates.sh | scripts/verify-cinematic-academy.sh | scripts/release-pipeline.sh) echo certification ;;
+        pipelines/certification.pipeline.kts | scripts/gates.sh | scripts/gates-reuse-regression.sh | scripts/gates-routing-regression.sh | scripts/verify-cinematic-academy.sh | scripts/release-pipeline.sh) echo certification ;;
         pipelines/release.pipeline.kts | scripts/package-release.sh | scripts/publish-release.sh | scripts/release-bytes-manifest.py) echo packaging ;;
         docs/examples/*) echo unknown ;;
         *.md | LICENSE | LICENSE-*) echo docs-only ;;
@@ -615,15 +709,40 @@ impact_lanes_for() { # class -> routed lane set (csv)
     # is not listed separately: the parity lane probes the device
     # itself before rendering. render-resolution always routes the
     # rendering lanes (media + parity), never none.
+    # SAI-118: physics-engine/motion-contract also route
+    # combined-backend (resting contact needs parry+rapier in one
+    # build; neither single-feature lane runs it). academy-manual
+    # routes lane direct only (its direct test is academy::tests::).
+    # mcp-contract routes lane mcp only.
     case "$1" in
         docs-only | packaging) echo none ;;
-        camera-only) echo default,media ;;
-        physics-engine) echo default,parry,rapier ;;
-        motion-contract) echo default,parry,rapier,gpu-render-parity ;;
-        render-resolution) echo default,media,gpu-render-parity ;;
-        certification) echo g0,g2,parry,rapier,media,gpu-capability,gpu-render-parity ;;
-        *) echo g0,g2,parry,rapier,media,gpu-capability,gpu-render-parity ;;
+        camera-only) echo default,direct,media ;;
+        academy-manual) echo direct ;;
+        mcp-contract) echo mcp ;;
+        physics-engine) echo default,parry,rapier,combined-backend ;;
+        motion-contract) echo default,parry,rapier,combined-backend,gpu-render-parity ;;
+        render-resolution) echo default,direct,media,gpu-render-parity ;;
+        certification) echo g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity ;;
+        *) echo g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity ;;
     esac
+}
+
+# impact_lanes_union <class...>: SAI-118 union of the lane sets of
+# known classes, deduplicated, in canonical lane order. Each lane
+# runs once in a routed run no matter how many classes select it.
+impact_lanes_union() {
+    local lane canon="" conocidas=""
+    for clase in "$@"; do
+        conocidas="$conocidas,$(impact_lanes_for "$clase")"
+    done
+    for lane in g0 g2 default parry rapier combined-backend mcp direct media gpu-capability gpu-render-parity; do
+        case ",$conocidas," in
+            *",$lane,"*)
+                if [ -z "$canon" ]; then canon=$lane; else canon="$canon,$lane"; fi
+                ;;
+        esac
+    done
+    echo "${canon:-none}"
 }
 
 impact_resolve_base() { # explicit -> prints rev or empty
@@ -669,33 +788,73 @@ impact_compute() {
     fi
     git ls-files --others --exclude-standard >"$untracked_file" 2>/dev/null || : >"$untracked_file"
     sort -u "$diff_file" "$untracked_file" >"$IMPACT_PATHS_FILE" 2>/dev/null || true
-    local count class_seen="" mixed="" p pc
+    # SAI-118 composition: inert docs-only/packaging companions are
+    # set aside (they never escalate a known change); the remaining
+    # known classes compose by union, each lane once, under
+    # class=mixed. Any unknown path — or any scan failure above —
+    # stays conservative: class=unknown with the full lane set. An
+    # empty diff is a scan ambiguity, not inert input: unknown.
+    local count p pc
     count=$(grep -c . "$IMPACT_PATHS_FILE" || true)
     if [ -z "$count" ] || [ "$count" = "0" ]; then
         IMPACT_DETAIL="no-changes"
         return 0
     fi
+    local -a known_classes=()
+    local inert_docs=false inert_packaging=false unknown_path=""
     while IFS= read -r p; do
         [ -n "$p" ] || continue
         pc=$(impact_path_class "$p")
-        if [ -z "$class_seen" ]; then
-            class_seen=$pc
-        elif [ "$pc" != "$class_seen" ]; then
-            mixed="$p"
-            break
-        fi
+        case "$pc" in
+            docs-only) inert_docs=true ;;
+            packaging) inert_packaging=true ;;
+            unknown)
+                if [ -z "$unknown_path" ]; then unknown_path="$p"; fi
+                ;;
+            *)
+                case " ${known_classes[*]} " in
+                    *" $pc "*) ;;
+                    *) known_classes+=("$pc") ;;
+                esac
+                ;;
+        esac
     done <"$IMPACT_PATHS_FILE"
-    if [ -n "$mixed" ]; then
-        IMPACT_DETAIL="mixed-or-unclassified:$mixed"
+    if [ -n "$unknown_path" ]; then
+        IMPACT_DETAIL="unclassified-paths:$unknown_path"
         return 0
     fi
-    if [ "$class_seen" = unknown ]; then
-        IMPACT_DETAIL="unclassified-paths"
+    if [ "${#known_classes[@]}" -eq 0 ]; then
+        IMPACT_LANES=none
+        if [ "$inert_docs" = true ] && [ "$inert_packaging" = true ]; then
+            IMPACT_CLASS=mixed
+            IMPACT_DETAIL="all-paths-inert-mixed"
+        elif [ "$inert_docs" = true ]; then
+            IMPACT_CLASS=docs-only
+            IMPACT_DETAIL="all-paths-docs-only"
+        else
+            IMPACT_CLASS=packaging
+            IMPACT_DETAIL="all-paths-packaging"
+        fi
         return 0
     fi
-    IMPACT_CLASS=$class_seen
-    IMPACT_LANES=$(impact_lanes_for "$class_seen")
-    IMPACT_DETAIL="all-paths-"$class_seen
+    if [ "${#known_classes[@]}" -eq 1 ]; then
+        IMPACT_CLASS=${known_classes[0]}
+        IMPACT_LANES=$(impact_lanes_for "$IMPACT_CLASS")
+        IMPACT_DETAIL="all-paths-"$IMPACT_CLASS
+        return 0
+    fi
+    IMPACT_CLASS=mixed
+    IMPACT_LANES=$(impact_lanes_union "${known_classes[@]}")
+    local conocidas_csv=""
+    local clase_conocida
+    for clase_conocida in "${known_classes[@]}"; do
+        if [ -z "$conocidas_csv" ]; then
+            conocidas_csv=$clase_conocida
+        else
+            conocidas_csv="$conocidas_csv,$clase_conocida"
+        fi
+    done
+    IMPACT_DETAIL="union-of-known:$conocidas_csv"
     return 0
 }
 
@@ -740,9 +899,9 @@ cmd_impact() {
 cmd_impact_check() {
     local declared=${1:-}
     case "$declared" in
-        "" | camera-only | physics-engine | motion-contract | render-resolution | certification | docs-only | packaging | unknown) ;;
+        "" | camera-only | physics-engine | motion-contract | render-resolution | certification | docs-only | packaging | academy-manual | mcp-contract | mixed | unknown) ;;
         *)
-            echo "FALLO impact-check: invalid declared class '$declared' (camera-only|physics-engine|motion-contract|render-resolution|certification|docs-only|packaging|unknown)" >&2
+            echo "FALLO impact-check: invalid declared class '$declared' (camera-only|physics-engine|motion-contract|render-resolution|certification|docs-only|packaging|academy-manual|mcp-contract|mixed|unknown)" >&2
             return 1
             ;;
     esac
@@ -767,11 +926,31 @@ cmd_impact_check() {
     return 0
 }
 
+# routed_run_lane <name>: dispatch one routed lane name to its function.
+routed_run_lane() {
+    case "$1" in
+        g0) g0 ;;
+        g2) g2 ;;
+        default) lane_default ;;
+        parry) lane_parry ;;
+        rapier) lane_rapier ;;
+        combined-backend) lane_combined_backend ;;
+        mcp) lane_mcp ;;
+        media) lane_media ;;
+        gpu-capability) lane_gpu_capability ;;
+        gpu-render-parity) lane_gpu_render_parity ;;
+        direct) lane_direct ;;
+        *) echo "FALLO routed: unknown lane '$1'" >&2; return 1 ;;
+    esac
+}
+
 # routed [--base REV]: run only the lanes the impact class selects.
 # unknown runs the full set incl. g2 (the release authority still runs
 # unconditionally inside the release pipelines; a routed PASS is an
 # impact-subset verdict). All selected lanes run even after a FAIL so
 # every verdict stays visible; FAIL (1) dominates NOT_RUN (3).
+# SAI-118: dispatch iterates IMPACT_LANES (already the union of the
+# known classes, inert companions excluded), so each lane runs once.
 cmd_routed() {
     local base=""
     while [ "$#" -gt 0 ]; do
@@ -787,124 +966,23 @@ cmd_routed() {
     impact_compute "$base"
     impact_print
     local t0 t1 rc_final=0 rc_one=0 release_gate=not-executed-subset
+    local -a lane_list=()
+    local lane_name
     t0=$(ahora_ns)
-    case "$IMPACT_CLASS" in
-        docs-only | packaging)
-            echo "ROUTED-SKIP class=$IMPACT_CLASS lanes=none reason=$IMPACT_DETAIL (no gate lane outcome depends on these paths; the release gate g2 remains mandatory and separate)"
-            ;;
-        camera-only)
-            lane_default || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+    if [ "$IMPACT_LANES" = none ]; then
+        echo "ROUTED-SKIP class=$IMPACT_CLASS lanes=none reason=$IMPACT_DETAIL (no gate lane outcome depends on these paths; the release gate g2 remains mandatory and separate)"
+    else
+        case ",$IMPACT_LANES," in
+            *,g2,*) release_gate=executed ;;
+        esac
+        IFS=',' read -ra lane_list <<<"$IMPACT_LANES"
+        for lane_name in "${lane_list[@]}"; do
             rc_one=0
-            lane_media || rc_one=$?
+            routed_run_lane "$lane_name" || rc_one=$?
             [ "$rc_one" -eq 1 ] && rc_final=1
             [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            ;;
-        physics-engine)
-            lane_default || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_parry || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_rapier || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            ;;
-        motion-contract)
-            lane_default || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_parry || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_rapier || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_gpu_render_parity || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            ;;
-        render-resolution)
-            lane_default || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_media || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_gpu_render_parity || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            ;;
-        certification)
-            release_gate=executed
-            g0 || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            g2 || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_parry || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_rapier || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_media || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_gpu_capability || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_gpu_render_parity || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            ;;
-        *)
-            release_gate=executed
-            g0 || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            g2 || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_parry || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_rapier || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_media || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_gpu_capability || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            rc_one=0
-            lane_gpu_render_parity || rc_one=$?
-            [ "$rc_one" -eq 1 ] && rc_final=1
-            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
-            ;;
-    esac
+        done
+    fi
     t1=$(ahora_ns)
     local resultado=PASS
     [ "$rc_final" -eq 1 ] && resultado=FAIL
@@ -973,12 +1051,26 @@ g0() {
 
 # SAI-106: g1 never reuses (caller-supplied filters are the task
 # surface; unfiltered g1 repeats g2, which always executes).
+# SAI-118: a requested selection is guarded twice — the --list check
+# fails before running when any filter matches zero tests in the
+# aggregate across all targets (the SELECTED lines name the missing
+# selector), and the post-run check fails when cargo exits 0 but zero
+# tests executed in total. Unfiltered g1 keeps only the post-run check.
 g1() {
     local frio t0 t1
     frio=$(es_frio release)
     t0=$(ahora_ns)
     gate_fallo=0
-    run_test_step g1 release cargo test --release --locked -- "$@" || true
+    if [ "$#" -gt 0 ]; then
+        if assert_selected g1 cargo test --release --locked -- "$@"; then
+            run_test_step g1 release cargo test --release --locked -- "$@" || true
+        fi
+    else
+        run_test_step g1 release cargo test --release --locked -- "$@" || true
+    fi
+    if [ "$gate_fallo" -eq 0 ]; then
+        assert_executed_nonzero g1 || true
+    fi
     t1=$(ahora_ns)
     local resultado=PASS
     [ "$gate_fallo" -ne 0 ] && resultado=FAIL
@@ -1034,6 +1126,11 @@ g2() {
     t0=$(ahora_ns)
     gate_fallo=0
     run_test_step g2 release cargo test --release --locked || true
+    # SAI-118: the full-suite selection must also execute something;
+    # a vacuous 0-test release run is FAIL, never PASS.
+    if [ "$gate_fallo" -eq 0 ]; then
+        assert_executed_nonzero g2 || true
+    fi
     if [ "$gate_fallo" -eq 0 ]; then
         run_step g2 release cargo build --release --locked || true
     fi
@@ -1221,6 +1318,136 @@ lane_rapier() {
     run_feature_lane lane-rapier rapier-backend rapier3d debug \
         'motion::physics::' 'motion::bake::' 'motion::transition::' -- \
         'reproducibility_bit_identical' 'physics_bake_replay_matches_direct_simulation'
+}
+
+# lane combined-backend (SAI-118): the resting-contact contract
+# (parry_backend_agrees_on_resting_contact, physics tests) cross-checks
+# the Rapier-stepped resting snapshot through the Parry backend, so it
+# only exists in a build with BOTH features; neither single-feature
+# lane above ever runs it. Capability needs = both features' locked
+# deps resolvable offline (probe each; missing = NOT_RUN exit 3, the
+# portable default build stays independent). The marker is also the
+# selection guard: if the combined build silently compiles the test
+# out, assert_selected FAILs instead of passing vacuously. Reuse
+# mirrors run_feature_lane (exact key over REUSE_LIB_PATHS, which
+# includes src/motion/physics/tests.rs).
+lane_combined_backend() {
+    local gate=lane-combined-backend
+    local frio t0 t1 resultado
+    frio=$(es_frio debug)
+    t0=$(ahora_ns)
+    gate_fallo=0
+    echo "CAPABILITY gate=$gate needs=locked 'parry-backend,rapier-backend' deps offline (packages parry3d, rapier3d)"
+    if ! lane_dep_available "$gate" parry-backend parry3d || ! lane_dep_available "$gate" rapier-backend rapier3d; then
+        echo "NOT_RUN $gate: combined-backend capability unavailable (features=parry-backend,rapier-backend packages=parry3d,rapier3d)"
+        t1=$(ahora_ns)
+        gate_result "$gate" "$frio" "$(segundos "$t0" "$t1")" NOT_RUN
+        return 3
+    fi
+    if reuse_compute "$gate" debug "cargo test --locked --features parry-backend,rapier-backend --lib -- parry_backend_agrees_on_resting_contact" "${REUSE_LIB_PATHS[@]}"; then
+        if reuse_hit "$gate"; then
+            echo "REUSE-RESULT gate=$gate state=hit key=$REUSE_KEY (prior PASS reused; tests not executed)"
+            t1=$(ahora_ns)
+            gate_result "$gate" "$frio" "$(segundos "$t0" "$t1")" PASS
+            return 0
+        fi
+        echo "REUSE-RESULT gate=$gate state=miss key=$REUSE_KEY (no stored PASS for this key; executing)"
+    fi
+    if assert_selected "$gate" cargo test --locked --features parry-backend,rapier-backend --lib -- 'parry_backend_agrees_on_resting_contact'; then
+        run_test_step "$gate" debug cargo test --locked --features parry-backend,rapier-backend --lib -- 'parry_backend_agrees_on_resting_contact' || true
+    fi
+    t1=$(ahora_ns)
+    resultado=PASS
+    [ "$gate_fallo" -ne 0 ] && resultado=FAIL
+    gate_result "$gate" "$frio" "$(segundos "$t0" "$t1")" "$resultado"
+    if [ "$resultado" = PASS ]; then
+        reuse_store "$gate"
+    else
+        reuse_forget "$gate"
+    fi
+    return "$gate_fallo"
+}
+
+# lane mcp (SAI-118): the direct MCP contract — src/mcp.rs unit tests
+# (mcp::) plus the stdio integration client in tests/mcp_stdio.rs,
+# both behind --features mcp. No default-build lane runs either (the
+# module and the test target are cfg'd out without the feature, and
+# g2 runs without it), so MCP changes previously routed nowhere that
+# executed them. Capability needs = the locked mcp tree resolvable
+# offline (the feature adds no dependency; serde_json probes tree
+# resolution). Missing capability = NOT_RUN exit 3. Always executes:
+# the mcp_stdio target is not in REUSE_LIB_PATHS, so no reuse key
+# could cover it soundly. Each step is selection-guarded.
+lane_mcp() {
+    local gate=lane-mcp
+    local frio t0 t1 resultado
+    frio=$(es_frio debug)
+    t0=$(ahora_ns)
+    gate_fallo=0
+    echo "CAPABILITY gate=$gate needs=locked 'mcp' deps offline (package serde_json)"
+    if ! lane_dep_available "$gate" mcp serde_json; then
+        echo "NOT_RUN $gate: mcp capability unavailable (feature=mcp package=serde_json)"
+        t1=$(ahora_ns)
+        gate_result "$gate" "$frio" "$(segundos "$t0" "$t1")" NOT_RUN
+        return 3
+    fi
+    if assert_selected "$gate" cargo test --locked --features mcp --lib -- 'mcp::'; then
+        run_test_step "$gate" debug cargo test --locked --features mcp --lib -- 'mcp::' || true
+    fi
+    if assert_selected "$gate" cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_negocia_diagnostica_y_cancela'; then
+        run_test_step "$gate" debug cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_negocia_diagnostica_y_cancela' || true
+    fi
+    t1=$(ahora_ns)
+    resultado=PASS
+    [ "$gate_fallo" -ne 0 ] && resultado=FAIL
+    gate_result "$gate" "$frio" "$(segundos "$t0" "$t1")" "$resultado"
+    return "$gate_fallo"
+}
+
+# lane direct (SAI-118): release --lib run of DIRECT_FILTERS, the
+# direct unit contracts for lab/modules/camera.json/embedded manual
+# that the debug pure subset never selected (0 of their tests) and
+# that only the full g2 suite executed — so routed subsets skipping
+# g2 missed them entirely. Release profile by measurement (see
+# DIRECT_FILTERS). Capability needs = locked default tree resolvable
+# offline; missing = NOT_RUN exit 3. Reuse mirrors lane media
+# (exact key over REUSE_LIB_PATHS, release profile).
+lane_direct() {
+    local gate=lane-direct
+    local frio t0 t1 resultado
+    frio=$(es_frio release)
+    t0=$(ahora_ns)
+    gate_fallo=0
+    echo "CAPABILITY gate=$gate needs=locked default deps offline (package serde_json)"
+    if ! cargo tree --locked --offline --prefix none 2>/dev/null | grep -q '^serde_json v'; then
+        echo "NOT_RUN $gate: locked default tree unavailable offline (package=serde_json)"
+        t1=$(ahora_ns)
+        gate_result "$gate" "$frio" "$(segundos "$t0" "$t1")" NOT_RUN
+        return 3
+    fi
+    echo "CAPABILITY gate=$gate feature=default package=serde_json result=AVAILABLE"
+    if reuse_compute "$gate" release "cargo test --release --locked --lib -- ${DIRECT_FILTERS[*]}" "${REUSE_LIB_PATHS[@]}"; then
+        if reuse_hit "$gate"; then
+            echo "REUSE-RESULT gate=$gate state=hit key=$REUSE_KEY (prior PASS reused; tests not executed)"
+            t1=$(ahora_ns)
+            gate_result "$gate" "$frio" "$(segundos "$t0" "$t1")" PASS
+            return 0
+        fi
+        echo "REUSE-RESULT gate=$gate state=miss key=$REUSE_KEY (no stored PASS for this key; executing)"
+    fi
+    if assert_selected "$gate" cargo test --release --locked --lib -- "${DIRECT_FILTERS[@]}"; then
+        run_test_step "$gate" release cargo test --release --locked --lib -- "${DIRECT_FILTERS[@]}" || true
+    fi
+    t1=$(ahora_ns)
+    resultado=PASS
+    [ "$gate_fallo" -ne 0 ] && resultado=FAIL
+    gate_result "$gate" "$frio" "$(segundos "$t0" "$t1")" "$resultado"
+    if [ "$resultado" = PASS ]; then
+        reuse_store "$gate"
+    else
+        reuse_forget "$gate"
+    fi
+    return "$gate_fallo"
 }
 
 # gpu_device_available: hardware Vulkan device probe (SAI-099; enriched
@@ -1628,21 +1855,25 @@ lane() {
         gpu-capability) lane_gpu_capability ;;
         gpu-render-parity) lane_gpu_render_parity ;;
         gpu-media) lane_gpu_media ;;
+        combined-backend) lane_combined_backend ;;
+        mcp) lane_mcp ;;
+        direct) lane_direct ;;
         *) uso >&2; return 2 ;;
     esac
 }
 
 uso() {
-    echo "Uso: $0 g0 | g1 [FILTRO...] | g2 | g3 | all | lane <default|parry|rapier|media|gpu-capability|gpu-render-parity|gpu-media> | impact [--base REV] | impact-check <class> [--base REV] | routed [--base REV]"
+    echo "Uso: $0 g0 | g1 [FILTRO...] | g2 | g3 | all | lane <default|parry|rapier|combined-backend|mcp|direct|media|gpu-capability|gpu-render-parity|gpu-media> | impact [--base REV] | impact-check <class> [--base REV] | routed [--base REV]"
     echo "  g0  fmt --check + clippy -D warnings + suite debug (rápida)"
-    echo "  g1  suite release filtrada (sin filtro: completa)"
+    echo "  g1  suite release filtrada (sin filtro: completa; empty selection FAILs, SAI-118)"
     echo "  g2  suite release completa + regresión Puerto/F72"
     echo "  g3  guide/sonido/film con verificación de artefactos (NOT_RUN sin ffmpeg)"
     echo "  all g0 + g2 + g3"
     echo "  lane default|parry|rapier  SAI-099 feature lanes (exit 3 NOT_RUN when capability missing)"
+    echo "  lane combined-backend|mcp|direct  SAI-118 direct-contract lanes (both physics features / mcp stdio / release lab+modules+diagnose+academy)"
     echo "  lane media|gpu-capability|gpu-render-parity  SAI-105 GPU guarantees (separate GUARANTEE-RESULT verdicts)"
     echo "  lane gpu-media  SAI-105 alias: media + gpu-capability only (never Bevy parity)"
-    echo "  impact|routed  SAI-106/111 impact class + routed lane selection (unknown = full coverage incl. g2)"
+    echo "  impact|routed  SAI-106/111/118 impact class + routed lane selection (unknown = full coverage incl. g2)"
     echo "  reuse  SAI-106 exact-key PASS reuse on g0/lane default|parry|rapier|media (SAIAKERA_GATE_REUSE=0 disables)"
 }
 

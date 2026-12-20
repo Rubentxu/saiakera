@@ -1,4 +1,4 @@
-# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099; separate GPU guarantees in SAI-105; evidence reuse and impact routing in SAI-106; impact map corrected in SAI-111)
+# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099; separate GPU guarantees in SAI-105; evidence reuse and impact routing in SAI-106; impact map corrected in SAI-111; empty-selection guards and direct/union routing in SAI-118)
 
 Reproducible mechanism: [`scripts/gates.sh`](../scripts/gates.sh).
 Each gate prints `STEP-RESULT`/`GATE-RESULT` lines with `cold`,
@@ -15,6 +15,12 @@ Since SAI-099, `g0` and the `lane` commands additionally print one
 `SELECTED gate=… filter=… count=…` line per filter (plus a
 `SELECTED-RESULT` timing for the `--list` compile): a filter matching
 zero tests fails the gate instead of passing vacuously. Since
+SAI-118 the same guard covers caller-supplied `g1` filters
+(aggregate across all targets; a misspelled selector is named with
+`count=0`), and `g1`/`g2` also print an `EXECUTED-RESULT` line and
+FAIL when cargo exits 0 but the aggregate passed+failed across every
+binary is zero. Individual empty binaries never fail a selection
+whose aggregate matches every requested selector. Since
 SAI-106 the reusable lanes (`g0`, `lane default`, `lane parry`,
 `lane rapier`, `lane media`) may reuse a prior `PASS` record keyed by
 the lane's exact inputs (see the SAI-106 section below); every other
@@ -68,6 +74,9 @@ name and contract.
 | `lane default` | Locked default build only | The `g0` pure subset (below) without fmt/clippy | Pure debug subset |
 | `lane parry` | Locked `parry-backend` deps resolvable offline (`parry3d` in tree) | `--features parry-backend`, `motion::contact::` + marker `parry_backend_agrees_with_analytic` | Parry feature tests |
 | `lane rapier` | Locked `rapier-backend` deps resolvable offline (`rapier3d` in tree) | `--features rapier-backend`, `motion::physics::` + `motion::bake::` + `motion::transition::` + markers `reproducibility_bit_identical`, `physics_bake_replay_matches_direct_simulation` | Rapier feature tests |
+| `lane combined-backend` (SAI-118) | Locked `parry-backend` **and** `rapier-backend` deps resolvable offline (both probed) | `--features parry-backend,rapier-backend`, marker `parry_backend_agrees_on_resting_contact` (selection-guarded) | Resting-contact cross-backend contract; the portable default build is untouched |
+| `lane mcp` (SAI-118) | Locked `mcp` tree resolvable offline | `--features mcp`: `mcp::` unit tests + `tests/mcp_stdio.rs` client `cliente_real_negocia_diagnostica_y_cancela` (each selection-guarded; always executes, never reuses) | MCP stdio surface |
+| `lane direct` (SAI-118) | Locked default deps resolvable offline | Release `--lib`: `lab::tests::` + `modules::tests::` + `diagnose::tests::` + `academy::tests::` (selection-guarded; exact-key reuse like `lane media`) | Direct lab/modules/camera/manual contracts |
 | `lane media` (SAI-105) | `ffmpeg` + `ffprobe` on PATH | Shared `g3` body: release build + film/guide/sound with ffprobe/WAV artifact checks | `media` — encode + AV artifacts; no GPU claim |
 | `lane gpu-capability` (SAI-105) | Hardware Vulkan device: render node + `vulkaninfo` reporting a discrete/integrated/virtual GPU (llvmpipe CPU does not count) | Probe only: device/driver/API/type + revision evidence. Executes no render, produces no media | `gpu-capability` — device present; no render, no media claim |
 | `lane gpu-render-parity` (SAI-105) | Hardware Vulkan device + `cargo` + locked spike deps resolvable offline | Builds the spike offline, then really executes `resolved` (GPU) and `resolved-cpu`, plus the forced-no-device probe; parses exact CPU/GPU agreement metrics | `gpu-render-parity` — real render parity on this host; no media claim |
@@ -557,30 +566,41 @@ else `HEAD^`) and prints `IMPACT-RESULT class=… lanes=…`.
 `routed [--base REV]` runs only the selected lanes (all of them even
 after a `FAIL`; `FAIL` dominates `NOT_RUN`) and prints a
 `ROUTED-RESULT … scope=impact-subset` line — a routed `PASS` is a
-subset verdict, never a release verdict. A change set is a named
-class only when **every** changed path is eligible for it; anything
-mixed, empty, unclassifiable or un-diffable is `unknown`.
+subset verdict, never a release verdict. Since SAI-118, known
+classes compose by **union** (each lane runs once, under
+`class=mixed`): inert `docs-only`/`packaging` companions are set
+aside and never escalate a known change (`README.md` + `src/lab.rs`
+selects exactly what `src/lab.rs` alone selects). Any unknown path,
+empty diff or scan failure stays `unknown` with the full lane set.
 
 | Class | Eligible paths (every path must match) | Routed lanes |
 |---|---|---|
 | `docs-only` | `*.md`, `LICENSE*`, `docs/**` — except `docs/examples/**`, which the binary embeds (`src/academy.rs`) and is therefore `unknown` | none |
-| `camera-only` | `examples/camera.json`, `docs/examples/action-cinema/procedural/catalog-folder/cameras/*.json` (camera declarations only; the SAI-089 bake discipline — a camera never enters a bake input digest — is the product analogue) | `lane default`, `lane media` |
-| `physics-engine` (SAI-111: narrowed) | solver backends behind contracts defined elsewhere, plus their tests: `src/motion/physics/rapier_backend.rs`, `src/motion/physics/tests.rs`, `src/motion/contact/parry_backend.rs`, `src/motion/contact/tests.rs` (SAI-106 routed all of `src/motion/**` here; new files under `physics/`/`contact/` are `unknown`) | `lane default`, `lane parry`, `lane rapier` |
-| `motion-contract` (SAI-111: new) | public pose/track contracts: `src/motion/rig/**`, `src/motion/ik/**`, `src/motion/clip/**`, `src/motion/bake/**` (MotionTrack format/seal/digests), `src/motion/transition/**`, `src/motion/physics/mod.rs`, `src/motion/contact/mod.rs`, `src/motion/mod.rs` | `lane default`, `lane parry`, `lane rapier`, `lane gpu-render-parity` |
-| `render-resolution` (SAI-111: new) | renderer-adjacent resolution and the spike contract surface: `src/lab.rs`, `src/render.rs`, `src/modules.rs`, `src/modules/**`, `spike/src/**`, `spike/Cargo.toml` — never `none` | `lane default`, `lane media`, `lane gpu-render-parity` |
-| `certification` (SAI-111: new) | what defines certification: `pipelines/certification.pipeline.kts`, `scripts/gates.sh`, `scripts/verify-cinematic-academy.sh`, `scripts/release-pipeline.sh` (the shared runner also dispatches certification) | `g0`, `g2`, `lane parry`, `lane rapier`, `lane media`, `lane gpu-capability`, `lane gpu-render-parity` (full set, as `unknown`) |
+| `camera-only` | `examples/camera.json`, `docs/examples/action-cinema/procedural/catalog-folder/cameras/*.json` (camera declarations only; the SAI-089 bake discipline — a camera never enters a bake input digest — is the product analogue) | `lane default`, `lane direct` (diagnose over `camera.json`), `lane media` |
+| `physics-engine` (SAI-111: narrowed) | solver backends behind contracts defined elsewhere, plus their tests: `src/motion/physics/rapier_backend.rs`, `src/motion/physics/tests.rs`, `src/motion/contact/parry_backend.rs`, `src/motion/contact/tests.rs` (SAI-106 routed all of `src/motion/**` here; new files under `physics/`/`contact/` are `unknown`) | `lane default`, `lane parry`, `lane rapier`, `lane combined-backend` (SAI-118) |
+| `motion-contract` (SAI-111: new) | public pose/track contracts: `src/motion/rig/**`, `src/motion/ik/**`, `src/motion/clip/**`, `src/motion/bake/**` (MotionTrack format/seal/digests), `src/motion/transition/**`, `src/motion/physics/mod.rs`, `src/motion/contact/mod.rs`, `src/motion/mod.rs` | `lane default`, `lane parry`, `lane rapier`, `lane combined-backend` (SAI-118), `lane gpu-render-parity` |
+| `render-resolution` (SAI-111: new) | renderer-adjacent resolution and the spike contract surface: `src/lab.rs`, `src/render.rs`, `src/modules.rs`, `src/modules/**`, `spike/src/**`, `spike/Cargo.toml` — never `none` | `lane default`, `lane direct` (SAI-118: lab/modules direct tests), `lane media`, `lane gpu-render-parity` |
+| `certification` (SAI-111: new) | what defines certification: `pipelines/certification.pipeline.kts`, `scripts/gates.sh`, `scripts/gates-reuse-regression.sh`, `scripts/gates-routing-regression.sh`, `scripts/verify-cinematic-academy.sh`, `scripts/release-pipeline.sh` (the shared runner also dispatches certification) | `g0`, `g2`, `lane parry`, `lane rapier`, `lane combined-backend`, `lane mcp` (SAI-118), `lane media`, `lane gpu-capability`, `lane gpu-render-parity` (full set, as `unknown`; `lane direct`'s tests already run inside `g2` here) |
+| `academy-manual` (SAI-118: new) | the embedded Academy manual only: `docs/MANUAL.es.md` (bytes embedded by `src/academy.rs`, so never inert `docs-only`) | `lane direct` (`academy::tests::`) |
+| `mcp-contract` (SAI-118: new) | `src/mcp.rs`, `src/mcp/**`, `tests/mcp_stdio.rs` | `lane mcp` |
+| `mixed` (SAI-118: new) | union of two or more known non-inert classes (inert companions excluded); an inert-only mix (`docs-only`+`packaging`) is also `mixed` with `lanes=none` | union of the member lane sets, each lane once, canonical order |
 | `packaging` (SAI-111: narrowed to publication) | `pipelines/release.pipeline.kts`, `scripts/package-release.sh`, `scripts/publish-release.sh`, `scripts/release-bytes-manifest.py` (packaging is verified by the release pipeline's package/manifest/verify stages, not by a gate lane) | none |
-| `unknown` | everything else, incl. `Cargo.toml`/`Cargo.lock`, `build.rs`, planner/scene/film sources, `standard/**`, embedded example trees, `spike/evidence/**`, `scripts/verify-clean-consumer.sh`, mixed sets, empty diffs, any git/base failure | `g0`, `g2`, `lane parry`, `lane rapier`, `lane media`, `lane gpu-capability`, `lane gpu-render-parity` (full coverage; `lane default`'s subset is inside `g0`) |
+| `unknown` | everything else, incl. `Cargo.toml`/`Cargo.lock`, `build.rs`, planner/scene/film sources, `standard/**`, embedded example trees, `spike/evidence/**`, `scripts/verify-clean-consumer.sh`, any unknown path in the set, empty diffs, any git/base failure | `g0`, `g2`, `lane parry`, `lane rapier`, `lane combined-backend`, `lane mcp` (SAI-118), `lane media`, `lane gpu-capability`, `lane gpu-render-parity` (full coverage; `lane default`'s subset is inside `g0`, `lane direct`'s tests inside `g2`) |
 
 In both PipelineK pipelines an always-run `impact` stage (after
 `preflight`) calls `scripts/gates.sh impact-check <declared>`,
 cross-checking an optional plan-time `SAIAKERA_IMPACT_CLASS`
 declaration (`SAIAKERA_IMPACT_BASE` selects the base) against the
 computed class and failing on mismatch — so plan-time lane
-pre-selection (physics-engine ⇒ parry+rapier, motion-contract ⇒
-parry+rapier+gpu-render-parity, render-resolution ⇒
-media+gpu-render-parity, camera-only ⇒ media, certification/unknown
-⇒ every lane stage) can never silently under-select. The
+pre-selection (physics-engine ⇒ parry+rapier+combined-backend,
+motion-contract ⇒ parry+rapier+combined-backend+gpu-render-parity,
+render-resolution ⇒ direct+media+gpu-render-parity, camera-only ⇒
+direct+media, mcp-contract ⇒ mcp, academy-manual ⇒ direct,
+certification/unknown/mixed ⇒ every lane stage) can never silently
+under-select. The bridges were compared lane-by-lane against
+`impact_lanes_for` for SAI-118 (see the SAI-118 section below);
+declared `mixed` requests every lane stage as a conservative
+superset of the script's exact computed union. The
 release pipeline's `gates` stage remains the unconditional `g2` in
 every class; certification stages are likewise never removed.
 See [RELEASE-PIPELINE.md](RELEASE-PIPELINE.md). The SAI-111
@@ -841,6 +861,68 @@ standalone routed execution of the new `motion-contract` /
 cost (parity spike cold build); their lane sets are proven by the
 classification probes above plus the per-lane executions, and
 `bash -n` + `shellcheck` are clean.
+
+### Empty selections and direct/union routing (SAI-118, 2026-12-20)
+
+Findings (audit probes re-run on the SAI-113 base): an unmatched
+`g1` filter PASSed with zero executed tests; the debug pure subset
+selected 0 of the lab (22), modules (36), diagnose (12) and mcp (11)
+unit tests, the embedded manual routed `docs-only`/`none`, MCP
+routed `unknown` without ever enabling the `mcp` feature, and the
+resting-contact test existed in no lane (it needs both physics
+features in one build); a note next to a known change escalated to
+the full lane set. Fixes, per defect (exact commands and outcomes
+at the SAI-118 revision; machine shared/loaded, execution counts
+exact, wall times are ranges):
+
+| Defect | Before | After (command → outcome) |
+|---|---|---|
+| Unmatched `g1` filter | `cargo test` exit 0 with 0 passed → `GATE-RESULT gate=g1 result=PASS` | `bash scripts/gates.sh g1 parry_backend_agrees_on_resting_contact` (featureless build) → `SELECTED gate=g1 filter=parry_backend_agrees_on_resting_contact count=0`, `result=FAIL`, exit 1, test step skipped |
+| Mixed valid+misspelled `g1` | PASS (valid filter's tests ran; misspelling invisible) | `g1 scene:: fantasma_inexistente::` → `scene:: count=32`, `fantasma_inexistente:: count=0`, `FAIL` exit 1 |
+| Valid `g1` with empty binaries | PASS (correct, unguarded) | `g1 scene::` → lib 32 passed, 22 other binaries 0, `EXECUTED-RESULT gate=g1 passed=32 failed=0 executed=32 targets=23`, `PASS` exit 0 (aggregate rule) |
+| Zero executed despite listing | PASS when cargo exited 0 | Regression case 1.4/1.5 (`scripts/gates-routing-regression.sh`): list matches, run executes 0 → `EXECUTED-RESULT … executed=0`, `FAIL` exit 1 |
+| lab/modules/camera/manual direct tests | Routed subsets executed none of them (only full `g2` did) | `lane direct` (release): `SELECTED lab::tests:: count=22`, `modules::tests:: count=36`, `diagnose::tests:: count=12`, `academy::tests:: count=1`; `TEST-RESULT … passed=71`, `PASS`. Routed via `render-resolution`/`camera-only`/`academy-manual` |
+| MCP stdio | No lane enabled `mcp`; `src/mcp.rs` was `unknown` | `lane mcp`: `mcp:: count=11` (11 passed) + `cliente_real_negocia_diagnostica_y_cancela count=1` (1 passed), `PASS`; `cargo test --locked --features mcp --test mcp_stdio` → 1 passed |
+| Resting contact (both features) | In no lane (single-feature lanes compile it out) | `lane combined-backend`: both probes `AVAILABLE`, `parry_backend_agrees_on_resting_contact count=1`, 1 passed, `PASS`; `cargo test --locked --lib --features parry-backend,rapier-backend parry_backend_agrees_on_resting_contact` → 1 passed. Routed by `physics-engine`/`motion-contract` |
+| Inert note + known change | `README.md` + `src/lab.rs` → `class=unknown`, full lanes | Same change set → `class=render-resolution`, `lanes=default,direct,media,gpu-render-parity` (identical to `src/lab.rs` alone); regression cases 2.2/2.10 |
+| Known + known | `unknown` (full set) | Union once under `class=mixed`, e.g. lab+physics → `lanes=default,parry,rapier,combined-backend,direct,media,gpu-render-parity`; regression case 2.9 |
+| Unknown / empty / scan failure | Full set | Unchanged (conservative): any unknown path, empty diff (`reason=no-changes`), git/base/diff failure → `class=unknown` full lanes incl. `g2`+`combined-backend`+`mcp`; regression cases 2.12/2.13 |
+
+Measurements (same host/revision for old vs new where comparable):
+the 71 direct tests cost **361.49 s exec in debug vs 27.99 s in
+release** (`cargo test --locked --lib` vs `--release --locked
+--lib` over `DIRECT_FILTERS`), which is why they run in the release
+`lane direct` and deliberately stay out of the debug `g0` subset
+(whose selection is unchanged: no coverage removed anywhere, and
+`g2` still runs the full suite unfiltered). `lane direct` first
+execute: `duration_s=105.07` (incl. `--list` compile after the
+`gates.sh` edit; pure exec `29.68`); five warm reruns on the same
+revision all hit exact-key reuse (**0.24–0.29 s** each, same key).
+`lane combined-backend` warm execute: 0.92 s (1 test, exec 0.11 s).
+`lane mcp` execute: 120.02 s wall under load (exec 61.93 s lib +
+4.86 s stdio; it never reuses, by design). Unavailable-feature
+behavior is unchanged in kind: `lane combined-backend`/`lane mcp`
+probe first and report `NOT_RUN` exit 3 when locked deps cannot
+resolve offline — never `PASS` — and the portable default build
+(`g0`/`lane default`/`g1`/`g2`) needs no optional feature.
+
+Regression coverage: `scripts/gates-routing-regression.sh`
+(synthetic fixture + mock cargo, real `g1`/impact functions) covers
+cases 1.1–1.5 and 2.1–2.13 above and passes; the SAI-113
+`scripts/gates-reuse-regression.sh` still passes unchanged (reuse
+keys, forced-FAIL invalidation and the embedded-manual keying are
+untouched; `g1` never reuses, `lane direct`/`combined-backend`
+reuse only exact-key `PASS` over `REUSE_LIB_PATHS`, `lane mcp`
+never reuses). Both PipelineK bridges were updated to the script's
+lane sets (new `SAIAKERA_LANE_COMBINED_BACKEND` / `_MCP` /
+`_DIRECT` stages; `mixed` ⇒ every lane stage) and
+`pipelinek validate` passes for both pipelines
+(`VALIDATION SUCCESSFUL`, PipelineK 0.103.0). A standalone routed
+end-to-end run of the `unknown`/`mixed` sets was **NOT_RUN** by
+cost (it would repeat `g0`+`g2`+every lane incl. spike parity);
+their lane sets are proven by the classification regression plus
+the per-lane executions above, as in SAI-111. Parity-parser
+behavior is out of scope here (SAI-119).
 
 ## Dependency audit (SAI-050)
 

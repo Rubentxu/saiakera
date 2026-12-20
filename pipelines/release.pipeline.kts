@@ -96,17 +96,22 @@
 // publication.
 //
 // SAI-106 impact bridges (same mechanism; class map corrected in
-// SAI-111): SAIAKERA_IMPACT_BASE (a git revision, e.g. origin/main)
-// selects the change set the `impact` stage classifies via
-// scripts/gates.sh impact-check; SAIAKERA_IMPACT_CLASS optionally
-// declares the expected class (camera-only|physics-engine|
-// motion-contract|render-resolution|certification|docs-only|
-// packaging|unknown) at plan time. Declared physics-engine also
-// requests the parry and rapier lanes, motion-contract also
-// parry+rapier+gpu-render-parity, render-resolution also
+// SAI-111; union/direct routing in SAI-118): SAIAKERA_IMPACT_BASE (a
+// git revision, e.g. origin/main) selects the change set the
+// `impact` stage classifies via scripts/gates.sh impact-check;
+// SAIAKERA_IMPACT_CLASS optionally declares the expected class
+// (camera-only|physics-engine|motion-contract|render-resolution|
+// certification|docs-only|packaging|academy-manual|mcp-contract|
+// mixed|unknown) at plan time. Declared physics-engine also
+// requests the parry, rapier and combined-backend lanes,
+// motion-contract also parry+rapier+combined-backend+
+// gpu-render-parity, render-resolution also
 // media+gpu-render-parity, camera-only also requests lane media,
-// and declared certification/unknown request every lane stage
+// mcp-contract also requests lane mcp, academy-manual also lane direct,
+// and declared certification/unknown/mixed request every lane stage
 // (conservative full coverage); docs-only/packaging request none.
+// Inert docs/packaging companions never escalate a declared known
+// class; the script composes the exact union for mixed change sets.
 // The impact stage recomputes
 // the class from git and FAILS the pipeline on a mismatch, so a
 // plan-time declaration can never silently under-select. The
@@ -124,6 +129,11 @@ pipeline {
     val laneMedia = env("SAIAKERA_LANE_MEDIA") ?: ""
     val laneGpuCapability = env("SAIAKERA_LANE_GPU_CAPABILITY") ?: ""
     val laneGpuParity = env("SAIAKERA_LANE_GPU_RENDER_PARITY") ?: ""
+    // SAI-118 bridges: combined-backend (both physics features) and
+    // mcp (stdio contract), same SAIAKERA_LANE_*=1 pattern.
+    val laneCombined = env("SAIAKERA_LANE_COMBINED_BACKEND") ?: ""
+    val laneMcp = env("SAIAKERA_LANE_MCP") ?: ""
+    val laneDirect = env("SAIAKERA_LANE_DIRECT") ?: ""
     val laneRapierRequested = (env("SAIAKERA_LANE_RAPIER") == "1") ||
         profileSelection == "physics" || profileSelection == "both"
     // SAI-106 declared impact class (plan-time pre-selection only;
@@ -139,17 +149,31 @@ pipeline {
     val impactMotionContract = impactClass == "motion-contract"
     val impactRender = impactClass == "render-resolution"
     val impactCertification = impactClass == "certification"
+    // SAI-118: mixed (union of known classes) requests every lane
+    // stage at plan time (conservative superset of the computed
+    // union); mcp-contract requests lane mcp; academy-manual
+    // requests lane direct.
+    val impactMixed = impactClass == "mixed"
+    val impactMcp = impactClass == "mcp-contract"
+    val impactManual = impactClass == "academy-manual"
     // Normalized plan-time decisions ("1" or ""): the lane stage shells
     // OR this literal with the process env, because the rapier lane can
     // be auto-requested by the physics profile without the operator
     // setting SAIAKERA_LANE_RAPIER in the process env (sh inherits the
     // process env; whenEnvPresent reads the map below).
-    val laneParryMode = if (laneParry == "1" || impactPhysics || impactMotionContract || impactUnknown || impactCertification) "1" else ""
-    val laneRapierMode = if (laneRapierRequested || impactPhysics || impactMotionContract || impactUnknown || impactCertification) "1" else ""
+    val laneParryMode = if (laneParry == "1" || impactPhysics || impactMotionContract || impactUnknown || impactCertification || impactMixed) "1" else ""
+    val laneRapierMode = if (laneRapierRequested || impactPhysics || impactMotionContract || impactUnknown || impactCertification || impactMixed) "1" else ""
     val laneGpuMediaMode = if (laneGpuMedia == "1") "1" else ""
-    val laneMediaMode = if (laneMedia == "1" || impactCamera || impactRender || impactUnknown || impactCertification) "1" else ""
-    val laneGpuCapabilityMode = if (laneGpuCapability == "1" || impactUnknown || impactCertification) "1" else ""
-    val laneGpuParityMode = if (laneGpuParity == "1" || impactMotionContract || impactRender || impactUnknown || impactCertification) "1" else ""
+    val laneMediaMode = if (laneMedia == "1" || impactCamera || impactRender || impactUnknown || impactCertification || impactMixed) "1" else ""
+    val laneGpuCapabilityMode = if (laneGpuCapability == "1" || impactUnknown || impactCertification || impactMixed) "1" else ""
+    val laneGpuParityMode = if (laneGpuParity == "1" || impactMotionContract || impactRender || impactUnknown || impactCertification || impactMixed) "1" else ""
+    val laneCombinedMode = if (laneCombined == "1" || impactPhysics || impactMotionContract || impactUnknown || impactCertification || impactMixed) "1" else ""
+    val laneMcpMode = if (laneMcp == "1" || impactMcp || impactUnknown || impactCertification || impactMixed) "1" else ""
+    // SAI-118 direct lane: requested by the classes whose direct
+    // contracts it runs (render-resolution, camera-only,
+    // academy-manual) and by mixed; certification/unknown already
+    // run those tests inside g2, so they do not request this stage.
+    val laneDirectMode = if (laneDirect == "1" || impactCamera || impactRender || impactManual || impactMixed) "1" else ""
     environment {
         env("SAIAKERA_PUBLISH", publishMode)
         env("SAIAKERA_TARGET", targetTriple)
@@ -162,6 +186,9 @@ pipeline {
         env("SAIAKERA_LANE_MEDIA", laneMediaMode)
         env("SAIAKERA_LANE_GPU_CAPABILITY", laneGpuCapabilityMode)
         env("SAIAKERA_LANE_GPU_RENDER_PARITY", laneGpuParityMode)
+        env("SAIAKERA_LANE_COMBINED_BACKEND", laneCombinedMode)
+        env("SAIAKERA_LANE_MCP", laneMcpMode)
+        env("SAIAKERA_LANE_DIRECT", laneDirectMode)
         env("SAIAKERA_IMPACT_CLASS", impactClass)
         env("SAIAKERA_IMPACT_BASE", impactBase)
     }
@@ -203,6 +230,30 @@ pipeline {
             steps {
                 timeout(time = 30, unit = "MINUTES") {
                     sh("if [ \"\$SAIAKERA_LANE_RAPIER\" = \"1\" ] || [ \"$laneRapierMode\" = \"1\" ]; then ./scripts/gates.sh lane rapier; else echo \"NOT_RUN lane-rapier: SAIAKERA_LANE_RAPIER is not 1 and physics profile not selected (optional SAI-099 lane not requested)\"; fi")
+                }
+            }
+        }
+        stage("lane-combined-backend") {
+            whenEnvPresent("SAIAKERA_LANE_COMBINED_BACKEND")
+            steps {
+                timeout(time = 30, unit = "MINUTES") {
+                    sh("if [ \"\$SAIAKERA_LANE_COMBINED_BACKEND\" = \"1\" ] || [ \"$laneCombinedMode\" = \"1\" ]; then ./scripts/gates.sh lane combined-backend; else echo \"NOT_RUN lane-combined-backend: SAIAKERA_LANE_COMBINED_BACKEND is not 1 (optional SAI-118 lane not requested)\"; fi")
+                }
+            }
+        }
+        stage("lane-mcp") {
+            whenEnvPresent("SAIAKERA_LANE_MCP")
+            steps {
+                timeout(time = 20, unit = "MINUTES") {
+                    sh("if [ \"\$SAIAKERA_LANE_MCP\" = \"1\" ] || [ \"$laneMcpMode\" = \"1\" ]; then ./scripts/gates.sh lane mcp; else echo \"NOT_RUN lane-mcp: SAIAKERA_LANE_MCP is not 1 (optional SAI-118 lane not requested)\"; fi")
+                }
+            }
+        }
+        stage("lane-direct") {
+            whenEnvPresent("SAIAKERA_LANE_DIRECT")
+            steps {
+                timeout(time = 30, unit = "MINUTES") {
+                    sh("if [ \"\$SAIAKERA_LANE_DIRECT\" = \"1\" ] || [ \"$laneDirectMode\" = \"1\" ]; then ./scripts/gates.sh lane direct; else echo \"NOT_RUN lane-direct: SAIAKERA_LANE_DIRECT is not 1 (optional SAI-118 lane not requested)\"; fi")
                 }
             }
         }

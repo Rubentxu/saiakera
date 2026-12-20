@@ -172,15 +172,20 @@ means requesting its real spike execution, and a missing device,
 toolchain or locked spike deps fail the stage via exit 3
 `NOT_RUN` before anything is packaged.
 SAI-106 impact stages (both pipelines, same plan-time bridge
-pattern; class map corrected in SAI-111):
+pattern; class map corrected in SAI-111; union/direct routing in
+SAI-118):
 `SAIAKERA_IMPACT_BASE=<rev>` selects the change set and
 `SAIAKERA_IMPACT_CLASS=<class>` optionally declares the expected
-class at plan time (`camera-only` also requests `lane-media`,
-`physics-engine` also requests `lane-parry` + `lane-rapier`,
-`motion-contract` also `lane-parry` + `lane-rapier` +
-`lane-gpu-render-parity`, `render-resolution` also `lane-media` +
-`lane-gpu-render-parity`, `certification`/`unknown` request every
-lane stage, `docs-only`/`packaging` request none). The
+class at plan time (`camera-only` also requests `lane-direct` +
+`lane-media`, `physics-engine` also requests `lane-parry` +
+`lane-rapier` + `lane-combined-backend`, `motion-contract` also
+`lane-parry` + `lane-rapier` + `lane-combined-backend` +
+`lane-gpu-render-parity`, `render-resolution` also `lane-direct` +
+`lane-media` + `lane-gpu-render-parity`, `mcp-contract` also
+`lane-mcp`, `academy-manual` also `lane-direct`,
+`certification`/`unknown`/`mixed` request every lane stage,
+`docs-only`/`packaging` request none; inert docs/packaging
+companions never escalate a declared known class). The
 always-run `impact` stage recomputes the class
 from git (`scripts/gates.sh impact-check`) and fails the pipeline
 on a declared/computed mismatch, before academy or packaging, so

@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# SAI-118 regression for scripts/gates.sh selection guards and impact
+# routing composition.
+#
+# Isolated: builds a synthetic git fixture with mock cargo and drives
+# the real g1 (+ assert_selected/assert_executed_nonzero) and impact
+# classification (scripts/gates.sh with its main entry stripped,
+# exactly like the reuse regression / audit probes). Asserts:
+#   1. g1 rejects empty selections loudly: an unmatched filter FAILs
+#      naming the selector (count=0) without running; a mixed
+#      valid+misspelled list FAILs naming the missing selector; a
+#      selection that lists tests but executes zero FAILs even though
+#      cargo exits 0. A matched filter PASSes when the aggregate
+#      across binaries executes tests (individual empty binaries are
+#      permitted).
+#   2. Impact routing composes the union of known classes once, inert
+#      docs-only/packaging companions never escalate a known change,
+#      direct contracts route (academy-manual, mcp-contract,
+#      combined-backend resting contact), and unknown/empty input
+#      stays conservative (full lane set).
+#
+# Usage: bash scripts/gates-routing-regression.sh [path-to-gates.sh]
+# Exit: 0 when every assertion holds, 1 otherwise.
+set -u
+root=$(cd "$(dirname "$0")/.." && pwd)
+script=${1:-"$root/scripts/gates.sh"}
+[ -f "$script" ] || { echo "FAIL setup: gates.sh not found at $script" >&2; exit 1; }
+
+workdir=$(mktemp -d "${TMPDIR:-/tmp}/sai118-routing.XXXXXX")
+trap 'chmod -R u+rwX "$workdir" 2>/dev/null; rm -rf "$workdir"' EXIT
+mkdir -p "$workdir/scripts" "$workdir/src/planner" \
+    "$workdir/src/motion/physics" "$workdir/src/motion/contact" \
+    "$workdir/docs" "$workdir/fixtures" "$workdir/pipelines" \
+    "$workdir/examples" "$workdir/tests"
+cp "$script" "$workdir/scripts/gates.sh"
+sed '/^main "\$@"/,$d' "$script" >"$workdir/scripts/testlib.sh"
+printf '%s\n' target/ >"$workdir/.gitignore"
+printf 'pub const DOCUMENT_REVISION_VERSION: u32 = 1;\npub const EVALUATOR_SEMANTIC_VERSION: u32 = 1;\npub const RENDERER_SEMANTIC_VERSION: u32 = 1;\n' >"$workdir/src/planner.rs"
+printf 'pub const MEASURER_SEMANTIC_VERSION: u32 = 1;\n' >"$workdir/src/planner/measure_cache.rs"
+printf 'initial\n' >"$workdir/src/academy.rs"
+fixture_files=(
+    docs/MANUAL.es.md src/lab.rs src/modules.rs
+    src/motion/physics/tests.rs src/motion/contact/parry_backend.rs
+    src/mcp.rs tests/mcp_stdio.rs pipelines/release.pipeline.kts
+    pipelines/certification.pipeline.kts examples/camera.json
+    Cargo.toml Cargo.lock build.rs README.md
+    scripts/gates-reuse-regression.sh scripts/gates-routing-regression.sh
+)
+for f in "${fixture_files[@]}"; do printf 'initial\n' >"$workdir/$f"; done
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+git -C "$workdir" init -q
+git -C "$workdir" add .
+git -C "$workdir" -c user.name=Review -c user.email=review@example.invalid commit -qm 'Synthetic fixture'
+mkdir -p "$workdir/target"
+
+failures=0
+ok() { echo "OK    $1"; }
+bad() { echo "FAIL  $1" >&2; failures=$((failures + 1)); }
+expect_contains() { # label haystack needle
+    case "$2" in *"$3"*) ok "$1" ;; *) bad "$1 (missing: $3)" ;; esac
+}
+expect_not_contains() { # label haystack needle
+    case "$2" in *"$3"*) bad "$1 (unexpected: $3)" ;; *) ok "$1" ;; esac
+}
+expect_rc() { # label actual expected
+    if [ "$2" -eq "$3" ]; then ok "$1"; else bad "$1 (exit $2, expected $3)"; fi
+}
+
+# ---- part 1: g1 selection guards (mock cargo) -------------------------
+run_g1() { # filters... ; uses $MOCK_LIST / $MOCK_RUN files, echoes output
+    (cd "$workdir" && MOCK_LIST="$workdir/target/mock-list.txt" \
+        MOCK_RUN="$workdir/target/mock-run.txt" bash -c '
+source scripts/testlib.sh
+cargo() {
+    case "$*" in
+        *--list*) cat "$MOCK_LIST" ;;
+        *) cat "$MOCK_RUN" ;;
+    esac
+}
+g1 "$@"
+echo "EXIT_STATUS=$?"
+' scripts/gates.sh "$@" 2>&1)
+}
+g1_rc() { printf '%s\n' "$1" | grep '^EXIT_STATUS=' | tail -n 1 | cut -d= -f2; }
+
+printf '%s\n' 'scene::alpha: test' 'other::beta: test' >"$workdir/target/mock-list.txt"
+cat >"$workdir/target/mock-run.txt" <<'EOF'
+     Running unittests src/lib.rs (target/release/deps/saiakera-123)
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.01s
+     Running unittests src/main.rs (target/release/deps/saiakera-456)
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+EOF
+
+echo "== SAI-118 part 1: g1 rejects empty selections"
+out=$(run_g1 cadena_inexistente)
+expect_rc "1.1 unmatched filter fails" "$(g1_rc "$out")" 1
+expect_contains "1.1 missing selector named" "$out" \
+    "SELECTED gate=g1 filter=cadena_inexistente count=0"
+expect_contains "1.1 verdict FAIL" "$out" "gate=g1" 
+expect_contains "1.1 gate result FAIL" "$out" "GATE-RESULT gate=g1"
+expect_not_contains "1.1 test step skipped" "$out" "test result: ok. 1 passed"
+
+out=$(run_g1 scene::)
+expect_rc "1.2 matched filter passes (empty binary permitted)" "$(g1_rc "$out")" 0
+expect_contains "1.2 selector count" "$out" "SELECTED gate=g1 filter=scene:: count=1"
+expect_contains "1.2 aggregate executed" "$out" "EXECUTED-RESULT gate=g1 passed=1 failed=0 executed=1"
+
+out=$(run_g1 scene:: fantasma::)
+expect_rc "1.3 mixed valid+misspelled fails" "$(g1_rc "$out")" 1
+expect_contains "1.3 valid selector counted" "$out" \
+    "SELECTED gate=g1 filter=scene:: count=1"
+expect_contains "1.3 missing selector named" "$out" \
+    "SELECTED gate=g1 filter=fantasma:: count=0"
+
+cat >"$workdir/target/mock-run.txt" <<'EOF'
+     Running unittests src/lib.rs (target/release/deps/saiakera-123)
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+EOF
+out=$(run_g1 scene::)
+expect_rc "1.4 zero executed fails despite cargo exit 0" "$(g1_rc "$out")" 1
+expect_contains "1.4 executed guard fires" "$out" \
+    "EXECUTED-RESULT gate=g1 passed=0 failed=0 executed=0"
+expect_contains "1.4 zero-executed message" "$out" "zero executed tests"
+
+out=$(run_g1)
+expect_rc "1.5 unfiltered zero-executed fails" "$(g1_rc "$out")" 1
+expect_contains "1.5 executed guard fires" "$out" "executed=0"
+
+# ---- part 2: impact composition ---------------------------------------
+impact_of() { # paths... -> IMPACT-RESULT line (files restored after)
+    local p out
+    for p in "$@"; do printf 'changed\n' >"$workdir/$p"; done
+    out=$(cd "$workdir" && bash scripts/gates.sh impact --base HEAD 2>&1 \
+        | grep '^IMPACT-RESULT')
+    for p in "$@"; do printf 'initial\n' >"$workdir/$p"; done
+    printf '%s' "$out"
+}
+
+echo "== SAI-118 part 2: impact routing (union, inert companions, direct contracts)"
+line=$(impact_of src/lab.rs)
+expect_contains "2.1 lab alone" "$line" \
+    "class=render-resolution"
+expect_contains "2.1 lab lanes" "$line" \
+    "lanes=default,direct,media,gpu-render-parity"
+
+line=$(impact_of README.md src/lab.rs)
+expect_contains "2.2 inert note does not escalate lab" "$line" \
+    "class=render-resolution"
+expect_contains "2.2 inert note keeps lab lanes" "$line" \
+    "lanes=default,direct,media,gpu-render-parity"
+
+line=$(impact_of src/modules.rs)
+expect_contains "2.3 modules render-resolution" "$line" \
+    "class=render-resolution"
+
+line=$(impact_of examples/camera.json)
+expect_contains "2.4 camera-only" "$line" \
+    "class=camera-only"
+expect_contains "2.4 camera lanes" "$line" "lanes=default,direct,media"
+
+line=$(impact_of docs/MANUAL.es.md)
+expect_contains "2.5 embedded manual is not docs-only" "$line" \
+    "class=academy-manual"
+expect_contains "2.5 manual lanes" "$line" "lanes=direct"
+expect_not_contains "2.5 manual lanes exact" "$line" "lanes=direct,"
+
+line=$(impact_of src/mcp.rs)
+expect_contains "2.6 mcp source contract" "$line" \
+    "class=mcp-contract"
+expect_contains "2.6 mcp lanes" "$line" "lanes=mcp"
+
+line=$(impact_of tests/mcp_stdio.rs)
+expect_contains "2.7 mcp stdio contract" "$line" \
+    "class=mcp-contract"
+
+line=$(impact_of src/motion/physics/tests.rs)
+expect_contains "2.8 physics-engine" "$line" "class=physics-engine"
+expect_contains "2.8 resting contact routed combined" "$line" \
+    "combined-backend"
+
+line=$(impact_of src/lab.rs src/motion/physics/tests.rs)
+expect_contains "2.9 known union class" "$line" "class=mixed"
+expect_contains "2.9 union lanes once each" "$line" \
+    "lanes=default,parry,rapier,combined-backend,direct,media,gpu-render-parity"
+
+line=$(impact_of README.md src/mcp.rs)
+expect_contains "2.10 inert note does not escalate mcp" "$line" \
+    "class=mcp-contract"
+expect_contains "2.10 mcp lanes unchanged" "$line" "lanes=mcp"
+
+line=$(impact_of README.md pipelines/release.pipeline.kts)
+expect_contains "2.11 inert-only lanes none" "$line" "lanes=none"
+
+line=$(impact_of Cargo.toml)
+expect_contains "2.12 unknown stays conservative" "$line" "class=unknown"
+expect_contains "2.12 unknown full lanes incl g2" "$line" "g2,"
+expect_contains "2.12 unknown includes combined+mcp" "$line" \
+    "combined-backend,mcp"
+
+line=$(impact_of scripts/gates-routing-regression.sh)
+expect_contains "2.14 routing regression is certification" "$line" \
+    "class=certification"
+
+line=$(impact_of)
+expect_contains "2.13 empty diff unknown" "$line" "class=unknown"
+expect_contains "2.13 empty diff no-changes" "$line" "reason=no-changes"
+
+if [ "$failures" -ne 0 ]; then
+    echo "GATES-ROUTING-REGRESSION result=FAIL failures=$failures" >&2
+    exit 1
+fi
+echo "GATES-ROUTING-REGRESSION result=PASS"
+exit 0
