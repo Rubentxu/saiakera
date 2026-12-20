@@ -128,7 +128,14 @@
 //! [`load_standard_clips`]). [`ClipDef::fingerprint`] is the
 //! SAI-047/071 discipline applied here: Blake3 over a domain
 //! separator and the canonical document bytes, so an edited
-//! key rotates exactly that clip's fingerprint. Evaluation is
+//! key rotates exactly that clip's fingerprint. Input is
+//! bounded before it is read or decoded: [`ClipDef::parse`]
+//! rejects documents over the shared
+//! [`MAX_DOCUMENT_BYTES`](crate::cinematic_composition::MAX_DOCUMENT_BYTES)
+//! cap before the execution-key scan builds any JSON value, and
+//! [`load_standard_clips`] reads each preset through the same
+//! bounded reader, consuming at most cap plus one byte from a
+//! single file handle. Evaluation is
 //! bounded by the `MAX_*` caps and, under an operation
 //! context (SAI-048), charges one unit per keyframe plus one
 //! per sampled/blended segment before the work — an abort
@@ -706,12 +713,25 @@ impl ClipDef {
     /// Parses one clip document through the bounded,
     /// duplicate-key-rejecting catalog reader
     /// (`parse_document`: byte cap plus duplicate-key
-    /// rejection). Any executable key (`code`, `script`,
-    /// `eval`, `exec`, `shell`, `command`) anywhere in the
-    /// document is rejected outright: clips are data only.
-    /// Structural validation is [`ClipDef::validate`]'s job;
-    /// `parse` only proves the document has the declared shape.
+    /// rejection). The byte cap
+    /// ([`MAX_DOCUMENT_BYTES`](crate::cinematic_composition::MAX_DOCUMENT_BYTES))
+    /// is enforced before the execution-key scan builds any
+    /// JSON value, so an oversized document is always rejected
+    /// with the shared `input_too_large` code. Any executable
+    /// key (`code`, `script`, `eval`, `exec`, `shell`,
+    /// `command`) anywhere in the document is rejected
+    /// outright: clips are data only. Structural validation is
+    /// [`ClipDef::validate`]'s job; `parse` only proves the
+    /// document has the declared shape.
     pub fn parse(bytes: &[u8]) -> Result<Self, ClipError> {
+        if bytes.len() as u64 > crate::cinematic_composition::MAX_DOCUMENT_BYTES {
+            // Mirrors the cap rejection `parse_document` would
+            // produce below, raised before any JSON value is built.
+            return Err(ClipError::new(
+                crate::cinematic_composition::INPUT_TOO_LARGE,
+                "invalid clip document: document exceeds byte limit",
+            ));
+        }
         reject_execution_keys(bytes)?;
         crate::cinematic_composition::parse_document::<Self>(bytes).map_err(|error| {
             ClipError::new(
@@ -1113,12 +1133,23 @@ impl ClipDef {
         if end < start {
             return Err(invalid_time("the range end precedes its start"));
         }
-        let count = ((end - start) / step).floor() as u64 + 1;
-        if count > u64::from(MAX_RANGE_SAMPLES) {
+        // Validate the count before converting or adding: the
+        // span itself can overflow to infinity, and a quotient
+        // past `u64` would saturate the cast and wrap the `+ 1`
+        // instead of rejecting. `checked_add` keeps every path
+        // panic-free in debug and release alike.
+        let span_steps = ((end - start) / step).floor();
+        let count = if span_steps.is_finite() && span_steps >= 0.0 {
+            (span_steps as u64).checked_add(1)
+        } else {
+            None
+        };
+        let Some(count) = count.filter(|count| *count <= u64::from(MAX_RANGE_SAMPLES)) else {
             return Err(invalid_time(format!(
-                "the range needs {count} samples; the maximum is {MAX_RANGE_SAMPLES}"
+                "the range needs more than {MAX_RANGE_SAMPLES} samples; \
+                 the maximum is {MAX_RANGE_SAMPLES}"
             )));
-        }
+        };
         let mut samples = Vec::with_capacity(count as usize);
         for k in 0..count {
             let at = start + k as f64 * step;
@@ -1344,7 +1375,13 @@ pub fn standard_catalog() -> Result<ClipCatalog, ClipError> {
 /// into a validated [`ClipCatalog`]. Files are read in preset
 /// order, charged one operation unit each, canonicalized
 /// inside the root (a symlink escaping it is rejected), and
-/// never mutated.
+/// never mutated. Each file is read through the shared
+/// bounded reader
+/// ([`read_document_bytes`](crate::cinematic_composition::read_document_bytes)),
+/// which consumes at most cap plus one byte from a single
+/// file handle before the cap is enforced; an oversized
+/// preset rejects the whole load with the shared
+/// `input_too_large` code and no partial catalog is returned.
 pub fn load_standard_clips(root: &Path, ctx: &OperationContext) -> Result<ClipCatalog, ClipError> {
     ctx.check()?;
     if !root.is_dir() {
@@ -1375,12 +1412,20 @@ pub fn load_standard_clips(root: &Path, ctx: &OperationContext) -> Result<ClipCa
                 "actions",
             ));
         }
-        let bytes = std::fs::read(&canonical).map_err(|error| {
-            invalid(
-                format!("cannot read {}: {error}", path.display()),
-                "actions",
-            )
-        })?;
+        let bytes =
+            crate::cinematic_composition::read_document_bytes(&canonical).map_err(|error| {
+                if error.code == crate::cinematic_composition::INPUT_TOO_LARGE {
+                    ClipError::new(
+                        error.code,
+                        format!("invalid clip document: {}", error.message),
+                    )
+                } else {
+                    invalid(
+                        format!("cannot read {}: {}", path.display(), error.message),
+                        "actions",
+                    )
+                }
+            })?;
         let definition = ClipDef::parse(&bytes)?;
         catalog.register(id, definition)?;
     }

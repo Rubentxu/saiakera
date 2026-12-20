@@ -569,3 +569,210 @@ fn absent_joints_blend_from_neutral() {
     );
     assert_eq!(angle_of(&clip.sample(0.5).unwrap()), HALF_PI * 0.5);
 }
+
+/// SAI-115 scratch folder layout `<root>/actions/` for the
+/// folder-loader tests, unique per call and removed by the
+/// caller.
+fn clip_temp_dir(tag: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("sai115-clip-{tag}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(dir.join("actions")).unwrap();
+    dir
+}
+
+/// Copies the seven on-disk presets into `<root>/actions/`.
+fn write_standard_presets(root: &std::path::Path) {
+    for id in PRESET_IDS {
+        let bytes = std::fs::read(format!(
+            "{}/standard/actions/{id}.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        std::fs::write(root.join("actions").join(format!("{id}.json")), bytes).unwrap();
+    }
+}
+
+/// SAI-115 AC1/AC2 (in-memory cap): exactly at the shared cap
+/// a valid document parses; cap plus one rejects with the
+/// shared `input_too_large` code before the execution-key
+/// scan, so an oversized smuggled document is cap-rejected,
+/// never execution-rejected. Under the cap the execution-key
+/// and duplicate-key rejections are unchanged.
+#[test]
+fn parse_enforces_document_cap_before_execution_scan() {
+    use crate::cinematic_composition::{INPUT_TOO_LARGE, MAX_DOCUMENT_BYTES};
+    let cap = MAX_DOCUMENT_BYTES as usize;
+    let clip = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Linear);
+    let valid = serde_json::to_vec(&clip).unwrap();
+
+    let mut at_cap = valid.clone();
+    at_cap.resize(cap, b' ');
+    assert_eq!(ClipDef::parse(&at_cap).unwrap(), clip);
+
+    let mut over_cap = valid.clone();
+    over_cap.resize(cap + 1, b' ');
+    assert_eq!(ClipDef::parse(&over_cap).unwrap_err().code, INPUT_TOO_LARGE);
+
+    let smuggled = br#"{"version":1,"id":"x","duration":1.0,"keyframes":[
+        {"time":0.0,"script":"run()","pose":{"values":{}}},
+        {"time":1.0,"pose":{"values":{}}}]}"#;
+    let mut smuggled_over = smuggled.to_vec();
+    smuggled_over.resize(cap + 1, b' ');
+    assert_eq!(
+        ClipDef::parse(&smuggled_over).unwrap_err().code,
+        INPUT_TOO_LARGE,
+        "the cap wins before any JSON value is built"
+    );
+    assert_eq!(ClipDef::parse(smuggled).unwrap_err().code, INVALID_CLIP);
+
+    let duplicate = br#"{"version":1,"version":1,"id":"x","duration":1.0,"keyframes":[
+        {"time":0.0,"pose":{"values":{}}},{"time":1.0,"pose":{"values":{}}}]}"#;
+    assert_eq!(
+        ClipDef::parse(duplicate).unwrap_err().code,
+        crate::cinematic_composition::DUPLICATE_KEY
+    );
+}
+
+/// SAI-115 AC3 (range counts): zero span, inclusive
+/// endpoints, the maximum count and one beyond it, plus
+/// spans whose quotient is infinite or unrepresentable,
+/// reject with `invalid_clip_time` before any conversion or
+/// allocation — in debug and release alike. Cancellation
+/// still aborts a range with the SAI-048 code.
+#[test]
+fn sample_range_count_boundaries_are_checked_before_conversion() {
+    let clip = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Linear);
+    let ctx = OperationContext::unlimited();
+
+    let one = clip.sample_range_with_context(0.5, 0.5, 0.1, &ctx).unwrap();
+    assert_eq!(one.len(), 1, "zero span is the single endpoint");
+
+    let five = clip
+        .sample_range_with_context(0.0, 1.0, 0.25, &ctx)
+        .unwrap();
+    assert_eq!(five.len(), 5, "both endpoints are inclusive");
+    assert_eq!(five[4], clip.sample(1.0).unwrap());
+
+    let maxed = clip
+        .sample_range_with_context(0.0, f64::from(MAX_RANGE_SAMPLES - 1), 1.0, &ctx)
+        .unwrap();
+    assert_eq!(maxed.len(), MAX_RANGE_SAMPLES as usize);
+
+    let err = clip
+        .sample_range_with_context(0.0, f64::from(MAX_RANGE_SAMPLES), 1.0, &ctx)
+        .unwrap_err();
+    assert_eq!(err.code, INVALID_CLIP_TIME, "one beyond the maximum");
+
+    for (start, end, step) in [
+        (-1.7e308, 1.7e308, 1.0),
+        (0.0, 1.0e308, 1.0),
+        (0.0, 1.0, f64::MIN_POSITIVE),
+        (0.0, f64::INFINITY, 1.0),
+        (f64::NAN, 1.0, 1.0),
+        (0.0, 1.0, f64::NAN),
+    ] {
+        let err = clip
+            .sample_range_with_context(start, end, step, &ctx)
+            .unwrap_err();
+        assert_eq!(
+            err.code, INVALID_CLIP_TIME,
+            "start {start}, end {end}, step {step}"
+        );
+    }
+
+    let err = clip
+        .sample_range_with_context(0.0, 1.0, 0.25, &OperationContext::new(2))
+        .unwrap_err();
+    assert_eq!(err.code, OPERATION_BUDGET_EXCEEDED, "{err}");
+}
+
+/// SAI-115 AC1/AC2 (folder loader): ordinary presets load
+/// unchanged, a preset padded to exactly the cap still
+/// loads, and cap plus one on any preset rejects the whole
+/// load with `input_too_large` — no partial catalog.
+#[test]
+fn folder_loader_enforces_cap_and_returns_no_partial_catalog() {
+    use crate::cinematic_composition::{INPUT_TOO_LARGE, MAX_DOCUMENT_BYTES};
+    let cap = MAX_DOCUMENT_BYTES as usize;
+    let ctx = OperationContext::unlimited();
+
+    let dir = clip_temp_dir("ordinary");
+    write_standard_presets(&dir);
+    let loaded = load_standard_clips(&dir, &ctx).unwrap();
+    assert_eq!(loaded.len(), PRESET_IDS.len());
+    assert!(loaded.get("idle").is_some());
+
+    let idle_path = dir.join("actions").join("idle.json");
+    let mut at_cap = std::fs::read(&idle_path).unwrap();
+    at_cap.resize(cap, b' ');
+    std::fs::write(&idle_path, &at_cap).unwrap();
+    let loaded = load_standard_clips(&dir, &ctx).unwrap();
+    assert_eq!(loaded.len(), PRESET_IDS.len(), "exactly at the cap loads");
+
+    std::fs::write(dir.join("actions").join("evade.json"), vec![b' '; cap + 1]).unwrap();
+    let err = load_standard_clips(&dir, &ctx).unwrap_err();
+    assert_eq!(err.code, INPUT_TOO_LARGE, "{err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// SAI-115 AC1/AC2 (growing reader, observed): the first
+/// preset is a FIFO fed far beyond the cap. The bounded
+/// reader stops after cap plus one byte, the load rejects
+/// with `input_too_large`, and the writer observes a broken
+/// pipe instead of being drained to the end of its input.
+#[test]
+fn folder_loader_stops_reading_a_growing_file_at_the_cap() {
+    use crate::cinematic_composition::{INPUT_TOO_LARGE, MAX_DOCUMENT_BYTES};
+    use std::io::Write;
+    let cap = MAX_DOCUMENT_BYTES as usize;
+    let dir = clip_temp_dir("growing");
+    let fifo = dir.join("actions").join("idle.json");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(status.success(), "mkfifo failed: {status}");
+
+    let attempt_total = cap + 1 + 256 * 1024;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let writer_path = fifo.clone();
+    let writer = std::thread::spawn(move || {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&writer_path)
+            .unwrap();
+        let chunk = [b'x'; 8192];
+        let mut written = 0usize;
+        let mut failure = None;
+        while written < attempt_total {
+            match file.write_all(&chunk) {
+                Ok(()) => written += chunk.len(),
+                Err(error) => {
+                    failure = Some(error.kind());
+                    break;
+                }
+            }
+        }
+        let _ = tx.send((written, failure));
+    });
+
+    let err = load_standard_clips(&dir, &OperationContext::unlimited()).unwrap_err();
+    assert_eq!(err.code, INPUT_TOO_LARGE, "{err}");
+
+    let (written, failure) = rx
+        .recv_timeout(std::time::Duration::from_secs(15))
+        .expect("the writer must observe the closed reader");
+    writer.join().unwrap();
+    assert!(
+        written < attempt_total,
+        "the reader drained the whole growing input ({written} of {attempt_total})"
+    );
+    assert_eq!(failure, Some(std::io::ErrorKind::BrokenPipe));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
