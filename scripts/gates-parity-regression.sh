@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SAI-119 regression for the gpu-render-parity parser in scripts/gates.sh.
+# SAI-119 regression for the gpu-render-parity parser in scripts/gates.sh,
+# extended by SAI-133 with producer-feasibility checks.
 #
 # Isolated: builds a synthetic fixture and drives the real
 # parity_verdict (scripts/gates.sh with its main entry stripped,
@@ -17,6 +18,15 @@
 # row, empty skin counts and an inconsistent skin delta all FAIL.
 # The one-pixel disagreement (arithmetically consistent) FAILs on
 # the nonzero disagreement alone.
+#
+# SAI-133 adds: a full producer-shaped log (mask hero/pier, skin
+# whole-buffer counts, skin_gate and rgb rows) PASSes, while an
+# impossible skin union (below max(cpu,gpu), above cpu+gpu, or
+# above the frame), a union mismatch breaking the produced
+# intersection/disagreement identity, a mask total breaking the
+# frame total, divergent hero deltas, skin GPU unknowns, skin
+# whole-buffer disagreement, a false skin gate, and mismatched
+# skin_gate/rgb modes all FAIL with field-specific reasons.
 #
 # Usage: bash scripts/gates-parity-regression.sh [path-to-gates.sh]
 # Exit: 0 when every assertion holds, 1 otherwise.
@@ -138,6 +148,52 @@ add("skin-ratio-contradiction", lambda g, c: row(
     g, "skin_cpu_gpu_parity").update({"union_mismatch_ratio": 0.5}))
 add("mask-ratio-contradiction", lambda g, c: row(
     g, "actor_mask_agreement").update({"agreement_ratio": 0.2}))
+
+def full_producer(g, c):
+    # Every producer-emitted parity counter present and exact:
+    # must keep passing (SAI-133).
+    m = row(g, "actor_mask_agreement")
+    m["hero"] = {"cpu_isolated_px": 3175, "gpu_isolated_px": 3175,
+                 "delta_isolated_px": 0, "cpu_visible_px": 1034,
+                 "gpu_visible_px": 1034, "delta_visible_px": 0}
+    m["pier"] = {"cpu_isolated_px": 4284, "gpu_isolated_px": 4284,
+                 "delta_isolated_px": 0, "cpu_visible_px": 4284,
+                 "gpu_visible_px": 4284, "delta_visible_px": 0}
+    row(g, "skin_cpu_gpu_parity").update(
+        {"whole_agree_px": 186624, "whole_disagree_px": 0})
+    g.append({"row": "skin_gate", "mode": "resolved", "gate_ok": True})
+    g.append({"row": "rgb", "mode": "resolved",
+              "width": 576, "height": 324, "content_px": 5318})
+add("valid-full-producer", full_producer)
+add("skin-union-one-pixel", lambda g, c: row(
+    g, "skin_cpu_gpu_parity").update({"union_px": 1}))
+add("skin-union-above-sum", lambda g, c: row(
+    g, "skin_cpu_gpu_parity").update({"union_px": 4065}))
+add("skin-union-above-frame", lambda g, c: row(
+    g, "skin_cpu_gpu_parity").update(
+        {"cpu_skin_px": 100000, "gpu_skin_px": 100000, "union_px": 186625}))
+add("skin-union-mismatch-inconsistent", lambda g, c: row(
+    g, "skin_cpu_gpu_parity").update({"union_px": 3000}))
+add("skin-gpu-unknown", lambda g, c: row(
+    g, "skin_cpu_gpu_parity").update({"gpu_unknown_px": 1}))
+add("skin-whole-disagree", lambda g, c: row(
+    g, "skin_cpu_gpu_parity").update(
+        {"whole_agree_px": 186623, "whole_disagree_px": 1}))
+add("mask-agree-frame", lambda g, c: row(
+    g, "actor_mask_agreement").update({"cpu_agree_px": 1}))
+def hero_divergent(g, c):
+    row(g, "actor_mask_agreement")["hero"] = {
+        "cpu_isolated_px": 3175, "gpu_isolated_px": 3176,
+        "delta_isolated_px": 1, "cpu_visible_px": 1034,
+        "gpu_visible_px": 1034, "delta_visible_px": 0}
+add("hero-isolated-divergence", hero_divergent)
+add("skin-gate-false", lambda g, c: g.append(
+    {"row": "skin_gate", "mode": "resolved", "gate_ok": False}))
+add("skin-gate-mode-mismatch", lambda g, c: g.append(
+    {"row": "skin_gate", "mode": "procedural", "gate_ok": True}))
+add("rgb-mode-mismatch", lambda g, c: g.append(
+    {"row": "rgb", "mode": "procedural",
+     "width": 576, "height": 324, "content_px": 5318}))
 add("startup-mode-mismatch", lambda g, c: row(
     g, "startup").update({"mode": "procedural"}))
 add("cpu-run-mode-mismatch", lambda g, c: c[0].update({"mode": "resolved"}))
@@ -190,6 +246,18 @@ specs=(
     'skin-empty|1|skin_counts_empty'
     'skin-ratio-contradiction|1|agreement_ratio_inconsistent:skin.union_mismatch_ratio'
     'mask-ratio-contradiction|1|agreement_ratio_inconsistent:mask.agreement_ratio'
+    'valid-full-producer|0|problems=none'
+    'skin-union-one-pixel|1|impossible_union:skin.union_px'
+    'skin-union-above-sum|1|impossible_union:skin.union_px'
+    'skin-union-above-frame|1|impossible_union:skin.union_px'
+    'skin-union-mismatch-inconsistent|1|union_mismatch_inconsistent:skin.union_mismatch_px'
+    'skin-gpu-unknown|1|skin_gpu_unknown_nonzero:skin.gpu_unknown_px'
+    'skin-whole-disagree|1|skin_whole_disagree_nonzero:skin.whole_disagree_px'
+    'mask-agree-frame|1|invalid_total:mask.total_px'
+    'hero-isolated-divergence|1|hero_isolated_delta_nonzero'
+    'skin-gate-false|1|skin_gate_not_ok:skin_gate.gate_ok'
+    'skin-gate-mode-mismatch|1|run_mode_mismatch:gpu.skin_gate'
+    'rgb-mode-mismatch|1|run_mode_mismatch:gpu.rgb'
     'startup-mode-mismatch|1|run_mode_mismatch:gpu.startup'
     'cpu-run-mode-mismatch|1|run_mode_mismatch:cpu.summary'
     'duplicate-summary|1|duplicate_row:summary'

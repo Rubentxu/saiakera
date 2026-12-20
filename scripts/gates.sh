@@ -1838,8 +1838,16 @@ spike_run() {
 # invalid evidence, not numbers), totals equal their parts and
 # are non-zero, every ratio is a finite number in 0..=1 matching
 # its counts within the spike's {:.6} print rounding (1e-6), and
-# skin counts are non-empty with delta == gpu - cpu. On top of
-# that consistency, every CPU/GPU agreement metric must be exact
+# skin counts are non-empty with delta == gpu - cpu, the mask
+# agree+disagree total equals the ID frame total, hero/pier
+# deltas equal their count differences and are exact, a present
+# skin union satisfies max(cpu,gpu) <= union <= min(frame,
+# cpu+gpu) with mismatch == 2*union-cpu-gpu (the produced
+# intersection/disagreement identity), present skin whole-buffer
+# counts sum to the frame with zero disagreement and zero GPU
+# unknowns, and a present skin_gate row is resolved-mode with
+# gate_ok true (a present rgb row is likewise resolved-mode).
+# On top of that consistency, every CPU/GPU agreement metric must be exact
 # on this fixture (ID disagree 0, unknowns 0, mask disagree 0,
 # skin delta and union mismatch 0), both summaries must pass and
 # the forced-no-device probe must have held. Any missing,
@@ -1856,6 +1864,9 @@ gpu_path, cpu_path, revision, forced_ok = sys.argv[1:5]
 problems = []
 REQUIRED_ROWS = {"startup", "cpu_gpu_id_parity", "actor_mask_agreement",
                  "skin_cpu_gpu_parity", "summary"}
+# Producer rows checked when present, never required: the
+# probe-minimal valid shape carries neither (SAI-133).
+OPTIONAL_ROWS = {"skin_gate", "rgb"}
 # The spike prints ratios with {:.6}; printed rounding is at most
 # half a unit in the last place, so 1e-6 accepts every genuine
 # producer row and rejects any arithmetically contradictory one.
@@ -1874,7 +1885,7 @@ def load(path):
             continue
         if isinstance(obj, dict) and "row" in obj:
             name = obj["row"]
-            if name in REQUIRED_ROWS and name in rows:
+            if (name in REQUIRED_ROWS or name in OPTIONAL_ROWS) and name in rows:
                 problems.append("duplicate_row:" + str(name))
             rows[name] = obj
     return rows
@@ -1924,6 +1935,20 @@ run_mode(skin, "resolved", "gpu.skin_cpu_gpu_parity")
 run_mode(gsum, "resolved", "gpu.summary")
 run_mode(csum, "resolved-cpu", "cpu.summary")
 
+# Skin gate and rgb rows, validated when present (SAI-133):
+# the producer emits both in resolved mode and folds gate_ok
+# into its summary pass, so a false or mistyped gate can never
+# hide behind a pass summary. Absence stays tolerated (the
+# probe-minimal shape), presence is binding.
+skin_gate = gpu.get("skin_gate")
+if isinstance(skin_gate, dict):
+    run_mode(skin_gate, "resolved", "gpu.skin_gate")
+    if skin_gate.get("gate_ok") is not True:
+        problems.append("skin_gate_not_ok:skin_gate.gate_ok")
+rgb = gpu.get("rgb")
+if isinstance(rgb, dict):
+    run_mode(rgb, "resolved", "gpu.rgb")
+
 def count_field(obj, key, label, minimum=0):
     if not isinstance(obj, dict) or key not in obj:
         problems.append("missing_field:" + label)
@@ -1951,6 +1976,29 @@ def ratio_field(obj, key, label):
         return None
     return val
 
+def actor_mask_parts(obj, actor):
+    # Hero/pier comparable masks, validated when present
+    # (SAI-133): counts are typed integers, each delta is the
+    # gpu-cpu difference, and every delta is exact on this
+    # fixture like the other agreement metrics.
+    if not isinstance(obj, dict) or actor not in obj:
+        return
+    sub = obj[actor]
+    if not isinstance(sub, dict):
+        problems.append("invalid_actor_mask:mask." + actor)
+        return
+    for kind in ("isolated", "visible"):
+        cpu_v = count_field(sub, f"cpu_{kind}_px", f"mask.{actor}.cpu_{kind}_px")
+        gpu_v = count_field(sub, f"gpu_{kind}_px", f"mask.{actor}.gpu_{kind}_px")
+        delta_v = count_field(sub, f"delta_{kind}_px",
+                              f"mask.{actor}.delta_{kind}_px", minimum=None)
+        if None not in (cpu_v, gpu_v, delta_v):
+            if delta_v != gpu_v - cpu_v:
+                problems.append(
+                    f"{actor}_{kind}_delta_inconsistent:mask.{actor}.delta_{kind}_px")
+            elif delta_v != 0:
+                problems.append(f"{actor}_{kind}_delta_nonzero")
+
 id_agree = count_field(idp, "agree_px", "id.agree_px")
 id_dis = count_field(idp, "disagree_px", "id.disagree_px")
 id_total = count_field(idp, "total_px", "id.total_px")
@@ -1965,6 +2013,8 @@ mask_ratio = None
 if isinstance(mask, dict) and ("cpu_agree_px" in mask or "agreement_ratio" in mask):
     mask_agree = count_field(mask, "cpu_agree_px", "mask.cpu_agree_px")
     mask_ratio = ratio_field(mask, "agreement_ratio", "mask.agreement_ratio")
+actor_mask_parts(mask, "hero")
+actor_mask_parts(mask, "pier")
 skin_cpu = count_field(skin, "cpu_skin_px", "skin.cpu_skin_px")
 skin_gpu = count_field(skin, "gpu_skin_px", "skin.gpu_skin_px")
 skin_delta = count_field(skin, "delta_px", "skin.delta_px", minimum=None)
@@ -1973,6 +2023,19 @@ skin_ratio = ratio_field(skin, "union_mismatch_ratio", "skin.union_mismatch_rati
 skin_union_px = None
 if isinstance(skin, dict) and "union_px" in skin:
     skin_union_px = count_field(skin, "union_px", "skin.union_px")
+# Producer skin counters validated when present (SAI-133):
+# the probe-minimal shape carries none of them.
+skin_gpu_unknown = None
+skin_whole_agree = None
+skin_whole_disagree = None
+if isinstance(skin, dict):
+    if "gpu_unknown_px" in skin:
+        skin_gpu_unknown = count_field(skin, "gpu_unknown_px", "skin.gpu_unknown_px")
+    if "whole_agree_px" in skin:
+        skin_whole_agree = count_field(skin, "whole_agree_px", "skin.whole_agree_px")
+    if "whole_disagree_px" in skin:
+        skin_whole_disagree = count_field(
+            skin, "whole_disagree_px", "skin.whole_disagree_px")
 
 if gsum.get("status") != "pass":
     problems.append("gpu_summary_not_pass")
@@ -2006,6 +2069,12 @@ if None not in (mask_agree, mask_dis):
         problems.append("invalid_total:mask.total_px")
     elif mask_ratio is not None and abs(mask_ratio - mask_agree / mask_total) > RATIO_TOL:
         problems.append("agreement_ratio_inconsistent:mask.agreement_ratio")
+# The collapsed actor buffers span the same frame as the ID
+# buffers, so the mask total must equal the ID frame total
+# whenever both were produced (SAI-133).
+if id_total is not None and id_total > 0 and None not in (mask_agree, mask_dis):
+    if mask_agree + mask_dis != id_total:
+        problems.append("invalid_total:mask.total_px")
 if None not in (skin_cpu, skin_gpu) and (skin_cpu == 0 or skin_gpu == 0):
     problems.append("skin_counts_empty:skin")
 if None not in (skin_delta, skin_cpu, skin_gpu) and skin_delta != skin_gpu - skin_cpu:
@@ -2023,6 +2092,32 @@ elif isinstance(skin, dict) and "union_px" not in skin:
     # zero ratio (the probe-minimal log shape).
     if None not in (skin_union, skin_ratio) and skin_union == 0 and abs(skin_ratio) > RATIO_TOL:
         problems.append("agreement_ratio_inconsistent:skin.union_mismatch_ratio")
+
+# Mask feasibility against the producer contract (SAI-133):
+# with A=cpu_skin_px, B=gpu_skin_px, U=union_px and the
+# produced intersection I=A+B-U, every union pixel outside
+# the intersection disagrees on exactly one side, so the
+# produced mismatch must equal (A-I)+(B-I) == 2U-A-B, and U
+# must lie between the larger mask and the frame-capped sum.
+# A one-pixel union of two 2032-pixel masks violates both.
+if None not in (skin_cpu, skin_gpu, skin_union_px):
+    union_hi = skin_cpu + skin_gpu
+    if id_total is not None and id_total > 0:
+        union_hi = min(id_total, union_hi)
+    if not max(skin_cpu, skin_gpu) <= skin_union_px <= union_hi:
+        problems.append("impossible_union:skin.union_px")
+    if skin_union is not None and skin_union != 2 * skin_union_px - skin_cpu - skin_gpu:
+        problems.append("union_mismatch_inconsistent:skin.union_mismatch_px")
+if skin_gpu_unknown is not None and skin_gpu_unknown != 0:
+    problems.append("skin_gpu_unknown_nonzero:skin.gpu_unknown_px")
+if None not in (skin_whole_agree, skin_whole_disagree):
+    if (id_total is not None and id_total > 0
+            and skin_whole_agree + skin_whole_disagree != id_total):
+        problems.append("invalid_total:skin.whole_total_px")
+    if skin_union is not None and skin_whole_disagree < skin_union:
+        problems.append("whole_disagree_inconsistent:skin.whole_disagree_px")
+    if skin_whole_disagree != 0:
+        problems.append("skin_whole_disagree_nonzero:skin.whole_disagree_px")
 
 verdict = "PASS" if not problems else "FAIL"
 dev = str(adapter.get("name", "unknown")).replace('"', "'").replace("\n", " ").replace("\r", " ")
