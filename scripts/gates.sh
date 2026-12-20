@@ -63,7 +63,14 @@
 # a misspelled selector is named with count=0 and the gate FAILs), plus
 # a post-run guard rejecting zero executed tests even when cargo exits
 # 0. Individual binaries may be empty; the aggregate must match every
-# requested selector.
+# requested selector. SAI-127 hardened that guard: a missing libtest
+# summary is no longer a no-op — every mandatory target must produce
+# execution evidence (a present summary per target with executed > 0)
+# or the lane FAILs, and a run without such evidence never stores or
+# hits a reuse PASS. Absent evidence and present-but-zero execution
+# are reported distinctly (TARGET-EXECUTED-RESULT evidence=absent vs
+# evidence=present executed=0), so passing library tests can no longer
+# mask a skipped required target such as tests/mcp_stdio.rs.
 #
 # SAI-106 evidence reuse (gate-side, opt-out): the reusable lanes
 # (g0, lane default, lane parry, lane rapier, lane media) may reuse a
@@ -167,6 +174,10 @@ trap 'rm -rf "$TMP"' EXIT
 
 fallos=0
 gate_fallo=0
+# SAI-127: per-invocation sequence so a gate running several cargo test
+# steps (lane mcp: lib + mcp_stdio) keeps one log per step instead of
+# overwriting the previous target's evidence.
+RUN_TEST_SEQ=0
 # spike_run exit code (SAI-105 parity lane; set before every read).
 SPIKE_RC=0
 
@@ -228,7 +239,9 @@ guarantee_result() {
 run_test_step() {
     local gate=$1 perfil=$2
     shift 2
-    local frio=false log="$TMP/test-$gate-$$.log"
+    RUN_TEST_SEQ=$((RUN_TEST_SEQ + 1))
+    local frio=false log="$TMP/test-$gate-$$.$RUN_TEST_SEQ.log"
+    echo "$log" >>"$TMP/test-$gate-$$.logs"
     case "$perfil" in
         debug | release) frio=$(es_frio "$perfil") ;;
     esac
@@ -405,38 +418,134 @@ PYEOF
     return 1
 }
 
-# assert_executed_nonzero <gate>: SAI-118 post-run guard. Parses the
-# run_test_step log for <gate> and fails when cargo emitted test-result
-# lines but the aggregate passed+failed across every binary is zero
+# assert_executed_nonzero <gate>: SAI-118 post-run guard, hardened by
+# SAI-127. Parses every run_test_step log recorded for <gate> and
+# fails when the aggregate passed+failed across every binary is zero
 # (e.g. an unmatched filter: cargo exits 0 with 0 passed everywhere).
-# Individual binaries may be empty; only the aggregate decides. When
-# no test-result lines exist at all (cargo failed to compile, already
-# FAIL via gate_fallo, or a mock emitting none) this is a no-op: the
-# exit-code and selection guards already decided those cases.
+# Individual binaries may be empty; only the aggregate decides. A run
+# with NO test-result summary at all is now also a FAIL (exit 2 from
+# the parser, evidence=absent): before SAI-127 that case was a no-op
+# and a filtered g1 whose cargo emitted no summary passed green.
+# Callers invoke this only with gate_fallo still 0, so a compile
+# failure (already FAIL via exit code) never reaches the absent case.
 assert_executed_nonzero() {
     local gate=$1
-    local log="$TMP/test-$gate-$$.log"
-    [ -f "$log" ] || return 0
-    if python3 - "$gate" "$log" <<'PYEOF'
-import re, sys
+    local registro="$TMP/test-$gate-$$.logs"
+    local rc=0
+    python3 - "$gate" "$registro" <<'PYEOF' || rc=$?
+import os, re, sys
 
-gate, ruta = sys.argv[1], sys.argv[2]
+gate, registro = sys.argv[1], sys.argv[2]
+rutas = []
+if os.path.exists(registro):
+    rutas = [l.strip() for l in open(registro) if l.strip()]
 pasados = fallados = lineas = 0
-for linea in open(ruta, errors="replace"):
-    m = re.search(
-        r"test result: \w+\. (\d+) passed; (\d+) failed;", linea)
-    if m:
-        lineas += 1
-        pasados += int(m.group(1))
-        fallados += int(m.group(2))
+for ruta in rutas:
+    if not os.path.exists(ruta):
+        continue
+    for linea in open(ruta, errors="replace"):
+        m = re.search(
+            r"test result: \w+\. (\d+) passed; (\d+) failed;", linea)
+        if m:
+            lineas += 1
+            pasados += int(m.group(1))
+            fallados += int(m.group(2))
+evidencia = "present" if lineas else "absent"
 print(f"EXECUTED-RESULT gate={gate} passed={pasados} failed={fallados} "
-      f"executed={pasados + fallados} targets={lineas}")
-sys.exit(1 if lineas and pasados + fallados == 0 else 0)
+      f"executed={pasados + fallados} targets={lineas} evidence={evidencia}")
+sys.exit(2 if not lineas else (1 if pasados + fallados == 0 else 0))
 PYEOF
-    then
+    if [ "$rc" -eq 0 ]; then
         return 0
     fi
-    echo "FALLO $gate: zero executed tests across all targets (requested selection matched nothing that ran)" >&2
+    if [ "$rc" -eq 2 ]; then
+        echo "FALLO $gate: no test-result evidence (cargo exited 0 but emitted no libtest summary for any target; a missing summary never certifies)" >&2
+    else
+        echo "FALLO $gate: zero executed tests across all targets (requested selection matched nothing that ran)" >&2
+    fi
+    fallos=$((fallos + 1))
+    gate_fallo=1
+    return 1
+}
+
+# assert_targets_executed <gate> <target...>: SAI-127 per-target guard.
+# Every named target is mandatory: it must produce its own libtest
+# summary with executed (passed + failed) > 0 in one of the gate's
+# run_test_step logs, or the gate FAILs. Prints one
+# TARGET-EXECUTED-RESULT line per required target and distinguishes
+# the two failure shapes: evidence=absent (no summary for that
+# target at all) vs evidence=present executed=0 (summary present but
+# every selected test was ignored or filtered out). Passing tests in
+# another target never mask a missing mandatory one. Callers run this
+# before deciding reuse, so a missing result forgets instead of
+# storing a PASS (SAI-127 AC3).
+assert_targets_executed() {
+    local gate=$1
+    shift
+    local registro="$TMP/test-$gate-$$.logs"
+    local rc=0
+    python3 - "$gate" "$registro" "$@" <<'PYEOF' || rc=$?
+import os, re, sys
+
+gate, registro, requeridos = sys.argv[1], sys.argv[2], sys.argv[3:]
+etiquetas = {"src/lib.rs": "lib", "src/main.rs": "bin"}
+sumas = {}
+rutas = []
+if os.path.exists(registro):
+    rutas = [l.strip() for l in open(registro) if l.strip()]
+for ruta in rutas:
+    if not os.path.exists(ruta):
+        continue
+    actual = None
+    for linea in open(ruta, errors="replace"):
+        m = re.search(r"Running (?:unittests |tests/)(\S+) \(", linea)
+        if m:
+            ruta_src = m.group(1)
+            actual = etiquetas.get(ruta_src)
+            if actual is None:
+                nombre = ruta_src.rsplit("/", 1)[-1]
+                actual = nombre[:-3] if nombre.endswith(".rs") else nombre
+            continue
+        if linea.startswith("   Doc-tests"):
+            actual = "doc"
+            continue
+        m = re.search(
+            r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored; "
+            r"(\d+) measured; (\d+) filtered out; finished in [\d.]+s", linea)
+        if m and actual:
+            p, f, i = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            s = sumas.setdefault(actual, [0, 0, 0])
+            s[0] += p
+            s[1] += f
+            s[2] += i
+            actual = None
+fallo = False
+for objetivo in requeridos:
+    if objetivo in sumas:
+        p, f, i = sumas[objetivo]
+        ejecutado = p + f
+        resultado = "PASS" if ejecutado > 0 else "FAIL"
+        print(f"TARGET-EXECUTED-RESULT gate={gate} target={objetivo} "
+              f"passed={p} failed={f} ignored={i} executed={ejecutado} "
+              f"evidence=present result={resultado}")
+        if ejecutado == 0:
+            fallo = True
+            print(f"FALLO {gate}: mandatory target {objetivo} executed "
+                  f"zero tests (evidence present; every selected test "
+                  f"was ignored or filtered out)", file=sys.stderr)
+    else:
+        print(f"TARGET-EXECUTED-RESULT gate={gate} target={objetivo} "
+              f"passed=0 failed=0 ignored=0 executed=0 "
+              f"evidence=absent result=FAIL")
+        fallo = True
+        print(f"FALLO {gate}: missing execution evidence for mandatory "
+              f"target {objetivo} (no libtest summary; never certifies)",
+              file=sys.stderr)
+sys.exit(1 if fallo else 0)
+PYEOF
+    if [ "$rc" -eq 0 ]; then
+        return 0
+    fi
     fallos=$((fallos + 1))
     gate_fallo=1
     return 1
@@ -1037,6 +1146,10 @@ g0() {
     if assert_selected g0 cargo test --locked --lib -- "${G0_PURE_FILTERS[@]}"; then
         run_test_step g0 debug cargo test --locked --lib -- "${G0_PURE_FILTERS[@]}" || true
     fi
+    # SAI-127: the lib target must show executed tests, not just exit 0.
+    if [ "$gate_fallo" -eq 0 ]; then
+        assert_targets_executed g0 lib || true
+    fi
     t1=$(ahora_ns)
     local resultado=PASS
     [ "$gate_fallo" -ne 0 ] && resultado=FAIL
@@ -1244,6 +1357,9 @@ lane_default() {
     if assert_selected lane-default cargo test --locked --lib -- "${G0_PURE_FILTERS[@]}"; then
         run_test_step lane-default debug cargo test --locked --lib -- "${G0_PURE_FILTERS[@]}" || true
     fi
+    if [ "$gate_fallo" -eq 0 ]; then
+        assert_targets_executed lane-default lib || true
+    fi
     t1=$(ahora_ns)
     local resultado=PASS
     [ "$gate_fallo" -ne 0 ] && resultado=FAIL
@@ -1296,6 +1412,9 @@ run_feature_lane() {
     fi
     if assert_selected "$gate" cargo test --locked --features "$feature" --lib -- "${union_filters[@]}"; then
         run_test_step "$gate" "$perfil" cargo test --locked --features "$feature" --lib -- "${run_filters[@]}" || true
+    fi
+    if [ "$gate_fallo" -eq 0 ]; then
+        assert_targets_executed "$gate" lib || true
     fi
     t1=$(ahora_ns)
     local resultado=PASS
@@ -1356,6 +1475,11 @@ lane_combined_backend() {
     if assert_selected "$gate" cargo test --locked --features parry-backend,rapier-backend --lib -- 'parry_backend_agrees_on_resting_contact'; then
         run_test_step "$gate" debug cargo test --locked --features parry-backend,rapier-backend --lib -- 'parry_backend_agrees_on_resting_contact' || true
     fi
+    # SAI-127: the single resting-contact test must actually execute;
+    # an ignored-only run (cargo exit 0) FAILs and never reaches reuse.
+    if [ "$gate_fallo" -eq 0 ]; then
+        assert_targets_executed "$gate" lib || true
+    fi
     t1=$(ahora_ns)
     resultado=PASS
     [ "$gate_fallo" -ne 0 ] && resultado=FAIL
@@ -1397,6 +1521,11 @@ lane_mcp() {
     if assert_selected "$gate" cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_negocia_diagnostica_y_cancela'; then
         run_test_step "$gate" debug cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_negocia_diagnostica_y_cancela' || true
     fi
+    # SAI-127: both targets are mandatory and checked independently, so
+    # passing mcp:: lib tests can no longer mask a zero-execution or
+    # absent mcp_stdio summary. Runs even when a step already failed,
+    # so every missing guarantee is reported by name.
+    assert_targets_executed "$gate" lib mcp_stdio || true
     t1=$(ahora_ns)
     resultado=PASS
     [ "$gate_fallo" -ne 0 ] && resultado=FAIL
@@ -1437,6 +1566,10 @@ lane_direct() {
     fi
     if assert_selected "$gate" cargo test --release --locked --lib -- "${DIRECT_FILTERS[@]}"; then
         run_test_step "$gate" release cargo test --release --locked --lib -- "${DIRECT_FILTERS[@]}" || true
+    fi
+    # SAI-127: an ignored-only direct run FAILs here and never stores.
+    if [ "$gate_fallo" -eq 0 ]; then
+        assert_targets_executed "$gate" lib || true
     fi
     t1=$(ahora_ns)
     resultado=PASS

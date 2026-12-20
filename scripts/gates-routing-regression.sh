@@ -12,7 +12,11 @@
 #      selection that lists tests but executes zero FAILs even though
 #      cargo exits 0. A matched filter PASSes when the aggregate
 #      across binaries executes tests (individual empty binaries are
-#      permitted).
+#      permitted). SAI-127 adds: a filtered g1 with no libtest summary
+#      at all FAILs with evidence=absent, and the mandatory-target
+#      lanes (mcp lib + mcp_stdio, combined-backend, direct) FAIL
+#      when their target is absent or ignored-only, without storing
+#      a reuse PASS.
 #   2. Impact routing composes the union of known classes once, inert
 #      docs-only/packaging companions never escalate a known change,
 #      direct contracts route (academy-manual, mcp-contract,
@@ -69,15 +73,20 @@ expect_rc() { # label actual expected
 # ---- part 1: g1 selection guards (mock cargo) -------------------------
 run_g1() { # filters... ; uses $MOCK_LIST / $MOCK_RUN files, echoes output
     (cd "$workdir" && MOCK_LIST="$workdir/target/mock-list.txt" \
-        MOCK_RUN="$workdir/target/mock-run.txt" bash -c '
+        MOCK_RUN="$workdir/target/mock-run.txt" \
+        MOCK_RUN_STDIO="$workdir/target/mock-run-stdio.txt" \
+        MOCK_LANE=${MOCK_LANE:-g1} bash -c '
 source scripts/testlib.sh
 cargo() {
     case "$*" in
+        *tree*) printf "%s\n" "serde_json v1" "parry3d v1" "rapier3d v1" ;;
+        --version) echo mock-cargo ;;
         *--list*) cat "$MOCK_LIST" ;;
+        *"--test mcp_stdio"*) cat "$MOCK_RUN_STDIO" ;;
         *) cat "$MOCK_RUN" ;;
     esac
 }
-g1 "$@"
+if [ "$MOCK_LANE" = g1 ]; then g1 "$@"; else "${MOCK_LANE}" "$@"; fi
 echo "EXIT_STATUS=$?"
 ' scripts/gates.sh "$@" 2>&1)
 }
@@ -128,6 +137,88 @@ expect_contains "1.4 zero-executed message" "$out" "zero executed tests"
 out=$(run_g1)
 expect_rc "1.5 unfiltered zero-executed fails" "$(g1_rc "$out")" 1
 expect_contains "1.5 executed guard fires" "$out" "executed=0"
+
+echo "== SAI-127 part 1b: g1 requires summary evidence; lanes require their targets"
+cat >"$workdir/target/mock-run.txt" <<'EOF'
+     Running unittests src/lib.rs (target/release/deps/saiakera-123)
+running 2 tests
+EOF
+out=$(run_g1 scene::)
+expect_rc "1.6 filtered g1 with no summary fails" "$(g1_rc "$out")" 1
+expect_contains "1.6 absent evidence reported" "$out" \
+    "EXECUTED-RESULT gate=g1 passed=0 failed=0 executed=0 targets=0 evidence=absent"
+expect_contains "1.6 no-evidence message" "$out" "no test-result evidence"
+
+cat >"$workdir/target/mock-run.txt" <<'EOF'
+     Running unittests src/lib.rs (target/release/deps/saiakera-123)
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.01s
+     Running unittests src/main.rs (target/release/deps/saiakera-456)
+running 0 tests
+EOF
+out=$(run_g1 scene::)
+expect_rc "1.7 valid selection with unrelated summary-less target passes" "$(g1_rc "$out")" 0
+expect_contains "1.7 aggregate evidence from lib" "$out" \
+    "EXECUTED-RESULT gate=g1 passed=1 failed=0 executed=1 targets=1 evidence=present"
+
+printf '%s\n' 'mcp::tests::sample: test' 'cliente_real_negocia_diagnostica_y_cancela: test' \
+    >"$workdir/target/mock-list.txt"
+cat >"$workdir/target/mock-run.txt" <<'EOF'
+     Running unittests src/lib.rs (target/debug/deps/saiakera-123)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+EOF
+cat >"$workdir/target/mock-run-stdio.txt" <<'EOF'
+     Running tests/mcp_stdio.rs (target/debug/deps/mcp_stdio-123)
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+EOF
+MOCK_LANE=lane_mcp out=$(run_g1)
+expect_rc "1.8 passing lib cannot mask ignored mcp_stdio" "$(g1_rc "$out")" 1
+expect_contains "1.8 lib executed" "$out" \
+    "TARGET-EXECUTED-RESULT gate=lane-mcp target=lib passed=1 failed=0 ignored=0 executed=1 evidence=present result=PASS"
+expect_contains "1.8 mcp_stdio zero-execution named" "$out" \
+    "TARGET-EXECUTED-RESULT gate=lane-mcp target=mcp_stdio passed=0 failed=0 ignored=1 executed=0 evidence=present result=FAIL"
+expect_contains "1.8 gate result FAIL" "$out" "GATE-RESULT gate=lane-mcp"
+
+cat >"$workdir/target/mock-run-stdio.txt" <<'EOF'
+     Running tests/mcp_stdio.rs (target/debug/deps/mcp_stdio-123)
+running 1 test
+EOF
+MOCK_LANE=lane_mcp out=$(run_g1)
+expect_rc "1.9 absent mcp_stdio evidence fails" "$(g1_rc "$out")" 1
+expect_contains "1.9 mcp_stdio evidence absent distinguished" "$out" \
+    "target=mcp_stdio passed=0 failed=0 ignored=0 executed=0 evidence=absent result=FAIL"
+expect_contains "1.9 lib still reported" "$out" "target=lib passed=1"
+
+cat >"$workdir/target/mock-run-stdio.txt" <<'EOF'
+     Running tests/mcp_stdio.rs (target/debug/deps/mcp_stdio-123)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+EOF
+MOCK_LANE=lane_mcp out=$(run_g1)
+expect_rc "1.10 both mcp targets executed passes" "$(g1_rc "$out")" 0
+expect_contains "1.10 mcp_stdio executed" "$out" \
+    "target=mcp_stdio passed=1 failed=0 ignored=0 executed=1 evidence=present result=PASS"
+
+printf '%s\n' 'motion::physics::tests::sim::parry_backend_agrees_on_resting_contact: test' \
+    >"$workdir/target/mock-list.txt"
+cat >"$workdir/target/mock-run.txt" <<'EOF'
+     Running unittests src/lib.rs (target/debug/deps/saiakera-123)
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+EOF
+MOCK_LANE=lane_combined_backend out=$(run_g1)
+expect_rc "1.11 ignored-only combined-backend fails" "$(g1_rc "$out")" 1
+expect_contains "1.11 combined zero execution named" "$out" \
+    "TARGET-EXECUTED-RESULT gate=lane-combined-backend target=lib passed=0 failed=0 ignored=1 executed=0 evidence=present result=FAIL"
+expect_not_contains "1.11 ignored run stores no PASS" "$out" "REUSE-STORED"
+
+printf '%s\n' 'lab::tests::a: test' 'modules::tests::b: test' \
+    'diagnose::tests::c: test' 'academy::tests::d: test' \
+    >"$workdir/target/mock-list.txt"
+MOCK_LANE=lane_direct out=$(run_g1)
+expect_rc "1.12 ignored-only direct fails" "$(g1_rc "$out")" 1
+expect_contains "1.12 direct zero execution named" "$out" \
+    "TARGET-EXECUTED-RESULT gate=lane-direct target=lib"
+expect_not_contains "1.12 ignored direct stores no PASS" "$out" "REUSE-STORED"
+MOCK_LANE=g1
 
 # ---- part 2: impact composition ---------------------------------------
 impact_of() { # paths... -> IMPACT-RESULT line (files restored after)

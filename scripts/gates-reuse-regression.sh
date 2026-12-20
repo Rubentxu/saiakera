@@ -12,6 +12,10 @@
 #      both reuse keys: changing it changes the key, removing it
 #      disables reuse, an unrelated non-embedded note still hits, and
 #      an unreadable input cannot yield a key.
+#   3. (SAI-127) A run whose mandatory lib target emits no summary, or
+#      only ignored tests, FAILs twice on the same key without ever
+#      storing or hitting a PASS; a valid run afterwards still stores
+#      and hits.
 #
 # Usage: bash scripts/gates-reuse-regression.sh [path-to-gates.sh]
 # Exit: 0 when every assertion holds, 1 otherwise.
@@ -55,17 +59,31 @@ duration_of() { # haystack -> GATE-RESULT duration_s or none
     printf '%s\n' "$1" | grep -oE 'GATE-RESULT .*duration_s=[0-9.]+' | grep -oE '[0-9.]+$' | head -n 1
 }
 
-# run_lane <SAIAKERA_GATE_REUSE> <mock cargo test rc>: drives the real
-# lane_default in a fresh shell inside the fixture; echoes output.
+# run_lane <SAIAKERA_GATE_REUSE> <mock cargo test rc> [mode]: drives the
+# real lane_default in a fresh shell inside the fixture; echoes output.
+# mode (SAI-127): valid emits a libtest summary with executed tests,
+# absent exits 0 with no summary, ignored exits 0 with only ignored
+# tests; a nonzero rc emits no summary (compile-failure shape).
 run_lane() {
-    (cd "$workdir" && SAIAKERA_GATE_REUSE=$1 MOCK_STATUS=$2 bash -c '
+    (cd "$workdir" && SAIAKERA_GATE_REUSE=$1 MOCK_STATUS=$2 MOCK_MODE=${3:-valid} bash -c '
 source scripts/testlib.sh
 rustc() { echo mock-rustc; }
 cargo() {
     case "$*" in
         --version) echo mock-cargo ;;
         *--list) for name in "${G0_PURE_FILTERS[@]}"; do echo "${name}sample: test"; done ;;
-        *) echo "SIMULATED-CARGO test rc=$MOCK_STATUS"; return "$MOCK_STATUS" ;;
+        *)
+            echo "SIMULATED-CARGO test rc=$MOCK_STATUS"
+            if [ "$MOCK_STATUS" -eq 0 ]; then
+                echo "     Running unittests src/lib.rs (target/debug/deps/saiakera-123)"
+                case "$MOCK_MODE" in
+                    absent) ;;
+                    ignored) echo "test result: ok. 0 passed; 0 failed; ${#G0_PURE_FILTERS[@]} ignored; 0 measured; 0 filtered out; finished in 0.00s" ;;
+                    *) echo "test result: ok. ${#G0_PURE_FILTERS[@]} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s" ;;
+                esac
+            fi
+            return "$MOCK_STATUS"
+            ;;
     esac
 }
 lane_default
@@ -186,6 +204,50 @@ if [ "$(id -u)" -ne 0 ]; then
 else
     echo "SKIP  2.9 unreadable input check (running as root)"
 fi
+
+echo "== SAI-127 part 3: missing execution evidence never stores or hits"
+lane_rc_of() { printf '%s\n' "$1" | grep '^EXIT_STATUS=' | tail -n 1 | cut -d= -f2; }
+
+# Drop the PASS stored for this key in part 1b so part 3 starts on a miss.
+out=$(run_lane 0 1)
+expect_contains "3.0 forced FAIL clears the stored PASS" "$out" "result=FAIL"
+
+out=$(run_lane 1 0 absent)
+expect_rc "3.1 absent-evidence run fails" "$(lane_rc_of "$out")" 1
+expect_contains "3.1 absent evidence named" "$out" \
+    "target=lib passed=0 failed=0 ignored=0 executed=0 evidence=absent result=FAIL"
+expect_contains "3.1 verdict FAIL" "$out" "result=FAIL"
+expect_not_contains "3.1 absent run stores nothing" "$out" "REUSE-STORED"
+
+out=$(run_lane 1 0 absent)
+expect_rc "3.2 absent-evidence rerun fails" "$(lane_rc_of "$out")" 1
+expect_contains "3.2 rerun is a miss, not a hit" "$out" "state=miss"
+expect_not_contains "3.2 rerun must not hit" "$out" "state=hit"
+expect_contains "3.2 rerun executes again" "$out" "SIMULATED-CARGO"
+expect_not_contains "3.2 rerun stores nothing" "$out" "REUSE-STORED"
+
+out=$(run_lane 1 0 ignored)
+expect_rc "3.3 ignored-only run fails" "$(lane_rc_of "$out")" 1
+expect_contains "3.3 zero execution with evidence present" "$out" \
+    "target=lib passed=0 failed=0"
+expect_contains "3.3 evidence present but executed=0" "$out" "executed=0 evidence=present result=FAIL"
+expect_not_contains "3.3 ignored run stores nothing" "$out" "REUSE-STORED"
+
+out=$(run_lane 1 0 ignored)
+expect_rc "3.4 ignored-only rerun fails" "$(lane_rc_of "$out")" 1
+expect_contains "3.4 rerun is a miss, not a hit" "$out" "state=miss"
+expect_not_contains "3.4 rerun must not hit" "$out" "state=hit"
+expect_not_contains "3.4 rerun stores nothing" "$out" "REUSE-STORED"
+
+out=$(run_lane 1 0 valid)
+expect_rc "3.5 valid run passes after missing-evidence runs" "$(lane_rc_of "$out")" 0
+expect_contains "3.5 valid run is a miss" "$out" "state=miss"
+expect_contains "3.5 valid run stores PASS" "$out" "REUSE-STORED"
+
+out=$(run_lane 1 0 valid)
+expect_rc "3.6 valid rerun passes" "$(lane_rc_of "$out")" 0
+expect_contains "3.6 valid run remains reusable (hit)" "$out" "state=hit"
+expect_not_contains "3.6 hit does not execute" "$out" "SIMULATED-CARGO"
 
 if [ "$failures" -ne 0 ]; then
     echo "GATES-REUSE-REGRESSION result=FAIL failures=$failures" >&2
