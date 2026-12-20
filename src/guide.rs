@@ -143,8 +143,12 @@ pub struct GuideReport {
     pub source_kind: &'static str,
     /// Identifier of the origin film or shot.
     pub source_id: String,
-    /// Frames per second of the guide.
+    /// Frames per second of the guide, v1 surface: the declared
+    /// whole `fps` (0 when a film declares only `frame_rate`).
     pub fps: u16,
+    /// Effective rational rate of the guide (SAI-135): the rate the
+    /// encoder received, so the report clock and the container agree.
+    pub frame_rate: FrameRate,
     /// Frames of the guide.
     pub frames: u32,
     /// Width in pixels.
@@ -227,6 +231,7 @@ struct Manifest {
     source_kind: &'static str,
     source_id: String,
     fps: u16,
+    frame_rate: FrameRate,
     width: usize,
     height: usize,
     frames: u32,
@@ -302,11 +307,32 @@ impl Source {
             Source::Brief { brief, .. } => brief.shot.clone(),
         }
     }
+    /// Declared whole `fps` (v1 surface): 0 for a rate-only film.
+    /// Encoding and durations never consume it (SAI-135); they use
+    /// [`Source::rate`].
     fn fps(&self) -> u16 {
         match self {
             Source::Film(f) => f.fps,
             Source::Brief { brief, .. } => brief.fps,
         }
+    }
+    /// Resolved rational rate of the whole sequence (SAI-135): a
+    /// film's `frame_rate` when declared, its whole `fps` as a
+    /// fraction over 1 otherwise (`Film::rate`, never 0 numerator
+    /// for a validated film); a brief's whole `fps` over 1.
+    fn rate(&self) -> FrameRate {
+        match self {
+            Source::Film(f) => f.rate(),
+            Source::Brief { brief, .. } => FrameRate {
+                numerator: u32::from(brief.fps.max(1)),
+                denominator: 1,
+            },
+        }
+    }
+    /// Exact duration in seconds of the whole sequence at the
+    /// resolved rate, through the rational clock (SAI-135).
+    fn duration_seconds(&self) -> f64 {
+        self.rate().time_at(u64::from(self.frames())).to_f64()
     }
     fn frames(&self) -> u32 {
         match self {
@@ -393,14 +419,7 @@ impl Source {
                     Some(path) => sound::parse_marks_file(path, frames).map_err(sound_err)?,
                     None => Vec::new(),
                 };
-                Ok((
-                    FrameRate {
-                        numerator: u32::from(brief.fps.max(1)),
-                        denominator: 1,
-                    },
-                    frames,
-                    marks,
-                ))
+                Ok((self.rate(), frames, marks))
             }
         }
     }
@@ -598,6 +617,60 @@ fn remove_quiet_opt(path: &Option<PathBuf>) {
     }
 }
 
+/// FFmpeg rate argument for a resolved rate (SAI-135): the exact
+/// `numerator/denominator` when non-trivial, the plain integer for
+/// a whole rate (the pre-SAI-135 argv at integer rates), and never
+/// a zero component (a rate-only film used to pass `0`, which the
+/// rawvideo demuxer rejects).
+fn rate_arg(rate: FrameRate) -> String {
+    let numerator = rate.numerator.max(1);
+    let denominator = rate.denominator.max(1);
+    if denominator == 1 {
+        numerator.to_string()
+    } else {
+        format!("{numerator}/{denominator}")
+    }
+}
+
+/// Arguments of the guide encoder for `temp` at `rate`, without a
+/// program name (SAI-135): the raw input rate is the resolved
+/// rational rate, so timestamps and the container rate follow the
+/// same clock as the report. Buildable without encoding anything.
+fn encoder_args(rate: FrameRate, temp: &Path) -> Vec<String> {
+    [
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "rgb24",
+        "-video_size",
+        &format!("{W}x{H}"),
+        "-framerate",
+        &rate_arg(rate),
+        "-i",
+        "pipe:0",
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "fast",
+        "-crf",
+        "17",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        "-f",
+        "mp4",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .chain(std::iter::once(temp.display().to_string()))
+    .collect()
+}
+
 /// Encodes the sequence to the temporary. Returns the correspondence only if the encoder
 /// closes without error after receiving all frames.
 fn encode(
@@ -606,37 +679,8 @@ fn encode(
     program: &Path,
     ctx: &OperationContext,
 ) -> Result<Vec<FrameAttribution>, GuideError> {
-    let fps = source.fps();
     let mut child = Command::new(program)
-        .args([
-            "-v",
-            "error",
-            "-y",
-            "-f",
-            "rawvideo",
-            "-pixel_format",
-            "rgb24",
-            "-video_size",
-            &format!("{W}x{H}"),
-            "-framerate",
-            &fps.to_string(),
-            "-i",
-            "pipe:0",
-            "-an",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-crf",
-            "17",
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
-            "-f",
-            "mp4",
-        ])
-        .arg(temp)
+        .args(encoder_args(source.rate(), temp))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
@@ -943,15 +987,17 @@ fn run_impl(
     };
     let frames = source.frames();
     let fps = source.fps();
+    let frame_rate = source.rate();
     let manifest = Manifest {
         schema: SCHEMA,
         source_kind: source.kind(),
         source_id: source.id(),
         fps,
+        frame_rate,
         width: W,
         height: H,
         frames,
-        duration_seconds: f64::from(frames) / f64::from(fps),
+        duration_seconds: source.duration_seconds(),
         codec: codec_info(),
         shots: source.shots(),
         frame_attribution: attribution,
@@ -1037,10 +1083,11 @@ fn run_impl(
         source_kind: source.kind(),
         source_id: source.id(),
         fps,
+        frame_rate,
         frames,
         width: W,
         height: H,
-        duration_seconds: f64::from(frames) / f64::from(fps),
+        duration_seconds: source.duration_seconds(),
         shots: source.shots(),
         sound: sound_path.as_ref().map(|path| path.display().to_string()),
     })
@@ -1211,6 +1258,229 @@ mod tests {
             "seconds {}",
             at60.view.seconds
         );
+    }
+
+    /// SAI-135: rate selection and the encoder argument builder,
+    /// without encoding. The resolved rational rate rules with and
+    /// without the legacy whole `fps`; a rate-only film never
+    /// resolves to 0; integer rates keep the plain-integer argv.
+    #[test]
+    fn sai135_rate_selection_and_encoder_args() {
+        let shots = r#""shots": [
+                  {"id": "A", "start": 0, "end": 60, "world_origin": 0, "camera_end_cm": 200},
+                  {"id": "B", "start": 60, "end": 120, "world_origin": 60, "camera_end_cm": 400}
+                ]"#;
+        // Declared rational with the legacy whole `fps` alongside.
+        let declared = film_source(&format!(
+            r#"{{"version": 1, "film": "sai135", "fps": 24,
+                "frame_rate": {{"numerator": 24000, "denominator": 1001}},
+                "subject": "probe", {shots}}}"#
+        ));
+        // Rate-only: no legacy `fps` at all (used to reach the
+        // encoder as 0).
+        let rate_only = film_source(&format!(
+            r#"{{"version": 1, "film": "sai135",
+                "frame_rate": {{"numerator": 24000, "denominator": 1001}},
+                "subject": "probe", {shots}}}"#
+        ));
+        for source in [&declared, &rate_only] {
+            assert_eq!(
+                source.rate(),
+                FrameRate {
+                    numerator: 24000,
+                    denominator: 1001
+                }
+            );
+            assert_eq!(rate_arg(source.rate()), "24000/1001");
+            let exact = source.rate().time_at(120);
+            assert_eq!((exact.numerator, exact.denominator), (1001, 200));
+            assert!((source.duration_seconds() - 5.005).abs() < 1.0e-12);
+            let at60 = planned_at(source, 60).unwrap();
+            assert!((at60.attribution.output_time - 2.5025).abs() < 1.0e-12);
+        }
+        assert_eq!(declared.fps(), 24);
+        assert_eq!(rate_only.fps(), 0);
+
+        // Integer fallbacks: whole `fps` as a fraction over 1.
+        let at24 = film_source(&format!(
+            r#"{{"version": 1, "film": "sai135", "fps": 24,
+                "subject": "probe", {shots}}}"#
+        ));
+        assert_eq!(
+            at24.rate(),
+            FrameRate {
+                numerator: 24,
+                denominator: 1
+            }
+        );
+        assert_eq!(rate_arg(at24.rate()), "24");
+        assert_eq!(at24.duration_seconds(), 5.0);
+        let at25 = film_source(&format!(
+            r#"{{"version": 1, "film": "sai135", "fps": 25,
+                "subject": "probe", {shots}}}"#
+        ));
+        assert_eq!(rate_arg(at25.rate()), "25");
+        assert!((at25.duration_seconds() - 4.8).abs() < 1.0e-12);
+
+        // The builder, without encoding: exact rational after
+        // `-framerate`, destination last, never a bare `0`.
+        let temp = Path::new("guide.mp4");
+        let args = encoder_args(declared.rate(), temp);
+        let at = args.iter().position(|a| a == "-framerate").unwrap();
+        assert_eq!(args[at + 1], "24000/1001");
+        assert_eq!(args.last().unwrap(), "guide.mp4");
+        assert!(!args.iter().any(|a| a == "0"), "{args:?}");
+        assert_eq!(
+            rate_arg(FrameRate {
+                numerator: 0,
+                denominator: 0
+            }),
+            "1"
+        );
+    }
+
+    fn ffprobe_present() -> bool {
+        Command::new("ffprobe")
+            .arg("-version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    /// SAI-135: one small real encode per rate shape, measured with
+    /// ffprobe — container rate, frame count, duration and the
+    /// frame-60 timestamp follow the resolved rational rate, and
+    /// the integer 24 fps control still lasts exactly 5 s. Absent
+    /// media tooling is reported as NOT_RUN, never as a pass.
+    #[test]
+    fn sai135_encoded_guide_matches_the_rational_clock() {
+        if !ffmpeg_present() || !ffprobe_present() {
+            eprintln!(
+                "NOT_RUN sai135_encoded_guide_matches_the_rational_clock: ffmpeg/ffprobe absent"
+            );
+            return;
+        }
+        let shots = r#""shots": [
+                  {"id": "A", "start": 0, "end": 60, "world_origin": 0, "camera_end_cm": 200},
+                  {"id": "B", "start": 60, "end": 120, "world_origin": 60, "camera_end_cm": 400}
+                ]"#;
+        let cases = [
+            (
+                "declared",
+                format!(
+                    r#"{{"version": 1, "film": "sai135", "fps": 24,
+                        "frame_rate": {{"numerator": 24000, "denominator": 1001}},
+                        "subject": "probe", {shots}}}"#
+                ),
+                "24000/1001",
+                5.005,
+                2.5025,
+            ),
+            (
+                "rate-only",
+                format!(
+                    r#"{{"version": 1, "film": "sai135",
+                        "frame_rate": {{"numerator": 24000, "denominator": 1001}},
+                        "subject": "probe", {shots}}}"#
+                ),
+                "24000/1001",
+                5.005,
+                2.5025,
+            ),
+            (
+                "integer24",
+                format!(
+                    r#"{{"version": 1, "film": "sai135", "fps": 24,
+                        "subject": "probe", {shots}}}"#
+                ),
+                "24/1",
+                5.0,
+                2.5,
+            ),
+        ];
+        for (name, doc, want_rate, want_duration, want_at60) in cases {
+            let dir = tmpdir(&format!("sai135-{name}"));
+            let film_path = dir.join("film.json");
+            fs::write(&film_path, &doc).unwrap();
+            let dest = dir.join("guia.mp4");
+            let report = run_with_program(
+                film_path.to_str().unwrap(),
+                dest.to_str().unwrap(),
+                None,
+                Path::new("ffmpeg"),
+            )
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(report.frames, 120, "{name}");
+            assert!(
+                (report.duration_seconds - want_duration).abs() < 1.0e-9,
+                "{name} report duration {}",
+                report.duration_seconds
+            );
+            let (want_num, want_den) = want_rate.split_once('/').unwrap();
+            assert_eq!(report.frame_rate.numerator.to_string(), want_num, "{name}");
+            assert_eq!(
+                report.frame_rate.denominator.to_string(),
+                want_den,
+                "{name}"
+            );
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(&report.manifest).unwrap()).unwrap();
+            assert_eq!(
+                manifest["frame_rate"],
+                serde_json::json!({
+                    "numerator": report.frame_rate.numerator,
+                    "denominator": report.frame_rate.denominator
+                }),
+                "{name} manifest frame_rate"
+            );
+            assert!(
+                (manifest["duration_seconds"].as_f64().unwrap() - want_duration).abs() < 1.0e-9,
+                "{name} manifest duration"
+            );
+            assert!(
+                (manifest["frame_attribution"][60]["output_time"]
+                    .as_f64()
+                    .unwrap()
+                    - want_at60)
+                    .abs()
+                    < 1.0e-9,
+                "{name} manifest frame-60 time"
+            );
+            let probe = Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "stream=avg_frame_rate,duration,nb_frames:frame=pts_time",
+                    "-of",
+                    "json",
+                ])
+                .arg(&dest)
+                .output()
+                .unwrap();
+            assert!(probe.status.success(), "{name} ffprobe");
+            let value: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+            let stream = &value["streams"][0];
+            assert_eq!(stream["avg_frame_rate"], want_rate, "{name} container rate");
+            assert_eq!(stream["nb_frames"], "120", "{name} frame count");
+            let duration: f64 = stream["duration"].as_str().unwrap().parse().unwrap();
+            assert!(
+                (duration - want_duration).abs() < 1.0e-3,
+                "{name} container duration {duration}"
+            );
+            let frames = value["frames"].as_array().unwrap();
+            assert_eq!(frames.len(), 120, "{name} probed frames");
+            let at60: f64 = frames[60]["pts_time"].as_str().unwrap().parse().unwrap();
+            let tick =
+                f64::from(report.frame_rate.denominator) / f64::from(report.frame_rate.numerator);
+            assert!(
+                (at60 - want_at60).abs() <= tick,
+                "{name} frame-60 pts {at60} want {want_at60} within one tick {tick}"
+            );
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
