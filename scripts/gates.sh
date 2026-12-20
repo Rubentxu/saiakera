@@ -149,6 +149,50 @@
 #                                      Only a scan that succeeds with
 #                                      zero untracked files counts as
 #                                      confirmed-empty (cheap path).
+#                                      SAI-141 fast gate regressions + one
+#                                      plan per change:
+#   ./scripts/gates.sh regressions [--serial|--jobs N]
+#                                      Run the parity/reuse/routing shell
+#                                      suites in isolated processes with
+#                                      bounded parallelism (default: all
+#                                      three at once; SAIAKERA_GATE_REGRESSION_JOBS
+#                                      bounds it, --serial or
+#                                      SAIAKERA_GATE_REGRESSION_SERIAL=1 forces
+#                                      the serial fallback). Every suite's
+#                                      output is retained and replayed in
+#                                      canonical order; any child failure
+#                                      propagates (FAIL dominates NOT_RUN).
+#                                      The suites are evidence generators,
+#                                      so they always execute (reused=0).
+#                                      `routed`
+#                                      runs this for the certification/unknown
+#                                      classes (the gate-definition change
+#                                      path; disable with
+#                                      SAIAKERA_GATE_REGRESSIONS=0) and both
+#                                      PipelineK pipelines run it as a stage.
+#   ./scripts/gates.sh plan [--base REV]
+#                                      Print the declared impact lanes and
+#                                      the executed plan after collapsing
+#                                      only equivalent duplicates: `default`
+#                                      is subsumed by `g0` and `direct` by
+#                                      `g2` when both are selected (same
+#                                      revision, inputs, features, profile
+#                                      and target, with execution evidence
+#                                      of the same or stronger kind; the
+#                                      superset lane additionally runs
+#                                      fmt/clippy resp. the full release
+#                                      suite). Collapses print as
+#                                      PLAN-COLLAPSE lines with reused vs
+#                                      executed counts; nothing else merges.
+#   ./scripts/gates.sh plan-has <lane> [--base REV]
+#                                      Exit 0 iff <lane> is in the executed
+#                                      plan for the computed change set.
+#                                      PipelineK lane stages consult it so
+#                                      Bash and PipelineK execute the same
+#                                      guarantees (explicit SAIAKERA_LANE_*=1
+#                                      requests and the release pipeline's
+#                                      physics-profile rapier request still
+#                                      force their lane).
 #                                      Direct contracts gained lanes:
 #                                      academy-manual (embedded manual,
 #                                      academy::tests:: via lane direct),
@@ -923,6 +967,127 @@ impact_lanes_union() {
     echo "${canon:-none}"
 }
 
+# --- SAI-141: one executed plan per change ---------------------------------
+# IMPACT_LANES is the declared guarantee selection. The executed plan
+# collapses only lanes whose execution is equivalent to a superset lane
+# already in the same selection, on every equivalence axis (revision,
+# inputs, features, profile, target, execution evidence):
+#   default -> g0: identical debug --lib filters (G0_PURE_FILTERS), no
+#     features either way; g0 adds fmt/clippy and carries the same
+#     SAI-127 lib execution evidence (assert_targets_executed lib).
+#   direct -> g2: g2 executes the full unfiltered release suite, which
+#     includes every DIRECT_FILTERS lib test with the same features
+#     (none), profile (release) and target (lib); a direct-test failure
+#     fails g2. Different-profile pairs (g0 vs g2, default vs direct)
+#     never collapse.
+# Collapsed lanes are reported (PLAN-COLLAPSE) and counted as reused;
+# the superset lane still executes exactly once.
+PLAN_EXECUTED=""
+PLAN_COLLAPSED=""
+plan_collapse() { # lanes-csv -> sets PLAN_EXECUTED / PLAN_COLLAPSED (lane>by,...)
+    local lanes=${1:-}
+    PLAN_EXECUTED=""
+    PLAN_COLLAPSED=""
+    [ -n "$lanes" ] && [ "$lanes" != none ] || return 0
+    local has_g0=false has_g2=false has_default=false has_direct=false
+    case ",$lanes," in *,g0,*) has_g0=true ;; esac
+    case ",$lanes," in *,g2,*) has_g2=true ;; esac
+    case ",$lanes," in *,default,*) has_default=true ;; esac
+    case ",$lanes," in *,direct,*) has_direct=true ;; esac
+    local -a kept=()
+    local lane
+    local -a all=()
+    IFS=',' read -ra all <<<"$lanes"
+    for lane in "${all[@]}"; do
+        if [ "$lane" = default ] && [ "$has_g0" = true ]; then
+            if [ -z "$PLAN_COLLAPSED" ]; then PLAN_COLLAPSED="default>g0"; else PLAN_COLLAPSED="$PLAN_COLLAPSED,default>g0"; fi
+            continue
+        fi
+        if [ "$lane" = direct ] && [ "$has_g2" = true ]; then
+            if [ -z "$PLAN_COLLAPSED" ]; then PLAN_COLLAPSED="direct>g2"; else PLAN_COLLAPSED="$PLAN_COLLAPSED,direct>g2"; fi
+            continue
+        fi
+        kept+=("$lane")
+    done
+    local k
+    for k in "${kept[@]}"; do
+        if [ -z "$PLAN_EXECUTED" ]; then PLAN_EXECUTED=$k; else PLAN_EXECUTED="$PLAN_EXECUTED,$k"; fi
+    done
+    return 0
+}
+
+plan_print() {
+    local pair executed_count=0 reused_count=0
+    if [ -n "$PLAN_EXECUTED" ]; then
+        executed_count=$(printf '%s' "$PLAN_EXECUTED" | awk -F, '{print NF}')
+    fi
+    if [ -n "$PLAN_COLLAPSED" ]; then
+        reused_count=$(printf '%s' "$PLAN_COLLAPSED" | awk -F, '{print NF}')
+        local -a pairs=()
+        IFS=',' read -ra pairs <<<"$PLAN_COLLAPSED"
+        for pair in "${pairs[@]}"; do
+            echo "PLAN-COLLAPSE lane=${pair%%>*} replaced_by=${pair#*>} class=$IMPACT_CLASS reason=equivalent-execution-superset (same revision/inputs/features/profile/target/evidence; superset lane executes once)"
+        done
+    fi
+    echo "PLAN-RESULT class=$IMPACT_CLASS lanes=${IMPACT_LANES:-none} executed=${PLAN_EXECUTED:-none} collapsed=${PLAN_COLLAPSED:-none} executed_count=$executed_count reused_count=$reused_count"
+}
+
+plan_compute() { # [explicit-base]: impact_compute + collapse
+    impact_compute "${1:-}"
+    plan_collapse "$IMPACT_LANES"
+}
+
+# plan [--base REV]: declared lanes vs the one executed plan (never fails).
+cmd_plan() {
+    local base=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --base)
+                [ "$#" -ge 2 ] || { echo "FALLO plan: --base needs a revision" >&2; return 2; }
+                base=$2
+                shift 2
+                ;;
+            *) echo "FALLO plan: unknown argument $1" >&2; return 2 ;;
+        esac
+    done
+    plan_compute "$base"
+    impact_print
+    plan_print
+    return 0
+}
+
+# plan-has <lane> [--base REV]: 0 iff the lane is in the executed plan,
+# 1 iff it is not (or the plan is none), 2 on usage errors. Used by the
+# PipelineK lane stages so both executors select the same guarantees.
+cmd_plan_has() {
+    local lane=${1:-}
+    case "$lane" in
+        g0 | g2 | default | parry | rapier | combined-backend | mcp | direct | media | gpu-capability | gpu-render-parity) ;;
+        *) echo "FALLO plan-has: unknown lane '${lane}' (g0|g2|default|parry|rapier|combined-backend|mcp|direct|media|gpu-capability|gpu-render-parity)" >&2; return 2 ;;
+    esac
+    shift
+    local base=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --base)
+                [ "$#" -ge 2 ] || { echo "FALLO plan-has: --base needs a revision" >&2; return 2; }
+                base=$2
+                shift 2
+                ;;
+            *) echo "FALLO plan-has: unknown argument $1" >&2; return 2 ;;
+        esac
+    done
+    plan_compute "$base"
+    case ",$PLAN_EXECUTED," in
+        *",$lane,"*)
+            echo "PLAN-HAS lane=$lane result=in-plan class=$IMPACT_CLASS executed=${PLAN_EXECUTED:-none}"
+            return 0
+            ;;
+    esac
+    echo "PLAN-HAS lane=$lane result=not-in-plan class=$IMPACT_CLASS executed=${PLAN_EXECUTED:-none}"
+    return 1
+}
+
 impact_resolve_base() { # explicit -> prints rev or empty
     local base=${1:-${SAIAKERA_IMPACT_BASE:-}}
     if [ -n "$base" ]; then
@@ -1154,6 +1319,14 @@ routed_run_lane() {
 # every verdict stays visible; FAIL (1) dominates NOT_RUN (3).
 # SAI-118: dispatch iterates IMPACT_LANES (already the union of the
 # known classes, inert companions excluded), so each lane runs once.
+# SAI-141: dispatch iterates the executed plan (PLAN_EXECUTED after
+# plan_collapse), so default/direct never re-execute work a selected
+# g0/g2 already executes; collapses are reported before any lane runs.
+# The certification/unknown classes (gate-definition changes, or a
+# change set that could not be classified narrowly) also run the fast
+# regressions first, failure included in the routed verdict; other
+# classes skip them as not relevant (SAIAKERA_GATE_REGRESSIONS=0 opts
+# out of the routed wiring only, never of the pipelines' stages).
 cmd_routed() {
     local base=""
     while [ "$#" -gt 0 ]; do
@@ -1168,17 +1341,32 @@ cmd_routed() {
     done
     impact_compute "$base"
     impact_print
-    local t0 t1 rc_final=0 rc_one=0 release_gate=not-executed-subset
+    plan_collapse "$IMPACT_LANES"
+    plan_print
+    local t0 t1 rc_final=0 rc_one=0 release_gate=not-executed-subset regressions_state=skipped-not-relevant
     local -a lane_list=()
     local lane_name
     t0=$(ahora_ns)
     if [ "$IMPACT_LANES" = none ]; then
         echo "ROUTED-SKIP class=$IMPACT_CLASS lanes=none reason=$IMPACT_DETAIL (no gate lane outcome depends on these paths; the release gate g2 remains mandatory and separate)"
     else
-        case ",$IMPACT_LANES," in
+        case "$IMPACT_CLASS" in
+            certification | unknown) regressions_state=executed ;;
+        esac
+        if [ "$regressions_state" = executed ] && [ "${SAIAKERA_GATE_REGRESSIONS:-1}" != 0 ]; then
+            echo "== [routed] fast gate regressions (SAI-141, class=$IMPACT_CLASS)"
+            rc_one=0
+            cmd_regressions || rc_one=$?
+            [ "$rc_one" -eq 1 ] && rc_final=1
+            [ "$rc_one" -eq 2 ] && rc_final=1
+            [ "$rc_one" -eq 3 ] && [ "$rc_final" -eq 0 ] && rc_final=3
+        elif [ "$regressions_state" = executed ]; then
+            regressions_state=skipped-opt-out
+        fi
+        case ",$PLAN_EXECUTED," in
             *,g2,*) release_gate=executed ;;
         esac
-        IFS=',' read -ra lane_list <<<"$IMPACT_LANES"
+        IFS=',' read -ra lane_list <<<"$PLAN_EXECUTED"
         for lane_name in "${lane_list[@]}"; do
             rc_one=0
             routed_run_lane "$lane_name" || rc_one=$?
@@ -1190,7 +1378,114 @@ cmd_routed() {
     local resultado=PASS
     [ "$rc_final" -eq 1 ] && resultado=FAIL
     [ "$rc_final" -eq 3 ] && resultado=NOT_RUN
-    echo "ROUTED-RESULT class=$IMPACT_CLASS duration_s=$(segundos "$t0" "$t1") result=$resultado scope=impact-subset lanes=$IMPACT_LANES release_gate=$release_gate"
+    echo "ROUTED-RESULT class=$IMPACT_CLASS duration_s=$(segundos "$t0" "$t1") result=$resultado scope=impact-subset lanes=$IMPACT_LANES release_gate=$release_gate executed_lanes=${PLAN_EXECUTED:-none} collapsed=${PLAN_COLLAPSED:-none} regressions=$regressions_state"
+    return "$rc_final"
+}
+
+# regressions [--serial|--jobs N]: the three fast shell suites together
+# (SAI-141). Each suite runs in its own isolated process (own tmp fixture
+# via mktemp, only its log under this invocation's $TMP); parallelism is
+# bounded by --jobs / SAIAKERA_GATE_REGRESSION_JOBS (default and cap: the
+# suite count, 3) and the serial fallback (--serial,
+# SAIAKERA_GATE_REGRESSION_SERIAL=1, jobs=1, or a nested invocation)
+# runs the identical suites one by one. All outputs are retained under
+# $TMP and replayed in canonical order after every child finishes, so a
+# failing suite never hides another suite's result; any child failure
+# propagates (FAIL dominates NOT_RUN). Suites always execute
+# (reused=0): they are the evidence generators for the reuse contract
+# itself, so collapsing them would void the guarantee; the reuse
+# suite's own hit/miss assertions stay inside its retained output.
+# SAIAKERA_GATE_REGRESSIONS_DIR
+# overrides the suite directory (used by the routing regression's stub
+# tests; production default is $PWD/scripts).
+cmd_regressions() {
+    local jobs=${SAIAKERA_GATE_REGRESSION_JOBS:-3}
+    local serial=false
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --serial) serial=true; shift ;;
+            --jobs)
+                [ "$#" -ge 2 ] || { echo "FALLO regressions: --jobs needs a number" >&2; return 2; }
+                jobs=$2
+                shift 2
+                ;;
+            *) echo "FALLO regressions: unknown argument $1" >&2; return 2 ;;
+        esac
+    done
+    case "$jobs" in
+        *[!0-9]* | "")
+            echo "FALLO regressions: invalid jobs '$jobs' (expected a positive integer; parallelism stays bounded by the suite count)" >&2
+            return 2
+            ;;
+    esac
+    if [ "$jobs" -lt 1 ]; then
+        echo "FALLO regressions: invalid jobs '$jobs' (expected a positive integer)" >&2
+        return 2
+    fi
+    if [ "${SAIAKERA_GATE_REGRESSION_SERIAL:-0}" = 1 ]; then serial=true; fi
+    if [ -n "${SAIAKERA_GATE_REGRESSIONS_ACTIVE:-}" ]; then serial=true; fi
+    local -a names=(parity reuse routing)
+    local -a files=(gates-parity-regression.sh gates-reuse-regression.sh gates-routing-regression.sh)
+    local effective=$jobs mode=parallel
+    if [ "$serial" = true ] || [ "$jobs" -eq 1 ]; then
+        effective=1
+        mode=serial
+    elif [ "$effective" -gt 3 ]; then
+        effective=3
+    fi
+    local dir=${SAIAKERA_GATE_REGRESSIONS_DIR:-"$PWD/scripts"}
+    echo "== [regressions] suites=${names[*]} jobs=$effective mode=$mode dir=$dir"
+    local t_all0 t_all1
+    t_all0=$(ahora_ns)
+    local -a starts=(0 0 0) ends=(0 0 0) rcs=(1 1 1) pids=(0 0 0)
+    local next=0 i
+    while [ "$next" -lt 3 ]; do
+        local -a batch_idx=()
+        local launched=0 launched_i
+        while [ "$launched" -lt "$effective" ] && [ "$next" -lt 3 ]; do
+            i=$next
+            next=$((next + 1))
+            launched=$((launched + 1))
+            batch_idx+=("$i")
+            starts[i]=$(ahora_ns)
+            if [ ! -f "$dir/${files[i]}" ]; then
+                echo "FALLO regressions: suite not found: $dir/${files[i]} (no retained output beyond this line)" >"$TMP/reg-${names[i]}.log"
+                rcs[i]=1
+                ends[i]=$(ahora_ns)
+            elif [ "$effective" -eq 1 ]; then
+                SAIAKERA_GATE_REGRESSIONS_ACTIVE=1 bash "$dir/${files[i]}" >"$TMP/reg-${names[i]}.log" 2>&1
+                rcs[i]=$?
+                ends[i]=$(ahora_ns)
+            else
+                ( SAIAKERA_GATE_REGRESSIONS_ACTIVE=1 bash "$dir/${files[i]}"; echo $? >"$TMP/reg-${names[i]}.rc" ) >"$TMP/reg-${names[i]}.log" 2>&1 &
+                pids[i]=$!
+            fi
+        done
+        for launched_i in "${batch_idx[@]}"; do
+            if [ "${pids[launched_i]}" -ne 0 ]; then
+                wait "${pids[launched_i]}" 2>/dev/null || true
+                rcs[launched_i]=$(cat "$TMP/reg-${names[launched_i]}.rc" 2>/dev/null || echo 1)
+                ends[launched_i]=$(ahora_ns)
+            fi
+        done
+    done
+    t_all1=$(ahora_ns)
+    local rc_final=0 rres
+    for i in 0 1 2; do
+        cat "$TMP/reg-${names[i]}.log" 2>/dev/null || echo "FALLO regressions: no retained output for suite ${names[i]}"
+        case "${rcs[i]}" in
+            0) rres=PASS ;;
+            3) rres=NOT_RUN ;;
+            *) rres=FAIL ;;
+        esac
+        echo "SUITE-RESULT gate=regressions suite=${names[i]} result=$rres rc=${rcs[i]} duration_s=$(segundos "${starts[i]}" "${ends[i]}")"
+        [ "$rres" = FAIL ] && rc_final=1
+        [ "$rres" = NOT_RUN ] && [ "$rc_final" -eq 0 ] && rc_final=3
+    done
+    local resultado=PASS
+    [ "$rc_final" -eq 1 ] && resultado=FAIL
+    [ "$rc_final" -eq 3 ] && resultado=NOT_RUN
+    echo "REGRESSIONS-RESULT result=$resultado suites=3 executed=3 reused=0 jobs=$effective mode=$mode duration_s=$(segundos "$t_all0" "$t_all1")"
     return "$rc_final"
 }
 
@@ -2304,7 +2599,7 @@ lane() {
 }
 
 uso() {
-    echo "Uso: $0 g0 | g1 [FILTRO...] | g2 | g3 | all | lane <default|parry|rapier|combined-backend|mcp|direct|media|gpu-capability|gpu-render-parity|gpu-media> | impact [--base REV] | impact-check <class> [--base REV] | routed [--base REV]"
+    echo "Uso: $0 g0 | g1 [FILTRO...] | g2 | g3 | all | lane <default|parry|rapier|combined-backend|mcp|direct|media|gpu-capability|gpu-render-parity|gpu-media> | impact [--base REV] | impact-check <class> [--base REV] | routed [--base REV] | plan [--base REV] | plan-has <lane> [--base REV] | regressions [--serial|--jobs N]"
     echo "  g0  fmt --check + clippy -D warnings + suite debug (rápida)"
     echo "  g1  suite release filtrada (sin filtro: completa; empty selection FAILs, SAI-118)"
     echo "  g2  suite release completa + regresión Puerto/F72"
@@ -2315,6 +2610,8 @@ uso() {
     echo "  lane media|gpu-capability|gpu-render-parity  SAI-105 GPU guarantees (separate GUARANTEE-RESULT verdicts)"
     echo "  lane gpu-media  SAI-105 alias: media + gpu-capability only (never Bevy parity)"
     echo "  impact|routed  SAI-106/111/118 impact class + routed lane selection (unknown = full coverage incl. g2)"
+    echo "  plan|plan-has  SAI-141 one executed plan per change (default>g0 / direct>g2 equivalence collapse; plan-has exits 0 iff lane is in the executed plan)"
+    echo "  regressions  SAI-141 fast parity+reuse+routing suites together (isolated processes, bounded parallel by default, --serial fallback; any child failure FAILs)"
     echo "  reuse  SAI-106 exact-key PASS reuse on g0/lane default|parry|rapier|media (SAIAKERA_GATE_REUSE=0 disables)"
 }
 
@@ -2329,6 +2626,9 @@ main() {
         impact) shift; cmd_impact "$@" ;;
         impact-check) shift; cmd_impact_check "$@" ;;
         routed) shift; cmd_routed "$@" ;;
+        plan) shift; cmd_plan "$@" ;;
+        plan-has) shift; cmd_plan_has "$@" ;;
+        regressions) shift; cmd_regressions "$@" ;;
         all)
             local rc=0
             g0 || rc=1

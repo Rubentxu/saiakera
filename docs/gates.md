@@ -1,4 +1,4 @@
-# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099; separate GPU guarantees in SAI-105; evidence reuse and impact routing in SAI-106; impact map corrected in SAI-111; empty-selection guards and direct/union routing in SAI-118)
+# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099; separate GPU guarantees in SAI-105; evidence reuse and impact routing in SAI-106; impact map corrected in SAI-111; empty-selection guards and direct/union routing in SAI-118; one executed plan and fast gate regressions in SAI-141)
 
 Reproducible mechanism: [`scripts/gates.sh`](../scripts/gates.sh).
 Each gate prints `STEP-RESULT`/`GATE-RESULT` lines with `cold`,
@@ -455,6 +455,20 @@ verdicted guarantees (table above), each printing
   contract on synthetic JSONL on CPU; it executes no render
   and claims no hardware parity — only the real lane above
   records an attributable parity run on equipped hardware.
+  SAI-133: the parser also validates the full producer-shaped
+  log when those rows are present, against the producer's own
+  contract — mask totals must fit the frame total and hero/pier
+  parts must sum to it with agreeing deltas, skin whole-buffer
+  counts must be feasible (`max(cpu,gpu) <= union <= cpu+gpu`,
+  union within the frame, the
+  intersection/disagreement identity intact, whole-buffer
+  disagreement zero, GPU unknowns zero), and the `skin_gate` /
+  `rgb` rows must carry `mode=resolved` with a true gate. An
+  impossible union, a mask total breaking the frame, divergent
+  hero deltas or a false skin gate is `FAIL` with a
+  field-specific reason, never a pass by minimal shape; the
+  audit probe's minimal valid log (no mask agree/ratio, no
+  skin union) still passes, as the regression pins.
 
 Decision recorded: `lane gpu-media` is **kept as a compatibility
 alias**, not removed. It maps to the union of `media` and
@@ -626,6 +640,67 @@ See [RELEASE-PIPELINE.md](RELEASE-PIPELINE.md). The SAI-111
 correction section below justifies each lane set per contract
 family and records its probes; the SAI-106 session tables that
 follow it remain the historical record of the superseded map.
+
+### One executed plan and the fast gate regressions (SAI-141)
+
+`scripts/gates.sh plan [--base REV]` prints the declared impact
+lanes plus the one executed plan for the change set, and
+`plan-has <lane>` exits 0 iff a lane is in that executed plan.
+The executed plan collapses only lanes whose execution is
+equivalent to a superset lane in the same selection, on every
+axis (revision, inputs, features, profile, target, execution
+evidence):
+
+| Collapsed lane | Subsumed by | Equivalence |
+|---|---|---|
+| `lane default` | `g0` | Identical debug `--lib` filters (`G0_PURE_FILTERS`), no features either way; `g0` adds fmt/clippy and carries the same SAI-127 lib execution evidence |
+| `lane direct` | `g2` | `g2` executes the full unfiltered release suite, which includes every `DIRECT_FILTERS` lib test (same features: none, profile: release, target: `lib`); a direct-test failure fails `g2` |
+
+Different-profile pairs never collapse. Each collapse prints a
+`PLAN-COLLAPSE lane=<x> replaced_by=<y>` line and is counted in
+`PLAN-RESULT … executed_count=<n> reused_count=<m>` and in
+`ROUTED-RESULT … executed_lanes=… collapsed=…`; `routed`
+dispatches the executed plan, so a collapsed lane never
+re-executes. No other merging exists: reuse still follows the
+SAI-106 exact-key contract per lane.
+
+`scripts/gates.sh regressions [--serial|--jobs N]` runs the
+three fast shell suites (`gates-parity-regression.sh`,
+`gates-reuse-regression.sh`, `gates-routing-regression.sh`)
+together in isolated processes with bounded parallelism
+(default and cap: all three; `SAIAKERA_GATE_REGRESSION_JOBS`
+bounds it, `--serial` / `SAIAKERA_GATE_REGRESSION_SERIAL=1` /
+`--jobs 1` is the identical-output serial fallback). Every
+suite's output is retained and replayed in canonical order
+after all children finish, per-suite `SUITE-RESULT` lines and
+a final `REGRESSIONS-RESULT` report `executed=3 reused=0`
+(the suites are evidence generators and always execute; the
+reuse suite's own hit/miss assertions stay inside its
+retained output); any child failure propagates (`FAIL`
+dominates `NOT_RUN`).
+`routed` runs it first for the `certification`/`unknown`
+classes — the gate-definition change path — unless
+`SAIAKERA_GATE_REGRESSIONS=0`, and both PipelineK pipelines
+run it as a `gate-regressions` stage (certification after
+`g0-dev`, release after `gates`), failure-loud.
+
+Bash/PipelineK agreement: declared `mixed` still plans every
+lane stage in both pipelines (the conservative plan-time
+superset), but each impact-derived lane stage consults
+`plan-has` at execution time and runs only when its lane is
+in the executed plan (`PLAN-SKIP` otherwise), so a broad
+mixed pipeline branch executes exactly the Bash guarantees —
+e.g. manual+MCP runs `mcp` plus the direct contracts (inside
+`g2` in the pipelines), render+physics runs
+`default,parry,rapier,combined-backend,direct,media,gpu-render-parity`
+equivalents, and uncertain Git state keeps the full plan
+including `g2` and the device lanes. Explicit
+`SAIAKERA_LANE_*=1` requests (and the release physics-profile
+rapier request) still force their lane. In the pipelines the
+impact-derived `lane-direct` stage is collapsed into the
+unconditional `g2` stage (same equivalence as above); every
+mandatory release step (preflight, impact, `g2`, package,
+manifest, verify-candidate, certified) is untouched.
 
 ### Measured savings, probes and coverage accounting (SAI-106 session)
 

@@ -27,6 +27,15 @@
 #      failure reason and the full lane set, never docs-only; a
 #      scan that succeeds with zero untracked files keeps the cheap
 #      docs-only path (confirmed-empty, not unknown).
+#   3. (SAI-141) One executed plan per change: manual+MCP, render+
+#      physics and uncertain Git state select the exact executed lanes;
+#      a certification+render mix collapses only the equivalent
+#      duplicates (default>g0, direct>g2) with PLAN-COLLAPSE reporting;
+#      plan-has agrees (collapsed lane not in plan, alias lane invalid);
+#      and the regressions runner executes the three suites in
+#      isolated stub processes, serial and bounded-parallel with
+#      identical retained results, propagates a child failure while
+#      retaining every suite's output, and rejects invalid jobs.
 #
 # Usage: bash scripts/gates-routing-regression.sh [path-to-gates.sh]
 # Exit: 0 when every assertion holds, 1 otherwise.
@@ -54,6 +63,7 @@ fixture_files=(
     pipelines/certification.pipeline.kts examples/camera.json
     Cargo.toml Cargo.lock build.rs README.md
     scripts/gates-reuse-regression.sh scripts/gates-routing-regression.sh
+    scripts/gates-parity-regression.sh
 )
 for f in "${fixture_files[@]}"; do printf 'initial\n' >"$workdir/$f"; done
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -364,6 +374,125 @@ expect_contains "2.18 confirmed docs-only reason" "$line" \
     "reason=all-paths-docs-only"
 expect_contains "2.18 confirmed docs-only lanes none" "$line" "lanes=none"
 printf 'initial\n' >"$workdir/README.md"
+
+echo "== SAI-141 part 3: one executed plan per change (plan / plan-has)"
+plan_of() { # paths... -> PLAN-RESULT/PLAN-COLLAPSE lines (files restored after)
+    local p out
+    for p in "$@"; do printf 'changed\n' >"$workdir/$p"; done
+    out=$(cd "$workdir" && bash scripts/gates.sh plan --base HEAD 2>&1 \
+        | grep -E '^(PLAN-RESULT|PLAN-COLLAPSE)')
+    for p in "$@"; do printf 'initial\n' >"$workdir/$p"; done
+    printf '%s' "$out"
+}
+plan_has_rc() { # lane paths... -> plan-has exit code (files restored after)
+    local lane=$1
+    shift
+    local p rc
+    for p in "$@"; do printf 'changed\n' >"$workdir/$p"; done
+    (cd "$workdir" && bash scripts/gates.sh plan-has "$lane" --base HEAD >/dev/null 2>&1)
+    rc=$?
+    for p in "$@"; do printf 'initial\n' >"$workdir/$p"; done
+    printf '%s' "$rc"
+}
+
+line=$(plan_of docs/MANUAL.es.md src/mcp.rs)
+expect_contains "3.1 manual+mcp class" "$line" "class=mixed"
+expect_contains "3.1 manual+mcp declared lanes" "$line" "lanes=mcp,direct"
+expect_contains "3.1 manual+mcp executed lanes" "$line" "executed=mcp,direct"
+expect_contains "3.1 manual+mcp nothing collapsed" "$line" "collapsed=none"
+expect_contains "3.1 manual+mcp counts" "$line" "executed_count=2 reused_count=0"
+
+line=$(plan_of src/lab.rs src/motion/physics/tests.rs)
+expect_contains "3.2 render+physics executed" "$line" \
+    "executed=default,parry,rapier,combined-backend,direct,media,gpu-render-parity"
+expect_contains "3.2 render+physics nothing collapsed" "$line" "collapsed=none"
+
+line=$(plan_of Cargo.toml)
+expect_contains "3.3 uncertain class" "$line" "class=unknown"
+expect_contains "3.3 uncertain executed keeps g2" "$line" \
+    "executed=g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity"
+expect_contains "3.3 uncertain nothing collapsed" "$line" "collapsed=none"
+
+line=$(plan_of scripts/gates-routing-regression.sh src/lab.rs)
+expect_contains "3.4 certification+render class" "$line" "class=mixed"
+expect_contains "3.4 default collapsed into g0" "$line" \
+    "PLAN-COLLAPSE lane=default replaced_by=g0"
+expect_contains "3.4 direct collapsed into g2" "$line" \
+    "PLAN-COLLAPSE lane=direct replaced_by=g2"
+expect_contains "3.4 executed after collapse" "$line" \
+    "executed=g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity"
+expect_contains "3.4 reused vs executed counts" "$line" \
+    "executed_count=9 reused_count=2"
+
+expect_rc "3.5 plan-has mcp in manual+mcp" \
+    "$(plan_has_rc mcp docs/MANUAL.es.md src/mcp.rs)" 0
+expect_rc "3.5 plan-has direct collapsed in certification+render" \
+    "$(plan_has_rc direct scripts/gates-routing-regression.sh src/lab.rs)" 1
+expect_rc "3.5 plan-has gpu-render-parity in uncertain" \
+    "$(plan_has_rc gpu-render-parity Cargo.toml)" 0
+expect_rc "3.5 plan-has alias lane invalid" \
+    "$(plan_has_rc gpu-media)" 2
+
+echo "== SAI-141 part 3b: regressions runner over stub suites (serial, parallel, failure)"
+# The runner marks its children ACTIVE (nested runs go serial); these
+# stub invocations test the runner's own modes, so clear the mark.
+unset SAIAKERA_GATE_REGRESSIONS_ACTIVE
+stubdir="$workdir/target/reg-stubs"
+mkdir -p "$stubdir"
+cat >"$stubdir/gates-parity-regression.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "stub-parity-ok"
+echo "GATES-PARITY-REGRESSION result=PASS"
+EOF
+cat >"$stubdir/gates-reuse-regression.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "stub-reuse-ok"
+echo "REUSE-RESULT gate=lane-x state=hit key=abc"
+echo "REUSE-RESULT gate=lane-y state=hit key=def"
+echo "REUSE-RESULT gate=lane-z state=miss key=ghi"
+echo "GATES-REUSE-REGRESSION result=PASS"
+EOF
+cat >"$stubdir/gates-routing-regression.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "stub-routing-ok"
+echo "GATES-ROUTING-REGRESSION result=PASS"
+EOF
+
+out=$(cd "$workdir" && SAIAKERA_GATE_REGRESSIONS_DIR="$stubdir" bash scripts/gates.sh regressions --jobs 3 2>&1); rc_run=$?
+expect_rc "3.6 parallel stubs pass" "$rc_run" 0
+expect_contains "3.6 parity output retained" "$out" "stub-parity-ok"
+expect_contains "3.6 reuse output retained" "$out" "stub-reuse-ok"
+expect_contains "3.6 routing output retained" "$out" "stub-routing-ok"
+expect_contains "3.6 parallel overall pass" "$out" "REGRESSIONS-RESULT result=PASS"
+expect_contains "3.6 parallel mode" "$out" "mode=parallel"
+expect_contains "3.6 suites always execute" "$out" "suites=3 executed=3 reused=0"
+expect_contains "3.6 per-suite result line" "$out" \
+    "SUITE-RESULT gate=regressions suite=reuse result=PASS"
+
+out=$(cd "$workdir" && SAIAKERA_GATE_REGRESSIONS_DIR="$stubdir" bash scripts/gates.sh regressions --serial 2>&1); rc_run=$?
+expect_rc "3.7 serial stubs pass" "$rc_run" 0
+expect_contains "3.7 serial mode" "$out" "mode=serial"
+expect_contains "3.7 serial retains all suites" "$out" "stub-routing-ok"
+
+out=$(cd "$workdir" && SAIAKERA_GATE_REGRESSION_SERIAL=1 SAIAKERA_GATE_REGRESSIONS_DIR="$stubdir" bash scripts/gates.sh regressions 2>&1); rc_run=$?
+expect_rc "3.8 env serial fallback passes" "$rc_run" 0
+expect_contains "3.8 env serial fallback mode" "$out" "mode=serial"
+
+printf '#!/usr/bin/env bash\necho "stub-routing-failing-marker"\nexit 1\n' \
+    >"$stubdir/gates-routing-regression.sh"
+out=$(cd "$workdir" && SAIAKERA_GATE_REGRESSIONS_DIR="$stubdir" bash scripts/gates.sh regressions --jobs 3 2>&1); rc_run=$?
+expect_rc "3.9 child failure propagates" "$rc_run" 1
+expect_contains "3.9 failing suite output retained" "$out" "stub-routing-failing-marker"
+expect_contains "3.9 passing suites still retained" "$out" "stub-parity-ok"
+expect_contains "3.9 overall FAIL" "$out" "REGRESSIONS-RESULT result=FAIL"
+expect_contains "3.9 suite FAIL line" "$out" \
+    "SUITE-RESULT gate=regressions suite=routing result=FAIL rc=1"
+
+out=$(cd "$workdir" && SAIAKERA_GATE_REGRESSIONS_DIR="$stubdir" bash scripts/gates.sh regressions --jobs 0 2>&1); rc_run=$?
+expect_rc "3.10 zero jobs rejected" "$rc_run" 2
+expect_contains "3.10 zero jobs named" "$out" "invalid jobs '0'"
+out=$(cd "$workdir" && bash scripts/gates.sh regressions --bogus 2>&1); rc_run=$?
+expect_rc "3.10 unknown argument rejected" "$rc_run" 2
 
 if [ "$failures" -ne 0 ]; then
     echo "GATES-ROUTING-REGRESSION result=FAIL failures=$failures" >&2
