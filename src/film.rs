@@ -2286,7 +2286,12 @@ impl Film {
     /// World view at an assembly frame. The camera advances with the shot's local
     /// frame; the subject and background follow the world clock, so the cut does not
     /// restart the world.
-    fn view_of(&self, p: &Placement) -> View {
+    ///
+    /// The one view construction of the crate (SAI-114): `guide` and
+    /// `package` render through it instead of replicating the clock,
+    /// so camera endpoints and world seconds cannot drift from the
+    /// film clock (rational rate, untruncated world frame).
+    pub(crate) fn view_of(&self, p: &Placement) -> View {
         let frames = p.shot.frame_count();
         let layout = Layout::puerto();
         let montage_seconds = self.time_at_frame(u64::from(p.montage().get())).to_f64() as f32;
@@ -5318,6 +5323,131 @@ mod tests {
         );
         assert_eq!(jumped.local_of_world(WorldFrame(55)), None);
         assert_eq!(jumped.local_of_world(WorldFrame(0)), Some(LocalFrame(0)));
+    }
+
+    /// SAI-114: one validated shot clock. World coverage is the
+    /// sampled interval `[min, max + 1)` the mapping actually reads,
+    /// for legacy identity, freeze, fractional-rate and reverse
+    /// shots alike; the exclusive end is never inferred from the
+    /// last sample (the reverse case descends from its maximum).
+    /// The brute-force scan below is the independent oracle for the
+    /// endpoint method `Shot::world_interval` uses.
+    #[test]
+    fn sai114_world_coverage_is_the_sampled_interval_on_every_case() {
+        const LEGACY: &str = r#"{
+          "version": 1, "film": "sai114", "fps": 24, "subject": "probe",
+          "shots": [
+            {"id": "A", "start": 0, "end": 48, "world_origin": 0, "camera_end_cm": 200},
+            {"id": "B", "start": 48, "end": 120, "world_origin": 48, "camera_end_cm": 400}
+          ]}"#;
+        const BULLET: &str = r#"{
+          "version": 1, "film": "sai114", "fps": 24, "subject": "probe",
+          "shots": [
+            {"id": "A", "start": 0, "end": 48, "world_origin": 0, "camera_end_cm": 200},
+            {"id": "B", "start": 48, "end": 120, "world_origin": 48, "camera_end_cm": 400,
+             "time_mapping": {"interpolation": "hold", "segments": [
+               {"local_start": 0, "local_end": 72, "rate": {"numerator": 1, "denominator": 2}, "world_at_start": 48}]}}
+          ]}"#;
+        const FREEZE: &str = r#"{
+          "version": 1, "film": "sai114", "fps": 24, "subject": "probe",
+          "shots": [
+            {"id": "A", "start": 0, "end": 48, "world_origin": 0, "camera_end_cm": 200},
+            {"id": "B", "start": 48, "end": 120, "world_origin": 48, "camera_end_cm": 400,
+             "time_mapping": {"interpolation": "hold", "segments": [
+               {"local_start": 0, "local_end": 12, "rate": {"numerator": 1, "denominator": 1}, "world_at_start": 48},
+               {"local_start": 12, "local_end": 48, "rate": {"numerator": 0, "denominator": 1}, "world_at_start": 60},
+               {"local_start": 48, "local_end": 72, "rate": {"numerator": 1, "denominator": 1}, "world_at_start": 60}]}}
+          ]}"#;
+        const REVERSE: &str = r#"{
+          "version": 1, "film": "sai114", "fps": 24, "subject": "probe",
+          "shots": [
+            {"id": "A", "start": 0, "end": 48, "world_origin": 0, "camera_end_cm": 200},
+            {"id": "B", "start": 48, "end": 120, "world_origin": 48, "camera_end_cm": 400,
+             "time_mapping": {"interpolation": "hold", "segments": [
+               {"local_start": 0, "local_end": 72, "rate": {"numerator": -1, "denominator": 2}, "world_at_start": 48}]}}
+          ]}"#;
+        const FRACTIONAL: &str = r#"{
+          "version": 1, "film": "sai114", "fps": 24, "subject": "probe",
+          "shots": [
+            {"id": "A", "start": 0, "end": 48, "world_origin": 0, "camera_end_cm": 200},
+            {"id": "B", "start": 48, "end": 120, "world_origin": 48, "camera_end_cm": 400,
+             "time_mapping": {"interpolation": "hold", "segments": [
+               {"local_start": 0, "local_end": 72, "rate": {"numerator": 1, "denominator": 3}, "world_at_start": 48}]}}
+          ]}"#;
+        // (name, film, want interval start, want exclusive end,
+        //  want distinct sampled worlds, want last sample)
+        let cases: [(&str, &str, u32, u32, usize, u32); 5] = [
+            ("legacy identity", LEGACY, 48, 120, 72, 119),
+            // Bullet time: 72 output frames read 36 distinct worlds
+            // 48..=83, each twice; exclusive upper bound 84.
+            ("bullet half rate", BULLET, 48, 84, 36, 83),
+            ("freeze then resume", FREEZE, 48, 84, 36, 83),
+            // Reverse: last sample 12, maximum 48 at local 0.
+            ("reverse half rate", REVERSE, 12, 49, 37, 12),
+            ("fractional third rate", FRACTIONAL, 48, 72, 24, 71),
+        ];
+        for (name, doc, want_start, want_end, want_distinct, want_last) in cases {
+            let f: Film = serde_json::from_str(doc).unwrap();
+            f.validate().unwrap();
+            let shot = &f.shots[1];
+            let mut seen = std::collections::BTreeSet::new();
+            let mut last = 0;
+            for local in 0..shot.frame_count() {
+                let world = shot.world_of_local(LocalFrame(local)).unwrap();
+                seen.insert(world.get());
+                last = world.get();
+            }
+            assert_eq!(*seen.iter().next().unwrap(), want_start, "{name} min");
+            assert_eq!(
+                seen.iter().next_back().unwrap() + 1,
+                want_end,
+                "{name} scanned end"
+            );
+            assert_eq!(seen.len(), want_distinct, "{name} distinct");
+            assert_eq!(last, want_last, "{name} last sample");
+            assert_eq!(
+                (shot.world_interval().start, shot.world_interval().end),
+                (want_start, want_end),
+                "{name} world_interval"
+            );
+            assert_eq!(
+                f.report().unwrap().shots[1].world_end,
+                want_end,
+                "{name} report world_end"
+            );
+            // Both coverage edges resolve back to a local frame
+            // reading them; the exclusive bound itself never does.
+            for edge in [want_start, want_end - 1] {
+                let local = shot
+                    .local_of_world(WorldFrame(edge))
+                    .unwrap_or_else(|| panic!("{name} edge {edge} must resolve"));
+                assert_eq!(
+                    shot.world_of_local(local),
+                    Some(WorldFrame(edge)),
+                    "{name} edge {edge}"
+                );
+            }
+            assert_eq!(
+                shot.local_of_world(WorldFrame(want_end)),
+                None,
+                "{name} exclusive bound"
+            );
+        }
+        // The bullet-time known answers: montage 59 is B's local
+        // 11, 60 its local 12, 95/96 locals 47/48, 119 the tail.
+        let f: Film = serde_json::from_str(BULLET).unwrap();
+        for (montage, want) in [(59, 53), (60, 54), (95, 71), (96, 72), (119, 83)] {
+            assert_eq!(
+                f.query(montage).unwrap().world_frame,
+                want,
+                "montage {montage}"
+            );
+        }
+        // Legacy identity keeps the pre-mapping answers everywhere.
+        let legacy: Film = serde_json::from_str(LEGACY).unwrap();
+        for montage in [59, 60, 95, 96, 119] {
+            assert_eq!(legacy.query(montage).unwrap().world_frame, montage);
+        }
     }
 
     #[test]

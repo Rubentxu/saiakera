@@ -20,7 +20,7 @@ use super::{
     INVALID_DIMENSION, INVALID_SCENE, Resolved, SceneError, UNKNOWN_INSTANCE, camera_at,
     camera_inside_solid, draw_with, impact, resolve_at, valid_id,
 };
-use crate::film::Film;
+use crate::film::{Film, Interpolation, LocalFrame, Shot};
 use crate::guide::{TOLERANCE_MAX_MEAN_ABS_ERROR, TOLERANCE_MIN_PSNR_DB};
 use crate::planner::{
     CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, CutVerdict, ScreenPosition, assess_cut,
@@ -106,7 +106,9 @@ pub struct RehearsalShot {
     pub frames: u32,
     /// World frame where it starts.
     pub world_origin: u32,
-    /// World frame where it ends, exclusive.
+    /// World frame where it ends, exclusive: the sampled interval
+    /// end under a declared time mapping, identity when unmapped
+    /// (SAI-114, the film clock).
     pub world_end: u32,
     /// Declared camera mode: fixed, travelling or tracking (published v1 values).
     #[serde(rename = "modo", alias = "mode")]
@@ -293,6 +295,29 @@ impl Rehearsal {
                 "pelicula.frame_rate",
             ));
         }
+        // One validated shot clock (SAI-114): the rehearsal resolves
+        // stored movement at integer world frames (`resolve_at`), so
+        // a `linear` mapping's exact fractional position has no
+        // rehearsal reading. Reject it here instead of silently
+        // flooring to the sampled frame; `hold`/`nearest` declare
+        // integer samples and keep working.
+        for (index, shot) in self.film.shots.iter().enumerate() {
+            if shot
+                .time_mapping()
+                .is_some_and(|mapping| mapping.interpolation == Interpolation::Linear)
+            {
+                return Err(SceneError::with_path(
+                    INVALID_SCENE,
+                    format!(
+                        "Shot {} declares a linear time mapping; rehearsal sampling \
+                         is integer world frames and cannot read the exact \
+                         fractional position — declare hold or nearest instead",
+                        shot.id
+                    ),
+                    format!("pelicula.shots[{index}].time_mapping.interpolation"),
+                ));
+            }
+        }
         let mut declared_ids: BTreeSet<&str> = BTreeSet::new();
         for (i, shot_cam) in self.cameras.iter().enumerate() {
             if !declared_ids.insert(shot_cam.id.as_str()) {
@@ -339,13 +364,7 @@ impl Rehearsal {
                 .iter()
                 .find(|s| s.id == shot_cam.id)
                 .expect("coverage checked above");
-            self.validate_camera(
-                i,
-                shot_cam,
-                shot.world_origin,
-                shot.end - shot.start,
-                &scene_ids,
-            )?;
+            self.validate_camera(i, shot_cam, shot, &scene_ids)?;
         }
         for (i, frame) in self.samples.iter().enumerate() {
             if *frame >= self.film.frames() {
@@ -368,8 +387,7 @@ impl Rehearsal {
         &self,
         i: usize,
         shot_cam: &ShotCamera,
-        world_origin: u32,
-        frames: u32,
+        shot: &Shot,
         scene_ids: &BTreeSet<&str>,
     ) -> Result<(), SceneError> {
         let base = format!("camaras[{i}].camera");
@@ -446,8 +464,38 @@ impl Rehearsal {
                 format!("{base}.target_actor"),
             ));
         }
-        let ultimo = world_origin + frames - 1;
-        for (frame, u) in [(world_origin, 0.0f32), (ultimo, 1.0f32)] {
+        // Camera endpoints on the film clock (SAI-114): the first
+        // and last local frames read through the shot's validated
+        // mapping, not the identity shift from `world_origin`. The
+        // camera progress `u` stays local (0 at the first local
+        // frame, 1 at the last); only the sampled world pose moves.
+        let frames = shot.frame_count();
+        let endpoints: Vec<(u32, f32)> = if frames == 0 {
+            Vec::new()
+        } else {
+            let first = shot.world_of_local(LocalFrame(0));
+            let last = shot.world_of_local(LocalFrame(frames - 1));
+            match (first, last) {
+                (Some(first), Some(last)) => vec![(first.get(), 0.0f32), (last.get(), 1.0f32)],
+                _ => {
+                    let index = self
+                        .film
+                        .shots
+                        .iter()
+                        .position(|s| s.id == shot.id)
+                        .unwrap_or(usize::MAX);
+                    return Err(SceneError::with_path(
+                        INVALID_SCENE,
+                        format!(
+                            "Shot {}'s time mapping does not resolve its endpoint frames",
+                            shot.id
+                        ),
+                        format!("pelicula.shots[{index}].time_mapping"),
+                    ));
+                }
+            }
+        };
+        for (frame, u) in endpoints {
             let resolved = resolve_at(&self.scene, frame);
             let mut ojos: Vec<([f32; 3], &str)> = vec![(cam.eye, "eye")];
             if let Some(fin) = cam.eye_end {
@@ -890,7 +938,9 @@ fn generate_with_program(
                 end: s.end,
                 frames: s.end - s.start,
                 world_origin: s.world_origin,
-                world_end: s.world_origin + (s.end - s.start),
+                // The film clock (SAI-114): sampled interval
+                // end under the declared mapping, not identity.
+                world_end: s.world_interval().end,
                 mode: shot_cam.camera.mode.name().to_string(),
                 note: shot_cam.note.clone(),
             }
@@ -924,7 +974,7 @@ fn generate_with_program(
                     end: s.end,
                     frames: s.end - s.start,
                     world_origin: s.world_origin,
-                    world_end: s.world_origin + (s.end - s.start),
+                    world_end: s.world_interval().end,
                     mode: cam.mode.name().to_string(),
                     target_actor: cam.target_actor.clone(),
                     eye: cam.eye,
@@ -1084,6 +1134,54 @@ mod tests {
             "muestras": [3, 4]
         }))
         .unwrap()
+    }
+
+    /// SAI-114 (AC4): a fractional `linear` mapping is rejected at
+    /// validation — rehearsal sampling is integer world frames and
+    /// must not silently floor the exact position — while the same
+    /// geometry under `hold` validates. No encoding is involved.
+    #[test]
+    fn sai114_rehearsal_rejects_linear_mapping_and_keeps_hold() {
+        use crate::film::{Interpolation, ShotTimeMapping, TimeRate, TimeSegment};
+        fn seg(
+            local_start: u32,
+            local_end: u32,
+            numerator: i64,
+            denominator: u32,
+            world_at_start: i64,
+        ) -> TimeSegment {
+            TimeSegment {
+                local_start,
+                local_end,
+                rate: TimeRate {
+                    numerator,
+                    denominator,
+                },
+                world_at_start,
+            }
+        }
+        let mut linear = mini();
+        linear.film.shots[1].time_mapping = Some(ShotTimeMapping {
+            interpolation: Interpolation::Linear,
+            segments: vec![seg(0, 4, 1, 2, 4)],
+        });
+        let err = linear.validate().unwrap_err();
+        assert_eq!(err.code, INVALID_SCENE);
+        assert!(
+            err.message.to_lowercase().contains("linear"),
+            "message names the interpolation: {err}"
+        );
+        assert_eq!(
+            err.path.as_deref(),
+            Some("pelicula.shots[1].time_mapping.interpolation")
+        );
+
+        let mut hold = mini();
+        hold.film.shots[1].time_mapping = Some(ShotTimeMapping {
+            interpolation: Interpolation::Hold,
+            segments: vec![seg(0, 2, 1, 1, 4), seg(2, 4, 0, 1, 6)],
+        });
+        hold.validate().unwrap();
     }
 
     /// Subject center projected in an output frame of the document.

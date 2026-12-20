@@ -26,7 +26,7 @@
 use crate::film::{self, Film, FilmPatch, FrameRate, Placement, TimeFraction};
 use crate::guide;
 use crate::render;
-use crate::scene::{Layout, View};
+use crate::scene::View;
 use crate::takes;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
@@ -58,6 +58,10 @@ pub const MISSING_FILE: &str = "missing_file";
 pub const REVISION_MISMATCH: &str = "revision_mismatch";
 /// A key image points outside the shot interval.
 pub const KEYFRAME_OUT_OF_RANGE: &str = "keyframe_out_of_range";
+/// The declared time mapping does not tile the shot or leaves the
+/// world clock: the package claims a clock its keyframes cannot
+/// prove, so it must be regenerated (SAI-114).
+pub const INVALID_TIME_MAPPING: &str = "invalid_time_mapping";
 /// Input/output failure publishing the package.
 pub const IO_ERROR: &str = "io_error";
 
@@ -167,13 +171,20 @@ pub struct PackageInterval {
     pub frames: u32,
     /// World frame where the shot starts.
     pub world_origin: u32,
-    /// World frame where the shot ends, exclusive.
+    /// World frame where the shot ends, exclusive: the sampled
+    /// interval end under the declared mapping (SAI-114), i.e. one
+    /// past the highest world frame the shot reads — never inferred
+    /// from the last sample, which a reverse segment descends from.
+    /// Without a mapping it is the legacy identity end
+    /// `world_origin + frames`, including on manifests written
+    /// before the mapping declaration existed.
     pub world_end: u32,
     /// Exact duration of the shot at the declared rate.
     pub duration_seconds: DurationSeconds,
     /// Declared time mapping of the packaged shot (SAI-076), when it
-    /// has one: the validator recomputes each keyframe's world
-    /// frame through it instead of the legacy identity shift.
+    /// has one: the validator first validates every segment, then
+    /// recomputes each keyframe's world frame through it instead of
+    /// the legacy identity shift (SAI-114).
     /// Absent on identity shots and on manifests written before
     /// this declaration existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -483,32 +494,11 @@ fn safe_relative(raw: &str) -> Result<PathBuf, PackageError> {
     }
 }
 
-/// View of an assembly frame, with the same semantics as `Film::view_of`: the camera advances with the local frame
-/// and the subject with the world clock, at the rate's exact fraction.
+/// View of an assembly frame: the film clock itself (SAI-114).
+/// Delegating to `Film::view_of` keeps key images on the same
+/// validated shot clock the manifest declares.
 fn package_view(film: &Film, p: &Placement) -> View {
-    let frames = p.shot.end - p.shot.start;
-    let layout = Layout::puerto();
-    let montage_seconds = film
-        .time_at_frame(u64::from(p.shot.start + p.local_frame))
-        .to_f64() as f32;
-    let mut view = View::with_layout_clock(
-        p.local_frame,
-        frames,
-        montage_seconds,
-        p.shot.camera_end_cm,
-        layout,
-    );
-    let world_seconds = film.time_at_world_frame(u64::from(p.world_frame)).to_f64() as f32;
-    let world = View::with_layout_clock(
-        p.world_frame,
-        frames,
-        world_seconds,
-        p.shot.camera_end_cm,
-        layout,
-    );
-    view.drone = world.drone;
-    view.seconds = world.seconds;
-    view
+    film.view_of(p)
 }
 
 /// Rebuilds a take's assembly walking its chain with `takes`' public surface (`open-take` already recomputes the
@@ -920,7 +910,9 @@ fn build_package(
             end: effective_shot.end,
             frames,
             world_origin: effective_shot.world_origin,
-            world_end: effective_shot.world_origin + frames,
+            // The film clock (SAI-114): the sampled interval end
+            // under the declared mapping (identity when unmapped).
+            world_end: effective_shot.world_interval().end,
             duration_seconds: DurationSeconds::from(rate.time_at(u64::from(frames))),
             time_mapping: effective_shot.time_mapping.clone(),
         },
@@ -1152,6 +1144,55 @@ pub fn run_validate(
             )),
         }
     }
+    // The declared mapping itself, before any keyframe (SAI-114):
+    // every segment must tile the shot and stay on the world clock.
+    // A gap no keyframe samples (say, local 11) is still a broken
+    // clock; checking only selected keyframes let it validate.
+    let mapping_valid = match &interval.time_mapping {
+        Some(mapping) => {
+            match mapping.validate(
+                interval.frames,
+                interval.world_origin,
+                "interval.time_mapping",
+            ) {
+                Ok(()) => true,
+                Err(e) => {
+                    errors.push(issue(
+                        INVALID_TIME_MAPPING,
+                        format!(
+                            "The declared time mapping is not valid: {}; \
+                             regenerate the package",
+                            e.message
+                        ),
+                    ));
+                    false
+                }
+            }
+        }
+        None => true,
+    };
+    // Version-compatible world coverage (SAI-114): a manifest with a
+    // declared mapping must end where that mapping stops reading;
+    // one written before the declaration (or an identity shot)
+    // keeps the legacy identity end. A stale identity `world_end`
+    // on a mapped package names the regeneration it needs.
+    let expected_world_end = match &interval.time_mapping {
+        Some(mapping) if mapping_valid => mapping.world_interval().map(|interval| interval.end),
+        Some(_) => None,
+        None => Some(interval.world_origin.saturating_add(interval.frames)),
+    };
+    if mapping_valid && expected_world_end != Some(interval.world_end) {
+        let reads_to =
+            expected_world_end.map_or_else(|| "no world frame".to_string(), |end| end.to_string());
+        errors.push(issue(
+            INVALID_MANIFEST,
+            format!(
+                "The manifest interval declares world_end {}; the declared clock \
+                 reads up to {reads_to} exclusive; regenerate the package",
+                interval.world_end
+            ),
+        ));
+    }
     // Key images inside the declared interval.
     for keyframe in &manifest.keyframes {
         let local_ok = keyframe.frame >= interval.start
@@ -1348,6 +1389,9 @@ mod tests {
         run_create(&opts).unwrap();
         let manifest = lee_manifiesto(&dest);
         assert!(manifest.interval.time_mapping.is_some());
+        // SAI-114: the declared end is the sampled interval end
+        // (worlds 30..53 read), not the identity shift 30 + 60.
+        assert_eq!(manifest.interval.world_end, 54);
         let critical = manifest
             .keyframes
             .iter()
@@ -1374,6 +1418,90 @@ mod tests {
                 .errors
                 .iter()
                 .any(|e| e.code == KEYFRAME_OUT_OF_RANGE)
+        );
+    }
+
+    /// SAI-114: the regenerated bullet-time B package declares the
+    /// sampled end (84, one past world 83) and validates; a mapping
+    /// with a gap no keyframe samples is rejected before keyframes,
+    /// and a stale identity end asks for regeneration.
+    #[test]
+    fn sai114_bullet_package_declares_sampled_end_and_rejects_gapped_mapping() {
+        let dir = tmpdir("bullet");
+        let store = dir.join("store");
+        let doc = r#"{
+          "version": 1, "film": "sai114", "fps": 24, "subject": "probe",
+          "shots": [
+            {"id": "A", "start": 0, "end": 48, "world_origin": 0, "camera_end_cm": 200},
+            {"id": "B", "start": 48, "end": 120, "world_origin": 48, "camera_end_cm": 400,
+             "time_mapping": {"interpolation": "hold", "segments": [
+               {"local_start": 0, "local_end": 72, "rate": {"numerator": 1, "denominator": 2}, "world_at_start": 48}]}}
+          ]}"#;
+        let mapped_film = dir.join("film-bullet.json");
+        fs::write(&mapped_film, doc).unwrap();
+        let mut opts = opciones(dir.join("paquete"), SourceKind::Original, store);
+        opts.film_path = mapped_film.to_string_lossy().into_owned();
+        let dest = opts.dest.clone();
+        run_create(&opts).unwrap();
+        let manifest = lee_manifiesto(&dest);
+        assert_eq!(manifest.interval.frames, 72);
+        assert_eq!(manifest.interval.world_end, 84, "sampled end, not 120");
+        let worlds: Vec<u32> = manifest.keyframes.iter().map(|k| k.world_frame).collect();
+        assert_eq!(worlds, [48, 66, 83]);
+        let validation = run_validate(&dest, None).unwrap();
+        assert!(validation.valid, "{validation:?}");
+
+        // Gap at local 11, keyframes untouched: the selected samples
+        // still read their declared worlds, yet the clock is broken.
+        let mut tampered: serde_json::Value =
+            serde_json::from_slice(&fs::read(dest.join(MANIFEST_NAME)).unwrap()).unwrap();
+        tampered["interval"]["time_mapping"]["segments"] = serde_json::json!([
+            {"local_start": 0, "local_end": 11, "rate": {"numerator": 1, "denominator": 2}, "world_at_start": 48},
+            {"local_start": 12, "local_end": 72, "rate": {"numerator": 1, "denominator": 2}, "world_at_start": 54}
+        ]);
+        fs::write(
+            dest.join(MANIFEST_NAME),
+            serde_json::to_string(&tampered).unwrap(),
+        )
+        .unwrap();
+        let validation = run_validate(&dest, None).unwrap();
+        assert!(!validation.valid, "{validation:?}");
+        assert!(
+            validation
+                .errors
+                .iter()
+                .any(|e| e.code == INVALID_TIME_MAPPING),
+            "{validation:?}"
+        );
+        assert!(
+            validation
+                .errors
+                .iter()
+                .any(|e| e.message.contains("regenerate")),
+            "{validation:?}"
+        );
+
+        // Stale identity end (the pre-SAI-114 declaration) on an
+        // otherwise valid mapping: rejected, regeneration named.
+        let mut tampered: serde_json::Value =
+            serde_json::from_slice(&fs::read(dest.join(MANIFEST_NAME)).unwrap()).unwrap();
+        tampered["interval"]["time_mapping"]["segments"] = serde_json::json!([
+            {"local_start": 0, "local_end": 72, "rate": {"numerator": 1, "denominator": 2}, "world_at_start": 48}
+        ]);
+        tampered["interval"]["world_end"] = serde_json::json!(120);
+        fs::write(
+            dest.join(MANIFEST_NAME),
+            serde_json::to_string(&tampered).unwrap(),
+        )
+        .unwrap();
+        let validation = run_validate(&dest, None).unwrap();
+        assert!(!validation.valid, "{validation:?}");
+        assert!(
+            validation
+                .errors
+                .iter()
+                .any(|e| e.code == INVALID_MANIFEST && e.message.contains("regenerate")),
+            "{validation:?}"
         );
     }
 

@@ -10,7 +10,7 @@ use crate::film::{Film, FrameRate, Placement};
 use crate::operation::{OperationContext, OperationError};
 use crate::planner::{Brief, Patch};
 use crate::render;
-use crate::scene::{H, Layout, View, W};
+use crate::scene::{H, View, W};
 use crate::sound;
 use serde::Serialize;
 use std::error::Error;
@@ -325,7 +325,10 @@ impl Source {
                     end: u32::from(s.end),
                     frames: u32::from(s.end - s.start),
                     world_origin: s.world_origin,
-                    world_end: s.world_origin + u32::from(s.end - s.start),
+                    // The film clock (SAI-114): under a time mapping
+                    // this is the sampled interval end the shot
+                    // actually reads, not the legacy identity shift.
+                    world_end: s.world_interval().end,
                     camera_end_cm: s.camera_end_cm,
                 })
                 .collect(),
@@ -419,29 +422,13 @@ fn sound_path_for(dest: &Path) -> PathBuf {
     }
 }
 
-/// View of an assembly frame. Replicates `Film::view_of` with the public API: the
-/// camera advances with the local frame and the subject with the world clock, so the
-/// cut does not restart the world.
+/// View of an assembly frame: the film clock itself (SAI-114).
+/// Delegating to `Film::view_of` keeps the camera endpoint on the
+/// local clock and the subject on the world clock at the declared
+/// rational rate, with the world frame untruncated; the previous
+/// replica narrowed it through `u16` and the whole `fps`.
 fn film_view(film: &Film, p: &Placement) -> View {
-    let frames = p.shot.end - p.shot.start;
-    let layout = Layout::puerto();
-    let mut view = View::with_layout(
-        p.local_frame,
-        frames,
-        film.fps,
-        p.shot.camera_end_cm,
-        layout,
-    );
-    let world = View::with_layout(
-        p.world_frame as u16,
-        frames,
-        film.fps,
-        p.shot.camera_end_cm,
-        layout,
-    );
-    view.drone = world.drone;
-    view.seconds = world.seconds;
-    view
+    film.view_of(p)
 }
 
 /// Planned frame: view and correspondence already resolved.
@@ -462,8 +449,11 @@ fn planned_at(source: &Source, frame: u32) -> Result<Planned, GuideError> {
                     shot: p.shot.id.to_string(),
                     local_frame: u32::from(p.local_frame),
                     world_frame: p.world_frame,
-                    output_time: f64::from(frame) / fps,
-                    world_time: f64::from(p.world_frame) / fps,
+                    // The film clock (SAI-114): exact rational times
+                    // at the declared rate; for a legacy `fps`-only
+                    // film both coincide with the whole-rate reading.
+                    output_time: f.time_at_frame(u64::from(frame)).to_f64(),
+                    world_time: f.time_at_world_frame(u64::from(p.world_frame)).to_f64(),
                 },
                 view,
             })
@@ -1102,6 +1092,125 @@ mod tests {
         assert_eq!(cuts.len(), 1);
         assert_eq!(cuts[0].before.frame, 59);
         assert_eq!(cuts[0].after.frame, 60);
+    }
+
+    fn film_source(doc: &str) -> Source {
+        let film: Film = serde_json::from_str(doc).unwrap();
+        film.validate().unwrap();
+        Source::Film(film)
+    }
+
+    /// SAI-114: the guide reads the film clock — manifest world
+    /// ends, attributions, camera endpoints and view seconds all
+    /// follow the validated mapping at the declared rational rate.
+    /// Table-driven over legacy identity, freeze, bullet-time
+    /// half-rate, the `u16` world boundary and a rational rate;
+    /// no rendering is involved.
+    #[test]
+    fn sai114_guide_uses_the_film_clock() {
+        // Legacy identity (two-views): ends are the identity shift.
+        let legacy = two_views();
+        let ends: Vec<u32> = legacy.shots().iter().map(|s| s.world_end).collect();
+        assert_eq!(ends, [60, 120]);
+
+        // Freeze: B reads worlds 30..53, so its end is 54, not the
+        // identity 90 the manifest used to record.
+        let freeze = film_source(
+            r#"{"version": 1, "film": "sai114", "fps": 24, "subject": "probe",
+                "shots": [
+                  {"id": "A", "start": 0, "end": 60, "world_origin": 0, "camera_end_cm": 200},
+                  {"id": "B", "start": 60, "end": 120, "world_origin": 30, "camera_end_cm": 400,
+                   "time_mapping": {"interpolation": "hold", "segments": [
+                     {"local_start": 0, "local_end": 12, "rate": {"numerator": 1, "denominator": 1}, "world_at_start": 30},
+                     {"local_start": 12, "local_end": 48, "rate": {"numerator": 0, "denominator": 1}, "world_at_start": 42},
+                     {"local_start": 48, "local_end": 60, "rate": {"numerator": 1, "denominator": 1}, "world_at_start": 42}]}}
+                ]}"#,
+        );
+        assert_eq!(freeze.shots()[1].world_end, 54);
+        let critical = planned_at(&freeze, 90).unwrap();
+        assert_eq!(critical.attribution.world_frame, 42);
+
+        // Bullet time: 72 output frames over worlds 48..=83.
+        let bullet = film_source(
+            r#"{"version": 1, "film": "sai114", "fps": 24, "subject": "probe",
+                "shots": [
+                  {"id": "A", "start": 0, "end": 48, "world_origin": 0, "camera_end_cm": 200},
+                  {"id": "B", "start": 48, "end": 120, "world_origin": 48, "camera_end_cm": 400,
+                   "time_mapping": {"interpolation": "hold", "segments": [
+                     {"local_start": 0, "local_end": 72, "rate": {"numerator": 1, "denominator": 2}, "world_at_start": 48}]}}
+                ]}"#,
+        );
+        assert_eq!(bullet.shots()[1].world_end, 84);
+        for (frame, want_world) in [(59, 53), (60, 54), (95, 71), (96, 72), (119, 83)] {
+            let planned = planned_at(&bullet, frame).unwrap();
+            assert_eq!(planned.attribution.world_frame, want_world, "frame {frame}");
+        }
+        // Camera endpoint: the last local frame sits at the declared
+        // travel (400 cm = 4 m), on the local clock.
+        let tail = planned_at(&bullet, 119).unwrap();
+        assert!(
+            (tail.view.eye.x - 4.0).abs() < 1.0e-6,
+            "eye {:?}",
+            tail.view.eye
+        );
+        assert!(
+            (tail.view.seconds - 83.0 / 24.0).abs() < 1.0e-4,
+            "seconds {}",
+            tail.view.seconds
+        );
+
+        // World boundary: 65535/65536 must not narrow through `u16`.
+        let boundary = film_source(
+            r#"{"version": 1, "film": "sai114", "fps": 24, "subject": "probe",
+                "shots": [
+                  {"id": "A", "start": 0, "end": 12, "world_origin": 65530, "camera_end_cm": 300}
+                ]}"#,
+        );
+        for (frame, want_world) in [(5, 65535), (6, 65536), (11, 65541)] {
+            let planned = planned_at(&boundary, frame).unwrap();
+            assert_eq!(planned.attribution.world_frame, want_world, "frame {frame}");
+            let want_seconds = want_world as f32 / 24.0;
+            assert!(
+                (planned.view.seconds - want_seconds).abs() < 0.01,
+                "frame {frame} seconds {} want {want_seconds}",
+                planned.view.seconds
+            );
+        }
+        let end = planned_at(&boundary, 11).unwrap();
+        assert!(
+            (end.view.eye.x - 3.0).abs() < 1.0e-6,
+            "eye {:?}",
+            end.view.eye
+        );
+        assert_eq!(boundary.shots()[0].world_end, 65542);
+
+        // Rational rate: times come from 24000/1001, not whole fps.
+        let rational = film_source(
+            r#"{"version": 1, "film": "sai114", "fps": 24,
+                "frame_rate": {"numerator": 24000, "denominator": 1001},
+                "subject": "probe",
+                "shots": [
+                  {"id": "A", "start": 0, "end": 60, "world_origin": 0, "camera_end_cm": 200},
+                  {"id": "B", "start": 60, "end": 120, "world_origin": 60, "camera_end_cm": 400}
+                ]}"#,
+        );
+        let at60 = planned_at(&rational, 60).unwrap();
+        let want_time = 60.0 * 1001.0 / 24000.0;
+        assert!(
+            (at60.attribution.output_time - want_time).abs() < 1.0e-12,
+            "output_time {}",
+            at60.attribution.output_time
+        );
+        assert!(
+            (at60.attribution.world_time - want_time).abs() < 1.0e-12,
+            "world_time {}",
+            at60.attribution.world_time
+        );
+        assert!(
+            (at60.view.seconds - want_time as f32).abs() < 1.0e-4,
+            "seconds {}",
+            at60.view.seconds
+        );
     }
 
     #[test]
