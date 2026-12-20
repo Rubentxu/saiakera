@@ -1526,6 +1526,9 @@ pub fn build_fixture() -> Result<Fixture, FixtureError> {
             mode: CameraMode::Fixed,
         },
         subject: "torso-1".to_string(),
+        rig: None,
+        clip: None,
+        motion_track: None,
         instances: vec![
             fixture_instance(
                 "torso-1",

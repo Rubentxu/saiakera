@@ -158,6 +158,9 @@ pub(crate) fn build_scene() -> Result<BuiltScene, AdapterError> {
             mode: CameraMode::Fixed,
         },
         subject: "drone".to_string(),
+        rig: None,
+        clip: None,
+        motion_track: None,
         instances: vec![
             instance(
                 "drone",
