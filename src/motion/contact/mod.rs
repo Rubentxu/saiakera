@@ -29,15 +29,26 @@
 //! sphere–capsule (segment distance), capsule–capsule
 //! (segment–segment distance), box–sphere (local clamp) and
 //! box–box (the 15 separating axes). Box–capsule penetration
-//! depth is the minimum overlap over a documented candidate
-//! axis set — the three box axes, the capsule axis, the three
-//! capsule-axis × box-axis directions and the center
-//! direction — which is exact for face contacts and a
-//! documented candidate-axis value otherwise; separation
+//! depth is the minimum separation translation over a
+//! documented candidate axis set — the three box axes, the
+//! capsule axis, the three capsule-axis × box-axis directions
+//! and the center direction — which is exact for face contacts
+//! and a documented candidate-axis value otherwise; separation
 //! distances are exact for every pair (closest-feature
-//! enumeration). Reported points are surface points: for a
-//! penetrating pair `point_b` may lie inside shape `a` along
-//! the normal, which is how the depth is realized.
+//! enumeration). Where a depth comes from separating axes it
+//! is the smallest translation along an axis that separates
+//! the projections, not the width of their intersection: when
+//! one shape contains the other the intersection width is too
+//! small to separate them, and the exit distance is added. For
+//! a unique minimum axis the reported normal points from the
+//! first collider toward the second and reversing the pair
+//! reverses it; when the minimum is tied or the centers
+//! coincide the normal is not unique and the first candidate
+//! in the kernel's fixed enumeration order wins (see
+//! Determinism below), so a swapped query need not mirror it.
+//! Reported points are surface points: for a penetrating pair
+//! `point_b` may lie inside shape `a` along the normal, which
+//! is how the depth is realized.
 //!
 //! ## Affines, scale and units
 //!
@@ -62,7 +73,9 @@
 //! closest feature, minimum separating axis, coincident
 //! centers — breaks toward the first candidate in a fixed
 //! enumeration order, so repeating a query is bit-identical
-//! and swapping the arguments mirrors the report. Touching is
+//! and, for a unique normal, swapping the arguments mirrors
+//! the report (tied minima and coincident centers keep the
+//! first-candidate normal instead). Touching is
 //! the band `|distance| <= `[`CONTACT_TOLERANCE`] meters
 //! (1e-6, f32 rounding at meter scale); scale comparisons
 //! use a 1e-6 relative tolerance. Degenerate directions
@@ -747,16 +760,23 @@ fn fallback_axis(reference: Option<Vec3>) -> Vec3 {
     }
 }
 
+/// Unit normalization of a supplied direction, or `None`
+/// when it is zero or non-finite. Backends validate their
+/// normals through this before reporting them, so a degenerate
+/// supplied direction never becomes an arbitrary normal.
+fn unit_or_none(dir: Vec3) -> Option<Vec3> {
+    let len_sq = dir.length_squared();
+    if len_sq > 0.0 && len_sq.is_finite() {
+        Some(dir / len_sq.sqrt())
+    } else {
+        None
+    }
+}
+
 /// Direction from `from` to `to`, or the documented fallback
 /// when they coincide.
 fn direction_or_fallback(from: Vec3, to: Vec3, reference: Option<Vec3>) -> Vec3 {
-    let delta = to - from;
-    let len_sq = delta.length_squared();
-    if len_sq > 0.0 && len_sq.is_finite() {
-        delta / len_sq.sqrt()
-    } else {
-        fallback_axis(reference)
-    }
+    unit_or_none(to - from).unwrap_or_else(|| fallback_axis(reference))
 }
 
 /// Closest points between segments `p1-q1` and `p2-q2`
@@ -965,12 +985,21 @@ const BOX_EDGES: [(usize, usize); 12] = [
     (6, 7),
 ];
 
-/// Overlap of the two projection intervals along unit `dir`
-/// (negative when separated along it by that amount).
-fn interval_overlap(ka: &ColliderKind, kb: &ColliderKind, dir: Vec3) -> f32 {
+/// Smallest translation along unit `dir` that separates the
+/// two projection intervals (negative when already separated
+/// along it by that amount): the nearer of the two exits,
+/// `min(max_a - min_b, max_b - min_a)`. For partial overlap
+/// this is the intersection width, but when one interval
+/// contains the other the width alone cannot separate them —
+/// the contained interval must also travel its distance to
+/// the nearer exit — so this adds that exit distance. It is
+/// the projection radius sum minus the center distance along
+/// `dir`, and the minimum over candidate axes is the
+/// penetration depth (SAI-122).
+fn interval_separation(ka: &ColliderKind, kb: &ColliderKind, dir: Vec3) -> f32 {
     let (min_a, max_a) = kind_interval(ka, dir);
     let (min_b, max_b) = kind_interval(kb, dir);
-    max_a.min(max_b) - min_a.max(min_b)
+    (max_a - min_b).min(max_b - min_a)
 }
 
 /// Box–sphere kernel, box first: clamp the center into the
@@ -1075,8 +1104,9 @@ fn box_box_closest(
 }
 
 /// Box–box kernel: the 15 separating axes decide penetration
-/// (minimum overlap, first axis on ties); separation falls
-/// back to the exact closest-feature enumeration.
+/// (minimum separation translation, first axis on ties);
+/// separation falls back to the exact closest-feature
+/// enumeration.
 fn box_box_pair(a: &Collider, b: &Collider) -> PairReport {
     let (a_center, a_rot, a_half, b_center, b_rot, b_half) = match (a.kind, b.kind) {
         (
@@ -1108,16 +1138,16 @@ fn box_box_pair(a: &Collider, b: &Collider) -> PairReport {
         }
     }
     let between = b_center - a_center;
-    let mut min_overlap = f32::MAX;
+    let mut min_separation = f32::MAX;
     let mut min_axis = a_axes[0];
     let mut separated = false;
     for axis in &axes {
-        let overlap = interval_overlap(&a.kind, &b.kind, *axis);
-        if overlap < -CONTACT_TOLERANCE {
+        let separation = interval_separation(&a.kind, &b.kind, *axis);
+        if separation < -CONTACT_TOLERANCE {
             separated = true;
         }
-        if overlap < min_overlap {
-            min_overlap = overlap;
+        if separation < min_separation {
+            min_separation = separation;
             min_axis = *axis;
         }
     }
@@ -1132,7 +1162,7 @@ fn box_box_pair(a: &Collider, b: &Collider) -> PairReport {
         }
         let point_a = support_point(&a.kind, normal);
         let point_b = support_point(&b.kind, -normal);
-        report(a, b, -min_overlap, normal, point_a, point_b)
+        report(a, b, -min_separation, normal, point_a, point_b)
     }
 }
 
@@ -1177,8 +1207,8 @@ fn swapped(mut rep: PairReport) -> PairReport {
 
 /// Box–capsule kernel, box first. Separation distance is
 /// exact (endpoint clamps and box edges against the core
-/// segment); penetration depth is the minimum interval
-/// overlap over the module-documented candidate axes.
+/// segment); penetration depth is the minimum separation
+/// translation over the module-documented candidate axes.
 fn box_capsule_pair(box_c: &Collider, cap_c: &Collider) -> PairReport {
     let (center, rotation, half, seg_a, seg_b, radius) = match (box_c.kind, cap_c.kind) {
         (
@@ -1231,7 +1261,7 @@ fn box_capsule_pair(box_c: &Collider, cap_c: &Collider) -> PairReport {
         return report(box_c, cap_c, signed, normal, pa, pb);
     }
     // Penetrating: documented candidate axes, support
-    // intervals decide the minimum overlap.
+    // intervals decide the minimum separation translation.
     let cap_dir = seg_b - seg_a;
     let cap_len_sq = cap_dir.length_squared();
     let cap_axis = if cap_len_sq > 0.0 {
@@ -1256,12 +1286,12 @@ fn box_capsule_pair(box_c: &Collider, cap_c: &Collider) -> PairReport {
     if center_dir.length_squared() > 1.0e-12 {
         axes.push(center_dir.normalize());
     }
-    let mut min_overlap = f32::MAX;
+    let mut min_separation = f32::MAX;
     let mut min_axis = box_axes[0];
     for axis in &axes {
-        let overlap = interval_overlap(&box_c.kind, &cap_c.kind, *axis);
-        if overlap < min_overlap {
-            min_overlap = overlap;
+        let separation = interval_separation(&box_c.kind, &cap_c.kind, *axis);
+        if separation < min_separation {
+            min_separation = separation;
             min_axis = *axis;
         }
     }
@@ -1274,7 +1304,7 @@ fn box_capsule_pair(box_c: &Collider, cap_c: &Collider) -> PairReport {
     report(
         box_c,
         cap_c,
-        -min_overlap.max(0.0),
+        -min_separation.max(0.0),
         normal,
         point_a,
         point_b,
@@ -1283,7 +1313,9 @@ fn box_capsule_pair(box_c: &Collider, cap_c: &Collider) -> PairReport {
 
 /// Queries one pair of colliders: signed distance, state,
 /// normal (from `a` toward `b`) and surface points. Pure and
-/// deterministic; `pair_query(b, a)` mirrors the report.
+/// deterministic; `pair_query(b, a)` mirrors the report when
+/// the normal is unique (tied minima and coincident centers
+/// keep the first-candidate normal instead).
 pub fn pair_query(a: &Collider, b: &Collider) -> PairReport {
     match (&a.kind, &b.kind) {
         (ColliderKind::Box { .. }, ColliderKind::Box { .. }) => box_box_pair(a, b),

@@ -204,7 +204,7 @@ fn box_box_regimes_axis_and_rotated() {
 }
 
 /// AC2: box–capsule separated, touching and face-penetrating
-/// (depth is the documented X-axis overlap, 0.3).
+/// (depth is the documented X-axis separation, 0.3).
 #[test]
 fn box_capsule_regimes_are_exact() {
     let bx = cuboid("box", "A", Vec3::ZERO, Vec3::ONE);
@@ -230,6 +230,248 @@ fn box_capsule_regimes_are_exact() {
     assert_eq!(pen.state, PairState::Penetrating);
     close(pen.penetration_depth().0, 0.3, 1e-6);
     close(vec3_of(pen.normal).x, 1.0, 1e-6);
+}
+
+/// A box collider translated by `delta`, preserving its
+/// rotation, half extents and identity (SAI-122 move checks).
+fn moved_box(c: &Collider, delta: Vec3) -> Collider {
+    match c.kind {
+        ColliderKind::Box {
+            center,
+            rotation,
+            half_extents,
+        } => Collider::cuboid(
+            c.id.clone(),
+            c.actor.clone(),
+            c.part.clone(),
+            center + delta,
+            rotation,
+            half_extents,
+        )
+        .unwrap(),
+        other => panic!("expected box, got {other:?}"),
+    }
+}
+
+/// A capsule collider translated by `delta` (SAI-122 moves).
+fn moved_capsule(c: &Collider, delta: Vec3) -> Collider {
+    match c.kind {
+        ColliderKind::Capsule {
+            seg_a,
+            seg_b,
+            radius,
+        } => Collider::capsule(
+            c.id.clone(),
+            c.actor.clone(),
+            c.part.clone(),
+            seg_a + delta,
+            seg_b + delta,
+            radius,
+        )
+        .unwrap(),
+        other => panic!("expected capsule, got {other:?}"),
+    }
+}
+
+/// SAI-122 AC1 repro: a contained box's depth is the minimal
+/// translation that separates the pair, not the intersection
+/// width (the old formula reported 1.0 m for the headline case
+/// and left the pair still penetrating after that move).
+/// Covers centered, near-edge, swapped-role, rotated,
+/// separated and partial-overlap cases, plus a capsule fully
+/// inside a box through the same separating-axis helper.
+#[test]
+fn contained_box_depth_is_separation_translation() {
+    let big = cuboid("big", "A", Vec3::ZERO, Vec3::splat(2.0));
+    let small = cuboid("small", "B", Vec3::new(0.25, 0.0, 0.0), Vec3::splat(0.5));
+
+    // Headline AC1 case: half-extents 2 and 0.5, offset 0.25
+    // on X -> depth 2.25 m along +X; moving `b` by that
+    // amount along the normal yields touch.
+    let rep = pair_query(&big, &small);
+    assert_eq!(rep.state, PairState::Penetrating);
+    close(rep.penetration_depth().0, 2.25, 1e-6);
+    close(vec3_of(rep.normal).x, 1.0, 1e-6);
+    let moved = moved_box(&small, vec3_of(rep.normal) * rep.penetration_depth().0);
+    let after = pair_query(&big, &moved);
+    assert_eq!(after.state, PairState::Touching);
+    close(after.distance.0, 0.0, CONTACT_TOLERANCE);
+
+    // Reversed roles: the large box is `b`; its depth and
+    // normal mirror, and moving `b` along the normal touches.
+    let rep = pair_query(&small, &big);
+    close(rep.penetration_depth().0, 2.25, 1e-6);
+    close(vec3_of(rep.normal).x, -1.0, 1e-6);
+    let moved = moved_box(&big, vec3_of(rep.normal) * rep.penetration_depth().0);
+    let after = pair_query(&small, &moved);
+    assert_eq!(after.state, PairState::Touching);
+    close(after.distance.0, 0.0, CONTACT_TOLERANCE);
+
+    // Centered containment: every exit costs 2.5 m; the tied
+    // normal is the documented first axis (+X).
+    let centered = cuboid("small", "B", Vec3::ZERO, Vec3::splat(0.5));
+    let rep = pair_query(&big, &centered);
+    close(rep.penetration_depth().0, 2.5, 1e-6);
+    assert_eq!(rep.normal, [1.0, 0.0, 0.0]);
+    assert_eq!(pair_query(&big, &centered), rep, "repeat must be identical");
+
+    // Near the left face the cheap exit is through that face:
+    // depth 1.25 m along -X (not the 1.0 m intersection width).
+    let near_left = cuboid("small", "B", Vec3::new(-1.25, 0.0, 0.0), Vec3::splat(0.5));
+    let rep = pair_query(&big, &near_left);
+    close(rep.penetration_depth().0, 1.25, 1e-6);
+    close(vec3_of(rep.normal).x, -1.0, 1e-6);
+    let moved = moved_box(&near_left, vec3_of(rep.normal) * rep.penetration_depth().0);
+    assert_eq!(pair_query(&big, &moved).state, PairState::Touching);
+
+    // Rotated containment: the inner box turned 45 degrees
+    // about Y extends 0.5*(cos45+sin45) along X, so the X exit
+    // costs 2 + 0.70710678 - 0.25 = 2.45710678 m and wins.
+    let rot45 = Mat3::from_rotation_y(45f32.to_radians());
+    let inner = Collider::cuboid(
+        "small",
+        "B",
+        None,
+        Vec3::new(0.25, 0.0, 0.0),
+        rot45,
+        Vec3::splat(0.5),
+    )
+    .unwrap();
+    let rep = pair_query(&big, &inner);
+    close(rep.penetration_depth().0, 2.4571068, 1e-5);
+    close(vec3_of(rep.normal).x, 1.0, 1e-5);
+    let moved = moved_box(&inner, vec3_of(rep.normal) * rep.penetration_depth().0);
+    close(pair_query(&big, &moved).distance.0, 0.0, 1e-4);
+
+    // Partial overlap and separation are unchanged: the
+    // separation translation equals the intersection width /
+    // the gap there.
+    let partial = cuboid("b", "B", Vec3::new(1.5, 0.0, 0.0), Vec3::ONE);
+    let unit = cuboid("a", "A", Vec3::ZERO, Vec3::ONE);
+    close(pair_query(&unit, &partial).penetration_depth().0, 0.5, 1e-6);
+    let separated = cuboid("small", "B", Vec3::new(3.0, 0.0, 0.0), Vec3::splat(0.5));
+    let rep = pair_query(&big, &separated);
+    assert_eq!(rep.state, PairState::Separated);
+    close(rep.distance.0, 0.5, 1e-6);
+
+    // A capsule fully inside the box shares the helper: the
+    // X exit costs 2.0 m, not the 0.5 m intersection width.
+    let cap = capsule(
+        "cap",
+        "B",
+        Vec3::new(0.25, -0.5, 0.0),
+        Vec3::new(0.25, 0.5, 0.0),
+        0.25,
+    );
+    let rep = pair_query(&big, &cap);
+    close(rep.penetration_depth().0, 2.0, 1e-6);
+    close(vec3_of(rep.normal).x, 1.0, 1e-6);
+    let moved = moved_capsule(&cap, vec3_of(rep.normal) * rep.penetration_depth().0);
+    let after = pair_query(&big, &moved);
+    assert_eq!(after.state, PairState::Touching);
+    close(after.distance.0, 0.0, CONTACT_TOLERANCE);
+
+    // AC3: filtered-pair accounting is intact around the new
+    // depth — a contained same-actor pair is examined and
+    // filtered by default, and reported with the corrected
+    // depth when same-actor pairs are kept.
+    let contained = vec![
+        cuboid("big", "hero", Vec3::ZERO, Vec3::splat(2.0)),
+        cuboid("small", "hero", Vec3::new(0.25, 0.0, 0.0), Vec3::splat(0.5)),
+    ];
+    let detailed = find_contacts_detailed(&contained, &ContactOptions::default()).unwrap();
+    assert_eq!(detailed.examined_pairs, 1);
+    assert_eq!(detailed.filtered_pairs, 1);
+    assert_eq!(detailed.tested_pairs, 0);
+    assert!(detailed.reports.is_empty());
+    let incl = ContactOptions {
+        include_same_actor: true,
+        ..ContactOptions::default()
+    };
+    let detailed = find_contacts_detailed(&contained, &incl).unwrap();
+    assert_eq!(detailed.tested_pairs, 1);
+    assert_eq!(detailed.reports.len(), 1);
+    close(detailed.reports[0].penetration_depth().0, 2.25, 1e-6);
+}
+
+/// SAI-122 AC2 (analytic): for a unique normal, swapping the
+/// pair preserves the signed distance and reverses the normal
+/// (points trade places), at tangency and penetration alike.
+/// Ambiguous ties (coincident centers, equal exits) instead
+/// keep the documented first-candidate normal, deterministically.
+#[test]
+fn unique_normals_mirror_on_swap_and_ties_are_deterministic() {
+    let unit = cuboid("a", "A", Vec3::ZERO, Vec3::ONE);
+    let pairs: Vec<(Collider, Collider)> = vec![
+        // Tangency and penetration, sphere–sphere.
+        (
+            sphere("a", "A", Vec3::ZERO, 1.0),
+            sphere("b", "B", Vec3::new(2.0, 0.0, 0.0), 1.0),
+        ),
+        (
+            sphere("a", "A", Vec3::ZERO, 1.0),
+            sphere("b", "B", Vec3::new(1.5, 0.0, 0.0), 1.0),
+        ),
+        // Tangency, partial penetration and separation, box–box.
+        (
+            unit.clone(),
+            cuboid("b", "B", Vec3::new(2.0, 0.0, 0.0), Vec3::ONE),
+        ),
+        (
+            unit.clone(),
+            cuboid("b", "B", Vec3::new(1.5, 0.0, 0.0), Vec3::ONE),
+        ),
+        (
+            unit.clone(),
+            cuboid("b", "B", Vec3::new(3.0, 0.0, 0.0), Vec3::ONE),
+        ),
+        // Tangency and penetration, box–sphere.
+        (
+            unit.clone(),
+            sphere("b", "B", Vec3::new(2.0, 0.0, 0.0), 1.0),
+        ),
+        (
+            unit.clone(),
+            sphere("b", "B", Vec3::new(1.5, 0.0, 0.0), 1.0),
+        ),
+        // Contained box–box (unique X exit).
+        (
+            cuboid("a", "A", Vec3::ZERO, Vec3::splat(2.0)),
+            cuboid("b", "B", Vec3::new(0.25, 0.0, 0.0), Vec3::splat(0.5)),
+        ),
+    ];
+    for (a, b) in &pairs {
+        let fwd = pair_query(a, b);
+        let rev = pair_query(b, a);
+        close(rev.distance.0, fwd.distance.0, 1e-6);
+        assert_eq!(rev.state, fwd.state, "{fwd:?} vs {rev:?}");
+        let (n, r) = (vec3_of(fwd.normal), vec3_of(rev.normal));
+        close(n.length(), 1.0, 1e-6);
+        for i in 0..3 {
+            close(r[i], -n[i], 1e-6);
+            close(rev.point_a[i], fwd.point_b[i], 1e-6);
+            close(rev.point_b[i], fwd.point_a[i], 1e-6);
+        }
+        assert_eq!(pair_query(a, b), fwd, "repeat must be identical");
+    }
+
+    // Ambiguous ties: coincident centers / equal exits. The
+    // normal is not unique; the documented rule keeps the
+    // first candidate (+X here) in both argument orders, and
+    // repeats are bit-identical.
+    let twin_a = cuboid("a", "A", Vec3::ZERO, Vec3::ONE);
+    let twin_b = cuboid("b", "B", Vec3::ZERO, Vec3::ONE);
+    let rep = pair_query(&twin_a, &twin_b);
+    assert_eq!(rep.normal, [1.0, 0.0, 0.0]);
+    assert_eq!(pair_query(&twin_b, &twin_a).normal, [1.0, 0.0, 0.0]);
+    assert_eq!(pair_query(&twin_a, &twin_b), rep);
+
+    let sa = sphere("a", "A", Vec3::ZERO, 1.0);
+    let sb = sphere("b", "B", Vec3::ZERO, 1.0);
+    let rep = pair_query(&sa, &sb);
+    assert_eq!(rep.normal, [1.0, 0.0, 0.0]);
+    assert_eq!(pair_query(&sb, &sa).normal, [1.0, 0.0, 0.0]);
+    assert_eq!(pair_query(&sa, &sb), rep);
 }
 
 fn scaled_affine(scale: [f32; 3]) -> Affine3 {
@@ -720,6 +962,96 @@ fn parry_backend_agrees_with_analytic() {
         close(parry.distance.0, analytic.distance.0, 1e-3);
         assert_eq!(parry.state, analytic.state, "{analytic:?} vs {parry:?}");
     }
+}
+
+/// SAI-122 AC2 (Parry): at tangency and in penetration the
+/// Parry normal agrees with the analytic normal and reverses
+/// on swap for unique-normal pairs. The old adapter derived
+/// the direction from the witness points: +Y (the fallback
+/// axis) at tangency and the reversed direction in
+/// penetration. Distances use the documented 1e-3 m
+/// cross-backend tolerance.
+#[cfg(feature = "parry-backend")]
+#[test]
+fn parry_normals_match_analytic_at_tangency_and_penetration() {
+    use crate::motion::contact::parry_backend::parry_pair_query;
+    let unit = cuboid("a", "A", Vec3::ZERO, Vec3::ONE);
+    let pairs: Vec<(Collider, Collider)> = vec![
+        // Sphere–sphere tangency and penetration.
+        (
+            sphere("a", "A", Vec3::ZERO, 1.0),
+            sphere("b", "B", Vec3::new(2.0, 0.0, 0.0), 1.0),
+        ),
+        (
+            sphere("a", "A", Vec3::ZERO, 1.0),
+            sphere("b", "B", Vec3::new(1.5, 0.0, 0.0), 1.0),
+        ),
+        // Box–box face tangency and partial penetration.
+        (
+            unit.clone(),
+            cuboid("b", "B", Vec3::new(2.0, 0.0, 0.0), Vec3::ONE),
+        ),
+        (
+            unit.clone(),
+            cuboid("b", "B", Vec3::new(1.5, 0.0, 0.0), Vec3::ONE),
+        ),
+        // Contained box–box: depth 2.25 m along +X.
+        (
+            cuboid("a", "A", Vec3::ZERO, Vec3::splat(2.0)),
+            cuboid("b", "B", Vec3::new(0.25, 0.0, 0.0), Vec3::splat(0.5)),
+        ),
+        // Box–sphere tangency and penetration.
+        (
+            unit.clone(),
+            sphere("b", "B", Vec3::new(2.0, 0.0, 0.0), 1.0),
+        ),
+        (
+            unit.clone(),
+            sphere("b", "B", Vec3::new(1.5, 0.0, 0.0), 1.0),
+        ),
+        // Capsule fully inside a box: depth 2.0 m along +X.
+        (
+            cuboid("a", "A", Vec3::ZERO, Vec3::splat(2.0)),
+            capsule(
+                "b",
+                "B",
+                Vec3::new(0.25, -0.5, 0.0),
+                Vec3::new(0.25, 0.5, 0.0),
+                0.25,
+            ),
+        ),
+    ];
+    for (a, b) in &pairs {
+        let analytic = pair_query(a, b);
+        let parry = parry_pair_query(a, b).unwrap();
+        close(parry.distance.0, analytic.distance.0, 1e-3);
+        assert_eq!(parry.state, analytic.state, "{analytic:?} vs {parry:?}");
+        let (an, pn) = (vec3_of(analytic.normal), vec3_of(parry.normal));
+        close(pn.length(), 1.0, 1e-3);
+        for i in 0..3 {
+            close(pn[i], an[i], 1e-3);
+        }
+        // Swapped Parry query: same distance, reversed normal.
+        let swapped = parry_pair_query(b, a).unwrap();
+        close(swapped.distance.0, parry.distance.0, 1e-3);
+        let sn = vec3_of(swapped.normal);
+        for i in 0..3 {
+            close(sn[i], -pn[i], 1e-3);
+        }
+    }
+
+    // Ambiguous tie (coincident sphere centers): the normal
+    // is not unique; the reported pick is deterministic and
+    // unit-length, in both argument orders.
+    let sa = sphere("a", "A", Vec3::ZERO, 1.0);
+    let sb = sphere("b", "B", Vec3::ZERO, 1.0);
+    let rep = parry_pair_query(&sa, &sb).unwrap();
+    close(vec3_of(rep.normal).length(), 1.0, 1e-6);
+    assert_eq!(parry_pair_query(&sa, &sb).unwrap(), rep);
+    let swapped = parry_pair_query(&sb, &sa).unwrap();
+    close(swapped.distance.0, rep.distance.0, 1e-3);
+    close(vec3_of(swapped.normal).length(), 1.0, 1e-6);
+    assert_eq!(parry_pair_query(&sb, &sa).unwrap(), swapped);
 }
 
 /// SAI-098 helper: `n` far-apart spheres sharing one actor

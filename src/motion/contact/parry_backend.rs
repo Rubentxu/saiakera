@@ -17,7 +17,7 @@
 
 use super::{
     CONTACT_TOLERANCE, Collider, ColliderKind, ContactError, PairReport, UNSUPPORTED_QUERY,
-    direction_or_fallback, report,
+    direction_or_fallback, report, unit_or_none,
 };
 use glam::{Mat3, Vec3};
 use parry3d::math::{Pose, Rot3, Vec3 as ParryVec3};
@@ -108,6 +108,17 @@ fn to_parry(collider: &Collider) -> (Pose, ParryShape) {
     }
 }
 
+/// Reference point of a collider for degenerate-direction
+/// fallbacks: the center, or the segment midpoint for a
+/// capsule.
+fn reference_point(collider: &Collider) -> Vec3 {
+    match collider.kind {
+        ColliderKind::Sphere { center, .. } => center,
+        ColliderKind::Capsule { seg_a, seg_b, .. } => (seg_a + seg_b) * 0.5,
+        ColliderKind::Box { center, .. } => center,
+    }
+}
+
 fn unsupported_query(context: &str) -> impl Fn(parry3d::query::Unsupported) -> ContactError {
     move |_| {
         ContactError::new(
@@ -122,6 +133,14 @@ fn unsupported_query(context: &str) -> impl Fn(parry3d::query::Unsupported) -> C
 /// (signed distance, normal, surface points) when touching
 /// or penetrating. The report shape and classification band
 /// are the analytic backend's, so reports compare directly.
+/// Touching/penetrating normals come from the dispatcher's
+/// own normal, validated by the core `unit_or_none` guard —
+/// never from the witness-point delta, which is degenerate at
+/// tangency and reversed in penetration (SAI-122). When the
+/// contact normal is not unique (coincident centers, tied
+/// exits) the dispatcher's deterministic pick is reported
+/// as-is; a swapped query need not mirror it, matching the
+/// analytic backend's documented tie rule.
 pub fn parry_pair_query(a: &Collider, b: &Collider) -> Result<PairReport, ContactError> {
     let (pose_a, shape_a) = to_parry(a);
     let (pose_b, shape_b) = to_parry(b);
@@ -159,7 +178,19 @@ pub fn parry_pair_query(a: &Collider, b: &Collider) -> Result<PairReport, Contac
                 from_vec3(c.point2),
                 from_vec3(c.normal1),
             );
-            let normal = direction_or_fallback(p1, p2, Some(n));
+            // The dispatcher's normal is oriented from the
+            // first shape toward the second, like the analytic
+            // backend's. The witness points must not supply the
+            // direction here (SAI-122): at tangency they coincide,
+            // and in penetration `point2 - point1` runs along
+            // `normal * dist` with a negative distance, i.e.
+            // backwards. Validate the supplied normal instead;
+            // only a degenerate one falls back, to the
+            // reference-point direction (fixed +X when the
+            // reference points coincide).
+            let normal = unit_or_none(n).unwrap_or_else(|| {
+                direction_or_fallback(reference_point(a), reference_point(b), None)
+            });
             Ok(report(a, b, c.dist, normal, p1, p2))
         }
         None => Err(ContactError::new(
