@@ -308,7 +308,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "film",
         aliases: &[],
-        summary: "Report the film assembly (shots, cuts, verdict)",
+        summary: "Report a Film document's assembly (shots, cuts, verdict); does not accept a modules Assembly scene",
         subcommands: &[],
     },
     CommandSpec {
@@ -326,13 +326,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "modules",
         aliases: &["modulos"],
-        summary: "Measure a modules scene and optionally render a preview (legacy: modulos)",
+        summary: "Measure a modules Assembly scene, preview it, or render its rehearsal MP4; does not check Film packages or briefs (legacy: modulos)",
         subcommands: &[],
     },
     CommandSpec {
         name: "frame",
         aliases: &[],
-        summary: "Query one frame of a film",
+        summary: "Query one frame of a Film document (shot-clock placement); does not resolve a modules Assembly",
         subcommands: &[],
     },
     CommandSpec {
@@ -380,7 +380,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "package",
         aliases: &[],
-        summary: "Create or validate a sealed local rehearsal package",
+        summary: "Create or validate a sealed Film package (guide, key images, hashes); Film evidence only, it does not check a modules rehearsal",
         subcommands: &[],
     },
     CommandSpec {
@@ -801,7 +801,12 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
 
 /// Stable `capabilities --json` report (`saiakera.capabilities.v1`),
 /// derived entirely from [`COMMANDS`], [`MCP_TOOLS`],
-/// [`CINEMATIC_OPERATIONS`] and [`limits_value`]. The MCP
+/// [`CINEMATIC_OPERATIONS`] and [`limits_value`], plus the
+/// SAI-125 `scope_by_artifact` block: for each artifact family
+/// (brief, film, package, modules scene, rehearsal, assembly
+/// manifest) the artifact it checks, what it does not check and
+/// what kind of evidence its verdict is — so a Film package
+/// success is never read as a rehearsal certification. The MCP
 /// tools are listed iff this build has the `mcp` feature; the `mcp`
 /// command itself is always listed, with `available` declaring
 /// whether it can be served.
@@ -873,6 +878,44 @@ pub fn capabilities_value() -> Value {
                     "reason": "lab motion diagnostics stay not_run from the CLI: no track producer is supplied on that path (SAI-092/093)",
                 },
             ],
+        },
+        "scope_by_artifact": {
+            "brief": {
+                "artifact": "planner Brief (inspect, plan, check, diagnose, still, rgb)",
+                "checks": "shot visibility rules over the brief",
+                "does_not_check": "Film packages, modules Assembly scenes and rehearsals",
+                "evidence": "brief verdict",
+            },
+            "film": {
+                "artifact": "Film document (film, frame, repair, check-film, accept, takes)",
+                "checks": "shot-clock placements and camera-end patches",
+                "does_not_check": "modules Assembly resolution and rehearsal MP4s",
+                "evidence": "Film evidence",
+            },
+            "package": {
+                "artifact": "Film package directory (package, package --validate)",
+                "checks": "manifest paths and hashes, key images inside the shot interval, freshness only with --expected-revision",
+                "does_not_check": "articulated rigs/clips, modules Assembly scenes and rehearsal MP4s or manifests",
+                "evidence": "Film evidence",
+            },
+            "modules": {
+                "artifact": "modules Assembly scene (modules, optional --preview/--frame)",
+                "checks": "resolved pose, actor-union visibility measurement and projection at the sampled frame",
+                "does_not_check": "Film packages, check-film patches and Puerto briefs",
+                "evidence": "technical measurement, not director approval",
+            },
+            "rehearsal": {
+                "artifact": "rehearsal document and MP4 with manifest (modules --rehearsal)",
+                "checks": "pre-codec cut continuity and key samples of the staged scene",
+                "does_not_check": "Film package integrity and director approval",
+                "evidence": "technical continuity, not director approval",
+            },
+            "assembly": {
+                "artifact": "assembly manifest (assembly build, substitute, revert, junctions, export)",
+                "checks": "declared edited sources, junctions and export compatibility",
+                "does_not_check": "Film package hashes and rehearsal continuity",
+                "evidence": "assembly manifest record",
+            },
         },
         "limits": limits_value(),
         "mcp": {

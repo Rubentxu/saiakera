@@ -1,5 +1,13 @@
-//! Local rehearsal package: approved or proposed take, with guide, key
+//! Local Film package: approved or proposed take, with guide, key
 //! images and measurements (SAI-028).
+//!
+//! Scope by artifact (SAI-125): this package seals and validates
+//! only the Film artifact — the guide, key images and measurements
+//! of the named shot in a Film document, with manifest hashes and
+//! interval. That is Film evidence. It does not resolve or certify
+//! a modules Assembly scene, an articulated rig/clip, or a
+//! rehearsal MP4/manifest (the `modules --rehearsal` artifact);
+//! neither result validates the other.
 //!
 //! A package is a new directory with this shape:
 //!
@@ -35,6 +43,13 @@ use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+
+/// Scope of every package verdict (SAI-125): Film evidence only.
+/// Published in both reports and in the manifest permissions note
+/// so a moved package cannot be misread as rehearsal evidence.
+pub const SCOPE: &str = "Film evidence only: the package guide, key images, \
+measurements and manifest hashes of the named shot; it does not check \
+a modules Assembly scene or a rehearsal MP4/manifest";
 
 /// Identifier of the package manifest schema.
 pub const SCHEMA: &str = "saiakera.package.v1";
@@ -360,6 +375,9 @@ pub struct PackageReport {
     pub files: usize,
     /// Audio present in the package.
     pub audio_present: bool,
+    /// Scope by artifact (SAI-125): what this verdict checks and
+    /// what it does not check. Always [`SCOPE`].
+    pub scope: &'static str,
 }
 
 /// An integrity or freshness problem when validating a package.
@@ -397,6 +415,9 @@ pub struct ValidateReport {
     pub valid: bool,
     /// Problems found; empty when there are none.
     pub errors: Vec<ValidationIssue>,
+    /// Scope by artifact (SAI-125): what this verdict checks and
+    /// what it does not check. Always [`SCOPE`].
+    pub scope: &'static str,
 }
 
 /// Origin of the effective assembly being packaged.
@@ -924,9 +945,10 @@ fn build_package(
             usage: "ensayo local".to_string(),
             external_delivery: false,
             contains_credentials: false,
-            note: "Local rehearsal package: no file includes credentials \
-                   nor machine paths, and it is not meant for external delivery"
-                .to_string(),
+            note: format!(
+                "{SCOPE}. No file includes credentials nor machine \
+                 paths, and it is not meant for external delivery"
+            ),
         },
         provenance: PackageProvenance {
             generated_by: "saiakera package".to_string(),
@@ -983,6 +1005,7 @@ fn build_package(
         take_id: resolved.take_id.clone(),
         files: files.len(),
         audio_present,
+        scope: SCOPE,
     })
 }
 
@@ -1245,6 +1268,7 @@ pub fn run_validate(
         expected_revision: expected_revision.map(str::to_string),
         valid,
         errors,
+        scope: SCOPE,
     })
 }
 

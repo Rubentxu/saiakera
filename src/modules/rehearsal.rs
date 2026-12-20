@@ -61,6 +61,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Scope of every rehearsal verdict (SAI-125): technical
+/// continuity evidence only — never director approval and never
+/// Film package validation. Published in the report and repeated
+/// as a manifest note next to the MP4.
+pub const SCOPE: &str = "Rehearsal technical evidence only: pre-codec cut \
+continuity and key samples of the staged scene; it is not director \
+approval and does not validate a Film package";
+
 /// Identifier of the rehearsal document schema.
 pub const SCHEMA: &str = "saiakera.ensayo.v1";
 /// Identifier of the manifest schema published next to the MP4.
@@ -187,6 +195,9 @@ pub struct RehearsalReport {
     /// Readable warnings of reversed cuts, with shot and frames.
     #[serde(rename = "avisos", alias = "warnings")]
     pub warnings: Vec<String>,
+    /// Scope by artifact (SAI-125): what this verdict checks and
+    /// what it does not check. Always [`SCOPE`].
+    pub scope: &'static str,
 }
 
 /// Correspondence of an output frame with its shot and clocks.
@@ -1078,6 +1089,7 @@ fn generate_with_program(
              resolved anchor has no center and reads as missing \
              evidence, never as a certified direction."
                 .to_string(),
+            SCOPE.to_string(),
         ],
     };
     let temp_manifest = match reserve_temp(destination_path, ".manifest.json.part") {
@@ -1135,6 +1147,7 @@ fn generate_with_program(
         shots: shots_report,
         cuts,
         warnings,
+        scope: SCOPE,
     })
 }
 
