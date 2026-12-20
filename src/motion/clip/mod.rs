@@ -1130,7 +1130,8 @@ impl ClipDef {
     /// context charged per sample. The definition is
     /// validated once for the whole range (SAI-124); charging,
     /// cancellation and per-sample time errors are unchanged.
-    /// The count is capped at
+    /// The count is the number of those emitted instants that
+    /// do not pass `end` (SAI-130), capped at
     /// [`MAX_RANGE_SAMPLES`]; an abort publishes no partial
     /// range. This is the long-range evaluation entry point:
     /// random access to any single sample gives the identical
@@ -1151,18 +1152,25 @@ impl ClipDef {
         if end < start {
             return Err(invalid_time("the range end precedes its start"));
         }
-        // Validate the count before converting or adding: the
-        // span itself can overflow to infinity, and a quotient
-        // past `u64` would saturate the cast and wrap the `+ 1`
-        // instead of rejecting. `checked_add` keeps every path
-        // panic-free in debug and release alike.
-        let span_steps = ((end - start) / step).floor();
-        let count = if span_steps.is_finite() && span_steps >= 0.0 {
-            (span_steps as u64).checked_add(1)
-        } else {
-            None
-        };
-        let Some(count) = count.filter(|count| *count <= u64::from(MAX_RANGE_SAMPLES)) else {
+        // Count with the same operation that generates the
+        // instants below: find the first index up to the cap
+        // whose emitted instant passes `end`. That index is
+        // the inclusive count (indices `0..count` are inside).
+        // The search stops at the cap, so its cost is bounded
+        // for tiny steps, large offsets and grids whose
+        // emitted instants do not progress past `end`; no
+        // index up to the cap outside means the request
+        // exceeds the cap and rejects here, before the
+        // allocation and any sampling charge. No division and
+        // no `end - start` are involved, so a quotient just
+        // below an integer (e.g. `1.16 / 0.04` below 29) cannot
+        // drop an endpoint the emitted grid reaches, and no
+        // epsilon can pull in a grid point one representable
+        // value past `end`.
+        let Some(count) = (0..=u64::from(MAX_RANGE_SAMPLES))
+            .find(|&k| start + k as f64 * step > end)
+            .filter(|&first_outside| first_outside > 0)
+        else {
             return Err(invalid_time(format!(
                 "the range needs more than {MAX_RANGE_SAMPLES} samples; \
                  the maximum is {MAX_RANGE_SAMPLES}"

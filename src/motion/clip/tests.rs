@@ -690,6 +690,111 @@ fn sample_range_count_boundaries_are_checked_before_conversion() {
     assert_eq!(err.code, OPERATION_BUDGET_EXCEEDED, "{err}");
 }
 
+/// SAI-130 (inclusive decimal endpoints): the count is the
+/// number of emitted instants `start + k * step` that do not
+/// pass `end`, found by a bounded search for the first index
+/// past `end` up to the cap — not by floating division. A
+/// quotient just below an integer must not drop the last
+/// emitted sample, a 4097-point grid must not fit the 4096
+/// cap, and an endpoint one representable value on either
+/// side of a grid point must move the count by exactly that
+/// point. Oversized grids reject before sampling (a starved
+/// context still reports `invalid_clip_time`, never the
+/// budget code), and every range sample equals the
+/// single-sample result at its counted grid instant.
+#[test]
+fn sample_range_counts_emitted_grid_points() {
+    // One representable step for the positive finite endpoints
+    // used below (no `next_up`/`next_down` version dependency).
+    fn next_up(value: f64) -> f64 {
+        f64::from_bits(value.to_bits() + 1)
+    }
+    fn next_down(value: f64) -> f64 {
+        f64::from_bits(value.to_bits() - 1)
+    }
+    // Independent bounded enumeration oracle: the first index
+    // whose emitted instant passes `end`, searching only up
+    // to the cap. `None` means even the cap index is still
+    // inside the range, so the true count exceeds the cap.
+    fn oracle_count(start: f64, end: f64, step: f64) -> Option<u64> {
+        (0..=u64::from(MAX_RANGE_SAMPLES))
+            .find(|&k| start + k as f64 * step > end)
+            .filter(|&first_outside| first_outside > 0)
+    }
+
+    let clip = angle_clip(HALF_PI, LoopMode::Once, Interpolation::Linear);
+    let ctx = OperationContext::unlimited();
+    // The emitted instant of the last sample of a 4096-point
+    // grid starting at 16.92 with step 0.04.
+    let last_of_4096 = 16.92 + 4095.0 * 0.04;
+    let cases = [
+        // AC1: decimal endpoints a floating quotient drops.
+        (0.0, 1.16, 0.04, Some(30)),
+        (0.0, 1.0, 0.25, Some(5)),
+        // Zero span stays the single endpoint (SAI-115).
+        (0.5, 0.5, 0.1, Some(1)),
+        // AC2: 4097 emitted points exceed the cap; exactly
+        // 4096 (its last emitted instant as the end) succeed.
+        (16.92, 180.76, 0.04, None),
+        (16.92, last_of_4096, 0.04, Some(4096)),
+        // One representable value on either side of an
+        // endpoint: below drops that grid point, above keeps
+        // exactly the grid — never a blanket epsilon.
+        (0.0, next_down(1.16), 0.04, Some(29)),
+        (0.0, next_up(1.16), 0.04, Some(30)),
+        (16.92, next_down(last_of_4096), 0.04, Some(4095)),
+        (16.92, next_up(last_of_4096), 0.04, Some(4096)),
+        // Cancellation at a large offset: `end - start` is not
+        // what's counted; the emitted instants are.
+        (1.0e16, 1.0e16 + 2.0, 1.0, Some(3)),
+        // Non-progress: a step below the offset's spacing
+        // repeats emitted instants, and the count follows
+        // those emitted instants until they pass `end`.
+        (1.0e16, 1.0e16 + 2.0, 0.5, Some(6)),
+        // Non-progress at a huge offset: no emitted instant
+        // up to the cap passes the end, so the grid exceeds
+        // the cap instead of counting forever.
+        (1.0e308, 1.0e308, 1.0, None),
+        // Tiny steps: the bounded search stops at the cap
+        // instead of traversing the whole duration.
+        (0.0, 1.0, f64::MIN_POSITIVE, None),
+        (1.0e16, 1.0e16 + 2.0, f64::MIN_POSITIVE, None),
+    ];
+    for (start, end, step, expected) in cases {
+        assert_eq!(
+            oracle_count(start, end, step),
+            expected,
+            "oracle for {start}..{end} step {step}"
+        );
+        match expected {
+            Some(count) => {
+                let samples = clip
+                    .sample_range_with_context(start, end, step, &ctx)
+                    .unwrap_or_else(|err| panic!("{start}..{end} step {step}: {err}"));
+                assert_eq!(samples.len() as u64, count, "{start}..{end} step {step}");
+                for (k, sample) in samples.iter().enumerate() {
+                    let at = start + k as f64 * step;
+                    assert!(at <= end, "emitted {at} passes {end} at k={k}");
+                    assert_eq!(*sample, clip.sample(at).unwrap(), "k={k} at {at}");
+                }
+                let next = start + count as f64 * step;
+                assert!(next > end, "next emitted {next} must pass {end}");
+            }
+            None => {
+                // A starved context proves the rejection
+                // happens before any per-sample charge.
+                let err = clip
+                    .sample_range_with_context(start, end, step, &OperationContext::new(2))
+                    .unwrap_err();
+                assert_eq!(
+                    err.code, INVALID_CLIP_TIME,
+                    "{start}..{end} step {step}: {err}"
+                );
+            }
+        }
+    }
+}
+
 /// SAI-115 AC1/AC2 (folder loader): ordinary presets load
 /// unchanged, a preset padded to exactly the cap still
 /// loads, and cap plus one on any preset rejects the whole
