@@ -71,7 +71,8 @@ frames through it, instead of demanding the identity shift.
 A shot-B package written before that declaration existed
 carries no declared mapping and still validates exit 2 with
 `keyframe_out_of_range` — regenerate it; see
-[certification-sai112.md](../../../../certification-sai112.md).
+`docs/certification-sai112.md` in the repository (plain path
+reference: the exported course must stay self-contained).
 
 ## Director sheet
 
