@@ -16,6 +16,14 @@
 #      only ignored tests, FAILs twice on the same key without ever
 #      storing or hitting a PASS; a valid run afterwards still stores
 #      and hits.
+#   4. (SAI-131) The key binds the effective compiler and target
+#      context: one-variable changes to RUSTFLAGS, the encoded flags,
+#      CARGO_BUILD_TARGET (plus its per-target rustflags), the resolved
+#      compiler (RUSTC, RUSTC_WRAPPER, RUSTUP_TOOLCHAIN) or project
+#      Cargo configuration (.cargo/config.toml) miss and execute, the
+#      unchanged context hits, an unrelated variable and an empty
+#      RUSTFLAGS still hit, raw flag values never reach output or
+#      stored records, and an unreadable config cannot hit.
 #
 # Usage: bash scripts/gates-reuse-regression.sh [path-to-gates.sh]
 # Exit: 0 when every assertion holds, 1 otherwise.
@@ -59,13 +67,15 @@ duration_of() { # haystack -> GATE-RESULT duration_s or none
     printf '%s\n' "$1" | grep -oE 'GATE-RESULT .*duration_s=[0-9.]+' | grep -oE '[0-9.]+$' | head -n 1
 }
 
-# run_lane <SAIAKERA_GATE_REUSE> <mock cargo test rc> [mode]: drives the
-# real lane_default in a fresh shell inside the fixture; echoes output.
-# mode (SAI-127): valid emits a libtest summary with executed tests,
-# absent exits 0 with no summary, ignored exits 0 with only ignored
-# tests; a nonzero rc emits no summary (compile-failure shape).
+# run_lane <SAIAKERA_GATE_REUSE> <mock cargo test rc> [mode] [VAR=value...]:
+# drives the real lane_default in a fresh shell inside the fixture;
+# echoes output. Extra VAR=value words are exported for that invocation
+# only (SAI-131 one-variable context mutations). mode (SAI-127): valid
+# emits a libtest summary with executed tests, absent exits 0 with no
+# summary, ignored exits 0 with only ignored tests; a nonzero rc emits
+# no summary (compile-failure shape).
 run_lane() {
-    (cd "$workdir" && SAIAKERA_GATE_REUSE=$1 MOCK_STATUS=$2 MOCK_MODE=${3:-valid} bash -c '
+    (cd "$workdir" && SAIAKERA_GATE_REUSE=$1 MOCK_STATUS=$2 MOCK_MODE=${3:-valid} env ${4+"${@:4}"} bash -c '
 source scripts/testlib.sh
 rustc() { echo mock-rustc; }
 cargo() {
@@ -248,6 +258,96 @@ out=$(run_lane 1 0 valid)
 expect_rc "3.6 valid rerun passes" "$(lane_rc_of "$out")" 0
 expect_contains "3.6 valid run remains reusable (hit)" "$out" "state=hit"
 expect_not_contains "3.6 hit does not execute" "$out" "SIMULATED-CARGO"
+
+echo "== SAI-131 part 4: reuse key binds the effective compiler/target context"
+expect_miss_stored() { # label out
+    expect_rc "$1 rc" "$(lane_rc_of "$2")" 0
+    expect_contains "$1 is a miss" "$2" "state=miss"
+    expect_not_contains "$1 does not hit" "$2" "state=hit"
+    expect_contains "$1 executes" "$2" "SIMULATED-CARGO"
+    expect_contains "$1 stores PASS" "$2" "REUSE-STORED"
+}
+expect_hit() { # label out
+    expect_rc "$1 rc" "$(lane_rc_of "$2")" 0
+    expect_contains "$1 hits" "$2" "state=hit"
+    expect_not_contains "$1 does not execute" "$2" "SIMULATED-CARGO"
+}
+
+out=$(run_lane 1 0 valid)
+expect_hit "4.0 unchanged context" "$out"
+
+out=$(run_lane 1 0 valid "RUSTFLAGS=-C target-cpu=sai131ctx")
+expect_miss_stored "4.1 RUSTFLAGS change" "$out"
+out=$(run_lane 1 0 valid "RUSTFLAGS=-C target-cpu=sai131ctx")
+expect_hit "4.1b same RUSTFLAGS" "$out"
+
+enc_flags=$'-C\x1fsai131enc=1'
+out=$(run_lane 1 0 valid "CARGO_ENCODED_RUSTFLAGS=$enc_flags")
+expect_miss_stored "4.2 encoded flags change" "$out"
+out=$(run_lane 1 0 valid "CARGO_ENCODED_RUSTFLAGS=$enc_flags")
+expect_hit "4.2b same encoded flags" "$out"
+
+out=$(run_lane 1 0 valid "CARGO_BUILD_TARGET=x86_64-unknown-linux-musl")
+expect_miss_stored "4.3 CARGO_BUILD_TARGET change" "$out"
+out=$(run_lane 1 0 valid "CARGO_BUILD_TARGET=x86_64-unknown-linux-musl" \
+    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C sai131pertarget=1")
+expect_miss_stored "4.3b per-target rustflags change" "$out"
+out=$(run_lane 1 0 valid "CARGO_BUILD_TARGET=x86_64-unknown-linux-musl" \
+    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C sai131pertarget=1")
+expect_hit "4.3c same target context" "$out"
+out=$(run_lane 1 0 valid "CARGO_BUILD_TARGET=x86_64-unknown-linux-musl")
+expect_hit "4.3d target-only record preserved" "$out"
+
+out=$(run_lane 1 0 valid "RUSTC=/opt/sai131ctx/bin/rustc")
+expect_miss_stored "4.4 resolved compiler change" "$out"
+
+out=$(run_lane 1 0 valid "RUSTC_WRAPPER=sccache")
+expect_miss_stored "4.5 wrapper change" "$out"
+
+out=$(run_lane 1 0 valid "RUSTUP_TOOLCHAIN=1.91.0-x86_64-unknown-linux-gnu")
+expect_miss_stored "4.6 toolchain selection change" "$out"
+
+out=$(run_lane 1 0 valid "SAI131_UNRELATED_CONTEXT=changed")
+expect_hit "4.7 unrelated variable" "$out"
+
+out=$(run_lane 1 0 valid "RUSTFLAGS=")
+expect_hit "4.8 empty RUSTFLAGS equals unset" "$out"
+
+out=$(run_lane 1 0 valid "RUSTFLAGS=-C sai131rawtoken=secretvalue")
+expect_miss_stored "4.9 flagged context" "$out"
+expect_not_contains "4.9 raw flag value absent from output" "$out" "sai131rawtoken"
+expect_not_contains "4.9 raw flag payload absent from output" "$out" "secretvalue"
+if grep -rq 'sai131rawtoken' "$workdir/target/.gates-reuse" 2>/dev/null; then
+    bad "4.9 raw flag value absent from stored records"
+else
+    ok "4.9 raw flag value absent from stored records"
+fi
+
+mkdir -p "$workdir/.cargo"
+printf '[build]\njobs = 1\n' >"$workdir/.cargo/config.toml"
+out=$(run_lane 1 0 valid)
+expect_miss_stored "4.10 project cargo config added" "$out"
+printf '[build]\njobs = 2\n' >"$workdir/.cargo/config.toml"
+out=$(run_lane 1 0 valid)
+expect_miss_stored "4.10b project cargo config changed" "$out"
+printf '[build]\njobs = 1\n' >"$workdir/.cargo/config.toml"
+out=$(run_lane 1 0 valid)
+expect_hit "4.10c same project cargo config" "$out"
+
+if [ "$(id -u)" -ne 0 ]; then
+    chmod 000 "$workdir/.cargo/config.toml"
+    out=$(run_lane 1 0 valid)
+    expect_rc "4.11 unreadable config rc" "$(lane_rc_of "$out")" 0
+    expect_contains "4.11 unreadable config disables reuse" "$out" "state=unavailable"
+    expect_not_contains "4.11 unreadable config cannot hit" "$out" "state=hit"
+    expect_contains "4.11 unreadable config executes" "$out" "SIMULATED-CARGO"
+    chmod 644 "$workdir/.cargo/config.toml"
+else
+    echo "SKIP  4.11 unreadable config check (running as root)"
+fi
+rm -rf "$workdir/.cargo"
+out=$(run_lane 1 0 valid)
+expect_hit "4.12 baseline context intact after config removal" "$out"
 
 if [ "$failures" -ne 0 ]; then
     echo "GATES-REUSE-REGRESSION result=FAIL failures=$failures" >&2

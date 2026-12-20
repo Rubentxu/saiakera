@@ -84,7 +84,17 @@
 # one); the embedded Academy manual (docs/MANUAL.es.md) is part of
 # every reusable lane's key. Any key component unavailable (no git, no toolchain, a
 # missing semantic constant, an unreadable input file) disables reuse
-# and the lane executes normally (fail-closed). Releases never reuse:
+# and the lane executes normally (fail-closed). SAI-131: the key also
+# binds the effective compiler and target context -- flags env
+# (RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS and their build-config forms),
+# CARGO_BUILD_TARGET, the resolved compiler (RUSTC, its wrapper vars
+# and build-config forms, RUSTC_BOOTSTRAP, RUSTUP_TOOLCHAIN) and the
+# per-target rustflags/linker for the effective triple -- as
+# per-variable SHA-256 digests, so raw values never enter keys, stored
+# records or logs; unset and empty are equivalent, and a compiler
+# version probe or toolchain/config digest that cannot be read
+# disables reuse fail-closed. An unrelated environment variable is
+# not part of the key and cannot invalidate a stable build. Releases never reuse:
 # g1/g2/g3/all and the gpu-capability/gpu-render-parity/gpu-media
 # lanes always execute (see docs/gates.md for the per-lane key table
 # and the reasons). Disable with SAIAKERA_GATE_REUSE=0.
@@ -659,6 +669,58 @@ reuse_compute() {
         echo "REUSE-RESULT gate=$lane state=unavailable reason=manifest-unreadable (lane executes normally)"
         return 1
     fi
+    # SAI-131: effective compiler and target context. Only per-variable
+    # SHA-256 digests enter the manifest: raw values (which may carry
+    # paths or site-local flags) never reach keys, stored records or
+    # logs. Unset and empty are equivalent (cargo treats them alike).
+    # An unreadable probe or digest fails closed (reuse unavailable).
+    local rustc_vv cargo_ver
+    rustc_vv=$(rustc -vV 2>/dev/null | tr '\n' ';')
+    cargo_ver=$(cargo --version 2>/dev/null)
+    if [ -z "$rustc_vv" ] || [ -z "$cargo_ver" ]; then
+        echo "REUSE-RESULT gate=$lane state=unavailable reason=compiler-version-unavailable (lane executes normally)"
+        return 1
+    fi
+    local effective_target=""
+    if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
+        effective_target=$CARGO_BUILD_TARGET
+    else
+        effective_target=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' | head -n 1)
+    fi
+    local -a ctx_vars=(RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
+        CARGO_BUILD_TARGET RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER \
+        CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER \
+        CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER RUSTC_BOOTSTRAP RUSTUP_TOOLCHAIN)
+    if [ -n "$effective_target" ]; then
+        local target_norm
+        target_norm=$(printf '%s' "$effective_target" | tr '[:lower:]-' '[:upper:]_' | tr -cd 'A-Z0-9_')
+        if [ -n "$target_norm" ]; then
+            ctx_vars+=("CARGO_TARGET_${target_norm}_RUSTFLAGS" "CARGO_TARGET_${target_norm}_LINKER")
+        fi
+    fi
+    local ctx_lines="" ctx_name ctx_val ctx_sha
+    for ctx_name in "${ctx_vars[@]}"; do
+        ctx_val=${!ctx_name:-}
+        ctx_sha=$(printf '%s' "$ctx_val" | sha256sum 2>/dev/null | cut -d' ' -f1)
+        if [ -z "$ctx_sha" ]; then
+            echo "REUSE-RESULT gate=$lane state=unavailable reason=compiler-context-unavailable (lane executes normally)"
+            return 1
+        fi
+        ctx_lines="${ctx_lines}compiler_context.${ctx_name}=${ctx_sha}
+"
+    done
+    local tc_lines="" tc tc_sha
+    for tc in rust-toolchain rust-toolchain.toml .cargo/config .cargo/config.toml; do
+        if [ -f "$tc" ] || [ -L "$tc" ]; then
+            tc_sha=$(sha256sum "$tc" 2>/dev/null | cut -d' ' -f1)
+            if [ -z "$tc_sha" ]; then
+                echo "REUSE-RESULT gate=$lane state=unavailable reason=toolchain-file-unreadable (lane executes normally)"
+                return 1
+            fi
+            tc_lines="${tc_lines}toolchain_file=${tc}:${tc_sha}
+"
+        fi
+    done
     local manifest="$TMP/reuse-$lane.manifest"
     {
         echo "schema=saiakera.gate-reuse-key.v1"
@@ -666,20 +728,16 @@ reuse_compute() {
         echo "profile=$perfil"
         echo "cmd=$cmd"
         echo "revision=$revision"
-        echo "rustc=$(rustc -vV 2>/dev/null | tr '\n' ';')"
-        echo "cargo=$(cargo --version 2>/dev/null)"
+        echo "rustc=$rustc_vv"
+        echo "cargo=$cargo_ver"
         echo "uname=$(uname -srm 2>/dev/null)"
         echo "semantic_versions=document:$sem_doc,measurer:$sem_meas,evaluator:$sem_eval,renderer:$sem_rend"
         echo "cargo_lock_sha256=$lock_sha"
         echo "cargo_toml_sha256=$toml_sha"
         echo "build_rs_sha256=$build_sha"
         echo "gates_sh_sha256=$gates_sha"
-        local tc
-        for tc in rust-toolchain rust-toolchain.toml .cargo/config .cargo/config.toml; do
-            if [ -f "$tc" ]; then
-                echo "toolchain_file=$tc:$(sha256sum "$tc" 2>/dev/null | cut -d' ' -f1)"
-            fi
-        done
+        printf '%s' "$ctx_lines"
+        printf '%s' "$tc_lines"
         if [ -n "$REUSE_EXTRA" ]; then
             printf '%s\n' "$REUSE_EXTRA"
         fi
