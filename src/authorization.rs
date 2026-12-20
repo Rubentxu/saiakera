@@ -26,13 +26,24 @@
 //!
 //! **Persistence.** The state lives in a single JSON file
 //! (`autorizacion.json`, published file name) inside the directory the
-//! caller declares; nothing is written outside. Each operation re-reads
-//! the file, applies the transition and rewrites it via a temporary file
-//! in the same directory + rename, so two instances
-//! (two clients) over the same directory behave as
-//! serialized operations without losing interleaved updates
-//! in the same process. The caller reopens the store after a
-//! “restart” by creating another instance over the same directory.
+//! caller declares; nothing is written outside. Each mutation re-reads
+//! the file, applies the transition and rewrites it via a unique
+//! temporary file in the same directory + rename. Atomic rename alone
+//! would not serialize clients: two handles could read the same
+//! available credits before either commits and double-spend (SAI-117).
+//! Every read-modify-write cycle — including store initialization —
+//! therefore runs under a per-ledger OS advisory lock on
+//! `autorizacion.json.lock` in the same directory (`flock` on Unix,
+//! `LockFileEx` on Windows; no new dependency): the lock identity is
+//! stable per directory, unrelated stores never share a lock, and the
+//! kernel releases the lock when a holder dies, so a crash cannot
+//! strand a stale lock. Waiting is bounded: on timeout the operation
+//! is refused with `bloqueo_agotado`, and on a filesystem without lock
+//! support it is refused fail-closed with `bloqueo_no_soportado` —
+//! never silently proceeded unlocked. The lock file itself is never
+//! deleted: unlinking it while a client holds it could split the lock
+//! identity. The caller reopens the store after a “restart” by
+//! creating another instance over the same directory.
 //!
 //! **Intention identity and derivation.** The intention is
 //! exactly: job, `base_revision`, quoted identity
@@ -89,6 +100,8 @@ use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// Identifier of the authorization-ledger schema.
 pub const LEDGER_SCHEMA: &str = "saiakera.autorizacion-libro.v1";
@@ -96,6 +109,8 @@ pub const LEDGER_SCHEMA: &str = "saiakera.autorizacion-libro.v1";
 pub const REPORT_SCHEMA: &str = "saiakera.autorizacion-informe.v1";
 /// Name of the state file inside the declared directory.
 pub const STATE_FILE: &str = "autorizacion.json";
+/// Name of the per-ledger lock file inside the declared directory.
+pub const LOCK_FILE: &str = "autorizacion.json.lock";
 
 /// The arguments are not usable.
 pub const INVALID_ARGUMENT: &str = "invalid_argument";
@@ -121,6 +136,12 @@ pub const INVALID_RESPONSE: &str = "respuesta_invalida";
 pub const UNIDADES_MEZCLADAS: &str = "unidades_mezcladas";
 /// The persisted ledger cannot be read or the declared cap differs.
 pub const INVALID_STORE: &str = "almacen_invalido";
+/// The per-ledger lock could not be taken within the bounded wait:
+/// the operation is refused and nothing is read or written.
+pub const LOCK_TIMEOUT: &str = "bloqueo_agotado";
+/// The filesystem or platform does not support the OS advisory lock:
+/// the operation is refused fail-closed instead of running unlocked.
+pub const LOCK_UNSUPPORTED: &str = "bloqueo_no_soportado";
 
 /// Authorization error with stable code and path of the datum.
 #[derive(Debug, Clone)]
@@ -852,9 +873,166 @@ impl FakeProvider {
     }
 }
 
+/// Sequence making each temporary write name unique within this process;
+/// combined with the process id and a timestamp, two clients never share
+/// a temporary file (SAI-117).
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Bounded wait for the per-ledger lock: holders are local JSON writes
+/// (milliseconds), so expiring means a live holder is stuck.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+/// Poll interval while waiting for the per-ledger lock.
+const LOCK_POLL: Duration = Duration::from_millis(10);
+
+/// Outcome of one non-blocking lock attempt.
+enum LockAttempt {
+    Acquired,
+    Contended,
+    /// Locking is unavailable here; carries the OS error when there is one.
+    Unsupported(Option<i32>),
+}
+
+/// Held per-ledger lock. Dropping it — or process death, via the kernel —
+/// releases the OS advisory lock. The lock file itself stays in place by
+/// design: unlinking it while held could split the lock identity.
+struct LedgerLock {
+    file: std::fs::File,
+}
+
+impl Drop for LedgerLock {
+    fn drop(&mut self) {
+        unlock_file(&self.file);
+    }
+}
+
+#[cfg(unix)]
+mod lock_ffi {
+    use std::os::unix::io::RawFd;
+
+    pub const LOCK_EX: i32 = 2;
+    pub const LOCK_NB: i32 = 4;
+    pub const LOCK_UN: i32 = 8;
+
+    unsafe extern "C" {
+        pub fn flock(fd: RawFd, operation: i32) -> i32;
+    }
+}
+
+#[cfg(unix)]
+fn try_lock_file(file: &std::fs::File) -> LockAttempt {
+    use std::os::unix::io::AsRawFd;
+    let rc = unsafe { lock_ffi::flock(file.as_raw_fd(), lock_ffi::LOCK_EX | lock_ffi::LOCK_NB) };
+    if rc == 0 {
+        return LockAttempt::Acquired;
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        // EAGAIN/EWOULDBLOCK (11 on Linux/macOS) and EINTR (4): retry.
+        Some(4 | 11) => LockAttempt::Contended,
+        errno => LockAttempt::Unsupported(errno),
+    }
+}
+
+#[cfg(unix)]
+fn unlock_file(file: &std::fs::File) {
+    use std::os::unix::io::AsRawFd;
+    let _ = unsafe { lock_ffi::flock(file.as_raw_fd(), lock_ffi::LOCK_UN) };
+}
+
+#[cfg(windows)]
+mod lock_ffi {
+    use std::os::raw::c_void;
+    use std::os::windows::io::RawHandle;
+
+    pub const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
+    pub const ERROR_LOCK_VIOLATION: u32 = 33;
+
+    #[repr(C)]
+    pub struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        event: *mut c_void,
+    }
+
+    impl Overlapped {
+        pub fn zeroed() -> Self {
+            Self {
+                internal: 0,
+                internal_high: 0,
+                offset: 0,
+                offset_high: 0,
+                event: std::ptr::null_mut(),
+            }
+        }
+    }
+
+    unsafe extern "system" {
+        pub fn LockFileEx(
+            handle: RawHandle,
+            flags: u32,
+            reserved: u32,
+            bytes_low: u32,
+            bytes_high: u32,
+            overlapped: *mut Overlapped,
+        ) -> i32;
+        pub fn UnlockFileEx(
+            handle: RawHandle,
+            reserved: u32,
+            bytes_low: u32,
+            bytes_high: u32,
+            overlapped: *mut Overlapped,
+        ) -> i32;
+        pub fn GetLastError() -> u32;
+    }
+}
+
+#[cfg(windows)]
+fn try_lock_file(file: &std::fs::File) -> LockAttempt {
+    use std::os::windows::io::AsRawHandle;
+    let mut overlapped = lock_ffi::Overlapped::zeroed();
+    let rc = unsafe {
+        lock_ffi::LockFileEx(
+            file.as_raw_handle(),
+            lock_ffi::LOCKFILE_EXCLUSIVE_LOCK,
+            0,
+            u32::MAX,
+            u32::MAX,
+            &mut overlapped,
+        )
+    };
+    if rc != 0 {
+        return LockAttempt::Acquired;
+    }
+    let error = unsafe { lock_ffi::GetLastError() };
+    if error == lock_ffi::ERROR_LOCK_VIOLATION {
+        LockAttempt::Contended
+    } else {
+        LockAttempt::Unsupported(Some(error as i32))
+    }
+}
+
+#[cfg(windows)]
+fn unlock_file(file: &std::fs::File) {
+    use std::os::windows::io::AsRawHandle;
+    let mut overlapped = lock_ffi::Overlapped::zeroed();
+    let _ = unsafe {
+        lock_ffi::UnlockFileEx(file.as_raw_handle(), 0, u32::MAX, u32::MAX, &mut overlapped)
+    };
+}
+
+#[cfg(not(any(unix, windows)))]
+fn try_lock_file(_file: &std::fs::File) -> LockAttempt {
+    LockAttempt::Unsupported(None)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn unlock_file(_file: &std::fs::File) {}
+
 /// Persistent local store over a declared directory.
 /// Two instances over the same directory are the two clients:
-/// each operation re-reads the ledger, so two clients interleaving
+/// each operation re-reads the ledger under the per-ledger lock, so two
+/// clients interleaving — in this process or in different processes —
 /// behaves as the serial sequence of their calls.
 #[derive(Clone, Debug)]
 pub struct AuthorizationStore {
@@ -884,6 +1062,9 @@ impl AuthorizationStore {
                 store.directory.display().to_string(),
             )
         })?;
+        // Initialization is a read-modify-write too: two clients opening a
+        // fresh directory concurrently must not both create the ledger.
+        let _lock = store.acquire_ledger_lock()?;
         let path = store.ledger_path();
         if path.exists() {
             let ledger = store.load_ledger()?;
@@ -915,9 +1096,74 @@ impl AuthorizationStore {
         self.directory.join(STATE_FILE)
     }
 
-    /// The ledger as it is right now on disk (re-read).
+    /// Path of the per-ledger lock file: stable for this directory, and
+    /// distinct from the lock file of any unrelated store.
+    pub fn lock_path(&self) -> PathBuf {
+        self.directory.join(LOCK_FILE)
+    }
+
+    /// Takes the per-ledger OS advisory lock, waiting a bounded time.
+    /// Each acquisition opens a fresh file description, so threads of one
+    /// process contend exactly like separate processes. On timeout or on
+    /// a filesystem without lock support the caller is refused with a
+    /// stable code — the ledger is never touched unlocked.
+    fn acquire_ledger_lock(&self) -> Result<LedgerLock, AuthorizationError> {
+        let path = self.lock_path();
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| {
+                AuthorizationError::with_path(
+                    INVALID_STORE,
+                    format!(
+                        "Could not open the ledger lock file \"{}\": {e}",
+                        path.display()
+                    ),
+                    path.display().to_string(),
+                )
+            })?;
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            match try_lock_file(&file) {
+                LockAttempt::Acquired => return Ok(LedgerLock { file }),
+                LockAttempt::Unsupported(errno) => {
+                    let detail = match errno {
+                        Some(errno) => format!(" (OS error {errno})"),
+                        None => " (platform without an OS advisory-lock binding)".to_string(),
+                    };
+                    return Err(AuthorizationError::with_path(
+                        LOCK_UNSUPPORTED,
+                        format!(
+                            "The filesystem at \"{}\" does not support OS advisory locking{detail}: refusing to access the ledger unlocked",
+                            path.display()
+                        ),
+                        path.display().to_string(),
+                    ));
+                }
+                LockAttempt::Contended => {
+                    if Instant::now() >= deadline {
+                        return Err(AuthorizationError::with_path(
+                            LOCK_TIMEOUT,
+                            format!(
+                                "The ledger lock could not be taken within {} seconds: another client holds it. Nothing was read or written",
+                                LOCK_WAIT.as_secs()
+                            ),
+                            path.display().to_string(),
+                        ));
+                    }
+                    std::thread::sleep(LOCK_POLL);
+                }
+            }
+        }
+    }
+
+    /// The ledger as it is right now on disk (re-read under the lock).
     #[allow(dead_code)]
     pub fn current_state(&self) -> Result<SimulatedLedger, AuthorizationError> {
+        let _lock = self.acquire_ledger_lock()?;
         self.load_ledger()
     }
 
@@ -925,7 +1171,7 @@ impl AuthorizationStore {
     #[allow(dead_code)]
     pub fn committed(&self) -> Result<Amount, AuthorizationError> {
         Ok(Amount {
-            amount_value: self.load_ledger()?.committed_amount(),
+            amount_value: self.current_state()?.committed_amount(),
             unit: self.cap.unit.clone(),
         })
     }
@@ -962,20 +1208,38 @@ impl AuthorizationStore {
         Ok(ledger)
     }
 
-    /// Atomic write: temporary file in the same directory,
-    /// `sync_all` and rename over the state file.
+    /// Atomic write: unique temporary file in the same directory,
+    /// `sync_all` and rename over the state file. Callers hold the
+    /// per-ledger lock; the unique name (process id, sequence, timestamp)
+    /// additionally keeps a crashed writer's leftover from colliding
+    /// with a later write. A failed write removes its temporary file.
     fn persist(&self, ledger: &SimulatedLedger) -> Result<(), AuthorizationError> {
         use std::io::Write;
-        let temp_path = self.directory.join("autorizacion.json.tmp");
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_path = self.directory.join(format!(
+            "{STATE_FILE}.tmp-{}-{sequence}-{nanos}",
+            std::process::id()
+        ));
         let texto = serde_json::to_string_pretty(ledger).map_err(|e| {
             AuthorizationError::new(INVALID_STORE, format!("The ledger does not serialize: {e}"))
         })?;
         let written = (|| -> std::io::Result<()> {
-            let mut file_path = std::fs::File::create(&temp_path)?;
-            file_path.write_all(texto.as_bytes())?;
-            file_path.sync_all()?;
+            let mut temp_file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp_path)?;
+            temp_file.write_all(texto.as_bytes())?;
+            temp_file.sync_all()?;
+            drop(temp_file);
             std::fs::rename(&temp_path, self.ledger_path())
         })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+        }
         written.map_err(|e| {
             AuthorizationError::with_path(
                 INVALID_STORE,
@@ -1055,6 +1319,10 @@ impl AuthorizationStore {
             ));
         }
         let intention = normalized(intention);
+        // The whole read-check-commit cycle runs under the per-ledger
+        // lock: no other client can commit between the balance check
+        // below and the rename (SAI-117).
+        let _lock = self.acquire_ledger_lock()?;
         let mut ledger = self.load_ledger()?;
         if !intention.validity.contains(date) {
             deny(&mut ledger, date, client_id, None, "vigencia_expirada");
@@ -1245,6 +1513,7 @@ impl AuthorizationStore {
         provider: &mut FakeProvider,
     ) -> Result<SendOutcome, AuthorizationError> {
         validate_call(client_id, date)?;
+        let _lock = self.acquire_ledger_lock()?;
         let mut ledger = self.load_ledger()?;
         let Some(current) = ledger
             .operations
@@ -1369,6 +1638,7 @@ impl AuthorizationStore {
         date: &str,
     ) -> Result<ReconciliationOutcome, AuthorizationError> {
         validate_call(client_id, date)?;
+        let _lock = self.acquire_ledger_lock()?;
         let mut ledger = self.load_ledger()?;
         let Some(current) = ledger
             .operations
@@ -1482,6 +1752,7 @@ impl AuthorizationStore {
                 "motivo".to_string(),
             ));
         }
+        let _lock = self.acquire_ledger_lock()?;
         let mut ledger = self.load_ledger()?;
         let Some(current) = ledger
             .operations
@@ -1657,6 +1928,7 @@ impl AuthorizationStore {
     /// only as an `opaque:<8 hex>` fingerprint and free cancellation
     /// reasons are not included (see header).
     pub fn public_report(&self) -> Result<PublicReport, AuthorizationError> {
+        let _lock = self.acquire_ledger_lock()?;
         let ledger = self.load_ledger()?;
         let committed = ledger.committed_amount();
         Ok(PublicReport {
