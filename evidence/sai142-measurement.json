@@ -1,0 +1,271 @@
+{
+  "cold_first_sweep_ms": 20.545709,
+  "drawing_frames": 60,
+  "freeze_e2e_generate_ms_median": 6379.019702,
+  "freeze_e2e_generate_ms_rounds": [
+    6299.758604,
+    6372.993626,
+    6425.324244,
+    6379.019702,
+    6385.611207
+  ],
+  "freeze_e2e_passed_per_round": [
+    true,
+    true,
+    true,
+    true,
+    true
+  ],
+  "invalid_and_cancellation": {
+    "budget_range_code": "operation_budget_exceeded",
+    "budget_range_ms": 0.017121,
+    "cancelled_range_code": "operation_cancelled",
+    "cancelled_range_ms": 0.021311999999999998,
+    "cancelled_resolve_code": "operation_cancelled",
+    "cancelled_resolve_ms": 0.126771,
+    "invalid_fallback_equal": true,
+    "invalid_validate_code": "invalid_clip",
+    "invalid_validate_ms": 0.06696300000000001
+  },
+  "resolution": "576x324",
+  "rounds": 5,
+  "sampling_frames": 240,
+  "scenarios": [
+    {
+      "assembly_validate_ms": 0.065553,
+      "clip_keys": 0,
+      "drawing_checked_frames": 60,
+      "drawing_frames": 60,
+      "drawing_prepared_ms_median": 4294.103992,
+      "drawing_prepared_ms_rounds": [
+        4302.257357,
+        4294.103992,
+        4312.962091,
+        4283.5937539999995,
+        4267.067751
+      ],
+      "drawing_stateless_ms_median": 4562.474916,
+      "drawing_stateless_ms_rounds": [
+        4560.91714,
+        4572.787816,
+        4562.474916,
+        4549.52175,
+        4578.792472
+      ],
+      "encoding_only_ms": 382.465593,
+      "fps": 30,
+      "pose_mismatches": 0,
+      "prepared_setup_ms": 0.000072,
+      "resolution": "576x324",
+      "sampling_frames": 240,
+      "sampling_prepared_ms_median": 5.767125,
+      "sampling_prepared_ms_rounds": [
+        5.767125,
+        5.770251,
+        5.76418,
+        5.7909,
+        5.755508000000001
+      ],
+      "sampling_stateless_ms_median": 5.814007,
+      "sampling_stateless_ms_rounds": [
+        5.907691,
+        5.80454,
+        5.828771,
+        5.814007,
+        5.807377
+      ],
+      "scenario": "static",
+      "validation_clip_validate_calls_per_sweep": 0,
+      "validation_only_ms": 0.0
+    },
+    {
+      "assembly_validate_ms": 0.027749000000000003,
+      "clip_keys": 0,
+      "drawing_checked_frames": 60,
+      "drawing_frames": 60,
+      "drawing_prepared_ms_median": 2060.01181,
+      "drawing_prepared_ms_rounds": [
+        2052.2979139999998,
+        2063.803682,
+        2061.7220610000004,
+        2047.5343220000002,
+        2060.01181
+      ],
+      "drawing_stateless_ms_median": 2162.6859729999996,
+      "drawing_stateless_ms_rounds": [
+        2139.6094200000002,
+        2164.426781,
+        2168.750422,
+        2158.7159960000004,
+        2162.6859729999996
+      ],
+      "encoding_only_ms": 396.08457000000004,
+      "fps": 24,
+      "pose_mismatches": 0,
+      "prepared_setup_ms": 0.000211,
+      "resolution": "576x324",
+      "sampling_frames": 240,
+      "sampling_prepared_ms_median": 0.422222,
+      "sampling_prepared_ms_rounds": [
+        0.42924,
+        0.42203,
+        0.421881,
+        0.42736199999999996,
+        0.422222
+      ],
+      "sampling_stateless_ms_median": 0.474865,
+      "sampling_stateless_ms_rounds": [
+        0.477248,
+        0.469352,
+        0.474865,
+        0.482502,
+        0.474802
+      ],
+      "scenario": "legacy",
+      "validation_clip_validate_calls_per_sweep": 0,
+      "validation_only_ms": 0.0
+    },
+    {
+      "assembly_validate_ms": 0.589168,
+      "clip_keys": 5,
+      "drawing_checked_frames": 60,
+      "drawing_frames": 60,
+      "drawing_prepared_ms_median": 6043.803978999999,
+      "drawing_prepared_ms_rounds": [
+        6046.177579,
+        6005.304371,
+        6043.803978999999,
+        6053.988603,
+        6030.0299319999995
+      ],
+      "drawing_stateless_ms_median": 6095.447693,
+      "drawing_stateless_ms_rounds": [
+        6104.010167,
+        6072.479829,
+        6108.29192,
+        6075.041202,
+        6095.447693
+      ],
+      "encoding_only_ms": 400.505178,
+      "fps": 30,
+      "pose_mismatches": 0,
+      "prepared_setup_ms": 0.00010400000000000001,
+      "resolution": "576x324",
+      "sampling_frames": 240,
+      "sampling_prepared_ms_median": 20.874865999999997,
+      "sampling_prepared_ms_rounds": [
+        21.05874,
+        20.818042,
+        20.8476,
+        20.874865999999997,
+        20.912053999999998
+      ],
+      "sampling_stateless_ms_median": 20.89911,
+      "sampling_stateless_ms_rounds": [
+        20.971069,
+        20.89911,
+        20.8821,
+        20.981142000000002,
+        20.898652
+      ],
+      "scenario": "walk",
+      "validation_clip_validate_calls_per_sweep": 480,
+      "validation_only_ms": 18.949332
+    },
+    {
+      "assembly_validate_ms": 0.316504,
+      "clip_keys": 5,
+      "drawing_checked_frames": 60,
+      "drawing_frames": 60,
+      "drawing_prepared_ms_median": 6006.076505,
+      "drawing_prepared_ms_rounds": [
+        6028.885977,
+        6015.191234999999,
+        6001.703883,
+        6005.344549,
+        6006.076505
+      ],
+      "drawing_stateless_ms_median": 6057.812938,
+      "drawing_stateless_ms_rounds": [
+        6081.791119,
+        6057.812938,
+        6061.869065,
+        6054.793425,
+        6046.877301
+      ],
+      "encoding_only_ms": 404.563897,
+      "fps": 30,
+      "pose_mismatches": 0,
+      "prepared_setup_ms": 0.000072,
+      "resolution": "576x324",
+      "sampling_frames": 60,
+      "sampling_prepared_ms_median": 5.113662,
+      "sampling_prepared_ms_rounds": [
+        5.166108,
+        5.113662,
+        5.027927,
+        5.0518849999999995,
+        5.152089
+      ],
+      "sampling_stateless_ms_median": 5.1102739999999995,
+      "sampling_stateless_ms_rounds": [
+        5.405217,
+        5.114918,
+        5.0770859999999995,
+        5.065684,
+        5.1102739999999995
+      ],
+      "scenario": "freeze",
+      "validation_clip_validate_calls_per_sweep": 120,
+      "validation_only_ms": 2.881745
+    },
+    {
+      "assembly_validate_ms": 5.908013,
+      "clip_keys": 256,
+      "drawing_checked_frames": 60,
+      "drawing_frames": 60,
+      "drawing_prepared_ms_median": 6098.649424,
+      "drawing_prepared_ms_rounds": [
+        6099.727916,
+        6082.957311,
+        6078.699289,
+        6109.304581,
+        6098.649424
+      ],
+      "drawing_stateless_ms_median": 6146.405879,
+      "drawing_stateless_ms_rounds": [
+        6175.532348,
+        6146.405879,
+        6146.024952000001,
+        6151.674999,
+        6146.18557
+      ],
+      "encoding_only_ms": 419.303866,
+      "fps": 30,
+      "pose_mismatches": 0,
+      "prepared_setup_ms": 0.000068,
+      "resolution": "576x324",
+      "sampling_frames": 240,
+      "sampling_prepared_ms_median": 448.901049,
+      "sampling_prepared_ms_rounds": [
+        448.901049,
+        450.22285899999997,
+        448.649146,
+        451.722605,
+        447.972347
+      ],
+      "sampling_stateless_ms_median": 448.66355200000004,
+      "sampling_stateless_ms_rounds": [
+        480.638472,
+        450.080722,
+        448.57878800000003,
+        448.66355200000004,
+        448.611128
+      ],
+      "scenario": "walk-amplified-256key",
+      "validation_clip_validate_calls_per_sweep": 480,
+      "validation_only_ms": 409.922515
+    }
+  ],
+  "tool": "sai142_measure"
+}
