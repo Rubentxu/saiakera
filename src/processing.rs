@@ -39,7 +39,12 @@
 //! in the plan, if any is missing, or if a reference is declared
 //! `Revealing` (style guardian). `Unclassified` references
 //! may leave marked in the report for
-//! review, as in SAI-029.
+//! review, as in SAI-029. The common ledger is the authority
+//! across execution directories (SAI-128): before any send the
+//! operation's ledger state is re-read, so a reservation another
+//! client already sent uncertain (or confirmed) is adopted here
+//! without touching the adapter — never a second send — and only
+//! explicit reconciliation resumes an uncertain operation.
 //!
 //! **Seam with `authorization`.** The public API of SAI-033 moves the
 //! ledger only through its concrete `FakeProvider`, and this
@@ -1819,7 +1824,17 @@ impl Processing {
         self.state.operation_id = Some(outcome.operation.operation_id.clone());
         self.state.reserved_amount = Some(outcome.operation.reserved_amount.clone());
         self.state.envelope = Some(self.envelope_from_plan(&outcome.operation.operation_id)?);
-        self.state.phase = PHASE_AUTHORIZED.to_string();
+        // SAI-128: an idempotent replay of an operation another
+        // client already sent leaves uncertain in the common
+        // ledger adopts that phase here instead of presenting a
+        // fresh authorization that could send a second time. A
+        // confirmed replay keeps PHASE_AUTHORIZED so send() can
+        // replay its known receipt without touching the adapter.
+        self.state.phase = if outcome.operation.state == OperationState::SentUncertain {
+            PHASE_SENT_UNCERTAIN.to_string()
+        } else {
+            PHASE_AUTHORIZED.to_string()
+        };
         self.state.stop_reason = None;
         self.persistir()?;
         Ok(self.report())
@@ -1862,13 +1877,37 @@ impl Processing {
             }
             _ => None,
         };
-        if let (Some(expected), Some(applied)) = (expected, applied)
-            && expected != applied
-        {
+        // SAI-128: the ledger's answer must agree in kind with
+        // the adapter's, not only in response id when both exist.
+        // An adapter confirmation over an operation the ledger
+        // already holds uncertain (a race the pre-send re-read
+        // cannot see) is a mismatch, never a silent success.
+        let mismatch = match (adapter_outcome, &outcome) {
+            (
+                TransportSendOutcome::Confirmed(_),
+                SendOutcome::Confirmed(_) | SendOutcome::AlreadyConfirmed(_),
+            ) => expected != applied,
+            (TransportSendOutcome::Confirmed(_), _) => true,
+            (
+                TransportSendOutcome::TimeoutAfterAcceptance { .. }
+                | TransportSendOutcome::Pending { .. },
+                SendOutcome::Uncertain(_),
+            ) => false,
+            (
+                TransportSendOutcome::TimeoutAfterAcceptance { .. }
+                | TransportSendOutcome::Pending { .. },
+                _,
+            ) => true,
+            (TransportSendOutcome::RejectedEarly, SendOutcome::RejectedBeforeAcceptance(_)) => {
+                false
+            }
+            (TransportSendOutcome::RejectedEarly, _) => true,
+        };
+        if mismatch {
             return Err(ProcessingError::new(
                 RESPONSE_MISMATCH,
                 format!(
-                    "The adapter answered \"{expected}\" and the ledger applied \"{applied}\": two different responses are not linked"
+                    "The adapter answered {expected:?} and the ledger outcome does not link it ({applied:?} applied): two different outcomes are not linked"
                 ),
             ));
         }
@@ -1918,6 +1957,70 @@ impl Processing {
                 "sin_credenciales_declaradas".to_string(),
             );
         }
+        // SAI-128: the common ledger (re-read under its lock, as
+        // SAI-117 serializes it) is the authority across
+        // execution directories. This client's local phase only
+        // proves what this directory did; another client may
+        // already have sent this exact operation. An uncertain
+        // operation is adopted as uncertain here (persisted, so
+        // the report and the ledger agree) and denied without
+        // touching the adapter; a confirmed one replays its
+        // known receipt the same way. Only a Reserved operation
+        // may reach the adapter.
+        let ledger_operation = store
+            .current_state()
+            .map_err(|e| ProcessingError::new(e.code, e.message))?
+            .operations
+            .into_iter()
+            .find(|op| op.operation_id == operation_id);
+        match ledger_operation {
+            None => {
+                return Err(ProcessingError::with_path(
+                    crate::authorization::OPERATION_NOT_FOUND,
+                    format!(
+                        "Operation \"{operation_id}\" does not exist in the common ledger: nothing is sent"
+                    ),
+                    "operacion_id".to_string(),
+                ));
+            }
+            Some(op) => match op.state {
+                OperationState::SentUncertain => {
+                    self.state.phase = PHASE_SENT_UNCERTAIN.to_string();
+                    self.state.stop_reason = None;
+                    if let Some(applied) = &op.applied_response {
+                        self.state.response_id = Some(applied.response_id.clone());
+                    }
+                    self.persistir()?;
+                    return Err(ProcessingError::new(
+                        RESEND_DENIED,
+                        format!(
+                            "Operation \"{operation_id}\" was already sent by another execution and the common ledger holds it uncertain: reconcile it explicitly, never send it again"
+                        ),
+                    ));
+                }
+                OperationState::Confirmed => {
+                    if let Some(applied) = &op.applied_response {
+                        self.state.response_id = Some(applied.response_id.clone());
+                    }
+                    self.state.phase = PHASE_SENT_CONFIRMED.to_string();
+                    self.state.stop_reason = None;
+                    self.persistir()?;
+                    return Ok(self.report());
+                }
+                OperationState::RejectedByProvider
+                | OperationState::Cancelled
+                | OperationState::Invalidated => {
+                    return Err(ProcessingError::new(
+                        crate::authorization::STATE_NOT_SENDABLE,
+                        format!(
+                            "Operation \"{operation_id}\" is \"{}\" in the common ledger and cannot be sent",
+                            op.state.name()
+                        ),
+                    ));
+                }
+                OperationState::Reserved => {}
+            },
+        }
         if !inputs.send_permission || !inputs.validity.contains(&inputs.date) {
             let mut falso = FakeProvider::new();
             let denegacion = store.send(&inputs.client_id, &operation_id, &inputs.date, &mut falso);
@@ -1964,12 +2067,23 @@ impl Processing {
         // persisted state with provider/response rules over the
         // error, and no path resends silently.
         let aplicado = self.apply_in_ledger(store, &client_id, &date, &operation_id, &outcome);
-        self.state.phase = match &outcome {
-            TransportSendOutcome::Confirmed(_) => PHASE_SENT_CONFIRMED.to_string(),
-            TransportSendOutcome::TimeoutAfterAcceptance { .. } => PHASE_SENT_UNCERTAIN.to_string(),
-            TransportSendOutcome::Pending { .. } => PHASE_SENT_PENDING.to_string(),
-            TransportSendOutcome::RejectedEarly => PHASE_SENT_REJECTED_EARLY.to_string(),
-        };
+        // SAI-128: an accepted send whose translation the ledger
+        // did not link (a race past the pre-send re-read) is
+        // persisted as uncertain, never as the success the
+        // adapter claimed: run and ledger must agree.
+        self.state.phase =
+            if aplicado.is_err() && !matches!(outcome, TransportSendOutcome::RejectedEarly) {
+                PHASE_SENT_UNCERTAIN.to_string()
+            } else {
+                match &outcome {
+                    TransportSendOutcome::Confirmed(_) => PHASE_SENT_CONFIRMED.to_string(),
+                    TransportSendOutcome::TimeoutAfterAcceptance { .. } => {
+                        PHASE_SENT_UNCERTAIN.to_string()
+                    }
+                    TransportSendOutcome::Pending { .. } => PHASE_SENT_PENDING.to_string(),
+                    TransportSendOutcome::RejectedEarly => PHASE_SENT_REJECTED_EARLY.to_string(),
+                }
+            };
         self.state.stop_reason = None;
         self.persistir()?;
         aplicado?;

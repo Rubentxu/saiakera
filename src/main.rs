@@ -2032,11 +2032,14 @@ fn programmed_processing_provider(
     match name {
         "ok" => Ok(processing::ProgrammedTransportResponse::ImmediateSuccess),
         "timeout" => Ok(processing::ProgrammedTransportResponse::TimeoutAfterAcceptance),
-        "rechazo" => Ok(processing::ProgrammedTransportResponse::PriorRejection),
-        "pendiente" => Ok(processing::ProgrammedTransportResponse::Pending {
+        "rechazo" | "rejected" => Ok(processing::ProgrammedTransportResponse::PriorRejection),
+        "pendiente" | "pending" => Ok(processing::ProgrammedTransportResponse::Pending {
             queries_until_ready: 2,
         }),
-        other => match other.strip_prefix("pendiente:") {
+        other => match other
+            .strip_prefix("pendiente:")
+            .or_else(|| other.strip_prefix("pending:"))
+        {
             Some(n) => n
                 .parse::<u32>()
                 .map(
@@ -2048,7 +2051,7 @@ fn programmed_processing_provider(
                     format!("--proveedor={other} no vale: N debe ser un entero de consultas").into()
                 }),
             None => Err(format!(
-                "--proveedor={other} no vale: usa ok, timeout, rechazo o pendiente[:N]"
+                "--proveedor={other} no vale: usa ok, timeout, rechazo|rejected o pendiente|pending[:N]"
             )
             .into()),
         },
@@ -3620,7 +3623,7 @@ received imports the guide into the local store (SAI-034) and publishes the JSON
 budget evaluates a budget offer against a request locally (SAI-032) and publishes the JSON report to stdout (0 success, including insufficient verdicts as result; 1 incorrect usage or invalid input). With --simulated|--simulada it evaluates a request against a simulated offer. --date (default: today's UTC date) is the only date injected. Legacy spelling: presupuesto.
 assembly substitutes a shot of an assembly and exports honestly (SAI-035) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid declaration or broken contract —with their stable codes in the error JSON—). build DECLARATION.json MANIFEST.json measures each declared source (decoding) and publishes the initial versioned manifest (saiakera.montaje.v1) to a new destination. substitute MANIFEST.json SHOT SOURCE.json NEW.json [--kind=local|guide|received [--identity=ID] | --kind=local|guia|recibida] [--normalize=resample_rate,scale_crop_geometry,adjust_duration --declared-by=WHO --reason=TEXT | --normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=QUIEN --motivo=TEXTO] publishes a new manifest version pointing SHOT at the approved source (with a received take, the record rules: identity, directory and hash are verified by measuring): with no incompatibilities the source enters as is; with a rate, geometry or duration incompatibility it requires the declared normalization decision covering each one, with numbers. revert MANIFEST.json NEW.json publishes a new version restoring the previous manifest's sources, verifying its hash and touching nothing. junctions MANIFEST.json EXPORTED.mp4 SHOT reviews both cuts of SHOT comparing neighboring frames with received's method. export MANIFEST.json DEST.mp4 exports to a new MP4, reusing the stream when the source is already compatible (rate, geometry, duration and H.264 codec) and re-encoding when there is registered normalization or the codec is not copyable, with the reason in the per-segment report (saiakera.montaje-export.v1) published next to the video (<dest>.montaje-export.json); the sidecar track, if the assembly declares one, is copied as <dest>.sound.wav with its onsets verified at their exact samples, never muxed into the MP4. No destination is ever overwritten and no source is opened for writing. Legacy spellings: montaje, sustituir|substitute, revertir|revert, uniones|junctions, exportar|export, --normalizar|--normalize with values remuestrear_tasa|resample_rate, escalar_recortar_geometria|scale_crop_geometry, ajustar_duracion|adjust_duration.
 authorization manages a local spending authorization (SAI-033) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid input or rejected operation —with its stable code in the error JSON—). open DIR --limit=AMOUNT:UNIT creates the store and declares the initial limit (for example 20:credits); the directory is only created new. authorize DIR INTENTION.json registers a spending intention with its typed amount and destination account, leaving it pending. send DIR OPERATION [--provider=ok|timeout|rejected] simulates the provider response (ok|timeout|rejected; legacy: rechazo) and records it; with no --provider the simulated response is timeout (no sending, no real provider), and an operation already answered is not sent again. reconcile DIR OPERATION [--response=ID] contrasts the stored provider response with the one reported (default: the same): confirmed|rejected (legacy: confirmada|rechazada) updates the state, and a mismatch stays pending with a discrepancy record. cancel DIR OPERATION --reason=CODE records a cancellation with reason (legacy: --motivo=CODIGO). state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID] publishes the store's current state: ledger with committed and pending amounts, operations with dates, and declared limit and validity. Amounts are exact integers with declared unit, never floats converted in silence. Legacy spellings: autorizacion, abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state, --tope|--limit, --proveedor|--provider, --resultado|--result, --respuesta|--response, --cliente|--client, --fecha|--date.
-processing executes a declared processing (SAI-036) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid declaration or broken contract —with their stable codes in the error JSON—). execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4 [--provider=ok|timeout|rejected|pending[:N]] [--reconcile] [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] is the only operation that closes a sending: it requests authorization over the declared catalog and request, sends with the programmed provider response (ok|timeout|rejected|pending[:N]; legacy: rechazo|pendiente[:N]; default pending:1: no sending, no real provider), reconciles when --reconcile|--conciliar is declared (default: no reconcile, and the pending operation stays declared in the ledger) and, only with a confirmed payment and a registered license/permission, copies the material to the result destination with its hash verified. Without authorization, license or result --result|--resultado, nothing is sent and the result file is not created. state PROCESSING_DIR publishes the processing's current state: ledger, operations and payments (credits_in_cents, no floats), materials with provenance and license and the declared permission. --limit|--tope and --date|--fecha are the authorized limit and the only date injected (default: today's UTC today). Legacy spellings: tramite, ejecutar|execute, estado|state, --proveedor|--provider, --conciliar|--reconcile, --resultado|--result.
+processing executes a declared processing (SAI-036) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid declaration or broken contract —with their stable codes in the error JSON—). execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4 [--provider=ok|timeout|rejected|pending[:N]] [--reconcile] [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] is the only operation that closes a sending: it requests authorization over the declared catalog and request, sends with the programmed provider response (ok|timeout|rejected|pending[:N]; legacy: rechazo|pendiente[:N]; bare pending|pendiente means 2 queries; default pending:1; no real provider), reconciles when --reconcile|--conciliar is declared (default: no reconcile, and the pending operation stays declared in the ledger), and a retry of the same intent from another directory never sends again while the common ledger holds the operation uncertain or confirmed: it reports that same state until explicit reconciliation (SAI-128) and, only with a confirmed payment and a registered license/permission, copies the material to the result destination with its hash verified. Without authorization, license or result --result|--resultado, nothing is sent and the result file is not created. state PROCESSING_DIR publishes the processing's current state: ledger, operations and payments (credits_in_cents, no floats), materials with provenance and license and the declared permission. --limit|--tope and --date|--fecha are the authorized limit and the only date injected (default: today's UTC today). Legacy spellings: tramite, ejecutar|execute, estado|state, --proveedor|--provider, --conciliar|--reconcile, --resultado|--result.
 environment replaces the environment keeping the interior (SAI-030) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid declaration or broken contract —with their stable codes in the error JSON—). compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] composes locally keeping the source's opaque interior (gray >=128) over a new background: the declaration fixes source (with provenance and optional license), mask, background, output rate and, when rates differ, the explicit temporal correspondence table (who declares it and why); without that table a different rate is rejected naming each rate, and a mask of another duration, geometry or shifted in time is rejected naming the measured values. It publishes the composite losslessly (libx264rgb, qp 0) and its sidecar report <dest>.entorno.json citing provenance, license, applied correspondence and region verification (exact interior before compression and after decoding, exterior faithful to the background), classified composicion_local_interna: the interior is exact by construction and the source, mask and background are never opened for writing nor changed. export REPORT.json DEST.mp4 reads a composition's sidecar report and, only if the registered license authorizes external use, copies the verified composite to a new destination citing provenance and license in its <dest>.entorno-export.json report; without authorization it creates neither the clip nor its report. Video-only scope: the mask is provided by the operator (gray ≥128 is kept interior), with no automatic segmentation nor biometrics, and no audio track is read nor kept (NOT_RUN audio). No source is opened for writing and no destination is overwritten. Legacy spellings: entorno, componer|compose, exportar|export.
 version [--json] | --version prints the package version and build revision (saiakera.version.v1 with --json; one plain line otherwise; the revision is the git HEAD captured at build time, or unknown when built without a checkout). capabilities [--json] lists every dispatchable CLI command -- canonical English name, legacy Spanish aliases and suboperations -- derived from the shared command registry (saiakera.discovery in the library), plus the MCP tools only when built with --features mcp (saiakera.capabilities.v1); no separate catalog is maintained. capabilities also publishes the cinematic operations registry and the shared limits object (SAI-064), the same limits saiakera_discover publishes over MCP; doctor's mcp_configuration check derives from the same registry and fails only if it stops matching. doctor [--json] runs read-only checks with stable codes -- binary_version (required), ffmpeg, ffprobe, mcp_configuration and disk_space, each pass|warn|fail with a required flag -- probes PATH with -version and df, and writes nothing; ffmpeg/ffprobe are optional for most commands, so their absence is warn (required: false), never a report failure. Findings are data: an emitted doctor report is exit 0 even with warn/fail checks; usage errors are exit 1 with the structured {code, message, path} error on stderr.
 init --template puerto [DIR] creates a usable project in a NEW directory (default ./puerto) from the puerto example embedded in the binary, so no source checkout is needed: puerto.json, the near.json patch example, a README quickstart and the .saiakera-complete marker written last (saiakera.init.v1). demo [DIR] runs the embedded Puerto and two-view examples into a NEW output directory (default ./saiakera-demo) and nothing outside it: the three inputs, the measured puerto-inspect.json / puerto-plan.json / two-views-film.json reports, demo-report.json (saiakera.demo.v1), a README and the marker; the guide video (guide.mp4 + manifest, the base shot as written) is encoded only when ffmpeg is found on PATH, otherwise the step is declared not_run with reason ffmpeg_not_found_on_path and no video is faked. An existing destination is rejected untouched (destination_exists); both commands publish through the atomic directory claim, so a handled error — cancellation or budget exhaustion included — rolls the whole directory back and certifies nothing. Emitted init/demo reports are exit 0, findings included as data; usage, input and destination errors are exit 1 with the structured {code, message, path} error on stderr.
@@ -3727,7 +3730,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 ("--vista", "blue-night", "noche-azul"),
                 ("--proveedor", "pending", "pendiente"),
             ];
-            value_aliases
+            let normalized = value_aliases
                 .iter()
                 .fold(normalized, |acc, (flag, en, es)| {
                     if acc == format!("{flag}={en}") {
@@ -3735,7 +3738,14 @@ fn run() -> Result<bool, Box<dyn Error>> {
                     } else {
                         acc
                     }
-                })
+                });
+            // SAI-128: the exact-match aliases above cannot carry
+            // a numeric suffix, so `--provider=pending:N` (the
+            // spelling help documents) is translated by prefix.
+            match normalized.strip_prefix("--proveedor=pending:") {
+                Some(n) => format!("--proveedor=pendiente:{n}"),
+                None => normalized,
+            }
         })
         .collect();
     let raw_command = args.first().map_or("help", String::as_str);
@@ -4489,8 +4499,11 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 let date = flags.date.clone().unwrap_or_else(today_utc_yyyy_mm_dd);
                 let entradas = processing_inputs(declaration, &base, &date);
                 let mut simulador = processing::TransportSimulator::new();
+                // SAI-128: the documented default is pending:1
+                // (help, both languages); bare pending|pendiente
+                // means 2 queries in programmed_processing_provider.
                 simulador.schedule(programmed_processing_provider(
-                    flags.provider.as_deref().unwrap_or("ok"),
+                    flags.provider.as_deref().unwrap_or("pendiente:1"),
                 )?);
                 simulador.next_send_result(result.clone());
                 let mut tramite = processing::Processing::new(Path::new(&pos[1]), entradas)?;
@@ -7959,8 +7972,27 @@ mod tramite_wiring_tests {
                 queries_until_ready: 5
             }
         );
+        // SAI-128: the English spellings help documents program
+        // exactly like their legacy counterparts.
+        assert_eq!(
+            super::programmed_processing_provider("rejected").unwrap(),
+            ProgrammedTransportResponse::PriorRejection
+        );
+        assert_eq!(
+            super::programmed_processing_provider("pending").unwrap(),
+            ProgrammedTransportResponse::Pending {
+                queries_until_ready: 2
+            }
+        );
+        assert_eq!(
+            super::programmed_processing_provider("pending:5").unwrap(),
+            ProgrammedTransportResponse::Pending {
+                queries_until_ready: 5
+            }
+        );
         assert!(super::programmed_processing_provider("inventado").is_err());
         assert!(super::programmed_processing_provider("pendiente:x").is_err());
+        assert!(super::programmed_processing_provider("pending:x").is_err());
     }
 
     #[test]
