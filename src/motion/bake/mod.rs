@@ -43,9 +43,16 @@
 //!   it. The full film/document revision is recorded in the
 //!   header as provenance (`source_revision`) and is
 //!   deliberately **excluded** from the input digest (it
-//!   names cameras too); callers that need a finer physical
-//!   revision pass it as `source_revision` and rely on the
-//!   digest for reuse decisions.
+//!   names cameras too), while the content seal covers the
+//!   whole header, so changing only `source_revision`
+//!   rotates the content digest and the serialized length
+//!   but never the input digest or the store key: a
+//!   re-bake under a new source revision still hits the
+//!   stored track, which keeps its original revision and
+//!   seal. Callers that need a finer physical revision
+//!   must change the physical inputs themselves (which
+//!   rotate the input digest); `source_revision` alone
+//!   never invalidates reuse.
 //! - The **content digest** covers the header (minus
 //!   itself) and every sample. Loading or validating a
 //!   track recomputes it: a tampered, truncated or
@@ -119,8 +126,21 @@
 //! written or stored, exactly as a consumer loading it
 //! under the defaults would refuse it. Callers needing
 //! a different policy use the `*_with_limits` forms
-//! explicitly. Since SAI-109 [`MotionTrack`]'s fields
-//! are private and its only constructors are the
+//! explicitly. Since SAI-116 the store entry points
+//! count the incoming track's serialized bytes once,
+//! through a writer bounded at `max_track_bytes` over a
+//! discard sink (no second full buffer), and refuse
+//! over-budget tracks before the hit test, the
+//! resident-budget test and any eviction — on a hit
+//! exactly as on a miss — while `publish` enforces the
+//! same budget streaming into its temporary and
+//! `load` / `from_bytes` compare the buffered document
+//! length: one budget on every path, admitted at
+//! exactly `max_track_bytes` and refused one byte
+//! below it. The store's resident-byte budget (SAI-100)
+//! stays a second, independent bound applied afterwards.
+//! Since SAI-109 [`MotionTrack`]'s fields are private and
+//! its only constructors are the
 //! validating `sealed` and the `from_bytes` / `load`
 //! frontier, every in-memory track is valid by
 //! construction: publication and store insertion apply
@@ -609,7 +629,11 @@ pub struct BakeLimits {
     /// This is the linear memory bound of one track.
     pub max_sample_values: u64,
     /// Most serialized bytes accepted by
-    /// [`MotionTrack::from_bytes`] / [`MotionTrack::load`].
+    /// [`MotionTrack::from_bytes`] / [`MotionTrack::load`],
+    /// enforced streaming by
+    /// [`MotionTrack::publish_with_limits`] and by one
+    /// bounded count on
+    /// [`MotionTrackStore::insert_with_limits`] (SAI-116).
     pub max_track_bytes: usize,
 }
 
@@ -714,13 +738,42 @@ impl BakeLimits {
         }
         self.check_shape(steps, bodies, "track")
     }
+
+    /// Serialized-byte cap of the one resource policy
+    /// (SAI-116): counts the track's canonical JSON length
+    /// through a [`BoundedWriter`] capped at
+    /// `max_track_bytes` over a discard sink — one
+    /// formatting pass, no document-sized buffer, aborting
+    /// at the budget — and returns the exact length when
+    /// the track fits (`length <= max_track_bytes`), so
+    /// store insertion reuses it for the resident charge
+    /// instead of serializing a second time. Over-budget
+    /// is [`BAKE_LIMIT_EXCEEDED`], the same code ingress
+    /// reports; the resident-byte store budget is a
+    /// separate bound with its own code (SAI-100).
+    fn check_track_bytes(&self, track: &MotionTrack) -> Result<usize, BakeError> {
+        let (written, exceeded) = track.serialized_len_bounded(self.max_track_bytes);
+        if exceeded {
+            return Err(BakeError::at(
+                BAKE_LIMIT_EXCEEDED,
+                format!(
+                    "the serialized track exceeds max_track_bytes of {} bytes \
+                     (byte counting aborted at the budget; nothing was stored)",
+                    self.max_track_bytes
+                ),
+                "track.bytes",
+            ));
+        }
+        Ok(written)
+    }
 }
 
 /// The stamp every published track carries. `input_digest`
 /// is the reuse key (physical inputs only);
 /// `content_digest` seals header-plus-samples;
-/// `source_revision` is provenance and takes no part in
-/// either digest (see the module docs).
+/// `source_revision` is provenance: excluded from
+/// `input_digest`, included in the content seal (see the
+/// module docs).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrackHeader {
@@ -2311,6 +2364,23 @@ impl MotionTrack {
         counter.written()
     }
 
+    /// Bounded variant of [`MotionTrack::serialized_len`]
+    /// (SAI-116): counts through a [`BoundedWriter`] capped
+    /// at `budget` over a discard sink. Returns
+    /// `(written, exceeded)`: when the document fits,
+    /// `written` is the exact length and `exceeded` is
+    /// false; when it crosses the budget, counting aborts
+    /// at the budget (`written == budget`) and `exceeded`
+    /// is true — the true length is never materialized or
+    /// fully counted on the refusal path. The discard sink
+    /// never errors, so a writer error here can only be
+    /// the budget refusal.
+    fn serialized_len_bounded(&self, budget: usize) -> (usize, bool) {
+        let mut bounded = BoundedWriter::new(std::io::sink(), budget);
+        let _ = serde_json::to_writer(&mut bounded, self);
+        (bounded.written(), bounded.exceeded())
+    }
+
     /// Reads a track from bytes under `limits`: rejects
     /// oversized input before parsing
     /// ([`BAKE_LIMIT_EXCEEDED`]), unparseable or truncated
@@ -2707,15 +2777,25 @@ impl MotionTrackStore {
     /// lean), for short-numbered bodies the lean
     /// struct arrays dominate, and the maximum covers
     /// either at the cost of one serialization per
-    /// insertion attempt (validation already serializes
-    /// the track once for its content seal). The charge
-    /// bounds *retained* cost; the transient buffers of
-    /// validating and serializing the incoming track
-    /// itself are the caller's and are separately
+    /// insertion attempt: since SAI-116 insertion counts
+    /// the serialized bytes once, bounded at
+    /// `max_track_bytes`, and reuses that exact count
+    /// here instead of serializing a second time. The
+    /// charge bounds *retained* cost; the transient
+    /// buffers of validating and serializing the incoming
+    /// track itself are the caller's and are separately
     /// bounded at ingress by [`BakeLimits`].
     pub fn resident_charge(track: &MotionTrack) -> usize {
+        Self::charge_with_serialized(track, track.serialized_len())
+    }
+
+    /// [`MotionTrackStore::resident_charge`] with the
+    /// serialized length already counted (SAI-116): store
+    /// insertion reuses the bounded byte-count pass that
+    /// enforces `max_track_bytes`, so an admitted track is
+    /// serialized exactly once per insertion attempt.
+    fn charge_with_serialized(track: &MotionTrack, serialized: usize) -> usize {
         let lean = track.estimated_resident_bytes();
-        let serialized = track.serialized_len();
         let body = lean.max(serialized);
         let key_bytes = sat_mul(2, track.header.input_digest.len());
         sat_add(sat_add(body, key_bytes), STORE_BOOKKEEPING_OVERHEAD_BYTES)
@@ -2744,7 +2824,14 @@ impl MotionTrackStore {
     /// uses — so a track over the default caps is refused
     /// with [`BAKE_LIMIT_EXCEEDED`] before any hit, budget
     /// or eviction logic runs, and never causes an
-    /// eviction. Callers that need a different policy use
+    /// eviction. The serialized byte cap binds on a hit
+    /// exactly as on a miss (SAI-116): re-inserting an
+    /// already-stored digest under a policy whose
+    /// `max_track_bytes` is below the incoming track's
+    /// encoded length is refused with
+    /// [`BAKE_LIMIT_EXCEEDED`] and the stored entry is
+    /// preserved untouched. Callers that need a different
+    /// policy use
     /// [`MotionTrackStore::insert_with_limits`] explicitly
     /// (SAI-097); the store budget is a second, distinct
     /// bound applied after the ingress caps, so a track
@@ -2759,7 +2846,9 @@ impl MotionTrackStore {
 
     /// [`MotionTrackStore::insert`] under the consumer's
     /// limits (SAI-097): the track's step/body/sample
-    /// shape is checked against `limits` before the
+    /// shape is checked against `limits` and its
+    /// serialized byte length is counted once, bounded
+    /// at `max_track_bytes` (SAI-116), before the
     /// store's hit, budget and eviction logic run, so a
     /// track over this consumer's caps is never stored
     /// and never causes an eviction. A corrupt or
@@ -2802,6 +2891,22 @@ impl MotionTrackStore {
         // stays.
         limits.validate()?;
         limits.check_track_shape(&track)?;
+        // Serialized-byte cap (SAI-116), checked before
+        // the hit test exactly like the shape caps above:
+        // one bounded counting pass over a discard sink
+        // (no second full buffer), aborted at
+        // `max_track_bytes`. A hit under a tighter
+        // consumer policy is refused here and the stored
+        // entry — key, FIFO position and charge — is left
+        // untouched, as is every other entry: refusal
+        // precedes capacity, budget and eviction logic,
+        // so nothing is evicted for a track this consumer
+        // would refuse to load. The exact length of an
+        // admitted track is reused for the resident
+        // charge below (one serialization per insertion
+        // attempt, hit or miss; the hit path keeps the
+        // stored charge and discards the count).
+        let serialized = limits.check_track_bytes(&track)?;
         let key = track.header.input_digest.clone();
         if self.tracks.contains_key(&key) {
             return Ok(key);
@@ -2813,7 +2918,7 @@ impl MotionTrackStore {
                 "store",
             ));
         }
-        let charge = Self::resident_charge(&track);
+        let charge = Self::charge_with_serialized(&track, serialized);
         if charge > self.max_resident_bytes {
             return Err(BakeError::at(
                 TRACK_STORE_BYTE_BUDGET_EXCEEDED,

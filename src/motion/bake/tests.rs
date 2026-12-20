@@ -1073,6 +1073,80 @@ fn publish_and_store_apply_the_consumer_limits() {
         .insert_with_limits(track.clone(), &BakeLimits::default())
         .unwrap();
     assert_eq!(store.len(), 1);
+    // SAI-116 exact boundary (AC1): the same track's
+    // encoded length N is admitted at N and refused at
+    // N-1 by load, publish and store (miss here; the hit
+    // case is `store_track_byte_limit_refuses_hit_and_miss_
+    // preserving_state`). Resident capacity is ample
+    // throughout so only the byte cap can refuse, and
+    // every refusal preserves published artifacts (AC2).
+    let n = track.to_bytes().len();
+    let exact = BakeLimits {
+        max_track_bytes: n,
+        ..Default::default()
+    };
+    let one_short = BakeLimits {
+        max_track_bytes: n - 1,
+        ..Default::default()
+    };
+    // Load: bytes and file agree at the boundary.
+    assert_eq!(
+        MotionTrack::from_bytes(&track.to_bytes(), &exact).unwrap(),
+        track
+    );
+    assert_eq!(
+        MotionTrack::from_bytes(&track.to_bytes(), &one_short)
+            .unwrap_err()
+            .code,
+        BAKE_LIMIT_EXCEEDED
+    );
+    assert_eq!(MotionTrack::load(&dest, &exact).unwrap(), track);
+    let dest_bytes = std::fs::read(&dest).unwrap();
+    assert_eq!(
+        MotionTrack::load(&dest, &one_short).unwrap_err().code,
+        BAKE_LIMIT_EXCEEDED
+    );
+    assert_eq!(
+        std::fs::read(&dest).unwrap(),
+        dest_bytes,
+        "a refused load preserves the published artifact"
+    );
+    // Publish: fresh destination refused at N-1 (absent),
+    // admitted at N; over-limit retry on the occupied
+    // destination preserves it byte-identically.
+    let dest_exact = dir.join("exact.json");
+    assert_eq!(
+        track
+            .publish_with_limits(&dest_exact, &one_short)
+            .unwrap_err()
+            .code,
+        BAKE_LIMIT_EXCEEDED
+    );
+    assert!(!dest_exact.exists());
+    track.publish_with_limits(&dest_exact, &exact).unwrap();
+    assert_eq!(std::fs::read(&dest_exact).unwrap(), track.to_bytes());
+    assert_eq!(
+        track
+            .publish_with_limits(&dest_exact, &one_short)
+            .unwrap_err()
+            .code,
+        BAKE_LIMIT_EXCEEDED
+    );
+    assert_eq!(std::fs::read(&dest_exact).unwrap(), track.to_bytes());
+    // Store miss at N-1: refused into an empty store with
+    // resident headroom; at N admitted.
+    let mut miss_store = MotionTrackStore::new(4);
+    let err = miss_store
+        .insert_with_limits(track.clone(), &one_short)
+        .unwrap_err();
+    assert_eq!(err.code, BAKE_LIMIT_EXCEEDED, "{err}");
+    assert_eq!(err.path.as_deref(), Some("track.bytes"), "{err}");
+    assert!(miss_store.is_empty());
+    assert_eq!(miss_store.resident_bytes(), 0);
+    miss_store
+        .insert_with_limits(track.clone(), &exact)
+        .unwrap();
+    assert_eq!(miss_store.len(), 1);
     // SAI-109 rewrite: a resealed semantically invalid
     // track (bad quaternion norm, shape within the
     // defaults) can no longer exist as a `MotionTrack`
@@ -1092,6 +1166,108 @@ fn publish_and_store_apply_the_consumer_limits() {
         INVALID_TRACK
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_track_byte_limit_refuses_hit_and_miss_preserving_state() {
+    // SAI-116 AC1/AC2: the serialized byte cap binds on
+    // store hits exactly as on misses, checked before the
+    // hit, budget and eviction logic; a refusal preserves
+    // entries, FIFO order and resident charge, and the
+    // byte cap stays independent from the resident budget.
+    // Resident capacity is ample unless stated otherwise,
+    // so only the byte cap can refuse.
+    let a = directed_track(10);
+    let b = directed_track(11);
+    let c = directed_track(12);
+    let (key_a, key_b, key_c) = (
+        a.header().input_digest.clone(),
+        b.header().input_digest.clone(),
+        c.header().input_digest.clone(),
+    );
+    let exact_a = BakeLimits {
+        max_track_bytes: a.to_bytes().len(),
+        ..Default::default()
+    };
+    let short_a = BakeLimits {
+        max_track_bytes: a.to_bytes().len() - 1,
+        ..Default::default()
+    };
+    let short_c = BakeLimits {
+        max_track_bytes: c.to_bytes().len() - 1,
+        ..Default::default()
+    };
+    let mut store = MotionTrackStore::new(8);
+    store.insert(a.clone()).unwrap();
+    store.insert(b.clone()).unwrap();
+    let charge_ab = store.resident_bytes();
+    assert_eq!(charge_ab, charge(&a) + charge(&b));
+    // Hit admitted at exactly N: same key, no growth and
+    // no charge (ordinary insert() hits the same way).
+    assert_eq!(
+        store.insert_with_limits(a.clone(), &exact_a).unwrap(),
+        key_a
+    );
+    assert_eq!(store.insert(a.clone()).unwrap(), key_a);
+    assert_eq!(store.len(), 2);
+    assert_eq!(store.resident_bytes(), charge_ab);
+    assert_eq!(store.get_by_input(&key_a).unwrap(), &a);
+    // Hit refused at N-1: the stored entry, its charge and
+    // the other entry are preserved untouched.
+    let err = store.insert_with_limits(a.clone(), &short_a).unwrap_err();
+    assert_eq!(err.code, BAKE_LIMIT_EXCEEDED, "{err}");
+    assert_eq!(err.path.as_deref(), Some("track.bytes"), "{err}");
+    assert_eq!(store.len(), 2);
+    assert_eq!(store.resident_bytes(), charge_ab);
+    assert_eq!(store.get_by_input(&key_a).unwrap(), &a);
+    assert_eq!(store.get_by_input(&key_b).unwrap(), &b);
+    // Miss refused at its own N-1: nothing stored, nothing
+    // evicted, charge unchanged.
+    let err = store.insert_with_limits(c.clone(), &short_c).unwrap_err();
+    assert_eq!(err.code, BAKE_LIMIT_EXCEEDED, "{err}");
+    assert_eq!(err.path.as_deref(), Some("track.bytes"), "{err}");
+    assert_eq!(store.len(), 2);
+    assert_eq!(store.resident_bytes(), charge_ab);
+    assert!(store.get_by_input(&key_c).is_none());
+    // FIFO order survived both refusals: in a 3-slot store
+    // the refused hit on `a` does not refresh it, so
+    // admitting `c` and then `d` evicts `a` (still oldest)
+    // and keeps `b`, `c`, `d`.
+    let d = directed_track(13);
+    let key_d = d.header().input_digest.clone();
+    let mut fifo = MotionTrackStore::new(3);
+    fifo.insert(a.clone()).unwrap();
+    fifo.insert(b.clone()).unwrap();
+    assert!(fifo.insert_with_limits(a.clone(), &short_a).is_err());
+    assert!(fifo.insert_with_limits(c.clone(), &short_c).is_err());
+    assert_eq!(fifo.resident_bytes(), charge(&a) + charge(&b));
+    fifo.insert(c.clone()).unwrap();
+    fifo.insert(d.clone()).unwrap();
+    assert_eq!(fifo.len(), 3);
+    assert!(
+        fifo.get_by_input(&key_a).is_none(),
+        "a is still oldest after the refusals"
+    );
+    assert_eq!(fifo.get_by_input(&key_b).unwrap(), &b);
+    assert_eq!(fifo.get_by_input(&key_c).unwrap(), &c);
+    assert_eq!(fifo.get_by_input(&key_d).unwrap(), &d);
+    assert_eq!(fifo.resident_bytes(), charge(&b) + charge(&c) + charge(&d));
+    // Independence (AC2): the byte cap refuses even with
+    // an unlimited resident budget, and the resident
+    // budget still refuses — with its own distinct code —
+    // under a generous byte cap.
+    let mut huge_resident = MotionTrackStore::with_byte_budget(4, usize::MAX);
+    let err = huge_resident
+        .insert_with_limits(a.clone(), &short_a)
+        .unwrap_err();
+    assert_eq!(err.code, BAKE_LIMIT_EXCEEDED, "{err}");
+    assert!(huge_resident.is_empty());
+    let mut tiny_resident = MotionTrackStore::with_byte_budget(4, 1);
+    let err = tiny_resident
+        .insert_with_limits(a.clone(), &exact_a)
+        .unwrap_err();
+    assert_eq!(err.code, TRACK_STORE_BYTE_BUDGET_EXCEEDED, "{err}");
+    assert!(tiny_resident.is_empty());
 }
 
 #[test]
@@ -1345,6 +1521,21 @@ fn store_hit_returns_identical_track_camera_only_reinsert_is_hit() {
     assert_eq!(camera_key, first.header().input_digest);
     let camera_track = bake_directed(&camera_request, &BakeLimits::default()).unwrap();
     assert_ne!(camera_track.content_digest(), content_before);
+    // SAI-116 AC3: across a source-revision-only change the
+    // input key (and the physical rig digest behind it) is
+    // stable, while the content seal — which covers the
+    // whole header, source revision included — and with it
+    // the serialized length rotate. Only the input key is
+    // the reuse identity; `source_revision` never rotates it.
+    assert_eq!(
+        camera_track.header().rig_collider_digest,
+        first.header().rig_collider_digest
+    );
+    assert_ne!(
+        camera_track.to_bytes().len(),
+        first.to_bytes().len(),
+        "a longer source revision lengthens the sealed document"
+    );
     // Byte budget fits exactly one such track; the hit
     // must not grow, charge, evict or replace anything.
     let mut store = MotionTrackStore::with_byte_budget(4, resident_before);
