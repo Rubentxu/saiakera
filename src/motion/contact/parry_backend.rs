@@ -16,8 +16,8 @@
 //! refusal is [`UNSUPPORTED_QUERY`], never a guessed answer.
 
 use super::{
-    CONTACT_TOLERANCE, Collider, ColliderKind, ContactError, PairReport, UNSUPPORTED_QUERY,
-    direction_or_fallback, report, unit_or_none,
+    Collider, ColliderKind, ContactError, PairReport, UNSUPPORTED_QUERY, direction_or_fallback,
+    report, touching_band, unit_or_none,
 };
 use glam::{Mat3, Vec3};
 use parry3d::math::{Pose, Rot3, Vec3 as ParryVec3};
@@ -149,7 +149,7 @@ pub fn parry_pair_query(a: &Collider, b: &Collider) -> Result<PairReport, Contac
     let separated = distance(&pose_a, sa, &pose_b, sb)
         .map_err(unsupported_query("distance"))?
         .distance;
-    if separated > CONTACT_TOLERANCE {
+    if separated > touching_band(a, b) {
         return match closest_points(&pose_a, sa, &pose_b, sb, separated + 1.0)
             .map_err(unsupported_query("closest_points"))?
         {

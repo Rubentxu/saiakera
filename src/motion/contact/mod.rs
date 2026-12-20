@@ -77,8 +77,13 @@
 //! the report (tied minima and coincident centers keep the
 //! first-candidate normal instead). Touching is
 //! the band `|distance| <= `[`CONTACT_TOLERANCE`] meters
-//! (1e-6, f32 rounding at meter scale); scale comparisons
-//! use a 1e-6 relative tolerance. Degenerate directions
+//! (1e-6, f32 rounding at meter scale); for pairs whose
+//! characteristic size (the largest dimension of either
+//! collider) is below 1 m the band scales down in proportion
+//! (SAI-134), so uniform scaling preserves the reported
+//! state and relative depth; at or above 1 m it is exactly
+//! [`CONTACT_TOLERANCE`]. Scale comparisons use a 1e-6
+//! relative tolerance. Degenerate directions
 //! (coincident centers or segments) use a documented fixed
 //! fallback axis instead of a zero normal. Cost is bounded
 //! two ways: [`ContactOptions::max_pairs`] caps the pairs
@@ -119,7 +124,7 @@ use crate::modules::Resolved;
 use crate::modules::transforms::Affine3;
 use crate::operation::{OperationContext, OperationError};
 use crate::scene::Meter;
-use glam::{Mat3, Vec3};
+use glam::{DVec3, Mat3, Vec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -146,10 +151,14 @@ pub const PAIR_BUDGET_EXCEEDED: &str = "pair_budget_exceeded";
 /// example a backend dispatcher refusing a shape pairing).
 pub const UNSUPPORTED_QUERY: &str = "unsupported_query";
 
-/// Touching band, in meters: a pair whose signed distance is
-/// within this of zero is reported touching, not separated or
-/// penetrating. f32 rounding at meter scale is ~1e-7, so the
-/// band only absorbs representation noise.
+/// Touching band at meter scale, in meters: a pair whose
+/// characteristic size (see `touching_band`) is at least 1 m
+/// and whose signed distance is within this of zero is
+/// reported touching, not separated or penetrating. f32
+/// rounding at meter scale is ~1e-7, so the band only absorbs
+/// representation noise. Below 1 m characteristic size the
+/// band scales down proportionally (SAI-134), keeping the
+/// classification invariant under uniform scaling.
 pub const CONTACT_TOLERANCE: f32 = 1.0e-6;
 /// Relative tolerance of the uniform-scale checks, and
 /// absolute tolerance (unit-dot) of the rotation
@@ -641,14 +650,14 @@ fn decompose(affine: &Affine3) -> Result<(Mat3, Vec3), ContactError> {
 }
 
 /// Separation state of a queried pair, classified from the
-/// signed distance with [`CONTACT_TOLERANCE`] as the touching
-/// band.
+/// signed distance with the scale-aware touching band (see
+/// [`CONTACT_TOLERANCE`]) around zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PairState {
     /// Surfaces apart by more than the touching band.
     Separated,
-    /// Surfaces within [`CONTACT_TOLERANCE`] of zero distance.
+    /// Surfaces within the touching band of zero distance.
     Touching,
     /// Surfaces closer than minus the touching band: the
     /// negative distance is minus the penetration depth.
@@ -702,10 +711,46 @@ impl PairReport {
     }
 }
 
-fn classify(signed: f32) -> PairState {
-    if signed < -CONTACT_TOLERANCE {
+/// Largest dimension of a kind, in meters: the characteristic
+/// size the touching band scales with. A sphere uses its
+/// diameter, a capsule its segment length plus diameter, a
+/// box its longest side.
+fn characteristic_size(kind: &ColliderKind) -> f32 {
+    let size = match kind {
+        ColliderKind::Sphere { radius, .. } => 2.0 * radius.0,
+        ColliderKind::Capsule {
+            seg_a,
+            seg_b,
+            radius,
+        } => seg_a.distance(*seg_b) + 2.0 * radius.0,
+        ColliderKind::Box { half_extents, .. } => {
+            2.0 * half_extents.x.max(half_extents.y).max(half_extents.z)
+        }
+    };
+    if size.is_finite() && size > 0.0 {
+        size
+    } else {
+        0.0
+    }
+}
+
+/// Touching band for one pair: [`CONTACT_TOLERANCE`] scaled by
+/// the pair's characteristic size (the larger collider),
+/// capped at the meter-scale band itself (SAI-134). At or
+/// above 1 m characteristic size this is exactly
+/// [`CONTACT_TOLERANCE`], the pre-SAI-134 meter contract;
+/// below 1 m the band shrinks in proportion, so a uniformly
+/// scaled fixture keeps its state and relative depth instead
+/// of falling into the absolute band.
+fn touching_band(a: &Collider, b: &Collider) -> f32 {
+    let scale = characteristic_size(&a.kind).max(characteristic_size(&b.kind));
+    CONTACT_TOLERANCE * scale.min(1.0)
+}
+
+fn classify(signed: f32, band: f32) -> PairState {
+    if signed < -band {
         PairState::Penetrating
-    } else if signed > CONTACT_TOLERANCE {
+    } else if signed > band {
         PairState::Separated
     } else {
         PairState::Touching
@@ -723,7 +768,7 @@ fn report(
     PairReport {
         a: a.id.clone(),
         b: b.id.clone(),
-        state: classify(signed),
+        state: classify(signed, touching_band(a, b)),
         distance: Meter(signed),
         normal: normal.to_array(),
         point_a: point_a.to_array(),
@@ -783,30 +828,50 @@ fn direction_or_fallback(from: Vec3, to: Vec3, reference: Option<Vec3>) -> Vec3 
 /// (Ericson's robust formulation); degenerate segments
 /// degrade to point queries. Fixed clamp order keeps ties
 /// deterministic.
+///
+/// The arithmetic runs in `f64` over the exact `f32` inputs
+/// (SAI-134): the squared lengths `a`/`e` have units m^2 and
+/// the determinant `a*e - b*b` m^4, so the pre-fix shared
+/// absolute cutoff 1e-12 misjudged both at small scales —
+/// at millimetre scale the crossing fixture's determinant
+/// (~2e-13) fell under it while sin^2(angle) is 0.5, forcing
+/// the parallel fallback and reporting separated,
+/// order-dependent distances. Degeneracy is now exact (a
+/// segment is a point iff its squared length is zero, at any
+/// scale), and the parallel guard is relative:
+/// `denom <= 1e-12 * a * e`, i.e. sin^2(angle) <= 1e-12,
+/// which is dimensionless and scale-invariant. The `f64`
+/// evaluation also keeps that cancellation accurate for
+/// near-parallel segments, where `f32` would lose the
+/// determinant entirely.
 fn segment_closest(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3) {
+    let to_d = |v: Vec3| DVec3::new(f64::from(v.x), f64::from(v.y), f64::from(v.z));
+    let (p1, q1, p2, q2) = (to_d(p1), to_d(q1), to_d(p2), to_d(q2));
     let d1 = q1 - p1;
     let d2 = q2 - p2;
     let r = p1 - p2;
     let a = d1.length_squared();
     let e = d2.length_squared();
     let f = d2.dot(r);
-    const EPS: f32 = 1.0e-12;
+    /// Relative parallel threshold on `denom / (a * e)`, which
+    /// is sin^2 of the angle between the segments.
+    const PARALLEL_REL_EPS: f64 = 1.0e-12;
     let (mut s, t);
-    if a <= EPS && e <= EPS {
+    if a == 0.0 && e == 0.0 {
         s = 0.0;
         t = 0.0;
-    } else if a <= EPS {
+    } else if a == 0.0 {
         s = 0.0;
         t = (f / e).clamp(0.0, 1.0);
     } else {
         let c = d1.dot(r);
-        if e <= EPS {
+        if e == 0.0 {
             t = 0.0;
             s = (-c / a).clamp(0.0, 1.0);
         } else {
             let b = d1.dot(d2);
             let denom = a * e - b * b;
-            s = if denom > EPS {
+            s = if denom > PARALLEL_REL_EPS * a * e {
                 ((b * f - c * e) / denom).clamp(0.0, 1.0)
             } else {
                 0.0
@@ -815,7 +880,11 @@ fn segment_closest(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3) {
             s = ((b * t - c) / a).clamp(0.0, 1.0);
         }
     }
-    (p1 + d1 * s, p2 + d2 * t)
+    let to_f = |p: DVec3, d: DVec3, u: f64| {
+        let v = p + d * u;
+        Vec3::new(v.x as f32, v.y as f32, v.z as f32)
+    };
+    (to_f(p1, d1, s), to_f(p2, d2, t))
 }
 
 /// Farthest surface point of a round proxy (sphere or
@@ -1143,7 +1212,7 @@ fn box_box_pair(a: &Collider, b: &Collider) -> PairReport {
     let mut separated = false;
     for axis in &axes {
         let separation = interval_separation(&a.kind, &b.kind, *axis);
-        if separation < -CONTACT_TOLERANCE {
+        if separation < -touching_band(a, b) {
             separated = true;
         }
         if separation < min_separation {
@@ -1524,7 +1593,8 @@ pub struct GroundReport {
     /// Lowest point in world space, in meters.
     pub point: [f32; 3],
     /// Whether the collider penetrates the ground by more
-    /// than [`CONTACT_TOLERANCE`].
+    /// than the scale-aware touching band (see
+    /// [`CONTACT_TOLERANCE`]).
     pub penetrating: bool,
 }
 
@@ -1565,11 +1635,12 @@ pub fn ground_query(collider: &Collider, ground_y: Meter) -> Result<GroundReport
         }
     };
     let clearance = point.y - ground_y.0;
+    let band = CONTACT_TOLERANCE * characteristic_size(&collider.kind).min(1.0);
     Ok(GroundReport {
         collider: collider.id.clone(),
         clearance: Meter(clearance),
         point: point.to_array(),
-        penetrating: clearance < -CONTACT_TOLERANCE,
+        penetrating: clearance < -band,
     })
 }
 

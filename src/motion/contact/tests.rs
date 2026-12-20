@@ -131,6 +131,189 @@ fn capsule_capsule_skew_and_coincident() {
     assert_eq!(pair_query(&a, &twin), rep, "repeat must be identical");
 }
 
+/// SAI-134 fixture builder: the meter-scale 45-degree crossing
+/// capsules scaled uniformly by `k` (segment half-lengths
+/// 0.4 m and 0.3*sqrt(2) m, radius 0.1 m, core offset 0.1 m
+/// along Z, so the signed distance is exactly -0.1*k).
+fn crossing_capsules(k: f32) -> (Collider, Collider) {
+    (
+        capsule(
+            "a",
+            "A",
+            Vec3::new(-0.4 * k, 0.0, 0.0),
+            Vec3::new(0.4 * k, 0.0, 0.0),
+            0.1 * k,
+        ),
+        capsule(
+            "b",
+            "B",
+            Vec3::new(-0.3 * k, -0.3 * k, 0.1 * k),
+            Vec3::new(0.3 * k, 0.3 * k, 0.1 * k),
+            0.1 * k,
+        ),
+    )
+}
+
+/// Scale-aware tolerance for SAI-134 assertions: 1e-4 of the
+/// fixture scale `k` (the f32-relative accuracy of the exact
+/// kernels), never an absolute meter cutoff.
+fn scale_tol(k: f32) -> f32 {
+    k * 1.0e-4
+}
+
+/// SAI-134 AC1: the small 45-degree crossing fixture (radius
+/// 0.1 mm) penetrates by 0.1 mm in both argument orders, and
+/// the non-degenerate normal (+Z from A to B) reverses on
+/// swap. On the pre-fix kernels the absolute 1e-12 cutoff on
+/// the segment determinant (units m^4 here, ~2e-13) forced
+/// the parallel fallback and reported +0.0236 / +0.0345 mm
+/// separated, order-dependent.
+#[test]
+fn crossing_capsule_at_millimetre_scale_is_symmetric() {
+    let k = 1.0e-3;
+    let (a, b) = crossing_capsules(k);
+    let fwd = pair_query(&a, &b);
+    assert_eq!(fwd.state, PairState::Penetrating, "{fwd:?}");
+    close(fwd.distance.0, -0.1 * k, scale_tol(k));
+    close(fwd.penetration_depth().0, 0.1 * k, scale_tol(k));
+    close(vec3_of(fwd.normal).z, 1.0, 1e-4);
+
+    let rev = pair_query(&b, &a);
+    assert_eq!(rev.state, PairState::Penetrating, "{rev:?}");
+    close(rev.distance.0, fwd.distance.0, scale_tol(k));
+    close(rev.penetration_depth().0, 0.1 * k, scale_tol(k));
+    close(vec3_of(rev.normal).z, -1.0, 1e-4);
+    for i in 0..3 {
+        close(rev.normal[i], -fwd.normal[i], 1e-4);
+        close(rev.point_a[i], fwd.point_b[i], scale_tol(k));
+        close(rev.point_b[i], fwd.point_a[i], scale_tol(k));
+    }
+    assert_eq!(pair_query(&a, &b), fwd, "repeat must be identical");
+}
+
+/// SAI-134 AC2: uniform scaling preserves the sign and the
+/// relative depth (and the order symmetry) for crossing,
+/// parallel, point-degenerate and near-parallel capsule
+/// pairs, from nanometre to hectometre fixtures, plus the
+/// original SAI-122 contained box at millimetre scale.
+#[test]
+fn capsule_contact_scaling_preserves_sign_relative_depth_and_symmetry() {
+    // Crossing 45 degrees: signed distance -0.1*k, normal +Z.
+    for k in [1.0e-6f32, 1.0e-3, 1.0, 1.0e3] {
+        let (a, b) = crossing_capsules(k);
+        let fwd = pair_query(&a, &b);
+        let rev = pair_query(&b, &a);
+        assert_eq!(fwd.state, PairState::Penetrating, "k={k} {fwd:?}");
+        assert_eq!(rev.state, PairState::Penetrating, "k={k} {rev:?}");
+        close(fwd.distance.0, -0.1 * k, scale_tol(k));
+        close(rev.distance.0, fwd.distance.0, scale_tol(k));
+        close(vec3_of(fwd.normal).z, 1.0, 1e-4);
+        for i in 0..3 {
+            close(rev.normal[i], -fwd.normal[i], 1e-4);
+        }
+    }
+
+    // Exactly parallel segments: separated by 0.05*k along Z.
+    for k in [1.0e-3f32, 1.0, 1.0e3] {
+        let a = capsule(
+            "a",
+            "A",
+            Vec3::new(-0.5 * k, 0.0, 0.0),
+            Vec3::new(0.5 * k, 0.0, 0.0),
+            0.1 * k,
+        );
+        let b = capsule(
+            "b",
+            "B",
+            Vec3::new(-0.5 * k, 0.0, 0.25 * k),
+            Vec3::new(0.5 * k, 0.0, 0.25 * k),
+            0.1 * k,
+        );
+        let fwd = pair_query(&a, &b);
+        let rev = pair_query(&b, &a);
+        assert_eq!(fwd.state, PairState::Separated, "k={k} {fwd:?}");
+        assert_eq!(rev.state, PairState::Separated, "k={k} {rev:?}");
+        close(fwd.distance.0, 0.05 * k, scale_tol(k));
+        close(rev.distance.0, fwd.distance.0, scale_tol(k));
+        close(vec3_of(fwd.normal).z, 1.0, 1e-4);
+        close(vec3_of(rev.normal).z, -1.0, 1e-4);
+    }
+
+    // Point-degenerate capsule (a sphere core) against a
+    // capsule: core distance 0.05*k, signed -0.15*k, in both
+    // argument orders (the degenerate segment comes first in
+    // one order and second in the other).
+    for k in [1.0e-6f32, 1.0e-3, 1.0] {
+        let point = capsule("p", "A", Vec3::ZERO, Vec3::ZERO, 0.1 * k);
+        let seg = capsule(
+            "s",
+            "B",
+            Vec3::new(-0.4 * k, 0.0, 0.05 * k),
+            Vec3::new(0.4 * k, 0.0, 0.05 * k),
+            0.1 * k,
+        );
+        let fwd = pair_query(&point, &seg);
+        let rev = pair_query(&seg, &point);
+        assert_eq!(fwd.state, PairState::Penetrating, "k={k} {fwd:?}");
+        assert_eq!(rev.state, PairState::Penetrating, "k={k} {rev:?}");
+        close(fwd.distance.0, -0.15 * k, scale_tol(k));
+        close(rev.distance.0, fwd.distance.0, scale_tol(k));
+        close(vec3_of(fwd.normal).z, 1.0, 1e-4);
+        close(vec3_of(rev.normal).z, -1.0, 1e-4);
+    }
+
+    // Near-parallel crossing (0.001 rad): the unique closest
+    // pair sits at the crossing, core distance 0.1*k, signed
+    // -0.1*k with a +Z normal, symmetric under swap.
+    for k in [1.0e-3f32, 1.0] {
+        let theta = 0.001f32;
+        let dir = Vec3::new(theta.cos(), theta.sin(), 0.0);
+        let a = capsule(
+            "a",
+            "A",
+            Vec3::new(-0.5 * k, 0.0, 0.0),
+            Vec3::new(0.5 * k, 0.0, 0.0),
+            0.1 * k,
+        );
+        let b = capsule(
+            "b",
+            "B",
+            (-dir * 0.5 + Vec3::Z * 0.1) * k,
+            (dir * 0.5 + Vec3::Z * 0.1) * k,
+            0.1 * k,
+        );
+        let fwd = pair_query(&a, &b);
+        let rev = pair_query(&b, &a);
+        assert_eq!(fwd.state, PairState::Penetrating, "k={k} {fwd:?}");
+        assert_eq!(rev.state, PairState::Penetrating, "k={k} {rev:?}");
+        close(fwd.distance.0, -0.1 * k, scale_tol(k));
+        close(rev.distance.0, fwd.distance.0, scale_tol(k));
+        close(vec3_of(fwd.normal).z, 1.0, 1e-3);
+        close(vec3_of(rev.normal).z, -1.0, 1e-3);
+        for i in 0..3 {
+            close(rev.normal[i], -fwd.normal[i], 1e-3);
+        }
+    }
+
+    // The original SAI-122 contained box, scaled to
+    // millimetres: depth 0.00225 m along +X, mirrored on swap.
+    let k = 1.0e-3f32;
+    let big = cuboid("big", "A", Vec3::ZERO, Vec3::splat(2.0 * k));
+    let small = cuboid(
+        "small",
+        "B",
+        Vec3::new(0.25 * k, 0.0, 0.0),
+        Vec3::splat(0.5 * k),
+    );
+    let fwd = pair_query(&big, &small);
+    let rev = pair_query(&small, &big);
+    assert_eq!(fwd.state, PairState::Penetrating, "{fwd:?}");
+    close(fwd.penetration_depth().0, 2.25 * k, scale_tol(k));
+    close(rev.penetration_depth().0, 2.25 * k, scale_tol(k));
+    close(vec3_of(fwd.normal).x, 1.0, 1e-4);
+    close(vec3_of(rev.normal).x, -1.0, 1e-4);
+}
+
 /// AC2: box–sphere in all regimes, including a center inside
 /// the box exiting through the nearest face.
 #[test]
@@ -1052,6 +1235,36 @@ fn parry_normals_match_analytic_at_tangency_and_penetration() {
     close(swapped.distance.0, rep.distance.0, 1e-3);
     close(vec3_of(swapped.normal).length(), 1.0, 1e-6);
     assert_eq!(parry_pair_query(&sb, &sa).unwrap(), swapped);
+}
+
+/// SAI-134 AC3 (Parry): the targeted crossing geometry
+/// agrees between the analytic kernel and Parry at meter
+/// scale in both argument orders, within the documented
+/// 1e-3 m cross-backend tolerance. At millimetre scale
+/// Parry itself is unavailable for this penetrating pair
+/// (its internal absolute tolerances return no contact);
+/// that limitation is recorded by the second half of this
+/// test instead of silently guessed around.
+#[cfg(feature = "parry-backend")]
+#[test]
+fn parry_agrees_with_analytic_on_crossing_capsules() {
+    use crate::motion::contact::parry_backend::parry_pair_query;
+    let (a, b) = crossing_capsules(1.0);
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        let analytic = pair_query(x, y);
+        let parry = parry_pair_query(x, y).unwrap();
+        close(parry.distance.0, analytic.distance.0, 1e-3);
+        assert_eq!(parry.state, analytic.state, "{analytic:?} vs {parry:?}");
+        let (an, pn) = (vec3_of(analytic.normal), vec3_of(parry.normal));
+        for i in 0..3 {
+            close(pn[i], an[i], 1e-3);
+        }
+    }
+    let (a, b) = crossing_capsules(1.0e-3);
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        let err = parry_pair_query(x, y).unwrap_err();
+        assert_eq!(err.code, UNSUPPORTED_QUERY, "mm-scale Parry: {err}");
+    }
 }
 
 /// SAI-098 helper: `n` far-apart spheres sharing one actor
