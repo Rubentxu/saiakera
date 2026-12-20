@@ -50,7 +50,7 @@ manifest's shot-B `world_end` is the legacy identity end (120),
 not the mapped end (84); `frame` probes and the Director sheet
 apply the mapping correctly.
 
-## Package it, and meet an honest gap
+## Package it
 
 ```sh
 saiakera package docs/examples/action-cinema/articulated-motion/05-freeze-orbit/bullet-film.json A package-a-check
@@ -63,12 +63,15 @@ Expected: package A exit 0 and validate exit 0 with
 `valid: true`, `integrity_valid: true` (the committed copy is
 [package-a](package-a/package.json), validate output in
 [evidence/package-validate-a.json](evidence/package-validate-a.json)).
-Package B **generates** (exit 0; its keyframes are
-mapping-aware: frame 84 ↔ world 60), but validate exits 2 with
-`keyframe_out_of_range` on the critical/last keys — the
-validator's interval check is not mapping-aware for
-`time_mapping` shots. That is an engine gap observed here, not
-a pass: never report shot B's package as validated.
+Package B **generates and validates** (both exit 0; its
+keyframes are mapping-aware: frame 84 ↔ world 60). Since
+SAI-112 the manifest interval declares the shot's
+`time_mapping` and the validator recomputes keyframe world
+frames through it, instead of demanding the identity shift.
+A shot-B package written before that declaration existed
+carries no declared mapping and still validates exit 2 with
+`keyframe_out_of_range` — regenerate it; see
+[certification-sai112.md](../../../../certification-sai112.md).
 
 ## Director sheet
 
