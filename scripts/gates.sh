@@ -138,6 +138,17 @@
 #                                      change to the full lane set; any
 #                                      unknown path or scan failure
 #                                      stays conservative (full set).
+#                                      SAI-132: every inventory scan
+#                                      (diff, untracked ls-files, sort
+#                                      merge) must succeed outright; a
+#                                      failed or partial inventory is
+#                                      unknown with reason=
+#                                      untracked-scan-failed /
+#                                      inventory-merge-failed / diff-
+#                                      failed, never treated as empty.
+#                                      Only a scan that succeeds with
+#                                      zero untracked files counts as
+#                                      confirmed-empty (cheap path).
 #                                      Direct contracts gained lanes:
 #                                      academy-manual (embedded manual,
 #                                      academy::tests:: via lane direct),
@@ -953,8 +964,33 @@ impact_compute() {
         IMPACT_BASE=""
         return 0
     fi
-    git ls-files --others --exclude-standard >"$untracked_file" 2>/dev/null || : >"$untracked_file"
-    sort -u "$diff_file" "$untracked_file" >"$IMPACT_PATHS_FILE" 2>/dev/null || true
+    # SAI-132: a failed or partial inventory is unknown, never empty.
+    # Swallowing the untracked-scan or merge failure here used to
+    # shrink the inventory to the diff alone, so a README change
+    # beside an unscannable untracked Rust file routed docs-only
+    # (lanes=none) and executed nothing. Both scans must succeed
+    # outright; the merge lands through a staging file so partial
+    # sort output can never become the inventory either. Any
+    # failure returns the conservative unknown plan (full lane set
+    # incl. g2) with the reason in IMPACT_DETAIL. A scan that
+    # succeeds (even with zero untracked files) is confirmed-empty
+    # and keeps the cheap paths below.
+    if ! git ls-files --others --exclude-standard >"$untracked_file" 2>/dev/null; then
+        IMPACT_DETAIL="untracked-scan-failed"
+        IMPACT_BASE=""
+        return 0
+    fi
+    local merged_file="$TMP/impact-paths-merged.txt"
+    if ! sort -u "$diff_file" "$untracked_file" >"$merged_file" 2>/dev/null; then
+        IMPACT_DETAIL="inventory-merge-failed"
+        IMPACT_BASE=""
+        return 0
+    fi
+    if ! mv "$merged_file" "$IMPACT_PATHS_FILE"; then
+        IMPACT_DETAIL="inventory-merge-failed"
+        IMPACT_BASE=""
+        return 0
+    fi
     # SAI-118 composition: inert docs-only/packaging companions are
     # set aside (they never escalate a known change); the remaining
     # known classes compose by union, each lane once, under

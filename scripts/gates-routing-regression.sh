@@ -21,7 +21,12 @@
 #      docs-only/packaging companions never escalate a known change,
 #      direct contracts route (academy-manual, mcp-contract,
 #      combined-backend resting contact), and unknown/empty input
-#      stays conservative (full lane set).
+#      stays conservative (full lane set). SAI-132 adds: a failed
+#      untracked scan (hard failure or partial output) and a failed
+#      sort merge beside a README change route unknown with the
+#      failure reason and the full lane set, never docs-only; a
+#      scan that succeeds with zero untracked files keeps the cheap
+#      docs-only path (confirmed-empty, not unknown).
 #
 # Usage: bash scripts/gates-routing-regression.sh [path-to-gates.sh]
 # Exit: 0 when every assertion holds, 1 otherwise.
@@ -298,6 +303,67 @@ expect_contains "2.14 routing regression is certification" "$line" \
 line=$(impact_of)
 expect_contains "2.13 empty diff unknown" "$line" "class=unknown"
 expect_contains "2.13 empty diff no-changes" "$line" "reason=no-changes"
+
+echo "== SAI-132 part 2b: failed Git inventory never shrinks to docs-only"
+# Shims live under target/ (gitignored in the fixture) so they never
+# appear in the inventory they corrupt. The git shim is injected via
+# BASH_ENV (non-interactive bash sources it before gates.sh runs);
+# `command git` inside it bypasses the function and reaches the PATH.
+mkdir -p "$workdir/target/shims/badsort"
+printf '#!/usr/bin/env bash\nprintf "README.md\\n"\nexit 1\n' \
+    >"$workdir/target/shims/badsort/sort"
+chmod +x "$workdir/target/shims/badsort/sort"
+cat >"$workdir/target/shims/fail-lsfiles.sh" <<'EOF'
+git() {
+    if [ "${1:-} ${2:-}" = "ls-files --others" ]; then return 128; fi
+    command git "$@"
+}
+EOF
+cat >"$workdir/target/shims/partial-lsfiles.sh" <<'EOF'
+git() {
+    if [ "${1:-} ${2:-}" = "ls-files --others" ]; then printf 'README.md\n'; return 128; fi
+    command git "$@"
+}
+EOF
+impact_with_env() { # VAR=val... -> IMPACT-RESULT line (README change + untracked Rust file active)
+    (cd "$workdir" && env "$@" bash scripts/gates.sh impact --base HEAD 2>&1 \
+        | grep '^IMPACT-RESULT')
+}
+printf 'changed\n' >"$workdir/README.md"
+printf '// untracked\n' >"$workdir/src/unclassified.rs"
+
+line=$(impact_with_env BASH_ENV="$workdir/target/shims/fail-lsfiles.sh")
+expect_contains "2.15 failed untracked scan is unknown" "$line" "class=unknown"
+expect_contains "2.15 failed untracked scan reason" "$line" \
+    "reason=untracked-scan-failed"
+expect_contains "2.15 failed untracked scan full lanes" "$line" "lanes=g0,g2,"
+expect_not_contains "2.15 failed untracked scan never docs-only" "$line" \
+    "class=docs-only"
+
+line=$(impact_with_env BASH_ENV="$workdir/target/shims/partial-lsfiles.sh")
+expect_contains "2.16 partial untracked output is unknown" "$line" "class=unknown"
+expect_contains "2.16 partial untracked output reason" "$line" \
+    "reason=untracked-scan-failed"
+expect_contains "2.16 partial untracked output full lanes" "$line" "lanes=g0,g2,"
+expect_not_contains "2.16 partial untracked output never docs-only" "$line" \
+    "class=docs-only"
+
+line=$(impact_with_env PATH="$workdir/target/shims/badsort:$PATH")
+expect_contains "2.17 failed sort merge is unknown" "$line" "class=unknown"
+expect_contains "2.17 failed sort merge reason" "$line" \
+    "reason=inventory-merge-failed"
+expect_contains "2.17 failed sort merge full lanes" "$line" "lanes=g0,g2,"
+expect_not_contains "2.17 failed sort merge never docs-only" "$line" \
+    "class=docs-only"
+
+rm -f "$workdir/src/unclassified.rs"
+line=$(impact_of README.md)
+expect_contains "2.18 confirmed-empty scan keeps docs-only" "$line" \
+    "class=docs-only"
+expect_contains "2.18 confirmed docs-only reason" "$line" \
+    "reason=all-paths-docs-only"
+expect_contains "2.18 confirmed docs-only lanes none" "$line" "lanes=none"
+printf 'initial\n' >"$workdir/README.md"
 
 if [ "$failures" -ne 0 ]; then
     echo "GATES-ROUTING-REGRESSION result=FAIL failures=$failures" >&2
