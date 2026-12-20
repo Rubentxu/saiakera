@@ -50,7 +50,10 @@
 # filters, toolchain facts, the SAI-047 semantic-version constants, the
 # lockfile digest and per-file digests of every input path) matches the
 # stored record exactly. Only PASS is ever stored; FAIL/NOT_RUN always
-# re-execute. Any key component unavailable (no git, no toolchain, a
+# re-execute. SAI-113: a forced run with reuse off still computes its
+# key, so its FAIL deletes the stored PASS for that key (never stores
+# one); the embedded Academy manual (docs/MANUAL.es.md) is part of
+# every reusable lane's key. Any key component unavailable (no git, no toolchain, a
 # missing semantic constant, an unreadable input file) disables reuse
 # and the lane executes normally (fail-closed). Releases never reuse:
 # g1/g2/g3/all and the gpu-capability/gpu-render-parity/gpu-media
@@ -391,13 +394,16 @@ REUSE_MANIFEST_FILE=""
 REUSE_EXTRA=""
 # Input paths whose bytes can change a --lib lane outcome: the library
 # sources, every file the library embeds or tests read at runtime
-# (examples/*.json via include_str!, docs/examples/** embedded by
-# src/academy.rs, tests/fixtures embedded by src/budget.rs, fixtures/,
-# standard/), plus the manifests hashed separately in reuse_compute.
+# (examples/*.json via include_str!, docs/examples/** and
+# docs/MANUAL.es.md embedded by src/academy.rs, tests/fixtures embedded
+# by src/budget.rs, fixtures/, standard/), plus the manifests hashed
+# separately in reuse_compute. The manual is enumerated explicitly
+# (SAI-113): it lives outside docs/examples, so a manual-only change
+# used to leave the key unchanged and reuse a stale PASS.
 # tests/*.rs are absent: --lib does not compile them. g0 adds them
 # because clippy --all-targets and cargo fmt do cover them.
-REUSE_LIB_PATHS=(src examples fixtures docs/examples standard tests/fixtures)
-REUSE_G0_PATHS=(src tests examples fixtures docs/examples standard)
+REUSE_LIB_PATHS=(src examples fixtures docs/examples docs/MANUAL.es.md standard tests/fixtures)
+REUSE_G0_PATHS=(src tests examples fixtures docs/examples docs/MANUAL.es.md standard)
 
 reuse_mode() { # echoes on|off|invalid from SAIAKERA_GATE_REUSE (default on)
     case "${SAIAKERA_GATE_REUSE:-1}" in
@@ -409,8 +415,12 @@ reuse_mode() { # echoes on|off|invalid from SAIAKERA_GATE_REUSE (default on)
 
 # reuse_compute <lane> <profile> <cmd-string> <path-prefix...>
 # Builds the key manifest in $TMP and sets REUSE_KEY on success.
-# Returns 1 with REUSE_KEY empty (key unavailable: reuse disabled,
-# caller executes normally) when any component cannot be established.
+# Returns 1 (caller executes normally, never hits) when any component
+# cannot be established. SAI-113: when reuse is off the key is still
+# computed before returning 1, so a forced run that FAILs reaches
+# reuse_forget with a key and deletes the stored PASS for it; an
+# earlier success can then never be resurrected for the same key.
+# reuse_store separately refuses to store while reuse is off.
 reuse_compute() {
     local lane=$1 perfil=$2 cmd=$3
     shift 3
@@ -418,10 +428,6 @@ reuse_compute() {
     REUSE_MANIFEST_FILE=""
     local mode
     mode=$(reuse_mode)
-    if [ "$mode" != on ]; then
-        echo "REUSE-RESULT gate=$lane state=unavailable reason=reuse-$mode (SAIAKERA_GATE_REUSE=${SAIAKERA_GATE_REUSE:-1}; lane executes normally)"
-        return 1
-    fi
     local missing=""
     local tool
     for tool in git rustc cargo sha256sum; do
@@ -500,6 +506,10 @@ reuse_compute() {
         return 1
     fi
     REUSE_MANIFEST_FILE="$manifest"
+    if [ "$mode" != on ]; then
+        echo "REUSE-RESULT gate=$lane state=unavailable reason=reuse-$mode (SAIAKERA_GATE_REUSE=${SAIAKERA_GATE_REUSE:-1}; lane executes normally)"
+        return 1
+    fi
     return 0
 }
 
@@ -515,9 +525,12 @@ reuse_hit() {
 }
 
 # reuse_store <lane>: persist a PASS record (atomic rename) under the
-# target dir. No-op when no key was computed.
+# target dir. No-op when no key was computed or reuse is off (SAI-113:
+# a forced PASS must not create a record the operator opted out of;
+# only its FAIL invalidates).
 reuse_store() {
     local lane=$1
+    [ "$(reuse_mode)" = on ] || return 0
     [ -n "$REUSE_KEY" ] && [ -n "$REUSE_MANIFEST_FILE" ] && [ -f "$REUSE_MANIFEST_FILE" ] || return 0
     mkdir -p "$REUSE_DIR" || return 0
     local record="$REUSE_DIR/$lane-$REUSE_KEY.record"

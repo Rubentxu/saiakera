@@ -487,6 +487,10 @@ A reusable lane first computes a key manifest (under `target/.gates-tmp-*`,
 then hashed) and looks for `target/.gates-reuse/<lane>-<key>.record`
 containing exactly that key and `result=PASS`. Only `PASS` is ever
 stored (atomic rename); a `FAIL` deletes any record for the key.
+SAI-113: a forced run with reuse off still computes its key, so its
+`FAIL` deletes the stored `PASS` for that key (it never stores one);
+an earlier success can therefore never be resurrected for the same
+key, while records under different keys are untouched.
 `SAIAKERA_GATE_REUSE=0` (or any other value) disables reuse and the
 lane executes. Any unavailable component — no git revision, missing
 `git`/`rustc`/`cargo`/`sha256sum`, a missing SAI-047 semantic
@@ -525,8 +529,8 @@ Per-lane input enumeration (everything the outcome can depend on):
 
 | Lane | Key inputs beyond the common components | Reuse? |
 |---|---|---|
-| `g0` | `src tests examples fixtures docs/examples standard` (`tests/` because clippy `--all-targets` + fmt cover it); extras `rustfmt --version`, `cargo clippy --version`; cmd = fmt + clippy + pure-subset filters | yes, PASS only |
-| `lane default` | `src examples fixtures docs/examples standard tests/fixtures` (the `--lib` sources plus everything they embed/read: `examples/*.json` via `include_str!`, `docs/examples/**` embedded by `src/academy.rs`, `tests/fixtures` by `src/budget.rs`); cmd = pure-subset filters | yes, PASS only |
+| `g0` | `src tests examples fixtures docs/examples docs/MANUAL.es.md standard` (`tests/` because clippy `--all-targets` + fmt cover it; the manual is enumerated explicitly because `src/academy.rs` embeds it outside `docs/examples` — SAI-113); extras `rustfmt --version`, `cargo clippy --version`; cmd = fmt + clippy + pure-subset filters | yes, PASS only |
+| `lane default` | `src examples fixtures docs/examples docs/MANUAL.es.md standard tests/fixtures` (the `--lib` sources plus everything they embed/read: `examples/*.json` via `include_str!`, `docs/examples/**` and `docs/MANUAL.es.md` embedded by `src/academy.rs`, `tests/fixtures` by `src/budget.rs`); cmd = pure-subset filters | yes, PASS only |
 | `lane parry` | same paths as `default`; cmd carries `--features parry-backend` + run/marker filters; capability probe still runs before any hit, so a now-missing dependency reports `NOT_RUN` | yes, PASS only |
 | `lane rapier` | same paths as `default`; cmd carries `--features rapier-backend` + filters; probe first, as above | yes, PASS only |
 | `lane media` | same paths as `default` (the release binary embeds `docs/examples` and reads `examples/*.json`); extras = first lines of `ffmpeg -version` / `ffprobe -version` (attempted only when both exist, so missing tools still reach the `NOT_RUN` path with a different, never-stored key) | yes, PASS only |
