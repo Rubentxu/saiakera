@@ -41,6 +41,7 @@
 //! 40 + 160 (full pass) = 200, in the declared unit
 //! `creditos` (published unit value). They are test data, not conditions of any
 //! provider.
+use crate::calendar::is_valid_date;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -119,18 +120,6 @@ impl Serialize for BudgetError {
         }
         .serialize(serializer)
     }
-}
-
-/// ISO date `AAAA-MM-DD` valid in shape; lexicographic comparison
-/// of this format is chronological (as in `request`).
-fn valid_date(fecha: &str) -> bool {
-    let b = fecha.as_bytes();
-    b.len() == 10
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b.iter()
-            .enumerate()
-            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
 fn valid_identifier(id: &str) -> bool {
@@ -421,7 +410,7 @@ impl BudgetOffer {
             ("valid_from", &self.valid_from),
             ("valid_until", &self.valid_until),
         ] {
-            if !valid_date(value) {
+            if !is_valid_date(value) {
                 return Err(BudgetError::with_path(
                     INVALID_OFFER,
                     format!("Date {field} \"{value}\" is not in AAAA-MM-DD form"),
@@ -1169,7 +1158,7 @@ pub fn compare(
     request: &ComparisonRequest,
     evaluation_date: &str,
 ) -> Result<ComparisonReport, BudgetError> {
-    if !valid_date(evaluation_date) {
+    if !is_valid_date(evaluation_date) {
         return Err(BudgetError::with_path(
             INVALID_ARGUMENT,
             format!("Evaluation date \"{evaluation_date}\" is not in AAAA-MM-DD form"),
@@ -1305,4 +1294,92 @@ pub fn compare(
         limit_warning: limit_notice,
         local_alternative: alternative,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IMPOSSIBLE: [&str; 8] = [
+        "2026-02-31",
+        "2026-02-29", // 2026 is not a leap year
+        "2026-04-31",
+        "2026-00-01",
+        "2026-13-01",
+        "2026-01-00",
+        "2026-01-32",
+        "18/12/2026",
+    ];
+
+    fn base_request(offer: &BudgetOffer) -> ComparisonRequest {
+        ComparisonRequest {
+            job_id: offer.job_id.clone(),
+            sequence_id: "paso".to_string(),
+            shot_id: "S08".to_string(),
+            substitution_seconds: 3,
+            current_identity: offer.identity.clone(),
+            prior_spend: Amount {
+                amount_value: 40,
+                unit: "creditos".to_string(),
+            },
+            reserved: Amount {
+                amount_value: 0,
+                unit: "creditos".to_string(),
+            },
+            total_limit: None,
+            chosen_scenario: Scenario::FullPass,
+        }
+    }
+
+    /// SAI-126: the evaluation date follows the shared calendar rule
+    /// and keeps its `invalid_argument`/`fecha_evaluacion` contract.
+    #[test]
+    fn impossible_evaluation_dates_are_rejected() {
+        let offer = simulated_offer().unwrap();
+        for bad in IMPOSSIBLE {
+            let error = compare(&offer, &base_request(&offer), bad).unwrap_err();
+            assert_eq!(error.code, INVALID_ARGUMENT, "{bad}: {error}");
+            assert_eq!(error.path.as_deref(), Some("fecha_evaluacion"), "{bad}");
+        }
+    }
+
+    /// SAI-126: both offer validity endpoints follow the same rule
+    /// and keep their `invalid_oferta` code and field path.
+    #[test]
+    fn impossible_validity_endpoints_are_rejected() {
+        for bad in IMPOSSIBLE {
+            let mut offer = simulated_offer().unwrap();
+            offer.valid_from = bad.to_string();
+            let error = compare(&offer, &base_request(&offer), "2026-12-18").unwrap_err();
+            assert_eq!(error.code, INVALID_OFFER, "valid_from {bad}: {error}");
+            assert_eq!(
+                error.path.as_deref(),
+                Some("valid_from"),
+                "valid_from {bad}"
+            );
+
+            let mut offer = simulated_offer().unwrap();
+            offer.valid_until = bad.to_string();
+            let error = compare(&offer, &base_request(&offer), "2026-12-18").unwrap_err();
+            assert_eq!(error.code, INVALID_OFFER, "valid_until {bad}: {error}");
+            assert_eq!(
+                error.path.as_deref(),
+                Some("valid_until"),
+                "valid_until {bad}"
+            );
+        }
+    }
+
+    /// SAI-126: real dates stay accepted — the inclusive last day
+    /// evaluates a valid offer, and a leap day outside the window is
+    /// a comparable report with invalidation reasons, not an error.
+    #[test]
+    fn real_dates_are_accepted() {
+        let offer = simulated_offer().unwrap();
+        let report = compare(&offer, &base_request(&offer), "2026-12-31").unwrap();
+        assert!(report.offer_valid);
+        let report = compare(&offer, &base_request(&offer), "2024-02-29").unwrap();
+        assert!(!report.offer_valid);
+        assert!(report.requires_new_offer);
+    }
 }

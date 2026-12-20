@@ -26,6 +26,7 @@
 //! `crate::style::Role` (`estilo`, `escena`, `sujeto`, published v1 values): there is
 //! no second local taxonomy and the plan JSON carries those
 //! same wire names.
+use crate::calendar::is_valid_date;
 use crate::style::Role;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -123,18 +124,6 @@ fn gcd(mut a: u128, mut b: u128) -> u128 {
         b = r;
     }
     a
-}
-
-/// ISO date `AAAA-MM-DD` valid in shape (digits and hyphens in their
-/// place); lexicographic comparison of this format is chronological.
-fn valid_date(date: &str) -> bool {
-    let b = date.as_bytes();
-    b.len() == 10
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b.iter()
-            .enumerate()
-            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
 fn valid_identifier(id: &str) -> bool {
@@ -530,7 +519,7 @@ impl ProviderCatalog {
             ("vigente_desde", &self.valid_from),
             ("vigente_hasta", &self.valid_until),
         ] {
-            if !valid_date(value) {
+            if !is_valid_date(value) {
                 return Err(RequestError::with_path(
                     INVALID_CATALOG,
                     format!("Date {field} \"{value}\" is not in AAAA-MM-DD form"),
@@ -1043,7 +1032,7 @@ pub fn prepare(
     request: &Request,
     reference_date: &str,
 ) -> Result<RequestPlan, RequestError> {
-    if !valid_date(reference_date) {
+    if !is_valid_date(reference_date) {
         return Err(RequestError::with_path(
             INVALID_ARGUMENT,
             format!("Reference date \"{reference_date}\" is not in AAAA-MM-DD form"),
@@ -1278,5 +1267,103 @@ fn loss_description(control: Control) -> &'static str {
         Control::Aspect => {
             "the aspect of the declared references is not guaranteed as identity in this mode and catalog"
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IMPOSSIBLE: [&str; 8] = [
+        "2026-02-31",
+        "2026-02-29", // 2026 is not a leap year
+        "2026-04-31",
+        "2026-00-01",
+        "2026-13-01",
+        "2026-01-00",
+        "2026-01-32",
+        "18/12/2026",
+    ];
+
+    fn base_request() -> Request {
+        Request {
+            mode: Mode::TextToVideo,
+            source: DeclaredDuration {
+                frames: 200,
+                rate: Rate {
+                    numerator: 25,
+                    denominator: 1,
+                },
+            },
+            target_resolution: Resolution {
+                width: 1280,
+                height: 720,
+            },
+            motion_references: Vec::new(),
+            aspect_references: Vec::new(),
+            initial_frame: None,
+            final_frame: None,
+            required_controls: Vec::new(),
+            fraction_policy: FractionPolicy::Keep,
+        }
+    }
+
+    /// SAI-126: the reference date follows the shared calendar rule
+    /// and keeps its `invalid_argument`/`fecha_referencia` contract.
+    #[test]
+    fn impossible_reference_dates_are_rejected() {
+        let catalog = reference_catalog().unwrap();
+        for bad in IMPOSSIBLE {
+            let error = prepare(&catalog, &base_request(), bad).unwrap_err();
+            assert_eq!(error.code, INVALID_ARGUMENT, "{bad}: {error}");
+            assert_eq!(error.path.as_deref(), Some("fecha_referencia"), "{bad}");
+        }
+    }
+
+    /// SAI-126: every catalog date endpoint follows the same rule
+    /// and keeps its `invalid_catalog` code and field path.
+    #[test]
+    fn impossible_catalog_dates_are_rejected() {
+        for bad in IMPOSSIBLE {
+            let mut catalog = reference_catalog().unwrap();
+            catalog.date = bad.to_string();
+            let error = prepare(&catalog, &base_request(), "2026-12-18").unwrap_err();
+            assert_eq!(error.code, INVALID_CATALOG, "fecha {bad}: {error}");
+            assert_eq!(error.path.as_deref(), Some("fecha"), "fecha {bad}");
+
+            let mut catalog = reference_catalog().unwrap();
+            catalog.valid_from = bad.to_string();
+            let error = prepare(&catalog, &base_request(), "2026-12-18").unwrap_err();
+            assert_eq!(error.code, INVALID_CATALOG, "vigente_desde {bad}: {error}");
+            assert_eq!(
+                error.path.as_deref(),
+                Some("vigente_desde"),
+                "vigente_desde {bad}"
+            );
+
+            let mut catalog = reference_catalog().unwrap();
+            catalog.valid_until = bad.to_string();
+            let error = prepare(&catalog, &base_request(), "2026-12-18").unwrap_err();
+            assert_eq!(error.code, INVALID_CATALOG, "vigente_hasta {bad}: {error}");
+            assert_eq!(
+                error.path.as_deref(),
+                Some("vigente_hasta"),
+                "vigente_hasta {bad}"
+            );
+        }
+    }
+
+    /// SAI-126: real dates stay accepted, inclusive window endpoints
+    /// included; a leap day outside the window is still a real date
+    /// (accepted input, unverified verdict), never a malformed error.
+    #[test]
+    fn real_leap_and_boundary_dates_are_accepted() {
+        let catalog = reference_catalog().unwrap();
+        for good in ["2026-12-01", "2026-12-31"] {
+            let plan = prepare(&catalog, &base_request(), good).unwrap();
+            assert_eq!(plan.verdict, Verdict::Compatible, "{good}");
+        }
+        let plan = prepare(&catalog, &base_request(), "2024-02-29").unwrap();
+        assert_ne!(plan.verdict, Verdict::Compatible);
     }
 }

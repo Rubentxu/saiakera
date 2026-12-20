@@ -136,6 +136,7 @@
 pub mod academy;
 pub mod authorization;
 pub mod budget;
+pub(crate) mod calendar;
 pub mod cinematic_catalog;
 pub mod cinematic_composition;
 pub mod cinematic_context;

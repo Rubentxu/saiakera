@@ -94,6 +94,7 @@
 //! (`AAAA-MM-DD`, lexicographic comparison): the logic never
 //! reads the clock.
 use crate::budget::{Amount, QuotedIdentity};
+use crate::calendar::is_valid_date;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -178,25 +179,6 @@ impl fmt::Display for AuthorizationError {
     }
 }
 impl Error for AuthorizationError {}
-
-/// Valid ISO date `AAAA-MM-DD`; its lexicographic comparison is
-/// chronological (same convention as `request`/`budget`).
-fn valid_date(date: &str) -> bool {
-    let b = date.as_bytes();
-    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
-        return false;
-    }
-    if !b
-        .iter()
-        .enumerate()
-        .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
-    {
-        return false;
-    }
-    let month: u32 = date[5..7].parse().unwrap_or(0);
-    let day: u32 = date[8..10].parse().unwrap_or(0);
-    (1..=12).contains(&month) && (1..=31).contains(&day)
-}
 
 fn valid_identifier(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| !c.is_whitespace() && !c.is_control())
@@ -421,7 +403,7 @@ fn validate_intention(intention: &IntentionIdentity) -> Result<(), Authorization
         ("desde", &intention.validity.from),
         ("hasta", &intention.validity.to),
     ] {
-        if !valid_date(value) {
+        if !is_valid_date(value) {
             return Err(AuthorizationError::with_path(
                 INVALID_INTENTION,
                 format!("Validity date {field} \"{value}\" is not in AAAA-MM-DD form"),
@@ -1205,6 +1187,9 @@ impl AuthorizationStore {
                 path.display().to_string(),
             ));
         }
+        validate_ledger_dates(&ledger).map_err(|detail| {
+            AuthorizationError::with_path(INVALID_STORE, detail, path.display().to_string())
+        })?;
         Ok(ledger)
     }
 
@@ -1250,6 +1235,55 @@ impl AuthorizationStore {
     }
 }
 
+/// Rejects a ledger holding an impossible calendar date anywhere:
+/// validity endpoints, event history, denials or entries. Ledgers
+/// written before the shared calendar rule (SAI-126) could record
+/// dates such as `2026-02-31`; loading refuses them explicitly as
+/// stored and never rewrites the file to make them pass. The caller
+/// decides what to do with that store (repair or discard it outside
+/// this API); no operation is served from it meanwhile.
+fn validate_ledger_dates(ledger: &SimulatedLedger) -> Result<(), String> {
+    let check = |where_: &str, value: &str| -> Result<(), String> {
+        if is_valid_date(value) {
+            Ok(())
+        } else {
+            Err(format!(
+                "The local ledger holds the impossible date \"{value}\" at {where_}: \
+                 refused as stored, without rewriting it"
+            ))
+        }
+    };
+    for operation in &ledger.operations {
+        check(
+            &format!(
+                "operations[{}].identity.validity.from",
+                operation.operation_id
+            ),
+            &operation.identity.validity.from,
+        )?;
+        check(
+            &format!(
+                "operations[{}].identity.validity.to",
+                operation.operation_id
+            ),
+            &operation.identity.validity.to,
+        )?;
+        for (i, event) in operation.history.iter().enumerate() {
+            check(
+                &format!("operations[{}].history[{i}].date", operation.operation_id),
+                &event.date,
+            )?;
+        }
+    }
+    for (i, denial) in ledger.denials.iter().enumerate() {
+        check(&format!("denials[{i}].date"), &denial.date)?;
+    }
+    for (i, entry) in ledger.entries.iter().enumerate() {
+        check(&format!("entries[{i}].date"), &entry.date)?;
+    }
+    Ok(())
+}
+
 /// Validates client and injected date common to every operation.
 fn validate_call(client_id: &str, date: &str) -> Result<(), AuthorizationError> {
     if !valid_identifier(client_id) {
@@ -1259,7 +1293,7 @@ fn validate_call(client_id: &str, date: &str) -> Result<(), AuthorizationError> 
             "cliente_id".to_string(),
         ));
     }
-    if !valid_date(date) {
+    if !is_valid_date(date) {
         return Err(AuthorizationError::with_path(
             INVALID_ARGUMENT,
             format!("Date \"{date}\" is not in AAAA-MM-DD form"),
@@ -1974,5 +2008,194 @@ impl AuthorizationStore {
                 })
                 .collect(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::budget::{QuotedIdentity, QuotedResolution};
+    use std::path::PathBuf;
+
+    const IMPOSSIBLE: [&str; 8] = [
+        "2026-02-31",
+        "2026-02-29", // 2026 is not a leap year
+        "2026-04-31",
+        "2026-00-01",
+        "2026-13-01",
+        "2026-01-00",
+        "2026-01-32",
+        "18/12/2026",
+    ];
+
+    fn amount(value: u64) -> Amount {
+        Amount {
+            amount_value: value,
+            unit: "creditos".to_string(),
+        }
+    }
+
+    fn intention(job_id: &str, value: u64, from: &str, to: &str) -> IntentionIdentity {
+        IntentionIdentity {
+            job_id: job_id.to_string(),
+            base_revision: "rev-0001".to_string(),
+            quoted_identity: QuotedIdentity {
+                resolution: QuotedResolution {
+                    width: 1920,
+                    height: 1080,
+                },
+                prompt_id: format!("prompt-{job_id}"),
+                references: vec!["ref-a".to_string(), "ref-b".to_string()],
+                final_quality: "1080p".to_string(),
+            },
+            materials: vec![AuthorizedMaterial {
+                identifier: "material-1".to_string(),
+                blake3_hex: blake3::hash(job_id.as_bytes()).to_hex().to_string(),
+                size_bytes: 128,
+            }],
+            amount: amount(value),
+            destination_account_id: "cuenta-destino-a".to_string(),
+            validity: Validity {
+                from: from.to_string(),
+                to: to.to_string(),
+            },
+            send_permission: true,
+        }
+    }
+
+    fn directory(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sai126-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn open(dir: &std::path::Path) -> AuthorizationStore {
+        AuthorizationStore::open(dir.to_path_buf(), amount(20)).unwrap()
+    }
+
+    /// SAI-126: an impossible injected date is malformed input, not a
+    /// domain denial — and it never creates a reservation or a denial.
+    #[test]
+    fn impossible_injected_dates_never_create_a_reservation() {
+        let intention = intention("trabajo-x", 12, "2026-01-01", "2026-12-31");
+        for (i, bad) in IMPOSSIBLE.iter().enumerate() {
+            let dir = directory(&format!("bad-date-{i}"));
+            let store = open(&dir);
+            let error = store.authorize("cliente-a", &intention, bad).unwrap_err();
+            assert_eq!(error.code, INVALID_ARGUMENT, "{bad}: {error}");
+            assert_eq!(error.path.as_deref(), Some("fecha"), "{bad}");
+            let ledger = store.current_state().unwrap();
+            assert!(ledger.operations.is_empty(), "{bad}");
+            assert!(ledger.denials.is_empty(), "{bad}");
+            assert_eq!(ledger.committed_amount(), 0, "{bad}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// SAI-126: both validity endpoints follow the shared rule and
+    /// keep their `invalid_intencion` code and path.
+    #[test]
+    fn impossible_validity_endpoints_are_rejected() {
+        for (i, bad) in IMPOSSIBLE.iter().enumerate() {
+            let dir = directory(&format!("bad-validity-{i}"));
+            let store = open(&dir);
+
+            let from_bad = intention("trabajo-x", 12, bad, "2026-12-31");
+            let error = store
+                .authorize("cliente-a", &from_bad, "2026-12-20")
+                .unwrap_err();
+            assert_eq!(error.code, INVALID_INTENTION, "desde {bad}: {error}");
+            assert_eq!(
+                error.path.as_deref(),
+                Some("intencion.vigencia.desde"),
+                "desde {bad}"
+            );
+
+            let to_bad = intention("trabajo-x", 12, "2026-01-01", bad);
+            let error = store
+                .authorize("cliente-a", &to_bad, "2026-12-20")
+                .unwrap_err();
+            assert_eq!(error.code, INVALID_INTENTION, "hasta {bad}: {error}");
+            assert_eq!(
+                error.path.as_deref(),
+                Some("intencion.vigencia.hasta"),
+                "hasta {bad}"
+            );
+            assert!(
+                store.current_state().unwrap().operations.is_empty(),
+                "{bad}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// SAI-126: a real leap day and both inclusive validity endpoints
+    /// reserve; a real date past the window is the documented
+    /// `vigencia_expirada` denial, not malformed input.
+    #[test]
+    fn leap_day_and_inclusive_boundaries_reserve() {
+        let dir = directory("boundaries");
+        let store = open(&dir);
+        let intention_x = intention("trabajo-x", 12, "2024-02-29", "2026-12-31");
+        let first = store
+            .authorize("cliente-a", &intention_x, "2024-02-29")
+            .unwrap();
+        assert!(first.created);
+
+        let intention_y = intention("trabajo-y", 4, "2024-02-29", "2026-12-31");
+        let last = store
+            .authorize("cliente-b", &intention_y, "2026-12-31")
+            .unwrap();
+        assert!(last.created);
+
+        let intention_z = intention("trabajo-z", 1, "2024-02-29", "2026-12-31");
+        let error = store
+            .authorize("cliente-a", &intention_z, "2027-01-01")
+            .unwrap_err();
+        assert_eq!(error.code, VALIDITY_EXPIRED, "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// AC3: a valid date with insufficient balance stays the
+    /// documented domain denial `fondos_insuficientes`, distinct
+    /// from malformed-date `invalid_argument`.
+    #[test]
+    fn insufficient_funds_stays_a_domain_denial_on_a_valid_date() {
+        let dir = directory("funds");
+        let store = open(&dir);
+        let first = intention("trabajo-x", 12, "2026-01-01", "2026-12-31");
+        store.authorize("cliente-a", &first, "2026-12-20").unwrap();
+        let second = intention("trabajo-y", 12, "2026-01-01", "2026-12-31");
+        let error = store
+            .authorize("cliente-b", &second, "2026-12-20")
+            .unwrap_err();
+        assert_eq!(error.code, INSUFFICIENT_FUNDS, "{error}");
+        assert_eq!(store.current_state().unwrap().operations.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// AC3: a legacy ledger holding an impossible date (recorded
+    /// before SAI-126, e.g. `2026-02-31`) is refused explicitly on
+    /// load and the file is left byte-for-byte untouched.
+    #[test]
+    fn legacy_ledger_with_impossible_date_is_refused_without_rewrite() {
+        let dir = directory("legacy");
+        let store = open(&dir);
+        let intention = intention("trabajo-x", 12, "2026-01-01", "2026-12-31");
+        store
+            .authorize("cliente-a", &intention, "2026-12-20")
+            .unwrap();
+        let path = store.ledger_path();
+        let stored = std::fs::read_to_string(&path).unwrap();
+        let legacy = stored.replace("2026-12-20", "2026-02-31");
+        assert_ne!(legacy, stored, "the fixture must carry the injected date");
+        std::fs::write(&path, &legacy).unwrap();
+
+        let error = AuthorizationStore::open(dir.clone(), amount(20)).unwrap_err();
+        assert_eq!(error.code, INVALID_STORE, "{error}");
+        let error = store.current_state().unwrap_err();
+        assert_eq!(error.code, INVALID_STORE, "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), legacy.as_bytes());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

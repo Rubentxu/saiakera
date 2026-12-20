@@ -97,6 +97,7 @@ use crate::authorization::{
     ProgrammedResponse, ProviderResponse, SendOutcome, Validity,
 };
 use crate::budget::{Amount, BudgetOffer, ComparisonReport, ComparisonRequest, compare};
+use crate::calendar::is_valid_date;
 use crate::received::{DeclaredProvenance, GuideRef};
 use crate::request::{ProviderCatalog, Rate, Request, RequestPlan, Verdict};
 use crate::style::Classification;
@@ -189,16 +190,6 @@ impl Serialize for ProcessingError {
         }
         .serialize(serializer)
     }
-}
-
-fn valid_date(date: &str) -> bool {
-    let b = date.as_bytes();
-    b.len() == 10
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b.iter()
-            .enumerate()
-            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
 fn valid_identifier(id: &str) -> bool {
@@ -780,7 +771,7 @@ impl ProcessingInputs {
             ("fecha_referencia", &self.reference_date),
             ("fecha_evaluacion", &self.evaluation_date),
         ] {
-            if !valid_date(value) {
+            if !is_valid_date(value) {
                 return Err(ProcessingError::with_path(
                     INVALID_ARGUMENT,
                     format!("Date {field} \"{value}\" is not in AAAA-MM-DD form"),
@@ -1431,6 +1422,32 @@ impl Processing {
                 ),
                 path.display().to_string(),
             ));
+        }
+        // Legacy states written before the shared calendar rule
+        // (SAI-126) may hold an impossible date: refuse them
+        // explicitly as stored, never rewrite them to pass.
+        let mut stored_dates: Vec<(&str, &str)> = vec![("fecha", state.date.as_str())];
+        if let Some(certification) = &state.certification {
+            stored_dates.push((
+                "certificacion.comprobante_fecha",
+                certification.receipt_date.as_str(),
+            ));
+            stored_dates.push((
+                "certificacion.autorizante_fecha",
+                certification.authorizer_date.as_str(),
+            ));
+        }
+        for (field, value) in stored_dates {
+            if !is_valid_date(value) {
+                return Err(ProcessingError::with_path(
+                    INVALID_STORE,
+                    format!(
+                        "The local processing holds the impossible date \"{value}\" at {field}: \
+                         refused as stored, without rewriting it"
+                    ),
+                    path.display().to_string(),
+                ));
+            }
         }
         Ok(Self {
             directory,
@@ -2166,7 +2183,7 @@ impl Processing {
             ));
         };
         if !valid_identifier(&receipt.who)
-            || !valid_date(&receipt.date)
+            || !is_valid_date(&receipt.date)
             || receipt.what_was_executed.trim().is_empty()
             || !valid_hash(&receipt.blake3_fingerprint)
         {
@@ -2182,7 +2199,7 @@ impl Processing {
             ));
         };
         if !valid_identifier(&authorization.who)
-            || !valid_date(&authorization.date)
+            || !is_valid_date(&authorization.date)
             || authorization.scope.trim().is_empty()
         {
             return Err(ProcessingError::new(
@@ -3051,6 +3068,115 @@ mod tests {
         );
         assert_eq!((simulator.uploads(), simulator.generations()), (0, 0));
         assert!(store.current_state().unwrap().operations.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-126: impossible calendar dates are rejected on every
+    /// processing date field with the existing
+    /// `invalid_argument` code and path; a real leap day passes.
+    #[test]
+    fn impossible_calendar_dates_are_rejected_on_every_date_field() {
+        let dir = tmpdir("sai126-dates");
+        let guide = dir.join("guia.mp4");
+        for bad in [
+            "2026-02-31",
+            "2026-02-29", // 2026 is not a leap year
+            "2026-04-31",
+            "2026-00-01",
+            "2026-13-01",
+            "2026-01-00",
+            "2026-01-32",
+        ] {
+            let mut inputs = entradas_base(&dir, &guide);
+            inputs.date = bad.to_string();
+            let error = inputs.validate().unwrap_err();
+            assert_eq!(error.code, INVALID_ARGUMENT, "fecha {bad}: {error}");
+            assert_eq!(error.path.as_deref(), Some("fecha"), "fecha {bad}");
+
+            let mut inputs = entradas_base(&dir, &guide);
+            inputs.reference_date = bad.to_string();
+            let error = inputs.validate().unwrap_err();
+            assert_eq!(
+                error.code, INVALID_ARGUMENT,
+                "fecha_referencia {bad}: {error}"
+            );
+            assert_eq!(
+                error.path.as_deref(),
+                Some("fecha_referencia"),
+                "fecha_referencia {bad}"
+            );
+
+            let mut inputs = entradas_base(&dir, &guide);
+            inputs.evaluation_date = bad.to_string();
+            let error = inputs.validate().unwrap_err();
+            assert_eq!(
+                error.code, INVALID_ARGUMENT,
+                "fecha_evaluacion {bad}: {error}"
+            );
+            assert_eq!(
+                error.path.as_deref(),
+                Some("fecha_evaluacion"),
+                "fecha_evaluacion {bad}"
+            );
+        }
+        let mut inputs = entradas_base(&dir, &guide);
+        inputs.date = "2024-02-29".to_string();
+        inputs.reference_date = "2024-02-29".to_string();
+        inputs.evaluation_date = "2024-02-29".to_string();
+        inputs.validate().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-126: the certification receipt and independent
+    /// authorization dates follow the same rule and keep their
+    /// existing rejection codes; nothing gets registered.
+    #[test]
+    fn impossible_certification_dates_are_rejected() {
+        let dir = tmpdir("sai126-cert");
+        let guide = dir.join("guia.mp4");
+        std::fs::write(&guide, b"").unwrap();
+        let mut tramite =
+            Processing::new(dir.join("tramite"), entradas_base(&dir, &guide)).unwrap();
+        let receipt = AttributableReceipt {
+            who: "operadora-externa-036".to_string(),
+            date: "2026-02-31".to_string(),
+            what_was_executed: "generacion real de prueba contra el proveedor".to_string(),
+            blake3_fingerprint: hash_of("comprobante-certificacion-036"),
+        };
+        let authorization = IndependentAuthorization {
+            who: "autorizante-externo-036".to_string(),
+            date: "2026-12-18".to_string(),
+            scope: "certificar la capacidad remota".to_string(),
+        };
+        let error = tramite
+            .register_external_certification(ExternalCertification {
+                receipt: Some(receipt),
+                independent_authorization: Some(authorization.clone()),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, WITHOUT_RECEIPT, "{error}");
+
+        let receipt = AttributableReceipt {
+            who: "operadora-externa-036".to_string(),
+            date: "2026-12-18".to_string(),
+            what_was_executed: "generacion real de prueba contra el proveedor".to_string(),
+            blake3_fingerprint: hash_of("comprobante-certificacion-036"),
+        };
+        let error = tramite
+            .register_external_certification(ExternalCertification {
+                receipt: Some(receipt),
+                independent_authorization: Some(IndependentAuthorization {
+                    date: "2026-02-31".to_string(),
+                    ..authorization
+                }),
+            })
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            crate::authorization::INVALID_ARGUMENT,
+            "{error}"
+        );
+        assert_eq!(tramite.report().certification, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
