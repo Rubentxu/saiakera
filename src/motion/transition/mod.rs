@@ -79,6 +79,37 @@
 //! tolerances fail with [`POSE_DISCONTINUITY`] before the
 //! incoming interval is simulated.
 //!
+//! ## Ground measurement per interval (SAI-123)
+//!
+//! Each dynamic interval builds its own ground probe
+//! from its effective request (colliders after any
+//! handoff pose override, plus that interval's ground);
+//! samples are measured with the probe of the interval
+//! whose range contains them, never with the first
+//! dynamic interval's probe reused. A later interval
+//! may therefore introduce ground earlier intervals
+//! lacked, or declare different colliders (such as a
+//! changed radius). Who owns a shared sample: the
+//! boundary sample is stored once as the outgoing
+//! interval's last sample, so the outgoing interval's
+//! probe measures it; only when the outgoing interval
+//! declares no applicable ground/colliders does the
+//! incoming interval's probe measure it, as its first
+//! sample. Kinematic intervals declare no physics
+//! colliders, so samples owned exclusively by a
+//! kinematic interval contribute no ground clearance;
+//! the final clearance is `None` when no interval
+//! covering the final sample declares applicable
+//! ground/colliders. Replay is
+//! pure reading over the stored samples, so reading
+//! order never changes a measured residual. Step
+//! budgets are checked during validation (see below):
+//! cumulative steps, the initial sample and the
+//! body-sample product use checked arithmetic and
+//! refuse with [`TRANSITION_LIMIT_EXCEEDED`] before
+//! anything is simulated, identically in debug and
+//! release.
+//!
 //! ## Identity, bounds, determinism
 //!
 //! The resolved track's input digest
@@ -153,10 +184,11 @@
 //!   shared boundary sample once, rewrites times on the
 //!   owned sample clock, and seals digests/header.
 //! - **Residuals** (`residual`): measurement only —
-//!   joint segment error, ground clearance (collider
-//!   actor/part preserved verbatim, matched by body
-//!   id), final speeds, replay copy error. Never writes
-//!   samples.
+//!   joint segment error, ground clearance measured
+//!   per interval with that interval's effective
+//!   colliders/ground (collider actor/part preserved
+//!   verbatim, matched by body id), final speeds,
+//!   replay copy error. Never writes samples.
 //!
 //! Shared owners: `clock` alone checks dt/origin
 //! agreement and converts sample index to seconds
@@ -620,9 +652,17 @@ impl TransitionSpec {
         self
     }
     /// Total steps across intervals (stored samples =
-    /// total steps + 1, boundaries shared).
+    /// total steps + 1, boundaries shared). Saturating:
+    /// a total that overflows `u64` saturates at
+    /// `u64::MAX` here, while resolution
+    /// ([`resolve_transition`]) refuses it with
+    /// [`TRANSITION_LIMIT_EXCEEDED`] before simulating
+    /// (SAI-123 checked accumulation in `handoff`).
     pub fn total_steps(&self) -> u64 {
-        self.intervals.iter().map(IntervalSpec::steps).sum()
+        self.intervals
+            .iter()
+            .map(IntervalSpec::steps)
+            .fold(0u64, u64::saturating_add)
     }
     /// Ownership kind per interval, in order.
     pub fn ownerships(&self) -> Vec<Ownership> {
@@ -701,7 +741,12 @@ pub struct TransitionResidual {
     /// Minimum SAI-087 ground clearance over placed
     /// colliders at the boundary sample, meters
     /// (negative = penetration), when ground and
-    /// colliders are declared.
+    /// colliders are declared. The shared boundary
+    /// sample is owned by the outgoing interval, whose
+    /// effective colliders/ground measure it; the
+    /// incoming interval's probe is the fallback when
+    /// the outgoing interval declares no applicable
+    /// ground/colliders (SAI-123).
     pub ground_clearance_m: Option<f32>,
     /// Penetration depth at the boundary sample:
     /// `max(0, -ground_clearance_m)`.
@@ -721,12 +766,19 @@ pub struct ResidualReport {
     /// every interval and every stitched sample, meters.
     /// Zero when no interval declares a rig.
     pub max_joint_error_m: f32,
-    /// Minimum ground clearance over all samples and
-    /// placed colliders (SAI-087), meters; `None` when no
-    /// dynamic interval declares ground + colliders.
+    /// Minimum ground clearance over all applicable
+    /// samples and placed colliders (SAI-087), meters,
+    /// each sample measured once with its interval's
+    /// effective colliders/ground (boundary samples by
+    /// their outgoing owner, falling back to the
+    /// incoming interval) (SAI-123); `None` when no
+    /// sample is applicable.
     pub min_ground_clearance_m: Option<f32>,
     /// Ground clearance at the final sample (minimum
-    /// over colliders), meters.
+    /// over the covering interval's effective
+    /// colliders), meters; `None` when no interval
+    /// covering that sample declares applicable
+    /// ground/colliders (SAI-123).
     pub final_ground_clearance_m: Option<f32>,
     /// Largest linear speed among non-ground bodies in
     /// the final sample, m/s — the rest-state bound.
@@ -799,7 +851,16 @@ pub fn resolve_transition_with_context(
     let mut replay_translation = 0.0f32;
     let mut replay_rotation = 0.0f32;
     let mut prev: Option<handoff::PrevInterval> = None;
-    let mut probe: Option<residual::GroundProbe> = None;
+    // One ground probe per interval (SAI-123), built from
+    // that interval's effective request, plus its
+    // conceptual sample range in the stitched track:
+    // interval `i` covers samples
+    // `cumulative_before ..= cumulative_before + steps`,
+    // sharing its first sample with the predecessor's
+    // last. Kinematic intervals declare no physics
+    // colliders, so their probe is `None`.
+    let mut ground_intervals: Vec<residual::IntervalGround> = Vec::new();
+    let mut cumulative_steps: u64 = 0;
 
     for (index, interval) in spec.intervals.iter().enumerate() {
         let prepared = match &prev {
@@ -816,11 +877,20 @@ pub fn resolve_transition_with_context(
             Some(preparation) => preparation.effective.clone(),
             None => interval.source.clone(),
         };
-        if probe.is_none()
-            && let IntervalSource::Dynamic(request) = &effective
-        {
-            probe = Some(residual::GroundProbe::build(request)?);
-        }
+        let interval_probe = match &effective {
+            IntervalSource::Dynamic(request) => Some(residual::GroundProbe::build(request)?),
+            IntervalSource::Kinematic(_) => None,
+        };
+        // The checked cumulative total was proven during
+        // validation, so this addition cannot overflow.
+        let first_sample = cumulative_steps;
+        let last_sample = first_sample + interval.steps();
+        ground_intervals.push(residual::IntervalGround {
+            first_sample,
+            last_sample,
+            probe: interval_probe,
+        });
+        cumulative_steps = last_sample;
         let baked = stitcher.bake(index, &effective, limits, ctx)?;
         if let (Some(prev_interval), Some(preparation)) = (&prev, &prepared) {
             transitions.push(residual::boundary_residual(
@@ -829,7 +899,14 @@ pub fn resolve_transition_with_context(
                 interval.ownership(),
                 baked.first_bodies(),
                 &validated.rigs,
-                probe.as_ref(),
+                residual::BoundaryProbes {
+                    outgoing: ground_intervals
+                        .get(prev_interval.index)
+                        .and_then(|interval| interval.probe.as_ref()),
+                    incoming: ground_intervals
+                        .last()
+                        .and_then(|interval| interval.probe.as_ref()),
+                },
                 stitcher.len() as u64 - 1,
             ));
         }
@@ -850,7 +927,7 @@ pub fn resolve_transition_with_context(
     let report = residual::assess(
         stitcher.samples(),
         &validated.rigs,
-        probe.as_ref(),
+        &ground_intervals,
         validated.ground_id.as_deref(),
         transitions,
         replay_translation,

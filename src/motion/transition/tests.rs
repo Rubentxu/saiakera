@@ -878,10 +878,266 @@ fn loose_body_velocity_transfer_is_exact_and_checked() {
     assert!(transition.dropped.is_empty());
     // Ground synthesized into the first interval's sample.
     assert!(boundary.body("ground").is_some());
+    // SAI-123 AC1: the second interval introduces the floor.
+    // Its effective colliders/ground measure the boundary
+    // sample (the first interval declares no ground), the
+    // whole-track minimum, and the final sample — matching
+    // an independent `ground_query` over the stored ball
+    // translations at the template radius.
+    let ball_clearance = |sample: u64| {
+        let frame = resolved.track.sample_exact(sample).unwrap();
+        let ball = frame.body("ball").unwrap();
+        let collider = Collider::sphere(
+            "c-ball",
+            "ball",
+            None,
+            Vec3::from_array(ball.translation),
+            Meter(0.25),
+        )
+        .unwrap();
+        crate::motion::contact::ground_query(&collider, Meter(0.0))
+            .unwrap()
+            .clearance
+            .0
+    };
+    let last = resolved.track.sample_count() - 1;
+    assert_eq!(
+        transition.ground_clearance_m,
+        Some(ball_clearance(0)),
+        "boundary clearance measured with the incoming ground"
+    );
+    assert_eq!(
+        resolved.report.final_ground_clearance_m,
+        Some(ball_clearance(last)),
+        "final clearance matches ground_query"
+    );
+    let expected_min = (0..=last).map(ball_clearance).fold(f32::INFINITY, f32::min);
+    assert_eq!(
+        resolved.report.min_ground_clearance_m,
+        Some(expected_min),
+        "minimum includes every applicable sample"
+    );
 
     let err = resolve(&make([2.0, 0.0, 0.0])).unwrap_err();
     assert_eq!(err.code, VELOCITY_MISMATCH, "{err}");
     assert!(err.message.contains("ball"), "{err}");
+}
+
+/// SAI-123 AC2: ground is measured with each interval's
+/// effective colliders and ground, not the first dynamic
+/// interval's probe. A later interval declaring a larger
+/// ball radius changes the final/minimum clearance by
+/// exactly the radius delta; a later interval declaring
+/// no ground contributes no clearance past the boundary;
+/// and out-of-order replay reads cannot change the
+/// stored samples the report measured. The shared
+/// boundary sample is owned by the outgoing interval:
+/// its clearance uses the outgoing radius.
+#[cfg(feature = "rapier-backend")]
+#[test]
+fn ground_probe_uses_each_interval_effective_colliders() {
+    use crate::motion::physics::{BodyDesc, GroundDesc};
+    let ball = |radius: f32, velocity: [f32; 3]| {
+        let mut body = BodyDesc::dynamic(
+            "ball",
+            Collider::sphere(
+                "c-ball",
+                "ball",
+                None,
+                Vec3::new(0.0, 2.0, 0.0),
+                Meter(radius),
+            )
+            .unwrap(),
+        );
+        body.linear_velocity = velocity;
+        body
+    };
+    let scene = |ground: Option<GroundDesc>, radius: f32| PhysicsSceneDesc {
+        ground,
+        rigs: Vec::new(),
+        bodies: vec![ball(radius, [1.0, 0.0, 0.0])],
+    };
+    let clearance_at = |resolved: &ResolvedTransition, sample: u64, radius: f32| {
+        let frame = resolved.track.sample_exact(sample).unwrap();
+        let ball = frame.body("ball").unwrap();
+        let collider = Collider::sphere(
+            "c-ball",
+            "ball",
+            None,
+            Vec3::from_array(ball.translation),
+            Meter(radius),
+        )
+        .unwrap();
+        crate::motion::contact::ground_query(&collider, Meter(0.0))
+            .unwrap()
+            .clearance
+            .0
+    };
+    let ground = || Some(GroundDesc::new(Meter(0.0)));
+
+    // Changed radius: 0.25 m in interval 0, 0.5 m in
+    // interval 1 (both declare the same floor).
+    let changed = resolve(&spec(vec![
+        IntervalSpec::dynamic(physics_request(scene(ground(), 0.25), 0)),
+        IntervalSpec::dynamic(physics_request(scene(ground(), 0.5), 30)),
+    ]))
+    .unwrap();
+    let last = changed.track.sample_count() - 1;
+    assert_eq!(
+        changed.report.transitions[0].ground_clearance_m,
+        Some(clearance_at(&changed, 0, 0.25)),
+        "shared boundary sample is owned by the outgoing interval"
+    );
+    assert_eq!(
+        changed.report.final_ground_clearance_m,
+        Some(clearance_at(&changed, last, 0.5)),
+        "final clearance uses the last interval's radius"
+    );
+    let expected_min = (0..=last)
+        .map(|i| clearance_at(&changed, i, if i == 0 { 0.25 } else { 0.5 }))
+        .fold(f32::INFINITY, f32::min);
+    assert_eq!(changed.report.min_ground_clearance_m, Some(expected_min));
+    // Reordered replay is pure reading: scrambled exact
+    // reads return the same bodies, and the clearance
+    // recomputed from a late read still matches the report.
+    let final_first = changed.track.sample_exact(last).unwrap().bodies;
+    let boundary_late = changed.track.sample_exact(0).unwrap().bodies;
+    let final_again = changed.track.sample_exact(last).unwrap().bodies;
+    assert_eq!(final_first, final_again);
+    assert_eq!(boundary_late, changed.track.sample_exact(0).unwrap().bodies);
+    assert_eq!(
+        changed.report.final_ground_clearance_m,
+        Some(clearance_at(&changed, last, 0.5))
+    );
+
+    // Missing ground later: interval 1 declares none, so
+    // its stored samples contribute no clearance and the
+    // final clearance is absent; only the boundary sample
+    // (owned by interval 0, which declares the floor)
+    // is measured.
+    let missing = resolve(&spec(vec![
+        IntervalSpec::dynamic(physics_request(scene(ground(), 0.25), 0)),
+        IntervalSpec::dynamic(physics_request(scene(None, 0.25), 30)),
+    ]))
+    .unwrap();
+    let boundary_clearance = clearance_at(&missing, 0, 0.25);
+    assert_eq!(
+        missing.report.transitions[0].ground_clearance_m,
+        Some(boundary_clearance)
+    );
+    assert_eq!(
+        missing.report.min_ground_clearance_m,
+        Some(boundary_clearance)
+    );
+    assert_eq!(
+        missing.report.final_ground_clearance_m, None,
+        "final interval declares no ground"
+    );
+}
+
+/// SAI-123 AC3: cumulative steps are checked-added while
+/// validating, before any bake. Two intervals whose step
+/// total overflows `u64` refuse with the typed limit
+/// error in every build — never a debug panic or a
+/// release wrap past the cap — and a benign multi-interval
+/// total over `max_steps` refuses as well.
+#[test]
+fn cumulative_step_overflow_is_refused_before_simulating() {
+    let root = root_at(0.0, 2.0, 0.0);
+    let overflowing = spec(vec![
+        IntervalSpec::kinematic(directed(chain_rig(), sweep_hold_clip(), u64::MAX - 1, root)),
+        IntervalSpec::kinematic(directed(chain_rig(), sweep_hold_clip(), 2, root)),
+    ]);
+    let err = resolve(&overflowing).unwrap_err();
+    assert_eq!(err.code, TRANSITION_LIMIT_EXCEEDED, "{err}");
+    assert!(err.message.contains("overflow"), "{err}");
+
+    let over_cap = spec(vec![
+        IntervalSpec::kinematic(directed(chain_rig(), sweep_hold_clip(), 30, root)),
+        IntervalSpec::kinematic(directed(chain_rig(), sweep_hold_clip(), 30, root)),
+    ]);
+    let limits = BakeLimits {
+        max_steps: 50,
+        ..BakeLimits::default()
+    };
+    let err = resolve_transition(&over_cap, &limits).unwrap_err();
+    assert_eq!(err.code, TRANSITION_LIMIT_EXCEEDED, "{err}");
+    assert!(err.message.contains("60"), "{err}");
+}
+
+/// SAI-123 AC3: the initial sample (`steps + 1`) and the
+/// body-sample product are checked before allocation,
+/// even when both caps are `u64::MAX`: a total of
+/// `u64::MAX` steps cannot add its initial sample, and
+/// `(u64::MAX / 2 + 1) * 3` cannot be represented. Both
+/// refuse with the typed limit error and no track.
+#[test]
+fn initial_sample_and_sample_product_overflow_are_refused() {
+    let root = root_at(0.0, 2.0, 0.0);
+    let ceiling = BakeLimits {
+        max_steps: u64::MAX,
+        max_sample_values: u64::MAX,
+        ..BakeLimits::default()
+    };
+    let initial = spec(vec![IntervalSpec::kinematic(directed(
+        chain_rig(),
+        sweep_hold_clip(),
+        u64::MAX,
+        root,
+    ))]);
+    let err = resolve_transition(&initial, &ceiling).unwrap_err();
+    assert_eq!(err.code, TRANSITION_LIMIT_EXCEEDED, "{err}");
+    assert!(err.message.contains("overflow"), "{err}");
+
+    let three_bones = Rig {
+        bones: vec![
+            Bone::new("b0", "i-b0", None, meters(0.0, 0.0, 0.0)),
+            Bone::new("b1", "i-b1", Some(BoneId::new("b0")), meters(1.0, 0.0, 0.0)),
+            Bone::new("b2", "i-b2", Some(BoneId::new("b1")), meters(1.0, 0.0, 0.0)),
+        ],
+        joints: vec![
+            Joint {
+                id: JointId::new("j1"),
+                parent_bone: BoneId::new("b0"),
+                child_bone: BoneId::new("b1"),
+                kind: JointKind::Revolute {
+                    axis: [0.0, 0.0, 1.0],
+                    min: Radian(-std::f32::consts::PI),
+                    max: Radian(std::f32::consts::PI),
+                },
+            },
+            Joint {
+                id: JointId::new("j2"),
+                parent_bone: BoneId::new("b1"),
+                child_bone: BoneId::new("b2"),
+                kind: JointKind::Revolute {
+                    axis: [0.0, 0.0, 1.0],
+                    min: Radian(-std::f32::consts::PI),
+                    max: Radian(std::f32::consts::PI),
+                },
+            },
+        ],
+        attachments: Vec::new(),
+    };
+    let rest_clip = ClipDef::new(
+        ClipId::new("rest3"),
+        0.5,
+        LoopMode::Once,
+        RootMotionPolicy::External,
+        vec![
+            Keyframe::new(0.0, Pose::rest()),
+            Keyframe::new(0.5, Pose::rest()),
+        ],
+    );
+    let product = spec(vec![IntervalSpec::kinematic(directed(
+        three_bones,
+        rest_clip,
+        u64::MAX / 2,
+        root,
+    ))]);
+    let err = resolve_transition(&product, &ceiling).unwrap_err();
+    assert_eq!(err.code, TRANSITION_LIMIT_EXCEEDED, "{err}");
+    assert!(err.message.contains("overflow"), "{err}");
 }
 
 /// The stylized fall fixture (AC2): the figure loses

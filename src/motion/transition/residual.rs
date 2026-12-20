@@ -68,7 +68,7 @@ struct ColliderRef {
     build_affine: Affine3,
 }
 
-/// References from the first dynamic interval's effective
+/// References from one dynamic interval's effective
 /// request (after any handoff pose override, matching
 /// how the builder localized the colliders).
 fn build_collider_refs(request: &PhysicsBakeRequest) -> Result<Vec<ColliderRef>, TransitionError> {
@@ -169,17 +169,24 @@ fn ground_clearance_at(
 }
 
 /// Ground-contact probe for residual measurement: the
-/// template colliders of the first dynamic interval
-/// (after any handoff pose override, matching how the
-/// builder localized them) plus that interval's ground.
-/// Measures only; never alters samples.
+/// template colliders of one dynamic interval (after any
+/// handoff pose override, matching how the builder
+/// localized them) plus that interval's ground.
+///
+/// One probe is built per dynamic interval from its
+/// effective request (SAI-123): a later interval may
+/// introduce ground the first dynamic interval lacked,
+/// or declare different colliders (a changed radius),
+/// and each interval's stored samples are measured with
+/// its own probe — never with the first dynamic
+/// interval's. Measures only; never alters samples.
 pub(super) struct GroundProbe {
     refs: Vec<ColliderRef>,
     ground: Option<GroundDesc>,
 }
 
 impl GroundProbe {
-    /// Builds the probe from the first dynamic interval's
+    /// Builds the probe from one dynamic interval's
     /// effective request.
     pub(super) fn build(request: &PhysicsBakeRequest) -> Result<Self, TransitionError> {
         Ok(Self {
@@ -195,17 +202,53 @@ impl GroundProbe {
     }
 }
 
+/// The two adjacent intervals' ground probes at one
+/// boundary: the outgoing interval's probe (owner of
+/// the shared boundary sample) and the incoming
+/// interval's probe (fallback, see
+/// [`boundary_residual`]).
+pub(super) struct BoundaryProbes<'a> {
+    /// Outgoing interval's probe, when it is dynamic.
+    pub(super) outgoing: Option<&'a GroundProbe>,
+    /// Incoming interval's probe, when it is dynamic.
+    pub(super) incoming: Option<&'a GroundProbe>,
+}
+
+/// One interval's ground measurement inputs for
+/// [`assess`]: its effective probe (`None` for
+/// kinematic intervals) and its conceptual sample
+/// range `(first_sample, last_sample_inclusive)` in
+/// the stitched track.
+pub(super) struct IntervalGround {
+    /// First conceptual sample index of the interval.
+    pub(super) first_sample: u64,
+    /// Last conceptual sample index (inclusive).
+    pub(super) last_sample: u64,
+    /// The interval's effective ground probe.
+    pub(super) probe: Option<GroundProbe>,
+}
+
 /// Assembles the residual record of one boundary from
 /// the handoff outcome and pose measurement, the joint
 /// error at the two boundary samples, and the ground
 /// clearance at the (shared) boundary sample.
+///
+/// Shared-sample ownership (SAI-123): the boundary
+/// sample is stored once, as the outgoing interval's
+/// last sample, so `probes.outgoing` — the outgoing
+/// interval's effective colliders and ground —
+/// measures it. Only when the outgoing interval
+/// declares no applicable ground/colliders does
+/// `probes.incoming` measure it instead, as the
+/// incoming interval's first sample (the
+/// ground-introduction case).
 pub(super) fn boundary_residual(
     prev: &PrevInterval,
     prepared: &PreparedBoundary,
     to_ownership: Ownership,
     incoming_first_bodies: &[SampledBody],
     rigs: &[Rig],
-    probe: Option<&GroundProbe>,
+    probes: BoundaryProbes<'_>,
     boundary_sample: u64,
 ) -> TransitionResidual {
     let prev_last = prev
@@ -217,7 +260,14 @@ pub(super) fn boundary_residual(
         joint_error = joint_error.max(joint_error_at(rig, &prev_last.bodies));
         joint_error = joint_error.max(joint_error_at(rig, incoming_first_bodies));
     }
-    let clearance = probe.and_then(|probe| probe.clearance_at(&prev_last.bodies));
+    let clearance = probes
+        .outgoing
+        .and_then(|probe| probe.clearance_at(&prev_last.bodies))
+        .or_else(|| {
+            probes
+                .incoming
+                .and_then(|probe| probe.clearance_at(&prev_last.bodies))
+        });
     TransitionResidual {
         from_interval: prev.index,
         to_interval: prev.index + 1,
@@ -243,10 +293,26 @@ pub(super) fn boundary_residual(
 /// error accumulated while stitching. Pure measurement
 /// over stored samples; sample order does not matter
 /// except for the final sample.
+///
+/// Ground measurement is per interval (SAI-123):
+/// `intervals[i]` gives interval `i`'s effective
+/// ground probe (`None` for kinematic intervals) and
+/// its conceptual sample range in the stitched track.
+/// Every applicable sample is measured once, with the
+/// probe of the first interval (in order) whose range
+/// contains it and declares applicable ground/colliders:
+/// interior samples belong to one interval, and a
+/// shared boundary sample — stored once, owned by the
+/// outgoing interval — is measured by the outgoing
+/// probe when applicable, otherwise by the incoming
+/// interval's probe as its first sample. The final
+/// clearance is the last sample's measurement under
+/// the same rule: `None` when no interval covering
+/// that sample declares applicable ground/colliders.
 pub(super) fn assess(
     samples: &[TrackSample],
     rigs: &[Rig],
-    probe: Option<&GroundProbe>,
+    intervals: &[IntervalGround],
     ground_id: Option<&str>,
     transitions: Vec<TransitionResidual>,
     replay_translation: f32,
@@ -258,17 +324,26 @@ pub(super) fn assess(
             max_joint_error = max_joint_error.max(joint_error_at(rig, &sample.bodies));
         }
     }
-    let (mut min_clearance, mut final_clearance) = (None::<f32>, None::<f32>);
-    if let Some(probe) = probe {
-        for sample in samples {
-            if let Some(clearance) = probe.clearance_at(&sample.bodies) {
+    let mut min_clearance = None::<f32>;
+    let mut measured: Vec<Option<f32>> = vec![None; samples.len()];
+    for interval in intervals {
+        let Some(probe) = &interval.probe else {
+            continue;
+        };
+        for index in interval.first_sample..=interval.last_sample {
+            let Some(slot) = measured.get_mut(index as usize) else {
+                continue;
+            };
+            if slot.is_some() {
+                continue;
+            }
+            if let Some(clearance) = probe.clearance_at(&samples[index as usize].bodies) {
+                *slot = Some(clearance);
                 min_clearance = Some(min_clearance.map_or(clearance, |c| c.min(clearance)));
             }
         }
-        if let Some(last) = samples.last() {
-            final_clearance = probe.clearance_at(&last.bodies);
-        }
     }
+    let final_clearance = measured.last().copied().flatten();
     let (mut final_linear, mut final_angular) = (0.0f32, 0.0f32);
     if let Some(last) = samples.last() {
         for body in &last.bodies {

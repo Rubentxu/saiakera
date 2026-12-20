@@ -205,7 +205,11 @@ fn universe_bodies(spec: &TransitionSpec) -> Result<Vec<String>, TransitionError
 /// clock agreement, per-interval source validation,
 /// declared starts (gap/overlap), body overrides, ground
 /// agreement, structural caps and the feature gate — in
-/// that order, before any interval is baked.
+/// that order, before any interval is baked. Cumulative
+/// steps, the initial sample and the body-sample
+/// product are checked arithmetic (SAI-123): overflow
+/// refuses with [`TRANSITION_LIMIT_EXCEEDED`] here,
+/// before allocation or simulation.
 fn validate_spec(
     spec: &TransitionSpec,
     limits: &BakeLimits,
@@ -351,9 +355,29 @@ fn validate_spec(
                 ));
             }
         }
-        expected_start += interval.steps();
+        // Checked cumulative accumulation (SAI-123): the
+        // declared-start position of every later interval
+        // and the whole-track step total derive from this
+        // sum, so an overflowing total refuses here with
+        // the typed limit error — never a debug panic or
+        // a release wrap under the caps below.
+        expected_start = expected_start
+            .checked_add(interval.steps())
+            .ok_or_else(|| {
+                TransitionError::at(
+                    TRANSITION_LIMIT_EXCEEDED,
+                    format!(
+                        "interval {index} steps {} make the cumulative step \
+                         total overflow u64",
+                        interval.steps()
+                    ),
+                    format!("{path}.steps"),
+                )
+            })?;
     }
-    let total_steps = spec.total_steps();
+    // The checked cumulative position after the last
+    // interval is the whole-track step total.
+    let total_steps = expected_start;
     if total_steps > limits.max_steps {
         return Err(TransitionError::at(
             TRANSITION_LIMIT_EXCEEDED,
@@ -375,7 +399,34 @@ fn validate_spec(
             "bodies",
         ));
     }
-    let values = (total_steps + 1).saturating_mul(universe.len() as u64);
+    // The initial sample and the body-sample product are
+    // checked before anything is allocated or simulated
+    // (SAI-123): stored samples = (steps + 1) × bodies
+    // must be representable, not merely under the cap, so
+    // overflow refuses identically in debug and release.
+    let bodies = universe.len() as u64;
+    let samples = total_steps.checked_add(1).ok_or_else(|| {
+        TransitionError::at(
+            TRANSITION_LIMIT_EXCEEDED,
+            format!(
+                "the transition needs {total_steps} steps; adding the \
+                 initial sample would overflow u64"
+            ),
+            "steps",
+        )
+    })?;
+    let values = samples.checked_mul(bodies).ok_or_else(|| {
+        TransitionError::at(
+            TRANSITION_LIMIT_EXCEEDED,
+            format!(
+                "the transition would store ({total_steps} + 1) × {bodies} \
+                 body-samples, overflowing u64, and max_sample_values \
+                 is {}",
+                limits.max_sample_values
+            ),
+            "steps",
+        )
+    })?;
     if values > limits.max_sample_values {
         return Err(TransitionError::at(
             TRANSITION_LIMIT_EXCEEDED,
