@@ -20,7 +20,7 @@ use crate::operation::OperationContext;
 use crate::planner::evidence::{
     ConstraintKind, EvidenceClock, EvidenceKey, EvidenceOrigin, EvidenceWindows, OccluderShare,
     ShotEvidence, SubjectDeclaration, SubjectFrameObservation, SubjectObservation,
-    assess_shot_evidence,
+    UNKNOWN_OBSERVATION_SUBJECT, assess_shot_evidence, validate_observation_counts,
 };
 use crate::planner::measure_cache::{self, MEASURE_EVALUATOR_VERSION};
 use crate::planner::{
@@ -2800,6 +2800,12 @@ struct SuppliedFrame<'a> {
 /// (montage, world, subject) is a duplicate and rejects the
 /// whole report without overwriting the earlier data — the
 /// earlier input is never silently replaced by a later one.
+/// Each observation must also name a subject declared for
+/// that shot and carry counts that can describe one frame
+/// (SAI-129; see `validate_observation_counts` in the
+/// evidence layer): unknown subjects and impossible counts
+/// reject the report before any evaluation, keeping the
+/// supplied index, shot, subject, frame and stable code.
 fn validated_supplied_observations<'a>(
     film: &Film,
     supplied: &'a [FilmSubjectFrameObservation],
@@ -2829,6 +2835,43 @@ fn validated_supplied_observations<'a>(
                 frame.world.get()
             )
             .into());
+        }
+        // SAI-129: the measured part must belong to a subject
+        // this shot requested, and its counts must be able to
+        // describe the located frame. Both checks run here,
+        // before indexing or evaluation, so impossible counts
+        // or an unknown subject can never reach a verdict —
+        // and are never clamped into one.
+        for observation in &frame.observations {
+            if !placement
+                .shot
+                .subjects
+                .iter()
+                .any(|d| d.id == observation.subject)
+            {
+                return Err(format!(
+                    "{UNKNOWN_OBSERVATION_SUBJECT}: supplied observation {index} \
+                     for shot {} subject {} at montage {} world {} \
+                     is not declared for that shot",
+                    frame.shot,
+                    observation.subject,
+                    frame.montage.get(),
+                    frame.world.get()
+                )
+                .into());
+            }
+            validate_observation_counts(observation).map_err(|e| {
+                format!(
+                    "{}: supplied observation {index} for shot {} subject {} \
+                     at montage {} world {}: {}",
+                    e.code,
+                    frame.shot,
+                    observation.subject,
+                    frame.montage.get(),
+                    frame.world.get(),
+                    e.message
+                )
+            })?;
         }
         let entry = by_frame
             .entry((frame.montage.get(), frame.world.get()))
@@ -2873,7 +2916,9 @@ fn validated_supplied_observations<'a>(
 /// clock, indexed by (montage, world) and merged per subject
 /// before use (SAI-121; see `validated_supplied_observations`):
 /// contradictory, out-of-range or duplicate supplied
-/// observations reject the report instead of being judged,
+/// observations, subjects the shot did not declare, and
+/// physically impossible counts (SAI-129) reject the report
+/// instead of being judged,
 /// and each shot's evidence key records who produced its
 /// measures — supplied evidence is never labelled with the
 /// built-in Puerto renderer, and missing evidence is recorded
@@ -3357,6 +3402,7 @@ fn director_report_impl(
     if !supplied.is_empty() {
         notes.push("supplied_subject_observations_merged");
         notes.push("supplied_observations_validated_against_film_shot_clock");
+        notes.push("supplied_observation_counts_validated");
     }
     if any_supplied_evidence {
         notes.push("supplied_evidence_origin_is_external_not_cpu_puerto");
@@ -4757,6 +4803,211 @@ mod tests {
                 forward.scope.subjects_measured_supplied
             );
         }
+    }
+
+    #[test]
+    fn sai129_director_rejects_impossible_supplied_counts_before_evaluation() {
+        use crate::planner::evidence::IMPOSSIBLE_OBSERVATION_COUNTS;
+
+        let mut film = abc_film(400);
+        film.shots[1].subjects = vec![director_declaration(
+            "cast",
+            &["hero", "partner"],
+            &[ConstraintKind::RevealVisibility],
+        )];
+        let supplied_counts = |subject: &str,
+                               isolated_px: u32,
+                               visible_px: u32,
+                               clipped: bool,
+                               occluders: Vec<OccluderShare>| {
+            SubjectObservation {
+                subject: subject.into(),
+                isolated_px,
+                visible_px,
+                clipped,
+                occluders,
+            }
+        };
+        let one = |observation: SubjectObservation| {
+            vec![supplied_frame("B", 102, 42, 72, vec![observation])]
+        };
+
+        // Valid controls keep verdict, diagnostic and source:
+        // 80/100 fails occluded at the probe scale, 100/100
+        // passes, both under the supplied-external origin.
+        // Shot B sweeps montage 60..120 (world 30..90), so the
+        // reveal window (world >= 72) is montage 102..120 and
+        // every applicable frame needs its supplied measure.
+        let reveal_sweep = |visible_px: u32| {
+            (102_u32..120)
+                .map(|montage| {
+                    supplied_frame(
+                        "B",
+                        montage,
+                        montage - 60,
+                        montage - 30,
+                        vec![supplied_counts("cast", 100, visible_px, false, vec![])],
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        for (visible, verdict, reason) in
+            [(80_u32, "fail", Some("occluded")), (100_u32, "pass", None)]
+        {
+            let report = director_report(&film, &reveal_sweep(visible)).unwrap();
+            let judged = shot_evidence(&report, "B");
+            assert_eq!(judged.key.origin, EvidenceOrigin::SuppliedExternal);
+            assert_eq!(judged.key.backend, DIRECTOR_SUPPLIED_BACKEND);
+            assert_eq!(judged.verdict.name(), verdict, "visible={visible}");
+            let cast = subject_evidence(&report, "B", "cast");
+            let reveal = cast
+                .cells
+                .iter()
+                .find(|c| c.constraint.name() == "reveal_visibility")
+                .unwrap();
+            assert_eq!(reveal.reason, reason, "visible={visible}");
+            assert!(
+                report
+                    .scope
+                    .subjects_measured_supplied
+                    .contains(&"B:cast".to_string()),
+                "visible={visible}"
+            );
+            assert!(
+                report
+                    .scope
+                    .notes
+                    .contains(&"supplied_observation_counts_validated"),
+                "visible={visible}"
+            );
+        }
+
+        // Impossible counts reject the whole report before
+        // evaluation, keeping index, shot, subject, frame,
+        // stable code and the offending numbers.
+        let impossible: Vec<SubjectObservation> = vec![
+            supplied_counts("cast", 100, 200, false, vec![]),
+            supplied_counts("cast", 0, 1, false, vec![]),
+            supplied_counts("cast", 0, 0, true, vec![]),
+            supplied_counts(
+                "cast",
+                100,
+                100,
+                false,
+                vec![OccluderShare {
+                    by: "pillar-1".into(),
+                    px: 0,
+                    depth_cm: 100,
+                }],
+            ),
+            supplied_counts(
+                "cast",
+                100,
+                80,
+                false,
+                vec![OccluderShare {
+                    by: "pillar-1".into(),
+                    px: 50,
+                    depth_cm: 100,
+                }],
+            ),
+        ];
+        for bad in &impossible {
+            let err = director_report(&film, &one(bad.clone()))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(IMPOSSIBLE_OBSERVATION_COUNTS),
+                "{bad:?}: {err}"
+            );
+            assert!(err.contains("supplied observation 0"), "{err}");
+            assert!(err.contains("shot B subject cast"), "{err}");
+            assert!(err.contains("montage 102 world 72"), "{err}");
+        }
+        let err = director_report(
+            &film,
+            &one(supplied_counts("cast", 100, 200, false, vec![])),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("visible_px 200 exceeds isolated_px 100"),
+            "{err}"
+        );
+
+        // A subject this shot did not declare belongs to no
+        // requested subject and rejects before evaluation.
+        let err = director_report(
+            &film,
+            &one(supplied_counts("ghost", 100, 100, false, vec![])),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains(UNKNOWN_OBSERVATION_SUBJECT), "{err}");
+        assert!(err.contains("subject ghost"), "{err}");
+        assert!(err.contains("montage 102 world 72"), "{err}");
+
+        // Duplicate supplied frames keep the SAI-121 rejection.
+        let duplicate = vec![
+            supplied_frame("B", 102, 42, 72, vec![supplied_clean("cast")]),
+            supplied_frame("B", 102, 42, 72, vec![supplied_clean("cast")]),
+        ];
+        let err = director_report(&film, &duplicate).unwrap_err().to_string();
+        assert!(err.contains("duplicate supplied observation"), "{err}");
+
+        // Valid occluder accounting still evaluates: shares
+        // summing to isolated - visible fail as ordinary
+        // occlusion, naming the occluder.
+        let accounted = supplied_counts(
+            "cast",
+            100,
+            80,
+            false,
+            vec![OccluderShare {
+                by: "pillar-1".into(),
+                px: 20,
+                depth_cm: 250,
+            }],
+        );
+        let report = director_report(&film, &one(accounted)).unwrap();
+        assert_eq!(shot_evidence(&report, "B").verdict.name(), "fail");
+        let cast = subject_evidence(&report, "B", "cast");
+        let reveal = cast
+            .cells
+            .iter()
+            .find(|c| c.constraint.name() == "reveal_visibility")
+            .unwrap();
+        assert_eq!(reveal.reason, Some("occluded"));
+        assert!(
+            report
+                .occlusions
+                .iter()
+                .any(|o| o.occluder == "pillar-1" && o.occluded_px == 20)
+        );
+
+        // Zero and absent evidence stay unknown under a
+        // missing origin — never a supplied pass.
+        let missing = director_report(&film, &[]).unwrap();
+        assert_eq!(
+            shot_evidence(&missing, "B").key.origin,
+            EvidenceOrigin::Missing
+        );
+        assert!(!shot_evidence(&missing, "B").passed());
+        assert_eq!(
+            subject_evidence(&missing, "B", "cast").verdict.name(),
+            "unknown"
+        );
+        let absent_frame = vec![supplied_frame("B", 102, 42, 72, Vec::new())];
+        let absent = director_report(&film, &absent_frame).unwrap();
+        assert_eq!(
+            shot_evidence(&absent, "B").key.origin,
+            EvidenceOrigin::Missing
+        );
+        assert!(!shot_evidence(&absent, "B").passed());
+        assert_eq!(
+            subject_evidence(&absent, "B", "cast").verdict.name(),
+            "unknown"
+        );
     }
 
     #[test]

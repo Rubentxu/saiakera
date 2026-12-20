@@ -70,6 +70,19 @@ pub const OUTSIDE_WINDOW: &str = "outside_window";
 /// An applicable cell could not be judged: the frame carried no
 /// observation for the declared subject.
 pub const MISSING_OBSERVATION: &str = "missing_observation";
+/// Observation counts that cannot describe one frame: visible
+/// pixels exceed the isolated union, occluder shares exceed
+/// `isolated_px - visible_px`, an occluder covers zero pixels,
+/// or a zero projection claims to be clipped. Such counts are
+/// rejected or qualified as a failure with this reason, never
+/// clamped into a pass (SAI-129).
+pub const IMPOSSIBLE_OBSERVATION_COUNTS: &str = "impossible_observation_counts";
+/// One frame carries two observations for the same subject, so
+/// which measure would judge the frame is ambiguous (SAI-129).
+pub const DUPLICATE_OBSERVATION: &str = "duplicate_observation";
+/// An observation names a subject that no declaration for the
+/// shot requested (SAI-129).
+pub const UNKNOWN_OBSERVATION_SUBJECT: &str = "unknown_observation_subject";
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -439,6 +452,92 @@ impl SubjectObservation {
     }
 }
 
+/// Rejection of physically impossible observation counts,
+/// with the stable [`IMPOSSIBLE_OBSERVATION_COUNTS`] code so
+/// callers at a public boundary can keep the source subject
+/// and the reason instead of clamping counts into a pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObservationCountsError {
+    /// Stable machine-readable code.
+    pub code: &'static str,
+    /// Human-readable explanation with the offending counts.
+    pub message: String,
+    /// Subject the observation claims to measure, when known.
+    pub subject: Option<String>,
+}
+impl std::fmt::Display for ObservationCountsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+impl std::error::Error for ObservationCountsError {}
+
+fn counts_error(message: impl Into<String>, subject: &str) -> ObservationCountsError {
+    ObservationCountsError {
+        code: IMPOSSIBLE_OBSERVATION_COUNTS,
+        message: message.into(),
+        subject: Some(subject.to_string()),
+    }
+}
+
+/// Validates that one observation's counts can describe a
+/// single frame (SAI-129): visible pixels are a subset of the
+/// isolated union (`visible_px <= isolated_px`, so the occluded
+/// remainder `isolated_px - visible_px` is never negative),
+/// occluder shares do not exceed that remainder (a full
+/// breakdown sums to it; a dominant-only share may sum to
+/// less, and no breakdown may sum to more), every listed
+/// occluder covers at least one pixel, and a zero projection
+/// cannot claim to touch the frame edge. Origin and clock
+/// checks do not establish this consistency, so public
+/// frontiers run this validation before any evaluation.
+pub fn validate_observation_counts(
+    observation: &SubjectObservation,
+) -> Result<(), ObservationCountsError> {
+    let subject = observation.subject.as_str();
+    if observation.visible_px > observation.isolated_px {
+        return Err(counts_error(
+            format!(
+                "subject {subject} visible_px {} exceeds isolated_px {}",
+                observation.visible_px, observation.isolated_px
+            ),
+            subject,
+        ));
+    }
+    if observation.isolated_px == 0 && observation.clipped {
+        return Err(counts_error(
+            format!("subject {subject} projects no pixel but claims clipped"),
+            subject,
+        ));
+    }
+    for share in &observation.occluders {
+        if share.px == 0 {
+            return Err(counts_error(
+                format!("subject {subject} occluder {} covers zero pixels", share.by),
+                subject,
+            ));
+        }
+    }
+    let occluded = u64::from(observation.isolated_px - observation.visible_px);
+    let shares: u64 = observation
+        .occluders
+        .iter()
+        .map(|share| u64::from(share.px))
+        .sum();
+    if shares > occluded {
+        return Err(counts_error(
+            format!(
+                "subject {subject} occluder shares sum to {shares} pixels, \
+                 exceeding occluded isolated_px - visible_px = {occluded} \
+                 (isolated_px {}, visible_px {})",
+                observation.isolated_px, observation.visible_px
+            ),
+            subject,
+        ));
+    }
+    Ok(())
+}
+
 /// Converts a SAI-070 group measure
 /// ([`crate::modules::transforms::measure_group`]) into the
 /// observation this layer judges, preserving the sorted
@@ -620,7 +719,9 @@ pub struct ConstraintVerdict {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_failure_frame: Option<u32>,
     /// Failure reason (`early_reveal`, `occluded`,
-    /// `too_small`, `clipped`, `out_of_view`) or
+    /// `too_small`, `clipped`, `out_of_view`,
+    /// [`IMPOSSIBLE_OBSERVATION_COUNTS`] or
+    /// [`DUPLICATE_OBSERVATION`]) or
     /// [`MISSING_OBSERVATION`] for `Unknown`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
@@ -749,7 +850,13 @@ pub fn legacy_declaration(subject: &str) -> SubjectDeclaration {
 /// set without breaches or gaps yields `Pass`, and a cell
 /// with no applicable frame is `Inapplicable` with its reason
 /// recorded. Subject and shot verdicts follow
-/// [`aggregate_verdicts`].
+/// [`aggregate_verdicts`]. An applicable observation whose
+/// counts cannot describe one frame (see
+/// [`validate_observation_counts`]) fails its cell with
+/// [`IMPOSSIBLE_OBSERVATION_COUNTS`] at that frame instead of
+/// being clamped into a pass, and two observations for one
+/// subject in one frame fail it with [`DUPLICATE_OBSERVATION`];
+/// the evidence key (source) is preserved either way.
 pub fn assess_shot_evidence(
     shot: &str,
     declarations: &[SubjectDeclaration],
@@ -809,14 +916,26 @@ fn assess_cell(
             continue;
         }
         applicable_frames += 1;
-        let Some(observation) = frame
+        let mut matches = frame
             .observations
             .iter()
-            .find(|o| o.subject == declaration.id)
-        else {
+            .filter(|o| o.subject == declaration.id);
+        let Some(observation) = matches.next() else {
             missing = true;
             continue;
         };
+        if matches.next().is_some() {
+            if first_failure.is_none() {
+                first_failure = Some((frame.at, DUPLICATE_OBSERVATION));
+            }
+            continue;
+        }
+        if validate_observation_counts(observation).is_err() {
+            if first_failure.is_none() {
+                first_failure = Some((frame.at, IMPOSSIBLE_OBSERVATION_COUNTS));
+            }
+            continue;
+        }
         if first_failure.is_none()
             && let Some(reason) = judge_frame(kind, observation, windows)
         {

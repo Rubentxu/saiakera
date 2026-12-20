@@ -14,10 +14,11 @@ use saiakera::film::{
 use saiakera::modules::transforms::{measure_actor, measure_group};
 use saiakera::modules::{Assembly, Camera, CameraMode, Form, Instance, Road, resolve};
 use saiakera::planner::evidence::{
-    APPLICABLE, ConstraintKind, EvidenceClock, EvidenceKey, EvidenceOrigin, EvidenceWindows,
-    MISSING_OBSERVATION, NOT_DECLARED_FOR_SUBJECT, OUTSIDE_WINDOW, SubjectDeclaration,
-    SubjectFrameObservation, SubjectObservation, Verdict, assess_shot_evidence,
-    compare_representations, legacy_declaration, observation_from_group,
+    APPLICABLE, ConstraintKind, DUPLICATE_OBSERVATION, EvidenceClock, EvidenceKey, EvidenceOrigin,
+    EvidenceWindows, IMPOSSIBLE_OBSERVATION_COUNTS, MISSING_OBSERVATION, NOT_DECLARED_FOR_SUBJECT,
+    OUTSIDE_WINDOW, OccluderShare, SubjectDeclaration, SubjectFrameObservation, SubjectObservation,
+    Verdict, assess_shot_evidence, compare_representations, legacy_declaration,
+    observation_from_group, validate_observation_counts,
 };
 use saiakera::planner::{Brief, Measurement, assess_samples};
 use std::collections::BTreeSet;
@@ -865,4 +866,213 @@ fn sai121_director_supplied_observations_keep_external_origin() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("duplicate supplied observation"), "{err}");
+}
+
+// ---------------------------------------------------------------------
+// SAI-129: impossible observation counts never pass
+// ---------------------------------------------------------------------
+
+#[test]
+fn sai129_impossible_counts_cannot_pass_and_controls_keep_verdicts() {
+    // The audit table at the probe threshold (min_visible 90):
+    // 80/100 fails, 100/100 passes, 200/100 must not pass.
+    let supplied_key = EvidenceKey {
+        backend: "external".to_string(),
+        asset_digest: String::new(),
+        camera: "cam".to_string(),
+        clock: EvidenceClock::World,
+        origin: EvidenceOrigin::SuppliedExternal,
+    };
+    let probe_windows = EvidenceWindows {
+        keep_hidden_until: 0,
+        max_visible_before_pct: 0,
+        show_from: 0,
+        min_visible_pct: 90,
+        min_screen_pct: 0,
+    };
+    let declarations = vec![declaration(
+        "body",
+        &["actor"],
+        &[ConstraintKind::RevealVisibility],
+    )];
+    let observation = |subject: &str, isolated_px: u32, visible_px: u32| SubjectObservation {
+        subject: subject.to_string(),
+        isolated_px,
+        visible_px,
+        clipped: false,
+        occluders: Vec::new(),
+    };
+    let assess_one = |observations: Vec<SubjectObservation>| {
+        assess_shot_evidence(
+            "A",
+            &declarations,
+            &[frame("A", 0, observations)],
+            &probe_windows,
+            &supplied_key,
+        )
+    };
+    fn reveal_cell(
+        evidence: &saiakera::planner::evidence::ShotEvidence,
+    ) -> &saiakera::planner::evidence::ConstraintVerdict {
+        cell(evidence, "body", ConstraintKind::RevealVisibility)
+    }
+
+    // Valid controls keep their existing verdicts and source.
+    for (visible, verdict, reason) in [
+        (80_u32, Verdict::Fail, Some("occluded")),
+        (100_u32, Verdict::Pass, None),
+    ] {
+        let evidence = assess_one(vec![observation("body", 100, visible)]);
+        assert_eq!(evidence.verdict, verdict, "visible={visible}");
+        assert_eq!(reveal_cell(&evidence).reason, reason, "visible={visible}");
+        assert_eq!(evidence.key, supplied_key, "visible={visible}");
+    }
+
+    // 200 visible out of 100 isolated: qualified as a failure
+    // with the stable code at the frame, source preserved.
+    let evidence = assess_one(vec![observation("body", 100, 200)]);
+    assert_eq!(evidence.verdict, Verdict::Fail);
+    assert!(!evidence.passed());
+    let failed = reveal_cell(&evidence);
+    assert_eq!(failed.reason, Some(IMPOSSIBLE_OBSERVATION_COUNTS));
+    assert_eq!(failed.first_failure_frame, Some(0));
+    assert_eq!(evidence.key, supplied_key);
+    let err = validate_observation_counts(&observation("body", 100, 200)).unwrap_err();
+    assert_eq!(err.code, IMPOSSIBLE_OBSERVATION_COUNTS);
+    assert_eq!(err.subject.as_deref(), Some("body"));
+    assert!(
+        err.message
+            .contains("visible_px 200 exceeds isolated_px 100"),
+        "{}",
+        err.message
+    );
+
+    // Every impossible row fails with the same code instead of
+    // being judged (or clamped) as ordinary evidence.
+    let impossible: Vec<SubjectObservation> = vec![
+        observation("body", 0, 1),
+        SubjectObservation {
+            subject: "body".to_string(),
+            isolated_px: 0,
+            visible_px: 0,
+            clipped: true,
+            occluders: Vec::new(),
+        },
+        SubjectObservation {
+            occluders: vec![OccluderShare {
+                by: "pillar".to_string(),
+                px: 0,
+                depth_cm: 100,
+            }],
+            ..observation("body", 100, 100)
+        },
+        SubjectObservation {
+            occluders: vec![OccluderShare {
+                by: "pillar".to_string(),
+                px: 50,
+                depth_cm: 100,
+            }],
+            ..observation("body", 100, 80)
+        },
+    ];
+    for bad in &impossible {
+        let err = validate_observation_counts(bad).unwrap_err();
+        assert_eq!(err.code, IMPOSSIBLE_OBSERVATION_COUNTS, "{bad:?}");
+        let evidence = assess_one(vec![bad.clone()]);
+        assert_eq!(evidence.verdict, Verdict::Fail, "{bad:?}");
+        assert_eq!(
+            reveal_cell(&evidence).reason,
+            Some(IMPOSSIBLE_OBSERVATION_COUNTS),
+            "{bad:?}"
+        );
+        assert_eq!(evidence.key, supplied_key, "{bad:?}");
+    }
+
+    // Valid accounting keeps the ordinary verdict: a full
+    // occluder breakdown (shares sum to isolated - visible)
+    // and a dominant-only share (less) are both consistent,
+    // and a zero projection is a valid `out_of_view` fact.
+    for (bad, reason) in [
+        (
+            SubjectObservation {
+                occluders: vec![OccluderShare {
+                    by: "pillar".to_string(),
+                    px: 20,
+                    depth_cm: 100,
+                }],
+                ..observation("body", 100, 80)
+            },
+            "occluded",
+        ),
+        (
+            SubjectObservation {
+                occluders: vec![OccluderShare {
+                    by: "pillar".to_string(),
+                    px: 10,
+                    depth_cm: 100,
+                }],
+                ..observation("body", 100, 80)
+            },
+            "occluded",
+        ),
+        (observation("body", 0, 0), "out_of_view"),
+    ] {
+        assert!(
+            validate_observation_counts(&bad).is_ok(),
+            "{bad:?}: {:?}",
+            validate_observation_counts(&bad)
+        );
+        let evidence = assess_one(vec![bad]);
+        assert_eq!(evidence.verdict, Verdict::Fail);
+        assert_eq!(reveal_cell(&evidence).reason, Some(reason));
+    }
+
+    // Zero evidence is inapplicable, an absent observation is
+    // unknown — neither passes.
+    let no_frames = assess_shot_evidence("A", &declarations, &[], &probe_windows, &supplied_key);
+    assert_eq!(no_frames.verdict, Verdict::Inapplicable);
+    assert!(!no_frames.passed());
+    let absent = assess_one(Vec::new());
+    assert_eq!(absent.verdict, Verdict::Unknown);
+    assert_eq!(reveal_cell(&absent).reason, Some(MISSING_OBSERVATION));
+
+    // An observation for an undeclared subject belongs to no
+    // requested subject: it cannot substitute for the missing
+    // declared one, create a verdict, or taint a valid one.
+    let unknown_only = assess_one(vec![observation("ghost", 100, 100)]);
+    assert_eq!(unknown_only.verdict, Verdict::Unknown);
+    assert_eq!(unknown_only.subjects.len(), 1);
+    assert_eq!(unknown_only.subject_verdict("ghost"), None);
+    let unknown_beside_valid = assess_one(vec![
+        observation("body", 100, 100),
+        observation("ghost", 100, 100),
+    ]);
+    assert_eq!(unknown_beside_valid.verdict, Verdict::Pass);
+    assert_eq!(unknown_beside_valid.subject_verdict("ghost"), None);
+
+    // Duplicate frames are both judged (a clean first frame
+    // cannot shadow a hidden duplicate), and two observations
+    // for one subject inside a frame fail as a duplicate.
+    let duplicate_frame = assess_shot_evidence(
+        "A",
+        &declarations,
+        &[
+            frame("A", 0, vec![observation("body", 100, 100)]),
+            frame("A", 0, vec![observation("body", 100, 0)]),
+        ],
+        &probe_windows,
+        &supplied_key,
+    );
+    assert_eq!(duplicate_frame.verdict, Verdict::Fail);
+    assert_eq!(reveal_cell(&duplicate_frame).reason, Some("occluded"));
+    let duplicate_inside = assess_one(vec![
+        observation("body", 100, 100),
+        observation("body", 100, 100),
+    ]);
+    assert_eq!(duplicate_inside.verdict, Verdict::Fail);
+    assert_eq!(
+        reveal_cell(&duplicate_inside).reason,
+        Some(DUPLICATE_OBSERVATION)
+    );
+    assert_eq!(duplicate_inside.key, supplied_key);
 }
