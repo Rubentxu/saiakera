@@ -688,7 +688,7 @@ impact_path_class() { # path -> docs-only|camera-only|physics-engine|motion-cont
         src/motion/physics/rapier_backend.rs | src/motion/physics/tests.rs | src/motion/contact/parry_backend.rs | src/motion/contact/tests.rs) echo physics-engine ;;
         src/motion/rig/* | src/motion/ik/* | src/motion/clip/* | src/motion/bake/* | src/motion/transition/* | src/motion/physics/mod.rs | src/motion/contact/mod.rs | src/motion/mod.rs) echo motion-contract ;;
         src/lab.rs | src/render.rs | src/modules.rs | src/modules/* | spike/src/* | spike/Cargo.toml) echo render-resolution ;;
-        pipelines/certification.pipeline.kts | scripts/gates.sh | scripts/gates-reuse-regression.sh | scripts/gates-routing-regression.sh | scripts/verify-cinematic-academy.sh | scripts/release-pipeline.sh) echo certification ;;
+        pipelines/certification.pipeline.kts | scripts/gates.sh | scripts/gates-reuse-regression.sh | scripts/gates-routing-regression.sh | scripts/gates-parity-regression.sh | scripts/verify-cinematic-academy.sh | scripts/release-pipeline.sh) echo certification ;;
         pipelines/release.pipeline.kts | scripts/package-release.sh | scripts/publish-release.sh | scripts/release-bytes-manifest.py) echo packaging ;;
         docs/examples/*) echo unknown ;;
         *.md | LICENSE | LICENSE-*) echo docs-only ;;
@@ -1601,18 +1601,39 @@ spike_run() {
 # parses the captured JSONL evidence with python3 and prints one
 # PARITY-RESULT line with the agreement metrics plus device, driver
 # and revision from the GPU run's startup row. Returns 0 only when
-# every required row is present, both summaries pass, the
-# forced-no-device probe held, and every CPU/GPU agreement metric
-# is exact on this fixture (ID disagree 0, unknowns 0, mask
-# disagree 0, skin delta and union mismatch 0). Any missing row or
-# disagreement is FAIL here; the caller classifies a device_absent
-# GPU run as NOT_RUN before this parser is reached.
+# the evidence is bound to the actual renderer and is internally
+# consistent (SAI-119): the GPU startup adapter names a hardware
+# Vulkan device (Discrete/Integrated/Virtual GPU, never Cpu or
+# Other) with a non-empty name and driver, every GPU row is from
+# the `resolved` run and the CPU summary from `resolved-cpu`, no
+# required row is duplicated, every required count is a present
+# JSON integer (null, string, float, bool and negative counts are
+# invalid evidence, not numbers), totals equal their parts and
+# are non-zero, every ratio is a finite number in 0..=1 matching
+# its counts within the spike's {:.6} print rounding (1e-6), and
+# skin counts are non-empty with delta == gpu - cpu. On top of
+# that consistency, every CPU/GPU agreement metric must be exact
+# on this fixture (ID disagree 0, unknowns 0, mask disagree 0,
+# skin delta and union mismatch 0), both summaries must pass and
+# the forced-no-device probe must have held. Any missing,
+# mistyped or contradictory evidence is FAIL here; the caller
+# classifies a device_absent GPU run as NOT_RUN before this
+# parser is reached, so an unavailable GPU stays NOT_RUN and is
+# never confused with an invalid measurement.
 parity_verdict() {
     local gpu_log=$1 cpu_log=$2 revision=$3 forced_ok=$4
     python3 - "$gpu_log" "$cpu_log" "$revision" "$forced_ok" <<'PYEOF'
-import json, sys
+import json, math, sys
 
 gpu_path, cpu_path, revision, forced_ok = sys.argv[1:5]
+problems = []
+REQUIRED_ROWS = {"startup", "cpu_gpu_id_parity", "actor_mask_agreement",
+                 "skin_cpu_gpu_parity", "summary"}
+# The spike prints ratios with {:.6}; printed rounding is at most
+# half a unit in the last place, so 1e-6 accepts every genuine
+# producer row and rejects any arithmetically contradictory one.
+RATIO_TOL = 1e-6
+HARDWARE_DEVICE_TYPES = {"DiscreteGpu", "IntegratedGpu", "VirtualGpu"}
 
 def load(path):
     rows = {}
@@ -1625,12 +1646,14 @@ def load(path):
         except ValueError:
             continue
         if isinstance(obj, dict) and "row" in obj:
-            rows[obj["row"]] = obj
+            name = obj["row"]
+            if name in REQUIRED_ROWS and name in rows:
+                problems.append("duplicate_row:" + str(name))
+            rows[name] = obj
     return rows
 
 gpu = load(gpu_path)
 cpu = load(cpu_path)
-problems = []
 def need(rows, name, label):
     if name not in rows:
         problems.append("missing_row:" + label)
@@ -1639,30 +1662,90 @@ def need(rows, name, label):
 
 startup = need(gpu, "startup", "gpu.startup")
 adapter = startup.get("adapter", {}) if isinstance(startup, dict) else {}
+if not isinstance(adapter, dict):
+    problems.append("missing_adapter:gpu.adapter")
+    adapter = {}
 idp = need(gpu, "cpu_gpu_id_parity", "gpu.cpu_gpu_id_parity")
 mask = need(gpu, "actor_mask_agreement", "gpu.actor_mask_agreement")
 skin = need(gpu, "skin_cpu_gpu_parity", "gpu.skin_cpu_gpu_parity")
 gsum = need(gpu, "summary", "gpu.summary")
 csum = need(cpu, "summary", "cpu.summary")
 
-def num(obj, key, label):
-    if key not in obj:
+# Bind the evidence to the actual renderer run (SAI-119): the
+# adapter must identify a hardware Vulkan device, and every row
+# must come from its own run mode. Host capability proven by the
+# lane probe alone does not attribute this render.
+adapter_name = adapter.get("name")
+if not isinstance(adapter_name, str) or not adapter_name.strip():
+    problems.append("missing_adapter_name:gpu.adapter.name")
+adapter_driver = adapter.get("driver_info") or adapter.get("driver")
+if not isinstance(adapter_driver, str) or not adapter_driver.strip():
+    problems.append("missing_adapter_driver:gpu.adapter.driver")
+if adapter.get("backend") != "Vulkan":
+    problems.append("adapter_backend_not_vulkan:gpu.adapter.backend")
+if adapter.get("device_type") not in HARDWARE_DEVICE_TYPES:
+    problems.append("adapter_device_type_not_hardware:gpu.adapter.device_type")
+
+def run_mode(row, expected, label):
+    if not isinstance(row, dict) or row.get("mode") != expected:
+        problems.append("run_mode_mismatch:" + label)
+
+run_mode(startup, "resolved", "gpu.startup")
+run_mode(idp, "resolved", "gpu.cpu_gpu_id_parity")
+run_mode(mask, "resolved", "gpu.actor_mask_agreement")
+run_mode(skin, "resolved", "gpu.skin_cpu_gpu_parity")
+run_mode(gsum, "resolved", "gpu.summary")
+run_mode(csum, "resolved-cpu", "cpu.summary")
+
+def count_field(obj, key, label, minimum=0):
+    if not isinstance(obj, dict) or key not in obj:
         problems.append("missing_field:" + label)
         return None
-    return obj[key]
+    val = obj[key]
+    if type(val) is not int or (minimum is not None and val < minimum):
+        problems.append("invalid_count:" + label)
+        return None
+    return val
 
-id_agree = num(idp, "agree_px", "id.agree_px")
-id_dis = num(idp, "disagree_px", "id.disagree_px")
-id_total = num(idp, "total_px", "id.total_px")
-id_ratio = num(idp, "agreement_ratio", "id.agreement_ratio")
-id_uc = num(idp, "cpu_unknown_px", "id.cpu_unknown_px")
-id_ug = num(idp, "gpu_unknown_px", "id.gpu_unknown_px")
-mask_dis = num(mask, "disagree_px", "mask.disagree_px")
-skin_cpu = num(skin, "cpu_skin_px", "skin.cpu_skin_px")
-skin_gpu = num(skin, "gpu_skin_px", "skin.gpu_skin_px")
-skin_delta = num(skin, "delta_px", "skin.delta_px")
-skin_union = num(skin, "union_mismatch_px", "skin.union_mismatch_px")
-skin_ratio = num(skin, "union_mismatch_ratio", "skin.union_mismatch_ratio")
+def ratio_field(obj, key, label):
+    if not isinstance(obj, dict) or key not in obj:
+        problems.append("missing_field:" + label)
+        return None
+    val = obj[key]
+    if type(val) not in (int, float):
+        problems.append("invalid_ratio:" + label)
+        return None
+    val = float(val)
+    if not math.isfinite(val):
+        problems.append("nonfinite_ratio:" + label)
+        return None
+    if not 0.0 <= val <= 1.0:
+        problems.append("invalid_ratio:" + label)
+        return None
+    return val
+
+id_agree = count_field(idp, "agree_px", "id.agree_px")
+id_dis = count_field(idp, "disagree_px", "id.disagree_px")
+id_total = count_field(idp, "total_px", "id.total_px")
+id_ratio = ratio_field(idp, "agreement_ratio", "id.agreement_ratio")
+id_uc = count_field(idp, "cpu_unknown_px", "id.cpu_unknown_px")
+id_ug = count_field(idp, "gpu_unknown_px", "id.gpu_unknown_px")
+mask_dis = count_field(mask, "disagree_px", "mask.disagree_px")
+# Producer-emitted mask counters, validated when present (the
+# audit probe's minimal valid log carries neither).
+mask_agree = None
+mask_ratio = None
+if isinstance(mask, dict) and ("cpu_agree_px" in mask or "agreement_ratio" in mask):
+    mask_agree = count_field(mask, "cpu_agree_px", "mask.cpu_agree_px")
+    mask_ratio = ratio_field(mask, "agreement_ratio", "mask.agreement_ratio")
+skin_cpu = count_field(skin, "cpu_skin_px", "skin.cpu_skin_px")
+skin_gpu = count_field(skin, "gpu_skin_px", "skin.gpu_skin_px")
+skin_delta = count_field(skin, "delta_px", "skin.delta_px", minimum=None)
+skin_union = count_field(skin, "union_mismatch_px", "skin.union_mismatch_px")
+skin_ratio = ratio_field(skin, "union_mismatch_ratio", "skin.union_mismatch_ratio")
+skin_union_px = None
+if isinstance(skin, dict) and "union_px" in skin:
+    skin_union_px = count_field(skin, "union_px", "skin.union_px")
 
 if gsum.get("status") != "pass":
     problems.append("gpu_summary_not_pass")
@@ -1678,9 +1761,45 @@ for label, val in [("id_disagree", id_dis), ("id_unknown_cpu", id_uc),
 if None not in (skin_cpu, skin_gpu) and skin_cpu != skin_gpu:
     problems.append("skin_count_mismatch")
 
+# Arithmetic consistency (SAI-119): totals must equal their
+# parts and be non-zero, ratios must match their counts within
+# the producer print rounding, and the skin delta must be the
+# difference of the skin counts it claims to compare.
+if id_total is not None:
+    if id_total == 0:
+        problems.append("invalid_total:id.total_px")
+    elif None not in (id_agree, id_dis) and id_agree + id_dis != id_total:
+        problems.append("invalid_total:id.total_px")
+if None not in (id_agree, id_total, id_ratio) and id_total > 0:
+    if abs(id_ratio - id_agree / id_total) > RATIO_TOL:
+        problems.append("agreement_ratio_inconsistent:id.agreement_ratio")
+if None not in (mask_agree, mask_dis):
+    mask_total = mask_agree + mask_dis
+    if mask_total == 0:
+        problems.append("invalid_total:mask.total_px")
+    elif mask_ratio is not None and abs(mask_ratio - mask_agree / mask_total) > RATIO_TOL:
+        problems.append("agreement_ratio_inconsistent:mask.agreement_ratio")
+if None not in (skin_cpu, skin_gpu) and (skin_cpu == 0 or skin_gpu == 0):
+    problems.append("skin_counts_empty:skin")
+if None not in (skin_delta, skin_cpu, skin_gpu) and skin_delta != skin_gpu - skin_cpu:
+    problems.append("skin_delta_inconsistent:skin.delta_px")
+if skin_union_px is not None:
+    if skin_union_px == 0:
+        problems.append("invalid_total:skin.union_px")
+    elif skin_union is not None and skin_union > skin_union_px:
+        problems.append("invalid_total:skin.union_mismatch_px")
+    elif None not in (skin_union, skin_ratio) and abs(
+            skin_ratio - skin_union / skin_union_px) > RATIO_TOL:
+        problems.append("agreement_ratio_inconsistent:skin.union_mismatch_ratio")
+elif isinstance(skin, dict) and "union_px" not in skin:
+    # No denominator evidence: a zero mismatch can only carry a
+    # zero ratio (the probe-minimal log shape).
+    if None not in (skin_union, skin_ratio) and skin_union == 0 and abs(skin_ratio) > RATIO_TOL:
+        problems.append("agreement_ratio_inconsistent:skin.union_mismatch_ratio")
+
 verdict = "PASS" if not problems else "FAIL"
-dev = str(adapter.get("name", "unknown")).replace('"', "'")
-drv = str(adapter.get("driver_info") or adapter.get("driver", "unknown")).replace('"', "'")
+dev = str(adapter.get("name", "unknown")).replace('"', "'").replace("\n", " ").replace("\r", " ")
+drv = str(adapter.get("driver_info") or adapter.get("driver", "unknown")).replace('"', "'").replace("\n", " ").replace("\r", " ")
 backend = str(adapter.get("backend", "unknown"))
 dtype = str(adapter.get("device_type", "unknown"))
 print(

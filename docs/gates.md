@@ -436,6 +436,25 @@ verdicted guarantees (table above), each printing
   locked spike deps are likewise `NOT_RUN` exit 3, checked before
   any build. A build/test failure after capabilities resolve is
   `FAIL`, mirroring the SAI-099 feature lanes.
+  SAI-119: the parser also binds the evidence to the actual
+  renderer run before trusting any metric. The GPU `startup`
+  adapter must name a hardware Vulkan device (Discrete,
+  Integrated or Virtual GPU — never `Cpu`/`Other`) with a
+  non-empty name and driver, every GPU row must carry
+  `mode=resolved` and the CPU summary `mode=resolved-cpu`, no
+  required row may repeat, every required count must be a
+  present JSON integer (`null`, strings, floats, bools and
+  negatives are invalid evidence), totals must equal their
+  parts and be non-zero, skin counts must be non-empty with
+  `delta_px == gpu_skin_px - cpu_skin_px`, and every ratio
+  must be finite, within `0..=1` and consistent with its
+  counts within the spike's `{:.6}` print rounding (`1e-6`).
+  Any contradiction is `FAIL` (an invalid measurement), never
+  `NOT_RUN`; `NOT_RUN` stays reserved for an unavailable GPU.
+  `scripts/gates-parity-regression.sh` exercises this parser
+  contract on synthetic JSONL on CPU; it executes no render
+  and claims no hardware parity — only the real lane above
+  records an attributable parity run on equipped hardware.
 
 Decision recorded: `lane gpu-media` is **kept as a compatibility
 alias**, not removed. It maps to the union of `media` and
@@ -580,7 +599,7 @@ empty diff or scan failure stays `unknown` with the full lane set.
 | `physics-engine` (SAI-111: narrowed) | solver backends behind contracts defined elsewhere, plus their tests: `src/motion/physics/rapier_backend.rs`, `src/motion/physics/tests.rs`, `src/motion/contact/parry_backend.rs`, `src/motion/contact/tests.rs` (SAI-106 routed all of `src/motion/**` here; new files under `physics/`/`contact/` are `unknown`) | `lane default`, `lane parry`, `lane rapier`, `lane combined-backend` (SAI-118) |
 | `motion-contract` (SAI-111: new) | public pose/track contracts: `src/motion/rig/**`, `src/motion/ik/**`, `src/motion/clip/**`, `src/motion/bake/**` (MotionTrack format/seal/digests), `src/motion/transition/**`, `src/motion/physics/mod.rs`, `src/motion/contact/mod.rs`, `src/motion/mod.rs` | `lane default`, `lane parry`, `lane rapier`, `lane combined-backend` (SAI-118), `lane gpu-render-parity` |
 | `render-resolution` (SAI-111: new) | renderer-adjacent resolution and the spike contract surface: `src/lab.rs`, `src/render.rs`, `src/modules.rs`, `src/modules/**`, `spike/src/**`, `spike/Cargo.toml` — never `none` | `lane default`, `lane direct` (SAI-118: lab/modules direct tests), `lane media`, `lane gpu-render-parity` |
-| `certification` (SAI-111: new) | what defines certification: `pipelines/certification.pipeline.kts`, `scripts/gates.sh`, `scripts/gates-reuse-regression.sh`, `scripts/gates-routing-regression.sh`, `scripts/verify-cinematic-academy.sh`, `scripts/release-pipeline.sh` (the shared runner also dispatches certification) | `g0`, `g2`, `lane parry`, `lane rapier`, `lane combined-backend`, `lane mcp` (SAI-118), `lane media`, `lane gpu-capability`, `lane gpu-render-parity` (full set, as `unknown`; `lane direct`'s tests already run inside `g2` here) |
+| `certification` (SAI-111: new) | what defines certification: `pipelines/certification.pipeline.kts`, `scripts/gates.sh`, `scripts/gates-reuse-regression.sh`, `scripts/gates-routing-regression.sh`, `scripts/gates-parity-regression.sh` (SAI-119), `scripts/verify-cinematic-academy.sh`, `scripts/release-pipeline.sh` (the shared runner also dispatches certification) | `g0`, `g2`, `lane parry`, `lane rapier`, `lane combined-backend`, `lane mcp` (SAI-118), `lane media`, `lane gpu-capability`, `lane gpu-render-parity` (full set, as `unknown`; `lane direct`'s tests already run inside `g2` here) |
 | `academy-manual` (SAI-118: new) | the embedded Academy manual only: `docs/MANUAL.es.md` (bytes embedded by `src/academy.rs`, so never inert `docs-only`) | `lane direct` (`academy::tests::`) |
 | `mcp-contract` (SAI-118: new) | `src/mcp.rs`, `src/mcp/**`, `tests/mcp_stdio.rs` | `lane mcp` |
 | `mixed` (SAI-118: new) | union of two or more known non-inert classes (inert companions excluded); an inert-only mix (`docs-only`+`packaging`) is also `mixed` with `lanes=none` | union of the member lane sets, each lane once, canonical order |
