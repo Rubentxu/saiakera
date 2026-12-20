@@ -37,11 +37,16 @@
 //! `LockFileEx` on Windows; no new dependency): the lock identity is
 //! stable per directory, unrelated stores never share a lock, and the
 //! kernel releases the lock when a holder dies, so a crash cannot
-//! strand a stale lock. Waiting is bounded: on timeout the operation
-//! is refused with `bloqueo_agotado`, and on a filesystem without lock
-//! support it is refused fail-closed with `bloqueo_no_soportado` —
-//! never silently proceeded unlocked. The lock file itself is never
-//! deleted: unlinking it while a client holds it could split the lock
+//! strand a stale lock. Every attempt is non-blocking (`LOCK_NB` /
+//! `LOCKFILE_FAIL_IMMEDIATELY`) and classified by outcome, never by a
+//! platform-specific numeric code: contention (`WouldBlock` on Unix,
+//! `ERROR_LOCK_VIOLATION` on Windows) polls until the deadline, while
+//! anything else means the storage cannot lock. Waiting is bounded:
+//! on timeout the operation is refused with `bloqueo_agotado`, and on
+//! a filesystem without lock support it is refused fail-closed with
+//! `bloqueo_no_soportado` — never silently proceeded unlocked. The
+//! lock file itself is never deleted: unlinking it while a client
+//! holds it could split the lock
 //! identity. The caller reopens the store after a “restart” by
 //! creating another instance over the same directory.
 //!
@@ -917,10 +922,15 @@ fn try_lock_file(file: &std::fs::File) -> LockAttempt {
     if rc == 0 {
         return LockAttempt::Acquired;
     }
-    match std::io::Error::last_os_error().raw_os_error() {
-        // EAGAIN/EWOULDBLOCK (11 on Linux/macOS) and EINTR (4): retry.
-        Some(4 | 11) => LockAttempt::Contended,
-        errno => LockAttempt::Unsupported(errno),
+    // Classify by kind, not by raw errno: EAGAIN/EWOULDBLOCK maps to
+    // `WouldBlock` on every Unix flavour (its number differs: 11 on
+    // Linux, 35 on macOS) and EINTR to `Interrupted`; both retry. Any
+    // other failure (ENOLCK, EOPNOTSUPP, ...) means this storage
+    // cannot lock and stays separate from contention (SAI-137).
+    let error = std::io::Error::last_os_error();
+    match error.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted => LockAttempt::Contended,
+        _ => LockAttempt::Unsupported(error.raw_os_error()),
     }
 }
 
@@ -935,6 +945,7 @@ mod lock_ffi {
     use std::os::raw::c_void;
     use std::os::windows::io::RawHandle;
 
+    pub const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x0000_0001;
     pub const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
     pub const ERROR_LOCK_VIOLATION: u32 = 33;
 
@@ -983,10 +994,14 @@ mod lock_ffi {
 fn try_lock_file(file: &std::fs::File) -> LockAttempt {
     use std::os::windows::io::AsRawHandle;
     let mut overlapped = lock_ffi::Overlapped::zeroed();
+    // `LOCKFILE_FAIL_IMMEDIATELY` is what makes this a try-lock: without
+    // it `LockFileEx` blocks indefinitely and the caller's deadline
+    // can never govern the wait (SAI-137). Contention then surfaces
+    // as `ERROR_LOCK_VIOLATION` instead of blocking.
     let rc = unsafe {
         lock_ffi::LockFileEx(
             file.as_raw_handle(),
-            lock_ffi::LOCKFILE_EXCLUSIVE_LOCK,
+            lock_ffi::LOCKFILE_EXCLUSIVE_LOCK | lock_ffi::LOCKFILE_FAIL_IMMEDIATELY,
             0,
             u32::MAX,
             u32::MAX,
@@ -1100,6 +1115,16 @@ impl AuthorizationStore {
     /// a filesystem without lock support the caller is refused with a
     /// stable code — the ledger is never touched unlocked.
     fn acquire_ledger_lock(&self) -> Result<LedgerLock, AuthorizationError> {
+        self.acquire_ledger_lock_within(LOCK_WAIT)
+    }
+
+    /// Takes the lock polling non-blocking attempts until `wait`
+    /// expires (SAI-137: the deadline is injectable so the bounded
+    /// timeout is testable without waiting out `LOCK_WAIT`). Every
+    /// attempt returns immediately — `WouldBlock` contention on Unix,
+    /// `ERROR_LOCK_VIOLATION` on Windows — so the deadline always
+    /// governs; unsupported storage fails at once, before any wait.
+    fn acquire_ledger_lock_within(&self, wait: Duration) -> Result<LedgerLock, AuthorizationError> {
         let path = self.lock_path();
         let file = std::fs::OpenOptions::new()
             .read(true)
@@ -1117,7 +1142,7 @@ impl AuthorizationStore {
                     path.display().to_string(),
                 )
             })?;
-        let deadline = Instant::now() + LOCK_WAIT;
+        let deadline = Instant::now() + wait;
         loop {
             match try_lock_file(&file) {
                 LockAttempt::Acquired => return Ok(LedgerLock { file }),
@@ -1137,11 +1162,15 @@ impl AuthorizationStore {
                 }
                 LockAttempt::Contended => {
                     if Instant::now() >= deadline {
+                        let detail = if wait >= Duration::from_secs(1) {
+                            format!("{} seconds", wait.as_secs())
+                        } else {
+                            format!("{} milliseconds", wait.as_millis())
+                        };
                         return Err(AuthorizationError::with_path(
                             LOCK_TIMEOUT,
                             format!(
-                                "The ledger lock could not be taken within {} seconds: another client holds it. Nothing was read or written",
-                                LOCK_WAIT.as_secs()
+                                "The ledger lock could not be taken within {detail}: another client holds it. Nothing was read or written"
                             ),
                             path.display().to_string(),
                         ));
@@ -2373,6 +2402,80 @@ mod tests {
                 .any(|op| op.identity.job_id == "trabajo-a"
                     && op.state == OperationState::Invalidated)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-137: with another holder on the lock file (a second open
+    /// description contends exactly like a second process), an
+    /// injected short deadline expires as `bloqueo_agotado` without
+    /// touching the ledger; after release a later attempt succeeds
+    /// and sequential reservations behave as before.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn lock_contention_times_out_bounded_then_succeeds_after_release() {
+        let dir = directory("lock-contention");
+        let store = open(&dir);
+        let ledger_path = store.ledger_path();
+        let before = std::fs::read(&ledger_path).unwrap();
+
+        let holder = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(store.lock_path())
+            .unwrap();
+        assert!(matches!(try_lock_file(&holder), LockAttempt::Acquired));
+
+        let started = Instant::now();
+        let refused = store.acquire_ledger_lock_within(Duration::from_millis(250));
+        let elapsed = started.elapsed();
+        match refused {
+            Ok(_) => panic!("a held lock must refuse, never proceed unlocked"),
+            Err(error) => assert_eq!(error.code, LOCK_TIMEOUT, "{error}"),
+        }
+        assert!(elapsed >= Duration::from_millis(200), "elapsed {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5), "elapsed {elapsed:?}");
+        assert_eq!(std::fs::read(&ledger_path).unwrap(), before);
+
+        unlock_file(&holder);
+        drop(holder);
+        let acquired = store
+            .acquire_ledger_lock_within(Duration::from_secs(2))
+            .unwrap();
+        drop(acquired);
+        let intention = intention("trabajo-x", 12, "2026-01-01", "2026-12-31");
+        let outcome = store
+            .authorize("cliente-a", &intention, "2026-12-20")
+            .unwrap();
+        assert!(outcome.created);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-137: ledger replacement (temporary file + rename in
+    /// `persist`) never replaces the lock file, so the lock identity
+    /// — and with it mutual exclusion between clients — stays one
+    /// per store.
+    #[test]
+    fn lock_file_identity_survives_ledger_replacement() {
+        let dir = directory("lock-identity");
+        let store = open(&dir);
+        let lock_path = store.lock_path();
+        #[cfg(unix)]
+        let inode_before = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(&lock_path).unwrap().ino()
+        };
+        let intention = intention("trabajo-x", 12, "2026-01-01", "2026-12-31");
+        store
+            .authorize("cliente-a", &intention, "2026-12-20")
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(inode_before, std::fs::metadata(&lock_path).unwrap().ino());
+        }
+        assert!(lock_path.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
