@@ -171,6 +171,13 @@ pub struct PackageInterval {
     pub world_end: u32,
     /// Exact duration of the shot at the declared rate.
     pub duration_seconds: DurationSeconds,
+    /// Declared time mapping of the packaged shot (SAI-076), when it
+    /// has one: the validator recomputes each keyframe's world
+    /// frame through it instead of the legacy identity shift.
+    /// Absent on identity shots and on manifests written before
+    /// this declaration existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_mapping: Option<film::ShotTimeMapping>,
 }
 
 /// Camera of the shot: the effective one in the package and the base one.
@@ -915,6 +922,7 @@ fn build_package(
             world_origin: effective_shot.world_origin,
             world_end: effective_shot.world_origin + frames,
             duration_seconds: DurationSeconds::from(rate.time_at(u64::from(frames))),
+            time_mapping: effective_shot.time_mapping.clone(),
         },
         camera: PackageCamera {
             end_cm: effective_shot.camera_end_cm,
@@ -1149,14 +1157,19 @@ pub fn run_validate(
         let local_ok = keyframe.frame >= interval.start
             && keyframe.frame < interval.end
             && keyframe.local_frame == keyframe.frame - interval.start;
-        let world_ok = keyframe.world_frame == interval.world_origin + keyframe.local_frame;
+        let world_ok = match &interval.time_mapping {
+            Some(mapping) => mapping
+                .sampled_at(film::LocalFrame::from(keyframe.local_frame))
+                .is_some_and(|world| world.get() == keyframe.world_frame),
+            None => keyframe.world_frame == interval.world_origin + keyframe.local_frame,
+        };
         if !local_ok || !world_ok {
             errors.push(issue(
                 KEYFRAME_OUT_OF_RANGE,
                 format!(
                     "Image {} (frame {}) does not match shot {}'s interval \
                      [{}, {})",
-                    keyframe.role, keyframe.frame, interval.start, interval.end, manifest.shot
+                    keyframe.role, keyframe.frame, manifest.shot, interval.start, interval.end
                 ),
             ));
         }
@@ -1300,6 +1313,67 @@ mod tests {
         assert!(
             current.valid && current.freshness == "current",
             "{current:?}"
+        );
+    }
+
+    #[test]
+    fn a_time_mapped_shot_package_validates_with_mapped_keyframes() {
+        // SAI-112: generation was already mapping-aware (a keyframe
+        // inside a freeze segment carries the frozen world frame)
+        // but the validator demanded the identity shift, so a
+        // time_mapping shot-B package could never validate. The
+        // manifest now declares the shot mapping and the validator
+        // recomputes through it.
+        let dir = tmpdir("time-mapping");
+        let store = dir.join("store");
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&fs::read(film_path()).unwrap()).unwrap();
+        doc["shots"][1]["time_mapping"] = serde_json::json!({
+            "interpolation": "hold",
+            "segments": [
+                {"local_start": 0, "local_end": 12, "rate": {"numerator": 1, "denominator": 1}, "world_at_start": 30},
+                {"local_start": 12, "local_end": 48, "rate": {"numerator": 0, "denominator": 1}, "world_at_start": 42},
+                {"local_start": 48, "local_end": 60, "rate": {"numerator": 1, "denominator": 1}, "world_at_start": 42}
+            ]
+        });
+        // The base film's world-clock reveal rules would name a
+        // window the mapped shot no longer reads; drop them so the
+        // fixture isolates the mapping, not the rule interaction.
+        doc.as_object_mut().unwrap().remove("rules");
+        let mapped_film = dir.join("film-mapped.json");
+        fs::write(&mapped_film, serde_json::to_string(&doc).unwrap()).unwrap();
+        let mut opts = opciones(dir.join("paquete"), SourceKind::Original, store);
+        opts.film_path = mapped_film.to_string_lossy().into_owned();
+        let dest = opts.dest.clone();
+        run_create(&opts).unwrap();
+        let manifest = lee_manifiesto(&dest);
+        assert!(manifest.interval.time_mapping.is_some());
+        let critical = manifest
+            .keyframes
+            .iter()
+            .find(|k| k.role == "critical")
+            .unwrap();
+        assert_eq!(critical.local_frame, 30);
+        assert_eq!(critical.world_frame, 42, "frozen world, not identity 60");
+        let validation = run_validate(&dest, None).unwrap();
+        assert!(validation.valid, "{validation:?}");
+        // A keyframe whose world frame disagrees with the declared
+        // mapping is still rejected.
+        let mut tampered: serde_json::Value =
+            serde_json::from_slice(&fs::read(dest.join(MANIFEST_NAME)).unwrap()).unwrap();
+        tampered["keyframes"][1]["world_frame"] = serde_json::json!(60);
+        fs::write(
+            dest.join(MANIFEST_NAME),
+            serde_json::to_string(&tampered).unwrap(),
+        )
+        .unwrap();
+        let validation = run_validate(&dest, None).unwrap();
+        assert!(!validation.valid, "{validation:?}");
+        assert!(
+            validation
+                .errors
+                .iter()
+                .any(|e| e.code == KEYFRAME_OUT_OF_RANGE)
         );
     }
 
