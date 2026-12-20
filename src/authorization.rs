@@ -652,13 +652,23 @@ pub struct SimulatedLedger {
     pub entries: Vec<LedgerEntry>,
 }
 impl SimulatedLedger {
-    /// Total committed now: reserved + uncertain + confirmed.
-    pub fn committed_amount(&self) -> u64 {
+    /// Exact total committed now: reserved + uncertain + confirmed.
+    /// `None` when the sum leaves the `u64` representation (SAI-136):
+    /// reachable only from a ledger persisted outside `authorize`,
+    /// which never commits over the cap.
+    pub fn checked_committed_amount(&self) -> Option<u64> {
         self.operations
             .iter()
             .filter(|op| op.state.counts_against_cap())
             .map(|op| op.reserved_amount.amount_value)
-            .fold(0u64, |acc, n| acc.saturating_add(n))
+            .try_fold(0u64, |acc, n| acc.checked_add(n))
+    }
+    /// Total committed now for reporting. Exact while the total is
+    /// representable; clamped to `u64::MAX` otherwise. Authorization
+    /// never relies on this clamp — it gates on
+    /// [`Self::checked_committed_amount`] (SAI-136).
+    pub fn committed_amount(&self) -> u64 {
+        self.checked_committed_amount().unwrap_or(u64::MAX)
     }
     fn next_sequence(&self) -> u64 {
         self.entries.len() as u64 + 1
@@ -1327,6 +1337,16 @@ fn event(kind: &str, date: &str, client_id: &str) -> OperationEvent {
     }
 }
 
+/// Prospective committed total after reserving `new_amount` once
+/// `released` stops counting: exact or `None` when the total leaves
+/// the `u64` representation (SAI-136). `None` is a refusal, never a
+/// saturated total that could pass against a cap of `u64::MAX`.
+fn prospective_total(committed: u64, released: u64, new_amount: u64) -> Option<u64> {
+    committed
+        .checked_sub(released)
+        .and_then(|remaining| remaining.checked_add(new_amount))
+}
+
 impl AuthorizationStore {
     /// Authorizes an exact intention and reserves its amount against
     /// the cap. Repeating the same active intention (also from
@@ -1334,6 +1354,9 @@ impl AuthorizationStore {
     /// a different intention of the same job invalidates the previous
     /// reserved one in the same write. If the balance does not
     /// reach, it denies without touching what is already reserved (AC1).
+    /// A prospective total that leaves the exact `u64` representation
+    /// is likewise refused with `fondos_insuficientes` before any
+    /// reservation (SAI-136), never saturated into fitting.
     pub fn authorize(
         &self,
         client_id: &str,
@@ -1443,16 +1466,32 @@ impl AuthorizationStore {
         }
         // Prospective balance: what would be invalidated stops counting,
         // but if it still does not reach, the rejection touches nothing (AC1).
-        let released: u64 = same_job
+        // Exact arithmetic only (SAI-136): a total that leaves the `u64`
+        // representation is refused as insufficient funds before any
+        // reservation, never saturated into fitting a cap of `u64::MAX`.
+        let released: Option<u64> = same_job
             .iter()
             .filter_map(|id| ledger.operations.iter().find(|op| &op.operation_id == id))
             .filter(|op| op.state == OperationState::Reserved)
             .map(|op| op.reserved_amount.amount_value)
-            .sum();
-        let prospective = ledger
-            .committed_amount()
-            .saturating_sub(released)
-            .saturating_add(intention.amount.amount_value);
+            .try_fold(0u64, |acc, n| acc.checked_add(n));
+        let prospective = ledger.checked_committed_amount().and_then(|committed| {
+            released.and_then(|released| {
+                prospective_total(committed, released, intention.amount.amount_value)
+            })
+        });
+        let Some(prospective) = prospective else {
+            deny(&mut ledger, date, client_id, None, "fondos_insuficientes");
+            self.persist(&ledger)?;
+            return Err(AuthorizationError::new(
+                INSUFFICIENT_FUNDS,
+                format!(
+                    "Reserving \"{}\" against cap \"{}\" leaves the exact u64 representation of the committed total: refusing instead of saturating",
+                    intention.amount.text(),
+                    self.cap.text()
+                ),
+            ));
+        };
         if prospective > self.cap.amount_value {
             deny(&mut ledger, date, client_id, None, "fondos_insuficientes");
             self.persist(&ledger)?;
@@ -2196,6 +2235,144 @@ mod tests {
         let error = store.current_state().unwrap_err();
         assert_eq!(error.code, INVALID_STORE, "{error}");
         assert_eq!(std::fs::read(&path).unwrap(), legacy.as_bytes());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-136 (pure): prospective totals are exact or refused.
+    /// `MAX + 1` is `None`, never saturated into fitting a `MAX` cap;
+    /// an exact fit at `MAX` and a fit after releasing the same job
+    /// stay representable.
+    #[test]
+    fn prospective_total_is_exact_or_unrepresentable() {
+        assert_eq!(prospective_total(u64::MAX, 0, 1), None);
+        assert_eq!(prospective_total(u64::MAX - 1, 0, 1), Some(u64::MAX));
+        assert_eq!(prospective_total(u64::MAX, u64::MAX, 1), Some(1));
+        assert_eq!(prospective_total(u64::MAX, 0, 0), Some(u64::MAX));
+        assert_eq!(prospective_total(12, 0, 12), Some(24));
+        assert_eq!(prospective_total(20, 12, 12), Some(20));
+        assert_eq!(prospective_total(0, 1, 1), None);
+    }
+
+    fn ledger_with(entries: &[(u64, OperationState)]) -> SimulatedLedger {
+        let operations = entries
+            .iter()
+            .enumerate()
+            .map(|(i, (value, state))| {
+                let job_id = format!("job-{i}");
+                Operation {
+                    operation_id: format!("op-test-{i}"),
+                    base_id: format!("op-test-{i}"),
+                    identity: intention(&job_id, *value, "2026-01-01", "2026-12-31"),
+                    reserved_amount: amount(*value),
+                    state: *state,
+                    applied_response: None,
+                    history: Vec::new(),
+                }
+            })
+            .collect();
+        SimulatedLedger {
+            schema: LEDGER_SCHEMA.to_string(),
+            cap: amount(u64::MAX),
+            operations,
+            denials: Vec::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    /// SAI-136 (pure): the committed sum over multiple entries is
+    /// exact up to `u64::MAX` and `None` past it; terminal states
+    /// never count.
+    #[test]
+    fn checked_committed_amount_overflows_across_entries() {
+        use OperationState::{Cancelled, Reserved};
+        assert_eq!(ledger_with(&[]).checked_committed_amount(), Some(0));
+        assert_eq!(
+            ledger_with(&[(u64::MAX - 5, Reserved), (5, Reserved)]).checked_committed_amount(),
+            Some(u64::MAX)
+        );
+        assert_eq!(
+            ledger_with(&[(u64::MAX - 5, Reserved), (10, Reserved)]).checked_committed_amount(),
+            None
+        );
+        assert_eq!(
+            ledger_with(&[(u64::MAX, Reserved), (1, Reserved)]).checked_committed_amount(),
+            None
+        );
+        assert_eq!(
+            ledger_with(&[(u64::MAX, Reserved), (u64::MAX, Cancelled)]).checked_committed_amount(),
+            Some(u64::MAX)
+        );
+    }
+
+    /// SAI-136 (persisted): a `MAX` cap with `MAX` already committed
+    /// refuses one more unit after reload — no new reservation, no
+    /// provider call, committed balance unchanged; only the specified
+    /// `fondos_insuficientes` denial is recorded.
+    #[test]
+    fn max_committed_at_max_cap_refuses_one_more_after_reload() {
+        let dir = directory("max-cap");
+        let store = AuthorizationStore::open(dir.clone(), amount(u64::MAX)).unwrap();
+        let first = intention("trabajo-a", u64::MAX, "2026-01-01", "2026-12-31");
+        let outcome = store.authorize("cliente-a", &first, "2026-12-20").unwrap();
+        assert!(outcome.created);
+        assert_eq!(outcome.committed.amount_value, u64::MAX);
+
+        let reopened = AuthorizationStore::open(dir.clone(), amount(u64::MAX)).unwrap();
+        let provider = FakeProvider::new();
+        let extra = intention("trabajo-b", 1, "2026-01-01", "2026-12-31");
+        let error = reopened
+            .authorize("cliente-b", &extra, "2026-12-20")
+            .unwrap_err();
+        assert_eq!(error.code, INSUFFICIENT_FUNDS, "{error}");
+        assert_eq!(provider.calls(), 0);
+        assert!(provider.sends().is_empty());
+
+        let ledger = reopened.current_state().unwrap();
+        assert_eq!(ledger.operations.len(), 1);
+        assert_eq!(ledger.operations[0].state, OperationState::Reserved);
+        assert_eq!(ledger.committed_amount(), u64::MAX);
+        assert_eq!(ledger.entries.len(), 1, "only the first reservation");
+        assert_eq!(ledger.denials.len(), 1);
+        assert_eq!(ledger.denials[0].reason, "fondos_insuficientes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-136 (persisted): an exact fit at `MAX` across entries
+    /// reserves, one more unit is refused, and replacing the same
+    /// job fits again because its reserved amount is released in
+    /// the same write.
+    #[test]
+    fn exact_fit_at_max_and_release_fit_reserve() {
+        let dir = directory("max-fit");
+        let store = AuthorizationStore::open(dir.clone(), amount(u64::MAX)).unwrap();
+        let bigger = intention("trabajo-a", u64::MAX - 1, "2026-01-01", "2026-12-31");
+        store.authorize("cliente-a", &bigger, "2026-12-20").unwrap();
+        let unit = intention("trabajo-b", 1, "2026-01-01", "2026-12-31");
+        let fit = store.authorize("cliente-b", &unit, "2026-12-20").unwrap();
+        assert!(fit.created);
+        assert_eq!(fit.committed.amount_value, u64::MAX);
+
+        let one_more = intention("trabajo-c", 1, "2026-01-01", "2026-12-31");
+        let error = store
+            .authorize("cliente-c", &one_more, "2026-12-20")
+            .unwrap_err();
+        assert_eq!(error.code, INSUFFICIENT_FUNDS, "{error}");
+
+        let replacement = intention("trabajo-a", 5, "2026-01-01", "2026-12-31");
+        let replaced = store
+            .authorize("cliente-a", &replacement, "2026-12-20")
+            .unwrap();
+        assert!(replaced.created);
+        assert_eq!(replaced.committed.amount_value, 6);
+        let ledger = store.current_state().unwrap();
+        assert_eq!(ledger.checked_committed_amount(), Some(6));
+        assert!(
+            ledger
+                .operations
+                .iter()
+                .any(|op| op.identity.job_id == "trabajo-a"
+                    && op.state == OperationState::Invalidated)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
