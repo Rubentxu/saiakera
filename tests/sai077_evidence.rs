@@ -14,10 +14,10 @@ use saiakera::film::{
 use saiakera::modules::transforms::{measure_actor, measure_group};
 use saiakera::modules::{Assembly, Camera, CameraMode, Form, Instance, Road, resolve};
 use saiakera::planner::evidence::{
-    APPLICABLE, ConstraintKind, EvidenceClock, EvidenceKey, EvidenceWindows, MISSING_OBSERVATION,
-    NOT_DECLARED_FOR_SUBJECT, OUTSIDE_WINDOW, SubjectDeclaration, SubjectFrameObservation,
-    SubjectObservation, Verdict, assess_shot_evidence, compare_representations, legacy_declaration,
-    observation_from_group,
+    APPLICABLE, ConstraintKind, EvidenceClock, EvidenceKey, EvidenceOrigin, EvidenceWindows,
+    MISSING_OBSERVATION, NOT_DECLARED_FOR_SUBJECT, OUTSIDE_WINDOW, SubjectDeclaration,
+    SubjectFrameObservation, SubjectObservation, Verdict, assess_shot_evidence,
+    compare_representations, legacy_declaration, observation_from_group,
 };
 use saiakera::planner::{Brief, Measurement, assess_samples};
 use std::collections::BTreeSet;
@@ -38,6 +38,7 @@ fn key(backend: &str) -> EvidenceKey {
         asset_digest: "digest-x".to_string(),
         camera: "cam-a".to_string(),
         clock: EvidenceClock::Montage,
+        origin: EvidenceOrigin::InternalGenerated,
     }
 }
 
@@ -680,12 +681,14 @@ fn representation_comparison_never_inherits_a_proxy_pass() {
         asset_digest: "box:fallback".to_string(),
         camera: "cam-fp-1".to_string(),
         clock: EvidenceClock::World,
+        origin: EvidenceOrigin::InternalGenerated,
     };
     let detailed_key = EvidenceKey {
         backend: "detailed".to_string(),
         asset_digest: "glb:asset-hash-9".to_string(),
         camera: "cam-fp-1".to_string(),
         clock: EvidenceClock::World,
+        origin: EvidenceOrigin::InternalGenerated,
     };
     let clean_frames = vec![frame("A", 72, vec![clean("hero")])];
     let occluded_frames = vec![frame("A", 72, vec![hidden("hero")])];
@@ -776,4 +779,90 @@ fn film_wrapper_resolves_the_declared_clock_per_shot() {
     assert_eq!(evidences[1].shot, "B");
     assert_eq!(evidences[1].verdict, Verdict::Pass, "{evidences:?}");
     assert_eq!(evidences[1].key.clock, EvidenceClock::Montage);
+}
+
+// ---------------------------------------------------------------------
+// SAI-121: supplied Director observations keep their provenance
+// ---------------------------------------------------------------------
+
+#[test]
+fn sai121_evidence_key_origin_is_explicit_and_cpu_puerto_is_reserved() {
+    // A legacy key JSON without the origin field deserializes
+    // as unspecified — never guessed internal — and is not a
+    // complete identity.
+    let legacy: EvidenceKey = serde_json::from_str(
+        r#"{"backend":"cpu-puerto","asset_digest":"rev-1","camera":"cam-a","clock":"world"}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy.origin, EvidenceOrigin::Unspecified);
+    assert!(!legacy.is_complete());
+    // The built-in renderer name only completes a key whose
+    // origin is internal generation; supplied evidence cannot
+    // borrow it.
+    let mut borrowed = legacy.clone();
+    borrowed.origin = EvidenceOrigin::SuppliedExternal;
+    assert!(!borrowed.is_complete());
+    let mut internal = legacy;
+    internal.origin = EvidenceOrigin::InternalGenerated;
+    assert!(internal.is_complete());
+    assert_eq!(EvidenceOrigin::SuppliedExternal.name(), "supplied_external");
+    assert_eq!(EvidenceOrigin::Missing.name(), "missing");
+}
+
+#[test]
+fn sai121_director_supplied_observations_keep_external_origin() {
+    let film: Film = serde_json::from_str(
+        r#"{
+          "version": 1, "film": "sai121-sdk", "fps": 24, "subject": "probe",
+          "shots": [
+            {"id": "A", "start": 0, "end": 60, "world_origin": 0, "camera_end_cm": 200},
+            {"id": "B", "start": 60, "end": 120, "world_origin": 30, "camera_end_cm": 400,
+             "subjects": [{"id": "cast", "actors": ["hero", "partner"],
+                           "constraints": ["reveal_visibility"]}]}
+          ],
+          "rules": {"clock": "world", "keep_hidden_until": 24,
+                    "max_visible_before_pct": 5, "show_from": 72,
+                    "min_visible_pct": 90, "min_screen_pct": 3}
+        }"#,
+    )
+    .unwrap();
+    let supplied = |world: u32, visible_px: u32| FilmSubjectFrameObservation {
+        montage: MontageFrame(102),
+        shot: saiakera::film::ShotId::from("B"),
+        local: LocalFrame(42),
+        world: WorldFrame(world),
+        observations: vec![SubjectObservation {
+            subject: "cast".to_string(),
+            isolated_px: 10_000,
+            visible_px,
+            clipped: false,
+            occluders: Vec::new(),
+        }],
+    };
+    // Valid supplied evidence reports under its external
+    // origin, never as cpu-puerto.
+    let report = saiakera::lab::director_report(&film, &[supplied(72, 10_000)]).unwrap();
+    let evidence_b = report.evidence.iter().find(|e| e.shot == "B").unwrap();
+    assert_eq!(evidence_b.key.origin, EvidenceOrigin::SuppliedExternal);
+    assert_eq!(
+        evidence_b.key.backend,
+        saiakera::lab::DIRECTOR_SUPPLIED_BACKEND
+    );
+    assert_ne!(evidence_b.key.backend, "cpu-puerto");
+    assert!(
+        report
+            .scope
+            .subjects_measured_supplied
+            .contains(&"B:cast".to_string())
+    );
+    // A stale world claim rejects instead of certifying.
+    let err = saiakera::lab::director_report(&film, &[supplied(73, 10_000)])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("contradicts the film shot clock"), "{err}");
+    // A duplicate subject rejects instead of overwriting.
+    let err = saiakera::lab::director_report(&film, &[supplied(72, 0), supplied(72, 10_000)])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("duplicate supplied observation"), "{err}");
 }

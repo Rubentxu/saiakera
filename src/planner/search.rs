@@ -67,8 +67,8 @@
 //! candidate or operation budget, or cancellation, refuses
 //! cleanly with a stable code and no partial report.
 use super::evidence::{
-    EvidenceClock, EvidenceKey, EvidenceWindows, OccluderShare, SubjectFrameObservation,
-    SubjectObservation, Verdict, assess_shot_evidence, legacy_declaration,
+    EvidenceClock, EvidenceKey, EvidenceOrigin, EvidenceWindows, OccluderShare,
+    SubjectFrameObservation, SubjectObservation, Verdict, assess_shot_evidence, legacy_declaration,
 };
 use super::{Brief, CandidateObservation, Evaluation, MeasureCache, Preference, select_candidate};
 use crate::operation::{OperationContext, OperationError};
@@ -597,6 +597,9 @@ pub(crate) fn evidence_verdict_for_evaluation(brief: &Brief, evaluation: &Evalua
         asset_digest: String::new(),
         camera: format!("end_cm:{}", evaluation.end_cm),
         clock: EvidenceClock::World,
+        // These samples were measured by this crate's own
+        // evaluation sweep above, never supplied by a caller.
+        origin: EvidenceOrigin::InternalGenerated,
     };
     let declaration = [legacy_declaration(subject)];
     assess_shot_evidence(&brief.shot, &declaration, &frames, &windows, &key).verdict

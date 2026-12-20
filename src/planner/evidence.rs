@@ -504,6 +504,53 @@ impl EvidenceClock {
     }
 }
 
+/// Who produced the observations behind an evidence
+/// (SAI-121): provenance of the *measures*, distinct from
+/// the epistemic [`Provenance`] of judging them. The label
+/// is assigned where the observations enter (the measuring
+/// backend internally, the caller at the supplied boundary)
+/// and is never rewritten downstream: supplied observations
+/// cannot become internally generated evidence, and the
+/// built-in Puerto renderer name (`cpu-puerto`) is reserved
+/// for observations this crate measured itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceOrigin {
+    /// Measured by this crate's built-in renderer.
+    InternalGenerated,
+    /// Supplied by the caller (external measurement over a
+    /// resolved assembly); its backend, camera and revision
+    /// are the caller's and are not claimed here.
+    SuppliedExternal,
+    /// Both internally generated and supplied observations
+    /// contributed to the same evidence.
+    Mixed,
+    /// No observation from any origin judged this evidence:
+    /// the missing evidence is recorded as itself instead of
+    /// borrowing an origin.
+    Missing,
+    /// Legacy keys deserialized without an origin field:
+    /// the origin is unknown and must not be guessed.
+    #[default]
+    Unspecified,
+}
+impl EvidenceOrigin {
+    /// Stable lowercase name of the origin.
+    pub fn name(self) -> &'static str {
+        match self {
+            EvidenceOrigin::InternalGenerated => "internal_generated",
+            EvidenceOrigin::SuppliedExternal => "supplied_external",
+            EvidenceOrigin::Mixed => "mixed",
+            EvidenceOrigin::Missing => "missing",
+            EvidenceOrigin::Unspecified => "unspecified",
+        }
+    }
+    /// Whether the origin was explicitly recorded.
+    pub fn is_specified(self) -> bool {
+        self != EvidenceOrigin::Unspecified
+    }
+}
+
 /// Identity of the evidence a verdict was produced from
 /// (SAI-077 AC3): every [`ShotEvidence`] is keyed by the
 /// backend that measured it, the asset digest it measured
@@ -511,29 +558,47 @@ impl EvidenceClock {
 /// fingerprint or resource hash; empty only for purely
 /// procedural geometry), the camera identity (fingerprint or
 /// declared camera, never a bare position that could alias
-/// two cameras) and the clock its frame positions belong
-/// to. Two evidences with different keys never inherit each
-/// other's verdicts — see [`compare_representations`].
+/// two cameras), the clock its frame positions belong to
+/// and who produced the measures ([`EvidenceOrigin`],
+/// SAI-121). Two evidences with different keys never
+/// inherit each other's verdicts — see
+/// [`compare_representations`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EvidenceKey {
-    /// Measuring backend/representation, e.g. `cpu-puerto`,
+    /// Measuring backend/representation, e.g. `cpu-puerto`
+    /// (only for [`EvidenceOrigin::InternalGenerated`]),
     /// `proxy-simplified` or `detailed`.
     pub backend: String,
     /// Digest of the measured asset/representation content.
+    /// Empty when no digest is claimed: purely procedural
+    /// internal geometry, or supplied evidence whose
+    /// revision/digest the caller did not record here.
     pub asset_digest: String,
-    /// Camera identity the measures were taken from.
+    /// Camera identity the measures were taken from. Empty
+    /// when no camera is claimed (supplied or missing
+    /// evidence): an unknown camera is recorded as missing,
+    /// never replaced by the film's declared camera.
     pub camera: String,
     /// Clock the frame positions belong to.
     pub clock: EvidenceClock,
+    /// Who produced the observations behind this key.
+    #[serde(default)]
+    pub origin: EvidenceOrigin,
 }
 impl EvidenceKey {
     /// A key is usable evidence identity when backend and
-    /// camera are named; the ruling clock is typed, and the
-    /// asset digest may legitimately be empty for procedural
-    /// geometry with no external asset.
+    /// camera are named, the origin is specified and the
+    /// backend does not claim the built-in renderer for
+    /// evidence it did not generate; the ruling clock is
+    /// typed, and the asset digest may legitimately be
+    /// empty for procedural geometry with no external
+    /// asset.
     pub fn is_complete(&self) -> bool {
-        !self.backend.is_empty() && !self.camera.is_empty()
+        self.origin.is_specified()
+            && !self.backend.is_empty()
+            && !self.camera.is_empty()
+            && (self.backend != "cpu-puerto" || self.origin == EvidenceOrigin::InternalGenerated)
     }
 }
 

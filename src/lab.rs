@@ -18,8 +18,9 @@ use crate::motion::rig::{JointKind, Rig};
 use crate::motion::transition::{Ownership, ResidualReport};
 use crate::operation::OperationContext;
 use crate::planner::evidence::{
-    ConstraintKind, EvidenceClock, EvidenceKey, EvidenceWindows, OccluderShare, ShotEvidence,
-    SubjectDeclaration, SubjectFrameObservation, SubjectObservation, assess_shot_evidence,
+    ConstraintKind, EvidenceClock, EvidenceKey, EvidenceOrigin, EvidenceWindows, OccluderShare,
+    ShotEvidence, SubjectDeclaration, SubjectFrameObservation, SubjectObservation,
+    assess_shot_evidence,
 };
 use crate::planner::measure_cache::{self, MEASURE_EVALUATOR_VERSION};
 use crate::planner::{
@@ -1429,6 +1430,17 @@ pub struct DirectorScope {
     /// Declared subjects that received no observation (they judge
     /// `Unknown` wherever their constraints apply), sorted.
     pub subjects_unknown: Vec<String>,
+    /// Declared subjects measured from caller-supplied
+    /// observations at least once, as `shot:subject`, sorted
+    /// (SAI-121). Supplied provenance is recorded here and in
+    /// each shot evidence key; it is never relabelled as the
+    /// built-in renderer.
+    pub subjects_measured_supplied: Vec<String>,
+    /// Declared subjects this surface measured itself at least
+    /// once, as `shot:subject`, sorted (SAI-121). A subject
+    /// measured from both origins on different frames appears
+    /// in both lists; their union is `subjects_measured`.
+    pub subjects_measured_internal: Vec<String>,
     /// Distinct contact-sheet candidate frames before the cap.
     pub contact_sheet_candidates: u32,
     pub contact_frames_included: u32,
@@ -2754,6 +2766,100 @@ fn resolve_motion_diagnostics(
     })
 }
 
+/// Backend name recorded for evidence this surface measured
+/// itself with the built-in Puerto renderer (SAI-121). Reserved
+/// for [`EvidenceOrigin::InternalGenerated`] evidence.
+pub const DIRECTOR_INTERNAL_BACKEND: &str = "cpu-puerto";
+/// Backend name recorded for evidence judged solely from
+/// caller-supplied observations: the external measurer is not
+/// the built-in Puerto renderer and is never named after it.
+pub const DIRECTOR_SUPPLIED_BACKEND: &str = "supplied-external";
+/// Backend name recorded when supplied and internally measured
+/// observations contributed to the same shot evidence.
+pub const DIRECTOR_MIXED_BACKEND: &str = "supplied-external+cpu-puerto";
+
+/// Supplied observations of one validated frame, merged from
+/// every supplied entry locating to the same (montage, world)
+/// pair (SAI-121).
+struct SuppliedFrame<'a> {
+    /// Per-subject observations, sorted by subject so merged
+    /// entries judge identically regardless of input order.
+    observations: Vec<&'a SubjectObservation>,
+}
+
+/// Validates supplied observations against the film before any
+/// use and indexes them by (montage, world) through the one
+/// shot clock (SAI-121): each entry must locate through
+/// [`Film::locate_montage`] — which resolves the shot's local
+/// frame and, under a declared time mapping, its sampled world
+/// frame — to exactly the declared shot, local and world.
+/// Contradictory or out-of-range entries are rejected, so a
+/// stale observation taken against another clock or revision
+/// of the mapping can never reach a verdict. Distinct subjects
+/// at the same frame merge; a second observation for the same
+/// (montage, world, subject) is a duplicate and rejects the
+/// whole report without overwriting the earlier data — the
+/// earlier input is never silently replaced by a later one.
+fn validated_supplied_observations<'a>(
+    film: &Film,
+    supplied: &'a [FilmSubjectFrameObservation],
+) -> Result<BTreeMap<(u32, u32), SuppliedFrame<'a>>, Box<dyn Error>> {
+    let mut by_frame: BTreeMap<(u32, u32), SuppliedFrame<'a>> = BTreeMap::new();
+    for (index, frame) in supplied.iter().enumerate() {
+        let placement = film.locate_montage(frame.montage).map_err(|e| {
+            format!(
+                "supplied observation {index} is outside the film: \
+                 montage frame {} does not locate ({e})",
+                frame.montage.get()
+            )
+        })?;
+        if placement.shot.id != frame.shot
+            || placement.local() != frame.local
+            || placement.world() != frame.world
+        {
+            return Err(format!(
+                "supplied observation {index} contradicts the film shot clock: \
+                 montage {} locates shot {} local {} world {}, supplied shot {} local {} world {}",
+                frame.montage.get(),
+                placement.shot.id,
+                placement.local().get(),
+                placement.world().get(),
+                frame.shot,
+                frame.local.get(),
+                frame.world.get()
+            )
+            .into());
+        }
+        let entry = by_frame
+            .entry((frame.montage.get(), frame.world.get()))
+            .or_insert_with(|| SuppliedFrame {
+                observations: Vec::new(),
+            });
+        for observation in &frame.observations {
+            if entry
+                .observations
+                .iter()
+                .any(|seen| seen.subject == observation.subject)
+            {
+                return Err(format!(
+                    "duplicate supplied observation for shot {} subject {} at montage {} world {}: \
+                     duplicates are rejected without overwriting earlier data",
+                    frame.shot,
+                    observation.subject,
+                    frame.montage.get(),
+                    frame.world.get()
+                )
+                .into());
+            }
+            entry.observations.push(observation);
+        }
+    }
+    for entry in by_frame.values_mut() {
+        entry.observations.sort_by(|a, b| a.subject.cmp(&b.subject));
+    }
+    Ok(by_frame)
+}
+
 /// Builds the Director View of a film, charging every measured
 /// frame to `ctx` (SAI-048). Supplied subject observations (from
 /// group measurement over a resolved assembly) merge over the
@@ -2762,6 +2868,16 @@ fn resolve_motion_diagnostics(
 /// subject is measured here per frame (its SAI-077 legacy
 /// equivalence); any other declared group without supplied
 /// observations stays `Unknown` where it applies.
+///
+/// Supplied entries are validated against the film's shot
+/// clock, indexed by (montage, world) and merged per subject
+/// before use (SAI-121; see `validated_supplied_observations`):
+/// contradictory, out-of-range or duplicate supplied
+/// observations reject the report instead of being judged,
+/// and each shot's evidence key records who produced its
+/// measures — supplied evidence is never labelled with the
+/// built-in Puerto renderer, and missing evidence is recorded
+/// as missing.
 pub fn director_report_with_ctx(
     film: &Film,
     supplied: &[FilmSubjectFrameObservation],
@@ -2812,10 +2928,12 @@ fn director_report_impl(
         .and_then(|v| v.first_failure.as_ref())
         .map(|f| f.montage_frame);
 
-    // Supplied observations by assembly frame; a supplied entry
-    // for a subject replaces the legacy measure at that frame.
-    let supplied_by_frame: HashMap<u32, &FilmSubjectFrameObservation> =
-        supplied.iter().map(|o| (o.montage.get(), o)).collect();
+    // Supplied observations validated against the film shot
+    // clock and indexed by (montage, world); distinct subjects
+    // at one frame merge, duplicates reject (SAI-121). A
+    // supplied entry for a subject replaces the legacy measure
+    // at that frame.
+    let supplied_by_frame = validated_supplied_observations(film, supplied)?;
     // Declared subjects this surface measures itself, per shot:
     // actor groups of exactly the film's stable subject.
     let legacy_subjects: HashMap<String, Vec<String>> = film
@@ -2836,6 +2954,11 @@ fn director_report_impl(
     let rules = film.rules.as_ref();
     let mut assess_frames: Vec<SubjectFrameObservation> = Vec::new();
     let mut measured_subjects: std::collections::BTreeSet<String> = Default::default();
+    // Origin accounting (SAI-121): who measured each subject,
+    // kept apart so supplied provenance can never be merged
+    // into the internal label (or the reverse) downstream.
+    let mut supplied_measured_subjects: std::collections::BTreeSet<String> = Default::default();
+    let mut internal_measured_subjects: std::collections::BTreeSet<String> = Default::default();
     let mut occlusion_totals: u64 = 0;
     let mut at_first_failure: Vec<OcclusionExplanation> = Vec::new();
     let mut dominant_by_pair: HashMap<(String, String), OcclusionExplanation> = HashMap::new();
@@ -2912,10 +3035,12 @@ fn director_report_impl(
                 &mut dominant_by_pair,
             );
         }
-        let supplied_here = supplied_by_frame.get(&frame).copied();
+        let supplied_here = supplied_by_frame.get(&(frame, placement.world_frame));
         if let Some(supplied_frame) = supplied_here {
             for observation in &supplied_frame.observations {
                 measured_subjects.insert(format!("{}:{}", placement.shot.id, observation.subject));
+                supplied_measured_subjects
+                    .insert(format!("{}:{}", placement.shot.id, observation.subject));
                 for share in &observation.occluders {
                     retain_occlusion(
                         OcclusionExplanation {
@@ -2940,7 +3065,7 @@ fn director_report_impl(
         if let Some(rules) = rules {
             let mut observations: Vec<SubjectObservation> = Vec::new();
             if let Some(supplied_frame) = supplied_here {
-                observations.extend(supplied_frame.observations.iter().cloned());
+                observations.extend(supplied_frame.observations.iter().copied().cloned());
             }
             if let Some(legacy_ids) = legacy_subjects.get(placement.shot.id.as_str()) {
                 for subject_id in legacy_ids {
@@ -2948,6 +3073,8 @@ fn director_report_impl(
                         continue;
                     }
                     measured_subjects.insert(format!("{}:{}", placement.shot.id, subject_id));
+                    internal_measured_subjects
+                        .insert(format!("{}:{}", placement.shot.id, subject_id));
                     observations.push(SubjectObservation {
                         subject: subject_id.clone(),
                         isolated_px: q.measurement.isolated_px,
@@ -2986,6 +3113,8 @@ fn director_report_impl(
                     });
                     if !already {
                         measured_subjects.insert(format!("{}:{}", placement.shot.id, subject_id));
+                        internal_measured_subjects
+                            .insert(format!("{}:{}", placement.shot.id, subject_id));
                     }
                 }
             }
@@ -2996,8 +3125,18 @@ fn director_report_impl(
     // key names the measuring backend, the document revision as
     // asset digest (procedural geometry carries no external
     // asset), the shot's declared camera and the ruling clock.
+    // SAI-121: the key also records who produced the measures
+    // per shot. Only evidence this surface measured itself may
+    // claim the built-in Puerto backend, the revision digest or
+    // the declared camera; supplied evidence records its
+    // external origin with no claimed digest or camera, mixed
+    // evidence names both origins, and a shot no origin
+    // measured records missing evidence as missing.
     let mut evidence: Vec<ShotEvidence> = Vec::new();
     let mut evidence_by_shot: HashMap<String, String> = HashMap::new();
+    let mut any_internal_evidence = false;
+    let mut any_supplied_evidence = false;
+    let mut any_missing_evidence = false;
     if let Some(rules) = rules {
         let windows = EvidenceWindows {
             keep_hidden_until: rules.keep_hidden_until,
@@ -3011,17 +3150,68 @@ fn director_report_impl(
             Clock::Montage => EvidenceClock::Montage,
         };
         for shot in &film.shots {
+            let shot_has_supplied = shot
+                .subjects
+                .iter()
+                .any(|d| supplied_measured_subjects.contains(&format!("{}:{}", shot.id, d.id)));
+            let shot_has_internal = shot
+                .subjects
+                .iter()
+                .any(|d| internal_measured_subjects.contains(&format!("{}:{}", shot.id, d.id)));
+            let origin = match (shot_has_supplied, shot_has_internal) {
+                (true, true) => EvidenceOrigin::Mixed,
+                (true, false) => EvidenceOrigin::SuppliedExternal,
+                (false, true) => EvidenceOrigin::InternalGenerated,
+                (false, false) => EvidenceOrigin::Missing,
+            };
+            match origin {
+                EvidenceOrigin::Mixed | EvidenceOrigin::SuppliedExternal => {
+                    any_supplied_evidence = true;
+                }
+                EvidenceOrigin::InternalGenerated => {
+                    any_internal_evidence = true;
+                }
+                EvidenceOrigin::Missing => {
+                    any_missing_evidence = true;
+                }
+                EvidenceOrigin::Unspecified => unreachable!("origin derived above"),
+            }
+            let key = match origin {
+                EvidenceOrigin::InternalGenerated => EvidenceKey {
+                    backend: DIRECTOR_INTERNAL_BACKEND.to_string(),
+                    asset_digest: revision.clone(),
+                    camera: format!("{}:camera_end_cm={}", shot.id, shot.camera_end_cm),
+                    clock,
+                    origin,
+                },
+                EvidenceOrigin::SuppliedExternal => EvidenceKey {
+                    backend: DIRECTOR_SUPPLIED_BACKEND.to_string(),
+                    asset_digest: String::new(),
+                    camera: String::new(),
+                    clock,
+                    origin,
+                },
+                EvidenceOrigin::Mixed => EvidenceKey {
+                    backend: DIRECTOR_MIXED_BACKEND.to_string(),
+                    asset_digest: String::new(),
+                    camera: String::new(),
+                    clock,
+                    origin,
+                },
+                EvidenceOrigin::Missing | EvidenceOrigin::Unspecified => EvidenceKey {
+                    backend: String::new(),
+                    asset_digest: String::new(),
+                    camera: String::new(),
+                    clock,
+                    origin: EvidenceOrigin::Missing,
+                },
+            };
             let judged = assess_shot_evidence(
                 shot.id.as_str(),
                 &shot.subjects,
                 &assess_frames,
                 &windows,
-                &EvidenceKey {
-                    backend: "cpu-puerto".to_string(),
-                    asset_digest: revision.clone(),
-                    camera: format!("{}:camera_end_cm={}", shot.id, shot.camera_end_cm),
-                    clock,
-                },
+                &key,
             );
             evidence_by_shot.insert(shot.id.to_string(), judged.verdict.name().to_string());
             evidence.push(judged);
@@ -3043,6 +3233,16 @@ fn director_report_impl(
     let subjects_measured: Vec<String> = declared_pairs
         .iter()
         .filter(|pair| measured_subjects.contains(pair.as_str()))
+        .cloned()
+        .collect();
+    let subjects_measured_supplied: Vec<String> = declared_pairs
+        .iter()
+        .filter(|pair| supplied_measured_subjects.contains(pair.as_str()))
+        .cloned()
+        .collect();
+    let subjects_measured_internal: Vec<String> = declared_pairs
+        .iter()
+        .filter(|pair| internal_measured_subjects.contains(pair.as_str()))
         .cloned()
         .collect();
 
@@ -3156,6 +3356,16 @@ fn director_report_impl(
     }
     if !supplied.is_empty() {
         notes.push("supplied_subject_observations_merged");
+        notes.push("supplied_observations_validated_against_film_shot_clock");
+    }
+    if any_supplied_evidence {
+        notes.push("supplied_evidence_origin_is_external_not_cpu_puerto");
+    }
+    if any_internal_evidence {
+        notes.push("internal_evidence_origin_is_cpu_puerto");
+    }
+    if any_missing_evidence {
+        notes.push("missing_evidence_origin_is_explicit");
     }
     if !declared_pairs.is_empty() {
         notes.push("declared_subjects_without_observations_are_unknown");
@@ -3234,6 +3444,8 @@ fn director_report_impl(
             charge_limit: ctx.limit(),
             subjects_measured,
             subjects_unknown,
+            subjects_measured_supplied,
+            subjects_measured_internal,
             contact_sheet_candidates,
             contact_frames_included,
             contact_sheet_truncated,
@@ -4214,6 +4426,50 @@ mod tests {
             .unwrap_or_else(|| panic!("subject {subject} judged in {shot}"))
     }
 
+    fn supplied_frame(
+        shot: &str,
+        montage: u32,
+        local: u32,
+        world: u32,
+        observations: Vec<SubjectObservation>,
+    ) -> FilmSubjectFrameObservation {
+        FilmSubjectFrameObservation {
+            montage: crate::film::MontageFrame(montage),
+            shot: shot.into(),
+            local: crate::film::LocalFrame(local),
+            world: crate::film::WorldFrame(world),
+            observations,
+        }
+    }
+
+    fn supplied_clean(subject: &str) -> SubjectObservation {
+        SubjectObservation {
+            subject: subject.into(),
+            isolated_px: 10_000,
+            visible_px: 10_000,
+            clipped: false,
+            occluders: Vec::new(),
+        }
+    }
+
+    fn supplied_hidden(subject: &str) -> SubjectObservation {
+        SubjectObservation {
+            subject: subject.into(),
+            isolated_px: 10_000,
+            visible_px: 0,
+            clipped: false,
+            occluders: Vec::new(),
+        }
+    }
+
+    fn shot_evidence<'a>(report: &'a DirectorReport, shot: &str) -> &'a ShotEvidence {
+        report
+            .evidence
+            .iter()
+            .find(|e| e.shot == shot)
+            .unwrap_or_else(|| panic!("evidence for shot {shot}"))
+    }
+
     #[test]
     fn sai079_director_shows_subjects_verdicts_first_failure_and_occlusion() {
         let mut film = abc_film(400);
@@ -4395,6 +4651,281 @@ mod tests {
                 .scope
                 .notes
                 .contains(&"supplied_subject_observations_merged")
+        );
+    }
+
+    #[test]
+    fn sai121_supplied_observations_must_match_the_film_shot_clock() {
+        let mut film = abc_film(400);
+        film.shots[1].subjects = vec![director_declaration(
+            "cast",
+            &["hero", "partner"],
+            &[ConstraintKind::RevealVisibility],
+        )];
+        // Montage 102 in shot B is local 42 at world 72 (the
+        // SAI-079 boundary value): the valid entry reports.
+        let valid = supplied_frame("B", 102, 42, 72, vec![supplied_clean("cast")]);
+        assert!(director_report(&film, &[valid]).is_ok());
+        // Every contradictory coordinate rejects before judging:
+        // stale world, wrong shot, wrong local, out of range.
+        let rejected = [
+            (
+                "stale world",
+                supplied_frame("B", 102, 42, 73, vec![supplied_clean("cast")]),
+                "contradicts the film shot clock",
+            ),
+            (
+                "wrong shot",
+                supplied_frame("A", 102, 42, 72, vec![supplied_clean("cast")]),
+                "contradicts the film shot clock",
+            ),
+            (
+                "wrong local",
+                supplied_frame("B", 102, 41, 72, vec![supplied_clean("cast")]),
+                "contradicts the film shot clock",
+            ),
+            (
+                "out of range",
+                supplied_frame("B", 999, 42, 72, vec![supplied_clean("cast")]),
+                "outside the film",
+            ),
+        ];
+        for (name, bad, marker) in rejected {
+            let err = director_report(&film, &[bad]).unwrap_err().to_string();
+            assert!(err.contains(marker), "{name}: {err}");
+        }
+    }
+
+    #[test]
+    fn sai121_duplicate_supplied_subject_rejected_and_distinct_subjects_merge() {
+        let mut film = abc_film(400);
+        film.shots[1].subjects = vec![
+            director_declaration(
+                "cast",
+                &["hero", "partner"],
+                &[ConstraintKind::RevealVisibility],
+            ),
+            director_declaration("crew", &["hero"], &[ConstraintKind::RevealVisibility]),
+        ];
+        // Same (montage, world, subject) twice — across entries
+        // or inside one — rejects instead of letting the later
+        // entry silently overwrite the earlier one.
+        let duplicate_entries = vec![
+            supplied_frame("B", 102, 42, 72, vec![supplied_hidden("cast")]),
+            supplied_frame("B", 102, 42, 72, vec![supplied_clean("cast")]),
+        ];
+        let err = director_report(&film, &duplicate_entries)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("duplicate supplied observation"), "{err}");
+        let duplicate_inside = vec![supplied_frame(
+            "B",
+            102,
+            42,
+            72,
+            vec![supplied_clean("cast"), supplied_clean("cast")],
+        )];
+        let err = director_report(&film, &duplicate_inside)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("duplicate supplied observation"), "{err}");
+
+        // Distinct subjects at the same frame merge from two
+        // entries, one entry, or either order into identical
+        // evidence (AC3 order independence).
+        let cast_entry = supplied_frame("B", 102, 42, 72, vec![supplied_clean("cast")]);
+        let crew_entry = supplied_frame("B", 102, 42, 72, vec![supplied_clean("crew")]);
+        let merged = supplied_frame(
+            "B",
+            102,
+            42,
+            72,
+            vec![supplied_clean("crew"), supplied_clean("cast")],
+        );
+        let forward = director_report(&film, &[cast_entry.clone(), crew_entry.clone()]).unwrap();
+        let reversed = director_report(&film, &[crew_entry, cast_entry]).unwrap();
+        let single = director_report(&film, &[merged]).unwrap();
+        assert_eq!(forward.evidence, reversed.evidence);
+        assert_eq!(forward.evidence, single.evidence);
+        for subject in ["B:cast", "B:crew"] {
+            assert!(
+                forward
+                    .scope
+                    .subjects_measured_supplied
+                    .contains(&subject.to_string()),
+                "{subject} supplied-measured: {:?}",
+                forward.scope.subjects_measured_supplied
+            );
+        }
+    }
+
+    #[test]
+    fn sai121_time_mapping_collision_keeps_both_frames_and_stale_world_rejects() {
+        let mut film = abc_film(400);
+        film.shots[1].subjects = vec![director_declaration("cast", &["hero", "partner"], &[])];
+        // Shot B at half rate under Hold: local 42 and 43 both
+        // sample world 51 (30 + floor(local / 2)), so distinct
+        // montage frames share one world frame.
+        film.shots[1].time_mapping = Some(crate::film::ShotTimeMapping {
+            interpolation: crate::film::Interpolation::Hold,
+            segments: vec![crate::film::TimeSegment {
+                local_start: 0,
+                local_end: 60,
+                rate: crate::film::TimeRate {
+                    numerator: 1,
+                    denominator: 2,
+                },
+                world_at_start: 30,
+            }],
+        });
+        assert_eq!(
+            film.shots[1].world_of_local(crate::film::LocalFrame(42)),
+            Some(crate::film::WorldFrame(51))
+        );
+        assert_eq!(
+            film.shots[1].world_of_local(crate::film::LocalFrame(43)),
+            Some(crate::film::WorldFrame(51))
+        );
+        // Stale: world 72 is where the legacy identity clock
+        // put montage 102 before the mapping; under the mapping
+        // that claim contradicts the shot clock and cannot
+        // reach a verdict.
+        let stale = supplied_frame("B", 102, 42, 72, vec![supplied_clean("cast")]);
+        let err = director_report(&film, &[stale]).unwrap_err().to_string();
+        assert!(err.contains("contradicts the film shot clock"), "{err}");
+        // Both colliding frames are distinct (montage, world)
+        // keys: neither overwrites the other, in either order.
+        let first = supplied_frame("B", 102, 42, 51, vec![supplied_clean("cast")]);
+        let second = supplied_frame("B", 103, 43, 51, vec![supplied_hidden("cast")]);
+        let forward = director_report(&film, &[first.clone(), second.clone()]).unwrap();
+        let reversed = director_report(&film, &[second, first]).unwrap();
+        assert_eq!(forward.evidence, reversed.evidence);
+        assert!(
+            forward
+                .scope
+                .subjects_measured_supplied
+                .contains(&"B:cast".to_string())
+        );
+        assert_eq!(
+            shot_evidence(&forward, "B").key.origin,
+            EvidenceOrigin::SuppliedExternal
+        );
+    }
+
+    #[test]
+    fn sai121_evidence_origin_distinguishes_supplied_internal_mixed_and_missing() {
+        // Internal only: the legacy probe subject is measured
+        // by this surface and keeps the cpu-puerto identity.
+        let mut internal_film = abc_film(400);
+        internal_film.shots[1].subjects = vec![director_declaration("probe", &["probe"], &[])];
+        let internal = director_report(&internal_film, &[]).unwrap();
+        let key = &shot_evidence(&internal, "B").key;
+        assert_eq!(key.origin, EvidenceOrigin::InternalGenerated);
+        assert_eq!(key.backend, DIRECTOR_INTERNAL_BACKEND);
+        assert_eq!(key.asset_digest, internal.revision);
+        assert!(key.camera.contains("camera_end_cm=400"), "{}", key.camera);
+        assert!(key.is_complete());
+        assert!(
+            internal
+                .scope
+                .subjects_measured_internal
+                .contains(&"B:probe".to_string())
+        );
+        assert!(internal.scope.subjects_measured_supplied.is_empty());
+        assert!(
+            internal
+                .scope
+                .notes
+                .contains(&"internal_evidence_origin_is_cpu_puerto")
+        );
+
+        // Supplied only: external measures never claim the
+        // built-in backend, revision digest or camera.
+        let mut supplied_film = abc_film(400);
+        supplied_film.shots[1].subjects = vec![director_declaration(
+            "cast",
+            &["hero", "partner"],
+            &[ConstraintKind::RevealVisibility],
+        )];
+        let supplied = vec![supplied_frame(
+            "B",
+            102,
+            42,
+            72,
+            vec![supplied_clean("cast")],
+        )];
+        let external = director_report(&supplied_film, &supplied).unwrap();
+        let key = &shot_evidence(&external, "B").key;
+        assert_eq!(key.origin, EvidenceOrigin::SuppliedExternal);
+        assert_eq!(key.backend, DIRECTOR_SUPPLIED_BACKEND);
+        assert_ne!(key.backend, "cpu-puerto");
+        assert!(key.asset_digest.is_empty());
+        assert!(key.camera.is_empty());
+        assert!(!key.is_complete(), "no claimed camera/digest: {key:?}");
+        assert!(
+            external
+                .scope
+                .subjects_measured_supplied
+                .contains(&"B:cast".to_string())
+        );
+        assert!(
+            !external
+                .scope
+                .subjects_measured_internal
+                .contains(&"B:cast".to_string())
+        );
+        assert!(
+            external
+                .scope
+                .notes
+                .contains(&"supplied_evidence_origin_is_external_not_cpu_puerto")
+        );
+
+        // Mixed: legacy probe measured internally plus a
+        // supplied cast observation in the same shot.
+        let mut mixed_film = supplied_film.clone();
+        mixed_film.shots[1]
+            .subjects
+            .push(director_declaration("probe", &["probe"], &[]));
+        let mixed = director_report(&mixed_film, &supplied).unwrap();
+        let key = &shot_evidence(&mixed, "B").key;
+        assert_eq!(key.origin, EvidenceOrigin::Mixed);
+        assert_eq!(key.backend, DIRECTOR_MIXED_BACKEND);
+        assert_ne!(key.backend, "cpu-puerto");
+        assert!(!key.is_complete());
+        assert!(
+            mixed
+                .scope
+                .subjects_measured_internal
+                .contains(&"B:probe".to_string())
+        );
+        assert!(
+            mixed
+                .scope
+                .subjects_measured_supplied
+                .contains(&"B:cast".to_string())
+        );
+
+        // Missing: a declared subject nobody measured records
+        // missing evidence as itself, never as internal.
+        let mut missing_film = abc_film(400);
+        missing_film.shots[1].subjects = vec![director_declaration("ghost", &["hero"], &[])];
+        let missing = director_report(&missing_film, &[]).unwrap();
+        let judged = shot_evidence(&missing, "B");
+        assert_eq!(judged.key.origin, EvidenceOrigin::Missing);
+        assert!(judged.key.backend.is_empty());
+        assert!(!judged.passed());
+        assert!(
+            missing
+                .scope
+                .subjects_unknown
+                .contains(&"B:ghost".to_string())
+        );
+        assert!(
+            missing
+                .scope
+                .notes
+                .contains(&"missing_evidence_origin_is_explicit")
         );
     }
 
