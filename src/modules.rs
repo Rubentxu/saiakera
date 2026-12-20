@@ -53,7 +53,12 @@
 //! [`resolve`] pose of an articulated scene is the rig rest
 //! pose (neutral joints, attachments bound), which the
 //! validation constraints keep equal to the SAI-070 fold of
-//! the declared positions and pivots.
+//! the declared positions and pivots. The `--move` edit
+//! refuses rig-owned instances (bone hosts and attachment
+//! instances) with [`RIG_OWNED_MOVE`] instead of reporting a
+//! displacement that resolution would overwrite (SAI-139);
+//! free instances — including non-host descendants of bone
+//! hosts — still move normally.
 //!
 //! ## Subject identity (SAI-108)
 //!
@@ -177,6 +182,10 @@ pub const INVALID_ARGUMENT: &str = "invalid_argument";
 pub const CAMERA_INSIDE_SOLID: &str = "camera_inside_solid";
 /// Two keys declare contradictory positions in the same frame (SAI-012).
 pub const CONTRADICTORY_KEY: &str = "contradictory_key";
+/// The `--move` target is rig-owned (bone host or attachment
+/// instance): forward kinematics owns its pose, so the edit
+/// would be silently overwritten at resolution (SAI-139).
+pub const RIG_OWNED_MOVE: &str = "rig_owned_move";
 
 /// Margin within which two hits count as the same point, in meters.
 const TIE_TOLERANCE: f32 = 1.0e-4;
@@ -1024,6 +1033,18 @@ fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
+/// Rig ownership of one instance's pose (SAI-139): a bone
+/// host's local and an attachment instance's world are owned
+/// by forward kinematics at resolution, so instance-local
+/// edits cannot move them. The carried name identifies the
+/// owning bone or attachment.
+enum RigOwner<'a> {
+    /// The instance hosts this bone.
+    Bone(&'a str),
+    /// The instance is bound by this attachment.
+    Attachment(&'a str),
+}
+
 impl Assembly {
     /// Validates the scene: dimensions, identifiers, unions and subject.
     ///
@@ -1507,6 +1528,25 @@ impl Assembly {
             }
         }
         Ok(())
+    }
+
+    /// Rig ownership of instance `id` (SAI-139): the bone
+    /// hosting it, or the attachment binding it, when a
+    /// declared rig owns its pose; `None` for free instances
+    /// (and when no rig is declared). These are exactly the
+    /// instances whose locals or worlds
+    /// [`articulation_overrides`] replaces at resolution, so
+    /// an edit to their declared `position` could never take
+    /// effect.
+    fn rig_owner(&self, id: &str) -> Option<RigOwner<'_>> {
+        let rig = self.rig.as_ref()?;
+        if let Some(bone) = rig.bones.iter().find(|bone| bone.instance == id) {
+            return Some(RigOwner::Bone(bone.id.as_str()));
+        }
+        rig.attachments
+            .iter()
+            .find(|attachment| attachment.instance == id)
+            .map(|attachment| RigOwner::Attachment(attachment.id.as_str()))
     }
 
     /// Validates the measures of an instance according to its shape.
@@ -3197,7 +3237,9 @@ pub struct Options {
     pub scene: String,
     /// Path of the preview written.
     pub preview: Option<String>,
-    /// Identifier of the piece displaced.
+    /// Identifier of the piece displaced. Rig-owned instances
+    /// (bone hosts, attachment instances) are refused with
+    /// [`RIG_OWNED_MOVE`] instead (SAI-139).
     pub move_id: Option<String>,
     /// Displacement in meters, over [x, y, z].
     pub move_delta: [f32; 3],
@@ -3221,7 +3263,8 @@ pub struct Options {
 /// the usual neutral no-effects one. Night view preposes fog 0.35 and
 /// simplified water unless others are explicitly requested. `--frame`
 /// (SAI-012) samples trajectories at that world-clock frame
-/// and is not combined with `--move`, which displaces the static pose. `--rehearsal`
+/// and is not combined with `--move`, which displaces the static pose
+/// of a free instance and refuses rig-owned ones (SAI-139). `--rehearsal`
 /// (SAI-014) reads a rehearsal document instead of a scene, encodes the
 /// full MP4 with its manifest and is not combined with `--preview`, `--move`
 /// or `--frame`.
@@ -3487,7 +3530,10 @@ fn parse_displacement(text: &str) -> Result<(String, [f32; 3]), SceneError> {
 ///
 /// With `--rehearsal` (SAI-014) the path is a rehearsal document: it encodes the
 /// full MP4 with its manifest and the rest of the report describes the
-/// embedded scene at its static pose, as always.
+/// embedded scene at its static pose, as always. A `--move` naming a
+/// rig-owned instance (bone host or attachment instance, SAI-139)
+/// fails with [`RIG_OWNED_MOVE`] before anything is displaced or
+/// written.
 pub fn run(opts: &Options) -> Result<Report, SceneError> {
     let (mut scene, rehearsal_report) = match &opts.rehearsal {
         Some(destino) => {
@@ -3531,6 +3577,31 @@ pub fn run(opts: &Options) -> Result<Report, SceneError> {
                         "instances",
                     )
                 })?;
+            // Rig-owned poses are refused before any edit is
+            // claimed (SAI-139): resolution replaces a bone
+            // host's local and an attachment instance's world
+            // from the pose source, so displacing the declared
+            // position would report success for a move that
+            // never lands.
+            if let Some(owner) = scene.rig_owner(id) {
+                let message = match owner {
+                    RigOwner::Bone(bone) => format!(
+                        "Instance {id} is hosted by rig bone {bone}; forward kinematics \
+                         owns its pose, so --move would have no effect: edit the clip, \
+                         motion track or bone rest frame instead"
+                    ),
+                    RigOwner::Attachment(attachment) => format!(
+                        "Instance {id} is bound by rig attachment {attachment}; the rig \
+                         owns its pose, so --move would have no effect: edit the \
+                         attachment binding or the pose source instead"
+                    ),
+                };
+                return Err(SceneError::with_path(
+                    RIG_OWNED_MOVE,
+                    message,
+                    format!("instances[{index}].position"),
+                ));
+            }
             for (k, d) in opts.move_delta.iter().enumerate() {
                 scene.instances[index].position[k] += d;
             }
@@ -5363,5 +5434,55 @@ mod tests {
             world_at(&replay, 36, "i-fore-r"),
             "beyond the window the last sample holds"
         );
+    }
+
+    /// SAI-139: `--move` on a rig-owned instance is refused with
+    /// the pinned code instead of reporting a displacement that
+    /// forward kinematics overwrites; free instances (the ground
+    /// root and the non-host head descendant) still move, and an
+    /// unknown identifier keeps its own diagnostic.
+    #[test]
+    fn sai139_move_refuses_rig_owned_instances() {
+        let walk = "tests/fixtures/sai107/walk-scene.json";
+        // Bone host (rig root): refused before success is claimed.
+        let opts = parse(&[walk.into(), "--move=i-pelvis=1,0,0".into()]).unwrap();
+        let err = run(&opts).unwrap_err();
+        assert_eq!(err.code, RIG_OWNED_MOVE);
+        assert_eq!(err.path.as_deref(), Some("instances[1].position"));
+        assert!(
+            err.message.contains("i-pelvis") && err.message.contains("pelvis"),
+            "{}",
+            err.message
+        );
+        // Attachment instance: same ownership, same refusal.
+        let opts = parse(&[walk.into(), "--move=i-lantern=0,1,0".into()]).unwrap();
+        let err = run(&opts).unwrap_err();
+        assert_eq!(err.code, RIG_OWNED_MOVE);
+        assert!(err.message.contains("lantern"), "{}", err.message);
+        // Free root: the displacement lands in the resolved pose
+        // and leaves the rig-owned pelvis untouched.
+        let base = run(&parse(&[walk.into()]).unwrap()).unwrap();
+        let moved = run(&parse(&[walk.into(), "--move=ground=1,0,0".into()]).unwrap()).unwrap();
+        let world = |report: &Report, id: &str| {
+            report
+                .instances
+                .iter()
+                .find(|i| i.id == id)
+                .expect("resolved")
+                .world
+        };
+        assert_eq!(world(&moved, "ground")[0], world(&base, "ground")[0] + 1.0);
+        assert_eq!(world(&moved, "i-pelvis"), world(&base, "i-pelvis"));
+        assert_eq!(
+            moved.move_applied.as_ref().expect("move reported").id,
+            "ground"
+        );
+        // Non-host descendant of a bone host: its own local is
+        // free, so the same edit lands.
+        let moved = run(&parse(&[walk.into(), "--move=i-head=1,0,0".into()]).unwrap()).unwrap();
+        assert_eq!(world(&moved, "i-head")[0], world(&base, "i-head")[0] + 1.0);
+        // Unknown instance keeps precedence over ownership.
+        let opts = parse(&[walk.into(), "--move=nope=1,0,0".into()]).unwrap();
+        assert_eq!(run(&opts).unwrap_err().code, UNKNOWN_INSTANCE);
     }
 }
