@@ -2520,8 +2520,19 @@ fn hit_box(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> Option<(f32, Vec3)> {
 
 /// Chooses the nearest impact; on tie, the smallest identifier.
 ///
-/// Comparison does not depend on instance order: two pieces at the same
-/// distance always resolve equally.
+/// This is the one shared winner-selection rule for a single ray
+/// (SAI-140): the drawing path (`draw_with_parts`), the union
+/// measure in `transforms` and the rehearsal center probe
+/// (`rehearsal::cut_sample`) all fold their hits through here, so
+/// measured visibility and drawn visibility pick the same piece.
+/// Hits whose depths differ by at most `TIE_TOLERANCE` count as
+/// coincident and resolve by identifier order; a hit closer by
+/// more than the tolerance wins regardless of identifier.
+/// Comparison does not depend on instance order: two pieces at the
+/// same distance always resolve equally, in either declaration
+/// order. Selecting one ray's winner proves nothing about
+/// whole-frame coverage — that remains the pixel union counted
+/// while drawing.
 fn better(actual: Option<(f32, usize)>, t: f32, i: usize, ids: &[String]) -> Option<(f32, usize)> {
     match actual {
         None => Some((t, i)),
@@ -3927,6 +3938,146 @@ mod tests {
         assert_eq!(other.visible_px, measure.visible_px);
         assert_eq!(other.occluded_by, measure.occluded_by);
         assert_eq!(other.depth_cm, measure.depth_cm);
+    }
+
+    /// SAI-140 tie fixture piece: a 2 m box at `position`, optionally
+    /// one part of `actor`.
+    fn tie_box(id: &str, actor: Option<&str>, part: Option<&str>, position: [f32; 3]) -> Instance {
+        Instance {
+            id: id.to_string(),
+            form: Form::Box,
+            size: Some([2.0, 2.0, 2.0]),
+            radius: None,
+            position,
+            parent: None,
+            trajectory: None,
+            transform: None,
+            actor: actor.map(str::to_string),
+            part: part.map(str::to_string),
+            representation: None,
+        }
+    }
+
+    /// SAI-140 tie scene: frontal camera at z = 8 looking at the
+    /// origin, subject `hero`, pieces in the given declaration order.
+    fn tie_scene(instances: Vec<Instance>) -> Assembly {
+        Assembly {
+            version: 1,
+            name: "sai140-tie".to_string(),
+            road: Road {
+                x_limits: [-9.0, 9.0],
+                z_limits: [-1.5, 1.5],
+            },
+            camera: Camera {
+                eye: [0.0, 0.0, 8.0],
+                eye_end: None,
+                target: [0.0, 0.0, 0.0],
+                target_actor: None,
+                fov_deg: 38.0,
+                up: None,
+                mode: CameraMode::Fixed,
+            },
+            subject: "hero".to_string(),
+            instances,
+            rig: None,
+            clip: None,
+            motion_track: None,
+        }
+    }
+
+    /// SAI-140 AC1/AC2 (single shared ray): the winner selector
+    /// `better` — the one the drawing path folds through — resolves
+    /// equal and near-equal depths by identifier order, never by
+    /// listing order, while a depth advantage beyond
+    /// `TIE_TOLERANCE` wins regardless of identifier. A ray that
+    /// misses every piece (background) has no winner.
+    #[test]
+    fn sai140_better_tie_uses_identifier_order_in_both_orders() {
+        fn winner(order: [&str; 2], depths: [f32; 2]) -> String {
+            let ids: Vec<String> = order.iter().map(|s| s.to_string()).collect();
+            let mut best: Option<(f32, usize)> = None;
+            for (i, depth) in depths.iter().enumerate() {
+                best = better(best, *depth, i, &ids);
+            }
+            ids[best.expect("a candidate always wins").1].clone()
+        }
+        // (depth of "aa", depth of "zz", expected winner).
+        for (aa, zz, expected) in [
+            (5.0, 5.0, "aa"),     // exact tie: smallest identifier
+            (5.0, 4.0, "zz"),     // strictly closer wins, larger id or not
+            (5.0, 4.99995, "aa"), // near-equal, "zz" closer by 5e-5: identifier decides
+            (5.00005, 5.0, "aa"), // near-equal, "aa" farther by 5e-5: identifier decides
+            (5.0, 4.9998, "zz"),  // beyond tolerance (2e-4): closer wins
+        ] {
+            assert_eq!(
+                winner(["aa", "zz"], [aa, zz]),
+                expected,
+                "aa={aa} zz={zz} listed aa first"
+            );
+            assert_eq!(
+                winner(["zz", "aa"], [zz, aa]),
+                expected,
+                "aa={aa} zz={zz} listed zz first"
+            );
+        }
+        // Background: a ray missing every piece has no winner.
+        let scene = tie_scene(vec![tie_box("aa", None, None, [0.0, 0.0, 0.0])]);
+        let resolved = resolve(&scene);
+        let ids: Vec<String> = resolved.iter().map(|r| r.id.clone()).collect();
+        let mut best: Option<(f32, usize)> = None;
+        for (i, r) in resolved.iter().enumerate() {
+            if let Some((t, _)) = impact(r, Vec3::new(0.0, 0.0, 8.0), Vec3::Y) {
+                best = better(best, t, i, &ids);
+            }
+        }
+        assert_eq!(best, None);
+    }
+
+    /// SAI-140 AC1 (drawing path): coincident actor and occluder
+    /// boxes resolve to the smallest identifier in both declaration
+    /// orders — the occluder when its id is smaller, the actor when
+    /// its id is.
+    #[test]
+    fn sai140_draw_coincident_tie_is_stable_in_both_orders() {
+        for (actor_id, blocker_id, blocker_wins) in [
+            ("zz_actor", "aa_blocker", true),
+            ("aa_actor", "zz_blocker", false),
+        ] {
+            let mut outcomes = Vec::new();
+            for reversed in [false, true] {
+                let mut instances = vec![
+                    tie_box(actor_id, Some("hero"), Some("body"), [0.0, 0.0, 0.0]),
+                    tie_box(blocker_id, None, None, [0.0, 0.0, 0.0]),
+                ];
+                if reversed {
+                    instances.reverse();
+                }
+                let scene = tie_scene(instances);
+                scene.validate().unwrap();
+                let resolved = resolve(&scene);
+                let camera = ResolvedCamera::new(&scene.camera).unwrap();
+                let (_, measure) = draw(&resolved, &camera, &scene.road, &scene.subject);
+                assert!(measure.isolated_px > 0, "{actor_id} seen in isolation");
+                if blocker_wins {
+                    assert_eq!(measure.visible_px, 0);
+                    assert_eq!(measure.occluded_by.as_deref(), Some(blocker_id));
+                    assert_eq!(measure.diagnostic, Diagnostic::Covered);
+                } else {
+                    assert_eq!(measure.visible_px, measure.isolated_px);
+                    assert_eq!(measure.occluded_by, None);
+                    assert_eq!(measure.diagnostic, Diagnostic::Clear);
+                }
+                outcomes.push((
+                    measure.visible_px,
+                    measure.isolated_px,
+                    measure.occluded_by.clone(),
+                ));
+            }
+            assert_eq!(
+                outcomes[0], outcomes[1],
+                "declaration order must not change the drawing winner"
+            );
+        }
     }
 
     /// The preview produces an encodable image.

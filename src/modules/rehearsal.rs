@@ -43,8 +43,8 @@
 use super::{
     Assembly, CAMERA_INSIDE_SOLID, Camera, CameraMode, DUPLICATE_ID, INVALID_ARGUMENT,
     INVALID_DIMENSION, INVALID_SCENE, PreparedScene, Resolved, SceneError, UNKNOWN_INSTANCE,
-    camera_at, camera_inside_solid, draw_with, impact, resolve, resolve_subject, subject_anchor,
-    valid_id,
+    better, camera_at, camera_inside_solid, draw_with, impact, resolve, resolve_subject,
+    subject_anchor, valid_id,
 };
 use crate::film::{Film, Interpolation, LocalFrame, Shot};
 use crate::guide::{TOLERANCE_MAX_MEAN_ABS_ERROR, TOLERANCE_MIN_PSNR_DB};
@@ -681,6 +681,12 @@ pub fn subject_screen_position(
 /// any part of the `resolve_subject` resolution — a sibling
 /// part in front of the anchor still counts as the actor,
 /// while an external instance covering the center does not.
+/// The center ray's first hit is selected with the shared
+/// `better` rule (SAI-140) — coincident hits resolve by identifier
+/// order, exactly as when drawing — so the probe and the drawn
+/// measure pick the same piece at the center in either declaration
+/// order. That is a single-ray fact only: it is not whole-frame
+/// coverage, which remains the drawn measure's pixel union.
 /// When the subject does not resolve the sample carries no
 /// projection and no visible center, so the planner reports
 /// missing evidence instead of a direction. The pixel counts
@@ -706,19 +712,22 @@ pub fn cut_sample(
         let px = (p.x_px.floor() as usize).min(W - 1);
         let py = (p.y_px.floor() as usize).min(H - 1);
         let ray = camera.ray(px, py);
-        let mut primero: Option<(f32, &str)> = None;
-        for r in resolved {
-            if let Some((t, _)) = impact(r, camera.eye, ray)
-                && primero.is_none_or(|(mejor, _)| t < mejor)
-            {
-                primero = Some((t, r.id.as_str()));
+        // SAI-140: select the center ray's first hit with the same
+        // shared selector as the drawing path (`better` in
+        // `super`), so coincident hits resolve by identifier order
+        // in both paths and in either declaration order.
+        let ids: Vec<String> = resolved.iter().map(|r| r.id.clone()).collect();
+        let mut primero: Option<(f32, usize)> = None;
+        for (i, r) in resolved.iter().enumerate() {
+            if let Some((t, _)) = impact(r, camera.eye, ray) {
+                primero = better(primero, t, i, &ids);
             }
         }
         primero
-            .map(|(_, id)| {
+            .map(|(_, i)| {
                 resolution
                     .as_ref()
-                    .is_some_and(|r| r.parts.iter().any(|part| part == id))
+                    .is_some_and(|r| r.parts.iter().any(|part| part == &resolved[i].id))
             })
             .unwrap_or(false)
     });
@@ -1153,7 +1162,7 @@ fn generate_with_program(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{parse, resolve_at};
+    use super::super::{Form, Instance, Road, parse, resolve_at};
     use super::*;
     use crate::planner::CutVerdict;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -1257,6 +1266,185 @@ mod tests {
         assert_eq!(sample.montage_frame, 65536);
         assert_eq!(sample.local_frame, 65536);
         assert_eq!(sample.world_frame, 65536);
+    }
+
+    /// SAI-140 tie fixture piece: a 2 m box at `position`, optionally
+    /// one part of `actor`.
+    fn tie_box(id: &str, actor: Option<&str>, part: Option<&str>, position: [f32; 3]) -> Instance {
+        Instance {
+            id: id.to_string(),
+            form: Form::Box,
+            size: Some([2.0, 2.0, 2.0]),
+            radius: None,
+            position,
+            parent: None,
+            trajectory: None,
+            transform: None,
+            actor: actor.map(str::to_string),
+            part: part.map(str::to_string),
+            representation: None,
+        }
+    }
+
+    /// SAI-140 tie scene: frontal camera at z = 8 looking at the
+    /// origin, subject `hero`, pieces in the given declaration order.
+    fn tie_scene(instances: Vec<Instance>) -> Assembly {
+        Assembly {
+            version: 1,
+            name: "sai140-tie".to_string(),
+            road: Road {
+                x_limits: [-9.0, 9.0],
+                z_limits: [-1.5, 1.5],
+            },
+            camera: Camera {
+                eye: [0.0, 0.0, 8.0],
+                eye_end: None,
+                target: [0.0, 0.0, 0.0],
+                target_actor: None,
+                fov_deg: 38.0,
+                up: None,
+                mode: CameraMode::Fixed,
+            },
+            subject: "hero".to_string(),
+            instances,
+            rig: None,
+            clip: None,
+            motion_track: None,
+        }
+    }
+
+    /// SAI-140 outcomes on one drawn frame: the cut-sample center
+    /// visibility and the drawing measure's pixel counts and
+    /// occluder, as `(center_visible, visible_px, isolated_px,
+    /// occluded_by)`.
+    fn tie_outcome(scene: &Assembly) -> (bool, u32, u32, Option<String>) {
+        use crate::film::{LocalFrame, Placement, WorldFrame};
+        let resolved = resolve(scene);
+        let camera = super::super::ResolvedCamera::new(&scene.camera).unwrap();
+        let (_, measure, _) = draw_with(
+            &resolved,
+            &camera,
+            &scene.road,
+            &scene.subject,
+            &Appearance::no_effects(),
+            false,
+        );
+        let p = Placement::new(mini().film.shots[0].clone(), LocalFrame(0), WorldFrame(0));
+        let sample = cut_sample(0, &p, &resolved, &camera, &scene.subject, &measure);
+        (
+            sample.center_visible,
+            measure.visible_px,
+            measure.isolated_px,
+            measure.occluded_by,
+        )
+    }
+
+    /// SAI-140 AC1/AC2 (rehearsal integration, reversed order): the
+    /// cut-sample center probe and the drawing measurement choose
+    /// the same winner in both declaration orders — coincident ties
+    /// and near-equal depths (within tolerance) by identifier order,
+    /// a strictly closer occluder and a far background by depth, and
+    /// a same-actor part in front still counts as the actor
+    /// (SAI-120). Center visibility stays a single-ray fact;
+    /// whole-frame coverage remains the drawing measure's pixels.
+    #[test]
+    fn sai140_center_probe_matches_drawing_tie_in_both_orders() {
+        // (name, instances, expected center_visible, expected occluder).
+        let cases: Vec<(&str, Vec<Instance>, bool, Option<&str>)> = vec![
+            (
+                "coincident occluder smallest",
+                vec![
+                    tie_box("zz_actor", Some("hero"), Some("body"), [0.0, 0.0, 0.0]),
+                    tie_box("aa_blocker", None, None, [0.0, 0.0, 0.0]),
+                ],
+                false,
+                Some("aa_blocker"),
+            ),
+            (
+                "coincident actor smallest",
+                vec![
+                    tie_box("aa_actor", Some("hero"), Some("body"), [0.0, 0.0, 0.0]),
+                    tie_box("zz_blocker", None, None, [0.0, 0.0, 0.0]),
+                ],
+                true,
+                None,
+            ),
+            (
+                "strictly closer occluder",
+                vec![
+                    tie_box("aa_actor", Some("hero"), Some("body"), [0.0, 0.0, 0.0]),
+                    tie_box("zz_blocker", None, None, [0.0, 0.0, 3.0]),
+                ],
+                false,
+                Some("zz_blocker"),
+            ),
+            (
+                "near-equal within tolerance",
+                vec![
+                    tie_box("aa_actor", Some("hero"), Some("body"), [0.0, 0.0, 0.0]),
+                    tie_box("zz_blocker", None, None, [0.0, 0.0, 0.00004]),
+                ],
+                true,
+                None,
+            ),
+            (
+                "far background smallest identifier",
+                vec![
+                    tie_box("zz_actor", Some("hero"), Some("body"), [0.0, 0.0, 0.0]),
+                    tie_box("aa_background", None, None, [0.0, 0.0, -6.0]),
+                ],
+                true,
+                None,
+            ),
+            (
+                "same-actor part in front",
+                vec![
+                    tie_box("hero_body", Some("hero"), Some("body"), [0.0, 0.0, 0.0]),
+                    tie_box("hero_head", Some("hero"), Some("head"), [0.0, 0.0, 2.0]),
+                ],
+                true,
+                None,
+            ),
+        ];
+        for (name, instances, expected_center, expected_occluder) in cases {
+            let scene = tie_scene(instances);
+            scene.validate().unwrap();
+            let forward = tie_outcome(&scene);
+            let mut reversed = scene.clone();
+            reversed.instances.reverse();
+            let backward = tie_outcome(&reversed);
+            assert_eq!(
+                forward, backward,
+                "{name}: declaration order changed the outcome"
+            );
+            let (center, visible, isolated, occluded_by) = forward;
+            assert_eq!(center, expected_center, "{name}: center probe");
+            assert_eq!(
+                occluded_by.as_deref(),
+                expected_occluder,
+                "{name}: drawing occluder"
+            );
+            assert!(isolated > 0, "{name}: subject seen in isolation");
+            if expected_center {
+                assert_eq!(visible, isolated, "{name}: drawing sees the actor");
+            } else {
+                assert_eq!(visible, 0, "{name}: drawing sees no actor pixel");
+            }
+        }
+        // Background control: the camera looks away, so the subject
+        // has no projection and no center hit — missing evidence,
+        // never a visible center.
+        let mut away = tie_scene(vec![tie_box(
+            "aa_actor",
+            Some("hero"),
+            Some("body"),
+            [0.0, 0.0, 0.0],
+        )]);
+        away.camera.target = [0.0, 0.0, 16.0];
+        away.validate().unwrap();
+        let (center, visible, isolated, _) = tie_outcome(&away);
+        assert!(!center, "no projection means no visible center");
+        assert_eq!((visible, isolated), (0, 0));
     }
 
     /// SAI-114 (AC4): a fractional `linear` mapping is rejected at
