@@ -81,7 +81,13 @@
 //! part, and the camera `target_actor` keeps its point-anchor
 //! reading: an instance id anchors at that instance, an actor
 //! identity anchors at its first part
-//! ([`transforms::actor_world`]).
+//! ([`transforms::actor_world`]). The documented anchor of a
+//! resolved subject is that same first part: rehearsal cut
+//! centers, tracking/orbital camera anchors (by actor identity)
+//! and key-sample screen positions all read it through
+//! [`subject_anchor`], so they never diverge from the measured
+//! union's identity. Explicit inspection of one renderable
+//! part stays a separate surface ([`draw_with_instance`]).
 //!
 //! The epistemology chain is preserved end to end and never
 //! short-circuited: Declared (`Assembly.subject`) ->
@@ -2556,6 +2562,19 @@ pub fn resolve_subject(resolved: &[Resolved], subject: &str) -> Option<SubjectRe
         actor_level: indices.len() > 1,
         parts: indices.iter().map(|&i| resolved[i].id.clone()).collect(),
     })
+}
+
+/// Documented anchor of a declared subject (SAI-120): the world
+/// position of the first part of its [`resolve_subject`]
+/// resolution — the same point an actor identity anchors a
+/// camera target at ([`transforms::actor_world`]). A
+/// single-part (legacy) subject anchors exactly at its one
+/// instance, as v1 did. `None` exactly when [`resolve_subject`]
+/// is `None`: no center exists to project, and callers report
+/// that as missing evidence rather than inventing a point.
+pub fn subject_anchor(resolved: &[Resolved], subject: &str) -> Option<Vec3> {
+    let indices = subject_part_indices(resolved, subject);
+    indices.first().map(|&i| resolved[i].world)
 }
 
 /// Measurement of the subject in the preview: the union of the

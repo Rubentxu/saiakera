@@ -15,10 +15,33 @@
 //! declared codec tolerance with the same constants), without
 //! editing it. Cut and sample measures come from pre-codec geometry;
 //! decoded video is never used to measure.
+//!
+//! The continuity subject is the scene's declared subject
+//! resolved once through `resolve_subject` (SAI-108/120): an
+//! actor identity — or a legacy instance id naming its actor —
+//! measures the union of the actor's parts, its documented
+//! anchor is the first resolved part
+//! (`subject_anchor`, the same point an actor-identity camera
+//! target anchors at), and a center ray belongs to the subject
+//! when its first hit is any of the resolved parts, never only
+//! an identically named instance. A sibling part therefore
+//! never counts as an external occluder; only a covering
+//! instance outside the actor does. Tracking and orbital
+//! cameras anchor by the same reading (`camera_at` /
+//! `resolve_target`): an instance-id target anchors at that
+//! instance, an actor-identity target at its first part, and
+//! orbital mode orbits that anchor. Explicit inspection of a
+//! single part stays available outside the rehearsal through
+//! the per-instance draw. A subject that does not resolve, or
+//! whose anchor is not before the camera, yields no center:
+//! cut samples then read as missing evidence
+//! (`missing_sample` in the planner verdict), never as a
+//! certified direction.
 use super::{
     Assembly, CAMERA_INSIDE_SOLID, Camera, CameraMode, DUPLICATE_ID, INVALID_ARGUMENT,
     INVALID_DIMENSION, INVALID_SCENE, Resolved, SceneError, UNKNOWN_INSTANCE, camera_at,
-    camera_inside_solid, draw_with, impact, resolve_at, valid_id,
+    camera_inside_solid, draw_with, impact, resolve, resolve_at, resolve_subject, subject_anchor,
+    valid_id,
 };
 use crate::film::{Film, Interpolation, LocalFrame, Shot};
 use crate::guide::{TOLERANCE_MAX_MEAN_ABS_ERROR, TOLERANCE_MIN_PSNR_DB};
@@ -74,7 +97,8 @@ pub struct Rehearsal {
     /// Identifier of the rehearsal.
     pub name: String,
     /// Editable scene with trajectories; its `subject` is the continuity
-    /// subject and that of the samples.
+    /// subject and that of the samples, resolved to its actor
+    /// parts (`resolve_subject`, SAI-120).
     #[serde(rename = "escena", alias = "scene")]
     pub scene: Assembly,
     /// Interval montage. Its `subject` keeps “probe”, the stable subject
@@ -351,12 +375,11 @@ impl Rehearsal {
                 ));
             }
         }
-        let scene_ids: BTreeSet<&str> = self
-            .scene
-            .instances
-            .iter()
-            .map(|inst| inst.id.as_str())
-            .collect();
+        // Camera targets resolve against the scene's resolved
+        // subjects (SAI-120): an actor identity names its parts
+        // exactly as `Assembly::validate` admits it, instead of
+        // requiring an instance with that literal id.
+        let resolved_scene = resolve(&self.scene);
         for (i, shot_cam) in self.cameras.iter().enumerate() {
             let shot = self
                 .film
@@ -364,7 +387,7 @@ impl Rehearsal {
                 .iter()
                 .find(|s| s.id == shot_cam.id)
                 .expect("coverage checked above");
-            self.validate_camera(i, shot_cam, shot, &scene_ids)?;
+            self.validate_camera(i, shot_cam, shot, &resolved_scene)?;
         }
         for (i, frame) in self.samples.iter().enumerate() {
             if *frame >= self.film.frames() {
@@ -388,7 +411,7 @@ impl Rehearsal {
         i: usize,
         shot_cam: &ShotCamera,
         shot: &Shot,
-        scene_ids: &BTreeSet<&str>,
+        resolved_scene: &[Resolved],
     ) -> Result<(), SceneError> {
         let base = format!("camaras[{i}].camera");
         let cam = &shot_cam.camera;
@@ -456,7 +479,7 @@ impl Rehearsal {
             _ => {}
         }
         if let Some(actor) = &cam.target_actor
-            && (!valid_id(actor) || !scene_ids.contains(actor.as_str()))
+            && (!valid_id(actor) || resolve_subject(resolved_scene, actor).is_none())
         {
             return Err(SceneError::with_path(
                 UNKNOWN_INSTANCE,
@@ -614,9 +637,37 @@ fn codec_info() -> CodecInfo {
     }
 }
 
+/// Screen position of a declared subject's documented anchor
+/// (SAI-120) in an already resolved frame: the first part of
+/// its `resolve_subject` resolution, projected. `None` when the
+/// subject does not resolve or the anchor is not before the
+/// camera — the key-sample reading of that absence, with no
+/// invented center. A single-part subject reads exactly as v1.
+pub fn subject_screen_position(
+    resolved: &[Resolved],
+    camera: &super::ResolvedCamera,
+    subject: &str,
+) -> Option<[f32; 2]> {
+    subject_anchor(resolved, subject)
+        .and_then(|world| camera.project(world))
+        .map(|(x, y)| [x, y])
+}
+
 /// Cut sample of the subject in an already drawn frame: center projection,
 /// center visibility by ray and pixels measured when drawing.
-fn cut_sample(
+///
+/// The center is the subject's documented anchor
+/// (`subject_anchor`: first resolved part, SAI-120) and the
+/// center ray belongs to the subject when its first hit is
+/// any part of the `resolve_subject` resolution — a sibling
+/// part in front of the anchor still counts as the actor,
+/// while an external instance covering the center does not.
+/// When the subject does not resolve the sample carries no
+/// projection and no visible center, so the planner reports
+/// missing evidence instead of a direction. The pixel counts
+/// are the caller's `measure`, taken from the same drawn
+/// frame (`draw_with` measures the resolved union).
+pub fn cut_sample(
     frame: u32,
     p: &crate::film::Placement,
     resolved: &[Resolved],
@@ -624,7 +675,8 @@ fn cut_sample(
     subject: &str,
     measure: &super::Measurement,
 ) -> CutSample {
-    let world = resolved.iter().find(|r| r.id == subject).map(|r| r.world);
+    let resolution = resolve_subject(resolved, subject);
+    let world = subject_anchor(resolved, subject);
     let projected = world
         .and_then(|p| camera.project(p))
         .map(|(x_px, y_px)| ScreenPosition { x_px, y_px });
@@ -643,7 +695,13 @@ fn cut_sample(
                 primero = Some((t, r.id.as_str()));
             }
         }
-        primero.map(|(_, id)| id == subject).unwrap_or(false)
+        primero
+            .map(|(_, id)| {
+                resolution
+                    .as_ref()
+                    .is_some_and(|r| r.parts.iter().any(|part| part == id))
+            })
+            .unwrap_or(false)
     });
     CutSample {
         montage_frame: frame,
@@ -777,11 +835,7 @@ fn encode(
             );
         }
         if samples.contains(&frame) {
-            let subject_px = resolved
-                .iter()
-                .find(|r| r.id == subject)
-                .and_then(|r| camera.project(r.world))
-                .map(|(x, y)| [x, y]);
+            let subject_px = subject_screen_position(&resolved, &camera, subject);
             key_samples.push(KeySample {
                 frame,
                 shot: p.shot.id.to_string(),
@@ -1001,6 +1055,17 @@ fn generate_with_program(
             "Cut and sample measures come from the pre-codec \
              geometry; decoded video is not used to measure."
                 .to_string(),
+            "escena.subject resolves to its actor parts \
+             (resolve_subject): measurement unions every part, the \
+             documented anchor is the first resolved part, and a \
+             sibling part never counts as an external occluder. \
+             Tracking and orbital cameras anchor by instance id \
+             (that instance) or actor identity (its first part). \
+             Explicit single-part inspection stays outside the \
+             rehearsal (per-instance draw). A subject with no \
+             resolved anchor has no center and reads as missing \
+             evidence, never as a certified direction."
+                .to_string(),
         ],
     };
     let temp_manifest = match reserve_temp(destination_path, ".manifest.json.part") {
@@ -1195,11 +1260,8 @@ mod tests {
         };
         let resolved = resolve_at(&doc.scene, p.world_frame);
         let camera = camera_at(doc.camera_of(&p.shot.id), &resolved, u).unwrap();
-        let subject = resolved
-            .iter()
-            .find(|r| r.id == doc.scene.subject)
-            .expect("resolved subject");
-        camera.project(subject.world)
+        let anchor = subject_anchor(&resolved, &doc.scene.subject).expect("resolved subject");
+        camera.project(anchor)
     }
 
     #[test]

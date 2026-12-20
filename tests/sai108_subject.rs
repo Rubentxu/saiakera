@@ -6,17 +6,28 @@
 //! multi-instance fixture: its generated subject names the
 //! pelvis instance, so the old pelvis-only reading and the
 //! actor-union reading are measured on the same scene.
+//!
+//! SAI-120 carries the same resolution through rehearsal:
+//! camera validation, the documented anchor, cut center-ray
+//! membership, measurement and key samples all read the one
+//! resolved subject (the walker fixture, fourteen parts and
+//! no instance called `walker`), exercised pre-codec.
 
 use saiakera::geometry::Budget;
+use saiakera::modules::rehearsal::{Rehearsal, cut_sample, subject_screen_position};
 use saiakera::modules::transforms::{measure_actor, measure_group};
 use saiakera::modules::{
     Assembly, Camera, CameraMode, Form, Instance, Measurement, ResolvedCamera, Road,
-    UNKNOWN_INSTANCE, draw, draw_instance, resolve, resolve_subject, resolve_target,
+    UNKNOWN_INSTANCE, camera_at, draw, draw_instance, draw_with, resolve, resolve_at,
+    resolve_subject, resolve_target, subject_anchor,
 };
 use saiakera::operation::OperationContext;
-use saiakera::planner::{Diagnostic, Provenance};
+use saiakera::planner::{
+    CUT_DISPLACEMENT_THRESHOLD_PX, CutSample, CutVerdict, Diagnostic, Provenance, assess_cut,
+};
 use saiakera::procedural::humanoid::{HumanoidSpec, generate};
-use saiakera::scene::Meter;
+use saiakera::render::Appearance;
+use saiakera::scene::{H, Meter, W};
 
 fn pct(m: &Measurement) -> f64 {
     if m.isolated_px == 0 {
@@ -356,4 +367,487 @@ fn target_actor_anchors_by_instance_or_by_actor() {
     let err = scene.validate().unwrap_err();
     assert_eq!(err.code, UNKNOWN_INSTANCE);
     assert_eq!(err.path.as_deref(), Some("camera.target_actor"));
+}
+
+// ---------------------------------------------------------------------------
+// SAI-120: actor identity through rehearsal tracking, cuts and samples.
+// All measures below are pre-codec: no frame is encoded per case.
+
+fn walk_rehearsal() -> Rehearsal {
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/sai107/walk-rehearsal.json"
+    ))
+    .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// One pre-codec cut sample of the document at an output frame,
+/// through the production helpers rehearsal encoding uses:
+/// locate -> resolve_at -> camera_at -> draw_with -> cut_sample.
+fn precodec_sample(doc: &Rehearsal, frame: u32) -> (CutSample, Measurement, Option<[f32; 2]>) {
+    let p = doc.film.locate(frame).unwrap();
+    let len = p.shot.end - p.shot.start;
+    let u = if len <= 1 {
+        0.0
+    } else {
+        p.local_frame as f32 / (len - 1) as f32
+    };
+    let resolved = resolve_at(&doc.scene, p.world_frame);
+    let declared = &doc
+        .cameras
+        .iter()
+        .find(|c| c.id == p.shot.id)
+        .expect("one camera per shot")
+        .camera;
+    let camera = camera_at(declared, &resolved, u).unwrap();
+    let (_, measure, _) = draw_with(
+        &resolved,
+        &camera,
+        &doc.scene.road,
+        &doc.scene.subject,
+        &Appearance::no_effects(),
+        false,
+    );
+    let screen = subject_screen_position(&resolved, &camera, &doc.scene.subject);
+    let sample = cut_sample(frame, &p, &resolved, &camera, &doc.scene.subject, &measure);
+    (sample, measure, screen)
+}
+
+fn assert_center_sample(
+    sample: &CutSample,
+    measure: &Measurement,
+    screen: &Option<[f32; 2]>,
+    context: &str,
+) {
+    let projected = sample
+        .projected
+        .unwrap_or_else(|| panic!("{context}: center exists"));
+    assert!(
+        (0.0..W as f32).contains(&projected.x_px) && (0.0..H as f32).contains(&projected.y_px),
+        "{context}: center inside frame: {projected:?}"
+    );
+    assert!(
+        sample.center_visible,
+        "{context}: center ray hits the actor"
+    );
+    assert_eq!(
+        *screen,
+        Some([projected.x_px, projected.y_px]),
+        "{context}: key sample reads the same resolved center"
+    );
+    assert!(measure.isolated_px > 0, "{context}: union measured");
+    assert_eq!(
+        measure.visible_px, measure.isolated_px,
+        "{context}: whole union visible"
+    );
+    assert_eq!(measure.occluded_px, 0, "{context}: nothing occluded");
+    assert_eq!(
+        measure.occluded_by, None,
+        "{context}: no sibling part counts as an external occluder"
+    );
+    assert_eq!(sample.isolated_px, measure.isolated_px, "{context}");
+    assert_eq!(sample.visible_px, measure.visible_px, "{context}");
+    assert_eq!(sample.provenance(), Provenance::Measured, "{context}");
+}
+
+/// SAI-120 AC1 camera validation: tracking (and orbital) shot
+/// cameras accept the walker actor identity with no instance
+/// of that id, anchor at its first part, keep instance-id
+/// targets anchoring at the instance, and still reject an
+/// unknown actor at its documented path.
+#[test]
+fn walker_rehearsal_tracking_and_orbital_accept_the_actor() {
+    let doc = walk_rehearsal();
+    doc.validate().unwrap();
+    assert!(
+        doc.scene.instances.iter().all(|i| i.id != "walker"),
+        "fixture premise: fourteen parts, no instance called walker"
+    );
+    let resolved = resolve_at(&doc.scene, 0);
+    let resolution = resolve_subject(&resolved, "walker").unwrap();
+    assert_eq!(resolution.actor, "walker");
+    assert!(resolution.actor_level);
+    assert_eq!(resolution.parts.len(), 14);
+    assert_eq!(resolution.parts[0], "i-pelvis");
+    let pelvis_world = resolved.iter().find(|r| r.id == "i-pelvis").unwrap().world;
+    assert_eq!(subject_anchor(&resolved, "walker"), Some(pelvis_world));
+
+    // Tracking on the actor identity validates and anchors there.
+    let mut tracking = doc.clone();
+    tracking.cameras[0].camera.mode = CameraMode::Tracking;
+    tracking.cameras[0].camera.eye_end = Some(tracking.cameras[0].camera.eye);
+    tracking.cameras[0].camera.target_actor = Some("walker".into());
+    tracking.validate().unwrap();
+    assert_eq!(
+        resolve_target(&tracking.cameras[0].camera, &resolved).unwrap(),
+        pelvis_world,
+        "actor target anchors at the first resolved part"
+    );
+    camera_at(&tracking.cameras[0].camera, &resolved, 0.5).unwrap();
+
+    // Orbital on the actor identity validates; the orbit turns
+    // around the same documented anchor (SAI-076 via camera_at).
+    let mut orbital = doc.clone();
+    orbital.cameras[0].camera.mode = CameraMode::Orbital;
+    orbital.cameras[0].camera.eye_end = Some([2.4, 1.5, -3.4]);
+    orbital.cameras[0].camera.target_actor = Some("walker".into());
+    orbital.validate().unwrap();
+    let at_start = camera_at(&orbital.cameras[0].camera, &resolved, 0.0).unwrap();
+    let at_end = camera_at(&orbital.cameras[0].camera, &resolved, 1.0).unwrap();
+    let r_start = (at_start.eye - pelvis_world).length();
+    let r_end = (at_end.eye - pelvis_world).length();
+    assert!(
+        (r_start - r_end).abs() < 1e-4,
+        "orbital endpoints keep one radius around the anchor: {r_start} vs {r_end}"
+    );
+
+    // An instance-id target keeps anchoring at that instance.
+    let mut by_instance = doc.clone();
+    by_instance.cameras[0].camera.mode = CameraMode::Tracking;
+    by_instance.cameras[0].camera.eye_end = Some(by_instance.cameras[0].camera.eye);
+    by_instance.cameras[0].camera.target_actor = Some("i-pelvis".into());
+    by_instance.validate().unwrap();
+
+    // An unknown actor is rejected at validation, at its path.
+    let mut ghost = doc.clone();
+    ghost.cameras[0].camera.mode = CameraMode::Tracking;
+    ghost.cameras[0].camera.eye_end = Some(ghost.cameras[0].camera.eye);
+    ghost.cameras[0].camera.target_actor = Some("ghost".into());
+    let err = ghost.validate().unwrap_err();
+    assert_eq!(err.code, UNKNOWN_INSTANCE);
+    assert_eq!(err.path.as_deref(), Some("camaras[0].camera.target_actor"));
+}
+
+/// SAI-120 AC2 samples: every requested center of the walker
+/// fixture exists pre-codec when visible, reads the resolved
+/// union whole, and agrees between cut sample and key sample.
+#[test]
+fn walker_five_requested_centers_exist_precodec() {
+    let doc = walk_rehearsal();
+    doc.validate().unwrap();
+    assert_eq!(doc.samples, [0, 18, 36, 54, 71]);
+    for frame in doc.samples.clone() {
+        let (sample, measure, screen) = precodec_sample(&doc, frame);
+        assert_center_sample(&sample, &measure, &screen, &format!("F{frame}"));
+        assert_eq!(measure.diagnostic, Diagnostic::Clear, "F{frame}");
+        assert!(measure.passed, "F{frame}: {measure:?}");
+        assert_eq!(measure.subject, "walker", "F{frame}");
+    }
+}
+
+/// SAI-120 AC2 cut: the walker across two cameras keeps a
+/// center on both sides of the cut; its in-place gait leaves
+/// the pelvis anchor still, so direction stays honestly
+/// indeterminate (`below_threshold`) and never certified —
+/// measured samples, evaluated verdict, no approval jump.
+#[test]
+fn walker_two_camera_cut_centers_exist_and_stay_indeterminate() {
+    let mut value: serde_json::Value = serde_json::from_slice(
+        std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/sai107/walk-rehearsal.json"
+        ))
+        .unwrap()
+        .as_slice(),
+    )
+    .unwrap();
+    value["pelicula"]["shots"] = serde_json::json!([
+        {"id": "S01", "start": 0, "end": 36, "world_origin": 0, "camera_end_cm": 0},
+        {"id": "S02", "start": 36, "end": 72, "world_origin": 36, "camera_end_cm": 0}
+    ]);
+    value["camaras"] = serde_json::json!([
+        {"id": "S01", "camera": {"eye": [2.4, 1.5, 3.4], "target": [0, 0.85, 0], "fov_deg": 36}},
+        {"id": "S02", "camera": {"eye": [2.4, 1.5, -3.4], "target": [0, 0.85, 0], "fov_deg": 36}}
+    ]);
+    let doc: Rehearsal = serde_json::from_value(value).unwrap();
+    doc.validate().unwrap();
+
+    let (s34, m34, scr34) = precodec_sample(&doc, 34);
+    let (s35, m35, scr35) = precodec_sample(&doc, 35);
+    let (s36, m36, scr36) = precodec_sample(&doc, 36);
+    let (s37, m37, scr37) = precodec_sample(&doc, 37);
+    assert_center_sample(&s34, &m34, &scr34, "S01 F34");
+    assert_center_sample(&s35, &m35, &scr35, "S01 F35");
+    assert_center_sample(&s36, &m36, &scr36, "S02 F36");
+    assert_center_sample(&s37, &m37, &scr37, "S02 F37");
+
+    let cut = assess_cut(
+        Some(s34),
+        Some(s35),
+        Some(s36),
+        Some(s37),
+        CUT_DISPLACEMENT_THRESHOLD_PX,
+        true,
+    );
+    assert_eq!(cut.from_shot, "S01");
+    assert_eq!(cut.to_shot, "S02");
+    assert_eq!(cut.verdict, CutVerdict::Indeterminate);
+    assert_eq!(cut.reason, Some("below_threshold"));
+    assert!(
+        !cut.certified,
+        "indeterminate never certifies a required cut"
+    );
+    assert_eq!(cut.provenance(), Provenance::Evaluated);
+    assert!(
+        cut.displacement_before
+            .is_some_and(|d| d.magnitude_px < CUT_DISPLACEMENT_THRESHOLD_PX)
+            && cut
+                .displacement_after
+                .is_some_and(|d| d.magnitude_px < CUT_DISPLACEMENT_THRESHOLD_PX),
+        "in-place pelvis anchor does not travel: {cut:?}"
+    );
+}
+
+/// SAI-120 AC2 external blocker: a foreign pillar over the
+/// walker center makes the center ray external (and the union
+/// measure attributes the pillar), while the cut still reports
+/// an explicit indeterminate reason instead of a direction.
+#[test]
+fn external_blocker_covers_the_walker_center() {
+    let mut blocked = walk_rehearsal();
+    blocked.scene.instances.push(Instance {
+        id: "pillar".into(),
+        form: Form::Box,
+        size: Some([0.7, 0.7, 0.7]),
+        radius: None,
+        position: [1.2, 1.3, 1.7],
+        parent: None,
+        trajectory: None,
+        transform: None,
+        actor: None,
+        part: None,
+        representation: None,
+    });
+    blocked.validate().unwrap();
+    let (sample, measure, screen) = precodec_sample(&blocked, 0);
+    assert!(sample.projected.is_some(), "anchor still projects");
+    assert!(screen.is_some(), "key sample still locates the anchor");
+    assert!(!sample.center_visible, "external pillar covers the center");
+    assert_eq!(measure.occluded_by.as_deref(), Some("pillar"));
+    assert!(measure.occluded_px > 0, "{measure:?}");
+    assert!(measure.visible_px < measure.isolated_px, "{measure:?}");
+    assert!(
+        measure.visible_px > 0,
+        "the rest of the actor stays visible"
+    );
+
+    let (good, _, _) = precodec_sample(&walk_rehearsal(), 1);
+    let cut = assess_cut(
+        Some(sample.clone()),
+        Some(sample),
+        Some(good.clone()),
+        Some(good),
+        CUT_DISPLACEMENT_THRESHOLD_PX,
+        true,
+    );
+    assert_eq!(cut.verdict, CutVerdict::Indeterminate);
+    assert_eq!(cut.reason, Some("center_occluded"));
+    assert!(!cut.certified);
+}
+
+/// SAI-120 AC2 sibling rule, sharp form: the anchor part lies
+/// behind its own torso, so the center ray's first hit is the
+/// sibling torso — still the actor, never an external
+/// occlusion — while explicit per-instance inspection of the
+/// pelvis alone keeps reporting the torso as its cover.
+#[test]
+fn sibling_first_hit_is_the_actor_not_an_external_occluder() {
+    let sphere = |id: &str, radius: f32, position: [f32; 3], part: &str| Instance {
+        id: id.into(),
+        form: Form::Sphere,
+        size: None,
+        radius: Some(radius),
+        position,
+        parent: None,
+        trajectory: None,
+        transform: None,
+        actor: Some("hero".into()),
+        part: Some(part.into()),
+        representation: None,
+    };
+    let scene = Assembly {
+        version: 1,
+        name: "sibling-first".into(),
+        road: Road {
+            x_limits: [-9.0, 9.0],
+            z_limits: [-1.5, 1.5],
+        },
+        camera: Camera {
+            eye: [0.0, 0.0, 6.0],
+            eye_end: None,
+            target: [0.0, 0.0, 0.0],
+            target_actor: None,
+            fov_deg: 38.0,
+            up: Some([0.0, 1.0, 0.0]),
+            mode: CameraMode::Fixed,
+        },
+        subject: "hero".into(),
+        // Pelvis first: it is the documented anchor, behind the torso.
+        instances: vec![
+            sphere("hero-pelvis", 0.6, [0.0, 0.3, -0.9], "pelvis"),
+            sphere("hero-torso", 1.0, [0.0, 0.3, 0.0], "torso"),
+        ],
+        rig: None,
+        clip: None,
+        motion_track: None,
+    };
+    let doc: Rehearsal = serde_json::from_value(serde_json::json!({
+        "version": 1,
+        "name": "sibling-first",
+        "escena": scene,
+        "pelicula": {
+            "version": 1, "film": "sibling-first", "fps": 24, "subject": "probe",
+            "continuity": {"preserve_direction": true, "min_displacement_px": 0.5},
+            "shots": [{"id": "S01", "start": 0, "end": 4, "world_origin": 0, "camera_end_cm": 0}]
+        },
+        "camaras": [
+            {"id": "S01", "camera": {"eye": [0, 0, 6], "target": [0, 0, 0], "fov_deg": 38, "up": [0, 1, 0]}}
+        ],
+        "muestras": [0]
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+
+    let resolved = resolve_at(&doc.scene, 0);
+    let resolution = resolve_subject(&resolved, "hero").unwrap();
+    assert_eq!(resolution.parts, ["hero-pelvis", "hero-torso"]);
+    assert_eq!(resolution.parts[0], "hero-pelvis", "anchor is the pelvis");
+
+    let (sample, measure, screen) = precodec_sample(&doc, 0);
+    assert_center_sample(&sample, &measure, &screen, "sibling-first F0");
+
+    // Explicit per-instance inspection stays distinct.
+    let camera = ResolvedCamera::new(&doc.scene.camera).unwrap();
+    let (_, part_only) = draw_instance(&resolved, &camera, &doc.scene.road, "hero-pelvis");
+    assert_eq!(part_only.visible_px, 0);
+    assert_eq!(part_only.occluded_by.as_deref(), Some("hero-torso"));
+}
+
+/// SAI-120 AC3 missing evidence: a camera looking away (and an
+/// unresolvable subject) yields no center at all — cut and key
+/// sample report absence explicitly and the planner verdict is
+/// indeterminate `missing_sample`, never certified.
+#[test]
+fn missing_center_reports_missing_evidence() {
+    let mut away = walk_rehearsal();
+    away.cameras[0].camera.target = [0.0, 0.85, 10.0];
+    away.validate().unwrap();
+    let mut samples = Vec::new();
+    for frame in 0..4u32 {
+        let (sample, measure, screen) = precodec_sample(&away, frame);
+        assert_eq!(sample.projected, None, "F{frame}: anchor behind the camera");
+        assert!(!sample.center_visible, "F{frame}");
+        assert_eq!(screen, None, "F{frame}: no key-sample center");
+        assert_eq!(measure.isolated_px, 0, "F{frame}: union out of view");
+        samples.push(sample);
+    }
+    let mut iter = samples.into_iter();
+    let cut = assess_cut(
+        Some(iter.next().unwrap()),
+        Some(iter.next().unwrap()),
+        Some(iter.next().unwrap()),
+        Some(iter.next().unwrap()),
+        CUT_DISPLACEMENT_THRESHOLD_PX,
+        true,
+    );
+    assert_eq!(cut.verdict, CutVerdict::Indeterminate);
+    assert_eq!(cut.reason, Some("missing_sample"));
+    assert!(!cut.certified);
+    assert_eq!(cut.provenance(), Provenance::Evaluated);
+
+    // Unresolvable subject: no anchor, no screen position.
+    let ghost = hero_scene("ghost", false);
+    let resolved = resolve(&ghost);
+    assert_eq!(resolve_subject(&resolved, "ghost"), None);
+    assert_eq!(subject_anchor(&resolved, "ghost"), None);
+    let camera = ResolvedCamera::new(&ghost.camera).unwrap();
+    assert_eq!(subject_screen_position(&resolved, &camera, "ghost"), None);
+}
+
+/// SAI-120 AC1/AC2 direction: a travelling two-part actor
+/// declared by actor identity certifies a preserved cut
+/// pre-codec through the same helpers, and a legacy
+/// single-instance subject anchors exactly at its instance.
+#[test]
+fn travelling_actor_cut_is_preserved_and_legacy_anchor_unchanged() {
+    let doc: Rehearsal = serde_json::from_value(serde_json::json!({
+        "version": 1,
+        "name": "hero-crossing",
+        "escena": {
+            "version": 1,
+            "name": "hero-crossing",
+            "road": {"x_limits": [-9, 9], "z_limits": [-1.5, 1.5]},
+            "camera": {"eye": [0, 24, 0], "target": [0, 0, 0], "fov_deg": 38, "up": [0, 0, -1]},
+            "subject": "hero",
+            "instances": [
+                {"id": "hero-a", "form": "box", "size": [1, 1, 1], "position": [-3.5, 0, 0],
+                 "actor": "hero", "part": "a",
+                 "trayectoria": {"claves": [
+                    {"fotograma": 0, "posicion": [-3.5, 0, 0]},
+                    {"fotograma": 7, "posicion": [3.5, 0, 0]}]}},
+                {"id": "hero-b", "form": "box", "size": [1, 1, 1], "position": [-3.5, 1.4, 0],
+                 "actor": "hero", "part": "b",
+                 "trayectoria": {"claves": [
+                    {"fotograma": 0, "posicion": [-3.5, 1.4, 0]},
+                    {"fotograma": 7, "posicion": [3.5, 1.4, 0]}]}}
+            ]
+        },
+        "pelicula": {
+            "version": 1, "film": "hero-crossing", "fps": 24, "subject": "probe",
+            "continuity": {"preserve_direction": true, "min_displacement_px": 0.5},
+            "shots": [
+                {"id": "A", "start": 0, "end": 4, "world_origin": 0, "camera_end_cm": 0},
+                {"id": "B", "start": 4, "end": 8, "world_origin": 4, "camera_end_cm": 0}
+            ]
+        },
+        "camaras": [
+            {"id": "A", "camera": {"eye": [0, 1, 8], "target": [0, 0, 0], "fov_deg": 38}},
+            {"id": "B", "camera": {"eye": [0, 1, 8], "target": [0, 0, 0], "fov_deg": 38}}
+        ],
+        "muestras": [3, 4]
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+
+    let mut samples = Vec::new();
+    for frame in [2u32, 3, 4, 5] {
+        let (sample, measure, screen) = precodec_sample(&doc, frame);
+        assert_center_sample(&sample, &measure, &screen, &format!("hero F{frame}"));
+        samples.push(sample);
+    }
+    let mut iter = samples.into_iter();
+    let cut = assess_cut(
+        Some(iter.next().unwrap()),
+        Some(iter.next().unwrap()),
+        Some(iter.next().unwrap()),
+        Some(iter.next().unwrap()),
+        0.5,
+        true,
+    );
+    assert_eq!(cut.verdict, CutVerdict::Preserved, "{cut:?}");
+    assert_eq!(cut.reason, None);
+    assert!(cut.certified);
+    assert_eq!(cut.provenance(), Provenance::Evaluated);
+
+    // Documented anchor: first resolved part, neither a union
+    // centroid nor the declared string looked up as an id.
+    let resolved3 = resolve_at(&doc.scene, 3);
+    let hero_a = resolved3.iter().find(|r| r.id == "hero-a").unwrap().world;
+    assert_eq!(subject_anchor(&resolved3, "hero"), Some(hero_a));
+
+    // Legacy single-instance subject: anchor and resolution are
+    // exactly the one instance, as v1 read them.
+    let mut legacy = hero_scene("hero-pelvis", false);
+    legacy.instances.retain(|i| i.id == "hero-pelvis");
+    legacy.instances[0].actor = None;
+    legacy.instances[0].part = None;
+    legacy.subject = "hero-pelvis".into();
+    legacy.validate().unwrap();
+    let resolved_legacy = resolve(&legacy);
+    let resolution = resolve_subject(&resolved_legacy, "hero-pelvis").unwrap();
+    assert!(!resolution.actor_level);
+    assert_eq!(resolution.parts, ["hero-pelvis"]);
+    let only = resolved_legacy[0].world;
+    assert_eq!(subject_anchor(&resolved_legacy, "hero-pelvis"), Some(only));
 }
