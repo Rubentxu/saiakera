@@ -603,8 +603,74 @@ impl<'a> PreparedScene<'a> {
     /// Resolves the scene at a world-clock frame reusing the prepared
     /// keys; identical to [`resolve_at`] on [`PreparedScene::scene`].
     pub fn resolve_at(&self, frame: u32) -> Vec<Resolved> {
-        resolve_core(self.scene, Some(frame), None, Some(&self.trajectories))
-            .expect("no context, no abort")
+        resolve_core(
+            self.scene,
+            Some(frame),
+            None,
+            Some(&self.trajectories),
+            false,
+        )
+        .expect("no context, no abort")
+    }
+
+    /// Prepared resolution under a shared operation context
+    /// (SAI-145): the same prepared keys and the same core as
+    /// [`PreparedScene::resolve_at`], with the context charging
+    /// one unit per scene node exactly as
+    /// [`resolve_at_with_context`] does, so preparation and
+    /// budget/cancellation share one resolution path. Unvalidated
+    /// articulations keep the documented legacy fallback of the
+    /// plain entry points; use
+    /// [`PreparedScene::resolve_at_checked_with_context`] when a
+    /// declared rig/clip/track must never fall back silently.
+    pub fn resolve_at_with_context(
+        &self,
+        frame: u32,
+        ctx: &crate::operation::OperationContext,
+    ) -> Result<Vec<Resolved>, SceneError> {
+        resolve_core(
+            self.scene,
+            Some(frame),
+            Some(ctx),
+            Some(&self.trajectories),
+            false,
+        )
+    }
+
+    /// Prepared resolution that never substitutes a rest or legacy
+    /// pose for a declared articulation it cannot evaluate
+    /// (SAI-145): a rig with a clip, a motion track, or wrong-kind
+    /// pose channels that fail rig/clip evaluation returns the
+    /// evaluator's stable code instead of the plain resolver's
+    /// documented reserve. Scenes without a rig, and rigs with no
+    /// pose source (the legitimately static rest pose), resolve
+    /// exactly as [`PreparedScene::resolve_at`] does.
+    pub fn resolve_at_checked(&self, frame: u32) -> Result<Vec<Resolved>, SceneError> {
+        resolve_core(
+            self.scene,
+            Some(frame),
+            None,
+            Some(&self.trajectories),
+            true,
+        )
+    }
+
+    /// [`PreparedScene::resolve_at_checked`] under a shared
+    /// operation context: strict articulation evaluation and the
+    /// per-node budget/cancellation charge on the same prepared
+    /// resolution path (SAI-145).
+    pub fn resolve_at_checked_with_context(
+        &self,
+        frame: u32,
+        ctx: &crate::operation::OperationContext,
+    ) -> Result<Vec<Resolved>, SceneError> {
+        resolve_core(
+            self.scene,
+            Some(frame),
+            Some(ctx),
+            Some(&self.trajectories),
+            true,
+        )
     }
 }
 
@@ -1336,7 +1402,7 @@ impl Assembly {
         // below samples the same prepared keys.
         let prepared = PreparedTrajectories::prepare(self);
         for frame in frames {
-            let resolved = resolve_core(self, Some(frame), None, Some(&prepared))
+            let resolved = resolve_core(self, Some(frame), None, Some(&prepared), false)
                 .expect("no context, no abort");
             for (eye, ruta) in &extremos {
                 if let Some(id) = camera_inside_solid(*eye, &resolved) {
@@ -1725,6 +1791,56 @@ impl Resolved {
     }
 }
 
+/// Pose digest of a resolved scene (SAI-145): Blake3, hex, over a
+/// domain separator and the canonical per-instance pose fields in
+/// resolver order — stable instance id, local and world translations
+/// and the world linear part as raw `f32` bits, then parent, actor
+/// and part, each length-prefixed so field boundaries can never be
+/// smeared across values. Shape, size and camera are deliberately
+/// excluded: the digest names the pose only, so a camera edit (or a
+/// representation swap that keeps ids and transforms) preserves it,
+/// while any transform, pivot-composed world or identity change
+/// rotates it. Two poses sampled through any resolver entry point
+/// (`resolve`, `resolve_at`, a [`PreparedScene`]) digest equal
+/// exactly when every hashed field is bit-identical.
+pub fn pose_digest(resolved: &[Resolved]) -> String {
+    fn tagged(hasher: &mut blake3::Hasher, tag: u8, bytes: &[u8]) {
+        hasher.update(&[tag]);
+        hasher.update(&(bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    fn vec3(hasher: &mut blake3::Hasher, tag: u8, v: glam::Vec3) {
+        for component in v.to_array() {
+            tagged(hasher, tag, &component.to_bits().to_le_bytes());
+        }
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"saiakera.pose.v1\0");
+    hasher.update(&(resolved.len() as u64).to_le_bytes());
+    for r in resolved {
+        tagged(&mut hasher, b'i', r.id.as_bytes());
+        vec3(&mut hasher, b'l', r.local);
+        vec3(&mut hasher, b'w', r.world);
+        for component in r.world_linear.to_cols_array() {
+            tagged(&mut hasher, b'm', &component.to_bits().to_le_bytes());
+        }
+        match &r.parent {
+            Some(p) => tagged(&mut hasher, b'p', p.as_bytes()),
+            None => {
+                hasher.update(b"P");
+            }
+        }
+        tagged(&mut hasher, b'a', r.actor.as_bytes());
+        match &r.part {
+            Some(p) => tagged(&mut hasher, b't', p.as_bytes()),
+            None => {
+                hasher.update(b"T");
+            }
+        }
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
 /// Bounding box of a piece.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Bounds {
@@ -1759,7 +1875,7 @@ pub fn resolve_with_context(
     scene: &Assembly,
     ctx: &crate::operation::OperationContext,
 ) -> Result<Vec<Resolved>, SceneError> {
-    resolve_core(scene, None, Some(ctx), None)
+    resolve_core(scene, None, Some(ctx), None, false)
 }
 
 /// Resolves the scene at a world-clock frame (SAI-012).
@@ -1782,7 +1898,7 @@ pub fn resolve_at_with_context(
     frame: u32,
     ctx: &crate::operation::OperationContext,
 ) -> Result<Vec<Resolved>, SceneError> {
-    resolve_core(scene, Some(frame), Some(ctx), None)
+    resolve_core(scene, Some(frame), Some(ctx), None, false)
 }
 
 /// Common core of [`resolve`] and [`resolve_at`]. The plain
@@ -1790,7 +1906,7 @@ pub fn resolve_at_with_context(
 /// only fail on a context abort, which cannot happen, so the
 /// `expect` names that invariant rather than hiding a path.
 fn resolve_with(scene: &Assembly, frame: Option<u32>) -> Vec<Resolved> {
-    resolve_core(scene, frame, None, None).expect("no context, no abort")
+    resolve_core(scene, frame, None, None, false).expect("no context, no abort")
 }
 
 /// Folds local affines down each parent chain (SAI-070). The
@@ -1806,6 +1922,7 @@ fn resolve_core(
     frame: Option<u32>,
     ctx: Option<&crate::operation::OperationContext>,
     prepared_arg: Option<&PreparedTrajectories<'_>>,
+    strict_articulation: bool,
 ) -> Result<Vec<Resolved>, SceneError> {
     // Trajectories are prepared once per resolution (SAI-110) and shared
     // by every sample below: the locals fold and the published `local`
@@ -1844,7 +1961,11 @@ fn resolve_core(
     // overridden after it. An unvalidated articulation that
     // cannot be evaluated falls back to the legacy locals
     // above — validation is the gate, as with cycles.
-    let articulation = articulation_overrides(scene, frame);
+    let articulation = if strict_articulation {
+        articulation_overrides_checked(scene, frame)?
+    } else {
+        articulation_overrides(scene, frame)
+    };
     if let Some((articulated_locals, _)) = &articulation {
         for (index, local) in articulated_locals {
             locals[*index] = *local;
@@ -1963,13 +2084,49 @@ fn inverse_affine(affine: &Affine3) -> Affine3 {
 /// locals through the scene parent chain reproduces the
 /// source worlds under the placement, so descendants,
 /// measurement and rendering all read the one fold.
+/// Articulation overrides keyed by scene instance index:
+/// `(bone-host locals, attachment worlds)` replacing the legacy
+/// fold at resolution (SAI-107/145).
+type ArticulationOverrides = (BTreeMap<usize, Affine3>, BTreeMap<usize, Affine3>);
+
 fn articulation_overrides(
     scene: &Assembly,
     frame: Option<u32>,
-) -> Option<(BTreeMap<usize, Affine3>, BTreeMap<usize, Affine3>)> {
-    let rig = scene.rig.as_ref()?;
+) -> Option<ArticulationOverrides> {
+    // Legacy reserve (SAI-107): an articulation that cannot be
+    // evaluated folds the legacy locals; `Assembly::validate` is
+    // the gate. The checked sibling below keeps every failure
+    // attributable for consumers that query poses directly
+    // (SAI-145).
+    articulation_overrides_checked(scene, frame).ok().flatten()
+}
+
+/// Strict articulation evaluation (SAI-145): `Ok(None)` exactly
+/// where the legacy resolver needs no override (no rig, no bones),
+/// `Ok(Some(_))` for an evaluated pose source — including the
+/// legitimate rest pose of a rig with no clip and no track — and
+/// `Err` with the evaluator's stable code (clip, rig or track)
+/// whenever a declared pose source or channel cannot be applied:
+/// wrong-kind or fixed-joint pose values (unsupported deformation
+/// channels), an invalid clip, a track missing a body, or a bone
+/// naming an unknown instance. Nothing here substitutes a rest
+/// pose for a failed evaluation.
+fn articulation_overrides_checked(
+    scene: &Assembly,
+    frame: Option<u32>,
+) -> Result<Option<ArticulationOverrides>, SceneError> {
+    fn carry(code: &'static str, message: String, path: Option<String>) -> SceneError {
+        SceneError {
+            code,
+            message,
+            path,
+        }
+    }
+    let Some(rig) = scene.rig.as_ref() else {
+        return Ok(None);
+    };
     if rig.bones.is_empty() {
-        return None;
+        return Ok(None);
     }
     let instance_index: BTreeMap<&str, usize> = scene
         .instances
@@ -1984,35 +2141,68 @@ fn articulation_overrides(
         let track = &track.0;
         let count = track.header().sample_count;
         if count == 0 || track.samples().is_empty() {
-            return None;
+            return Err(SceneError::with_path(
+                INVALID_SCENE,
+                "The motion track stores no samples for the rig to replay",
+                "motion_track.header.sample_count",
+            ));
         }
         let origin = track.header().world_origin;
         let index = u64::from(f.saturating_sub(origin)).min(count - 1);
-        let stored = track.sample_exact(index).ok()?;
+        let stored = track
+            .sample_exact(index)
+            .map_err(|e| carry(e.code, e.message, e.path))?;
         placement = Affine3::identity();
         for bone in &rig.bones {
             let world = stored
                 .affine_of(bone.id.as_str())
-                .or_else(|| stored.affine_of(&bone.instance))?;
+                .or_else(|| stored.affine_of(&bone.instance))
+                .ok_or_else(|| {
+                    SceneError::with_path(
+                        INVALID_SCENE,
+                        format!(
+                            "The motion track stores no body for bone {} (instance {})",
+                            bone.id.as_str(),
+                            bone.instance
+                        ),
+                        "motion_track.header.body_ids",
+                    )
+                })?;
             bone_worlds.insert(bone.id.as_str().to_string(), world);
         }
         for attachment in &rig.attachments {
             let world = stored
                 .affine_of(attachment.id.as_str())
-                .or_else(|| stored.affine_of(&attachment.instance))?;
+                .or_else(|| stored.affine_of(&attachment.instance))
+                .ok_or_else(|| {
+                    SceneError::with_path(
+                        INVALID_SCENE,
+                        format!(
+                            "The motion track stores no body for attachment {} (instance {})",
+                            attachment.id.as_str(),
+                            attachment.instance
+                        ),
+                        "motion_track.header.body_ids",
+                    )
+                })?;
             attachment_worlds.insert(attachment.instance.clone(), world);
         }
     } else {
         let (pose, root) = match (&scene.clip, frame) {
             (Some(binding), Some(f)) => {
                 let seconds = f64::from(f) / f64::from(binding.frames_per_second);
-                let sample = binding.clip.sample_for_rig(rig, seconds).ok()?;
+                let sample = binding
+                    .clip
+                    .sample_for_rig(rig, seconds)
+                    .map_err(|e| carry(e.code, e.message, e.path))?;
                 let root = sample.root_local_affine();
                 (sample.pose, root)
             }
             _ => (Pose::rest(), Affine3::identity()),
         };
-        let world = rig.evaluate(&pose).ok()?;
+        let world = rig
+            .evaluate(&pose)
+            .map_err(|e| carry(e.code, e.message, e.path))?;
         placement = root;
         for bone_world in &world.bones {
             bone_worlds.insert(bone_world.bone.as_str().to_string(), bone_world.world);
@@ -2023,12 +2213,40 @@ fn articulation_overrides(
     }
     let mut locals: BTreeMap<usize, Affine3> = BTreeMap::new();
     for bone in &rig.bones {
-        let index = *instance_index.get(bone.instance.as_str())?;
-        let world = *bone_worlds.get(bone.id.as_str())?;
+        let index = *instance_index.get(bone.instance.as_str()).ok_or_else(|| {
+            SceneError::with_path(
+                UNKNOWN_INSTANCE,
+                format!(
+                    "Rig bone {} names unknown instance {}",
+                    bone.id.as_str(),
+                    bone.instance
+                ),
+                "rig.bones",
+            )
+        })?;
+        let world = *bone_worlds.get(bone.id.as_str()).ok_or_else(|| {
+            SceneError::with_path(
+                INVALID_SCENE,
+                format!(
+                    "The pose source stores no world for bone {}",
+                    bone.id.as_str()
+                ),
+                "rig.bones",
+            )
+        })?;
         let local = match &bone.parent {
             None => placement.compose(&world),
             Some(parent) => {
-                let parent_world = *bone_worlds.get(parent.as_str())?;
+                let parent_world = bone_worlds.get(parent.as_str()).copied().ok_or_else(|| {
+                    SceneError::with_path(
+                        INVALID_SCENE,
+                        format!(
+                            "The pose source stores no world for parent bone {parent} of bone {}",
+                            bone.id.as_str()
+                        ),
+                        "rig.bones",
+                    )
+                })?;
                 inverse_affine(&parent_world).compose(&world)
             }
         };
@@ -2036,10 +2254,16 @@ fn articulation_overrides(
     }
     let mut worlds: BTreeMap<usize, Affine3> = BTreeMap::new();
     for (instance, world) in &attachment_worlds {
-        let index = *instance_index.get(instance.as_str())?;
+        let index = *instance_index.get(instance.as_str()).ok_or_else(|| {
+            SceneError::with_path(
+                UNKNOWN_INSTANCE,
+                format!("Rig attachment names unknown instance {instance}"),
+                "rig.attachments",
+            )
+        })?;
         worlds.insert(index, placement.compose(world));
     }
-    Some((locals, worlds))
+    Ok(Some((locals, worlds)))
 }
 
 /// Effective local position: sampled if there is a frame, static if not.

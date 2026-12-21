@@ -10,6 +10,14 @@
 //! (`PreparedScene`, SAI-124) and reused for every frame, with
 //! results identical to the stateless per-frame resolution.
 //!
+//! The same per-frame computation is exposed without drawing as
+//! `PreparedRehearsal`/`ResolvedSample` (SAI-145): an external
+//! Rust consumer reads shot and montage/local/world indices, exact
+//! supported times, the effective camera, the appearance instant
+//! and id-keyed transforms — a pose query, never a visibility
+//! measurement — and encoding itself now draws through that one
+//! sampler path.
+//!
 //! `guide` does not serve for this: its source is Puerto (`Film`/`Brief`
 //! rendered with `render::View`) and it offers no API to inject
 //! `modules` frames. This module encodes with the same publication criteria
@@ -42,17 +50,22 @@
 //! certified direction.
 use super::{
     Assembly, CAMERA_INSIDE_SOLID, Camera, CameraMode, DUPLICATE_ID, INVALID_ARGUMENT,
-    INVALID_DIMENSION, INVALID_SCENE, PreparedScene, Resolved, SceneError, UNKNOWN_INSTANCE,
-    better, camera_at, camera_inside_solid, draw_with, impact, resolve, resolve_subject,
-    subject_anchor, valid_id,
+    INVALID_DIMENSION, INVALID_SCENE, PreparedScene, Resolved, ResolvedCamera, SceneError,
+    UNKNOWN_INSTANCE, VerticalReserve, better, camera_at, camera_inside_solid, draw_with, impact,
+    pose_digest, resolve, resolve_subject, resolve_target, subject_anchor, valid_id,
 };
-use crate::film::{Film, Interpolation, LocalFrame, Shot};
+use crate::film::{
+    ExactWorldPosition, FRAME_BUDGET_EXCEEDED, FRAME_OUT_OF_RANGE, Film, FrameInterval,
+    Interpolation, LocalFrame, MontageFrame, Shot, ShotId, TimeFraction,
+};
 use crate::guide::{TOLERANCE_MAX_MEAN_ABS_ERROR, TOLERANCE_MIN_PSNR_DB};
+use crate::operation::{OPERATION_BUDGET_EXCEEDED, OPERATION_CANCELLED, OperationContext};
 use crate::planner::{
     CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, CutVerdict, ScreenPosition, assess_cut,
 };
 use crate::render::Appearance;
 use crate::scene::{H, W};
+use glam::{Mat3, Vec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,6 +73,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Scope of every rehearsal verdict (SAI-125): technical
 /// continuity evidence only — never director approval and never
@@ -577,6 +591,558 @@ impl Rehearsal {
     }
 }
 
+/// Largest chunk a bounded resolved-sample sweep may hold at once
+/// (SAI-145): the same 256-frame bound the film clock-range
+/// reading uses (`film::MAX_CLOCK_RANGE_FRAMES`). A chunked sweep
+/// retains at most this many samples; the range itself may span
+/// the whole montage, delivered chunk by chunk.
+pub const MAX_SAMPLE_CHUNK_FRAMES: u32 = 256;
+
+/// One instance transform inside a [`ResolvedSample`] (SAI-145):
+/// the pose facts keyed by stable instance id, with no shape or
+/// mesh data — sampling never clones a mesh per sample.
+#[derive(Clone, Debug)]
+pub struct SampleTransform {
+    /// Local translation in the parent space (meters): the
+    /// trajectory/clip sample of this frame, or the declared
+    /// `position` in a static pose.
+    pub local: Vec3,
+    /// World position of the instance origin: the image of its
+    /// local origin under the composed world affine.
+    pub world: Vec3,
+    /// Linear part of the composed world affine (rotation with
+    /// scale); identity for legacy translation-only nodes.
+    pub world_linear: Mat3,
+    /// Declared pivot offset (meters), zero when undeclared. The
+    /// pivot point is invariant under this node's own
+    /// rotation/scale: it lands at `position + pivot` in parent
+    /// space (SAI-070).
+    pub pivot: Vec3,
+    /// Parent instance id, if any.
+    pub parent: Option<String>,
+    /// Semantic actor identity (the declared `actor`, or the
+    /// instance id when none is declared).
+    pub actor: String,
+    /// Declared part name within the actor, if any.
+    pub part: Option<String>,
+}
+impl SampleTransform {
+    /// Composed world affine of this instance.
+    pub fn world_affine(&self) -> super::Affine3 {
+        super::Affine3 {
+            linear: self.world_linear,
+            translation: self.world,
+        }
+    }
+    /// World position of the declared pivot point.
+    pub fn pivot_world(&self) -> Vec3 {
+        self.world_affine().apply_point(self.pivot)
+    }
+}
+
+/// Effective shot camera of a [`ResolvedSample`] (SAI-145): the
+/// camera `camera_at` resolved for this frame's shot at its
+/// progress `u`, restated for consumers that must not rasterize
+/// to learn where the shot is looking from.
+#[derive(Clone, Copy, Debug)]
+pub struct EffectiveCamera {
+    /// Camera position in meters.
+    pub eye: Vec3,
+    /// Direction the camera looks toward (unit).
+    pub forward: Vec3,
+    /// Horizontal camera axis (unit).
+    pub right: Vec3,
+    /// Vertical camera axis (unit): the declared `up` gathered
+    /// through the documented reserve order when it cannot serve.
+    pub up: Vec3,
+    /// Resolved target point in meters: the `target_actor`
+    /// anchor at this instant when declared (instance or first
+    /// actor part), else the declared point `target`.
+    pub target: Vec3,
+    /// Vertical field of view in degrees, as declared on the
+    /// shot camera.
+    pub fov_deg: f32,
+    /// Tangent of half the vertical field of view — the `k` the
+    /// drawing projection uses.
+    pub k: f32,
+    /// Vertical effectively used: declared or reserve.
+    pub vertical: VerticalReserve,
+}
+impl EffectiveCamera {
+    fn from_resolved(resolved: &ResolvedCamera, fov_deg: f32, target: Vec3) -> Self {
+        Self {
+            eye: resolved.eye,
+            forward: resolved.forward,
+            right: resolved.right,
+            up: resolved.up,
+            target,
+            fov_deg,
+            k: resolved.k,
+            vertical: resolved.vertical,
+        }
+    }
+}
+
+/// One resolved rehearsal sample (SAI-145): everything an
+/// external Rust consumer needs to inspect a montage frame
+/// without images or encoding — which shot it is, where it sits
+/// on the montage/local/world clocks, its exact supported times,
+/// the effective shot camera, the appearance instant the encoder
+/// would use for this world frame, and the transforms keyed by
+/// stable instance id. A pose query, never a visibility
+/// measurement: no raster is drawn and no coverage is claimed;
+/// measuring visibility stays `draw_with`'s job on the same
+/// `resolved` vec this struct carries.
+#[derive(Clone, Debug)]
+pub struct ResolvedSample {
+    /// Shot the frame belongs to.
+    pub shot: ShotId,
+    /// Frame on the assembly (montage/output) clock.
+    pub montage_frame: u32,
+    /// Frame inside the shot, on its local clock.
+    pub local_frame: u32,
+    /// World frame whose pose is sampled, under the shot's
+    /// declared time mapping when it has one.
+    pub world_frame: u32,
+    /// Exact rational world position this frame reads under the
+    /// shot's time mapping: present only on mapped shots, as in
+    /// `film::FrameQuery`. Rehearsal sampling reads the sampled
+    /// integer frame under `hold`/`nearest`; a `linear` mapping
+    /// is rejected explicitly instead of being floored.
+    pub world_exact: Option<ExactWorldPosition>,
+    /// Exact start instant of the montage frame (reduced
+    /// fraction, seconds at the film rate).
+    pub montage_time: TimeFraction,
+    /// Exact start instant of the sampled world frame.
+    pub world_time: TimeFraction,
+    /// `montage_time` in seconds (`to_f64`, display only).
+    pub montage_time_seconds: f64,
+    /// `world_time` in seconds (`to_f64`, display only).
+    pub world_time_seconds: f64,
+    /// Camera progress inside the shot: `0` at its first local
+    /// frame, `1` at its last (the `u` the encoder feeds
+    /// `camera_at`; `0` for a single-frame shot).
+    pub camera_u: f32,
+    /// Effective shot camera at `camera_u`.
+    pub camera: EffectiveCamera,
+    /// The same camera as the drawing surface consumes it
+    /// (`draw_with`, `cut_sample`), for consumers that continue
+    /// to measurement without recomputing it.
+    pub resolved_camera: ResolvedCamera,
+    /// Appearance the encoder would grade this frame with: the
+    /// caller's base appearance with its instant advanced to
+    /// this world frame (`base.instant + world_frame / fps`).
+    pub appearance: Appearance,
+    /// `appearance.instant`, restated for clock-only consumers.
+    pub appearance_instant: f32,
+    /// Transforms keyed by stable instance id, in id order.
+    pub transforms: BTreeMap<String, SampleTransform>,
+    /// The full resolution of the scene at `world_frame`, in
+    /// declaration order — the identical vec the rehearsal
+    /// encoder draws from, so pose queries and encoding can
+    /// never diverge.
+    pub resolved: Vec<Resolved>,
+    /// Blake3 hex digest of the pose only (see
+    /// `modules::pose_digest`): camera edits preserve it, any
+    /// transform change rotates it, and seeking in any order
+    /// reproduces it.
+    pub pose_digest: String,
+}
+impl ResolvedSample {
+    /// The same frame on the assembly (montage) clock, typed.
+    pub fn montage(&self) -> MontageFrame {
+        MontageFrame(self.montage_frame)
+    }
+    /// The same frame on the shot's local clock, typed.
+    pub fn local(&self) -> LocalFrame {
+        LocalFrame(self.local_frame)
+    }
+    /// The same frame on the world clock, typed.
+    pub fn world(&self) -> crate::film::WorldFrame {
+        crate::film::WorldFrame(self.world_frame)
+    }
+    /// Transform of one instance by its stable id.
+    pub fn transform(&self, instance: &str) -> Option<&SampleTransform> {
+        self.transforms.get(instance)
+    }
+}
+
+/// A rehearsal whose scene is prepared once for pose queries
+/// (SAI-145): the immutable [`PreparedScene`] of SAI-124 plus the
+/// shot cameras and declared pivots indexed once, so every sample
+/// — in any order, across cuts and freezes — reuses the same
+/// preparation and the same resolution path as encoding
+/// (`locate` + checked prepared resolution + `camera_at`), bound
+/// to the caller's [`OperationContext`] when one is supplied.
+/// Seeking never mutates the document: validation, revision and
+/// any selected take read identically before and after a sweep.
+/// Preparation is counted separately from steady sampling
+/// ([`PreparedRehearsal::preparation_count`] stays `1` for the
+/// life of this value; [`PreparedRehearsal::samples_resolved`]
+/// counts the pose queries it serves).
+pub struct PreparedRehearsal<'a> {
+    doc: &'a Rehearsal,
+    prepared: PreparedScene<'a>,
+    cameras: BTreeMap<&'a str, &'a Camera>,
+    pivots: BTreeMap<&'a str, Vec3>,
+    preparations: u64,
+    samples_resolved: AtomicU64,
+}
+impl<'a> PreparedRehearsal<'a> {
+    /// Prepares the scene's trajectories and indexes the shot
+    /// cameras and pivots once. Like [`PreparedScene::new`] this
+    /// is infallible and validates nothing; the sampling methods
+    /// reject the unsupported shapes explicitly (rational frame
+    /// rate, `linear` time mapping, unevaluable articulation)
+    /// instead of silently sampling around them, and
+    /// [`Rehearsal::validate`] remains the whole-document gate.
+    pub fn new(doc: &'a Rehearsal) -> Self {
+        Self {
+            prepared: PreparedScene::new(&doc.scene),
+            cameras: doc
+                .cameras
+                .iter()
+                .map(|c| (c.id.as_str(), &c.camera))
+                .collect(),
+            pivots: doc
+                .scene
+                .instances
+                .iter()
+                .map(|i| {
+                    (
+                        i.id.as_str(),
+                        i.transform.map_or(Vec3::ZERO, |t| t.pivot_vec()),
+                    )
+                })
+                .collect(),
+            doc,
+            preparations: 1,
+            samples_resolved: AtomicU64::new(0),
+        }
+    }
+
+    /// The rehearsal document this sampler reads (never mutated).
+    pub fn document(&self) -> &'a Rehearsal {
+        self.doc
+    }
+
+    /// How many times the immutable scene was prepared: exactly
+    /// once, in [`PreparedRehearsal::new`], per sweep.
+    pub fn preparation_count(&self) -> u64 {
+        self.preparations
+    }
+
+    /// Pose queries resolved so far by this sampler — the steady
+    /// sampling counter, kept apart from preparation.
+    pub fn samples_resolved(&self) -> u64 {
+        self.samples_resolved.load(Ordering::Relaxed)
+    }
+
+    /// Samples one montage frame (typed clock): the shot, its
+    /// three indices, exact supported times, effective camera,
+    /// appearance instant and id-keyed transforms, with no image
+    /// drawn and no visibility measured.
+    pub fn sample_montage(&self, montage: MontageFrame) -> Result<ResolvedSample, SceneError> {
+        self.sample_core(montage, &Appearance::no_effects(), None)
+    }
+
+    /// [`PreparedRehearsal::sample_montage`] on the v1 primitive
+    /// montage index.
+    pub fn sample(&self, montage: u32) -> Result<ResolvedSample, SceneError> {
+        self.sample_montage(MontageFrame(montage))
+    }
+
+    /// [`PreparedRehearsal::sample`] charging the preparation and
+    /// the resolution to the shared operation context: a
+    /// cancelled token or an exhausted budget fails with the
+    /// operation's stable code and publishes no sample.
+    pub fn sample_with_context(
+        &self,
+        montage: u32,
+        ctx: &OperationContext,
+    ) -> Result<ResolvedSample, SceneError> {
+        self.sample_core(MontageFrame(montage), &Appearance::no_effects(), Some(ctx))
+    }
+
+    /// Typed sample bound to a shared operation context and a
+    /// base appearance whose instant advances to the sampled
+    /// world frame — the exact computation the encoder performs
+    /// per frame, without drawing.
+    pub fn sample_montage_with_context(
+        &self,
+        montage: MontageFrame,
+        ctx: &OperationContext,
+        appearance: &Appearance,
+    ) -> Result<ResolvedSample, SceneError> {
+        self.sample_core(montage, appearance, Some(ctx))
+    }
+
+    /// The one resolution path every sampler entry point shares:
+    /// explicit support checks first (integer rate, integer world
+    /// sampling), then `locate`, checked prepared resolution at
+    /// the sampled world frame, and `camera_at` at the shot's
+    /// local progress — identical to the encoder's per-frame
+    /// computation, never a second pose model.
+    fn sample_core(
+        &self,
+        montage: MontageFrame,
+        appearance: &Appearance,
+        ctx: Option<&OperationContext>,
+    ) -> Result<ResolvedSample, SceneError> {
+        let film = &self.doc.film;
+        if film.frame_rate.is_some() {
+            return Err(SceneError::with_path(
+                INVALID_SCENE,
+                "The rehearsal sampler reads an integer fps rate: declare `pelicula.fps` \
+                 without `frame_rate` (published v1 paths)",
+                "pelicula.frame_rate",
+            ));
+        }
+        if film.fps == 0 {
+            return Err(SceneError::with_path(
+                INVALID_SCENE,
+                "The rehearsal sampler needs a nonzero integer fps",
+                "pelicula.fps",
+            ));
+        }
+        appearance
+            .validate()
+            .map_err(|m| SceneError::without_path(INVALID_ARGUMENT, m))?;
+        if let Some(ctx) = ctx {
+            ctx.check()
+                .map_err(|e| at_montage(SceneError::from(e), montage))?;
+        }
+        let p = film
+            .locate_montage(montage)
+            .map_err(|e| film_to_assembly(e, "pelicula"))?;
+        if p.shot
+            .time_mapping()
+            .is_some_and(|mapping| mapping.interpolation == Interpolation::Linear)
+        {
+            let index = film
+                .shots
+                .iter()
+                .position(|s| s.id == p.shot.id)
+                .unwrap_or(usize::MAX);
+            return Err(SceneError::with_path(
+                INVALID_SCENE,
+                format!(
+                    "Shot {} declares a linear time mapping; rehearsal sampling \
+                     is integer world frames and cannot read the exact \
+                     fractional position — declare hold or nearest instead",
+                    p.shot.id
+                ),
+                format!("pelicula.shots[{index}].time_mapping.interpolation"),
+            ));
+        }
+        let resolved = match ctx {
+            Some(ctx) => self
+                .prepared
+                .resolve_at_checked_with_context(p.world_frame, ctx),
+            None => self.prepared.resolve_at_checked(p.world_frame),
+        }
+        .map_err(|e| at_montage(e, montage))?;
+        let shot_camera = self.cameras.get(p.shot.id.as_str()).ok_or_else(|| {
+            SceneError::with_path(
+                INVALID_SCENE,
+                format!("Shot {} declares no camera in the rehearsal", p.shot.id),
+                "camaras",
+            )
+        })?;
+        let len = p.shot.end - p.shot.start;
+        let u = if len <= 1 {
+            0.0
+        } else {
+            p.local_frame as f32 / (len - 1) as f32
+        };
+        let camera_resolved =
+            camera_at(shot_camera, &resolved, u).map_err(|e| at_montage(e, montage))?;
+        let target = resolve_target(shot_camera, &resolved).map_err(|e| at_montage(e, montage))?;
+        let mut appearance = *appearance;
+        appearance.instant += p.world_frame as f32 / film.fps as f32;
+        let transforms = resolved
+            .iter()
+            .map(|r| {
+                (
+                    r.id.clone(),
+                    SampleTransform {
+                        local: r.local,
+                        world: r.world,
+                        world_linear: r.world_linear,
+                        pivot: self
+                            .pivots
+                            .get(r.id.as_str())
+                            .copied()
+                            .unwrap_or(Vec3::ZERO),
+                        parent: r.parent.clone(),
+                        actor: r.actor.clone(),
+                        part: r.part.clone(),
+                    },
+                )
+            })
+            .collect();
+        let montage_time = film.time_at_frame(u64::from(montage.get()));
+        let world_time = film.time_at_world_frame(u64::from(p.world_frame));
+        let sample = ResolvedSample {
+            shot: p.shot.id.clone(),
+            montage_frame: montage.get(),
+            local_frame: p.local_frame,
+            world_frame: p.world_frame,
+            world_exact: p
+                .shot
+                .time_mapping
+                .is_some()
+                .then(|| p.shot.exact_world_of_local(LocalFrame(p.local_frame)))
+                .flatten(),
+            montage_time,
+            world_time,
+            montage_time_seconds: montage_time.to_f64(),
+            world_time_seconds: world_time.to_f64(),
+            camera_u: u,
+            camera: EffectiveCamera::from_resolved(&camera_resolved, shot_camera.fov_deg, target),
+            resolved_camera: camera_resolved,
+            appearance,
+            appearance_instant: appearance.instant,
+            transforms,
+            pose_digest: pose_digest(&resolved),
+            resolved,
+        };
+        self.samples_resolved.fetch_add(1, Ordering::Relaxed);
+        Ok(sample)
+    }
+
+    /// Validates a bounded sweep before the first frame is
+    /// located: chunk bound, non-empty forward range, and range
+    /// inside the montage — each with its stable code, before any
+    /// sample exists to publish.
+    fn validate_sweep(&self, range: FrameInterval, chunk_size: u32) -> Result<(), SceneError> {
+        if chunk_size == 0 || chunk_size > MAX_SAMPLE_CHUNK_FRAMES {
+            return Err(SceneError::without_path(
+                INVALID_ARGUMENT,
+                format!("Sample chunk size {chunk_size} is outside 1..={MAX_SAMPLE_CHUNK_FRAMES}"),
+            ));
+        }
+        if range.end <= range.start {
+            return Err(SceneError::without_path(
+                INVALID_ARGUMENT,
+                format!(
+                    "Sample range [{}, {}) is empty or reversed",
+                    range.start, range.end
+                ),
+            ));
+        }
+        if range.end > self.doc.film.frames() {
+            return Err(SceneError::without_path(
+                FRAME_OUT_OF_RANGE,
+                format!(
+                    "Sample range [{}, {}) is outside the montage of {} frames",
+                    range.start,
+                    range.end,
+                    self.doc.film.frames()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Sweeps a montage range in bounded chunks (SAI-145): each
+    /// chunk of at most `chunk_size` samples is resolved, handed
+    /// to `visitor`, and dropped before the next chunk resolves,
+    /// so a long sweep never retains every frame. The scene was
+    /// prepared once in [`PreparedRehearsal::new`]. A visitor
+    /// error stops the sweep and propagates unchanged; a
+    /// cancelled or exhausted `ctx` stops it with the operation's
+    /// code at the frame it could not resolve, and the incomplete
+    /// chunk is never delivered.
+    pub fn for_each_chunk<F>(
+        &self,
+        range: FrameInterval,
+        chunk_size: u32,
+        ctx: Option<&OperationContext>,
+        appearance: &Appearance,
+        mut visitor: F,
+    ) -> Result<(), SceneError>
+    where
+        F: FnMut(&[ResolvedSample]) -> Result<(), SceneError>,
+    {
+        self.validate_sweep(range, chunk_size)?;
+        let mut start = range.start;
+        while start < range.end {
+            let end = start.saturating_add(chunk_size).min(range.end);
+            let mut chunk = Vec::with_capacity((end - start) as usize);
+            for montage in start..end {
+                chunk.push(self.sample_core(MontageFrame(montage), appearance, ctx)?);
+            }
+            visitor(&chunk)?;
+            start = end;
+        }
+        Ok(())
+    }
+
+    /// [`PreparedRehearsal::for_each_chunk`] with the plain
+    /// entry points' resources (no-effects appearance, no
+    /// context): the sweep a consumer that only reads poses runs.
+    pub fn for_each_chunk_plain<F>(
+        &self,
+        range: FrameInterval,
+        chunk_size: u32,
+        visitor: F,
+    ) -> Result<(), SceneError>
+    where
+        F: FnMut(&[ResolvedSample]) -> Result<(), SceneError>,
+    {
+        self.for_each_chunk(range, chunk_size, None, &Appearance::no_effects(), visitor)
+    }
+
+    /// Collects a bounded range of samples (SAI-145): the range
+    /// may span at most [`MAX_SAMPLE_CHUNK_FRAMES`] frames —
+    /// longer sweeps go through [`PreparedRehearsal::for_each_chunk`]
+    /// so retention stays bounded by the chunk, not the montage.
+    /// Oversized ranges fail with
+    /// [`FRAME_BUDGET_EXCEEDED`] before any frame is resolved.
+    pub fn sample_range(
+        &self,
+        range: FrameInterval,
+        ctx: Option<&OperationContext>,
+        appearance: &Appearance,
+    ) -> Result<Vec<ResolvedSample>, SceneError> {
+        if range.end > range.start && range.end - range.start > MAX_SAMPLE_CHUNK_FRAMES {
+            return Err(SceneError::without_path(
+                FRAME_BUDGET_EXCEEDED,
+                format!(
+                    "Sample range [{}, {}) spans {} frames, over the \
+                     {MAX_SAMPLE_CHUNK_FRAMES}-frame collecting bound; \
+                     sweep it in chunks instead",
+                    range.start,
+                    range.end,
+                    range.end - range.start
+                ),
+            ));
+        }
+        let mut samples = Vec::new();
+        self.for_each_chunk(range, MAX_SAMPLE_CHUNK_FRAMES, ctx, appearance, |chunk| {
+            samples.extend(chunk.iter().cloned());
+            Ok(())
+        })?;
+        Ok(samples)
+    }
+}
+
+/// Attributes a sampling failure to its montage frame without
+/// changing its stable code: budget exhaustion and cancellation
+/// name the frame they stopped at, in message and path.
+fn at_montage(err: SceneError, montage: MontageFrame) -> SceneError {
+    if err.code == OPERATION_CANCELLED || err.code == OPERATION_BUDGET_EXCEEDED {
+        SceneError {
+            code: err.code,
+            message: format!("{} (at montage frame {})", err.message, montage.get()),
+            path: Some(format!("montage[{}]", montage.get())),
+        }
+    } else {
+        err
+    }
+}
+
 /// Manifest next to the MP4: `el-paso.mp4` publishes `el-paso.manifest.json`.
 fn manifest_path_for(destination: &Path) -> PathBuf {
     match destination.file_stem().and_then(|s| s.to_str()) {
@@ -814,26 +1380,27 @@ fn encode(
     let mut key_samples: Vec<KeySample> = Vec::new();
     let subject = doc.scene.subject.as_str();
     // Trajectories are prepared once for the whole frame loop
-    // (SAI-124): each output frame reuses the same immutable keys
-    // instead of re-preparing them through stateless resolution.
-    let prepared = PreparedScene::new(&doc.scene);
+    // (SAI-124) and every frame resolves through the one sampler
+    // path (SAI-145): the pose/camera/appearance-instant an
+    // external consumer reads from `PreparedRehearsal` is the
+    // computation this encoder draws, never a second model.
+    // `generate` validated the document first, so the sampler's
+    // checked articulation agrees with the legacy prepared
+    // resolution it replaces.
+    let sampler = PreparedRehearsal::new(doc);
+    let unlimited = OperationContext::unlimited();
     for frame in 0..frames {
         let p = doc
             .film
             .locate(frame)
             .map_err(|e| film_to_assembly(e, "pelicula"))?;
-        let len = p.shot.end - p.shot.start;
-        let u = if len <= 1 {
-            0.0
-        } else {
-            p.local_frame as f32 / (len - 1) as f32
-        };
-        let resolved = prepared.resolve_at(p.world_frame);
-        let camera = camera_at(doc.camera_of(&p.shot.id), &resolved, u)?;
-        let mut ap = *apariencia;
-        ap.instant = apariencia.instant + p.world_frame as f32 / fps as f32;
+        let sampled =
+            sampler.sample_montage_with_context(MontageFrame(frame), &unlimited, apariencia)?;
+        let resolved = &sampled.resolved;
+        let camera = &sampled.resolved_camera;
+        let ap = sampled.appearance;
         let (imagen, measure, _) =
-            draw_with(&resolved, &camera, &doc.scene.road, subject, &ap, false);
+            draw_with(resolved, camera, &doc.scene.road, subject, &ap, false);
         if let Err(e) = stdin.write_all(&imagen) {
             drop(stdin);
             let _ = child.kill();
@@ -863,11 +1430,11 @@ fn encode(
         if boundary.contains(&frame) {
             cortes_muestra.insert(
                 frame,
-                cut_sample(frame, &p, &resolved, &camera, subject, &measure),
+                cut_sample(frame, &p, resolved, camera, subject, &measure),
             );
         }
         if samples.contains(&frame) {
-            let subject_px = subject_screen_position(&resolved, &camera, subject);
+            let subject_px = subject_screen_position(resolved, camera, subject);
             key_samples.push(KeySample {
                 frame,
                 shot: p.shot.id.to_string(),

@@ -44,7 +44,14 @@
 //!   [`modules::transforms`]: local TRS with explicit pivots and
 //!   semantic actor/part identity separated from renderable
 //!   parts, composing deterministically over the legacy
-//!   translation-only documents.
+//!   translation-only documents. SAI-145 adds resolved rehearsal
+//!   sampling without rasterization
+//!   ([`modules::rehearsal::PreparedRehearsal`]): shot and
+//!   montage/local/world indices, exact supported times, the
+//!   effective camera (up and vertical FOV included), the
+//!   appearance instant, id-keyed transforms and a pose digest,
+//!   prepared once and read in any order over the same
+//!   resolution path the encoder draws.
 //! - [`planner`]: the shot brief (`Brief`) and its revision,
 //!   plus the SAI-077 shot-evidence semantics
 //!   ([`planner::evidence`]): per-shot subject declarations,
