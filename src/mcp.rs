@@ -620,6 +620,39 @@ struct ReadFrameArgs {
     base_revision: Option<String>,
 }
 
+/// Arguments of `saiakera_discover` (SAI-144): with no
+/// arguments the legacy full discovery is returned unchanged;
+/// `topic` asks for the compact shortlist, `describe` for one
+/// operation's machine-readable card, and
+/// `expected_cache_key` guards a cached answer against a
+/// changed build, schema, grant or feature set.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiscoverArgs {
+    /// Compact topic query (at most five results, 2048 bytes).
+    topic: Option<String>,
+    /// Canonical or legacy operation name to describe.
+    describe: Option<String>,
+    /// Cache key captured from an earlier discovery answer.
+    expected_cache_key: Option<String>,
+}
+
+/// Rejects any argument for a tool whose published schema
+/// admits none (SAI-144): an extra field must not succeed
+/// under a schema that forbids it, in either direction of
+/// the signature agreement between `tools/list` and dispatch.
+fn reject_extra_args(tool: &str, arguments: &Value) -> Result<(), DomainError> {
+    let empty = matches!(arguments, Value::Object(map) if map.is_empty())
+        || matches!(arguments, Value::Null);
+    if empty {
+        Ok(())
+    } else {
+        Err(DomainError::invalid_arguments(format!(
+            "{tool} admits no arguments under its published schema; got {arguments}"
+        )))
+    }
+}
+
 /// Arguments of `saiakera_read_clock_range` (mirror of `clock-range`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -715,8 +748,68 @@ fn image_outcome(jpeg: Vec<u8>, mut structured: Value) -> ToolOutcome {
 }
 
 impl Config {
+    /// Effective discovery grant of this session (SAI-144):
+    /// the compiled `mcp` feature, the documents the host
+    /// fixed and their loaded revisions. The MCP surface fixes
+    /// a planner Brief, never a modules Assembly, so it offers
+    /// no `rig` capability: rehearsal describe answers report
+    /// the missing capability instead of planning against it.
+    fn discovery_grant(&self) -> crate::discovery::DiscoveryGrant {
+        let ctx = OperationContext::with_default_budget();
+        let mut revisions = Vec::new();
+        if let Ok(brief) = self.load_scene() {
+            revisions.push(brief.revision());
+        }
+        if let Ok(film) = self.load_film()
+            && let Ok((effective, _)) = self.effective_film(&film)
+        {
+            revisions.push(effective.revision());
+        }
+        if let Ok(catalog) = self.load_catalog(&ctx) {
+            revisions.push(crate::cinematic_context::catalog_revision(&catalog));
+        }
+        if let Ok(composition) = self.load_composition(&ctx) {
+            revisions.push(crate::cinematic_context::composition_revision(&composition));
+        }
+        crate::discovery::DiscoveryGrant {
+            mcp_feature: true,
+            scene_fixed: self.scene.is_some(),
+            film_fixed: self.film.is_some(),
+            cinematic_pair_fixed: self.catalog.is_some() && self.composition.is_some(),
+            timeline_fixed: self.timeline.is_some(),
+            features: crate::discovery::enabled_features(),
+            scene_fields: Vec::new(),
+            document_revisions: revisions,
+        }
+    }
+
     /// Discovery: fixed project, revisions and schemas, with no host paths beyond the relative names it fixed itself.
-    fn discover(&self) -> Result<Value, DomainError> {
+    /// SAI-144: with `topic` or `describe` arguments the answer
+    /// is the compact card instead; a stale
+    /// `expected_cache_key` is rejected before either form.
+    fn discover(&self, arguments: &Value) -> Result<Value, DomainError> {
+        let args: DiscoverArgs = args_of(arguments)?;
+        let grant = self.discovery_grant();
+        if let Some(expected) = &args.expected_cache_key
+            && crate::discovery::discovery_is_stale(expected, &grant)
+        {
+            return Err(DomainError::new(
+                crate::discovery::STALE_DISCOVERY,
+                "The cached discovery result is stale: build, schema, grant or features changed; refetch discovery",
+            ));
+        }
+        if let Some(topic) = &args.topic {
+            return Ok(crate::discovery::topic_value(topic, &grant));
+        }
+        if let Some(name) = &args.describe {
+            return crate::discovery::describe_operation(name, &grant).map_err(|error| {
+                let message = match &error.hint {
+                    Some(hint) => format!("{}; {hint}", error.message),
+                    None => error.message.clone(),
+                };
+                DomainError::new(error.code, message)
+            });
+        }
         let mut out = json!({
             "schema": "saiakera.mcp.discover.v1",
             "server": {"name": "saiakera", "version": env!("CARGO_PKG_VERSION")},
@@ -729,6 +822,10 @@ impl Config {
             // SAI-064: the exact object `capabilities --json`
             // publishes, from the one registry source.
             "limits": crate::discovery::limits_value(),
+            // SAI-144: cache the full answer under this key; a
+            // later topic/describe call carrying it as
+            // expected_cache_key is rejected once stale.
+            "cache_key": crate::discovery::discovery_cache_key(&grant),
         });
         if self.scene.is_some() {
             let brief = self.load_scene()?;
@@ -834,7 +931,8 @@ impl Config {
     }
 
     /// CLI `film` over the effectively selected assembly.
-    fn film_report(&self, ctx: &OperationContext) -> Result<Value, DomainError> {
+    fn film_report(&self, arguments: &Value, ctx: &OperationContext) -> Result<Value, DomainError> {
+        reject_extra_args("saiakera_film_report", arguments)?;
         let film = self.load_film()?;
         let (effective, _) = self.effective_film(&film)?;
         let report = effective.report_with_ctx(ctx)?;
@@ -878,7 +976,8 @@ impl Config {
     }
 
     /// CLI `takes` in read mode; the store path is replaced by its visible name, with no host path.
-    fn list_takes(&self) -> Result<Value, DomainError> {
+    fn list_takes(&self, arguments: &Value) -> Result<Value, DomainError> {
+        reject_extra_args("saiakera_list_takes", arguments)?;
         let film = self.load_film()?;
         let mut value = serde_json::to_value(takes::list(&film, &self.store)?).map_err(|e| {
             DomainError::new(
@@ -902,7 +1001,12 @@ impl Config {
 
     /// CLI `cinematic --context` over the host-fixed pair:
     /// the same revision-bound report, unchanged.
-    fn cinematic_context(&self, ctx: &OperationContext) -> Result<Value, DomainError> {
+    fn cinematic_context(
+        &self,
+        arguments: &Value,
+        ctx: &OperationContext,
+    ) -> Result<Value, DomainError> {
+        reject_extra_args("saiakera_cinematic_context", arguments)?;
         let (catalog, composition) = self.load_cinematic_pair(ctx)?;
         let report = crate::cinematic_context::build_context(&catalog, &composition, ctx)?;
         value_of(&report, "the context report")
@@ -940,7 +1044,8 @@ impl Config {
     /// CLI `cinematic --continuity` over the host-fixed
     /// timeline: the same wrapper object the CLI prints
     /// (`declared_narrative_state` evaluation, no catalog).
-    fn cinematic_continuity(&self) -> Result<Value, DomainError> {
+    fn cinematic_continuity(&self, arguments: &Value) -> Result<Value, DomainError> {
+        reject_extra_args("saiakera_cinematic_continuity", arguments)?;
         let timeline = self.load_timeline()?;
         let diagnostics = narrative_continuity::evaluate(&timeline)?;
         let conflict = diagnostics.iter().any(|d| d.status == "conflict");
@@ -954,7 +1059,12 @@ impl Config {
 
     /// Preview of CLI compose: the document the CLI would
     /// write, computed and returned, never written.
-    fn cinematic_compose_preview(&self, ctx: &OperationContext) -> Result<Value, DomainError> {
+    fn cinematic_compose_preview(
+        &self,
+        arguments: &Value,
+        ctx: &OperationContext,
+    ) -> Result<Value, DomainError> {
+        reject_extra_args("saiakera_cinematic_compose_preview", arguments)?;
         let (catalog, composition) = self.load_cinematic_pair(ctx)?;
         let composed = cinematic_composition::compose_with_context(&catalog, &composition, ctx)?;
         Ok(composed)
@@ -1233,8 +1343,15 @@ fn tools_list() -> Value {
         .iter()
         .map(|tool| {
             let schema = match tool.name {
-                "saiakera_discover"
-                | "saiakera_film_report"
+                "saiakera_discover" => object(
+                    json!({
+                        "topic": {"type": "string"},
+                        "describe": {"type": "string"},
+                        "expected_cache_key": {"type": "string"},
+                    }),
+                    &[],
+                ),
+                "saiakera_film_report"
                 | "saiakera_list_takes"
                 | "saiakera_cinematic_context"
                 | "saiakera_cinematic_continuity"
@@ -1316,20 +1433,24 @@ fn call_tool(
     ctx: &OperationContext,
 ) -> Result<ToolOutcome, DomainError> {
     let outcome = match name {
-        "saiakera_discover" => ToolOutcome::text(config.discover()?),
+        "saiakera_discover" => ToolOutcome::text(config.discover(arguments)?),
         "saiakera_diagnose" => ToolOutcome::text(config.diagnose(arguments, ctx)?),
-        "saiakera_film_report" => ToolOutcome::text(config.film_report(ctx)?),
+        "saiakera_film_report" => ToolOutcome::text(config.film_report(arguments, ctx)?),
         "saiakera_repair" => ToolOutcome::text(config.repair(arguments, ctx)?),
         "saiakera_check_film" => ToolOutcome::text(config.check_film(arguments, ctx)?),
-        "saiakera_list_takes" => ToolOutcome::text(config.list_takes()?),
+        "saiakera_list_takes" => ToolOutcome::text(config.list_takes(arguments)?),
         "saiakera_open_take" => ToolOutcome::text(config.open_take(arguments)?),
         "saiakera_read_frame" => config.read_frame(arguments)?,
         "saiakera_read_clock_range" => ToolOutcome::text(config.read_clock_range(arguments, ctx)?),
-        "saiakera_cinematic_context" => ToolOutcome::text(config.cinematic_context(ctx)?),
+        "saiakera_cinematic_context" => {
+            ToolOutcome::text(config.cinematic_context(arguments, ctx)?)
+        }
         "saiakera_cinematic_impact" => ToolOutcome::text(config.cinematic_impact(arguments, ctx)?),
-        "saiakera_cinematic_continuity" => ToolOutcome::text(config.cinematic_continuity()?),
+        "saiakera_cinematic_continuity" => {
+            ToolOutcome::text(config.cinematic_continuity(arguments)?)
+        }
         "saiakera_cinematic_compose_preview" => {
-            ToolOutcome::text(config.cinematic_compose_preview(ctx)?)
+            ToolOutcome::text(config.cinematic_compose_preview(arguments, ctx)?)
         }
         "saiakera_cinematic_preview_proposal" => {
             ToolOutcome::text(config.cinematic_preview_proposal(arguments, ctx)?)

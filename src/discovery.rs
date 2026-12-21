@@ -573,7 +573,7 @@ pub const CINEMATIC_OPERATIONS: &[CinematicOpSpec] = &[
 pub const MCP_TOOLS: &[McpToolSpec] = &[
     McpToolSpec {
         name: "saiakera_discover",
-        description: "Discover the project fixed by the host: scene and film, their revisions, the selected take and the saiakera schema schemas. Read-only.",
+        description: "Discover the project fixed by the host: scene and film, their revisions, the selected take and the saiakera schema schemas; with topic, a compact shortlist of at most five operations, and with describe, one operation's inputs, outputs, units, limits, effects and errors. Read-only.",
         mirrors: "capabilities + schema",
         read_only: true,
     },
@@ -931,6 +931,13 @@ pub fn capabilities_value() -> Value {
                 "evidence": "assembly manifest record",
             },
         },
+        "discovery": {
+            "cache_key": discovery_cache_key(&DiscoveryGrant::cli()),
+            "schema_fingerprint": schema_fingerprint(),
+            "topic_max_results": TOPIC_MAX_RESULTS,
+            "topic_max_bytes": TOPIC_MAX_BYTES,
+            "operations": OPERATIONS.iter().map(|op| op.name).collect::<Vec<_>>(),
+        },
         "limits": limits_value(),
         "mcp": {
             "feature": "mcp",
@@ -938,6 +945,957 @@ pub fn capabilities_value() -> Value {
             "tools": tools,
         },
     })
+}
+
+/// Maximum relevant operations one topic query may return
+/// (SAI-144): a topic answer is a shortlist, never the catalog.
+pub const TOPIC_MAX_RESULTS: usize = 5;
+/// Maximum bytes of one compact topic answer (SAI-144), so a
+/// pilot-scale client can budget the targeted discovery call
+/// without transferring the full schema map.
+pub const TOPIC_MAX_BYTES: usize = 2048;
+/// Stable error code: a cached discovery result no longer
+/// matches the effective build, schema, grant or features.
+pub const STALE_DISCOVERY: &str = "stale_discovery";
+/// Stable error code: no published operation matches a name.
+pub const UNKNOWN_OPERATION: &str = "unknown_operation";
+/// Stable error code: an operation requires a capability the
+/// effective schema or grant does not offer.
+pub const MISSING_CAPABILITY: &str = "missing_capability";
+
+/// The effective grant a discovery answer is computed under
+/// (SAI-144): which compiled feature serves MCP, which
+/// documents the host fixed, which optional features are on,
+/// which schema capabilities the effective schema offers and
+/// the revisions of the fixed documents. Two answers computed
+/// under different grants are different answers; the cache key
+/// below makes that detectable instead of silently stale.
+#[derive(Debug, Clone, Default)]
+pub struct DiscoveryGrant {
+    /// This build serves the MCP surface (`--features mcp`).
+    pub mcp_feature: bool,
+    /// The host fixed a planner scene document.
+    pub scene_fixed: bool,
+    /// The host fixed a film document.
+    pub film_fixed: bool,
+    /// The host fixed both cinematic catalog and composition.
+    pub cinematic_pair_fixed: bool,
+    /// The host fixed a continuity timeline.
+    pub timeline_fixed: bool,
+    /// Optional compiled features in effect (for example
+    /// `glb-interop`), sorted by the caller or not: the cache
+    /// key sorts a copy.
+    pub features: Vec<String>,
+    /// Capabilities the effective schema offers (for example
+    /// `rig` when the published scene schema declares it).
+    pub scene_fields: Vec<String>,
+    /// Revisions of the host-fixed documents, when known.
+    pub document_revisions: Vec<String>,
+}
+
+impl DiscoveryGrant {
+    /// The CLI grant: every CLI operation is dispatchable by
+    /// the binary that compiled this library, MCP mirrors only
+    /// when the feature is on, and the published scene schema
+    /// offers the articulation fields.
+    pub fn cli() -> Self {
+        Self {
+            mcp_feature: MCP_FEATURE_ENABLED,
+            scene_fixed: true,
+            film_fixed: true,
+            cinematic_pair_fixed: true,
+            timeline_fixed: true,
+            features: enabled_features(),
+            scene_fields: ["rig", "clip", "motion_track"]
+                .iter()
+                .map(|field| field.to_string())
+                .collect(),
+            document_revisions: Vec::new(),
+        }
+    }
+}
+
+/// Compiled optional features in effect, in a stable order.
+pub fn enabled_features() -> Vec<String> {
+    let mut features = Vec::new();
+    if cfg!(feature = "mcp") {
+        features.push("mcp".to_string());
+    }
+    if cfg!(feature = "glb-interop") {
+        features.push("glb-interop".to_string());
+    }
+    if cfg!(feature = "parry-backend") {
+        features.push("parry-backend".to_string());
+    }
+    if cfg!(feature = "rapier-backend") {
+        features.push("rapier-backend".to_string());
+    }
+    features
+}
+
+/// One named input of a discoverable operation (SAI-144).
+#[derive(Debug, Clone, Copy)]
+pub struct InputSpec {
+    /// Argument or field name, exactly as dispatched.
+    pub name: &'static str,
+    /// JSON-ish type as the dispatcher accepts it.
+    pub ty: &'static str,
+    /// Physical unit when the value carries one (`cm`, `frame`).
+    pub unit: Option<&'static str>,
+    /// Whether the dispatcher requires the input.
+    pub required: bool,
+    /// Enforced bound in words, when the dispatcher has one.
+    pub limits: Option<&'static str>,
+}
+
+/// One discoverable operation (SAI-144): the compact catalog
+/// entry topic search ranks and `describe` expands. Names are
+/// canonical; legacy aliases resolve here to the same entry,
+/// so a describe answer can never drift between spellings.
+#[derive(Debug, Clone, Copy)]
+pub struct OperationSpec {
+    /// Canonical operation name.
+    pub name: &'static str,
+    /// Alternative accepted spellings (legacy aliases, MCP and
+    /// CLI mirror names).
+    pub aliases: &'static [&'static str],
+    /// One-line English summary.
+    pub summary: &'static str,
+    /// Topic keywords matched by discovery queries.
+    pub keywords: &'static [&'static str],
+    /// Artifact family the operation judges or reads.
+    pub scope: &'static str,
+    /// Surface that dispatches it: `cli`, `mcp` or `library`.
+    pub surface: &'static str,
+    /// Compiled feature required to dispatch, when any.
+    pub requires_feature: Option<&'static str>,
+    /// Host-fixed document required: `scene`, `film`,
+    /// `cinematic`, `timeline` or `none`.
+    pub requires_grant: &'static str,
+    /// Schema capabilities the operation needs (for example
+    /// `rig`); missing ones are reported before planning.
+    pub required_capabilities: &'static [&'static str],
+    /// Inputs the dispatcher accepts, with units and limits.
+    pub inputs: &'static [InputSpec],
+    /// Published output shapes, in words.
+    pub outputs: &'static [&'static str],
+    /// What the operation does to the world (`read-only`,
+    /// `writes one new file`, ...).
+    pub effects: &'static str,
+    /// Stable error codes the operation can return.
+    pub errors: &'static [&'static str],
+    /// One runnable example reaching the operation.
+    pub example: &'static str,
+}
+
+const fn input(
+    name: &'static str,
+    ty: &'static str,
+    unit: Option<&'static str>,
+    required: bool,
+    limits: Option<&'static str>,
+) -> InputSpec {
+    InputSpec {
+        name,
+        ty,
+        unit,
+        required,
+        limits,
+    }
+}
+
+/// Every discoverable operation (SAI-144). This is the one
+/// catalog `describe` and topic search read; the MCP tool list
+/// and the CLI command registry keep their own entries above
+/// and the parity tests pin the names that overlap.
+pub const OPERATIONS: &[OperationSpec] = &[
+    OperationSpec {
+        name: "discover",
+        aliases: &["saiakera_discover", "capabilities"],
+        summary: "Full or compact discovery of this server: fixed documents, revisions, schemas and limits",
+        keywords: &["discover", "capabilities", "schema", "catalog", "tools"],
+        scope: "server discovery",
+        surface: "mcp",
+        requires_feature: Some("mcp"),
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "topic",
+                "string",
+                None,
+                false,
+                Some("compact shortlist, at most 5 results and 2048 bytes"),
+            ),
+            input(
+                "describe",
+                "string",
+                None,
+                false,
+                Some("one canonical or legacy operation name"),
+            ),
+            input(
+                "expected_cache_key",
+                "string",
+                None,
+                false,
+                Some("must equal the current discovery cache key"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.mcp.discover.v1 (full)",
+            "saiakera.discovery.topic.v1 (compact)",
+            "saiakera.discovery.describe.v1 (one operation)",
+        ],
+        effects: "read-only",
+        errors: &["invalid_arguments", "stale_discovery", "unknown_operation"],
+        example: "saiakera_discover {\"topic\": \"rehearsal actor rig\"}",
+    },
+    OperationSpec {
+        name: "diagnose",
+        aliases: &["saiakera_diagnose"],
+        summary: "Compact diagnosis of the fixed scene: verdict, first failure and queried frame",
+        keywords: &[
+            "diagnose",
+            "verdict",
+            "first failure",
+            "visibility",
+            "probe",
+        ],
+        scope: "planner Brief",
+        surface: "mcp",
+        requires_feature: Some("mcp"),
+        requires_grant: "scene",
+        required_capabilities: &[],
+        inputs: &[
+            input("shot", "string", None, false, None),
+            input(
+                "end_cm",
+                "integer",
+                Some("cm"),
+                false,
+                Some("0..900; requires base_revision"),
+            ),
+            input("base_revision", "string", None, false, None),
+            input("frame", "integer", Some("frame"), false, Some("0..65535")),
+        ],
+        outputs: &["diagnose report (verdict, first failure, optional frame detail)"],
+        effects: "read-only",
+        errors: &["invalid_arguments", "stale_revision", "frame_out_of_range"],
+        example: "saiakera_diagnose {\"frame\": 72}",
+    },
+    OperationSpec {
+        name: "film-report",
+        aliases: &["saiakera_film_report", "film"],
+        summary: "Report of the effectively selected film assembly: shots, cuts and verdict",
+        keywords: &["film", "assembly", "shots", "cuts", "verdict"],
+        scope: "Film document",
+        surface: "mcp",
+        requires_feature: Some("mcp"),
+        requires_grant: "film",
+        required_capabilities: &[],
+        inputs: &[],
+        outputs: &["film report (saiakera film report shape)"],
+        effects: "read-only",
+        errors: &["not_configured", "invalid_arguments"],
+        example: "saiakera_film_report {}",
+    },
+    OperationSpec {
+        name: "repair",
+        aliases: &["saiakera_repair"],
+        summary: "Propose a camera repair for one shot without writing the film",
+        keywords: &["repair", "camera", "patch", "candidate ends"],
+        scope: "Film document",
+        surface: "mcp",
+        requires_feature: Some("mcp"),
+        requires_grant: "film",
+        required_capabilities: &[],
+        inputs: &[
+            input("shot", "string", None, true, None),
+            input(
+                "candidate_ends_cm",
+                "array<integer>",
+                Some("cm"),
+                true,
+                Some("at most 24 ends, 0..65535"),
+            ),
+            input(
+                "base_revision",
+                "string",
+                None,
+                false,
+                Some("must equal the effective selected revision"),
+            ),
+        ],
+        outputs: &["repair report (candidates and proposed patch)"],
+        effects: "read-only; computes a proposal, writes nothing",
+        errors: &["invalid_arguments", "stale_revision", "unknown_reference"],
+        example: "saiakera_repair {\"shot\": \"F59\", \"candidate_ends_cm\": [500, 550]}",
+    },
+    OperationSpec {
+        name: "check-film",
+        aliases: &["saiakera_check_film"],
+        summary: "Verify a repair patch independently through the check-film route, writing nothing",
+        keywords: &["check", "verify", "patch", "film"],
+        scope: "Film document",
+        surface: "mcp",
+        requires_feature: Some("mcp"),
+        requires_grant: "film",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "patch",
+                "object",
+                None,
+                true,
+                Some("FilmPatch shape; travels as data, never a path"),
+            ),
+            input("shot", "string", None, true, None),
+            input(
+                "candidate_ends_cm",
+                "array<integer>",
+                Some("cm"),
+                true,
+                Some("at most 24 ends, 0..65535"),
+            ),
+        ],
+        outputs: &["check report (pass/fail per rule)"],
+        effects: "read-only",
+        errors: &["invalid_arguments", "invalid_patch", "stale_revision"],
+        example: "saiakera check-film FILM PATCH F59 500,550",
+    },
+    OperationSpec {
+        name: "read-frame",
+        aliases: &["saiakera_read_frame", "still", "frame"],
+        summary: "Read one authorized frame as JPEG: the scene still, or a frame of the selected film assembly",
+        keywords: &["frame", "image", "still", "jpeg", "read"],
+        scope: "planner Brief or Film document",
+        surface: "mcp",
+        requires_feature: Some("mcp"),
+        requires_grant: "film",
+        required_capabilities: &[],
+        inputs: &[
+            input("surface", "string", None, false, Some("scene | film")),
+            input(
+                "frame",
+                "integer",
+                Some("frame"),
+                true,
+                Some(">= 0; inside the shot or assembly"),
+            ),
+            input(
+                "end_cm",
+                "integer",
+                Some("cm"),
+                false,
+                Some("scene surface only, 0..900"),
+            ),
+            input(
+                "base_revision",
+                "string",
+                None,
+                true,
+                Some("film surface: must equal the effective selected revision"),
+            ),
+        ],
+        outputs: &["JPEG image content with saiakera.mcp.frame.v1 provenance"],
+        effects: "read-only",
+        errors: &[
+            "invalid_arguments",
+            "stale_revision",
+            "frame_out_of_range",
+            "end_not_allowed",
+        ],
+        example: "saiakera_read_frame {\"surface\": \"film\", \"frame\": 72, \"base_revision\": \"<effective revision>\"}",
+    },
+    OperationSpec {
+        name: "clock-range",
+        aliases: &["saiakera_read_clock_range"],
+        summary: "Read a bounded montage range of the selected film clock in one call, drawing nothing",
+        keywords: &["clock", "range", "montage", "frames", "pauses", "indices"],
+        scope: "Film document",
+        surface: "mcp",
+        requires_feature: Some("mcp"),
+        requires_grant: "film",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "start",
+                "integer",
+                Some("frame"),
+                true,
+                Some("included; inside the assembly"),
+            ),
+            input(
+                "end",
+                "integer",
+                Some("frame"),
+                true,
+                Some("excluded; at most 256 frames from start"),
+            ),
+            input(
+                "base_revision",
+                "string",
+                None,
+                true,
+                Some("must equal the effective selected revision"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.film.clock-range.v1 rows (montage, shot, local, world) plus declared pauses",
+        ],
+        effects: "read-only; draws nothing",
+        errors: &["invalid_arguments", "stale_revision", "invalid_range"],
+        example: "saiakera_read_clock_range {\"start\": 0, \"end\": 120, \"base_revision\": \"<effective revision>\"}",
+    },
+    OperationSpec {
+        name: "rehearsal",
+        aliases: &["modules", "modulos", "ensayo", "saiakera_rehearsal"],
+        summary: "Measure a modules Assembly scene or render its rehearsal MP4 with manifest; resolves rig and clip poses",
+        keywords: &[
+            "rehearsal",
+            "actor",
+            "rig",
+            "clip",
+            "pose",
+            "articulated",
+            "assembly",
+            "instance",
+        ],
+        scope: "modules Assembly scene or rehearsal document",
+        surface: "cli",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &["rig"],
+        inputs: &[
+            input(
+                "scene",
+                "string (path)",
+                None,
+                true,
+                Some("Assembly scene or rehearsal document JSON"),
+            ),
+            input(
+                "frame",
+                "integer",
+                Some("frame"),
+                false,
+                Some("--frame=N sampled world frame"),
+            ),
+            input(
+                "rehearsal",
+                "string (path)",
+                None,
+                false,
+                Some("--rehearsal DEST.mp4; one camera per shot required"),
+            ),
+        ],
+        outputs: &[
+            "modules report (resolved pose, actor-union visibility, projection)",
+            "rehearsal MP4 plus saiakera.ensayo-manifest.v1 sidecar",
+        ],
+        effects: "read-only measurement; --rehearsal writes one new MP4 and manifest",
+        errors: &[
+            "invalid_rig",
+            "invalid_clip",
+            "invalid_bake",
+            "input_too_large",
+        ],
+        example: "saiakera modules SCENE.json --rehearsal rehearsal.mp4",
+    },
+    OperationSpec {
+        name: "cinematic-context",
+        aliases: &["saiakera_cinematic_context", "context"],
+        summary: "Revision-bound project context: coverage, missing references and provenance",
+        keywords: &["cinematic", "context", "catalog", "coverage", "references"],
+        scope: "cinematic catalog and composition",
+        surface: "mcp",
+        requires_feature: Some("mcp"),
+        requires_grant: "cinematic",
+        required_capabilities: &[],
+        inputs: &[],
+        outputs: &["cinematic_context report with catalog and composition revisions"],
+        effects: "read-only",
+        errors: &["not_configured", "stale_context"],
+        example: "saiakera_cinematic_context {}",
+    },
+    OperationSpec {
+        name: "cinematic-impact",
+        aliases: &["saiakera_cinematic_impact", "impact"],
+        summary: "Scoped impact of a catalog or composition node over the derived graph",
+        keywords: &["cinematic", "impact", "graph", "affected", "scope"],
+        scope: "cinematic catalog and composition",
+        surface: "mcp",
+        requires_feature: Some("mcp"),
+        requires_grant: "cinematic",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "target",
+                "string",
+                None,
+                true,
+                Some("kind:id or bare node id"),
+            ),
+            input(
+                "scope",
+                "string",
+                None,
+                false,
+                Some("project | instances:ID,... | shots:ID,..."),
+            ),
+            input("max_depth", "integer", None, false, Some(">= 0")),
+            input("max_nodes", "integer", None, false, Some(">= 0")),
+        ],
+        outputs: &["cinematic_impact report (affected instances and shots)"],
+        effects: "read-only",
+        errors: &[
+            "invalid_arguments",
+            "invalid_scope",
+            "ambiguous_reference",
+            "traversal_bound_exceeded",
+        ],
+        example: "saiakera_cinematic_impact {\"target\": \"character:traveller\"}",
+    },
+    OperationSpec {
+        name: "cinematic-continuity",
+        aliases: &["saiakera_cinematic_continuity", "continuity"],
+        summary: "Declared narrative and spatial continuity diagnostics for a timeline",
+        keywords: &[
+            "cinematic",
+            "continuity",
+            "timeline",
+            "narrative",
+            "teleportation",
+        ],
+        scope: "cinematic timeline",
+        surface: "mcp",
+        requires_feature: Some("mcp"),
+        requires_grant: "timeline",
+        required_capabilities: &[],
+        inputs: &[],
+        outputs: &["diagnostics with conflict flag; visual_validation not_run"],
+        effects: "read-only",
+        errors: &["not_configured", "invalid_timeline"],
+        example: "saiakera_cinematic_continuity {}",
+    },
+    OperationSpec {
+        name: "cinematic-compose-preview",
+        aliases: &["saiakera_cinematic_compose_preview"],
+        summary: "Compose catalog and composition and return the rehearsal document the CLI would write",
+        keywords: &["cinematic", "compose", "preview", "rehearsal document"],
+        scope: "cinematic catalog and composition",
+        surface: "mcp",
+        requires_feature: Some("mcp"),
+        requires_grant: "cinematic",
+        required_capabilities: &[],
+        inputs: &[],
+        outputs: &["rehearsal document (same bytes the CLI compose would write)"],
+        effects: "read-only; computes and returns, never writes",
+        errors: &["not_configured"],
+        example: "saiakera_cinematic_compose_preview {}",
+    },
+    OperationSpec {
+        name: "proposal-preview",
+        aliases: &["saiakera_cinematic_preview_proposal", "preview-proposal"],
+        summary: "Preview a reversible proposal against the current document, returning the candidate",
+        keywords: &["proposal", "preview", "reversible", "candidate", "diff"],
+        scope: "any JSON document pair",
+        surface: "mcp",
+        requires_feature: Some("mcp"),
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "current",
+                "object",
+                None,
+                true,
+                Some("within proposal byte and diff-path limits"),
+            ),
+            input(
+                "proposal",
+                "object",
+                None,
+                true,
+                Some("Proposal shape; travels as data"),
+            ),
+        ],
+        outputs: &["proposal_preview report (candidate and diff)"],
+        effects: "read-only; writes and approves nothing",
+        errors: &["invalid_arguments", "invalid_proposal", "stale_proposal"],
+        example: "saiakera_cinematic_preview_proposal {\"current\": {}, \"proposal\": {}}",
+    },
+    OperationSpec {
+        name: "glb-measure",
+        aliases: &["glb"],
+        summary: "Measure a declared subject (box or self-contained GLB), optionally at a sampled instant",
+        keywords: &["glb", "measure", "subject", "mesh", "asset"],
+        scope: "declared subject",
+        surface: "cli",
+        requires_feature: Some("glb-interop"),
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "subject",
+                "string (path)",
+                None,
+                true,
+                Some("subject declaration JSON"),
+            ),
+            input(
+                "at",
+                "number",
+                Some("s"),
+                false,
+                Some(">= 0; sample an articulated instant"),
+            ),
+            input("clip", "integer", None, false, Some("requires at")),
+        ],
+        outputs: &["measure report, plus posed joint positions with --at"],
+        effects: "read-only",
+        errors: &["invalid_arguments"],
+        example: "saiakera glb SUBJECT.json --at=0",
+    },
+];
+
+/// Resolve a canonical name or legacy alias to one operation.
+pub fn lookup_operation(name: &str) -> Option<&'static OperationSpec> {
+    OPERATIONS
+        .iter()
+        .find(|op| op.name == name || op.aliases.contains(&name))
+}
+
+/// Capabilities an operation needs that the grant's effective
+/// schema does not offer. An older schema lacking `rig` makes
+/// this answer `["rig"]` for the rehearsal operation, which
+/// callers surface before any planning call.
+pub fn missing_capabilities(op: &OperationSpec, grant: &DiscoveryGrant) -> Vec<String> {
+    op.required_capabilities
+        .iter()
+        .filter(|required| !grant.scene_fields.iter().any(|field| field == *required))
+        .map(|required| required.to_string())
+        .collect()
+}
+
+/// Whether a published schema value declares the `rig` scene
+/// field: directly under `properties`, or in a `scene_fields`
+/// list (the capabilities articulation block). Older schemas
+/// without either answer `false`.
+pub fn schema_has_rig(schema: &Value) -> bool {
+    fn declares(value: &Value) -> bool {
+        match value {
+            Value::Object(map) => {
+                if map.contains_key("rig") {
+                    return true;
+                }
+                if map
+                    .get("scene_fields")
+                    .and_then(Value::as_array)
+                    .is_some_and(|fields| fields.iter().any(|field| field.as_str() == Some("rig")))
+                {
+                    return true;
+                }
+                map.values().any(declares)
+            }
+            Value::Array(items) => items.iter().any(declares),
+            _ => false,
+        }
+    }
+    declares(schema)
+}
+
+/// Availability of one operation under a grant: a compiled
+/// feature gate, a host-fixed document gate and the schema
+/// capability gate, each named in the reason when closed.
+/// Operations outside the grant are reported, never callable.
+pub fn operation_availability(
+    op: &OperationSpec,
+    grant: &DiscoveryGrant,
+) -> (bool, Option<String>) {
+    if let Some(feature) = op.requires_feature
+        && !grant.features.iter().any(|active| active == feature)
+    {
+        return (
+            false,
+            Some(format!(
+                "requires the {feature} feature, not compiled in this build"
+            )),
+        );
+    }
+    let fixed = match op.requires_grant {
+        "scene" => grant.scene_fixed,
+        "film" => grant.film_fixed,
+        "cinematic" => grant.cinematic_pair_fixed,
+        "timeline" => grant.timeline_fixed,
+        _ => true,
+    };
+    if !fixed {
+        return (
+            false,
+            Some(format!(
+                "requires a host-fixed {} document this session does not have",
+                op.requires_grant
+            )),
+        );
+    }
+    let missing = missing_capabilities(op, grant);
+    if !missing.is_empty() {
+        return (
+            false,
+            Some(format!(
+                "the effective schema lacks {}; report before planning",
+                missing.join(", ")
+            )),
+        );
+    }
+    (true, None)
+}
+
+/// Fingerprint of the published schema map: any contract
+/// change, in any field or bound, changes it.
+pub fn schema_fingerprint() -> String {
+    let text = serde_json::to_string(&schema_values()).expect("schema map serializes");
+    blake3::hash(text.as_bytes()).to_hex().to_string()
+}
+
+/// Cache key of a discovery answer under a grant (SAI-144):
+/// build revision, package version, schema fingerprint,
+/// enabled features, fixed-document set, offered capabilities
+/// and fixed-document revisions. Changing any of them yields
+/// a different key, so a cached answer can be checked for
+/// staleness instead of trusted blindly.
+pub fn discovery_cache_key(grant: &DiscoveryGrant) -> String {
+    let mut features = grant.features.clone();
+    features.sort();
+    let mut fields = grant.scene_fields.clone();
+    fields.sort();
+    let basis = json!({
+        "build_revision": BUILD_REVISION,
+        "version": VERSION,
+        "schema_fingerprint": schema_fingerprint(),
+        "features": features,
+        "mcp_feature": grant.mcp_feature,
+        "scene_fixed": grant.scene_fixed,
+        "film_fixed": grant.film_fixed,
+        "cinematic_pair_fixed": grant.cinematic_pair_fixed,
+        "timeline_fixed": grant.timeline_fixed,
+        "scene_fields": fields,
+        "document_revisions": grant.document_revisions,
+    });
+    blake3::hash(basis.to_string().as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+/// Whether a cache key a client captured earlier still matches
+/// the effective grant. A mismatch means the cached discovery
+/// result is stale and must be refetched.
+pub fn discovery_is_stale(expected: &str, grant: &DiscoveryGrant) -> bool {
+    expected != discovery_cache_key(grant)
+}
+
+fn topic_terms(query: &str) -> Vec<String> {
+    query
+        .to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+        .filter(|term| !term.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn operation_score(op: &OperationSpec, terms: &[String]) -> usize {
+    let mut score = 0;
+    for term in terms {
+        if op.name == term {
+            score += 10;
+        } else if op.name.contains(term.as_str()) {
+            score += 6;
+        }
+        if op.aliases.contains(&term.as_str()) {
+            score += 9;
+        }
+        if op.keywords.iter().any(|keyword| keyword == term) {
+            score += 5;
+        } else if op
+            .keywords
+            .iter()
+            .any(|keyword| keyword.contains(term.as_str()))
+        {
+            score += 3;
+        }
+        let summary = op.summary.to_lowercase();
+        if summary.contains(term.as_str()) {
+            score += 2;
+        }
+    }
+    score
+}
+
+/// Compact topic shortlist (SAI-144): at most
+/// [`TOPIC_MAX_RESULTS`] relevant operations, each with name,
+/// availability, scope, revision and permitted next actions,
+/// serialized to at most [`TOPIC_MAX_BYTES`] bytes for the
+/// supplied Orbe query. Full schemas are fetched individually
+/// through [`describe_operation`]. One runnable example (the
+/// top result's) travels with the answer; an unknown term
+/// yields an empty shortlist plus a repair hint naming only
+/// published operations, never a hidden capability.
+pub fn topic_value(query: &str, grant: &DiscoveryGrant) -> Value {
+    let terms = topic_terms(query);
+    let mut scored: Vec<(usize, usize, &OperationSpec)> = OPERATIONS
+        .iter()
+        .enumerate()
+        .map(|(index, op)| (operation_score(op, &terms), index, op))
+        .filter(|(score, _, _)| *score > 0)
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let cache_key = discovery_cache_key(grant);
+    let mut results: Vec<Value> = Vec::new();
+    let mut example: Option<String> = None;
+    for (_, _, op) in scored.iter().take(TOPIC_MAX_RESULTS) {
+        let (available, reason) = operation_availability(op, grant);
+        let missing = missing_capabilities(op, grant);
+        let mut entry = json!({
+            "name": op.name,
+            "available": available,
+            "scope": op.scope,
+            "revision": BUILD_REVISION,
+            "next_actions": if available { json!(["describe", "call"]) } else { json!(["describe"]) },
+        });
+        if let Some(reason) = reason {
+            entry["unavailable_reason"] = json!(reason);
+        }
+        if !missing.is_empty() {
+            entry["missing_capabilities"] = json!(missing);
+        }
+        if example.is_none() {
+            example = Some(op.example.to_string());
+        }
+        results.push(entry);
+    }
+    let mut out = json!({
+        "schema": "saiakera.discovery.topic.v1",
+        "query": query,
+        "cache_key": cache_key,
+        "build_revision": BUILD_REVISION,
+        "results": results,
+    });
+    if let Some(example) = example {
+        out["example"] = json!(example);
+    } else {
+        out["repair_hint"] = json!(format!(
+            "No published operation matches '{query}'; try one word such as rehearsal, actor, clock or film, or list capabilities"
+        ));
+        out["results"] = json!([]);
+    }
+    // Enforce the byte budget: drop tail results first, then
+    // the example, so the cap holds for any query length.
+    while serde_json::to_string(&out).map_or(0, |text| text.len()) > TOPIC_MAX_BYTES {
+        let shrunk = match out["results"].as_array() {
+            Some(list) if list.len() > 1 => {
+                let mut trimmed = list.clone();
+                trimmed.pop();
+                out["results"] = json!(trimmed);
+                true
+            }
+            _ => {
+                if out.get("example").is_some() {
+                    out.as_object_mut().expect("topic object").remove("example");
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if !shrunk {
+            break;
+        }
+    }
+    out
+}
+
+/// Discovery failure with a stable code and, for unknown
+/// terms, a repair hint over published names only.
+#[derive(Debug, Clone)]
+pub struct DiscoveryError {
+    /// Stable error code (`unknown_operation`, ...).
+    pub code: String,
+    /// Human-readable message.
+    pub message: String,
+    /// Optional repair hint.
+    pub hint: Option<String>,
+}
+
+/// Machine-readable description of one operation (SAI-144):
+/// canonical name (legacy aliases resolve here), alias list,
+/// inputs with units and limits, outputs, effects, stable
+/// errors, availability under the grant, missing capabilities
+/// and one runnable example -- all read from [`OPERATIONS`],
+/// including the rehearsal operation. An unknown name fails
+/// with `unknown_operation` and a hint over published names.
+pub fn describe_operation(name: &str, grant: &DiscoveryGrant) -> Result<Value, DiscoveryError> {
+    let Some(op) = lookup_operation(name) else {
+        let known: Vec<&str> = OPERATIONS.iter().map(|op| op.name).collect();
+        return Err(DiscoveryError {
+            code: UNKNOWN_OPERATION.to_string(),
+            message: format!("No published operation named '{name}'"),
+            hint: Some(format!(
+                "Try one of the published operations ({}) or a topic query such as \"rehearsal actor\"",
+                known.join(", ")
+            )),
+        });
+    };
+    let (available, reason) = operation_availability(op, grant);
+    let missing = missing_capabilities(op, grant);
+    let inputs: Vec<Value> = op
+        .inputs
+        .iter()
+        .map(|input| {
+            let mut entry = json!({
+                "name": input.name,
+                "type": input.ty,
+                "required": input.required,
+            });
+            if let Some(unit) = input.unit {
+                entry["unit"] = json!(unit);
+            }
+            if let Some(limits) = input.limits {
+                entry["limits"] = json!(limits);
+            }
+            entry
+        })
+        .collect();
+    let mut out = json!({
+        "schema": "saiakera.discovery.describe.v1",
+        "name": op.name,
+        "aliases": op.aliases,
+        "summary": op.summary,
+        "scope": op.scope,
+        "surface": op.surface,
+        "available": available,
+        "callable": available,
+        "revision": BUILD_REVISION,
+        "cache_key": discovery_cache_key(grant),
+        "inputs": inputs,
+        "outputs": op.outputs,
+        "effects": op.effects,
+        "errors": op.errors,
+        "limits": limits_value(),
+        "example": op.example,
+    });
+    if let Some(reason) = reason {
+        out["unavailable_reason"] = json!(reason);
+    }
+    if !missing.is_empty() {
+        out["missing_capabilities"] = json!(missing);
+        out["missing_capability_code"] = json!(MISSING_CAPABILITY);
+    }
+    if op.requires_feature.is_some() {
+        out["requires_feature"] = json!(op.requires_feature);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1226,5 +2184,91 @@ mod tests {
         for field in ["rig", "clip", "motion_track"] {
             assert!(text.contains(field), "modulos schema names {field}");
         }
+    }
+
+    #[test]
+    fn topic_query_orbe_is_compact_and_ranks_rehearsal_first() {
+        // SAI-144 AC1/AC6: the supplied Orbe query shape returns
+        // at most five names within 2048 bytes, with one example.
+        let grant = DiscoveryGrant::cli();
+        let value = topic_value("rehearsal actor rig", &grant);
+        let text = serde_json::to_string(&value).expect("topic serializes");
+        assert!(text.len() <= TOPIC_MAX_BYTES, "{} bytes > cap", text.len());
+        let results = value["results"].as_array().expect("results");
+        assert!(!results.is_empty());
+        assert!(results.len() <= TOPIC_MAX_RESULTS);
+        assert_eq!(results[0]["name"], "rehearsal");
+        assert!(value["example"].as_str().is_some_and(|e| !e.is_empty()));
+        assert_eq!(value["cache_key"], discovery_cache_key(&grant));
+    }
+
+    #[test]
+    fn topic_query_unknown_term_hints_without_hidden_names() {
+        let grant = DiscoveryGrant::cli();
+        let value = topic_value("zzqxwobble", &grant);
+        assert_eq!(value["results"].as_array().expect("results").len(), 0);
+        assert!(value["repair_hint"].as_str().is_some());
+        assert!(serde_json::to_string(&value).expect("serializes").len() <= TOPIC_MAX_BYTES);
+    }
+
+    #[test]
+    fn describe_resolves_legacy_alias_to_one_canonical_operation() {
+        // SAI-144 AC2: modulos (legacy) and rehearsal describe
+        // the same canonical operation, with units and errors.
+        let grant = DiscoveryGrant::cli();
+        let canonical = describe_operation("rehearsal", &grant).expect("rehearsal describes");
+        let legacy = describe_operation("modulos", &grant).expect("alias describes");
+        assert_eq!(canonical["name"], "rehearsal");
+        assert_eq!(legacy["name"], "rehearsal");
+        assert!(
+            canonical["aliases"]
+                .as_array()
+                .expect("aliases")
+                .iter()
+                .any(|a| a == "modulos")
+        );
+        assert!(canonical["inputs"].as_array().expect("inputs").len() >= 2);
+        assert!(
+            canonical["errors"]
+                .as_array()
+                .expect("errors")
+                .iter()
+                .any(|e| e == crate::motion::rig::INVALID_RIG)
+        );
+        assert_eq!(canonical["limits"], limits_value());
+    }
+
+    #[test]
+    fn older_schema_without_rig_reports_missing_capability() {
+        // SAI-144 AC3: a schema lacking rig blocks rehearsal
+        // before planning and marks it uncallable.
+        let old = json!({"properties": {"clip": {}}});
+        assert!(!schema_has_rig(&old));
+        assert!(schema_has_rig(&schema_values()["modulos"]));
+        let mut grant = DiscoveryGrant::cli();
+        grant.scene_fields.retain(|field| field != "rig");
+        let described = describe_operation("rehearsal", &grant).expect("describes");
+        assert_eq!(described["callable"], false);
+        assert_eq!(described["missing_capabilities"], json!(["rig"]));
+        assert_eq!(described["missing_capability_code"], MISSING_CAPABILITY);
+    }
+
+    #[test]
+    fn unavailable_operations_are_never_callable_and_cache_tracks_grant() {
+        // SAI-144 AC3/AC4: without the mcp feature or a fixed
+        // film, mirrors are reported but not callable; any
+        // grant change invalidates the cache key.
+        let mut grant = DiscoveryGrant::cli();
+        grant.mcp_feature = false;
+        grant.features.retain(|feature| feature != "mcp");
+        grant.film_fixed = false;
+        let base_key = discovery_cache_key(&grant);
+        let described = describe_operation("clock-range", &grant).expect("describes");
+        assert_eq!(described["available"], false);
+        assert_eq!(described["callable"], false);
+        grant.film_fixed = true;
+        assert_ne!(discovery_cache_key(&grant), base_key);
+        assert!(discovery_is_stale(&base_key, &grant));
+        assert!(!discovery_is_stale(&discovery_cache_key(&grant), &grant));
     }
 }
