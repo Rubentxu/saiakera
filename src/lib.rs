@@ -147,6 +147,13 @@
 //!   unresolved into one SAI-089 track plus a residual
 //!   report (joint, ground-contact and replay residuals);
 //!   includes the original stylized fall fixture.
+//! - [`vector`] (SAI-179): typed vector title cards — clipped
+//!   Bézier paths with gradient fill and stroke, ellipses and
+//!   tracked captions over the shared film clock, planned
+//!   portably (bounds, baselines, layer ids, clocks, estimated
+//!   cost, reuse diffs) with no graphical dependency; the
+//!   optional `vector-render` feature adds one headless CPU
+//!   rasterizer ([`vector::render`]) behind the same boundary.
 pub mod academy;
 pub mod authorization;
 pub mod budget;
@@ -183,6 +190,7 @@ pub mod scene;
 pub mod sound;
 pub mod style;
 pub mod takes;
+pub mod vector;
 
 #[cfg(test)]
 mod tests;

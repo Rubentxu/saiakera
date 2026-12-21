@@ -1,0 +1,125 @@
+{
+  "schema": "saiakera.vector.v1",
+  "id": "orbita-title",
+  "version": 1,
+  "canvas": { "width_px": 640, "height_px": 360 },
+  "clock": { "frame_rate": { "numerator": 24, "denominator": 1 }, "frames": 48 },
+  "limits": { "max_subdivision_depth": 16, "flatten_tolerance_px": 0.25 },
+  "fonts": [{ "id": "fixture-sans" }],
+  "groups": [
+    {
+      "id": "badge-group",
+      "transform": { "a": 0.9902680687, "b": -0.1391731010, "c": 0.1391731010, "d": 0.9902680687, "e": 320, "f": 170 },
+      "clip": {
+        "commands": [
+          { "kind": "move_to", "to": [-170, -95] },
+          { "kind": "line_to", "to": [170, -95] },
+          { "kind": "line_to", "to": [170, 95] },
+          { "kind": "line_to", "to": [-170, 95] },
+          { "kind": "close" }
+        ]
+      },
+      "children": [
+        { "kind": "layer", "id": "orbit-path" },
+        { "kind": "layer", "id": "orbit-ring" }
+      ]
+    }
+  ],
+  "layers": [
+    {
+      "kind": "path",
+      "id": "bg",
+      "transform": { "a": 1, "b": 0, "c": 0, "d": 1, "e": 0, "f": 0 },
+      "path": {
+        "commands": [
+          { "kind": "move_to", "to": [-60, -60] },
+          { "kind": "line_to", "to": [700, -60] },
+          { "kind": "line_to", "to": [700, 420] },
+          { "kind": "line_to", "to": [-60, 420] },
+          { "kind": "close" }
+        ]
+      },
+      "morph": null,
+      "fill": { "kind": "solid", "color": [13, 16, 24, 255] },
+      "stroke": null,
+      "clip": null
+    },
+    {
+      "kind": "path",
+      "id": "orbit-path",
+      "transform": { "a": 1, "b": 0, "c": 0, "d": 1, "e": 0, "f": 0 },
+      "path": {
+        "commands": [
+          { "kind": "move_to", "to": [-90, 0] },
+          { "kind": "cubic_to", "control1": [-90, -46], "control2": [-46, -52], "to": [0, -52] },
+          { "kind": "cubic_to", "control1": [46, -52], "control2": [90, -46], "to": [90, 0] },
+          { "kind": "cubic_to", "control1": [90, 46], "control2": [46, 52], "to": [0, 52] },
+          { "kind": "cubic_to", "control1": [-46, 52], "control2": [-90, 46], "to": [-90, 0] },
+          { "kind": "close" }
+        ]
+      },
+      "morph": {
+        "to": {
+          "commands": [
+            { "kind": "move_to", "to": [-84, 0] },
+            { "kind": "cubic_to", "control1": [-84, -53], "control2": [-44, -60], "to": [0, -60] },
+            { "kind": "cubic_to", "control1": [44, -60], "control2": [84, -53], "to": [84, 0] },
+            { "kind": "cubic_to", "control1": [84, 53], "control2": [44, 60], "to": [0, 60] },
+            { "kind": "cubic_to", "control1": [-44, 60], "control2": [-84, 53], "to": [-84, 0] },
+            { "kind": "close" }
+          ]
+        },
+        "start_frame": 0,
+        "end_frame": 48
+      },
+      "fill": {
+        "kind": "linear_gradient",
+        "from": [-90, 0],
+        "to": [90, 0],
+        "stops": [
+          { "offset": 0.0, "color": [245, 158, 11, 255] },
+          { "offset": 0.55, "color": [239, 68, 68, 255] },
+          { "offset": 1.0, "color": [139, 92, 246, 255] }
+        ]
+      },
+      "stroke": { "width_px": 3.0, "color": [255, 255, 255, 255] },
+      "clip": {
+        "commands": [
+          { "kind": "move_to", "to": [-87, -56] },
+          { "kind": "line_to", "to": [87, -56] },
+          { "kind": "line_to", "to": [87, 56] },
+          { "kind": "line_to", "to": [-87, 56] },
+          { "kind": "close" }
+        ]
+      }
+    },
+    {
+      "kind": "ellipse",
+      "id": "orbit-ring",
+      "transform": { "a": 1, "b": 0, "c": 0, "d": 1, "e": 0, "f": 0 },
+      "center": [0, 0],
+      "radii": [120, 34],
+      "rotation_deg": -8.0,
+      "fill": null,
+      "stroke": { "width_px": 2.5, "color": [56, 189, 248, 255] }
+    },
+    {
+      "kind": "caption",
+      "id": "caption",
+      "transform": { "a": 1, "b": 0, "c": 0, "d": 1, "e": 0, "f": 0 },
+      "anchor": [320, 308],
+      "align": "center",
+      "text": "Órbita · 2 s",
+      "font_id": "fixture-sans",
+      "size_px": 32.0,
+      "tracking_px": 6.0,
+      "fill": { "kind": "solid", "color": [235, 240, 255, 255] },
+      "overrides": []
+    }
+  ],
+  "root": [
+    { "kind": "layer", "id": "bg" },
+    { "kind": "group", "id": "badge-group" },
+    { "kind": "layer", "id": "caption" }
+  ]
+}

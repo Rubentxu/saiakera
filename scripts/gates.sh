@@ -18,6 +18,11 @@
 #   ./scripts/gates.sh lane parry      --features parry-backend: motion::contact::
 #   ./scripts/gates.sh lane rapier     --features rapier-backend: motion::physics::
 #                                      + motion::bake:: + motion::transition::
+#   ./scripts/gates.sh lane vector     --features vector-render: vector:: unit
+#                                      tests (SAI-179 headless rasterizer);
+#                                      probes all four locked deps offline
+#                                      (vello_cpu, kurbo, peniko, skrifa),
+#                                      missing = NOT_RUN exit 3
 #   ./scripts/gates.sh lane combined-backend
 #                                      --features parry-backend,rapier-backend:
 #                                      parry_backend_agrees_on_resting_contact
@@ -1380,6 +1385,7 @@ routed_run_lane() {
         default) lane_default ;;
         parry) lane_parry ;;
         rapier) lane_rapier ;;
+        vector) lane_vector ;;
         combined-backend) lane_combined_backend ;;
         mcp) lane_mcp ;;
         sdk) lane_sdk ;;
@@ -1919,6 +1925,31 @@ lane_rapier() {
 # out, assert_selected FAILs instead of passing vacuously. Reuse
 # mirrors run_feature_lane (exact key over REUSE_LIB_PATHS, which
 # includes src/motion/physics/tests.rs).
+# lane vector (SAI-179): the optional headless vector rasterizer
+# behind `vector-render`. Capability needs = all four locked deps
+# resolvable offline (probe each; missing = NOT_RUN exit 3, the
+# portable default build stays independent of graphical deps).
+# The marker is the selection guard: if the feature build silently
+# compiles the render tests out, assert_selected FAILs.
+lane_vector() {
+    local gate=lane-vector
+    local frio t0 t1
+    frio=$(es_frio debug)
+    t0=$(ahora_ns)
+    echo "CAPABILITY gate=$gate needs=locked 'vector-render' deps offline (packages vello_cpu, kurbo, peniko, skrifa)"
+    local pkg
+    for pkg in vello_cpu kurbo peniko skrifa; do
+        if ! lane_dep_available "$gate" vector-render "$pkg"; then
+            echo "NOT_RUN $gate: vector capability unavailable (feature=vector-render package=$pkg)"
+            t1=$(ahora_ns)
+            gate_result "$gate" "$frio" "$(segundos "$t0" "$t1")" NOT_RUN
+            return 3
+        fi
+    done
+    run_feature_lane lane-vector vector-render vello_cpu debug \
+        'vector::' -- 'vector_probe_declares_cpu_device'
+}
+
 lane_combined_backend() {
     local gate=lane-combined-backend
     local frio t0 t1 resultado
@@ -2800,6 +2831,7 @@ lane() {
         default) lane_default ;;
         parry) lane_parry ;;
         rapier) lane_rapier ;;
+        vector) lane_vector ;;
         media) lane_media ;;
         gpu-capability) lane_gpu_capability ;;
         gpu-render-parity) lane_gpu_render_parity ;;
@@ -2813,13 +2845,13 @@ lane() {
 }
 
 uso() {
-    echo "Uso: $0 g0 | g1 [FILTRO...] | g2 | g3 | all | lane <default|parry|rapier|combined-backend|mcp|sdk|direct|media|gpu-capability|gpu-render-parity|gpu-media> | impact [--base REV] | impact-check <class> [--base REV] | routed [--base REV] | plan [--base REV] | plan-has <lane> [--base REV] | regressions [--serial|--jobs N]"
+    echo "Uso: $0 g0 | g1 [FILTRO...] | g2 | g3 | all | lane <default|parry|rapier|vector|combined-backend|mcp|sdk|direct|media|gpu-capability|gpu-render-parity|gpu-media> | impact [--base REV] | impact-check <class> [--base REV] | routed [--base REV] | plan [--base REV] | plan-has <lane> [--base REV] | regressions [--serial|--jobs N]"
     echo "  g0  fmt --check + clippy -D warnings + suite debug (rápida)"
     echo "  g1  suite release filtrada (sin filtro: completa; empty selection FAILs, SAI-118)"
     echo "  g2  suite release completa + regresión Puerto/F72"
     echo "  g3  guide/sonido/film con verificación de artefactos (NOT_RUN sin ffmpeg)"
     echo "  all g0 + g2 + g3"
-    echo "  lane default|parry|rapier  SAI-099 feature lanes (exit 3 NOT_RUN when capability missing)"
+    echo "  lane default|parry|rapier|vector  SAI-099 feature lanes (exit 3 NOT_RUN when capability missing)"
     echo "  lane combined-backend|mcp|direct  SAI-118 direct-contract lanes (both physics features / mcp stdio / release lab+modules+diagnose+academy)"
     echo "  lane sdk  SAI-147 TypeScript SDK contracts (generated types + compile fixtures + contract check + node tests; NOT_RUN without node/npm/tsc)"
     echo "  lane media|gpu-capability|gpu-render-parity  SAI-105 GPU guarantees (separate GUARANTEE-RESULT verdicts)"

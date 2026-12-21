@@ -773,7 +773,7 @@ pub fn plain_version() -> String {
 /// publish this exact object, so a client can check that CLI
 /// and MCP agree on results and limits before calling anything.
 pub fn limits_value() -> Value {
-    json!({
+    let mut value = json!({
         "max_input_bytes": MAX_INPUT_BYTES,
         "max_document_bytes": MAX_INPUT_BYTES,
         "max_message_bytes": MAX_MESSAGE_BYTES,
@@ -809,7 +809,49 @@ pub fn limits_value() -> Value {
         "stale_proposal_code": crate::creative_proposal::STALE_PROPOSAL,
         "invalid_proposal_code": crate::creative_proposal::INVALID_PROPOSAL,
         "invalid_timeline_code": crate::narrative_continuity::INVALID_TIMELINE,
-    })
+    });
+    // SAI-179 vector vocabulary, inserted after the macro:
+    // limits_value's json! is already at the macro recursion
+    // limit, and these keys must not push it over.
+    let obj = value
+        .as_object_mut()
+        .expect("limits serialize as an object");
+    for (key, v) in [
+        ("vector_schema", json!(crate::vector::SCHEMA)),
+        ("vector_max_layers", json!(crate::vector::MAX_LAYERS)),
+        ("vector_max_groups", json!(crate::vector::MAX_GROUPS)),
+        (
+            "vector_max_path_commands",
+            json!(crate::vector::MAX_PATH_COMMANDS),
+        ),
+        (
+            "vector_max_text_chars",
+            json!(crate::vector::MAX_TEXT_CHARS),
+        ),
+        ("vector_max_frames", json!(crate::vector::MAX_FRAMES)),
+        (
+            "invalid_vector_recipe_code",
+            json!(crate::vector::INVALID_VECTOR_RECIPE),
+        ),
+        ("cyclic_group_code", json!(crate::vector::CYCLIC_GROUP)),
+        (
+            "incompatible_topology_code",
+            json!(crate::vector::INCOMPATIBLE_TOPOLOGY),
+        ),
+        (
+            "subdivision_limit_code",
+            json!(crate::vector::SUBDIVISION_LIMIT_EXCEEDED),
+        ),
+        ("missing_font_code", json!(crate::vector::MISSING_FONT)),
+        ("missing_glyph_code", json!(crate::vector::MISSING_GLYPH)),
+        (
+            "device_unavailable_code",
+            json!(crate::vector::DEVICE_UNAVAILABLE),
+        ),
+    ] {
+        obj.insert(key.to_string(), v);
+    }
+    value
 }
 
 /// The one schema map of the public data contracts (SAI-064):
@@ -882,6 +924,14 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
     schema!("cinematic_timeline", crate::narrative_continuity::Timeline);
     schema!("creative_proposal", crate::creative_proposal::Proposal);
     schema!("proposal_preview", crate::creative_proposal::PreviewReport);
+    // SAI-179: the typed vector recipe (input), its bounded
+    // reuse report and cost estimate (results). The sampled
+    // frame plan is a Serialize-only reading like the film
+    // clock range (it carries `TimeFraction`), so it has no
+    // schema here by the same precedent.
+    schema!("vector_recipe", crate::vector::VectorRecipe);
+    schema!("vector_reuse_report", crate::vector::ReuseReport);
+    schema!("vector_cost_estimate", crate::vector::CostEstimate);
     schemas
 }
 

@@ -71,6 +71,19 @@ const EXPECTED_LIMIT_KEYS = [
   "stale_context_code",
   "stale_proposal_code",
   "traversal_bound_exceeded_code",
+  "cyclic_group_code",
+  "device_unavailable_code",
+  "incompatible_topology_code",
+  "invalid_vector_recipe_code",
+  "missing_font_code",
+  "missing_glyph_code",
+  "subdivision_limit_code",
+  "vector_max_frames",
+  "vector_max_groups",
+  "vector_max_layers",
+  "vector_max_path_commands",
+  "vector_max_text_chars",
+  "vector_schema",
 ];
 
 const EXPECTED_CLOCK_RANGE_INPUTS = ["start", "end", "base_revision"];

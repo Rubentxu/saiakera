@@ -52,6 +52,17 @@ parry-backend = ["dep:parry3d"]
 # the declared determinism surface; `parallel` stays OFF so stepping
 # never depends on thread scheduling. See src/motion/physics/.
 rapier-backend = ["dep:rapier3d"]
+# SAI-179: optional headless vector rasterizer for vector title
+# cards (src/vector/render.rs). Off by default: the default and
+# musl builds compile no Vello code and the portable vector
+# planner (src/vector.rs) stays independent of graphical
+# dependencies. The preferred bevy_vello bridge was not in the
+# local registry cache of the SAI-179 environment, so the single
+# shipped implementation is vello_cpu 0.2 (the CPU sibling of
+# Vello) plus kurbo/peniko/skrifa through the same recipe
+# boundary; `cargo tree` without the feature proves the default
+# build untouched. See src/vector/render.rs.
+vector-render = ["dep:vello_cpu", "dep:kurbo", "dep:peniko", "dep:skrifa"]
 
 [dependencies]
 blake3 = "1"
@@ -69,10 +80,19 @@ jpeg-encoder = "0.6"
 base64 = "0.22"
 parry3d = { version = "0.31", optional = true }
 rapier3d = { version = "0.36", optional = true, default-features = false, features = ["dim3", "f32", "std", "enhanced-determinism"] }
+# SAI-179 (see the `vector-render` feature above): CPU rasterizer
+# and its geometry/paint/font companions, all behind the feature.
+# No `png`/`text`/multithreading features: frames travel as raw
+# premultiplied RGBA and glyphs are drawn from skrifa outlines
+# through the plan, so the atlas stays ours to account.
+vello_cpu = { version = "0.2.0", optional = true, default-features = false, features = ["std", "f32_pipeline"] }
+kurbo = { version = "0.13", optional = true }
+peniko = { version = "0.6", optional = true }
+skrifa = { version = "0.44", optional = true }
 
 [dev-dependencies]
 # SAI-044: dependencia interna solo para tests. Activa `test-support`
 # en la biblioteca cuando se compilan los tests del paquete (los del
 # binario usan los escritores GLB de prueba a través de la frontera de
 # crate); no afecta a builds normales ni al contrato publicado.
-saiakera = { path = ".", features = ["glb-interop", "test-support"] }
+saiakera = { path = ".", features = ["glb-interop", "test-support", "vector-render"] }

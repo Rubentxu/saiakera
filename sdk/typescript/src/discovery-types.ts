@@ -54,6 +54,19 @@ export interface Limits {
   stale_proposal_code: string;
   invalid_proposal_code: string;
   invalid_timeline_code: string;
+  vector_schema: string;
+  vector_max_layers: number;
+  vector_max_groups: number;
+  vector_max_path_commands: number;
+  vector_max_text_chars: number;
+  vector_max_frames: number;
+  invalid_vector_recipe_code: string;
+  cyclic_group_code: string;
+  incompatible_topology_code: string;
+  subdivision_limit_code: string;
+  missing_font_code: string;
+  missing_glyph_code: string;
+  device_unavailable_code: string;
 }
 
 /** One dispatchable CLI command in the capabilities report. */
