@@ -1198,6 +1198,7 @@ impl ResolvedOrrery {
                 sampling: crate::modules::CameraPathSampling::Linear,
                 keys,
             }),
+            orbit: None,
         };
 
         let freeze = params.freeze;

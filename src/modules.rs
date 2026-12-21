@@ -801,8 +801,14 @@ pub enum CameraMode {
     /// The eye orbits the anchor (point target or `target_actor`):
     /// `eye` and `eye_end` are the orbit endpoints relative to the
     /// anchor, interpolated in radius/azimuth/elevation by
-    /// [`camera_at`] (SAI-076; typed form: [`OrbitSpec`]).
-    /// Requires `eye_end`.
+    /// [`camera_at`] (SAI-076; typed form: [`OrbitSpec`]) along the
+    /// shortest arc between the endpoints. On a rehearsal shot
+    /// camera the authored form ([`AuthoredOrbit`], SAI-149) takes
+    /// this mode instead: it declares direction and angular span
+    /// explicitly — a full turn included — over a local-frame
+    /// window, and [`camera_at`] rejects it because the window
+    /// lives on the shot camera, not on this base camera.
+    /// Requires `eye_end`, or an authored orbit on the shot camera.
     Orbital,
     /// The eye and target follow the declared [`CameraPath`] keys
     /// on the rehearsal shot camera (SAI-148): neither an endpoint
@@ -920,6 +926,26 @@ impl OrbitSpec {
             radius_end: None,
             azimuth,
             azimuth_end: None,
+            elevation,
+            elevation_end: None,
+        }
+    }
+
+    /// An arc orbit (SAI-149): constant radius and elevation while
+    /// the azimuth sweeps the caller's signed `yaw_span` from
+    /// `azimuth` — the direction and the span are selected
+    /// explicitly, never shortened to the nearest equivalent
+    /// endpoint (`azimuth_end = azimuth + yaw_span`, so a full
+    /// turn declares `±2π` and returns to the start position
+    /// through the opposite quarter-turn positions). Bounds stay
+    /// with [`OrbitSpec::validate`]: `|yaw_span|` may not exceed
+    /// one full turn per shot.
+    pub fn arc(radius: Meter, azimuth: Radian, elevation: Radian, yaw_span: Radian) -> Self {
+        Self {
+            radius,
+            radius_end: None,
+            azimuth,
+            azimuth_end: Some(Radian(azimuth.0 + yaw_span.0)),
             elevation,
             elevation_end: None,
         }
@@ -1273,6 +1299,208 @@ impl CameraPath {
         let eye = Vec3::from_array(from.eye).lerp(Vec3::from_array(to.eye), s);
         let target = Vec3::from_array(from.target).lerp(Vec3::from_array(to.target), s);
         Ok((eye, target))
+    }
+}
+
+/// Easing of an [`AuthoredOrbit`] window (SAI-149): how the
+/// window fraction advances the azimuth. Only the smoothed form
+/// is admitted in v2.1 — the same `u²(3−2u)` advance
+/// [`OrbitSpec::params_at`] applies with [`smooth`], rest at both
+/// window ends — so the declared easing and the resolver advance
+/// can never disagree. Declared on the orbit itself, never left
+/// to the sampler.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthoredOrbitEasing {
+    /// Advances with the window fraction smoothed (published v1 value `suave`).
+    #[default]
+    #[serde(rename = "suave", alias = "smooth")]
+    Smooth,
+}
+impl AuthoredOrbitEasing {
+    /// Stable name of the easing, for reports (published v1 value).
+    pub fn name(self) -> &'static str {
+        match self {
+            AuthoredOrbitEasing::Smooth => "suave",
+        }
+    }
+}
+
+/// Authored orbit of one rehearsal shot (SAI-149): the shot
+/// camera declares, in director units, a local-frame window
+/// `[from, until)` over which the eye sweeps a signed
+/// `yaw_deg` around its anchor at a declared horizontal
+/// `radius` and vertical `height` above the anchor. The
+/// declaration preserves what endpoint interpolation erases: the
+/// caller selects direction and angular span explicitly, so
+/// `yaw_deg = ±360` is a full revolution that returns to the
+/// start position through opposite quarter-turn positions with
+/// continuous orientation, while endpoint-only orbital shots
+/// keep their shortest arc unchanged. Outside the window the
+/// endpoints hold: before `from` the eye rests at the start
+/// position, after `until` at the end position. Sampling is a
+/// pure function of the local frame (shot progress), so the
+/// camera keeps moving while a declared hold freezes the world,
+/// and seeking the same frame in any order returns the same
+/// camera. The anchor is the point `target`, or the
+/// `target_actor` resolved at each instant when declared — a
+/// moving actor carries the orbit with it. Conversion to the
+/// typed [`OrbitSpec`] happens in Rust ([`AuthoredOrbit::spec`],
+/// via [`OrbitSpec::arc`]); bounds are the existing orbit bounds
+/// reported at the authored datums.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AuthoredOrbit {
+    /// First local frame of the move (shot-relative): at `from`
+    /// the eye sits at the start position (relative angle 0°).
+    pub from: u32,
+    /// Exclusive local frame after the move: at `until` the eye
+    /// has swept the full `yaw_deg`; later local frames hold
+    /// that end position.
+    pub until: u32,
+    /// Point the camera orbits, in meters. It rules unless
+    /// `target_actor` is declared.
+    pub target: [f32; 3],
+    /// Target actor anchoring the orbit at each instant: an
+    /// instance id anchors at that instance; an actor identity
+    /// anchors at its first part (the `target_actor` reading of
+    /// [`resolve_target`]). It prevails over `target` when
+    /// declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_actor: Option<String>,
+    /// Signed angular span of the move, in degrees: the sign is
+    /// the direction of the sweep and the magnitude its extent,
+    /// bounded to one full turn (`|yaw_deg| <= 360`).
+    pub yaw_deg: f32,
+    /// Horizontal distance from the anchor, in meters (`> 0`).
+    /// The orbit's three-dimensional radius is
+    /// `hypot(radius, height)`, bounded by
+    /// [`OrbitSpec::MAX_RADIUS_METERS`].
+    pub radius: Meter,
+    /// Vertical offset of the eye above the anchor, in meters
+    /// (signed): the elevation is `atan2(height, radius)`,
+    /// bounded to ±85° by [`OrbitSpec::MAX_ELEVATION`] so the
+    /// gaze is never parallel to `up`.
+    pub height: Meter,
+    /// How the window fraction advances; by default smoothed.
+    /// Always written when the orbit is serialized: the easing
+    /// is part of the declaration, not of the sampler.
+    #[serde(default)]
+    pub easing: AuthoredOrbitEasing,
+}
+
+impl AuthoredOrbit {
+    /// Validates the declaration against `path` (the datum
+    /// prefix, e.g. `camaras[0].orbit`): a non-empty window
+    /// (`from < until`), finite target, yaw, radius and height,
+    /// `radius > 0`, the span within one full turn, the derived
+    /// elevation within ±85° and the derived three-dimensional
+    /// radius within `(0, 1000]` — the existing
+    /// [`OrbitSpec::validate`] bounds, reported at the authored
+    /// datums (`yaw_deg`, `radius`, `height`). Membership of the
+    /// window in its shot interval is the rehearsal's check,
+    /// which owns the shot.
+    pub fn validate(&self, path: &str) -> Result<(), SceneError> {
+        let bad = |message: &str, datum: &str| {
+            SceneError::with_path(INVALID_DIMENSION, message, format!("{path}.{datum}"))
+        };
+        if self.until <= self.from {
+            return Err(bad(
+                "The authored orbit window is empty or reversed: declare from < until in local frames",
+                "until",
+            ));
+        }
+        if !self.target.iter().all(|v| v.is_finite()) {
+            return Err(bad(
+                "The authored orbit target is not a finite number",
+                "target",
+            ));
+        }
+        if !self.yaw_deg.is_finite() {
+            return Err(bad("The authored orbit yaw span must be finite", "yaw_deg"));
+        }
+        if self.yaw_deg.abs() > 360.0 {
+            return Err(bad(
+                "The authored orbit yaw span may not exceed one full turn",
+                "yaw_deg",
+            ));
+        }
+        if !self.radius.0.is_finite() || self.radius.0 <= 0.0 {
+            return Err(bad(
+                "The authored orbit radius must be a finite number greater than 0 meters",
+                "radius",
+            ));
+        }
+        if !self.height.0.is_finite() {
+            return Err(bad(
+                "The authored orbit height must be a finite number",
+                "height",
+            ));
+        }
+        if self.height.0.abs() / self.radius.0 > OrbitSpec::MAX_ELEVATION.0.tan() {
+            return Err(bad(
+                "The authored orbit elevation exceeds \u{00b1}85\u{00b0}: the stable-up bound",
+                "height",
+            ));
+        }
+        if self.radius.0.hypot(self.height.0) > OrbitSpec::MAX_RADIUS_METERS {
+            return Err(bad(
+                "The authored orbit radius must be a finite number in (0, 1000] meters",
+                "radius",
+            ));
+        }
+        self.spec().validate(path)
+    }
+
+    /// The typed [`OrbitSpec`] this declaration compiles to:
+    /// azimuth 0 (the `up`-relative start every orbit shares),
+    /// signed span `yaw_deg` through [`OrbitSpec::arc`],
+    /// elevation `atan2(height, radius)` and three-dimensional
+    /// radius `hypot(radius, height)`. Callers validate first
+    /// ([`AuthoredOrbit::validate`]); the resolver re-validates
+    /// the spec before sampling, as [`OrbitSpec::eye_at`] does.
+    pub fn spec(&self) -> OrbitSpec {
+        OrbitSpec::arc(
+            Meter(self.radius.0.hypot(self.height.0)),
+            Radian::ZERO,
+            Radian(self.height.0.atan2(self.radius.0)),
+            Radian(self.yaw_deg.to_radians()),
+        )
+    }
+
+    /// Window progress at shot-relative `local_frame`: the
+    /// fraction `(local − from) / (until − from)` clamped to
+    /// `[0, 1]`, so frames before `from` hold the start position
+    /// and frames at or after `until` hold the end position.
+    /// Pure function of the local frame: random access and
+    /// reverse seeks advance identically. An empty window
+    /// (rejected by [`AuthoredOrbit::validate`]) reads as fully
+    /// advanced rather than dividing by zero when sampled
+    /// without validation.
+    pub fn u_at(&self, local_frame: u32) -> f32 {
+        if self.until <= self.from {
+            return 1.0;
+        }
+        let span = (self.until - self.from) as f32;
+        let advanced = local_frame.saturating_sub(self.from) as f32;
+        (advanced / span).clamp(0.0, 1.0)
+    }
+
+    /// Anchor point at one resolved instant: the declared
+    /// `target_actor` (instance id, or actor identity at its
+    /// first part) when present, else the point `target` — the
+    /// same reading [`resolve_target`] applies to a camera.
+    pub fn anchor_at(&self, resolved: &[Resolved]) -> Result<Vec3, SceneError> {
+        let carrier = Camera {
+            eye: [0.0, 0.0, 0.0],
+            eye_end: None,
+            target: self.target,
+            target_actor: self.target_actor.clone(),
+            fov_deg: 38.0,
+            up: None,
+            mode: CameraMode::Fixed,
+        };
+        resolve_target(&carrier, resolved)
     }
 }
 
@@ -2788,6 +3016,69 @@ pub fn camera_at_orbit(
     })
 }
 
+/// Authored-orbit rehearsal camera at shot-relative
+/// `local_frame` (SAI-149).
+///
+/// The shot camera's [`AuthoredOrbit`] rules: the window
+/// fraction ([`AuthoredOrbit::u_at`], endpoints held outside the
+/// move) advances the compiled [`OrbitSpec`] around the anchor
+/// resolved at this instant (declared point, or `target_actor`
+/// instance/actor part), `fov_deg` and `up` come from the base
+/// camera, and the result passes the same inside-solid and
+/// [`ResolvedCamera::new`] checks as [`camera_at_orbit`], which
+/// this resolver reuses through the compiled spec. The base
+/// camera's `eye`/`eye_end`/`mode` do not participate beyond
+/// coherence: an endpoint pair cannot reproduce a declared full
+/// turn, because endpoints only name positions and the
+/// endpoint reading takes the shortest arc between them.
+/// Sampling is a pure function of the local frame: the camera
+/// keeps moving while the world clock holds a declared freeze,
+/// and seeking the same frame in any order returns the same
+/// camera.
+pub fn camera_at_authored_orbit(
+    orbit: &AuthoredOrbit,
+    camera: &Camera,
+    resolved: &[Resolved],
+    local_frame: u32,
+) -> Result<ResolvedCamera, SceneError> {
+    orbit.validate("camera.orbit")?;
+    let target = orbit.anchor_at(resolved)?;
+    let spec = orbit.spec();
+    let eye = spec.eye_at(
+        target,
+        camera.up.map(Vec3::from_array),
+        orbit.u_at(local_frame),
+    )?;
+    if let Some(id) = camera_inside_solid(eye, resolved) {
+        return Err(SceneError::with_path(
+            CAMERA_INSIDE_SOLID,
+            format!("The camera is inside {id}"),
+            "camera.orbit",
+        ));
+    }
+    if (target - eye).length_squared() < 1.0e-12 {
+        let ruta = if orbit.target_actor.is_some() {
+            "camera.orbit.target_actor"
+        } else {
+            "camera.orbit.target"
+        };
+        return Err(SceneError::with_path(
+            INVALID_DIMENSION,
+            "The camera looks at its own viewpoint",
+            ruta,
+        ));
+    }
+    ResolvedCamera::new(&Camera {
+        eye: eye.to_array(),
+        eye_end: None,
+        target: target.to_array(),
+        target_actor: None,
+        fov_deg: camera.fov_deg,
+        up: camera.up,
+        mode: CameraMode::Fixed,
+    })
+}
+
 /// Rehearsal camera at instant `u` of its path (SAI-013).
 ///
 /// Director surface: position (`eye` and, if mode travels, `eye_end`),
@@ -2838,7 +3129,8 @@ pub fn camera_at(
             let Some(fin) = camera.eye_end else {
                 return Err(SceneError::with_path(
                     INVALID_DIMENSION,
-                    "Orbital needs a final end in eye_end",
+                    "Orbital needs a final end in eye_end; an authored orbit on the \
+                     shot camera is sampled with camera_at_authored_orbit",
                     "camera.eye_end",
                 ));
             };
@@ -5886,6 +6178,204 @@ mod tests {
             serde_json::from_str(r#"{"radius":2.5,"azimuth":1.5707963,"elevation":0.5}"#).unwrap();
         assert_eq!(spec.radius, Meter(2.5));
         assert_eq!(spec.azimuth_end, None);
+    }
+
+    /// Authored orbit declaration used by the SAI-149 tests:
+    /// window [36, 84), signed full turn, radius 4 m, height
+    /// 1.3 m over the point target at the origin.
+    fn authored_orbit(yaw_deg: f32) -> AuthoredOrbit {
+        AuthoredOrbit {
+            from: 36,
+            until: 84,
+            target: [0.0, 0.0, 0.0],
+            target_actor: None,
+            yaw_deg,
+            radius: Meter(4.0),
+            height: Meter(1.3),
+            easing: AuthoredOrbitEasing::Smooth,
+        }
+    }
+
+    /// Local frame whose smoothed window fraction equals
+    /// `fraction` (bisection on the monotonic v1 smoothing):
+    /// the exact quarter-turn instant of a windowed move.
+    fn local_at_fraction(orbit: &AuthoredOrbit, fraction: f32) -> f32 {
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..60 {
+            let mid = (lo + hi) / 2.0;
+            if smooth(mid) < fraction {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        orbit.from as f32 + (orbit.until - orbit.from) as f32 * (lo + hi) / 2.0
+    }
+
+    #[test]
+    fn sai149_authored_orbit_arc_known_answers() {
+        let plus = authored_orbit(360.0);
+        let minus = authored_orbit(-360.0);
+        plus.validate("camera.orbit").unwrap();
+        minus.validate("camera.orbit").unwrap();
+        // Compilation: horizontal radius 4 m and height 1.3 m
+        // become the three-dimensional radius and elevation of
+        // the typed spec; the span is exact, never shortened.
+        let spec = plus.spec();
+        assert!((spec.radius.0 - 4.0f32.hypot(1.3)).abs() < 1.0e-6);
+        assert!((spec.elevation.0 - 1.3f32.atan2(4.0)).abs() < 1.0e-6);
+        assert_eq!(spec.azimuth, Radian::ZERO);
+        assert!(
+            (spec.azimuth_end.unwrap().0 - std::f32::consts::TAU).abs() < 1.0e-5,
+            "{spec:?}"
+        );
+        let anchor = Vec3::ZERO;
+        // Window ends hold: before `from` the start position,
+        // at `until` (and beyond) the end position — for a full
+        // turn the same point, reached from opposite sides.
+        assert_vec_near(
+            plus.spec().eye_at(anchor, None, plus.u_at(0)).unwrap(),
+            vec3(0.0, 1.3, 4.0),
+        );
+        assert_vec_near(
+            plus.spec().eye_at(anchor, None, plus.u_at(36)).unwrap(),
+            vec3(0.0, 1.3, 4.0),
+        );
+        assert_vec_near(
+            plus.spec().eye_at(anchor, None, plus.u_at(84)).unwrap(),
+            vec3(0.0, 1.3, 4.0),
+        );
+        assert_vec_near(
+            plus.spec().eye_at(anchor, None, plus.u_at(95)).unwrap(),
+            vec3(0.0, 1.3, 4.0),
+        );
+        // Midpoint (F60 of [36, 84)): opposite side, both signs.
+        assert_vec_near(
+            plus.spec().eye_at(anchor, None, plus.u_at(60)).unwrap(),
+            vec3(0.0, 1.3, -4.0),
+        );
+        assert_vec_near(
+            minus.spec().eye_at(anchor, None, minus.u_at(60)).unwrap(),
+            vec3(0.0, 1.3, -4.0),
+        );
+        // Quarter turns: +90° at +X and −90° at −X — opposite
+        // positions for opposite declared directions.
+        let azimuth_of = |eye: Vec3| eye.x.atan2(eye.z).to_degrees();
+        let at = |orbit: &AuthoredOrbit, fraction: f32| {
+            let u = (local_at_fraction(orbit, fraction) - orbit.from as f32)
+                / (orbit.until - orbit.from) as f32;
+            orbit.spec().eye_at(anchor, None, u).unwrap()
+        };
+        let plus_q = at(&plus, 0.25);
+        let minus_q = at(&minus, 0.25);
+        assert!((azimuth_of(plus_q) - 90.0).abs() < 0.05, "{plus_q:?}");
+        assert!((azimuth_of(minus_q) + 90.0).abs() < 0.05, "{minus_q:?}");
+        assert_vec_near(plus_q + minus_q, vec3(0.0, 2.6, 0.0));
+        // Continuity: the unwrapped azimuth advances monotonically
+        // with no jump and no axis flip over the whole turn.
+        let mut previous = 0.0f32;
+        let mut unwrapped = 0.0f32;
+        for step in 0..=72 {
+            let u = step as f32 / 72.0;
+            let eye = plus.spec().eye_at(anchor, None, u).unwrap();
+            let mut azimuth = azimuth_of(eye);
+            while azimuth - previous > 180.0 {
+                azimuth -= 360.0;
+            }
+            while azimuth - previous < -180.0 {
+                azimuth += 360.0;
+            }
+            unwrapped = azimuth;
+            assert!(
+                (azimuth - previous).abs() < 45.0,
+                "jump at u={u}: {previous} -> {azimuth}"
+            );
+            previous = azimuth;
+        }
+        assert!((unwrapped - 360.0).abs() < 0.05, "{unwrapped}");
+        // Orientation never flips: the declared up stays the
+        // used vertical at every quarter of the turn (its
+        // projection normal to the tilted gaze still points
+        // world +Y; a reserve would mean the axis flipped).
+        let base = orbit_camera();
+        for fraction in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let local = local_at_fraction(&plus, fraction).round() as u32;
+            let resolved = camera_at_authored_orbit(&plus, &base, &[], local).unwrap();
+            assert!(
+                resolved.up.y > 0.9,
+                "fraction {fraction}: {:?}",
+                resolved.up
+            );
+            assert_eq!(resolved.vertical.name(), "declarada", "fraction {fraction}");
+        }
+        // The declared easing round-trips as its published value.
+        let text = serde_json::to_string(&plus).unwrap();
+        assert!(text.contains("\"yaw_deg\":360.0"), "{text}");
+        assert!(text.contains("\"suave\""), "{text}");
+        let again: AuthoredOrbit = serde_json::from_str(&text).unwrap();
+        assert_eq!(again, plus);
+    }
+
+    #[test]
+    fn sai149_authored_orbit_bounds_rejected() {
+        let cases: Vec<(AuthoredOrbit, &str)> = vec![
+            (authored_orbit(361.0), "camera.orbit.yaw_deg"),
+            (authored_orbit(-361.0), "camera.orbit.yaw_deg"),
+            (authored_orbit(f32::NAN), "camera.orbit.yaw_deg"),
+            (
+                AuthoredOrbit {
+                    radius: Meter(0.0),
+                    ..authored_orbit(90.0)
+                },
+                "camera.orbit.radius",
+            ),
+            (
+                AuthoredOrbit {
+                    radius: Meter(1001.0),
+                    ..authored_orbit(90.0)
+                },
+                "camera.orbit.radius",
+            ),
+            (
+                AuthoredOrbit {
+                    height: Meter(100.0),
+                    ..authored_orbit(90.0)
+                },
+                "camera.orbit.height",
+            ),
+            (
+                AuthoredOrbit {
+                    from: 84,
+                    ..authored_orbit(90.0)
+                },
+                "camera.orbit.until",
+            ),
+        ];
+        for (orbit, datum) in cases {
+            let err = orbit.validate("camera.orbit").unwrap_err();
+            assert_eq!(err.code, INVALID_DIMENSION, "{err:?}");
+            assert_eq!(err.path.as_deref(), Some(datum), "{err:?}");
+        }
+        // Exactly one full turn stays admitted, and an 84°
+        // elevation (inside the 85° stable-up bound) with it.
+        authored_orbit(360.0).validate("camera.orbit").unwrap();
+        authored_orbit(-360.0).validate("camera.orbit").unwrap();
+        AuthoredOrbit {
+            height: Meter(4.0 * 84.0f32.to_radians().tan()),
+            ..authored_orbit(90.0)
+        }
+        .validate("camera.orbit")
+        .unwrap();
+        // Endpoint-only interpolation still takes the shortest
+        // arc: coincident endpoints do not move (the contrast
+        // the authored declaration exists to remove).
+        let mut camera = orbit_camera();
+        camera.eye = [0.0, 0.0, 2.0];
+        camera.eye_end = Some([0.0, 0.0, 2.0]);
+        assert_vec_near(
+            camera_at(&camera, &[], 0.5).unwrap().eye,
+            vec3(0.0, 0.0, 2.0),
+        );
     }
 
     /// The SAI-107 articulated fixture: the standard walk

@@ -57,6 +57,9 @@ const {
   toDegrees,
   toRadians,
   worldFrame,
+  orbit,
+  fixed,
+  camera,
 } = sdk;
 
 function resolveBinary() {
@@ -1882,4 +1885,79 @@ test("real binary: review returns the eight decisive stills and inspects one (AC
   assert.equal(one.stills.length, 1);
   assert.equal(one.stills[0].montage, 42);
   assert.equal(one.stills[0].encoded, false);
+});
+// SAI-149: authored shot cameras. camera(orbit({...})) and
+// camera(fixed({...})) are pure shaping into the rehearsal
+// shot-camera body; Rust owns every orbit bound, so an
+// over-turn span compiles here and Rust rejects it by name.
+test("authored orbit and fixed cameras compile to shot bodies (SAI-149)", () => {
+  const planError = (pattern) => (error) => {
+    assert.ok(error instanceof SaiakeraPlanError, String(error));
+    assert.match(error.message, pattern);
+    return true;
+  };
+  const body = camera(
+    orbit({
+      from: local(36),
+      until: local(84),
+      target: [0, 0, 0],
+      yawDeg: 360,
+      radius: 4,
+      height: 1.3,
+      easing: "smooth",
+    }),
+  );
+  assert.deepEqual(body, {
+    camera: { eye: [0, 1.3, 4], target: [0, 0, 0], mode: "orbital" },
+    orbit: {
+      from: 36,
+      until: 84,
+      target: [0, 0, 0],
+      yaw_deg: 360,
+      radius: 4,
+      height: 1.3,
+      easing: "smooth",
+    },
+  });
+  // Direction is explicit: the negative full turn keeps its sign.
+  const negative = camera(
+    orbit({ from: local(36), until: local(84), target: [1, 2, 3], yawDeg: -360, radius: 4, height: 1.25 }),
+  );
+  assert.equal(negative.orbit.yaw_deg, -360);
+  assert.equal(negative.orbit.easing, "smooth", "default easing is always written");
+  assert.deepEqual(negative.camera.eye, [1, 3.25, 7]);
+  // Bounds stay Rust's: an over-turn span shapes here untouched.
+  const overTurn = camera(
+    orbit({ from: local(0), until: local(10), target: [0, 0, 0], yawDeg: 721, radius: 4, height: 1 }),
+  );
+  assert.equal(overTurn.orbit.yaw_deg, 721);
+  // Fixed: documented default standoff, no orbit key.
+  const fixedBody = camera(fixed({ target: [1, 2, 3] }));
+  assert.deepEqual(fixedBody, {
+    camera: { eye: [1, 3, 7], target: [1, 2, 3], mode: "fija" },
+  });
+  assert.equal("orbit" in fixedBody, false);
+  const placed = camera(fixed({ target: [1, 2, 3], eye: [9, 8, 7] }));
+  assert.deepEqual(placed.camera.eye, [9, 8, 7]);
+  // Shaping failures name the permitted fields/choices.
+  assert.throws(
+    () => orbit({ from: local(0), until: local(10), target: [0, 0, 0], yawDeg: 90, radius: 4, height: 1, spinn: 1 }),
+    planError(/unknown orbit field "spinn"; allowed fields:/),
+  );
+  assert.throws(
+    () => orbit({ from: local(84), until: local(84), target: [0, 0, 0], yawDeg: 90, radius: 4, height: 1 }),
+    planError(/orbit window \[84, 84\) is empty or reversed/),
+  );
+  assert.throws(
+    () => orbit({ from: local(0), until: local(10), target: [0, 0, 0], yawDeg: 90, radius: 4, height: 1, easing: "linear" }),
+    planError(/unknown orbit easing "linear"; permitted choices: smooth, suave/),
+  );
+  assert.throws(
+    () => orbit({ from: local(0), until: local(10), target: [0, 0, 0], yawDeg: 90, radius: Number.NaN, height: 1 }),
+    planError(/orbit field "radius" must be a finite number/),
+  );
+  assert.throws(
+    () => fixed({ target: [0, 0] }),
+    planError(/fixed field "target" must be a point of three finite numbers/),
+  );
 });

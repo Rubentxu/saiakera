@@ -28,6 +28,15 @@
 //! camera keeps travelling. Fixed, travelling, tracking and
 //! orbital shots keep their endpoint reading unchanged.
 //!
+//! An orbital shot camera may also declare an authored orbit
+//! (`ShotCamera::orbit`, SAI-149): a local-frame window with an
+//! explicit signed yaw span, radius and height, sampled by
+//! `camera_at_authored_orbit` at the windowed local progress,
+//! endpoints held outside the move. A declared full turn then
+//! survives authoring instead of collapsing to the shortest
+//! arc endpoint interpolation would choose; endpoint-only
+//! orbital shots keep that shortest arc unchanged.
+//!
 //! `guide` does not serve for this: its source is Puerto (`Film`/`Brief`
 //! rendered with `render::View`) and it offers no API to inject
 //! `modules` frames. This module encodes with the same publication criteria
@@ -59,11 +68,11 @@
 //! (`missing_sample` in the planner verdict), never as a
 //! certified direction.
 use super::{
-    Assembly, CAMERA_INSIDE_SOLID, Camera, CameraMode, CameraPath, DUPLICATE_ID, INVALID_ARGUMENT,
-    INVALID_DIMENSION, INVALID_SCENE, PreparedScene, Resolved, ResolvedCamera, SceneError,
-    UNKNOWN_INSTANCE, VerticalReserve, better, camera_at, camera_at_with_path, camera_inside_solid,
-    draw_with, impact, pose_digest, resolve, resolve_subject, resolve_target, subject_anchor,
-    valid_id,
+    Assembly, AuthoredOrbit, CAMERA_INSIDE_SOLID, Camera, CameraMode, CameraPath, DUPLICATE_ID,
+    INVALID_ARGUMENT, INVALID_DIMENSION, INVALID_SCENE, PreparedScene, Resolved, ResolvedCamera,
+    SceneError, UNKNOWN_INSTANCE, VerticalReserve, better, camera_at, camera_at_authored_orbit,
+    camera_at_with_path, camera_inside_solid, draw_with, impact, pose_digest, resolve,
+    resolve_subject, resolve_target, subject_anchor, valid_id,
 };
 use crate::film::{
     ExactWorldPosition, FRAME_BUDGET_EXCEEDED, FRAME_OUT_OF_RANGE, Film, FrameInterval,
@@ -128,6 +137,13 @@ pub struct ShotCamera {
     /// round-tripping unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<CameraPath>,
+    /// Authored orbit of the shot (SAI-149): allowed exactly
+    /// when `camera.mode` is `orbital`, rejected with every
+    /// other mode and together with `path`. Absent on endpoint
+    /// documents, whose orbital shots keep the shortest-arc
+    /// endpoint reading and round-trip without an `orbit` key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orbit: Option<AuthoredOrbit>,
 }
 
 /// Rehearsal document: editable scene + montage + camera per shot.
@@ -261,6 +277,10 @@ struct ManifestShot {
     /// absent on endpoint shots.
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<CameraPath>,
+    /// Declared authored orbit, as in the document (SAI-149);
+    /// absent on endpoint shots.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    orbit: Option<AuthoredOrbit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     up: Option<[f32; 3]>,
     fov_deg: f32,
@@ -525,6 +545,42 @@ impl Rehearsal {
                 format!("camaras[{i}].path"),
             ));
         }
+        // Authored-orbit coherence (SAI-149): the declaration
+        // belongs to orbital mode alone, rules the target itself
+        // (never the base `target_actor`) and replaces the
+        // endpoint pair, so `eye_end` is surplus with it. An
+        // authored orbit and a camera path never rule one shot.
+        if shot_cam.orbit.is_some() {
+            let orbit_path = format!("camaras[{i}].orbit");
+            if shot_cam.path.is_some() {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "An authored orbit and a camera path cannot both rule one shot",
+                    orbit_path,
+                ));
+            }
+            if cam.mode != CameraMode::Orbital {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "An authored orbit belongs to orbital mode; this camera declares another mode",
+                    orbit_path,
+                ));
+            }
+            if cam.eye_end.is_some() {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "An authored-orbit camera does not declare an end extreme",
+                    format!("{base}.eye_end"),
+                ));
+            }
+            if cam.target_actor.is_some() {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "An authored orbit declares its target in orbit, not in target_actor",
+                    format!("{base}.target_actor"),
+                ));
+            }
+        }
         match cam.mode {
             CameraMode::Fixed if cam.eye_end.is_some() => {
                 return Err(SceneError::with_path(
@@ -533,7 +589,7 @@ impl Rehearsal {
                     format!("{base}.eye_end"),
                 ));
             }
-            CameraMode::Orbital if cam.eye_end.is_none() => {
+            CameraMode::Orbital if cam.eye_end.is_none() && shot_cam.orbit.is_none() => {
                 return Err(SceneError::with_path(
                     INVALID_DIMENSION,
                     "Orbital needs an end extreme in eye_end",
@@ -567,6 +623,36 @@ impl Rehearsal {
         }
         if let Some(path) = &shot_cam.path {
             path.validate(&format!("camaras[{i}].path"))?;
+        }
+        // Authored orbit (SAI-149): its own bounds first (window
+        // shape, span, radius, elevation), then membership of
+        // the window in this shot's local interval — the shot
+        // owns the interval, so only here can an `until` past
+        // the last local frame be named — and its anchor actor
+        // under the same reading as a camera `target_actor`.
+        if let Some(orbit) = &shot_cam.orbit {
+            let orbit_path = format!("camaras[{i}].orbit");
+            orbit.validate(&orbit_path)?;
+            if orbit.until > shot.frame_count() {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    format!(
+                        "The authored orbit window ends at local frame {} past the shot's {} frames",
+                        orbit.until,
+                        shot.frame_count()
+                    ),
+                    format!("{orbit_path}.until"),
+                ));
+            }
+            if let Some(actor) = &orbit.target_actor
+                && (!valid_id(actor) || resolve_subject(resolved_scene, actor).is_none())
+            {
+                return Err(SceneError::with_path(
+                    UNKNOWN_INSTANCE,
+                    format!("The scene does not declare target actor {actor}"),
+                    format!("{orbit_path}.target_actor"),
+                ));
+            }
         }
         if let Some(actor) = &cam.target_actor
             && (!valid_id(actor) || resolve_subject(resolved_scene, actor).is_none())
@@ -647,6 +733,43 @@ impl Rehearsal {
                 }
                 camera_at_with_path(cam, path, &resolved, key.u).map_err(|e| {
                     SceneError::with_path(e.code, e.message, format!("camaras[{i}].path.keys[{k}]"))
+                })?;
+            }
+            return Ok(());
+        }
+        // Authored-orbit cameras are certified across the move
+        // before drawing (SAI-149): the windowed camera healthy
+        // (outside solids, gaze off its viewpoint) at the start,
+        // quarter turns, midpoint and end, each at the world
+        // pose its local frame reads — the hold frames outside
+        // the window repeat the end poses, never new evidence.
+        if let Some(orbit) = &shot_cam.orbit {
+            for fraction in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+                let local =
+                    orbit.from + ((orbit.until - orbit.from) as f32 * fraction).round() as u32;
+                let world_local = local.min(frames - 1);
+                let world = match shot.world_of_local(LocalFrame(world_local)) {
+                    Some(world) => world,
+                    None => {
+                        let index = self
+                            .film
+                            .shots
+                            .iter()
+                            .position(|s| s.id == shot.id)
+                            .unwrap_or(usize::MAX);
+                        return Err(SceneError::with_path(
+                            INVALID_SCENE,
+                            format!(
+                                "Shot {}'s time mapping does not resolve authored orbit frame {}",
+                                shot.id, local
+                            ),
+                            format!("pelicula.shots[{index}].time_mapping"),
+                        ));
+                    }
+                };
+                let resolved = prepared.resolve_at(world.get());
+                camera_at_authored_orbit(orbit, cam, &resolved, local).map_err(|e| {
+                    SceneError::with_path(e.code, e.message, format!("camaras[{i}].orbit"))
                 })?;
             }
             return Ok(());
@@ -886,6 +1009,7 @@ pub struct PreparedRehearsal<'a> {
     prepared: PreparedScene<'a>,
     cameras: BTreeMap<&'a str, &'a Camera>,
     paths: BTreeMap<&'a str, &'a CameraPath>,
+    orbits: BTreeMap<&'a str, &'a AuthoredOrbit>,
     pivots: BTreeMap<&'a str, Vec3>,
     preparations: u64,
     samples_resolved: AtomicU64,
@@ -910,6 +1034,11 @@ impl<'a> PreparedRehearsal<'a> {
                 .cameras
                 .iter()
                 .filter_map(|c| c.path.as_ref().map(|p| (c.id.as_str(), p)))
+                .collect(),
+            orbits: doc
+                .cameras
+                .iter()
+                .filter_map(|c| c.orbit.as_ref().map(|o| (c.id.as_str(), o)))
                 .collect(),
             pivots: doc
                 .scene
@@ -1057,17 +1186,34 @@ impl<'a> PreparedRehearsal<'a> {
             )
         })?;
         let len = p.shot.end - p.shot.start;
-        let u = if len <= 1 {
+        let mut u = if len <= 1 {
             0.0
         } else {
             p.local_frame as f32 / (len - 1) as f32
         };
+        // Authored-orbit shots (SAI-149) resolve eye and anchor
+        // from the declared window at this local frame — the
+        // windowed progress replaces the shot progress as the
+        // reported `camera_u`, endpoints held outside the move.
         // Path shots (SAI-148) resolve eye and target from the
         // keys at this local progress; every other mode keeps the
         // endpoint reading. The target restated on the sample is
-        // the keyed target itself, never a fallback.
-        let (camera_resolved, target) = match self.paths.get(p.shot.id.as_str()) {
-            Some(path) => {
+        // the authored anchor itself, never a fallback.
+        let (camera_resolved, target) = match (
+            self.orbits.get(p.shot.id.as_str()),
+            self.paths.get(p.shot.id.as_str()),
+        ) {
+            (Some(orbit), _) => {
+                u = orbit.u_at(p.local_frame);
+                let resolved_camera =
+                    camera_at_authored_orbit(orbit, shot_camera, &resolved, p.local_frame)
+                        .map_err(|e| at_montage(e, montage))?;
+                let target = orbit
+                    .anchor_at(&resolved)
+                    .map_err(|e| at_montage(e, montage))?;
+                (resolved_camera, target)
+            }
+            (None, Some(path)) => {
                 let resolved_camera = camera_at_with_path(shot_camera, path, &resolved, u)
                     .map_err(|e| at_montage(e, montage))?;
                 let target = path
@@ -1076,7 +1222,7 @@ impl<'a> PreparedRehearsal<'a> {
                     .map_err(|e| at_montage(e, montage))?;
                 (resolved_camera, target)
             }
-            None => {
+            (None, None) => {
                 let resolved_camera =
                     camera_at(shot_camera, &resolved, u).map_err(|e| at_montage(e, montage))?;
                 let target =
@@ -1760,6 +1906,7 @@ fn generate_with_program(
                     eye_end: cam.eye_end,
                     target: cam.target,
                     path: shot_cam.path.clone(),
+                    orbit: shot_cam.orbit.clone(),
                     up: cam.up,
                     fov_deg: cam.fov_deg,
                     note: shot_cam.note.clone(),

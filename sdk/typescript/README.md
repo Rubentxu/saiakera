@@ -244,6 +244,26 @@ and encode stills, but payloads are never attached — only
 the digest travels. `sai.inspect(ref)` then resolves one
 still handle against the retained report as a pure read.
 Runnable example: `node examples/review.mjs /path/to/saiakera`.
+### Authored cameras (`camera(orbit(...))`, `camera(fixed(...))`)
+
+A shot camera with its direction and span declared explicitly
+(SAI-149, Orbe v2.1) is one pure compile, no engine call:
+`camera(orbit({ from, until, target, yawDeg, radius, height,
+easing }))` and `camera(fixed({ target }))` return the
+shot-camera body to spread into a `camaras` entry of a
+rehearsal document (`{ id: "A", ...body }`). `yawDeg` is
+signed — the sign is the direction — so a full revolution
+(`±360`) sweeps the whole turn and returns to the start
+position instead of collapsing to the shortest endpoint arc;
+the endpoints hold outside the `[from, until)` local window.
+Height is the eye's vertical offset over the target at the
+given horizontal radius; easing is `smooth` (default, always
+written) or `suave`. Planning checks only representability
+(unknown fields, finite numbers, a non-empty window, a
+permitted easing): the one-turn span, radius and elevation
+bounds and the sampling itself stay Rust's, reported with
+their stable codes when the document is read. Runnable
+offline example: `node examples/camera.mjs`.
 
 ## Seeds
 

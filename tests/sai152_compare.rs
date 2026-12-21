@@ -484,6 +484,7 @@ fn adversarial_document(occluder_radius: f32) -> Rehearsal {
             note: None,
             camera,
             path: None,
+            orbit: None,
         }],
         samples: vec![0, 5],
     }
