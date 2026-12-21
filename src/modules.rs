@@ -161,6 +161,14 @@ pub mod transforms;
 
 pub use transforms::{Affine3, LocalTransform};
 
+/// Bounded opaque indexed-mesh view (SAI-163): real mesh
+/// triangles under a resolved instance's affine, drawn to a
+/// native still with matching ID, depth and normal buffers
+/// through the resolved camera. Separate from the primitive
+/// `draw_with` path above, which is unchanged: mesh coverage
+/// is its own observation and never enters a Puerto measure.
+pub mod meshview;
+
 /// Identifier of the editable scene schema.
 pub const SCHEMA: &str = "saiakera.modulos.v1";
 

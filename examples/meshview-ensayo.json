@@ -1,0 +1,81 @@
+{
+ "version": 1,
+ "name": "meshview",
+ "escena": {
+  "version": 1,
+  "name": "meshview-escena",
+  "road": {
+   "x_limits": [-9, 9],
+   "z_limits": [-1.5, 1.5]
+  },
+  "camera": {
+   "eye": [0, 0, 6],
+   "target": [0, 0, 0],
+   "fov_deg": 38,
+   "up": [0, 1, 0]
+  },
+  "subject": "marker",
+  "instances": [
+   {
+    "id": "rig",
+    "form": "box",
+    "size": [0.1, 0.1, 0.1],
+    "position": [0, 0, 0]
+   },
+   {
+    "id": "frame",
+    "form": "box",
+    "size": [2.4, 2.4, 0.12],
+    "position": [0, 0, 0],
+    "parent": "rig"
+   },
+   {
+    "id": "marker",
+    "form": "sphere",
+    "radius": 0.45,
+    "position": [0.3166667, 0.0633333, -1.6]
+   }
+  ]
+ },
+ "pelicula": {
+  "version": 1,
+  "film": "meshview",
+  "fps": 24,
+  "subject": "probe",
+  "shots": [
+   {
+    "id": "uno",
+    "start": 0,
+    "end": 24,
+    "world_origin": 0,
+    "camera_end_cm": 0,
+    "time_mapping": {
+     "interpolation": "hold",
+     "segments": [
+      {
+       "local_start": 0,
+       "local_end": 24,
+       "rate": {
+        "numerator": 1,
+        "denominator": 1
+       },
+       "world_at_start": 0
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "camaras": [
+  {
+   "id": "uno",
+   "camera": {
+    "eye": [0, 0, 6],
+    "target": [0, 0, 0],
+    "fov_deg": 38,
+    "up": [0, 1, 0]
+   }
+  }
+ ],
+ "muestras": [0]
+}

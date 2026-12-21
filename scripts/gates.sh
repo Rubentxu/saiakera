@@ -426,10 +426,14 @@ assert_file() { # gate descripcion ruta
 # excluded on purpose (the Rapier seam; its default-build tests run in g2
 # and the rapier lane). modules:: is narrowed to modules::transforms:: (the
 # pure affine layer); the rehearsal/sweep modules stay in g2/g3.
+# SAI-163 adds modules::meshview::: the bounded opaque indexed-mesh view
+# is pure CPU rasterization over resolved affines (no device, no media),
+# so its regression belongs to the pure subset like transforms, while
+# the rehearsal sweep it samples through stays in g2/g3.
 G0_PURE_FILTERS=(scene:: film:: style:: sound:: render:: processing:: takes:: \
     motion::rig:: motion::ik:: motion::clip:: motion::contact:: \
     motion::bake:: motion::transition:: procedural:: geometry:: \
-    modules::transforms::)
+    modules::transforms:: modules::meshview::)
 
 # SAI-118 direct-contract subset (lane direct, release --lib): the unit
 # tests that directly cover lab (src/lab.rs), the modules assembly
@@ -1599,7 +1603,8 @@ g0() {
     # In this default build the rapier/parry-gated tests inside contact/
     # bake/transition are cfg'd out, so the selection stays the cheap pure
     # subset (FK/IK/clip/contact-direct/bake-direct/transition-kinematic,
-    # procedural recipes, geometry budgets, modules::transforms affines).
+    # procedural recipes, geometry budgets, modules::transforms affines,
+    # modules::meshview indexed-mesh stills).
     # assert_selected fails the gate if any filter matches 0 tests, so the
     # SAI-050 silent-zero failure mode cannot pass again. Still out on
     # purpose: media-generating/sweep modules (guide/package/received and
