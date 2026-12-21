@@ -244,6 +244,29 @@ and encode stills, but payloads are never attached — only
 the digest travels. `sai.inspect(ref)` then resolves one
 still handle against the retained report as a pure read.
 Runnable example: `node examples/review.mjs /path/to/saiakera`.
+
+### Short briefs by lens (`route`)
+
+One-line creative briefs route to one authoring lens —
+camera, biped, environment or finish — with one descriptor
+to load and one bounded next action (SAI-154, Orbe v2.1):
+`sai.route(brief)` is one transport run
+(`capabilities --route`) over the same discovery registry
+`topic`/`describe` read. The shortest permitted path is
+`sai.direct(...)` then `film.findBestTakes(2)` on a known
+recipe; a board or selected-render request follows the
+link to the `review` descriptor under a filtered topic
+(at most five results, 2,048 bytes, both unchanged).
+Isolated composition is offered only for a new rule under
+a matching cinematic grant. A decision is asked only when
+a material constraint is missing (no lens, or a biped
+brief naming neither actor nor action); an unavailable
+profile is never listed as executable and carries its
+native route or a specific limitation instead. Full table
+and adoption note for the existing authoring skill:
+[`docs/authoring-lenses.md`](../../docs/authoring-lenses.md).
+Runnable example: `node examples/lenses.mjs /path/to/saiakera`.
+
 ### Authored cameras (`camera(orbit(...))`, `camera(fixed(...))`)
 
 A shot camera with its direction and span declared explicitly

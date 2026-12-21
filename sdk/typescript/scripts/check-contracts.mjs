@@ -13,7 +13,8 @@
 //    clock-range bound) matches discovery-types.ts expectations;
 // 4. `describe clock-range` still publishes the same input names
 //    and error codes the SDK is typed against;
-// 5. topic answers stay inside the advertised byte/result budget.
+// 5. topic answers stay inside the advertised byte/result budget;
+// 6. lens route answers (SAI-154) keep the same byte budget.
 //
 // `--self-test` additionally proves the catcher works: it mutates
 // a copy of the live schemas (renames a field), regenerates in
@@ -170,6 +171,17 @@ function checkContracts(binary, failures) {
   }
   if (typeof maxResults === "number" && (topic?.results?.length ?? 0) > maxResults) {
     fail(failures, `topic answer exceeds the advertised ${maxResults} results`);
+  }
+  // 6. Lens route answers stay inside the same byte budget
+  // (SAI-154): one brief, one lens, one descriptor, one
+  // bounded next action — never the full catalog.
+  const routeWire = runBinary(binary, ["capabilities", "--route", "orbit around the orrery"]);
+  const route = JSON.parse(routeWire);
+  if (route?.schema !== "saiakera.discovery.route.v1" || route?.lens !== "camera") {
+    fail(failures, `route answer changed shape (schema=${route?.schema}, lens=${route?.lens})`);
+  }
+  if (typeof maxBytes === "number" && routeWire.trim().length > maxBytes) {
+    fail(failures, `route answer is ${routeWire.trim().length} bytes, over the advertised ${maxBytes}`);
   }
   return { schemas, fingerprint, committed };
 }

@@ -8,6 +8,7 @@
 // - `capabilities()`   -> `capabilities --json`
 // - `topic(query)`     -> `capabilities --topic QUERY`
 // - `describe(name)`   -> `capabilities --describe NAME`
+// - `route(brief)`     -> `capabilities --route BRIEF` (SAI-154)
 // - `schemas()`        -> `schema`
 // - `clockRange(...)`  -> `clock-range FILM START END` (one call
 //   for the whole bounded range; rows are located by Rust, never
@@ -55,6 +56,7 @@ import {
 import {
   CapabilitiesReport,
   DescribeCard,
+  LensRouteReport,
   TopicReport,
   VersionReport,
 } from "./discovery-types.js";
@@ -499,6 +501,26 @@ export class SaiakeraClient {
   /** Load one operation descriptor (its describe card) for planning. */
   async descriptor(name: string, options: CallOptions = {}): Promise<DescribeCard> {
     return this.describe(name, options);
+  }
+
+  /**
+   * Route one short creative brief to its authoring lens
+   * (SAI-154): one transport run (`capabilities --route`)
+   * returns the single lens, the one descriptor to load next
+   * and one bounded next action. A decision is reported only
+   * when a material constraint is missing (no lens, or a
+   * biped brief naming neither actor nor action); an
+   * unavailable operation is never listed as executable and
+   * carries the lens native route instead. The answer stays
+   * inside the advertised topic byte budget.
+   */
+  async route(brief: string, options: CallOptions = {}): Promise<LensRouteReport> {
+    const value = await this.#runOk(
+      ["capabilities", "--route", brief],
+      "capabilities --route",
+      options.signal,
+    );
+    return value as unknown as LensRouteReport;
   }
 
   /**

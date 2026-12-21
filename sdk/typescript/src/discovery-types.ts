@@ -187,6 +187,41 @@ export interface DescribeCard {
   requires_feature?: string | null;
 }
 
+/**
+ * `capabilities --route BRIEF` (`saiakera.discovery.route.v1`,
+ * SAI-154): one short creative brief routed to its single
+ * authoring lens, the one descriptor to load next and one
+ * bounded next action. `lens`/`operation`/`descriptor` are
+ * `null` only when no lens matched and a decision is asked;
+ * unavailable operations are reported, never executable,
+ * and carry `native_route` when the lens offers one.
+ */
+export interface LensRouteReport {
+  schema: "saiakera.discovery.route.v1";
+  brief: string;
+  build_revision: string;
+  cache_key: string;
+  topic_max_results: number;
+  topic_max_bytes: number;
+  /** `direct`, or `isolated-composition` for a new rule under a matching grant. */
+  path: string;
+  lens: string | null;
+  operation: string | null;
+  /** The single descriptor to load next (same name as `operation`). */
+  descriptor: string | null;
+  available: boolean;
+  callable: boolean;
+  decision_required: boolean;
+  decision_question?: string;
+  next_action: string;
+  unavailable_reason?: string;
+  missing_capabilities?: string[];
+  missing_capability_code?: string;
+  limitation?: string;
+  native_route?: string;
+  composition_limitation?: string;
+}
+
 /** `version --json` (`saiakera.version.v1`). */
 export interface VersionReport {
   schema: "saiakera.version.v1";

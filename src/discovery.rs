@@ -1792,6 +1792,156 @@ pub const OPERATIONS: &[OperationSpec] = &[
         errors: &["job_no_encontrado", "permiso_denegado", "invalid_state"],
         example: "saiakera job cancel DIR JOB_ID --reason=CODE --date=YYYY-MM-DD",
     },
+    // SAI-154: the Orbe v2.1 authoring operations join the same
+    // catalog, so a filtered topic query and the lens route
+    // below name the descriptors a short brief actually needs
+    // (compare behind the camera lens, review behind a board
+    // or selected-render request, look behind the finish lens).
+    // All three run in every build: the plan wire travels as
+    // data over the CLI (`compare -`, `review -`) and the SDK,
+    // and look resolution is library-pure.
+    OperationSpec {
+        name: "compare",
+        aliases: &["sai.compare", "findBestTakes", "find-best-takes"],
+        summary: "Find up to two intent-aware camera takes for an installed orrery plan, measuring every yaw view over shared resolved worlds without encoding images",
+        keywords: &[
+            "compare",
+            "camera",
+            "yaw",
+            "orbit",
+            "alternatives",
+            "takes",
+            "best",
+            "intent",
+        ],
+        scope: "installed orrery plan (plan wire as data)",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "plan",
+                "object",
+                None,
+                true,
+                Some("orrery plan wire; travels as data, never a path"),
+            ),
+            input("limit", "integer", None, false, Some("at most 2 picks")),
+            input(
+                "images",
+                "integer",
+                None,
+                false,
+                Some("must be 0; compare encodes no image"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.camera-compare.v1 (status review/no_match/incomplete, picks, per-candidate facts, gaps)",
+        ],
+        effects: "read-only; computes and returns, never writes or encodes an image",
+        errors: &[
+            "invalid_limit",
+            "images_not_supported",
+            "invalid_goals",
+            "invalid_yaw_axis",
+            "empty_candidates",
+            "stale_revision",
+        ],
+        example: "sai.direct({scene:\"orrery\",seed:7n}) then film.findBestTakes(2)",
+    },
+    OperationSpec {
+        name: "review",
+        aliases: &["sai.preview", "preview", "board"],
+        summary: "Select the decisive stills of a take (the board) as references and preview a reversible camera correction, revision-bound",
+        keywords: &[
+            "review", "board", "decisive", "stills", "render", "selected", "still", "images",
+        ],
+        scope: "installed orrery plan (plan wire as data)",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "plan",
+                "object",
+                None,
+                true,
+                Some("orrery plan wire; travels as data, never a path"),
+            ),
+            input(
+                "frames",
+                "array<integer>",
+                Some("frame"),
+                false,
+                Some("ordered; at most 64 distinct; validated before drawing"),
+            ),
+            input(
+                "limit",
+                "integer",
+                None,
+                false,
+                Some("0 (all decisive events) or 1..8"),
+            ),
+            input(
+                "images",
+                "integer",
+                None,
+                false,
+                Some("0..8; digests travel, payloads are never attached"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.review.v1 (event-derived still references, image-free events, coverage, sampling/projection/encoding counters)",
+        ],
+        effects: "read-only by default; an explicit image count may draw and encode stills but attaches no payload",
+        errors: &[
+            "invalid_limit",
+            "invalid_images",
+            "invalid_frames",
+            "frame_out_of_range",
+            "invalid_cursor",
+            "stale_revision",
+        ],
+        example: "sai.preview(film) then sai.inspect(ref)",
+    },
+    OperationSpec {
+        name: "look",
+        aliases: &["sai.film.look"],
+        summary: "Resolve a named finish look (dusk or wet-night) from its shared descriptor: visible material, fog and light defaults with unsupported effects reported, never certified",
+        keywords: &[
+            "look",
+            "finish",
+            "wet-night",
+            "dusk",
+            "surface",
+            "fog",
+            "flare",
+            "rain",
+        ],
+        scope: "prepared scene parts under a named look",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input("name", "string", None, true, Some("dusk | wet-night")),
+            input(
+                "post_processing",
+                "string",
+                None,
+                false,
+                Some("named lens effects are reported unsupported, never certified"),
+            ),
+        ],
+        outputs: &[
+            "resolved look (descriptor defaults plus reported substitutions and unsupported effects)",
+        ],
+        effects: "read-only; resolves defaults, writes nothing",
+        errors: &["unknown_look"],
+        example: "sai.film(intent).scene(...).look(\"wet-night\").plan()",
+    },
 ];
 
 /// Resolve a canonical name or legacy alias to one operation.
@@ -2130,6 +2280,352 @@ pub fn describe_operation(name: &str, grant: &DiscoveryGrant) -> Result<Value, D
         out["requires_feature"] = json!(op.requires_feature);
     }
     Ok(out)
+}
+
+/// One authoring lens (SAI-154, Orbe v2.1): the single
+/// concern a short creative brief changes, the one
+/// discoverable operation behind it and the working native
+/// route offered when that operation is not callable under
+/// the effective grant. Lenses are routing vocabulary over
+/// [`OPERATIONS`], never a second catalog: the operation
+/// name a route returns is looked up in the same registry
+/// `describe` expands, so the descriptor a caller loads is
+/// the one the route promised.
+#[derive(Debug, Clone, Copy)]
+pub struct LensSpec {
+    /// Canonical lens name (`camera`, `biped`, `environment`
+    /// or `finish`).
+    pub name: &'static str,
+    /// One-line English summary of the concern.
+    pub summary: &'static str,
+    /// Topic keywords matched by short briefs.
+    pub keywords: &'static [&'static str],
+    /// Primary discoverable operation behind this lens.
+    pub operation: &'static str,
+    /// Working native route offered when the primary
+    /// operation is unavailable or its required capability
+    /// is missing, so an absent dependency degrades to a
+    /// permitted native step or a named limitation instead
+    /// of a dead end.
+    pub native_fallback: Option<&'static str>,
+    /// Specific limitation named when a brief asks for an
+    /// effect this build cannot certify (finish lens).
+    pub unavailable_limitation: Option<&'static str>,
+}
+
+/// Every authoring lens, in routing order. Ties resolve to
+/// the earlier lens, so routing is deterministic.
+pub const LENSES: &[LensSpec] = &[
+    LensSpec {
+        name: "camera",
+        summary: "Camera position, orbit and the takes that respect the director intent",
+        keywords: &[
+            "camera",
+            "orbit",
+            "orbital",
+            "yaw",
+            "angle",
+            "framing",
+            "pan",
+            "tilt",
+            "dolly",
+            "zoom",
+            "alternatives",
+            "takes",
+            "board",
+            "render",
+            "review",
+            "stills",
+            "selected",
+        ],
+        operation: "compare",
+        native_fallback: None,
+        unavailable_limitation: None,
+    },
+    LensSpec {
+        name: "biped",
+        summary: "A biped actor: articulated pose from a declared rig and clip",
+        keywords: &[
+            "biped",
+            "actor",
+            "person",
+            "character",
+            "humanoid",
+            "figure",
+            "walker",
+            "rig",
+            "clip",
+            "pose",
+        ],
+        operation: "rehearsal",
+        native_fallback: Some(
+            "Measure a rig-free static instance with `saiakera modules` (translation-only placement, no articulated pose); declare a rig and clip in the Assembly to resolve the articulated pose",
+        ),
+        unavailable_limitation: None,
+    },
+    LensSpec {
+        name: "environment",
+        summary: "The environment around the subject: composed background and setting",
+        keywords: &[
+            "environment",
+            "background",
+            "backdrop",
+            "setting",
+            "surroundings",
+            "exterior",
+            "interior",
+        ],
+        operation: "cinematic-compose-preview",
+        native_fallback: Some(
+            "Compose with the CLI instead: `saiakera cinematic PROJECT.json COMPOSITION.json OUTPUT.json` writes the rehearsal document in every build",
+        ),
+        unavailable_limitation: None,
+    },
+    LensSpec {
+        name: "finish",
+        summary: "The finish: named look, surface style, fog and light",
+        keywords: &[
+            "finish",
+            "look",
+            "wet-night",
+            "dusk",
+            "surface",
+            "fog",
+            "flare",
+            "rain",
+            "grade",
+            "grading",
+            "mood",
+            "lighting",
+        ],
+        operation: "look",
+        native_fallback: Some(
+            "Apply the native wet-night surface style (`sai.film(...).look(\"wet-night\")`): low-roughness wet materials and fog, with rain and measured reflections reported unsupported, never simulated",
+        ),
+        unavailable_limitation: Some(
+            "Lens flare, rain simulation and measured reflections are not available in this build: a look alone cannot certify a lens effect or a measured reflection",
+        ),
+    },
+];
+
+/// Resolve a lens name to its registry entry.
+pub fn lookup_lens(name: &str) -> Option<&'static LensSpec> {
+    LENSES.iter().find(|lens| lens.name == name)
+}
+
+fn lens_score(lens: &LensSpec, terms: &[String]) -> usize {
+    let mut score = 0;
+    for term in terms {
+        if lens.name == term {
+            score += 10;
+        } else if term.len() >= 3 && lens.name.contains(term.as_str()) {
+            score += 6;
+        }
+        if lens.keywords.iter().any(|keyword| keyword == term) {
+            score += 5;
+        } else if term.len() >= 3
+            && lens
+                .keywords
+                .iter()
+                .any(|keyword| keyword.contains(term.as_str()))
+        {
+            score += 3;
+        }
+        // Partial matches need a minimum length: a one-letter
+        // term is a substring of almost every summary and
+        // would route "put a person in the shot" to camera.
+        if term.len() >= 3 && lens.summary.to_lowercase().contains(term.as_str()) {
+            score += 2;
+        }
+    }
+    score
+}
+
+/// Actor words that name *who* a biped brief places.
+const BIPED_ACTOR_WORDS: &[&str] = &[
+    "actor",
+    "actors",
+    "person",
+    "people",
+    "biped",
+    "character",
+    "humanoid",
+    "figure",
+    "walker",
+    "traveller",
+    "traveler",
+    "man",
+    "woman",
+];
+/// Action words that name *what* the biped does. Matched as
+/// token prefixes so `walks`/`walking` count for `walk`.
+const BIPED_ACTION_WORDS: &[&str] = &[
+    "walk", "run", "turn", "idle", "crouch", "evade", "move", "carry", "dance", "jump", "sit",
+    "stand", "cross",
+];
+/// Phrases naming an effect no look in this build certifies.
+const UNAVAILABLE_FINISH_PHRASES: &[&str] = &[
+    "lens flare",
+    "lens-flare",
+    "flare",
+    "rain simulation",
+    "measured reflection",
+    "measured reflections",
+];
+/// Words that follow the capability link from the camera
+/// lens to the review operation (a board or a selected
+/// render is review evidence, not a new camera search).
+const REVIEW_LINK_WORDS: &[&str] = &["board", "review", "stills", "still", "render", "selected"];
+
+fn has_word(terms: &[String], words: &[&str]) -> bool {
+    terms.iter().any(|term| {
+        words
+            .iter()
+            .any(|word| term == word || term.starts_with(word))
+    })
+}
+
+/// Route one short creative brief to its lens and the one
+/// permitted next action (SAI-154): at most one lens, one
+/// discoverable operation (the descriptor to load next) and
+/// one bounded `next_action`. The shortest permitted path
+/// is `direct`; isolated composition is offered only when
+/// the brief asks for a new rule and the matching grant (a
+/// host-fixed cinematic pair) is present. A decision is
+/// asked only when a material constraint is missing: no
+/// lens at all, or a biped brief that does not name both
+/// the actor and the action. An unavailable operation or
+/// missing capability is reported with `available: false`,
+/// never listed as executable, and carries the lens native
+/// fallback. The answer stays within
+/// [`TOPIC_MAX_BYTES`] bytes for any brief (the echoed
+/// brief is truncated) and advertises the unchanged topic
+/// budgets, so a pilot can route without fetching the full
+/// catalog.
+pub fn route_value(brief: &str, grant: &DiscoveryGrant) -> Value {
+    let terms = topic_terms(brief);
+    let lower = brief.to_lowercase();
+    let mut best: Option<(usize, &LensSpec)> = None;
+    for lens in LENSES {
+        let score = lens_score(lens, &terms);
+        if score > 0 && best.is_none_or(|(current, _)| score > current) {
+            best = Some((score, lens));
+        }
+    }
+    let brief_echo: String = if brief.chars().count() > 200 {
+        let mut truncated: String = brief.chars().take(197).collect();
+        truncated.push_str("...");
+        truncated
+    } else {
+        brief.to_string()
+    };
+    let isolated_requested = lower.contains("new rule")
+        || lower.contains("custom rule")
+        || lower.contains("isolated composition");
+    let path = if isolated_requested && grant.cinematic_pair_fixed {
+        "isolated-composition"
+    } else {
+        "direct"
+    };
+    let mut out = json!({
+        "schema": "saiakera.discovery.route.v1",
+        "brief": brief_echo,
+        "build_revision": BUILD_REVISION,
+        "cache_key": discovery_cache_key(grant),
+        "topic_max_results": TOPIC_MAX_RESULTS,
+        "topic_max_bytes": TOPIC_MAX_BYTES,
+        "path": path,
+    });
+    if isolated_requested && !grant.cinematic_pair_fixed {
+        out["composition_limitation"] = json!(
+            "isolated composition needs a host-fixed cinematic catalog and composition under this grant; the direct route stays permitted"
+        );
+    }
+    let Some((_, lens)) = best else {
+        out["lens"] = Value::Null;
+        out["operation"] = Value::Null;
+        out["descriptor"] = Value::Null;
+        out["available"] = json!(false);
+        out["callable"] = json!(false);
+        out["decision_required"] = json!(true);
+        out["decision_question"] =
+            json!("Which lens does this brief change: camera, biped, environment or finish?");
+        out["next_action"] = json!(
+            "ask-decision, then route the answered brief again (one lens needs one descriptor, never the full catalog)"
+        );
+        return out;
+    };
+    // Capability link: a board or selected-render request
+    // under the camera lens follows through to review.
+    let operation_name = if lens.name == "camera" && has_word(&terms, REVIEW_LINK_WORDS) {
+        "review"
+    } else {
+        lens.operation
+    };
+    let op = lookup_operation(operation_name).expect("every lens operation is published");
+    let (available, reason) = operation_availability(op, grant);
+    let missing = missing_capabilities(op, grant);
+    out["lens"] = json!(lens.name);
+    out["operation"] = json!(op.name);
+    out["descriptor"] = json!(op.name);
+    out["available"] = json!(available);
+    out["callable"] = json!(available);
+    if let Some(reason) = reason {
+        out["unavailable_reason"] = json!(reason);
+    }
+    if !missing.is_empty() {
+        out["missing_capabilities"] = json!(missing);
+        out["missing_capability_code"] = json!(MISSING_CAPABILITY);
+    }
+    // A decision is asked only for a material gap: a biped
+    // brief naming neither the actor nor the action (or
+    // only one of them) cannot be routed without inventing
+    // the missing constraint.
+    let mut decision_question: Option<String> = None;
+    if lens.name == "biped" {
+        let has_actor = has_word(&terms, BIPED_ACTOR_WORDS);
+        let has_action = has_word(&terms, BIPED_ACTION_WORDS);
+        if !has_actor || !has_action {
+            let missing_piece = if !has_actor && !has_action {
+                "name the actor and the action it performs"
+            } else if !has_actor {
+                "name the actor the biped lens should place"
+            } else {
+                "name the action the actor performs (walk, turn, idle, crouch, ...)"
+            };
+            decision_question = Some(format!(
+                "Which actor, doing what action? Please {missing_piece}, and the same brief routes on without repeating this conversation."
+            ));
+        }
+    }
+    if let Some(question) = &decision_question {
+        out["decision_required"] = json!(true);
+        out["decision_question"] = json!(question);
+        out["next_action"] = json!("ask-decision");
+    } else {
+        out["decision_required"] = json!(false);
+    }
+    let unavailable_finish = lens.name == "finish"
+        && UNAVAILABLE_FINISH_PHRASES
+            .iter()
+            .any(|phrase| lower.contains(phrase));
+    if unavailable_finish && let Some(limitation) = lens.unavailable_limitation {
+        out["limitation"] = json!(limitation);
+    }
+    if decision_question.is_none() {
+        let next_action = if !missing.is_empty() || !available {
+            lens.native_fallback.unwrap_or(op.example)
+        } else {
+            op.example
+        };
+        out["next_action"] = json!(next_action);
+    }
+    if let Some(fallback) = lens.native_fallback
+        && (unavailable_finish || !missing.is_empty() || !available)
+    {
+        out["native_route"] = json!(fallback);
+    }
+    out
 }
 
 #[cfg(test)]
