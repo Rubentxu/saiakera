@@ -64,6 +64,14 @@
 //! [`bevelled_annulus_profile`], the limited-chamfer profile of
 //! an annular dial. The built-in sphere and cylinder
 //! tessellations are unchanged.
+//!
+//! SAI-165 adds the bounded path sweep of [`meshgen`]: a convex
+//! profile carried along a polyline path with parallel-transport
+//! frames (no flips at bends, inflections or near-vertical
+//! tangents), explicit flat end caps on an open rail, and
+//! support stations placed by travelled arc length
+//! ([`meshgen::support_layout`]) whose end remainder is exposed.
+//! The straight extrusion is unchanged.
 
 pub mod inspect;
 pub mod meshgen;
@@ -275,6 +283,16 @@ pub const MAX_HEMISPHERE_RINGS: u32 = 128;
 pub const MAX_REPEAT_COUNT: u32 = 256;
 /// Largest accepted extrusion profile point count.
 pub const MAX_PROFILE_POINTS: usize = 256;
+/// Largest accepted sweep path point count (SAI-165).
+pub const MAX_PATH_POINTS: usize = 1024;
+/// Largest accepted support count of one sweep layout.
+pub const MAX_SUPPORTS: usize = 1024;
+/// Declared tolerance, in meters, of the arc-length arithmetic
+/// of a sweep support layout: station spacings are verified
+/// against it (layout math runs in `f64` over the declared
+/// `f32` points, so residuals stay far below it at meter
+/// scales).
+pub const SUPPORT_SPACING_TOLERANCE_M: f64 = 1e-4;
 /// Default per-mesh triangle budget.
 pub const DEFAULT_MAX_TRIANGLES: u32 = 65_536;
 /// Default per-mesh vertex budget.

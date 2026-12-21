@@ -12,10 +12,13 @@ import {
   SaiakeraClient,
   Seed,
   baseRevision,
+  circle,
   degrees,
   effectiveRevision,
   filmId,
+  geometry,
   localFrame,
+  meters,
   montageFrame,
   radians,
   shotId,
@@ -85,6 +88,21 @@ async function wrongAuthoringClock(): Promise<void> {
     .scene({ shotId: shotId("B"), start: worldFrame(36), end: montageFrame(60), worldOrigin: worldFrame(36), cameraEndCm: 400 });
 }
 
+// Sweep planning (SAI-165): lengths are branded meters —
+// bare numbers, degrees and plain triples do not compile.
+function wrongSweepUnits(): void {
+  // @ts-expect-error a bare number is not a Meter radius
+  circle(0.04);
+  // @ts-expect-error degrees are not meters
+  circle(degrees(4));
+  const profile = circle(meters(0.04));
+  // @ts-expect-error path points are Meter triples, not bare number triples
+  geometry.sweep({ profile, path: [[0, 0, 0], [1, 0, 0]] });
+  // @ts-expect-error support pitch is a Meter, not a bare number
+  geometry.sweep({ profile, path: [] }).supports({ every: 1.5 });
+}
+
+void wrongSweepUnits;
 void wrongAuthoringClock;
 void wrongFrameKind;
 void wrongAngularUnit;

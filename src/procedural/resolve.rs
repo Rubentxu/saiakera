@@ -20,15 +20,16 @@ use super::schema::{
 use super::schema::{
     CountExpr, ExtrudeTemplate, GeometryTemplate, LengthExpr, ParamAssignment, ParamDef,
     ParamValue, ParameterValues, PlacementSpec, ProceduralError, RecipeDef, RecipeOp, RodTemplate,
-    ShapeTemplate, invalid, invalid_param,
+    ShapeTemplate, SweepTemplate, invalid, invalid_param,
 };
 use crate::geometry::inspect::{
     Bounds, CompactPartInspection, Coverage, PairClearance, PartInspection, SurfaceExpectation,
     clearance_between, inspect_part,
 };
 use crate::geometry::meshgen::{
-    ExtrudeProfile, RodBetweenPoints, extrude_profile_with_context, generate_with_context, mirror,
-    repeat_with_context, rod_between_points_with_context,
+    ExtrudeProfile, RodBetweenPoints, SweepProfile, extrude_profile_with_context,
+    generate_with_context, mirror, repeat_with_context, rod_between_points_with_context,
+    support_layout, sweep_profile_with_context,
 };
 use crate::geometry::{Budget, Mesh, ShapeDescriptor, TOTAL_BUDGET_EXCEEDED, Vertex};
 use crate::modules::transforms::{Affine3, LocalTransform};
@@ -101,7 +102,7 @@ pub struct ResolvedPart {
     /// Semantic part name within the actor.
     pub part: String,
     /// Operation kind that emitted the part (`shape`, `rod`,
-    /// `extrusion`, `repeat`, `mirror`).
+    /// `extrusion`, `sweep`, `repeat`, `mirror`).
     pub kind: &'static str,
     /// Canonical generated mesh (see [`crate::geometry::Mesh`]).
     pub mesh: Mesh,
@@ -680,6 +681,37 @@ impl ExtrudeTemplate {
     }
 }
 
+impl SweepTemplate {
+    /// The SAI-069/165 sweep this template resolves to under
+    /// `params`; SAI-069 validation judges it at generation.
+    pub fn resolve(
+        &self,
+        params: &ParameterValues,
+        path: &str,
+    ) -> Result<SweepProfile, ProceduralError> {
+        let mut profile: Vec<[Meter; 2]> = Vec::with_capacity(self.profile.len());
+        for (i, point) in self.profile.iter().enumerate() {
+            profile.push([
+                point[0].resolve(params, &format!("{path}.profile[{i}][0]"))?,
+                point[1].resolve(params, &format!("{path}.profile[{i}][1]"))?,
+            ]);
+        }
+        let mut resolved_path: Vec<[Meter; 3]> = Vec::with_capacity(self.path.len());
+        for (i, point) in self.path.iter().enumerate() {
+            resolved_path.push(resolve_meters3(
+                point,
+                params,
+                &format!("{path}.path[{i}]"),
+            )?);
+        }
+        Ok(SweepProfile {
+            profile,
+            path: resolved_path,
+            cap_ends: self.cap_ends,
+        })
+    }
+}
+
 /// The SAI-070 affine of one placement spec under `params`:
 /// resolved offset translation composed with the declared
 /// pivot/rotation/scale, validated with the SAI-070 rules
@@ -755,6 +787,10 @@ fn generate_geometry(
         GeometryTemplate::Extrude(extrude) => {
             let resolved = extrude.resolve(params, path)?;
             (extrude_profile_with_context(&resolved, budget, ctx)?, None)
+        }
+        GeometryTemplate::Sweep(sweep) => {
+            let resolved = sweep.resolve(params, path)?;
+            (sweep_profile_with_context(&resolved, budget, ctx)?, None)
         }
     })
 }
@@ -943,6 +979,80 @@ fn expand_recipe(
                     &affine,
                     &path,
                 )?;
+            }
+            RecipeOp::Sweep {
+                part,
+                template,
+                support_spacing,
+                placement,
+            } => {
+                let sweep = template.resolve(params, &format!("{path}.template"))?;
+                let mesh = sweep_profile_with_context(&sweep, state.budget, state.ctx)?;
+                let local = placement_affine(placement, params, &path)?;
+                let affine = to_asset.compose(&local);
+                let part_id = qualify(segments, part);
+                state.emit(
+                    part_id.clone(),
+                    actor.clone(),
+                    part.clone(),
+                    "sweep",
+                    mesh,
+                    None,
+                    &affine,
+                    &path,
+                )?;
+                if let Some(spacing_expr) = support_spacing {
+                    let spacing =
+                        spacing_expr.resolve(params, &format!("{path}.support_spacing"))?;
+                    // Support stations by travelled arc length
+                    // (SAI-165): stable ids owned by the rail
+                    // part, moved by the same placement affine
+                    // as the mesh. The end remainder stays
+                    // available from `support_layout` itself.
+                    let layout = support_layout(&sweep.path, spacing).map_err(|error| {
+                        let datum = if error.path.as_deref() == Some("spacing") {
+                            format!("{path}.support_spacing")
+                        } else {
+                            format!("{path}.template.path")
+                        };
+                        ProceduralError {
+                            code: error.code,
+                            message: error.message,
+                            path: Some(datum),
+                        }
+                    })?;
+                    for station in &layout.supports {
+                        if state.anchors.len() >= MAX_RESOLVED_ANCHORS {
+                            return Err(ProceduralError::at(
+                                ANCHOR_LIMIT_EXCEEDED,
+                                format!("resolution exceeds {MAX_RESOLVED_ANCHORS} anchors"),
+                                &path,
+                            ));
+                        }
+                        let name = format!("support_{}", station.index);
+                        let id = qualify(segments, &name);
+                        if !state.seen_anchors.insert(id.clone()) {
+                            return Err(invalid(
+                                format!(
+                                    "support anchor `{name}` is emitted twice (a declared anchor may already use the name)"
+                                ),
+                                &path,
+                            ));
+                        }
+                        let local_point = Vec3::new(
+                            station.position[0].0,
+                            station.position[1].0,
+                            station.position[2].0,
+                        );
+                        let position = affine.apply_point(local_point);
+                        state.anchors.push(ResolvedAnchor {
+                            id,
+                            name,
+                            part_id: Some(part_id.clone()),
+                            position: [Meter(position.x), Meter(position.y), Meter(position.z)],
+                        });
+                    }
+                }
             }
             RecipeOp::Repeat {
                 part,

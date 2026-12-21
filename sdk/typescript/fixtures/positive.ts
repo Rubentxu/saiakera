@@ -8,16 +8,23 @@ import {
   DescribeCard,
   Degree,
   EffectiveRevision,
+  Meter,
   MontageFrame,
   Radian,
   SaiakeraClient,
+  SceneRoot,
   Seed,
   baseRevision,
+  circle,
+  createScene,
   degrees,
   effectiveRevision,
   filmId,
+  geometry,
   localFrame,
+  meters,
   montageFrame,
+  point,
   radians,
   seedFromWire,
   shotId,
@@ -96,6 +103,27 @@ async function authoring(descriptor: DescribeCard): Promise<AuthoringPlan> {
   return builder.plan();
 }
 
+// Sweep planning (SAI-165): the chained construction
+// typechecks end to end — meters are branded, supports
+// derive a new rail, and scene.add publishes a root.
+function railPlan(): SceneRoot {
+  const path = [
+    point(meters(0), meters(1), meters(0)),
+    point(meters(2), meters(1), meters(0)),
+    point(meters(2), meters(1), meters(2)),
+  ];
+  const rail = geometry
+    .sweep({ profile: circle(meters(0.04)), path })
+    .supports({ every: meters(1.5) });
+  const radius: Meter = rail.profile.radius;
+  void radius;
+  const root = createScene("perimeter").add(rail).root;
+  void root.rails[0]?.supportIds;
+  void rail.toRecipeDocument();
+  return root;
+}
+
+void railPlan;
 void authoring;
 void readRange;
 void cameraAngles;

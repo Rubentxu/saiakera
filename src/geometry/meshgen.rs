@@ -1044,6 +1044,613 @@ pub fn extrude_profile(extrude: &ExtrudeProfile, budget: &Budget) -> Result<Mesh
     extrude_profile_with_context(extrude, budget, &OperationContext::unlimited())
 }
 
+// ---------------------------------------------------------------------
+// Path sweep (SAI-165): a convex profile carried along a polyline
+// path — the curved sibling of the straight extrusion above.
+// ---------------------------------------------------------------------
+
+/// Turn limit of one sweep path vertex, as the dot product of
+/// the incoming and outgoing unit tangents: consecutive
+/// tangents with `dot <= CUSP_DOT_LIMIT` (a turn of about
+/// 178 degrees or more) form an unsupported cusp, where the
+/// bisector ring tangent would collapse. Wider bends, any
+/// inflection and near-vertical tangents are supported.
+const CUSP_DOT_LIMIT: f64 = -0.999;
+
+/// A profile swept along a polyline path (SAI-165): the curved
+/// generalization of [`ExtrudeProfile`], for a rail that follows
+/// a bend instead of a straight axis.
+///
+/// The profile is a counter-clockwise (seen from the path's
+/// forward side) convex polygon in meters, in the frame plane
+/// spanned by the ring normal `u` and binormal `v`. The path is
+/// a polyline in meters; one ring is emitted per path point,
+/// framed by parallel transport (see the module docs of the
+/// sweep builder), so uneven resampling of the same polyline
+/// keeps the same cross-section orientation and a bend never
+/// flips the frame. `cap_ends` is the explicit end semantics
+/// of the open rail: `true` (the default) closes both ends
+/// with flat centroid fans perpendicular to the end tangents;
+/// `false` leaves the tube open at both ends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SweepProfile {
+    /// Profile points `[u, v]` in meters, in declared order:
+    /// counter-clockwise in the frame plane and convex
+    /// (collinear consecutive points allowed; coincident ones
+    /// are not). [`circle_profile`] builds the round case.
+    pub profile: Vec<[Meter; 2]>,
+    /// Path points `[x, y, z]` in meters, in travelled order:
+    /// at least two finite points, no zero-length segment, no
+    /// cusp (see [`SweepProfile::validate`]).
+    pub path: Vec<[Meter; 3]>,
+    /// Whether both rail ends are capped flat. Defaults to
+    /// `true`: an open rail has explicit cap semantics, never
+    /// an accidental hole.
+    #[serde(default = "default_cap_ends")]
+    pub cap_ends: bool,
+}
+
+fn default_cap_ends() -> bool {
+    true
+}
+
+/// Segment lengths of a sweep path in `f64`, locating the
+/// first defect: the point count, a non-finite component, or
+/// the zero-length segment starting at `path[i]`.
+fn sweep_segment_lengths(path: &[[Meter; 3]]) -> Result<Vec<f64>, GeometryError> {
+    let n = path.len();
+    if !(2..=super::MAX_PATH_POINTS).contains(&n) {
+        return Err(GeometryError::at(
+            INVALID_DIMENSION,
+            format!(
+                "the sweep path needs between 2 and {} points",
+                super::MAX_PATH_POINTS
+            ),
+            "path",
+        ));
+    }
+    let mut lengths = Vec::with_capacity(n - 1);
+    for i in 0..n {
+        for (k, component) in path[i].iter().enumerate() {
+            if !component.0.is_finite() {
+                return Err(GeometryError::at(
+                    INVALID_DIMENSION,
+                    format!("path point {i} component {k} must be finite, in meters"),
+                    format!("path[{i}][{k}]"),
+                ));
+            }
+        }
+        if i + 1 < n {
+            let dx = f64::from(path[i + 1][0].0) - f64::from(path[i][0].0);
+            let dy = f64::from(path[i + 1][1].0) - f64::from(path[i][1].0);
+            let dz = f64::from(path[i + 1][2].0) - f64::from(path[i][2].0);
+            let length = dx.hypot(dy).hypot(dz);
+            if !length.is_finite() || length == 0.0 {
+                return Err(GeometryError::at(
+                    DEGENERATE_GEOMETRY,
+                    format!(
+                        "path segment {i} (path[{i}] -> path[{}]) has zero length; \
+                         remove the duplicated point or move it",
+                        i + 1
+                    ),
+                    format!("path[{i}]"),
+                ));
+            }
+            lengths.push(length);
+        }
+    }
+    Ok(lengths)
+}
+
+/// Validates one sweep profile (the extrude rules in the frame
+/// plane): bounded count, finite points, no coincident
+/// neighbours, positive (counter-clockwise) area and convexity,
+/// in `f64` so large coordinates cannot overflow the tests.
+fn validate_sweep_profile(profile: &[[Meter; 2]]) -> Result<(), GeometryError> {
+    let n = profile.len();
+    if !(3..=super::MAX_PROFILE_POINTS).contains(&n) {
+        return Err(GeometryError::at(
+            INVALID_PROFILE,
+            format!(
+                "the sweep profile needs between 3 and {} points",
+                super::MAX_PROFILE_POINTS
+            ),
+            "profile",
+        ));
+    }
+    let mut points: Vec<(f64, f64)> = Vec::with_capacity(n);
+    for (i, point) in profile.iter().enumerate() {
+        if !point[0].0.is_finite() || !point[1].0.is_finite() {
+            return Err(GeometryError::at(
+                INVALID_PROFILE,
+                format!("sweep profile point {i} must be finite, in meters"),
+                format!("profile[{i}]"),
+            ));
+        }
+        points.push((f64::from(point[0].0), f64::from(point[1].0)));
+    }
+    let mut area2 = 0.0f64;
+    for i in 0..n {
+        let (x0, y0) = points[i];
+        let (x1, y1) = points[(i + 1) % n];
+        if x0 == x1 && y0 == y1 {
+            return Err(GeometryError::at(
+                INVALID_PROFILE,
+                format!("sweep profile points {i} and {} coincide", (i + 1) % n),
+                format!("profile[{i}]"),
+            ));
+        }
+        area2 += x0 * y1 - x1 * y0;
+    }
+    if !area2.is_finite() || area2 == 0.0 {
+        return Err(GeometryError::at(
+            INVALID_PROFILE,
+            "the sweep profile has zero area",
+            "profile",
+        ));
+    }
+    if area2 < 0.0 {
+        return Err(GeometryError::at(
+            INVALID_PROFILE,
+            "the sweep profile must be counter-clockwise in the (u, v) frame plane (positive shoelace area)",
+            "profile",
+        ));
+    }
+    for i in 0..n {
+        let (x0, y0) = points[i];
+        let (x1, y1) = points[(i + 1) % n];
+        let (x2, y2) = points[(i + 2) % n];
+        let cross = (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1);
+        if !cross.is_finite() || cross < 0.0 {
+            return Err(GeometryError::at(
+                INVALID_PROFILE,
+                format!("the sweep profile is not convex at point {}", (i + 1) % n),
+                format!("profile[{}]", (i + 1) % n),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Unit tangent of path segment `i` in `f64` (the segment is
+/// known non-zero once [`sweep_segment_lengths`] passed).
+fn sweep_segment_tangent(path: &[[Meter; 3]], lengths: &[f64], i: usize) -> (f64, f64, f64) {
+    let dx = f64::from(path[i + 1][0].0) - f64::from(path[i][0].0);
+    let dy = f64::from(path[i + 1][1].0) - f64::from(path[i][1].0);
+    let dz = f64::from(path[i + 1][2].0) - f64::from(path[i][2].0);
+    (dx / lengths[i], dy / lengths[i], dz / lengths[i])
+}
+
+impl SweepProfile {
+    /// Validates the profile polygon and the path: bounded
+    /// counts, finite points, a counter-clockwise convex
+    /// profile, no zero-length path segment (located at its
+    /// start point) and no cusp — a vertex where the path
+    /// turns back on itself (tangent dot at most
+    /// [`CUSP_DOT_LIMIT`]) is an explicit error, never a
+    /// collapsed ring.
+    pub fn validate(&self) -> Result<(), GeometryError> {
+        validate_sweep_profile(&self.profile)?;
+        let lengths = sweep_segment_lengths(&self.path)?;
+        for vertex in 1..self.path.len() - 1 {
+            let incoming = sweep_segment_tangent(&self.path, &lengths, vertex - 1);
+            let outgoing = sweep_segment_tangent(&self.path, &lengths, vertex);
+            let dot = incoming.0 * outgoing.0 + incoming.1 * outgoing.1 + incoming.2 * outgoing.2;
+            if !dot.is_finite() || dot <= CUSP_DOT_LIMIT {
+                let degrees = if dot.is_finite() {
+                    dot.clamp(-1.0, 1.0).acos().to_degrees()
+                } else {
+                    f64::NAN
+                };
+                return Err(GeometryError::at(
+                    DEGENERATE_GEOMETRY,
+                    format!(
+                        "the sweep path cusps at path[{vertex}]: it turns {degrees:.1} degrees \
+                         (tangent dot {dot:.6}), past the supported limit; round the bend \
+                         with an intermediate point"
+                    ),
+                    format!("path[{vertex}]"),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Regular `segments`-gon of `radius` meters in the frame
+/// plane (SAI-165): point `j` sits at angle `2 pi j / segments`
+/// (counter-clockwise from the `u` axis), so the result passes
+/// [`SweepProfile::validate`] as a rail profile — the round
+/// case behind `circle(meters(r))` in the SDK.
+pub fn circle_profile(radius: Meter, segments: u32) -> Result<Vec<[Meter; 2]>, GeometryError> {
+    if !(radius.0.is_finite() && radius.0 > 0.0) {
+        return Err(GeometryError::at(
+            INVALID_DIMENSION,
+            "radius must be finite and positive, in meters",
+            "radius",
+        ));
+    }
+    if !(super::MIN_SEGMENTS..=super::MAX_SEGMENTS).contains(&segments) {
+        return Err(GeometryError::at(
+            super::INVALID_TESSELLATION,
+            format!(
+                "segments must be between {} and {}",
+                super::MIN_SEGMENTS,
+                super::MAX_SEGMENTS
+            ),
+            "segments",
+        ));
+    }
+    let mut profile = Vec::with_capacity(segments as usize);
+    for j in 0..segments {
+        let theta = TAU * j as f32 / segments as f32;
+        let (sin, cos) = theta.sin_cos();
+        profile.push([Meter(radius.0 * cos), Meter(radius.0 * sin)]);
+    }
+    Ok(profile)
+}
+
+/// One support station of a sweep layout (SAI-165): its index,
+/// travelled arc distance in meters, interpolated position on
+/// the path in meters and the unit tangent of the travelled
+/// segment (the outgoing segment when the station lands
+/// exactly on a path vertex other than the last).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SupportStation {
+    /// Station index along the path (0-based).
+    pub index: u32,
+    /// Travelled distance from the path start, in meters.
+    pub arc: Meter,
+    /// Position on the path, in meters.
+    pub position: [Meter; 3],
+    /// Unit tangent of the travelled segment at the station.
+    pub tangent: [f32; 3],
+}
+
+/// A support layout along one sweep path (SAI-165): stations at
+/// travelled arcs `0, spacing, 2·spacing, …` up to the path
+/// length, plus the exposed end remainder — the distance from
+/// the last station to the path end, in `[0, spacing)`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SupportLayout {
+    /// Support stations in travelled order.
+    pub supports: Vec<SupportStation>,
+    /// Total travelled path length in meters.
+    pub total_length: Meter,
+    /// Distance from the last support to the path end, meters.
+    pub end_remainder: Meter,
+}
+
+/// Places supports by travelled distance along `path` at
+/// `spacing` meters (SAI-165). The rule depends only on arc
+/// length, never on how the path points are distributed:
+/// resampling an equivalent path (extra or unevenly spaced
+/// points on the same polyline) preserves every intended
+/// support position within [`super::SUPPORT_SPACING_TOLERANCE_M`]
+/// meters (arc arithmetic runs in `f64` over the declared
+/// points). A spacing that would need more than
+/// [`super::MAX_SUPPORTS`] stations is rejected before any
+/// station is built, as is a zero-length path segment
+/// (located at its start point).
+pub fn support_layout(path: &[[Meter; 3]], spacing: Meter) -> Result<SupportLayout, GeometryError> {
+    if !(spacing.0.is_finite() && spacing.0 > 0.0) {
+        return Err(GeometryError::at(
+            INVALID_DIMENSION,
+            "spacing must be finite and positive, in meters",
+            "spacing",
+        ));
+    }
+    let lengths = sweep_segment_lengths(path)?;
+    let mut cumulative: Vec<f64> = Vec::with_capacity(lengths.len() + 1);
+    cumulative.push(0.0);
+    for length in &lengths {
+        cumulative.push(cumulative.last().unwrap() + length);
+    }
+    let total = *cumulative.last().unwrap();
+    let step = f64::from(spacing.0);
+    let ratio = total / step;
+    if !ratio.is_finite() || ratio >= super::MAX_SUPPORTS as f64 {
+        return Err(GeometryError::at(
+            INVALID_DIMENSION,
+            format!(
+                "spacing {step} m over a {total:.6} m path needs more than {} supports; \
+                 widen the spacing",
+                super::MAX_SUPPORTS
+            ),
+            "spacing",
+        ));
+    }
+    let last_index = ratio.floor() as u64;
+    let mut supports = Vec::with_capacity((last_index + 1) as usize);
+    let mut segment = 0usize;
+    for index in 0..=last_index {
+        let arc = ((index as f64) * step).min(total);
+        while segment + 1 < lengths.len() && arc > cumulative[segment + 1] {
+            segment += 1;
+        }
+        let t = ((arc - cumulative[segment]) / lengths[segment]).clamp(0.0, 1.0);
+        let lerp = |k: usize| {
+            f64::from(path[segment][k].0)
+                + t * (f64::from(path[segment + 1][k].0) - f64::from(path[segment][k].0))
+        };
+        let tangent = sweep_segment_tangent(path, &lengths, segment);
+        supports.push(SupportStation {
+            index: u32::try_from(index).unwrap_or(u32::MAX),
+            arc: Meter(arc as f32),
+            position: [
+                Meter(lerp(0) as f32),
+                Meter(lerp(1) as f32),
+                Meter(lerp(2) as f32),
+            ],
+            tangent: [tangent.0 as f32, tangent.1 as f32, tangent.2 as f32],
+        });
+    }
+    let last_arc = (last_index as f64) * step;
+    Ok(SupportLayout {
+        supports,
+        total_length: Meter(total as f32),
+        end_remainder: Meter((total - last_arc.min(total)) as f32),
+    })
+}
+
+/// Rotates `v` by the minimal arc from `from` to `to` (unit
+/// vectors, never opposed — the cusp rule excludes that),
+/// Rodrigues' formula about `from × to`.
+fn sweep_rotate_arc(v: Vec3, from: Vec3, to: Vec3) -> Vec3 {
+    let axis = from.cross(to);
+    let sine = axis.length();
+    if sine < 1e-8 {
+        return v;
+    }
+    let k = axis / sine;
+    let cosine = from.dot(to).clamp(-1.0, 1.0);
+    let theta = cosine.acos();
+    let (sin, cos) = theta.sin_cos();
+    v * cos + k.cross(v) * sin + k * (k.dot(v) * (1.0 - cos))
+}
+
+/// One ring frame of a sweep: path centre, ring tangent (the
+/// segment tangent at the ends, the bisector tangent at inner
+/// vertices), and the parallel-transported normal/binormal
+/// pair spanning the profile plane.
+struct SweepFrame {
+    center: Vec3,
+    tangent: Vec3,
+    normal: Vec3,
+    binormal: Vec3,
+}
+
+/// Parallel-transport frames along the path (SAI-165). The
+/// first normal is the world axis least aligned with the
+/// first tangent (ties X, then Y, then Z — the rod rule)
+/// projected into the ring plane, so a near-vertical start
+/// tangent frames as deterministically as any other. Each
+/// next normal is the previous one rotated by the minimal arc
+/// between consecutive ring tangents (rotation-minimizing:
+/// no twist is invented along straight runs, and an
+/// inflection flips nothing because the tangent itself never
+/// jumps). Extra collinear points on a segment therefore
+/// reproduce its orientation exactly.
+fn sweep_frames(path: &[[Meter; 3]], lengths: &[f64]) -> Vec<SweepFrame> {
+    let segment_tangents: Vec<Vec3> = (0..lengths.len())
+        .map(|i| {
+            let t = sweep_segment_tangent(path, lengths, i);
+            vec3(t.0 as f32, t.1 as f32, t.2 as f32).normalize_or_zero()
+        })
+        .collect();
+    let ring_tangent = |vertex: usize| -> Vec3 {
+        if vertex == 0 {
+            segment_tangents[0]
+        } else if vertex + 1 == segment_tangents.len() + 1 {
+            *segment_tangents.last().unwrap()
+        } else {
+            (segment_tangents[vertex - 1] + segment_tangents[vertex]).normalize_or_zero()
+        }
+    };
+    let mut frames: Vec<SweepFrame> = Vec::with_capacity(path.len());
+    let mut normal = Vec3::ZERO;
+    for (vertex, point) in path.iter().enumerate() {
+        let tangent = ring_tangent(vertex);
+        if vertex == 0 {
+            let mut helper = Vec3::X;
+            let mut best = tangent.x.abs();
+            for candidate in [Vec3::Y, Vec3::Z] {
+                let alignment = tangent.dot(candidate).abs();
+                if alignment < best {
+                    best = alignment;
+                    helper = candidate;
+                }
+            }
+            normal = (helper - tangent * helper.dot(tangent)).normalize_or_zero();
+        } else {
+            let previous = ring_tangent(vertex - 1);
+            let rotated = sweep_rotate_arc(normal, previous, tangent);
+            let projected = rotated - tangent * rotated.dot(tangent);
+            normal = if projected.length_squared() > 1e-12 {
+                projected.normalize_or_zero()
+            } else {
+                // Unreachable for a validated path (the rotated
+                // normal stays perpendicular to the ring
+                // tangent); keep the previous normal rather
+                // than emit a zero frame.
+                normal
+            };
+        }
+        frames.push(SweepFrame {
+            center: vec3(point[0].0, point[1].0, point[2].0),
+            tangent,
+            normal,
+            binormal: tangent.cross(normal),
+        });
+    }
+    frames
+}
+
+/// Analytic `(vertices, triangles)` of a sweep (saturating):
+/// one profile ring per path point, plus per flat end cap a
+/// duplicated rim and its centroid.
+fn sweep_estimate(rings: usize, profile_points: usize, cap_ends: bool) -> (u32, u32) {
+    let sat = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
+    let (r, p) = (rings as u64, profile_points as u64);
+    let caps = if cap_ends { 2 } else { 0 };
+    (sat(r * p + caps * (p + 1)), sat((r - 1) * p * 2 + caps * p))
+}
+
+/// Builds the sweep mesh of a validated descriptor. Bands run
+/// `(ring_j, ring_{j+1}, next_j)` / `(ring_{j+1}, next_{j+1},
+/// next_j)` — outward for the counter-clockwise profile in
+/// the right-handed `(normal, binormal, tangent)` frame; end
+/// caps are centroid fans facing outward along the end
+/// tangents (valid because the profile is convex).
+fn build_sweep(
+    sweep: &SweepProfile,
+    verts: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) -> Result<(), GeometryError> {
+    let lengths = sweep_segment_lengths(&sweep.path)?;
+    let frames = sweep_frames(&sweep.path, &lengths);
+    let points: Vec<(f32, f32)> = sweep.profile.iter().map(|p| (p[0].0, p[1].0)).collect();
+    let count = points.len();
+    // Profile-plane vertex normals: average of the adjacent
+    // edge outward normals `(dv, -du)`, like the revolution.
+    let edge_normal = |i: usize| -> (f32, f32) {
+        let (u0, v0) = points[i];
+        let (u1, v1) = points[(i + 1) % count];
+        let len = (v1 - v0).hypot(u1 - u0);
+        if len > 0.0 {
+            ((v1 - v0) / len, -(u1 - u0) / len)
+        } else {
+            (0.0, 0.0)
+        }
+    };
+    let (mut cu, mut cv) = (0.0f32, 0.0f32);
+    for &(u, v) in &points {
+        cu += u;
+        cv += v;
+    }
+    cu /= count as f32;
+    cv /= count as f32;
+    let profile_normals: Vec<(f32, f32)> = (0..count)
+        .map(|i| {
+            let prev = edge_normal((i + count - 1) % count);
+            let next = edge_normal(i);
+            let (nu, nv) = (prev.0 + next.0, prev.1 + next.1);
+            let len = nu.hypot(nv);
+            if len > 0.0 {
+                (nu / len, nv / len)
+            } else if next != (0.0, 0.0) {
+                next
+            } else {
+                let (du, dv) = (points[i].0 - cu, points[i].1 - cv);
+                let radial = du.hypot(dv);
+                if radial > 0.0 {
+                    (du / radial, dv / radial)
+                } else {
+                    (1.0, 0.0)
+                }
+            }
+        })
+        .collect();
+    let mut starts: Vec<u32> = Vec::with_capacity(frames.len());
+    for frame in &frames {
+        starts.push(idx(verts.len()));
+        for (j, &(u, v)) in points.iter().enumerate() {
+            let (nu, nv) = profile_normals[j];
+            push(
+                verts,
+                frame.center + frame.normal * u + frame.binormal * v,
+                frame.normal * nu + frame.binormal * nv,
+            );
+        }
+    }
+    for band in 0..starts.len() - 1 {
+        let (ua, la) = (starts[band], starts[band + 1]);
+        for j in 0..count {
+            let j1 = idx((j + 1) % count);
+            let jj = idx(j);
+            let (a, b, c, d) = (ua + jj, ua + j1, la + j1, la + jj);
+            tri(indices, a, b, d);
+            tri(indices, b, c, d);
+        }
+    }
+    if sweep.cap_ends {
+        // Start cap faces against the first tangent.
+        let first = &frames[0];
+        let center = verts.len();
+        push(
+            verts,
+            first.center + first.normal * cu + first.binormal * cv,
+            -first.tangent,
+        );
+        let rim = verts.len();
+        for &(u, v) in &points {
+            push(
+                verts,
+                first.center + first.normal * u + first.binormal * v,
+                -first.tangent,
+            );
+        }
+        for j in 0..count {
+            let j1 = idx((j + 1) % count);
+            tri(indices, idx(center), rim as u32 + j1, rim as u32 + idx(j));
+        }
+        // End cap faces along the last tangent.
+        let last = frames.last().unwrap();
+        let center = verts.len();
+        push(
+            verts,
+            last.center + last.normal * cu + last.binormal * cv,
+            last.tangent,
+        );
+        let rim = verts.len();
+        for &(u, v) in &points {
+            push(
+                verts,
+                last.center + last.normal * u + last.binormal * v,
+                last.tangent,
+            );
+        }
+        for j in 0..count {
+            let j1 = idx((j + 1) % count);
+            tri(indices, idx(center), rim as u32 + idx(j), rim as u32 + j1);
+        }
+    }
+    Ok(())
+}
+
+/// Generates the sweep mesh under `budget` and `ctx` (one
+/// charge, checked before building — a cancelled or
+/// over-budget sweep publishes nothing).
+pub fn sweep_profile_with_context(
+    sweep: &SweepProfile,
+    budget: &Budget,
+    ctx: &OperationContext,
+) -> Result<Mesh, GeometryError> {
+    sweep.validate()?;
+    let (vertices, triangles) =
+        sweep_estimate(sweep.path.len(), sweep.profile.len(), sweep.cap_ends);
+    budget.check_estimate(vertices, triangles)?;
+    ctx.charge(1)?;
+    let mut verts: Vec<Vertex> = Vec::with_capacity(vertices as usize);
+    let mut indices: Vec<u32> = Vec::with_capacity(triangles as usize * 3);
+    build_sweep(sweep, &mut verts, &mut indices)?;
+    let bytes = serde_json::to_vec(sweep).expect("sweep serialization is infallible");
+    let mesh = Mesh {
+        id: content_id(&bytes),
+        source: "sweep",
+        vertices: verts,
+        indices,
+    };
+    mesh.validate(budget)?;
+    Ok(mesh)
+}
+
+/// Generates the sweep mesh under `budget`, unlimited context.
+pub fn sweep_profile(sweep: &SweepProfile, budget: &Budget) -> Result<Mesh, GeometryError> {
+    sweep_profile_with_context(sweep, budget, &OperationContext::unlimited())
+}
+
 /// Repeats a descriptor's mesh along a regular step: copy `i`
 /// (0-based) is translated by `step * i` (meters), with a
 /// deterministic id from the base id, the copy index and the step

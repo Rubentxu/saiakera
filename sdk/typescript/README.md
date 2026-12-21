@@ -265,6 +265,28 @@ bounds and the sampling itself stay Rust's, reported with
 their stable codes when the document is read. Runnable
 offline example: `node examples/camera.mjs`.
 
+### Curved rails (`geometry.sweep`, `supports`, `scene.add`)
+
+A handrail that follows a bend starts here (SAI-165, Orbe
+v2.1): `geometry.sweep({ profile: circle(meters(0.04)), path })`
+plans a bounded profile sweep along a meter path, and
+`.supports({ every: meters(1.5) })` derives a NEW rail
+carrying supports at travelled arcs 0, 1.5, 3.0, … — the
+unsupplemented rail is preserved untouched. `createScene("perimeter").add(rail)`
+publishes an immutable root holding the one rail and its
+support ids (`rail/support_0`, …); the source scene is
+preserved too. Stations depend only on travelled arc
+length, so resampling an equivalent path keeps them, and
+the end remainder (last support to path end) is exposed on
+the rail. Planning rejects non-finite points, a zero-length
+segment (located at `path[i]`) and non-positive pitches
+before any evaluation; `rail.toRecipeDocument()` compiles
+to the exact procedural document Rust resolves — where
+parallel-transport framing (no flips at bends,
+inflections or vertical tangents), flat end caps, cusps
+and budgets are enforced authoritatively and the mesh is
+built. Runnable example: `node examples/rail.mjs`.
+
 ## Seeds
 
 Rust seeds are `u64`; a JavaScript number rounds everything

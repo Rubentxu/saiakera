@@ -1961,3 +1961,159 @@ test("authored orbit and fixed cameras compile to shot bodies (SAI-149)", () => 
     planError(/fixed field "target" must be a point of three finite numbers/),
   );
 });
+
+// SAI-165: bounded path sweep planning. Pure planning tests
+// (no binary): the chained construction, arc-length support
+// stations, immutability of the unsupplemented rail and of
+// the source scene, and located planning rejections. Expected
+// stations are hand-derived from the bend path (2 m + 2 m).
+test("SAI-165 sweep chain plans supports by arc length immutably (AC4)", () => {
+  const { circle, createScene, geometry, meters, point } = sdk;
+  const path = [
+    point(meters(0), meters(1), meters(0)),
+    point(meters(2), meters(1), meters(0)),
+    point(meters(2), meters(1), meters(2)),
+  ];
+  const rail = geometry.sweep({ profile: circle(meters(0.04)), path });
+  assert.equal(rail.id, "rail");
+  assert.equal(rail.supportSpacing, null);
+  assert.deepEqual(rail.supportIds, []);
+  assert.equal(rail.endRemainder, null);
+  assert.equal(rail.totalLength, 4);
+
+  const supported = rail.supports({ every: meters(1.5) });
+  // The unsupplemented rail remains unchanged (AC4).
+  assert.equal(rail.supportSpacing, null);
+  assert.deepEqual(rail.supportsList, []);
+  assert.equal(rail.endRemainder, null);
+
+  assert.equal(supported.supportSpacing, 1.5);
+  assert.deepEqual(supported.supportIds, [
+    "rail/support_0",
+    "rail/support_1",
+    "rail/support_2",
+  ]);
+  assert.deepEqual(
+    supported.supportsList.map((s) => s.arc),
+    [0, 1.5, 3],
+  );
+  assert.deepEqual(
+    supported.supportsList.map((s) => [...s.position]),
+    [
+      [0, 1, 0],
+      [1.5, 1, 0],
+      [2, 1, 1],
+    ],
+  );
+  assert.equal(supported.endRemainder, 1);
+  assert.ok(Object.isFrozen(supported.path));
+  assert.ok(Object.isFrozen(supported.supportsList));
+
+  // On the named perimeter the new root contains one rail and
+  // its support IDs; the source scene remains unchanged (AC4).
+  const scene = createScene("perimeter");
+  const root = scene.add(supported).root;
+  assert.equal(scene.root.rails.length, 0);
+  assert.equal(root.name, "perimeter");
+  assert.equal(root.rails.length, 1);
+  assert.equal(root.rails[0].id, "rail");
+  assert.deepEqual(root.rails[0].supportIds, supported.supportIds);
+  assert.equal(root.rails[0].supports.length, 3);
+  assert.throws(() => scene.add(supported).add(supported), /already carries/);
+});
+
+test("SAI-165 sweep planning locates defects and copies its inputs (AC2/AC3 planning half)", () => {
+  const { circle, geometry, meters, point } = sdk;
+  const profile = circle(meters(0.04));
+
+  // Zero-length segment located at its start point.
+  assert.throws(
+    () =>
+      geometry.sweep({
+        profile,
+        path: [
+          point(meters(0), meters(0), meters(0)),
+          point(meters(1), meters(0), meters(0)),
+          point(meters(1), meters(0), meters(0)),
+        ],
+      }),
+    /path segment 1 \(path\[1\] -> path\[2\]\) has zero length/,
+  );
+  // Pitch and radius domain rules fail before evaluation.
+  const straight = geometry.sweep({
+    profile,
+    path: [point(meters(0), meters(0), meters(0)), point(meters(4), meters(0), meters(0))],
+  });
+  assert.throws(() => straight.supports({ every: meters(0) }), /spacing must be finite and positive/);
+  assert.throws(() => circle(meters(0)), /radius must be finite and positive/);
+  assert.throws(() => meters(Number.POSITIVE_INFINITY), /finite/);
+  assert.throws(() => straight.supports({ every: meters(0.001) }), /more than 1024 supports/);
+
+  // Caller mutation after planning cannot reach the rail.
+  const mutablePath = [
+    point(meters(0), meters(0), meters(0)),
+    point(meters(1), meters(0), meters(0)),
+  ];
+  const planned = geometry.sweep({ profile, path: mutablePath });
+  mutablePath[0] = point(meters(9), meters(9), meters(9));
+  assert.deepEqual([...planned.path[0]], [0, 0, 0]);
+
+  // Resampling an equivalent path preserves the stations.
+  const uneven = geometry
+    .sweep({
+      profile,
+      path: [
+        point(meters(0), meters(0), meters(0)),
+        point(meters(0.7), meters(0), meters(0)),
+        point(meters(2), meters(0), meters(0)),
+        point(meters(2), meters(0), meters(1.3)),
+        point(meters(2), meters(0), meters(2)),
+      ],
+    })
+    .supports({ every: meters(1.5) });
+  const sparse = geometry
+    .sweep({
+      profile,
+      path: [
+        point(meters(0), meters(0), meters(0)),
+        point(meters(2), meters(0), meters(0)),
+        point(meters(2), meters(0), meters(2)),
+      ],
+    })
+    .supports({ every: meters(1.5) });
+  assert.deepEqual(uneven.supportIds, sparse.supportIds);
+  for (const [a, b] of uneven.supportsList.map((s, i) => [s, sparse.supportsList[i]])) {
+    assert.ok(Math.abs(a.arc - b.arc) < 1e-9, `arc ${a.arc} vs ${b.arc}`);
+    for (let k = 0; k < 3; k += 1) {
+      assert.ok(Math.abs(a.position[k] - b.position[k]) < 1e-9, `component ${k} drifted`);
+    }
+  }
+});
+
+test("SAI-165 rail compiles to the Rust sweep recipe document (AC4 wire)", () => {
+  const { circle, geometry, meters, point } = sdk;
+  const path = [
+    point(meters(0), meters(1), meters(0)),
+    point(meters(2), meters(1), meters(0)),
+    point(meters(2), meters(1), meters(2)),
+  ];
+  const profile = circle(meters(0.04));
+  const plain = geometry.sweep({ profile, path }).toRecipeDocument();
+  const plainOp = plain.parts[0].sweep;
+  assert.equal(plainOp.part, "rail");
+  assert.equal(plainOp.template.cap_ends, true);
+  assert.equal(plainOp.template.profile.length, 16);
+  assert.deepEqual(plainOp.template.path[1], [
+    { literal: 2 },
+    { literal: 1 },
+    { literal: 0 },
+  ]);
+  assert.ok(!("support_spacing" in plainOp), "unsupplemented rail carries no pitch");
+
+  const supported = geometry
+    .sweep({ profile, path })
+    .supports({ every: meters(1.5) })
+    .toRecipeDocument();
+  assert.deepEqual(supported.parts[0].sweep.support_spacing, { literal: 1.5 });
+  assert.ok(Object.isFrozen(supported));
+});

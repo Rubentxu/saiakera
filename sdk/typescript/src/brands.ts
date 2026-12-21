@@ -31,6 +31,30 @@ export type LocalFrame = number & { readonly [brand]: "LocalFrame" };
 /** Frame of the shared world clock. */
 export type WorldFrame = number & { readonly [brand]: "WorldFrame" };
 
+/** A length in meters (SAI-165 sweep profiles, paths and pitches). */
+export type Meter = number & { readonly [brand]: "Meter" };
+
+/**
+ * Build a length in meters. Checks only representability
+ * (finite); range rules (positive radius, pitch, segment
+ * counts) stay with the constructors that consume it and,
+ * authoritatively, with Rust.
+ */
+export function meters(value: number): Meter {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new SaiakeraError(
+      "invalid_length",
+      `a meter length must be a finite number, got ${String(value)}`,
+    );
+  }
+  return value as Meter;
+}
+
+/** The plain number on the wire. */
+export function meterValue(length: Meter): number {
+  return length;
+}
+
 /** Angle in degrees (the unit of `fov_deg` and camera fields). */
 export type Degree = number & { readonly [brand]: "Degree" };
 /** Angle in radians (the unit of `Radian` descriptor fields). */

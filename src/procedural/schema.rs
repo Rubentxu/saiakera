@@ -954,9 +954,74 @@ impl ExtrudeTemplate {
     }
 }
 
-/// One geometry source usable by mirror: a shape, rod or
-/// extrusion template without placement (placement belongs to
-/// the emitting operation).
+fn default_cap_ends_true() -> bool {
+    true
+}
+
+/// A path-sweep template (SAI-165
+/// [`crate::geometry::meshgen::SweepProfile`]) with expression
+/// fields: a convex profile carried along a polyline path
+/// with parallel-transport frames. SAI-069 validation judges
+/// the resolved profile and path (zero-length segments and
+/// cusps are located before any mesh is built).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SweepTemplate {
+    /// Profile points `[u, v]` in meters, in declared order:
+    /// counter-clockwise and convex in the frame plane.
+    pub profile: Vec<[LengthExpr; 2]>,
+    /// Path points `[x, y, z]` in meters, in travelled order.
+    pub path: Vec<[LengthExpr; 3]>,
+    /// Whether both rail ends are capped flat. Defaults to
+    /// `true` (explicit cap semantics for the open rail).
+    #[serde(default = "default_cap_ends_true")]
+    pub cap_ends: bool,
+}
+
+impl SweepTemplate {
+    /// Checks every parameter reference against the
+    /// declarations and the declared sizes against the
+    /// SAI-069/165 caps.
+    pub fn check_refs(
+        &self,
+        decls: &BTreeMap<String, &ParamDef>,
+        path: &str,
+    ) -> Result<(), ProceduralError> {
+        if self.profile.is_empty() || self.profile.len() > crate::geometry::MAX_PROFILE_POINTS {
+            return Err(invalid(
+                format!(
+                    "the profile declares {} points; the maximum is {}",
+                    self.profile.len(),
+                    crate::geometry::MAX_PROFILE_POINTS
+                ),
+                format!("{path}.profile"),
+            ));
+        }
+        if !(2..=crate::geometry::MAX_PATH_POINTS).contains(&self.path.len()) {
+            return Err(invalid(
+                format!(
+                    "the path declares {} points; between 2 and {} are accepted",
+                    self.path.len(),
+                    crate::geometry::MAX_PATH_POINTS
+                ),
+                format!("{path}.path"),
+            ));
+        }
+        for (i, point) in self.profile.iter().enumerate() {
+            for (k, component) in point.iter().enumerate() {
+                component.check_ref(decls, &format!("{path}.profile[{i}][{k}]"))?;
+            }
+        }
+        for (i, point) in self.path.iter().enumerate() {
+            check_length3(point, decls, &format!("{path}.path[{i}]"))?;
+        }
+        Ok(())
+    }
+}
+
+/// One geometry source usable by mirror: a shape, rod,
+/// extrusion or sweep template without placement (placement
+/// belongs to the emitting operation).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GeometryTemplate {
@@ -966,6 +1031,8 @@ pub enum GeometryTemplate {
     Rod(RodTemplate),
     /// An extrusion template.
     Extrude(ExtrudeTemplate),
+    /// A path-sweep template (SAI-165).
+    Sweep(SweepTemplate),
 }
 
 impl GeometryTemplate {
@@ -979,6 +1046,7 @@ impl GeometryTemplate {
             Self::Shape(template) => template.check_refs(decls, path),
             Self::Rod(template) => template.check_refs(decls, path),
             Self::Extrude(template) => template.check_refs(decls, path),
+            Self::Sweep(template) => template.check_refs(decls, path),
         }
     }
 }
@@ -1113,6 +1181,29 @@ pub enum RecipeOp {
         #[serde(default)]
         placement: PlacementSpec,
     },
+    /// One path-swept part (SAI-165): a profile carried along
+    /// a curved path, plus — when `support_spacing` is set —
+    /// one attachment anchor per support station, placed by
+    /// travelled arc length along the resolved path and owned
+    /// by this part (names `support_0`, `support_1`, … in
+    /// travelled order). Editing any path or spacing
+    /// parameter keeps every support id stable and moves the
+    /// station with the path. The end remainder (distance
+    /// from the last station to the path end) is exposed by
+    /// [`crate::geometry::meshgen::support_layout`].
+    Sweep {
+        /// Semantic part name within the recipe's actor.
+        part: String,
+        /// The sweep template of the part.
+        template: SweepTemplate,
+        /// Support pitch in meters; absent emits no supports.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        support_spacing: Option<LengthExpr>,
+        /// Placement in recipe space (applied to the mesh and
+        /// to the generated support anchors alike).
+        #[serde(default)]
+        placement: PlacementSpec,
+    },
     /// `count` translated copies of one shape, named
     /// `<part>-0` … `<part>-(count-1)` (the SAI-069 repeat).
     Repeat {
@@ -1171,6 +1262,7 @@ impl RecipeOp {
             Self::Shape { part, .. }
             | Self::Rod { part, .. }
             | Self::Extrude { part, .. }
+            | Self::Sweep { part, .. }
             | Self::Repeat { part, .. }
             | Self::Mirror { part, .. } => part,
             Self::Compose { as_name, .. } => as_name,
@@ -1223,6 +1315,18 @@ impl RecipeOp {
                     twist: twist.clone(),
                 };
                 extrude.check_refs(decls, path)?;
+                placement.check_refs(decls, &format!("{path}.placement"))
+            }
+            Self::Sweep {
+                template,
+                support_spacing,
+                placement,
+                ..
+            } => {
+                template.check_refs(decls, &format!("{path}.template"))?;
+                if let Some(spacing) = support_spacing {
+                    spacing.check_ref(decls, &format!("{path}.support_spacing"))?;
+                }
                 placement.check_refs(decls, &format!("{path}.placement"))
             }
             Self::Repeat {
