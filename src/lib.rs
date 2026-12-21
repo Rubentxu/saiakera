@@ -95,7 +95,10 @@
 //!   (box/sphere v1 plus capsule, cylinder, cone/frustum,
 //!   ellipsoid and bounded indexed mesh) with typed units and
 //!   deterministic bounded mesh generation, rod/extrusion and
-//!   repeat/mirror operations.
+//!   repeat/mirror operations. SAI-162 adds read-only
+//!   inspection ([`geometry::inspect`]): bounds, topology and
+//!   volume evidence for a declared closed solid or open
+//!   surface, with compact/full views and no mutation.
 //! - [`procedural`] (SAI-071): typed procedural recipes —
 //!   bounded declarative parameters resolving deterministically
 //!   to SAI-069 geometry plus SAI-070 parts and anchors, with

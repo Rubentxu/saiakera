@@ -58,9 +58,10 @@ pub use humanoid::{
     INVALID_PROPORTIONS, Palette, Proportions, generate, generate_proxy, standard_catalog,
 };
 pub use resolve::{
-    DEFAULT_MAX_RESOLUTION_CACHE_ENTRIES, DEFAULT_MAX_RESOLUTION_CACHE_RESIDENT_BYTES,
-    GENERATOR_VERSION, RecipeFingerprint, ResolutionCache, ResolutionCacheLimits, ResolvedAnchor,
-    ResolvedAsset, ResolvedPart, recipe_fingerprint, resolve, resolve_cached, resolve_with_context,
+    AssetInspection, DEFAULT_MAX_RESOLUTION_CACHE_ENTRIES,
+    DEFAULT_MAX_RESOLUTION_CACHE_RESIDENT_BYTES, GENERATOR_VERSION, RecipeFingerprint,
+    ResolutionCache, ResolutionCacheLimits, ResolvedAnchor, ResolvedAsset, ResolvedPart,
+    inspect_asset, recipe_fingerprint, resolve, resolve_cached, resolve_with_context,
     resolve_with_generator_version,
 };
 pub use schema::{

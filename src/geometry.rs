@@ -47,7 +47,16 @@
 //! with an unlimited context, like the rest of the library.
 //! There is no randomness anywhere in this module: generation is
 //! a pure function of the descriptor, so no seed field exists.
+//!
+//! SAI-162 adds [`inspect`]: read-only queries over a generated
+//! mesh (local/world bounds with units and part ID, topology for
+//! a declared closed solid or open surface, located findings
+//! with repair hints, and volume only when its preconditions
+//! hold). Inspection draws nothing, mutates nothing and emits
+//! no warning; it keeps the generation/validation contract
+//! above untouched.
 
+pub mod inspect;
 pub mod meshgen;
 
 use crate::operation::OperationError;

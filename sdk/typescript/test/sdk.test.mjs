@@ -732,3 +732,48 @@ test("real binary: descriptor -> direct -> submit reads the reference range (AC7
     [41, ...Array(13).fill(42), 43],
   );
 });
+
+test("inspect: explanation distinguishes measured, skipped and unsupported (SAI-162)", () => {
+  const broken = {
+    part_id: "crate",
+    mesh_id: "abc",
+    source: "box",
+    expectation: "closed_solid",
+    units: "m",
+    local_bounds: { min: [-1, -1, -1], max: [1, 1, 1], size: [2, 2, 2] },
+    local_bounds_coverage: { kind: "measured", reason: null },
+    world_bounds: { min: [-1, -1, -1], max: [1, 1, 1], size: [2, 2, 2] },
+    world_bounds_coverage: { kind: "measured", reason: null },
+    vertex_count: 24,
+    triangle_count: 11,
+    open_edges: 3,
+    non_manifold_edges: 0,
+    inconsistent_winding_edges: 0,
+    degenerate_triangles: 0,
+    connected_components: 1,
+    component_triangles: [11],
+    topology_coverage: { kind: "measured", reason: null },
+    volume_m3: null,
+    volume_unit: "m3",
+    volume_coverage: { kind: "skipped", reason: "volume_preconditions_failed:open_edges=3" },
+    admissible: false,
+    findings: [
+      {
+        code: "open_edge",
+        message: "3 open edge(s) in a declared closed solid",
+        repair_hint: "add the missing triangles along the example edge or declare an open surface",
+        example_edge: { a: [-1, -1, -1], b: [1, -1, -1], triangles: [10] },
+        triangle: null,
+      },
+    ],
+    example_open_edge: { a: [-1, -1, -1], b: [1, -1, -1], triangles: [10] },
+    detail_ref: "inspect:crate:abc",
+  };
+  const lines = sdk.explainPartInspection(broken);
+  const text = lines.join("\n");
+  assert.match(text, /NOT admissible/);
+  assert.match(text, /volume: unavailable \(skipped: volume_preconditions_failed:open_edges=3\)/);
+  assert.doesNotMatch(text, /volume: 0 /);
+  assert.match(text, /open_edge: .*repair: add the missing triangles/);
+  assert.match(text, /detail=inspect:crate:abc/);
+});

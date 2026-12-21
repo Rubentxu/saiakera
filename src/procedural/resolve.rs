@@ -22,6 +22,10 @@ use super::schema::{
     ParamValue, ParameterValues, PlacementSpec, ProceduralError, RecipeDef, RecipeOp, RodTemplate,
     ShapeTemplate, invalid, invalid_param,
 };
+use crate::geometry::inspect::{
+    Bounds, CompactPartInspection, Coverage, PairClearance, PartInspection, SurfaceExpectation,
+    clearance_between, inspect_part,
+};
 use crate::geometry::meshgen::{
     ExtrudeProfile, RodBetweenPoints, extrude_profile_with_context, generate_with_context, mirror,
     repeat_with_context, rod_between_points_with_context,
@@ -166,6 +170,92 @@ pub struct ResolvedAsset {
     pub anchors: Vec<ResolvedAnchor>,
     /// Direct dependency instantiations, sorted by namespace.
     pub dependencies: Vec<DependencyRecord>,
+}
+
+/// Read-only inspection of one resolved asset (SAI-162): the
+/// full per-part reports, the pairwise part clearances and the
+/// union world bounds of a [`ResolvedAsset`], under the asset's
+/// fingerprint so a consumer can tie evidence to the exact
+/// resolution it came from. Inspection borrows the asset and
+/// changes nothing in it (AC3).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AssetInspection {
+    /// Catalog id of the inspected recipe.
+    pub recipe_id: String,
+    /// Fingerprint of the inspected resolution.
+    pub fingerprint: RecipeFingerprint,
+    /// Generator version of the inspected resolution.
+    pub generator_version: u32,
+    /// Declared surface expectation every part was checked under.
+    pub expectation: SurfaceExpectation,
+    /// Unit of every bound in this report.
+    pub units: &'static str,
+    /// Full per-part reports, in the asset's part order.
+    pub parts: Vec<PartInspection>,
+    /// Pairwise part clearances, in part order (`i < j`).
+    pub clearances: Vec<PairClearance>,
+    /// Union of the measured part world bounds; `None` when no
+    /// part produced bounds.
+    pub world_bounds: Option<Bounds>,
+    /// Coverage of `world_bounds`.
+    pub world_coverage: Coverage,
+}
+impl AssetInspection {
+    /// Compact per-part views (no buffers, no located geometry),
+    /// each linking to its full report by `detail_ref` (AC4).
+    pub fn compact_parts(&self) -> Vec<CompactPartInspection> {
+        self.parts.iter().map(PartInspection::compact).collect()
+    }
+}
+
+/// Inspects every part of a resolved asset read-only: each part
+/// under its declared placement, judged against `expectation`
+/// (one expectation per asset inspection; inspect a cloth part
+/// by inspecting its asset as an open surface). Repeated and
+/// reordered calls return equal evidence and leave the asset —
+/// fingerprint, meshes and all — unchanged.
+pub fn inspect_asset(
+    asset: &ResolvedAsset,
+    expectation: SurfaceExpectation,
+    budget: &Budget,
+) -> Result<AssetInspection, ProceduralError> {
+    let mut parts: Vec<PartInspection> = Vec::with_capacity(asset.parts.len());
+    for part in &asset.parts {
+        parts.push(inspect_part(
+            &part.mesh,
+            &part.id,
+            part.placement_linear,
+            part.placement_translation,
+            expectation,
+            budget,
+        )?);
+    }
+    let mut clearances: Vec<PairClearance> = Vec::new();
+    for i in 0..parts.len() {
+        for j in (i + 1)..parts.len() {
+            clearances.push(clearance_between(&parts[i], &parts[j], None));
+        }
+    }
+    let world_bounds = parts
+        .iter()
+        .filter_map(|p| p.world_bounds)
+        .reduce(Bounds::union);
+    let world_coverage = if world_bounds.is_some() {
+        Coverage::measured()
+    } else {
+        Coverage::skipped("empty_asset")
+    };
+    Ok(AssetInspection {
+        recipe_id: asset.recipe_id.clone(),
+        fingerprint: asset.fingerprint.clone(),
+        generator_version: asset.generator_version,
+        expectation,
+        units: "m",
+        parts,
+        clearances,
+        world_bounds,
+        world_coverage,
+    })
 }
 
 fn qualify(segments: &[String], leaf: &str) -> String {

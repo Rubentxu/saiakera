@@ -23,6 +23,11 @@ export interface Limits {
   max_document_bytes: number;
   max_message_bytes: number;
   operation_budget_frames: number;
+  operation_parent_calls: number;
+  operation_parent_variants: number;
+  operation_parent_pixels: number;
+  operation_parent_result_bytes: number;
+  operation_parent_time_ms: number;
   clock_range_max_frames: number;
   cinematic_document_bytes: number;
   cinematic_max_placements: number;
@@ -36,6 +41,7 @@ export interface Limits {
   input_too_large_code: string;
   operation_cancelled_code: string;
   operation_budget_exceeded_code: string;
+  operation_deadline_exceeded_code: string;
   stale_context_code: string;
   ambiguous_reference_code: string;
   invalid_scope_code: string;
