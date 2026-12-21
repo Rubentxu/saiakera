@@ -429,6 +429,13 @@ export type BatchDescriptorView =
       };
     }
   | {
+      readonly revolution: {
+        /** Profile points `[radius, y]` in meters. */
+        readonly profile: readonly (readonly [number, number])[];
+        readonly segments: number;
+      };
+    }
+  | {
       readonly indexed_mesh: {
         readonly vertices: number;
         readonly indices: number;

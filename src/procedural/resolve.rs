@@ -609,6 +609,34 @@ impl ShapeTemplate {
                 rings: count(rings, "rings")?,
             },
             Self::IndexedMesh(data) => ShapeDescriptor::IndexedMesh(data.clone()),
+            Self::Revolution { profile, segments } => {
+                let mut points: Vec<[Meter; 2]> = Vec::with_capacity(profile.len());
+                for (i, point) in profile.iter().enumerate() {
+                    points.push([
+                        point[0].resolve(params, &format!("{path}.profile[{i}][0]"))?,
+                        point[1].resolve(params, &format!("{path}.profile[{i}][1]"))?,
+                    ]);
+                }
+                ShapeDescriptor::Revolution {
+                    profile: points,
+                    segments: count(segments, "segments")?,
+                }
+            }
+            Self::Dial {
+                inner_radius,
+                outer_radius,
+                thickness,
+                bevel,
+                segments,
+            } => ShapeDescriptor::Revolution {
+                profile: crate::geometry::bevelled_annulus_profile(
+                    length(inner_radius, "inner_radius")?,
+                    length(outer_radius, "outer_radius")?,
+                    length(thickness, "thickness")?,
+                    length(bevel, "bevel")?,
+                )?,
+                segments: count(segments, "segments")?,
+            },
         })
     }
 }

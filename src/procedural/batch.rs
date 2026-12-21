@@ -514,6 +514,13 @@ pub enum DescriptorView {
         /// Polar divisions from pole to pole.
         rings: u32,
     },
+    /// Closed radial profile turned about Y (SAI-164).
+    Revolution {
+        /// Profile points `[radius, y]` in meters.
+        profile: Vec<[Meter; 2]>,
+        /// Segments around the Y axis.
+        segments: u32,
+    },
     /// Bounded indexed mesh, summarized by buffer counts.
     IndexedMesh {
         /// Vertex count of the literal mesh data.
@@ -585,6 +592,10 @@ impl DescriptorView {
                 radii: *radii,
                 segments: *segments,
                 rings: *rings,
+            },
+            ShapeDescriptor::Revolution { profile, segments } => Self::Revolution {
+                profile: profile.clone(),
+                segments: *segments,
             },
             ShapeDescriptor::IndexedMesh(data) => Self::IndexedMesh {
                 vertices: data.vertices.len(),

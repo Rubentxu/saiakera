@@ -55,6 +55,15 @@
 //! hold). Inspection draws nothing, mutates nothing and emits
 //! no warning; it keeps the generation/validation contract
 //! above untouched.
+//!
+//! SAI-164 adds the [`ShapeDescriptor::Revolution`] descriptor:
+//! a closed radial profile turned about Y (the generalized
+//! sphere/capsule revolution), generating a hollow ring when
+//! the profile keeps a positive radius and a capped solid when
+//! it touches the axis, plus
+//! [`bevelled_annulus_profile`], the limited-chamfer profile of
+//! an annular dial. The built-in sphere and cylinder
+//! tessellations are unchanged.
 
 pub mod inspect;
 pub mod meshgen;
@@ -577,6 +586,23 @@ pub enum ShapeDescriptor {
     },
     /// Bounded indexed mesh supplied by the caller.
     IndexedMesh(MeshData),
+    /// Closed radial profile turned about the Y axis (SAI-164):
+    /// a hollow ring (torus-like) when every profile radius is
+    /// positive, a capped solid of revolution when the profile
+    /// touches the axis. The profile is a closed loop — the last
+    /// segment joins the last point back to the first — turning
+    /// into the single seam of the solid.
+    Revolution {
+        /// Profile points `[radius, y]` in meters, in declared
+        /// order: counter-clockwise in the (radius, y) plane
+        /// (positive shoelace area), simple (never crossing
+        /// itself) and with nonnegative radius. A radius of
+        /// exactly zero is an axis (pole) point.
+        profile: Vec<[Meter; 2]>,
+        /// Segments around the Y axis.
+        #[serde(default = "default_segments")]
+        segments: u32,
+    },
 }
 
 fn positive(value: Meter, path: &str) -> Result<(), GeometryError> {
@@ -646,6 +672,7 @@ impl ShapeDescriptor {
             Self::Frustum { .. } => "frustum",
             Self::Ellipsoid { .. } => "ellipsoid",
             Self::IndexedMesh(_) => "indexed_mesh",
+            Self::Revolution { .. } => "revolution",
         }
     }
 
@@ -728,6 +755,10 @@ impl ShapeDescriptor {
                 rings_ok(*rings, MAX_RINGS, "rings")
             }
             Self::IndexedMesh(data) => validate_mesh_data(data),
+            Self::Revolution { profile, segments } => {
+                validate_revolution_profile(profile)?;
+                segments_ok(*segments)
+            }
         }
     }
 
@@ -748,7 +779,8 @@ impl ShapeDescriptor {
             | Self::Cone { .. }
             | Self::Frustum { .. }
             | Self::Ellipsoid { .. }
-            | Self::IndexedMesh(_) => Err(GeometryError::unsupported_shape(
+            | Self::IndexedMesh(_)
+            | Self::Revolution { .. } => Err(GeometryError::unsupported_shape(
                 self.kind_name(),
                 "v1 module instances declare only box and sphere",
             )),
@@ -847,6 +879,218 @@ fn validate_mesh_data(data: &MeshData) -> Result<(), GeometryError> {
         }
     }
     Ok(())
+}
+
+/// Orientation cross product (b - a) x (c - a) in `f64`.
+fn orient(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
+    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+}
+
+/// Whether `p` lies on segment `ab`, endpoints included. Only
+/// consulted for collinear triples, with exact `f64` arithmetic
+/// over the declared `f32` values.
+fn on_segment(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> bool {
+    p.0 >= a.0.min(b.0) && p.0 <= a.0.max(b.0) && p.1 >= a.1.min(b.1) && p.1 <= a.1.max(b.1)
+}
+
+/// Whether segments `ab` and `cd` meet at any point, endpoints
+/// included (a proper crossing, a touch, or an overlap).
+fn segments_meet(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
+    let (o1, o2, o3, o4) = (
+        orient(a, b, c),
+        orient(a, b, d),
+        orient(c, d, a),
+        orient(c, d, b),
+    );
+    if o1 == 0.0 && on_segment(a, b, c) {
+        return true;
+    }
+    if o2 == 0.0 && on_segment(a, b, d) {
+        return true;
+    }
+    if o3 == 0.0 && on_segment(c, d, a) {
+        return true;
+    }
+    if o4 == 0.0 && on_segment(c, d, b) {
+        return true;
+    }
+    (o1 > 0.0) != (o2 > 0.0) && (o3 > 0.0) != (o4 > 0.0)
+}
+
+/// Validates one closed revolution profile (SAI-164) before any
+/// expansion: bounded point count, finite points, nonnegative
+/// radius, no coincident neighbours, positive (counter-clockwise)
+/// area in the (radius, y) plane, and no self-intersection —
+/// including the closing segment and any repeated point. Runs in
+/// `f64` over the declared values so large coordinates cannot
+/// overflow the tests.
+fn validate_revolution_profile(profile: &[[Meter; 2]]) -> Result<(), GeometryError> {
+    let n = profile.len();
+    if !(3..=MAX_PROFILE_POINTS).contains(&n) {
+        return Err(GeometryError::at(
+            INVALID_PROFILE,
+            format!("the revolution profile needs between 3 and {MAX_PROFILE_POINTS} points"),
+            "profile",
+        ));
+    }
+    let mut points: Vec<(f64, f64)> = Vec::with_capacity(n);
+    for (i, point) in profile.iter().enumerate() {
+        if !point[0].0.is_finite() || !point[1].0.is_finite() {
+            return Err(GeometryError::at(
+                INVALID_PROFILE,
+                format!("profile point {i} must be finite, in meters"),
+                format!("profile[{i}]"),
+            ));
+        }
+        if point[0].0 < 0.0 {
+            return Err(GeometryError::at(
+                INVALID_PROFILE,
+                format!(
+                    "profile point {i} has a negative radius ({} m); a turned profile stays on or after the axis",
+                    point[0].0
+                ),
+                format!("profile[{i}][0]"),
+            ));
+        }
+        points.push((f64::from(point[0].0), f64::from(point[1].0)));
+    }
+    let mut area2 = 0.0f64;
+    for i in 0..n {
+        let (r0, y0) = points[i];
+        let (r1, y1) = points[(i + 1) % n];
+        if r0 == r1 && y0 == y1 {
+            return Err(GeometryError::at(
+                INVALID_PROFILE,
+                format!("profile points {i} and {} coincide", (i + 1) % n),
+                format!("profile[{i}]"),
+            ));
+        }
+        area2 += r0 * y1 - r1 * y0;
+    }
+    if !area2.is_finite() || area2 == 0.0 {
+        return Err(GeometryError::at(
+            INVALID_PROFILE,
+            "the revolution profile has zero area",
+            "profile",
+        ));
+    }
+    if area2 < 0.0 {
+        return Err(GeometryError::at(
+            INVALID_PROFILE,
+            "the revolution profile must be counter-clockwise in the (radius, y) plane (positive shoelace area)",
+            "profile",
+        ));
+    }
+    for i in 0..n {
+        let a = points[i];
+        let b = points[(i + 1) % n];
+        for j in (i + 1)..n {
+            let c = points[j];
+            let d = points[(j + 1) % n];
+            let adjacent = j == i + 1 || (i == 0 && j == n - 1);
+            if adjacent {
+                // Adjacent segments share one endpoint; only a
+                // backtrack past it (a zero-width spike) is a
+                // defect: the far endpoint lying on the shared
+                // segment beyond the shared point.
+                let (shared, far, other) = if j == i + 1 { (b, d, a) } else { (a, c, d) };
+                let backtrack = orient(shared, far, other) == 0.0
+                    && (far.0 - shared.0) * (other.0 - shared.0)
+                        + (far.1 - shared.1) * (other.1 - shared.1)
+                        > 0.0
+                    && on_segment(shared, far, other);
+                if backtrack {
+                    return Err(GeometryError::at(
+                        INVALID_PROFILE,
+                        format!(
+                            "the revolution profile backtracks at point {} (a zero-width spike)",
+                            (j + 1) % n
+                        ),
+                        format!("profile[{}]", (j + 1) % n),
+                    ));
+                }
+            } else if segments_meet(a, b, c, d) {
+                return Err(GeometryError::at(
+                    INVALID_PROFILE,
+                    format!("the revolution profile crosses itself between segments {i} and {j}"),
+                    format!("profile[{j}]"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Closed counter-clockwise profile `[radius, y]` of an annular
+/// dial with a limited chamfer on every rim corner (SAI-164):
+/// inner and outer radii and `thickness` in meters, centered on
+/// `y = 0`. A zero `bevel` yields the plain four-corner annulus;
+/// a positive bevel cuts each corner with a 45-degree segment of
+/// leg `bevel` (meters). The bevel must be strictly smaller than
+/// half the thickness and than half the radial width, or the
+/// flat faces it cuts into would vanish — an impossible bevel is
+/// an explicit [`INVALID_DIMENSION`] error naming the limit,
+/// never a clamped profile. An inner radius of zero yields the
+/// solid-disc profile (axis points at both ends); callers that
+/// must keep a hollow centre pass a positive inner radius.
+pub fn bevelled_annulus_profile(
+    inner_radius: Meter,
+    outer_radius: Meter,
+    thickness: Meter,
+    bevel: Meter,
+) -> Result<Vec<[Meter; 2]>, GeometryError> {
+    nonnegative(inner_radius, "inner_radius")?;
+    positive(outer_radius, "outer_radius")?;
+    positive(thickness, "thickness")?;
+    nonnegative(bevel, "bevel")?;
+    let (ri, ro, t, b) = (inner_radius.0, outer_radius.0, thickness.0, bevel.0);
+    if ro <= ri {
+        return Err(GeometryError::at(
+            INVALID_DIMENSION,
+            format!(
+                "outer_radius ({ro} m) must be greater than inner_radius ({ri} m), or the dial has no rim width"
+            ),
+            "outer_radius",
+        ));
+    }
+    if b > 0.0 {
+        let half_t = t * 0.5;
+        if b >= half_t {
+            return Err(GeometryError::at(
+                INVALID_DIMENSION,
+                format!(
+                    "bevel ({b} m) must be smaller than half the thickness ({half_t} m), or the side walls vanish"
+                ),
+                "bevel",
+            ));
+        }
+        let half_width = (ro - ri) * 0.5;
+        if b >= half_width {
+            return Err(GeometryError::at(
+                INVALID_DIMENSION,
+                format!(
+                    "bevel ({b} m) must be smaller than half the radial width ({half_width} m), or the flat faces vanish"
+                ),
+                "bevel",
+            ));
+        }
+    }
+    let ht = t * 0.5;
+    let point = |radius: f32, y: f32| [Meter(radius), Meter(y)];
+    Ok(if b == 0.0 {
+        vec![point(ri, -ht), point(ro, -ht), point(ro, ht), point(ri, ht)]
+    } else {
+        vec![
+            point(ri + b, -ht),
+            point(ro - b, -ht),
+            point(ro, -ht + b),
+            point(ro, ht - b),
+            point(ro - b, ht),
+            point(ri + b, ht),
+            point(ri, ht - b),
+            point(ri, -ht + b),
+        ]
+    })
 }
 
 impl TryFrom<crate::scene::SubjectShape> for ShapeDescriptor {

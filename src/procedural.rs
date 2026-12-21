@@ -47,6 +47,7 @@
 
 pub mod batch;
 pub mod catalog;
+pub mod dial;
 pub mod humanoid;
 pub mod orrery;
 pub mod resolve;
@@ -61,6 +62,10 @@ pub use batch::{
     VariantRequest, axis_value_tag, detail_handle, evaluate_batch, expand_axes,
 };
 pub use catalog::RecipeCatalog;
+pub use dial::{
+    DIAL_ANCHOR_CENTRE, DIAL_ANCHOR_INNER, DIAL_ANCHOR_OUTER, DIAL_ID, DIAL_PART, dial_catalog,
+    dial_recipe,
+};
 pub use humanoid::{
     BOOTS_RECIPE, COAT_RECIPE, CharacterBounds, FACE_DIRECTION, GeneratedCharacter, HAIR_RECIPE,
     HAT_RECIPE, HUMANOID_RECIPE, HairStyle, HumanoidSpec, INVALID_HUMANOID_PARAMETER,

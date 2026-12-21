@@ -109,6 +109,30 @@ pub fn estimate(descriptor: &ShapeDescriptor) -> (u32, u32) {
             sat(u64::try_from(data.vertices.len()).unwrap_or(u64::MAX)),
             sat(u64::try_from(data.indices.len() / 3).unwrap_or(u64::MAX)),
         ),
+        ShapeDescriptor::Revolution { profile, segments } => {
+            // One ring of `segments` vertices per radius-positive
+            // profile point, one pole vertex per axis point; one
+            // band per profile segment (the loop is closed), a
+            // fan where a band meets a pole and nothing along an
+            // axis segment (it revolves onto itself).
+            let s = u64::from(*segments);
+            let mut vertices: u64 = 0;
+            let mut triangles: u64 = 0;
+            let n = profile.len();
+            for point in profile {
+                vertices += if point[0].0 == 0.0 { 1 } else { s };
+            }
+            for i in 0..n {
+                let a = profile[i][0].0 == 0.0;
+                let b = profile[(i + 1) % n][0].0 == 0.0;
+                triangles += match (a, b) {
+                    (true, true) => 0,
+                    (false, false) => 2 * s,
+                    _ => s,
+                };
+            }
+            (sat(vertices), sat(triangles))
+        }
     }
 }
 
@@ -203,6 +227,9 @@ fn build_mesh(descriptor: &ShapeDescriptor, budget: &Budget) -> Result<Mesh, Geo
             rings,
         } => build_ellipsoid(meters(*radii), *segments, *rings, &mut verts, &mut indices),
         ShapeDescriptor::IndexedMesh(data) => build_indexed(data, &mut verts, &mut indices)?,
+        ShapeDescriptor::Revolution { profile, segments } => {
+            build_revolution(profile, *segments, &mut verts, &mut indices)
+        }
     }
     let mesh = Mesh {
         id: descriptor_id(descriptor),
@@ -383,6 +410,99 @@ fn build_capsule(
         ny: -1.0,
     });
     build_revolve(&rows, segments, verts, indices);
+}
+
+/// Closed profile turned about Y (SAI-164): the generalized
+/// [`build_revolve`] for a loop instead of an open meridian.
+/// Bands run from profile point `i` to `i + 1` (wrapping), so
+/// the closing segment is the solid's one seam edge; a band
+/// between two axis points revolves onto itself and emits
+/// nothing, and a band meeting an axis point is a pole fan.
+/// Winding follows the (profile, angle) parameter orientation
+/// `(current, next_profile, next_angle)` /
+/// `(next_profile, next_profile_next_angle, next_angle)`,
+/// which faces outward for the validated counter-clockwise
+/// profile. Vertex normals average the two adjacent meridian
+/// edge normals `(dy, -dr)`; an axis vertex carries the axial
+/// part of that average.
+fn build_revolution(
+    profile: &[[Meter; 2]],
+    segments: u32,
+    verts: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let s = segments as usize;
+    let n = profile.len();
+    let points: Vec<(f32, f32)> = profile.iter().map(|p| (p[0].0, p[1].0)).collect();
+    // Meridian outward normal of edge i (point i -> i+1).
+    let edge_normal = |i: usize| -> (f32, f32) {
+        let (r0, y0) = points[i];
+        let (r1, y1) = points[(i + 1) % n];
+        let (dr, dy) = (r1 - r0, y1 - y0);
+        let len = dy.hypot(dr);
+        if len > 0.0 {
+            (dy / len, -dr / len)
+        } else {
+            (0.0, 0.0)
+        }
+    };
+    let mut starts: Vec<u32> = Vec::with_capacity(n);
+    for (i, &(radius, y)) in points.iter().enumerate() {
+        starts.push(idx(verts.len()));
+        let (prev, next) = (edge_normal((i + n - 1) % n), edge_normal(i));
+        let (mut nr, mut ny) = (prev.0 + next.0, prev.1 + next.1);
+        let len = nr.hypot(ny);
+        if len > 0.0 {
+            nr /= len;
+            ny /= len;
+        } else {
+            (nr, ny) = next;
+        }
+        if radius == 0.0 {
+            let axial = if ny < 0.0 { -1.0 } else { 1.0 };
+            push(verts, vec3(0.0, y, 0.0), vec3(0.0, axial, 0.0));
+        } else {
+            for j in 0..s {
+                let theta = TAU * j as f32 / segments as f32;
+                let (sin, cos) = theta.sin_cos();
+                push(
+                    verts,
+                    vec3(radius * cos, y, radius * sin),
+                    vec3(nr * cos, ny, nr * sin),
+                );
+            }
+        }
+    }
+    for i in 0..n {
+        let i1 = (i + 1) % n;
+        let (a_pole, b_pole) = (points[i].0 == 0.0, points[i1].0 == 0.0);
+        let (ua, la) = (starts[i], starts[i1]);
+        match (a_pole, b_pole) {
+            (true, true) => {}
+            (true, false) => {
+                // Axis -> ring fan: (pole, ring_j, ring_{j+1}).
+                for j in 0..s {
+                    let j1 = (j + 1) % s;
+                    tri(indices, ua, la + idx(j), la + idx(j1));
+                }
+            }
+            (false, true) => {
+                // Ring -> axis fan: (ring_j, pole, ring_{j+1}).
+                for j in 0..s {
+                    let j1 = (j + 1) % s;
+                    tri(indices, ua + idx(j), la, ua + idx(j1));
+                }
+            }
+            (false, false) => {
+                for j in 0..s {
+                    let j1 = (j + 1) % s;
+                    let (a, b, c, d) = (ua + idx(j), la + idx(j), la + idx(j1), ua + idx(j1));
+                    tri(indices, a, b, d);
+                    tri(indices, b, c, d);
+                }
+            }
+        }
+    }
 }
 
 /// Ellipsoid: the sphere topology with per-axis radii; normals

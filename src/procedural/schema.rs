@@ -745,6 +745,39 @@ pub enum ShapeTemplate {
     },
     /// Bounded indexed mesh supplied as literal data.
     IndexedMesh(MeshData),
+    /// Closed radial profile turned about Y (SAI-164): profile
+    /// points are `[radius, y]` in meters in declared order,
+    /// counter-clockwise and simple; the loop closes from the
+    /// last point back to the first. SAI-069 validation judges
+    /// the resolved points (crossing, negative-radius and
+    /// zero-area profiles are rejected before expansion).
+    Revolution {
+        /// Profile points `[radius, y]` in meters, in declared order.
+        profile: Vec<[LengthExpr; 2]>,
+        /// Segments around the Y axis.
+        #[serde(default = "default_segments_expr")]
+        segments: CountExpr,
+    },
+    /// Annular dial with a limited chamfer (SAI-164): resolves
+    /// to the closed revolution profile of
+    /// [`crate::geometry::bevelled_annulus_profile`] — inner and
+    /// outer radii, thickness and a 45-degree bevel on every rim
+    /// corner, all in meters. An impossible bevel (not smaller
+    /// than half the thickness or the radial width) is rejected
+    /// at resolution with the limit named, never clamped.
+    Dial {
+        /// Inner radius (the hollow centre) in meters.
+        inner_radius: LengthExpr,
+        /// Outer radius in meters.
+        outer_radius: LengthExpr,
+        /// Dial thickness along Y in meters.
+        thickness: LengthExpr,
+        /// Chamfer leg on every rim corner in meters (zero allowed).
+        bevel: LengthExpr,
+        /// Segments around the Y axis (the bounded detail).
+        #[serde(default = "default_segments_expr")]
+        segments: CountExpr,
+    },
 }
 
 impl ShapeTemplate {
@@ -811,6 +844,37 @@ impl ShapeTemplate {
                 rings.check_ref(decls, &format!("{path}.rings"))
             }
             Self::IndexedMesh(_) => Ok(()),
+            Self::Revolution { profile, segments } => {
+                if profile.is_empty() || profile.len() > crate::geometry::MAX_PROFILE_POINTS {
+                    return Err(invalid(
+                        format!(
+                            "the profile declares {} points; the maximum is {}",
+                            profile.len(),
+                            crate::geometry::MAX_PROFILE_POINTS
+                        ),
+                        format!("{path}.profile"),
+                    ));
+                }
+                for (i, point) in profile.iter().enumerate() {
+                    for (k, component) in point.iter().enumerate() {
+                        component.check_ref(decls, &format!("{path}.profile[{i}][{k}]"))?;
+                    }
+                }
+                segments.check_ref(decls, &format!("{path}.segments"))
+            }
+            Self::Dial {
+                inner_radius,
+                outer_radius,
+                thickness,
+                bevel,
+                segments,
+            } => {
+                inner_radius.check_ref(decls, &format!("{path}.inner_radius"))?;
+                outer_radius.check_ref(decls, &format!("{path}.outer_radius"))?;
+                thickness.check_ref(decls, &format!("{path}.thickness"))?;
+                bevel.check_ref(decls, &format!("{path}.bevel"))?;
+                segments.check_ref(decls, &format!("{path}.segments"))
+            }
         }
     }
 }
