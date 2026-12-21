@@ -1,4 +1,4 @@
-# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099; separate GPU guarantees in SAI-105; evidence reuse and impact routing in SAI-106; impact map corrected in SAI-111; empty-selection guards and direct/union routing in SAI-118; one executed plan and fast gate regressions in SAI-141)
+# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099; separate GPU guarantees in SAI-105; evidence reuse and impact routing in SAI-106; impact map corrected in SAI-111; empty-selection guards and direct/union routing in SAI-118; one executed plan and fast gate regressions in SAI-141; SDK/native-schema/recipe routing in SAI-175)
 
 Reproducible mechanism: [`scripts/gates.sh`](../scripts/gates.sh).
 Each gate prints `STEP-RESULT`/`GATE-RESULT` lines with `cold`,
@@ -76,6 +76,7 @@ name and contract.
 | `lane rapier` | Locked `rapier-backend` deps resolvable offline (`rapier3d` in tree) | `--features rapier-backend`, `motion::physics::` + `motion::bake::` + `motion::transition::` + markers `reproducibility_bit_identical`, `physics_bake_replay_matches_direct_simulation` | Rapier feature tests |
 | `lane combined-backend` (SAI-118) | Locked `parry-backend` **and** `rapier-backend` deps resolvable offline (both probed) | `--features parry-backend,rapier-backend`, marker `parry_backend_agrees_on_resting_contact` (selection-guarded) | Resting-contact cross-backend contract; the portable default build is untouched |
 | `lane mcp` (SAI-118) | Locked `mcp` tree resolvable offline | `--features mcp`: `mcp::` unit tests + `tests/mcp_stdio.rs` clients `cliente_real_negocia_diagnostica_y_cancela` and `cliente_real_lee_el_rango_de_reloj_sin_dibujar` (SAI-143) (each selection-guarded; always executes, never reuses) | MCP stdio surface |
+| `lane sdk` (SAI-147, routed by SAI-175) | `node` + `npm` + resolvable `tsc` + cargo release build (offline; zero npm deps) | Release build + `tsc -p tsconfig.json` + `tsconfig.check.json` (positive/negative brand fixtures) + `check-contracts.mjs --self-test` (regenerated-types byte-compare, schema fingerprint, limits/describe vocabulary, with its intentional-rename self-test) + `node --test` suite incl. clean consumer (15 tests; SAI-175 empty-suite guard prints `SDK-EXECUTED-RESULT` and fails a zero-named-test run); always executes, never reuses, never collapses into `g2` | Typed SDK consumer contracts: generated types vs live schemas |
 | `lane direct` (SAI-118) | Locked default deps resolvable offline | Release `--lib`: `lab::tests::` + `modules::tests::` + `diagnose::tests::` + `academy::tests::` (selection-guarded; exact-key reuse like `lane media`) | Direct lab/modules/camera/manual contracts |
 | `lane media` (SAI-105) | `ffmpeg` + `ffprobe` on PATH | Shared `g3` body: release build + film/guide/sound with ffprobe/WAV artifact checks | `media` — encode + AV artifacts; no GPU claim |
 | `lane gpu-capability` (SAI-105) | Hardware Vulkan device: render node + `vulkaninfo` reporting a discrete/integrated/virtual GPU (llvmpipe CPU does not count) | Probe only: device/driver/API/type + revision evidence. Executes no render, produces no media | `gpu-capability` — device present; no render, no media claim |
@@ -701,6 +702,95 @@ impact-derived `lane-direct` stage is collapsed into the
 unconditional `g2` stage (same equivalence as above); every
 mandatory release step (preflight, impact, `g2`, package,
 manifest, verify-candidate, certified) is untouched.
+
+### SDK, native-schema and recipe boundaries (SAI-175, 2026-12-21)
+
+SAI-147 landed `lane sdk` and the `sdk-contract` class, but the
+selector did not yet complete the routing: a Rust schema change
+fell to `unknown` and ran the nine-lane full set **without** the
+typed compatibility check, a mixed SDK+schema change did the
+same, neither PipelineK pipeline had a `lane-sdk` stage, and
+`impact-check` rejected `sdk-contract` as a declared class.
+SAI-175 completes the existing selector (no second CI policy, no
+production-gate change):
+
+| Boundary | Paths | Class → lanes |
+|---|---|---|
+| SDK package | `sdk/typescript/**` except its README | `sdk-contract` → `sdk` |
+| Native schema seam/types | `src/discovery.rs` (`schema_values()`, limits, fingerprint, describe index) and the schema-only type modules (`planner`, `diagnose`, `package`, `takes`, `request`, `budget`, `authorization`, `processing`, `style`, `creative_proposal`, `narrative_continuity`, `cinematic_context`, `cinematic_composition`, `cinematic_catalog`, `procedural`) | `native-schema-contract` → `g2,mcp,sdk` |
+| MCP transport | `src/mcp.rs`, `src/mcp/*`, `tests/mcp_stdio.rs` | `mcp-contract` → `mcp,sdk` (was `mcp`) |
+| Render resolution | `src/lab.rs`, `src/render.rs`, `src/modules.rs`, `src/modules/*`, spike | `render-resolution` → `default,direct,media,gpu-render-parity,sdk` (sdk added: `modules::Assembly` is a published schema inside this class) |
+| Procedural recipes | `docs/examples/action-cinema/procedural/catalog-folder/*/*.json` except cameras (already `camera-only`) | `recipe-contract` → `direct` |
+| Full sets | `certification`, `unknown` | existing nine lanes + `sdk` |
+
+`native-schema-contract` rationale: `g2` executes the full
+release suite (module and discovery tests, Puerto regression),
+`mcp` re-publishes the same schema map over the stdio transport,
+and `sdk` proves typed compatibility (regenerated types,
+fingerprint, limits/describe vocabulary). No media or GPU lane
+reads schema bytes, so none is selected. Dual-role publishers
+keep their broader treatment: `src/modules.rs` stays
+`render-resolution` (now with `sdk`), while `src/film.rs` and
+`src/main.rs` (binary note types merged over the shared map)
+ride the conservative `unknown` fallback, whose full set now
+includes `sdk`. `camera-only` deliberately excludes `sdk`:
+camera data changes no published schema. Lane `sdk` never
+collapses (no superset lane executes node/tsc/contract checks)
+and never reuses evidence, like lane `mcp`.
+
+Prose vs executable examples: `sdk/typescript/README.md` and any
+Markdown under `docs/examples/` are inert `docs-only`
+(`lanes=none`); the runnable consumer example
+`sdk/typescript/examples/minimal-consumer.mjs` and the lesson /
+catalog JSON inputs stay executable classes (`sdk-contract`,
+`recipe-contract`, or `unknown` for other lesson data). A routed
+docs-only change executes no step at all (`ROUTED-SKIP`), so it
+starts zero gate, sandbox or GPU processes.
+
+PipelineK parity: both pipelines gain the `lane-sdk` stage
+(`SAIAKERA_LANE_SDK=1` bridge, plan-gated for impact-derived
+requests, explicit requests forced) and declare the three new
+classes at plan time (`native-schema-contract` also requests
+the `lane-mcp` stage; `recipe-contract` requests no stage
+because its direct contracts execute inside the unconditional
+`g2` stages). Every plan-gated stage now distinguishes
+`plan-has` exit 1 (not in plan → `PLAN-SKIP`) from exit ≥ 2
+(selector failure → stage `FAIL`): a failed selector can no
+longer yield a silently skipped — hence green — lane.
+
+Failure probes (focused lane, this session, worktree restored
+after each): appending a comment to `sdk/typescript/src/
+generated.ts` (stale schema) fails `lane sdk` at the contract
+check byte-compare; appending invalid TypeScript (broken
+generated type) fails it at the `tsc` step; replacing the node
+suite with an empty file fails it at the new
+`SDK-EXECUTED-RESULT` guard (`tests=1` file-level point,
+`named_pass=0` — node counts the bare file as one passing test,
+which is why the guard also requires named per-test pass
+lines). Each probe exits 1 with `GATE-RESULT … result=FAIL`.
+
+Before/after measurement (same fixture probe driving the real
+`plan` over representative change sets; lane figures are the
+script's `duration_s` clock):
+
+| Change set | Before | After |
+|---|---|---|
+| SDK binding (`transport.ts`) | `sdk-contract`, 1 lane executed | unchanged |
+| Rust schema seam/type (`discovery.rs`, `planner.rs`) | `unknown`, 9 lanes, **no sdk check** | `native-schema-contract`, `g2,mcp,sdk` (3, sdk included) |
+| Mixed SDK + schema | `unknown`, 9 lanes, **no sdk check** | `mixed`, `g2,mcp,sdk` (union once, no collapse) |
+| MCP transport (`src/mcp.rs`) | `mcp` only | `mcp,sdk` |
+| Recipe data (`catalog-folder/recipes/boat.json`) | `unknown`, 9 lanes | `recipe-contract`, `direct` only |
+| SDK README / examples prose | `sdk` lane / `unknown` full | `docs-only`, executed none |
+| Render (`src/lab.rs`) | 4 lanes | 5 lanes (`+sdk`; modules schema cover) |
+| `lane sdk` itself | cold 78.15 s PASS (build 76.38 s; tsc 0.24 s, contract 0.18 s, node 1.11 s; 15 tests, 39 schemas) | cold-after 34.51 s PASS (`rm -rf target`; build 32.46 s — cold compile is load-sensitive, the execution steps are identical: tsc 0.27 s, contract 0.18 s, node 1.25 s); warm PASS 26.90–43.49 s across probe-touch reruns (pre-existing `build.rs` rerun-after-touch recompile), `named_pass=15` |
+| `lane mcp` (transport boundary, unchanged body) | first-run cold feature compile | 163.74 s PASS cold (13 lib + 2 stdio executed) in this worktree |
+
+The routing regression (`scripts/gates-routing-regression.sh`
+part 4, SAI-175) pins every row above plus `impact-check`
+acceptance/cross-check of the new classes and the routed
+docs-only zero-execution property; the reuse/parity suites are
+unchanged and green (all three together via
+`scripts/gates.sh regressions`: 11.37 s parallel PASS).
 
 ### Measured savings, probes and coverage accounting (SAI-106 session)
 

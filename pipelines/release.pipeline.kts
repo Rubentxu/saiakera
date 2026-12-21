@@ -102,12 +102,18 @@
 // SAIAKERA_IMPACT_CLASS optionally declares the expected class
 // (camera-only|physics-engine|motion-contract|render-resolution|
 // certification|docs-only|packaging|academy-manual|mcp-contract|
+// sdk-contract|native-schema-contract|recipe-contract|
 // mixed|unknown) at plan time. Declared physics-engine also
 // requests the parry, rapier and combined-backend lanes,
 // motion-contract also parry+rapier+combined-backend+
 // gpu-render-parity, render-resolution also
 // media+gpu-render-parity, camera-only also requests lane media,
 // mcp-contract also requests lane mcp, academy-manual also lane direct,
+// sdk-contract also lane sdk, native-schema-contract also
+// lane mcp+lane sdk (SAI-175; its g2 guarantee is the
+// unconditional gates stage), recipe-contract no stage (its
+// direct contracts run inside that same g2 stage),
+// mcp-contract also lane sdk since SAI-175,
 // and declared certification/unknown/mixed request every lane stage
 // (conservative full coverage); docs-only/packaging request none.
 // Inert docs/packaging companions never escalate a declared known
@@ -135,6 +141,10 @@
 // (g2), packaging, manifest, verify-candidate and certified are
 // untouched, and plan-has keeps the required device lanes
 // (gpu-capability/gpu-render-parity) in unknown/certification plans.
+// SAI-175: the lane-sdk stage joins on the same bridge pattern
+// (SAIAKERA_LANE_SDK=1, plan-gated for impact-derived requests,
+// never collapsed into g2), and a plan-has exit >= 2 FAILs any
+// plan-gated lane stage loud instead of reading as PLAN-SKIP.
 pipeline {
     val publishMode = env("SAIAKERA_PUBLISH") ?: ""
     val targetTriple = env("SAIAKERA_TARGET") ?: ""
@@ -151,6 +161,9 @@ pipeline {
     val laneCombined = env("SAIAKERA_LANE_COMBINED_BACKEND") ?: ""
     val laneMcp = env("SAIAKERA_LANE_MCP") ?: ""
     val laneDirect = env("SAIAKERA_LANE_DIRECT") ?: ""
+    // SAI-147/175 bridge: typed SDK consumer contracts, same
+    // SAIAKERA_LANE_*=1 pattern.
+    val laneSdk = env("SAIAKERA_LANE_SDK") ?: ""
     val laneRapierRequested = (env("SAIAKERA_LANE_RAPIER") == "1") ||
         profileSelection == "physics" || profileSelection == "both"
     // SAI-106 declared impact class (plan-time pre-selection only;
@@ -173,6 +186,14 @@ pipeline {
     val impactMixed = impactClass == "mixed"
     val impactMcp = impactClass == "mcp-contract"
     val impactManual = impactClass == "academy-manual"
+    // SAI-175 classes: sdk-contract requests lane sdk;
+    // native-schema-contract requests lane mcp + lane sdk (its g2
+    // guarantee is the unconditional gates stage);
+    // recipe-contract requests no stage (lane direct contracts run
+    // inside that same g2 stage, the direct>g2 collapse).
+    val impactSdk = impactClass == "sdk-contract"
+    val impactNativeSchema = impactClass == "native-schema-contract"
+    val impactRecipe = impactClass == "recipe-contract"
     // Normalized plan-time decisions ("1" or ""): the lane stage shells
     // OR this literal with the process env, because the rapier lane can
     // be auto-requested by the physics profile without the operator
@@ -185,12 +206,17 @@ pipeline {
     val laneGpuCapabilityMode = if (laneGpuCapability == "1" || impactUnknown || impactCertification || impactMixed) "1" else ""
     val laneGpuParityMode = if (laneGpuParity == "1" || impactMotionContract || impactRender || impactUnknown || impactCertification || impactMixed) "1" else ""
     val laneCombinedMode = if (laneCombined == "1" || impactPhysics || impactMotionContract || impactUnknown || impactCertification || impactMixed) "1" else ""
-    val laneMcpMode = if (laneMcp == "1" || impactMcp || impactUnknown || impactCertification || impactMixed) "1" else ""
+    val laneMcpMode = if (laneMcp == "1" || impactMcp || impactNativeSchema || impactUnknown || impactCertification || impactMixed) "1" else ""
+    // SAI-175: lane sdk is requested by its own class, by
+    // native-schema-contract and mcp-contract (published-contract
+    // surface), and by the full-set classes; plan-has gates it to
+    // the Bash executed plan at stage execution.
+    val laneSdkMode = if (laneSdk == "1" || impactSdk || impactNativeSchema || impactMcp || impactUnknown || impactCertification || impactMixed) "1" else ""
     // SAI-118 direct lane: requested by the classes whose direct
     // contracts it runs (render-resolution, camera-only,
     // academy-manual) and by mixed; certification/unknown already
     // run those tests inside g2, so they do not request this stage.
-    val laneDirectMode = if (laneDirect == "1" || impactCamera || impactRender || impactManual || impactMixed) "1" else ""
+    val laneDirectMode = if (laneDirect == "1" || impactCamera || impactRender || impactManual || impactRecipe || impactMixed) "1" else ""
     // SAI-141 explicit-request literals: an operator SAIAKERA_LANE_*=1
     // at plan time forces its lane regardless of the executed plan;
     // for rapier the physics-profile selection forces it too
@@ -203,6 +229,7 @@ pipeline {
     val laneRapierForced = if (laneRapierRequested) "1" else ""
     val laneCombinedExplicit = if (laneCombined == "1") "1" else ""
     val laneMcpExplicit = if (laneMcp == "1") "1" else ""
+    val laneSdkExplicit = if (laneSdk == "1") "1" else ""
     val laneDirectExplicit = if (laneDirect == "1") "1" else ""
     val laneMediaExplicit = if (laneMedia == "1") "1" else ""
     val laneGpuCapabilityExplicit = if (laneGpuCapability == "1") "1" else ""
@@ -221,6 +248,7 @@ pipeline {
         env("SAIAKERA_LANE_GPU_RENDER_PARITY", laneGpuParityMode)
         env("SAIAKERA_LANE_COMBINED_BACKEND", laneCombinedMode)
         env("SAIAKERA_LANE_MCP", laneMcpMode)
+        env("SAIAKERA_LANE_SDK", laneSdkMode)
         env("SAIAKERA_LANE_DIRECT", laneDirectMode)
         env("SAIAKERA_IMPACT_CLASS", impactClass)
         env("SAIAKERA_IMPACT_BASE", impactBase)
@@ -261,7 +289,7 @@ pipeline {
             whenEnvPresent("SAIAKERA_LANE_PARRY")
             steps {
                 timeout(time = 20, unit = "MINUTES") {
-                    sh("if [ \"\$SAIAKERA_LANE_PARRY\" = \"1\" ] || [ \"$laneParryExplicit\" = \"1\" ]; then ./scripts/gates.sh lane parry; elif [ \"$laneParryMode\" = \"1\" ]; then if ./scripts/gates.sh plan-has parry >/dev/null 2>&1; then ./scripts/gates.sh lane parry; else echo \"PLAN-SKIP lane-parry: planned by the impact superset but not in the executed plan for the computed change set (SAI-141)\"; fi; else echo \"NOT_RUN lane-parry: SAIAKERA_LANE_PARRY is not 1 (optional SAI-099 lane not requested)\"; fi")
+                    sh("if [ \"\$SAIAKERA_LANE_PARRY\" = \"1\" ] || [ \"$laneParryExplicit\" = \"1\" ]; then ./scripts/gates.sh lane parry; elif [ \"$laneParryMode\" = \"1\" ]; then rc=0; ./scripts/gates.sh plan-has parry >/dev/null 2>&1 || rc=\$?; if [ \"\$rc\" -eq 0 ]; then ./scripts/gates.sh lane parry; elif [ \"\$rc\" -eq 1 ]; then echo \"PLAN-SKIP lane-parry: planned by the impact superset but not in the executed plan for the computed change set (SAI-141)\"; else echo \"FALLO plan-has parry exit \$rc: selector failure cannot skip a requested lane (SAI-175)\"; exit 1; fi; else echo \"NOT_RUN lane-parry: SAIAKERA_LANE_PARRY is not 1 (optional SAI-099 lane not requested)\"; fi")
                 }
             }
         }
@@ -269,7 +297,7 @@ pipeline {
             whenEnvPresent("SAIAKERA_LANE_RAPIER")
             steps {
                 timeout(time = 30, unit = "MINUTES") {
-                    sh("if [ \"\$SAIAKERA_LANE_RAPIER\" = \"1\" ] || [ \"$laneRapierForced\" = \"1\" ]; then ./scripts/gates.sh lane rapier; elif [ \"$laneRapierMode\" = \"1\" ]; then if ./scripts/gates.sh plan-has rapier >/dev/null 2>&1; then ./scripts/gates.sh lane rapier; else echo \"PLAN-SKIP lane-rapier: planned by the impact superset but not in the executed plan for the computed change set (SAI-141)\"; fi; else echo \"NOT_RUN lane-rapier: SAIAKERA_LANE_RAPIER is not 1 and physics profile not selected (optional SAI-099 lane not requested)\"; fi")
+                    sh("if [ \"\$SAIAKERA_LANE_RAPIER\" = \"1\" ] || [ \"$laneRapierForced\" = \"1\" ]; then ./scripts/gates.sh lane rapier; elif [ \"$laneRapierMode\" = \"1\" ]; then rc=0; ./scripts/gates.sh plan-has rapier >/dev/null 2>&1 || rc=\$?; if [ \"\$rc\" -eq 0 ]; then ./scripts/gates.sh lane rapier; elif [ \"\$rc\" -eq 1 ]; then echo \"PLAN-SKIP lane-rapier: planned by the impact superset but not in the executed plan for the computed change set (SAI-141)\"; else echo \"FALLO plan-has rapier exit \$rc: selector failure cannot skip a requested lane (SAI-175)\"; exit 1; fi; else echo \"NOT_RUN lane-rapier: SAIAKERA_LANE_RAPIER is not 1 and physics profile not selected (optional SAI-099 lane not requested)\"; fi")
                 }
             }
         }
@@ -277,7 +305,7 @@ pipeline {
             whenEnvPresent("SAIAKERA_LANE_COMBINED_BACKEND")
             steps {
                 timeout(time = 30, unit = "MINUTES") {
-                    sh("if [ \"\$SAIAKERA_LANE_COMBINED_BACKEND\" = \"1\" ] || [ \"$laneCombinedExplicit\" = \"1\" ]; then ./scripts/gates.sh lane combined-backend; elif [ \"$laneCombinedMode\" = \"1\" ]; then if ./scripts/gates.sh plan-has combined-backend >/dev/null 2>&1; then ./scripts/gates.sh lane combined-backend; else echo \"PLAN-SKIP lane-combined-backend: planned by the impact superset but not in the executed plan for the computed change set (SAI-141)\"; fi; else echo \"NOT_RUN lane-combined-backend: SAIAKERA_LANE_COMBINED_BACKEND is not 1 (optional SAI-118 lane not requested)\"; fi")
+                    sh("if [ \"\$SAIAKERA_LANE_COMBINED_BACKEND\" = \"1\" ] || [ \"$laneCombinedExplicit\" = \"1\" ]; then ./scripts/gates.sh lane combined-backend; elif [ \"$laneCombinedMode\" = \"1\" ]; then rc=0; ./scripts/gates.sh plan-has combined-backend >/dev/null 2>&1 || rc=\$?; if [ \"\$rc\" -eq 0 ]; then ./scripts/gates.sh lane combined-backend; elif [ \"\$rc\" -eq 1 ]; then echo \"PLAN-SKIP lane-combined-backend: planned by the impact superset but not in the executed plan for the computed change set (SAI-141)\"; else echo \"FALLO plan-has combined-backend exit \$rc: selector failure cannot skip a requested lane (SAI-175)\"; exit 1; fi; else echo \"NOT_RUN lane-combined-backend: SAIAKERA_LANE_COMBINED_BACKEND is not 1 (optional SAI-118 lane not requested)\"; fi")
                 }
             }
         }
@@ -285,7 +313,15 @@ pipeline {
             whenEnvPresent("SAIAKERA_LANE_MCP")
             steps {
                 timeout(time = 20, unit = "MINUTES") {
-                    sh("if [ \"\$SAIAKERA_LANE_MCP\" = \"1\" ] || [ \"$laneMcpExplicit\" = \"1\" ]; then ./scripts/gates.sh lane mcp; elif [ \"$laneMcpMode\" = \"1\" ]; then if ./scripts/gates.sh plan-has mcp >/dev/null 2>&1; then ./scripts/gates.sh lane mcp; else echo \"PLAN-SKIP lane-mcp: planned by the impact superset but not in the executed plan for the computed change set (SAI-141)\"; fi; else echo \"NOT_RUN lane-mcp: SAIAKERA_LANE_MCP is not 1 (optional SAI-118 lane not requested)\"; fi")
+                    sh("if [ \"\$SAIAKERA_LANE_MCP\" = \"1\" ] || [ \"$laneMcpExplicit\" = \"1\" ]; then ./scripts/gates.sh lane mcp; elif [ \"$laneMcpMode\" = \"1\" ]; then rc=0; ./scripts/gates.sh plan-has mcp >/dev/null 2>&1 || rc=\$?; if [ \"\$rc\" -eq 0 ]; then ./scripts/gates.sh lane mcp; elif [ \"\$rc\" -eq 1 ]; then echo \"PLAN-SKIP lane-mcp: planned by the impact superset but not in the executed plan for the computed change set (SAI-141)\"; else echo \"FALLO plan-has mcp exit \$rc: selector failure cannot skip a requested lane (SAI-175)\"; exit 1; fi; else echo \"NOT_RUN lane-mcp: SAIAKERA_LANE_MCP is not 1 (optional SAI-118 lane not requested)\"; fi")
+                }
+            }
+        }
+        stage("lane-sdk") {
+            whenEnvPresent("SAIAKERA_LANE_SDK")
+            steps {
+                timeout(time = 20, unit = "MINUTES") {
+                    sh("if [ \"\$SAIAKERA_LANE_SDK\" = \"1\" ] || [ \"$laneSdkExplicit\" = \"1\" ]; then ./scripts/gates.sh lane sdk; elif [ \"$laneSdkMode\" = \"1\" ]; then rc=0; ./scripts/gates.sh plan-has sdk >/dev/null 2>&1 || rc=\$?; if [ \"\$rc\" -eq 0 ]; then ./scripts/gates.sh lane sdk; elif [ \"\$rc\" -eq 1 ]; then echo \"PLAN-SKIP lane-sdk: planned by the impact superset but not in the executed plan for the computed change set (SAI-141)\"; else echo \"FALLO plan-has sdk exit \$rc: selector failure cannot skip a requested lane (SAI-175)\"; exit 1; fi; else echo \"NOT_RUN lane-sdk: SAIAKERA_LANE_SDK is not 1 (optional SAI-147 lane not requested)\"; fi")
                 }
             }
         }
@@ -309,7 +345,7 @@ pipeline {
             whenEnvPresent("SAIAKERA_LANE_MEDIA")
             steps {
                 timeout(time = 30, unit = "MINUTES") {
-                    sh("if [ \"\$SAIAKERA_LANE_MEDIA\" = \"1\" ] || [ \"$laneMediaExplicit\" = \"1\" ]; then ./scripts/gates.sh lane media; elif [ \"$laneMediaMode\" = \"1\" ]; then if ./scripts/gates.sh plan-has media >/dev/null 2>&1; then ./scripts/gates.sh lane media; else echo \"PLAN-SKIP lane-media: planned by the impact superset but not in the executed plan for the computed change set (SAI-141)\"; fi; else echo \"NOT_RUN lane-media: SAIAKERA_LANE_MEDIA is not 1 (optional SAI-105 lane not requested)\"; fi")
+                    sh("if [ \"\$SAIAKERA_LANE_MEDIA\" = \"1\" ] || [ \"$laneMediaExplicit\" = \"1\" ]; then ./scripts/gates.sh lane media; elif [ \"$laneMediaMode\" = \"1\" ]; then rc=0; ./scripts/gates.sh plan-has media >/dev/null 2>&1 || rc=\$?; if [ \"\$rc\" -eq 0 ]; then ./scripts/gates.sh lane media; elif [ \"\$rc\" -eq 1 ]; then echo \"PLAN-SKIP lane-media: planned by the impact superset but not in the executed plan for the computed change set (SAI-141)\"; else echo \"FALLO plan-has media exit \$rc: selector failure cannot skip a requested lane (SAI-175)\"; exit 1; fi; else echo \"NOT_RUN lane-media: SAIAKERA_LANE_MEDIA is not 1 (optional SAI-105 lane not requested)\"; fi")
                 }
             }
         }
@@ -317,7 +353,7 @@ pipeline {
             whenEnvPresent("SAIAKERA_LANE_GPU_CAPABILITY")
             steps {
                 timeout(time = 10, unit = "MINUTES") {
-                    sh("if [ \"\$SAIAKERA_LANE_GPU_CAPABILITY\" = \"1\" ] || [ \"$laneGpuCapabilityExplicit\" = \"1\" ]; then ./scripts/gates.sh lane gpu-capability; elif [ \"$laneGpuCapabilityMode\" = \"1\" ]; then if ./scripts/gates.sh plan-has gpu-capability >/dev/null 2>&1; then ./scripts/gates.sh lane gpu-capability; else echo \"PLAN-SKIP lane-gpu-capability: planned by the impact superset but not in the executed plan for the computed change set (SAI-141)\"; fi; else echo \"NOT_RUN lane-gpu-capability: SAIAKERA_LANE_GPU_CAPABILITY is not 1 (optional SAI-105 lane not requested)\"; fi")
+                    sh("if [ \"\$SAIAKERA_LANE_GPU_CAPABILITY\" = \"1\" ] || [ \"$laneGpuCapabilityExplicit\" = \"1\" ]; then ./scripts/gates.sh lane gpu-capability; elif [ \"$laneGpuCapabilityMode\" = \"1\" ]; then rc=0; ./scripts/gates.sh plan-has gpu-capability >/dev/null 2>&1 || rc=\$?; if [ \"\$rc\" -eq 0 ]; then ./scripts/gates.sh lane gpu-capability; elif [ \"\$rc\" -eq 1 ]; then echo \"PLAN-SKIP lane-gpu-capability: planned by the impact superset but not in the executed plan for the computed change set (SAI-141)\"; else echo \"FALLO plan-has gpu-capability exit \$rc: selector failure cannot skip a requested lane (SAI-175)\"; exit 1; fi; else echo \"NOT_RUN lane-gpu-capability: SAIAKERA_LANE_GPU_CAPABILITY is not 1 (optional SAI-105 lane not requested)\"; fi")
                 }
             }
         }
@@ -325,7 +361,7 @@ pipeline {
             whenEnvPresent("SAIAKERA_LANE_GPU_RENDER_PARITY")
             steps {
                 timeout(time = 45, unit = "MINUTES") {
-                    sh("if [ \"\$SAIAKERA_LANE_GPU_RENDER_PARITY\" = \"1\" ] || [ \"$laneGpuParityExplicit\" = \"1\" ]; then ./scripts/gates.sh lane gpu-render-parity; elif [ \"$laneGpuParityMode\" = \"1\" ]; then if ./scripts/gates.sh plan-has gpu-render-parity >/dev/null 2>&1; then ./scripts/gates.sh lane gpu-render-parity; else echo \"PLAN-SKIP lane-gpu-render-parity: planned by the impact superset but not in the executed plan for the computed change set (SAI-141)\"; fi; else echo \"NOT_RUN lane-gpu-render-parity: SAIAKERA_LANE_GPU_RENDER_PARITY is not 1 (optional SAI-105 lane not requested)\"; fi")
+                    sh("if [ \"\$SAIAKERA_LANE_GPU_RENDER_PARITY\" = \"1\" ] || [ \"$laneGpuParityExplicit\" = \"1\" ]; then ./scripts/gates.sh lane gpu-render-parity; elif [ \"$laneGpuParityMode\" = \"1\" ]; then rc=0; ./scripts/gates.sh plan-has gpu-render-parity >/dev/null 2>&1 || rc=\$?; if [ \"\$rc\" -eq 0 ]; then ./scripts/gates.sh lane gpu-render-parity; elif [ \"\$rc\" -eq 1 ]; then echo \"PLAN-SKIP lane-gpu-render-parity: planned by the impact superset but not in the executed plan for the computed change set (SAI-141)\"; else echo \"FALLO plan-has gpu-render-parity exit \$rc: selector failure cannot skip a requested lane (SAI-175)\"; exit 1; fi; else echo \"NOT_RUN lane-gpu-render-parity: SAIAKERA_LANE_GPU_RENDER_PARITY is not 1 (optional SAI-105 lane not requested)\"; fi")
                 }
             }
         }

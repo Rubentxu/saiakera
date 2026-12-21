@@ -36,6 +36,16 @@
 #      isolated stub processes, serial and bounded-parallel with
 #      identical retained results, propagates a child failure while
 #      retaining every suite's output, and rejects invalid jobs.
+#   4. (SAI-175) SDK/native-schema/recipe boundaries: an SDK binding
+#      change routes lane sdk only; a Rust schema-seam/type change
+#      routes g2+mcp+sdk (never unknown-full without the typed
+#      compatibility check); mcp and modules (render-resolution)
+#      changes also route sdk; a mixed SDK+schema change unions
+#      once with sdk never collapsed; certification includes sdk;
+#      recipe data routes lane direct only; the SDK README and
+#      examples prose are inert docs-only, a routed docs-only run
+#      executes no step at all, and impact-check accepts and
+#      cross-checks the three new declared classes.
 #
 # Usage: bash scripts/gates-routing-regression.sh [path-to-gates.sh]
 # Exit: 0 when every assertion holds, 1 otherwise.
@@ -49,7 +59,10 @@ trap 'chmod -R u+rwX "$workdir" 2>/dev/null; rm -rf "$workdir"' EXIT
 mkdir -p "$workdir/scripts" "$workdir/src/planner" \
     "$workdir/src/motion/physics" "$workdir/src/motion/contact" \
     "$workdir/docs" "$workdir/fixtures" "$workdir/pipelines" \
-    "$workdir/examples" "$workdir/tests"
+    "$workdir/examples" "$workdir/tests" \
+    "$workdir/sdk/typescript/src" "$workdir/sdk/typescript/examples" \
+    "$workdir/docs/examples/action-cinema/procedural/catalog-folder/recipes" \
+    "$workdir/docs/examples/action-cinema/procedural/catalog-folder/cameras"
 cp "$script" "$workdir/scripts/gates.sh"
 sed '/^main "\$@"/,$d' "$script" >"$workdir/scripts/testlib.sh"
 printf '%s\n' target/ >"$workdir/.gitignore"
@@ -64,6 +77,12 @@ fixture_files=(
     Cargo.toml Cargo.lock build.rs README.md
     scripts/gates-reuse-regression.sh scripts/gates-routing-regression.sh
     scripts/gates-parity-regression.sh
+    src/discovery.rs src/planner.rs src/academy.rs
+    sdk/typescript/src/transport.ts sdk/typescript/src/generated.ts
+    sdk/typescript/examples/minimal-consumer.mjs sdk/typescript/README.md
+    docs/examples/action-cinema/procedural/catalog-folder/recipes/boat.json
+    docs/examples/action-cinema/procedural/catalog-folder/cameras/harbor-wide.json
+    docs/examples/action-cinema/local-note.md
 )
 for f in "${fixture_files[@]}"; do printf 'initial\n' >"$workdir/$f"; done
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -250,13 +269,13 @@ line=$(impact_of src/lab.rs)
 expect_contains "2.1 lab alone" "$line" \
     "class=render-resolution"
 expect_contains "2.1 lab lanes" "$line" \
-    "lanes=default,direct,media,gpu-render-parity"
+    "lanes=default,direct,media,gpu-render-parity,sdk"
 
 line=$(impact_of README.md src/lab.rs)
 expect_contains "2.2 inert note does not escalate lab" "$line" \
     "class=render-resolution"
 expect_contains "2.2 inert note keeps lab lanes" "$line" \
-    "lanes=default,direct,media,gpu-render-parity"
+    "lanes=default,direct,media,gpu-render-parity,sdk"
 
 line=$(impact_of src/modules.rs)
 expect_contains "2.3 modules render-resolution" "$line" \
@@ -276,7 +295,7 @@ expect_not_contains "2.5 manual lanes exact" "$line" "lanes=direct,"
 line=$(impact_of src/mcp.rs)
 expect_contains "2.6 mcp source contract" "$line" \
     "class=mcp-contract"
-expect_contains "2.6 mcp lanes" "$line" "lanes=mcp"
+expect_contains "2.6 mcp lanes" "$line" "lanes=mcp,sdk"
 
 line=$(impact_of tests/mcp_stdio.rs)
 expect_contains "2.7 mcp stdio contract" "$line" \
@@ -290,12 +309,12 @@ expect_contains "2.8 resting contact routed combined" "$line" \
 line=$(impact_of src/lab.rs src/motion/physics/tests.rs)
 expect_contains "2.9 known union class" "$line" "class=mixed"
 expect_contains "2.9 union lanes once each" "$line" \
-    "lanes=default,parry,rapier,combined-backend,direct,media,gpu-render-parity"
+    "lanes=default,parry,rapier,combined-backend,direct,media,gpu-render-parity,sdk"
 
 line=$(impact_of README.md src/mcp.rs)
 expect_contains "2.10 inert note does not escalate mcp" "$line" \
     "class=mcp-contract"
-expect_contains "2.10 mcp lanes unchanged" "$line" "lanes=mcp"
+expect_contains "2.10 mcp lanes unchanged" "$line" "lanes=mcp,sdk"
 
 line=$(impact_of README.md pipelines/release.pipeline.kts)
 expect_contains "2.11 inert-only lanes none" "$line" "lanes=none"
@@ -397,20 +416,20 @@ plan_has_rc() { # lane paths... -> plan-has exit code (files restored after)
 
 line=$(plan_of docs/MANUAL.es.md src/mcp.rs)
 expect_contains "3.1 manual+mcp class" "$line" "class=mixed"
-expect_contains "3.1 manual+mcp declared lanes" "$line" "lanes=mcp,direct"
-expect_contains "3.1 manual+mcp executed lanes" "$line" "executed=mcp,direct"
+expect_contains "3.1 manual+mcp declared lanes" "$line" "lanes=mcp,direct,sdk"
+expect_contains "3.1 manual+mcp executed lanes" "$line" "executed=mcp,direct,sdk"
 expect_contains "3.1 manual+mcp nothing collapsed" "$line" "collapsed=none"
-expect_contains "3.1 manual+mcp counts" "$line" "executed_count=2 reused_count=0"
+expect_contains "3.1 manual+mcp counts" "$line" "executed_count=3 reused_count=0"
 
 line=$(plan_of src/lab.rs src/motion/physics/tests.rs)
 expect_contains "3.2 render+physics executed" "$line" \
-    "executed=default,parry,rapier,combined-backend,direct,media,gpu-render-parity"
+    "executed=default,parry,rapier,combined-backend,direct,media,gpu-render-parity,sdk"
 expect_contains "3.2 render+physics nothing collapsed" "$line" "collapsed=none"
 
 line=$(plan_of Cargo.toml)
 expect_contains "3.3 uncertain class" "$line" "class=unknown"
 expect_contains "3.3 uncertain executed keeps g2" "$line" \
-    "executed=g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity"
+    "executed=g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk"
 expect_contains "3.3 uncertain nothing collapsed" "$line" "collapsed=none"
 
 line=$(plan_of scripts/gates-routing-regression.sh src/lab.rs)
@@ -420,9 +439,9 @@ expect_contains "3.4 default collapsed into g0" "$line" \
 expect_contains "3.4 direct collapsed into g2" "$line" \
     "PLAN-COLLAPSE lane=direct replaced_by=g2"
 expect_contains "3.4 executed after collapse" "$line" \
-    "executed=g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity"
+    "executed=g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk"
 expect_contains "3.4 reused vs executed counts" "$line" \
-    "executed_count=9 reused_count=2"
+    "executed_count=10 reused_count=2"
 
 expect_rc "3.5 plan-has mcp in manual+mcp" \
     "$(plan_has_rc mcp docs/MANUAL.es.md src/mcp.rs)" 0
@@ -493,6 +512,99 @@ expect_rc "3.10 zero jobs rejected" "$rc_run" 2
 expect_contains "3.10 zero jobs named" "$out" "invalid jobs '0'"
 out=$(cd "$workdir" && bash scripts/gates.sh regressions --bogus 2>&1); rc_run=$?
 expect_rc "3.10 unknown argument rejected" "$rc_run" 2
+
+echo "== SAI-175 part 4: SDK, native-schema and recipe boundaries (one executed plan)"
+line=$(plan_of sdk/typescript/src/transport.ts)
+expect_contains "4.1 sdk binding class" "$line" "class=sdk-contract"
+expect_contains "4.1 sdk binding lanes" "$line" "lanes=sdk"
+expect_contains "4.1 sdk binding executed" "$line" "executed=sdk"
+expect_contains "4.1 sdk binding never collapsed" "$line" "collapsed=none"
+
+line=$(plan_of src/discovery.rs)
+expect_contains "4.2 schema seam class" "$line" "class=native-schema-contract"
+expect_contains "4.2 schema seam lanes" "$line" "lanes=g2,mcp,sdk"
+expect_contains "4.2 schema seam executed" "$line" "executed=g2,mcp,sdk"
+
+line=$(plan_of src/planner.rs)
+expect_contains "4.3 schema type class" "$line" "class=native-schema-contract"
+expect_not_contains "4.3 schema type never unknown-full" "$line" "class=unknown"
+
+line=$(plan_of sdk/typescript/src/transport.ts src/discovery.rs)
+expect_contains "4.4 sdk+schema mixed class" "$line" "class=mixed"
+expect_contains "4.4 sdk+schema union once" "$line" "executed=g2,mcp,sdk"
+expect_contains "4.4 sdk+schema nothing collapsed" "$line" "collapsed=none"
+
+line=$(plan_of docs/examples/action-cinema/procedural/catalog-folder/recipes/boat.json)
+expect_contains "4.5 recipe class" "$line" "class=recipe-contract"
+expect_contains "4.5 recipe lanes direct only" "$line" "lanes=direct"
+expect_contains "4.5 recipe executed" "$line" "executed=direct"
+
+line=$(plan_of sdk/typescript/README.md)
+expect_contains "4.6 sdk readme inert" "$line" "class=docs-only"
+expect_contains "4.6 sdk readme lanes none" "$line" "lanes=none"
+
+line=$(plan_of docs/examples/action-cinema/local-note.md)
+expect_contains "4.7 examples prose inert" "$line" "class=docs-only"
+
+line=$(impact_of src/modules.rs)
+expect_contains "4.8 modules schema rides render+sdk" "$line" \
+    "lanes=default,direct,media,gpu-render-parity,sdk"
+
+line=$(plan_of src/mcp.rs src/lab.rs)
+expect_contains "4.9 mcp+render union includes sdk once" "$line" \
+    "executed=default,mcp,direct,media,gpu-render-parity,sdk"
+
+expect_rc "4.10 plan-has sdk in sdk change" \
+    "$(plan_has_rc sdk sdk/typescript/src/transport.ts)" 0
+expect_rc "4.10 plan-has sdk absent in docs-only" \
+    "$(plan_has_rc sdk README.md)" 1
+expect_rc "4.10 plan-has sdk in schema change" \
+    "$(plan_has_rc sdk src/discovery.rs)" 0
+
+line=$(plan_of pipelines/certification.pipeline.kts)
+expect_contains "4.11 certification includes sdk" "$line" \
+    "executed=g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk"
+expect_not_contains "4.11 sdk never collapsed" "$line" "PLAN-COLLAPSE lane=sdk"
+
+# impact-check accepts the new declared classes and cross-checks them.
+impact_check_rc() { # declared paths... -> rc (files restored after)
+    local declared=$1
+    shift
+    local p rc
+    for p in "$@"; do printf 'changed\n' >"$workdir/$p"; done
+    (cd "$workdir" && bash scripts/gates.sh impact-check "$declared" --base HEAD >/dev/null 2>&1)
+    rc=$?
+    for p in "$@"; do printf 'initial\n' >"$workdir/$p"; done
+    printf '%s' "$rc"
+}
+expect_rc "4.12 impact-check sdk-contract matches" \
+    "$(impact_check_rc sdk-contract sdk/typescript/src/transport.ts)" 0
+expect_rc "4.12 impact-check native-schema matches" \
+    "$(impact_check_rc native-schema-contract src/discovery.rs)" 0
+expect_rc "4.12 impact-check recipe matches" \
+    "$(impact_check_rc recipe-contract docs/examples/action-cinema/procedural/catalog-folder/recipes/boat.json)" 0
+expect_rc "4.12 impact-check mismatch refused" \
+    "$(impact_check_rc docs-only sdk/typescript/src/transport.ts)" 1
+expect_rc "4.12 impact-check bogus class refused" \
+    "$(impact_check_rc bogus-contract sdk/typescript/src/transport.ts)" 1
+
+# Routed docs-only executes nothing at all: no step, no gate, hence
+# no sandbox or GPU process can start on a prose-only change.
+routed_docs_out=$(cd "$workdir" && bash -c '
+printf "changed\n" >README.md
+source scripts/testlib.sh
+cmd_routed --base HEAD
+echo "EXIT_STATUS=$?"
+printf "initial\n" >README.md
+' scripts/gates.sh 2>&1)
+expect_contains "4.13 routed docs-only skips" "$routed_docs_out" \
+    "ROUTED-SKIP class=docs-only lanes=none"
+expect_contains "4.13 routed docs-only passes" "$routed_docs_out" \
+    "ROUTED-RESULT class=docs-only"
+expect_not_contains "4.13 routed docs-only runs no step" "$routed_docs_out" \
+    "STEP-RESULT"
+expect_not_contains "4.13 routed docs-only runs no gate" "$routed_docs_out" \
+    "GATE-RESULT"
 
 if [ "$failures" -ne 0 ]; then
     echo "GATES-ROUTING-REGRESSION result=FAIL failures=$failures" >&2

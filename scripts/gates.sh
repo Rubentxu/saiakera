@@ -112,6 +112,10 @@
 #                                      camera-only / physics-engine /
 #                                      motion-contract / render-resolution /
 #                                      certification / packaging /
+#                                      academy-manual / mcp-contract /
+#                                      sdk-contract (SAI-147) /
+#                                      native-schema-contract /
+#                                      recipe-contract (SAI-175) /
 #                                      docs-only / unknown.
 #                                      Prints an IMPACT-RESULT line with
 #                                      the routed lane set; never fails.
@@ -197,7 +201,15 @@
 #                                      guarantees (explicit SAIAKERA_LANE_*=1
 #                                      requests and the release pipeline's
 #                                      physics-profile rapier request still
-#                                      force their lane).
+#                                      force their lane). SAI-175: a
+#                                      plan-has exit >= 2 (selector
+#                                      failure, not "not in plan") FAILs
+#                                      the PipelineK lane stage instead
+#                                      of reading as PLAN-SKIP, lane sdk
+#                                      joins the certification/unknown
+#                                      full sets and never collapses,
+#                                      and its node suite carries an
+#                                      executed-nonzero guard.
 #                                      Direct contracts gained lanes:
 #                                      academy-manual (embedded manual,
 #                                      academy::tests:: via lane direct),
@@ -901,27 +913,54 @@ IMPACT_LANES=""
 IMPACT_DETAIL=""
 IMPACT_PATHS_FILE=""
 
-impact_path_class() { # path -> docs-only|camera-only|physics-engine|motion-contract|render-resolution|certification|packaging|academy-manual|mcp-contract|unknown
+impact_path_class() { # path -> docs-only|camera-only|physics-engine|motion-contract|render-resolution|certification|packaging|academy-manual|mcp-contract|sdk-contract|native-schema-contract|recipe-contract|unknown
     case "$1" in
         # SAI-118: the Academy manual is embedded bytes (src/academy.rs
         # include_bytes!), not an inert note — it must route its direct
         # test (academy::tests:: via lane direct), never lanes=none.
         docs/MANUAL.es.md) echo academy-manual ;;
+        # SAI-175: the SDK package README is an inert note; the
+        # runnable consumer examples under sdk/typescript/examples/
+        # still route sdk-contract below (they need the typed
+        # consumer check, unlike prose).
+        sdk/typescript/README.md) echo docs-only ;;
         # SAI-118: MCP surface (unit tests behind the mcp feature plus
         # the stdio integration target) routes lane mcp; neither the
         # default subset nor g2 (no mcp feature) ever runs them.
+        # SAI-175: it also routes lane sdk (see impact_lanes_for).
         src/mcp.rs | src/mcp/* | tests/mcp_stdio.rs) echo mcp-contract ;;
         # SAI-147: TypeScript SDK package (generated types, transport,
         # fixtures, node tests, examples) routes lane sdk only.
         sdk/typescript/*) echo sdk-contract ;;
+        # SAI-175: native schema-publication seam and schema-only type
+        # modules (the src/discovery.rs schema_values() map: brief/
+        # patch, diagnose, package, takes, request, budget,
+        # authorization, processing, proposal, timeline, context,
+        # composition/catalog and the procedural RecipeDef). A change
+        # here can alter the published schemas, limits vocabulary or
+        # fingerprint, so the typed compatibility check must run.
+        # Dual-role publishers keep their broader class instead:
+        # src/modules.rs stays render-resolution (now with sdk),
+        # src/film.rs and src/main.rs (binary note types over the
+        # shared map) ride the conservative unknown fallback, whose
+        # full set includes sdk since SAI-175.
+        src/discovery.rs | src/planner.rs | src/diagnose.rs | src/package.rs | src/takes.rs | src/request.rs | src/budget.rs | src/authorization.rs | src/processing.rs | src/style.rs | src/creative_proposal.rs | src/narrative_continuity.rs | src/cinematic_context.rs | src/cinematic_composition.rs | src/cinematic_catalog.rs | src/procedural.rs) echo native-schema-contract ;;
         examples/camera.json | docs/examples/action-cinema/procedural/catalog-folder/cameras/*.json) echo camera-only ;;
+        # SAI-175: procedural catalog recipe/character/environment/
+        # prop/vehicle data (every catalog-folder kind except
+        # cameras, carved out above) is loaded by the academy tests;
+        # it is executable input data, never inert docs.
+        docs/examples/action-cinema/procedural/catalog-folder/*/*.json) echo recipe-contract ;;
         src/motion/physics/rapier_backend.rs | src/motion/physics/tests.rs | src/motion/contact/parry_backend.rs | src/motion/contact/tests.rs) echo physics-engine ;;
         src/motion/rig/* | src/motion/ik/* | src/motion/clip/* | src/motion/bake/* | src/motion/transition/* | src/motion/physics/mod.rs | src/motion/contact/mod.rs | src/motion/mod.rs) echo motion-contract ;;
         src/lab.rs | src/render.rs | src/modules.rs | src/modules/* | spike/src/* | spike/Cargo.toml) echo render-resolution ;;
         pipelines/certification.pipeline.kts | scripts/gates.sh | scripts/gates-reuse-regression.sh | scripts/gates-routing-regression.sh | scripts/gates-parity-regression.sh | scripts/verify-cinematic-academy.sh | scripts/release-pipeline.sh) echo certification ;;
         pipelines/release.pipeline.kts | scripts/package-release.sh | scripts/publish-release.sh | scripts/release-bytes-manifest.py) echo packaging ;;
-        docs/examples/*) echo unknown ;;
+        # SAI-175: prose stays inert wherever it lives — a Markdown
+        # note under docs/examples/ is docs-only, while the lesson
+        # JSON inputs beside it remain unknown (executable data).
         *.md | LICENSE | LICENSE-*) echo docs-only ;;
+        docs/examples/*) echo unknown ;;
         docs/*) echo docs-only ;;
         *) echo unknown ;;
     esac
@@ -944,17 +983,40 @@ impact_lanes_for() { # class -> routed lane set (csv)
     # build; neither single-feature lane runs it). academy-manual
     # routes lane direct only (its direct test is academy::tests::).
     # mcp-contract routes lane mcp only.
+    # SAI-175: the SDK compatibility check (lane sdk: regenerated
+    # types byte-compare, limits/describe vocabulary, typed
+    # consumer) joins every class that can alter the published
+    # contract surface: mcp-contract (describe cards and limits the
+    # check pins are published over the MCP transport),
+    # render-resolution (src/modules.rs publishes the Assembly
+    # schema inside that class), native-schema-contract (the
+    # schema seam/types themselves), and the certification/unknown
+    # full sets (a gate-definition or unclassified change can
+    # invalidate any single lane, sdk included — before SAI-175 a
+    # schema change fell to unknown and ran nine lanes without the
+    # compatibility check). native-schema-contract is g2+mcp+sdk:
+    # g2 executes the full release suite (the module and discovery
+    # tests, Puerto regression), mcp re-publishes the same schema
+    # map over stdio, sdk proves typed compatibility; no media or
+    # GPU lane reads schema bytes, so none is selected.
+    # recipe-contract is lane direct only (academy::tests:: loads
+    # the catalog folder; the media fixture never reads it).
+    # camera-only deliberately excludes sdk: camera data changes
+    # no published schema. Lane sdk never collapses (see
+    # plan_collapse): no superset lane executes its checks.
     case "$1" in
         docs-only | packaging) echo none ;;
         camera-only) echo default,direct,media ;;
         academy-manual) echo direct ;;
-        mcp-contract) echo mcp ;;
+        mcp-contract) echo mcp,sdk ;;
         sdk-contract) echo sdk ;;
+        native-schema-contract) echo g2,mcp,sdk ;;
+        recipe-contract) echo direct ;;
         physics-engine) echo default,parry,rapier,combined-backend ;;
         motion-contract) echo default,parry,rapier,combined-backend,gpu-render-parity ;;
-        render-resolution) echo default,direct,media,gpu-render-parity ;;
-        certification) echo g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity ;;
-        *) echo g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity ;;
+        render-resolution) echo default,direct,media,gpu-render-parity,sdk ;;
+        certification) echo g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk ;;
+        *) echo g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk ;;
     esac
 }
 
@@ -990,7 +1052,9 @@ impact_lanes_union() {
 #     fails g2. Different-profile pairs (g0 vs g2, default vs direct)
 #     never collapse.
 # Collapsed lanes are reported (PLAN-COLLAPSE) and counted as reused;
-# the superset lane still executes exactly once.
+# the superset lane still executes exactly once. SAI-175: lane sdk
+# never collapses — g2 executes no node/tsc/contract check, so no
+# selected superset is equivalent to it on the evidence axis.
 PLAN_EXECUTED=""
 PLAN_COLLAPSED=""
 plan_collapse() { # lanes-csv -> sets PLAN_EXECUTED / PLAN_COLLAPSED (lane>by,...)
@@ -1276,9 +1340,9 @@ cmd_impact() {
 cmd_impact_check() {
     local declared=${1:-}
     case "$declared" in
-        "" | camera-only | physics-engine | motion-contract | render-resolution | certification | docs-only | packaging | academy-manual | mcp-contract | mixed | unknown) ;;
+        "" | camera-only | physics-engine | motion-contract | render-resolution | certification | docs-only | packaging | academy-manual | mcp-contract | sdk-contract | native-schema-contract | recipe-contract | mixed | unknown) ;;
         *)
-            echo "FALLO impact-check: invalid declared class '$declared' (camera-only|physics-engine|motion-contract|render-resolution|certification|docs-only|packaging|academy-manual|mcp-contract|mixed|unknown)" >&2
+            echo "FALLO impact-check: invalid declared class '$declared' (camera-only|physics-engine|motion-contract|render-resolution|certification|docs-only|packaging|academy-manual|mcp-contract|sdk-contract|native-schema-contract|recipe-contract|mixed|unknown)" >&2
             return 1
             ;;
     esac
@@ -1318,7 +1382,6 @@ routed_run_lane() {
         gpu-capability) lane_gpu_capability ;;
         gpu-render-parity) lane_gpu_render_parity ;;
         direct) lane_direct ;;
-        sdk) lane_sdk ;;
         *) echo "FALLO routed: unknown lane '$1'" >&2; return 1 ;;
     esac
 }
@@ -1948,9 +2011,12 @@ lane_mcp() {
 # resolvable tsc (SAIAKERA_TSC, PATH, or an asdf nodejs install;
 # the host shim needs a pinned version). The SDK has zero npm
 # dependencies, so nothing is fetched. Missing capability =
-# NOT_RUN exit 3, never PASS. Impact routing for sdk/** lives
-# in impact_path_class (sdk-contract -> lane sdk); completing
-# the certification/unknown full sets is SAI-175's scope.
+# NOT_RUN exit 3, never PASS. Impact routing (SAI-175):
+# sdk-contract -> lane sdk; the certification/unknown full sets
+# and the mcp/render-resolution/native-schema classes include it
+# where the published contract can change (see impact_lanes_for);
+# it never collapses into g2 and its node suite must execute a
+# non-zero number of tests (SDK-EXECUTED-RESULT guard below).
 lane_sdk() {
     local gate=lane-sdk
     local frio t0 t1 resultado
@@ -2002,7 +2068,53 @@ lane_sdk() {
     if [ "$gate_fallo" -eq 0 ]; then
         export SAIKERA_BIN="$bin"
         export SAIKERA_TSC="$tsc_bin"
-        run_step "$gate" - node --test sdk/typescript/test/sdk.test.mjs || true
+        run_test_step "$gate" - node --test sdk/typescript/test/sdk.test.mjs || true
+    fi
+    # SAI-175 empty-selection guard (the node analogue of the cargo
+    # SELECTED/executed guards): node --test exits 0 over an empty
+    # suite — and counts the bare test FILE as one passing "test",
+    # so the summary alone cannot prove execution. The guard
+    # therefore also requires named per-test pass lines (spec
+    # "✔ <name>" or TAP "ok N - <name>") beyond the file-level
+    # entry; a zero-test or summary-less run FAILs instead of
+    # passing vacuously. Accepts both summary spellings
+    # ("ℹ tests N" on current node, "# tests N" TAP on older).
+    if [ "$gate_fallo" -eq 0 ]; then
+        local sdk_log=""
+        sdk_log=$(tail -n 1 "$TMP/test-$gate-$$.logs" 2>/dev/null || true)
+        if [ -z "$sdk_log" ] || [ ! -s "$sdk_log" ] || \
+            ! python3 - "$gate" "$sdk_log" <<'PYEOF'
+import re, sys
+
+gate, ruta = sys.argv[1], sys.argv[2]
+counts = {}
+named_pass = 0
+for linea in open(ruta, errors="replace"):
+    text = linea.strip()
+    m = re.match(r"(?:ℹ|#) (tests|pass|fail) (\d+)$", text)
+    if m:
+        counts[m.group(1)] = int(m.group(2))
+        continue
+    # Per-test pass lines, excluding the file-level entry whose
+    # "name" is the test file path itself (empty-suite point,
+    # printed as "✔ <path> (<ms>)").
+    if re.match(r"✔ \S*sdk\.test\.mjs\b", text) or re.match(r"ok \d+ - \S*sdk\.test\.mjs\b", text):
+        continue
+    if text.startswith("✔ ") or re.match(r"ok \d+ - ", text):
+        named_pass += 1
+tests = counts.get("tests", 0)
+passed = counts.get("pass", 0)
+failed = counts.get("fail", 0)
+if "tests" not in counts:
+    print(f"SDK-EXECUTED-RESULT gate={gate} tests=0 pass=0 fail=0 named_pass=0 evidence=absent")
+    sys.exit(1)
+print(f"SDK-EXECUTED-RESULT gate={gate} tests={tests} pass={passed} fail={failed} named_pass={named_pass} evidence=present")
+sys.exit(0 if tests > 0 and passed > 0 and named_pass > 0 else 1)
+PYEOF
+        then
+            echo "FALLO $gate: node suite executed zero tests or left no summary (see SDK-EXECUTED-RESULT above)" >&2
+            gate_fallo=1
+        fi
     fi
     t1=$(ahora_ns)
     resultado=PASS
