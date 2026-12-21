@@ -13,6 +13,10 @@
 //   for the whole bounded range; rows are located by Rust, never
 //   measured or drawn per frame here)
 // - `measureModules()` -> `modules SCENE [--seed=N] [--frame=N]`
+// - `submitJob(...)`   -> `job submit DIR ... [--run]` (SAI-159)
+// - `runJob(id)`       -> `job run DIR ID`
+// - `jobStatus(id)`    -> `job status DIR ID`
+// - `cancelJob(id)`    -> `job cancel DIR ID --reason=CODE`
 //
 // No clock arithmetic, range validation or measurement rule is
 // re-implemented here: invalid frames, oversized ranges and
@@ -168,6 +172,137 @@ export interface MeasureModulesOptions extends CallOptions {
   frame?: WorldFrame;
 }
 
+/** Declared states of a local render job (SAI-159 AC2). */
+export type JobStateName =
+  | "accepted"
+  | "running"
+  | "unknown"
+  | "cancelled"
+  | "failed"
+  | "complete";
+
+/** An exact amount with its declared unit (never a bare number). */
+export interface JobAmount {
+  amount: number;
+  unit: string;
+}
+
+/** Declared render input of a job: one view's clock coordinates. */
+export interface JobRenderInput {
+  frame: number;
+  count: number;
+  fps: number;
+  endCm: number;
+}
+
+/** Durable rendered draft evidence (never a valid product alone). */
+export interface JobDraftView {
+  path: string;
+  blake3Hex: string;
+  sizeBytes: number;
+  generation: number;
+}
+
+/** Handle of a published artifact; carries no host path. */
+export interface JobArtifactHandleView {
+  jobId: string;
+  baseId: string;
+  projectId: string;
+  path: string;
+  blake3Hex: string;
+  sizeBytes: number;
+  generation: number;
+  expiresOn: string;
+}
+
+/** Receipt of the single publication, bound to its handle. */
+export interface JobReceiptView {
+  jobId: string;
+  baseId: string;
+  projectId: string;
+  blake3Hex: string;
+  sizeBytes: number;
+  generation: number;
+}
+
+/** One history event of a job (codes, no free texts). */
+export interface JobEventView {
+  kind: string;
+  date: string;
+  principal: string;
+  reason?: string;
+}
+
+/** Status view of a local render job (`saiakera.jobs-report.v1`). */
+export interface JobStatusView {
+  schema: string;
+  jobId: string;
+  baseId: string;
+  state: JobStateName;
+  generation: number;
+  projectId: string;
+  owner: string;
+  idempotencyKey: string;
+  baseRevision: string;
+  backend: string;
+  input: JobRenderInput;
+  inputDigest: string;
+  quota: JobAmount;
+  expiresOn: string;
+  draft?: JobDraftView;
+  artifact?: JobArtifactHandleView;
+  failure?: string;
+  history: JobEventView[];
+}
+
+/** Intention submitted by `submitJob` (bound fields, SAI-159). */
+export interface JobSubmission {
+  /** Caller idempotency key; reuse with a changed input conflicts. */
+  idempotencyKey: string;
+  /** Declared base revision the render binds to. */
+  baseRevision: string;
+  /** Local backend (`fake-render-v1` or `cpu-render-v1`). */
+  backend: string;
+  /** Declared render input (one view). */
+  input: JobRenderInput;
+  /** Exact quota reserved against the store cap. */
+  quota: JobAmount;
+  /** Bounded artifact expiry (`AAAA-MM-DD`, inclusive). */
+  expiresOn: string;
+}
+
+/** Options shared by the job calls (SAI-159). */
+export interface JobCallOptions extends CallOptions {
+  /** Jobs store directory; overrides the client default. */
+  jobsDir?: string;
+  /** Owning principal (`--client`); default `local-owner`. */
+  client?: string;
+  /** Store cap (`--cap`); must match an existing store. */
+  cap?: JobAmount;
+  /** Injected date (`--date`); the CLI defaults to real UTC. */
+  date?: string;
+}
+
+/** Result of `submitJob`/`runJob`: job plus publication evidence when run. */
+export interface JobSubmitResult {
+  job: JobStatusView;
+  /** Present on a reserving submit: `true` if created now. */
+  created?: boolean;
+  /** Present when the job ran to completion here. */
+  receipt?: JobReceiptView;
+  /** Present when the job ran to completion here. */
+  handle?: JobArtifactHandleView;
+  /** Whether this call rendered (a resume adopting bytes is `false`). */
+  rendered?: boolean;
+}
+
+/** Result of `cancelJob`: repeated cancellation applies nothing. */
+export interface JobCancelResult {
+  job: JobStatusView;
+  /** `false` when the job was already terminal. */
+  applied: boolean;
+}
+
 function parseJsonExact(text: string, what: string): Record<string, unknown> {
   let parsed: unknown;
   try {
@@ -232,6 +367,8 @@ export interface SaiakeraClientOptions {
   transport?: Transport;
   /** Default film document for `clockRange` calls. */
   filmPath?: string;
+  /** Default jobs store directory for the job calls (SAI-159). */
+  jobsDir?: string;
 }
 
 /**
@@ -242,6 +379,7 @@ export interface SaiakeraClientOptions {
 export class SaiakeraClient {
   readonly #transport: Transport;
   readonly #filmPath?: string;
+  readonly #jobsDir?: string;
 
   constructor(options: SaiakeraClientOptions = {}) {
     if (options.transport !== undefined) {
@@ -254,6 +392,7 @@ export class SaiakeraClient {
       );
     }
     this.#filmPath = options.filmPath;
+    this.#jobsDir = options.jobsDir;
   }
 
   /** The transport this client runs over (one run per domain call). */
@@ -518,6 +657,230 @@ export class SaiakeraClient {
       `modules failed with exit ${response.exitCode} and no structured error: ${excerpt(response.stderr || response.stdout)}`,
     );
   }
+
+  #jobsDirOrThrow(options: JobCallOptions): string {
+    const dir = options.jobsDir ?? this.#jobsDir;
+    if (dir === undefined) {
+      throw new SaiakeraTransportError(
+        "a job call needs a jobs store directory (per-call jobsDir or client default)",
+      );
+    }
+    return dir;
+  }
+
+  #jobCommonFlags(options: JobCallOptions): string[] {
+    const flags: string[] = [];
+    if (options.client !== undefined) {
+      flags.push(`--client=${options.client}`);
+    }
+    if (options.cap !== undefined) {
+      flags.push(`--cap=${options.cap.amount}:${options.cap.unit}`);
+    }
+    if (options.date !== undefined) {
+      flags.push(`--date=${options.date}`);
+    }
+    return flags;
+  }
+
+  /**
+   * Submit a local render job intention (SAI-159). Without
+   * `run` the job is only reserved (`accepted`); with it the
+   * render runs locally to completion in the same call and the
+   * result carries its handle and receipt. Replaying the same
+   * intention returns the existing job; a changed input under
+   * the same idempotency key throws SaiakeraInputError with
+   * Rust's `idempotency_conflict` code. No remote or paid call
+   * ever occurs.
+   */
+  async submitJob(
+    submission: JobSubmission,
+    options: JobCallOptions & { run?: boolean } = {},
+  ): Promise<JobSubmitResult> {
+    const dir = this.#jobsDirOrThrow(options);
+    const args = [
+      "job",
+      "submit",
+      dir,
+      `--backend=${submission.backend}`,
+      `--base-revision=${submission.baseRevision}`,
+      `--idempotency-key=${submission.idempotencyKey}`,
+      `--frame=${submission.input.frame}`,
+      `--count=${submission.input.count}`,
+      `--fps=${submission.input.fps}`,
+      `--end-cm=${submission.input.endCm}`,
+      `--quota=${submission.quota.amount}:${submission.quota.unit}`,
+      `--expires=${submission.expiresOn}`,
+      ...this.#jobCommonFlags(options),
+    ];
+    if (options.run === true) {
+      args.push("--run");
+    }
+    const value = await this.#runOk(args, "job submit", options.signal);
+    return jobSubmitFromWire(value);
+  }
+
+  /**
+   * Execute or resume one local job by id (SAI-159): an
+   * interrupted attempt reconciles its durable draft/artifact
+   * instead of duplicating work, and completing one replays
+   * its receipt. A live claim by another worker throws with
+   * Rust's `job_running` code until reconciled.
+   */
+  async runJob(jobId: string, options: JobCallOptions = {}): Promise<JobSubmitResult> {
+    const dir = this.#jobsDirOrThrow(options);
+    const value = await this.#runOk(
+      ["job", "run", dir, jobId, ...this.#jobCommonFlags(options)],
+      "job run",
+      options.signal,
+    );
+    return jobSubmitFromWire(value);
+  }
+
+  /** Status of one local job by id (SAI-159), owner grant required. */
+  async jobStatus(jobId: string, options: JobCallOptions = {}): Promise<JobStatusView> {
+    const dir = this.#jobsDirOrThrow(options);
+    const value = await this.#runOk(
+      ["job", "status", dir, jobId, ...this.#jobCommonFlags(options)],
+      "job status",
+      options.signal,
+    );
+    return jobViewFromWire(value);
+  }
+
+  /**
+   * Explicitly cancel one local job (SAI-159). Repeated
+   * cancellation is safe (`applied: false`); a grant held for
+   * status alone throws with Rust's `permiso_denegado` code.
+   */
+  async cancelJob(
+    jobId: string,
+    reason: string,
+    options: JobCallOptions = {},
+  ): Promise<JobCancelResult> {
+    const dir = this.#jobsDirOrThrow(options);
+    const value = await this.#runOk(
+      ["job", "cancel", dir, jobId, `--reason=${reason}`, ...this.#jobCommonFlags(options)],
+      "job cancel",
+      options.signal,
+    );
+    const jobRaw = value["job"];
+    if (typeof jobRaw !== "object" || jobRaw === null) {
+      throw new SaiakeraTransportError("job cancel envelope is missing its job view");
+    }
+    return {
+      job: jobViewFromWire(jobRaw as Record<string, unknown>),
+      applied: value["applied"] === true,
+    };
+  }
+}
+
+function jobAmountFromWire(record: Record<string, unknown>, what: string): JobAmount {
+  // The published Amount wire spells cantidad/unidad.
+  const amount = record["cantidad"] ?? record["amount"];
+  const unit = record["unidad"] ?? record["unit"];
+  if (typeof amount !== "number" || typeof unit !== "string") {
+    throw new SaiakeraTransportError(`${what} is missing its exact amount with unit`);
+  }
+  return { amount, unit };
+}
+
+function jobHandleFromWire(
+  raw: Record<string, unknown>,
+): JobArtifactHandleView {
+  return {
+    jobId: stringField(raw, "job_id", "artifact handle"),
+    baseId: stringField(raw, "base_id", "artifact handle"),
+    projectId: stringField(raw, "project_id", "artifact handle"),
+    path: stringField(raw, "path", "artifact handle"),
+    blake3Hex: stringField(raw, "blake3_hex", "artifact handle"),
+    sizeBytes: numberField(raw, "size_bytes", "artifact handle"),
+    generation: numberField(raw, "generation", "artifact handle"),
+    expiresOn: stringField(raw, "expires_on", "artifact handle"),
+  };
+}
+
+function jobReceiptFromWire(raw: Record<string, unknown>): JobReceiptView {
+  return {
+    jobId: stringField(raw, "job_id", "publication receipt"),
+    baseId: stringField(raw, "base_id", "publication receipt"),
+    projectId: stringField(raw, "project_id", "publication receipt"),
+    blake3Hex: stringField(raw, "blake3_hex", "publication receipt"),
+    sizeBytes: numberField(raw, "size_bytes", "publication receipt"),
+    generation: numberField(raw, "generation", "publication receipt"),
+  };
+}
+
+/** Map one wire job view (`saiakera.jobs-report.v1`) to its typed view. */
+function jobViewFromWire(value: Record<string, unknown>): JobStatusView {
+  const inputRaw = value["input"] as Record<string, unknown> | undefined;
+  const quotaRaw = value["quota"] as Record<string, unknown> | undefined;
+  if (inputRaw === undefined || quotaRaw === undefined) {
+    throw new SaiakeraTransportError("job view is missing its input or quota");
+  }
+  const draftRaw = value["draft"] as Record<string, unknown> | undefined;
+  const artifactRaw = value["artifact"] as Record<string, unknown> | undefined;
+  const historyRaw = value["history"];
+  if (!Array.isArray(historyRaw)) {
+    throw new SaiakeraTransportError("job view is missing its history array");
+  }
+  return {
+    schema: stringField(value, "schema", "job view"),
+    jobId: stringField(value, "job_id", "job view"),
+    baseId: stringField(value, "base_id", "job view"),
+    state: stringField(value, "state", "job view") as JobStateName,
+    generation: numberField(value, "generation", "job view"),
+    projectId: stringField(value, "project_id", "job view"),
+    owner: stringField(value, "owner", "job view"),
+    idempotencyKey: stringField(value, "idempotency_key", "job view"),
+    baseRevision: stringField(value, "base_revision", "job view"),
+    backend: stringField(value, "backend", "job view"),
+    input: {
+      frame: numberField(inputRaw, "frame", "job input"),
+      count: numberField(inputRaw, "count", "job input"),
+      fps: numberField(inputRaw, "fps", "job input"),
+      endCm: numberField(inputRaw, "end_cm", "job input"),
+    },
+    inputDigest: stringField(value, "input_digest", "job view"),
+    quota: jobAmountFromWire(quotaRaw, "job quota"),
+    expiresOn: stringField(value, "expires_on", "job view"),
+    ...(draftRaw === undefined
+      ? {}
+      : {
+          draft: {
+            path: stringField(draftRaw, "path", "job draft"),
+            blake3Hex: stringField(draftRaw, "blake3_hex", "job draft"),
+            sizeBytes: numberField(draftRaw, "size_bytes", "job draft"),
+            generation: numberField(draftRaw, "generation", "job draft"),
+          },
+        }),
+    ...(artifactRaw === undefined ? {} : { artifact: jobHandleFromWire(artifactRaw) }),
+    ...(typeof value["failure"] === "string" ? { failure: value["failure"] } : {}),
+    history: historyRaw.map((entry) => {
+      const record = entry as Record<string, unknown>;
+      return {
+        kind: stringField(record, "kind", "job event"),
+        date: stringField(record, "date", "job event"),
+        principal: stringField(record, "principal", "job event"),
+        ...(typeof record["reason"] === "string" ? { reason: record["reason"] } : {}),
+      };
+    }),
+  };
+}
+
+function jobSubmitFromWire(value: Record<string, unknown>): JobSubmitResult {
+  const jobRaw = value["job"];
+  if (typeof jobRaw !== "object" || jobRaw === null) {
+    throw new SaiakeraTransportError("job submit envelope is missing its job view");
+  }
+  const receiptRaw = value["receipt"] as Record<string, unknown> | undefined;
+  const handleRaw = value["handle"] as Record<string, unknown> | undefined;
+  return {
+    job: jobViewFromWire(jobRaw as Record<string, unknown>),
+    ...(typeof value["created"] === "boolean" ? { created: value["created"] } : {}),
+    ...(receiptRaw === undefined ? {} : { receipt: jobReceiptFromWire(receiptRaw) }),
+    ...(handleRaw === undefined ? {} : { handle: jobHandleFromWire(handleRaw) }),
+    ...(typeof value["rendered"] === "boolean" ? { rendered: value["rendered"] } : {}),
+  };
 }
 
 /** Create a client over the installed binary or an injected transport. */

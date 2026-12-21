@@ -965,3 +965,164 @@ test("orrery: a local parameter edit leaves unrelated entries unchanged (AC3)", 
     }
   }
 });
+
+// SAI-159: matching submit/status/cancel actions over the CLI
+// transport. The injected wire below uses the published
+// cantidad/unidad amount spelling; Rust stays authoritative
+// for every code (conflict, permission).
+const JOB_WIRE = {
+  schema: "saiakera.jobs-report.v1",
+  job_id: "job-0123456789abcdef0123456789abcdef",
+  base_id: "job-0123456789abcdef0123456789abcdef",
+  state: "complete",
+  generation: 1,
+  project_id: "project-test",
+  owner: "alice",
+  idempotency_key: "sdk-k1",
+  base_revision: "revision-puerto-v1",
+  backend: "fake-render-v1",
+  input: { frame: 72, count: 960, fps: 24, end_cm: 550 },
+  input_digest: "d".repeat(64),
+  quota: { cantidad: 120, unidad: "frames" },
+  expires_on: "2026-12-31",
+  artifact: {
+    job_id: "job-0123456789abcdef0123456789abcdef",
+    base_id: "job-0123456789abcdef0123456789abcdef",
+    project_id: "project-test",
+    path: "artifacts/job-0123456789abcdef0123456789abcdef.bin",
+    blake3_hex: "e".repeat(64),
+    size_bytes: 8192,
+    generation: 1,
+    expires_on: "2026-12-31",
+  },
+  history: [{ kind: "submitted", date: "2026-12-21", principal: "alice" }],
+};
+
+test("injected transport: job submit/status/cancel map one run each (SAI-159)", async () => {
+  const runs = [];
+  const transport = {
+    async run(request) {
+      runs.push(request.args);
+      if (request.args[1] === "submit") {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ job: JOB_WIRE, created: true, rendered: true, receipt: { job_id: JOB_WIRE.job_id, base_id: JOB_WIRE.base_id, project_id: "project-test", blake3_hex: "e".repeat(64), size_bytes: 8192, generation: 1 }, handle: JOB_WIRE.artifact }),
+          stderr: "",
+        };
+      }
+      if (request.args[1] === "status") {
+        return { exitCode: 0, stdout: JSON.stringify(JOB_WIRE), stderr: "" };
+      }
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ job: JOB_WIRE, applied: false }),
+        stderr: "",
+      };
+    },
+  };
+  const client = createSaiakeraClient({ transport, jobsDir: "jobs-dir" });
+  const submission = {
+    idempotencyKey: "sdk-k1",
+    baseRevision: "revision-puerto-v1",
+    backend: "fake-render-v1",
+    input: { frame: 72, count: 960, fps: 24, endCm: 550 },
+    quota: { amount: 120, unit: "frames" },
+    expiresOn: "2026-12-31",
+  };
+  const submitted = await client.submitJob(submission, { run: true, client: "alice", date: "2026-12-21" });
+  assert.equal(runs.length, 1, "one domain call is one transport run");
+  assert.deepEqual(runs[0].slice(0, 3), ["job", "submit", "jobs-dir"]);
+  assert.ok(runs[0].includes("--run"));
+  assert.ok(runs[0].includes("--quota=120:frames"));
+  assert.equal(submitted.job.state, "complete");
+  assert.equal(submitted.job.quota.amount, 120);
+  assert.equal(submitted.job.quota.unit, "frames");
+  assert.equal(submitted.handle.blake3Hex, "e".repeat(64));
+  assert.equal(submitted.receipt.generation, 1);
+  const status = await client.jobStatus(submitted.job.jobId, { client: "alice" });
+  assert.equal(status.jobId, submitted.job.jobId);
+  assert.equal(status.input.endCm, 550);
+  const cancelled = await client.cancelJob(submitted.job.jobId, "too_late", { client: "alice", date: "2026-12-21" });
+  assert.equal(cancelled.applied, false, "a completed job releases nothing");
+  assert.equal(cancelled.job.state, "complete");
+  assert.equal(runs.length, 3);
+});
+
+test("injected transport: a stuck owner or changed key keeps Rust's code (SAI-159)", async () => {
+  const transport = {
+    async run() {
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: JSON.stringify({
+          error: { code: "idempotency_conflict", message: "reused with a different intention", path: "intencion.idempotency_key" },
+        }),
+      };
+    },
+  };
+  const client = createSaiakeraClient({ transport, jobsDir: "jobs-dir" });
+  await assert.rejects(
+    client.submitJob(
+      {
+        idempotencyKey: "sdk-k1",
+        baseRevision: "revision-puerto-v1",
+        backend: "fake-render-v1",
+        input: { frame: 72, count: 960, fps: 24, endCm: 500 },
+        quota: { amount: 120, unit: "frames" },
+        expiresOn: "2026-12-31",
+      },
+      { client: "alice" },
+    ),
+    (error) => error instanceof SaiakeraInputError && error.code === "idempotency_conflict",
+  );
+});
+
+test("real binary: local job submit, status and safe cancel (SAI-159)", async (t) => {
+  if (!BINARY) {
+    t.skip("no saiakera binary resolvable (set SAIKERA_BIN)");
+    return;
+  }
+  const dir = tempDir("saiakera-sdk-jobs-");
+  try {
+    const jobsDir = join(dir, "jobs");
+    const client = createSaiakeraClient({ binaryPath: BINARY, jobsDir });
+    const submission = {
+      idempotencyKey: "sdk-real-1",
+      baseRevision: "revision-puerto-v1",
+      backend: "fake-render-v1",
+      input: { frame: 72, count: 960, fps: 24, endCm: 550 },
+      quota: { amount: 120, unit: "frames" },
+      expiresOn: "2026-12-31",
+    };
+    const options = { client: "alice", date: "2026-12-21", cap: { amount: 1000, unit: "frames" } };
+    const submitted = await client.submitJob(submission, { ...options, run: true });
+    assert.equal(submitted.job.state, "complete");
+    assert.equal(submitted.created, undefined, "a --run submit publishes evidence, not a bare reservation");
+    assert.equal(submitted.handle.jobId, submitted.job.jobId);
+    assert.equal(submitted.receipt.blake3Hex, submitted.handle.blake3Hex);
+    // Replay over the same intention: same job, no duplicate.
+    const replay = await client.submitJob(submission, { ...options, run: true });
+    assert.equal(replay.job.jobId, submitted.job.jobId);
+    assert.equal(replay.rendered, false, "the replay does not render again");
+    // Changed input under the same key conflicts with Rust's code.
+    await assert.rejects(
+      client.submitJob(
+        { ...submission, input: { ...submission.input, endCm: 500 } },
+        { ...options, run: true },
+      ),
+      (error) => error instanceof SaiakeraInputError && error.code === "idempotency_conflict",
+    );
+    const status = await client.jobStatus(submitted.job.jobId, options);
+    assert.equal(status.state, "complete");
+    assert.equal(status.artifact.blake3Hex, submitted.handle.blake3Hex);
+    await assert.rejects(
+      client.jobStatus(submitted.job.jobId, { ...options, client: "mallory" }),
+      (error) => error instanceof SaiakeraInputError && error.code === "permiso_denegado",
+    );
+    const cancelled = await client.cancelJob(submitted.job.jobId, "too_late", options);
+    assert.equal(cancelled.applied, false);
+    assert.equal(cancelled.job.state, "complete");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

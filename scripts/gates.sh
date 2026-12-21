@@ -935,8 +935,9 @@ impact_path_class() { # path -> docs-only|camera-only|physics-engine|motion-cont
         # SAI-175: native schema-publication seam and schema-only type
         # modules (the src/discovery.rs schema_values() map: brief/
         # patch, diagnose, package, takes, request, budget,
-        # authorization, processing, proposal, timeline, context,
-        # composition/catalog and the procedural RecipeDef). A change
+        # authorization, processing, jobs (SAI-159), proposal,
+        # timeline, context, composition/catalog and the procedural
+        # RecipeDef). A change
         # here can alter the published schemas, limits vocabulary or
         # fingerprint, so the typed compatibility check must run.
         # Dual-role publishers keep their broader class instead:
@@ -944,7 +945,7 @@ impact_path_class() { # path -> docs-only|camera-only|physics-engine|motion-cont
         # src/film.rs and src/main.rs (binary note types over the
         # shared map) ride the conservative unknown fallback, whose
         # full set includes sdk since SAI-175.
-        src/discovery.rs | src/planner.rs | src/diagnose.rs | src/package.rs | src/takes.rs | src/request.rs | src/budget.rs | src/authorization.rs | src/processing.rs | src/style.rs | src/creative_proposal.rs | src/narrative_continuity.rs | src/cinematic_context.rs | src/cinematic_composition.rs | src/cinematic_catalog.rs | src/procedural.rs) echo native-schema-contract ;;
+        src/discovery.rs | src/planner.rs | src/diagnose.rs | src/package.rs | src/takes.rs | src/request.rs | src/budget.rs | src/authorization.rs | src/processing.rs | src/jobs.rs | src/style.rs | src/creative_proposal.rs | src/narrative_continuity.rs | src/cinematic_context.rs | src/cinematic_composition.rs | src/cinematic_catalog.rs | src/procedural.rs) echo native-schema-contract ;;
         examples/camera.json | docs/examples/action-cinema/procedural/catalog-folder/cameras/*.json) echo camera-only ;;
         # SAI-175: procedural catalog recipe/character/environment/
         # prop/vehicle data (every catalog-folder kind except
@@ -1989,6 +1990,12 @@ lane_mcp() {
     # pipelined cancellation, legacy read_frame image intact).
     if assert_selected "$gate" cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_lee_el_rango_de_reloj_sin_dibujar'; then
         run_test_step "$gate" debug cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_lee_el_rango_de_reloj_sin_dibujar' || true
+    fi
+    # SAI-159: the opt-in jobs stdio client (read-only server
+    # refuses job calls; the --jobs endpoint submits, reads and
+    # cancels within its grant; a status-only grant is refused).
+    if assert_selected "$gate" cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_usa_el_endpoint_opt_in_de_trabajos'; then
+        run_test_step "$gate" debug cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_usa_el_endpoint_opt_in_de_trabajos' || true
     fi
     # SAI-127: both targets are mandatory and checked independently, so
     # passing mcp:: lib tests can no longer mask a zero-execution or

@@ -92,8 +92,9 @@ pub struct McpToolSpec {
     /// is that operation's result, unchanged.
     pub mirrors: &'static str,
     /// Whether the tool only reads and computes (never writes,
-    /// publishes, sends or spends). Every tool served today is
-    /// read-only; `tools/list` annotations derive from this.
+    /// publishes, sends or spends). Every tool in [`MCP_TOOLS`]
+    /// is read-only; the opt-in [`JOB_MCP_TOOLS`] carry their
+    /// own flags. `tools/list` annotations derive from this.
     pub read_only: bool,
 }
 
@@ -186,6 +187,26 @@ const PROCESSING_SUBCOMMANDS: &[SubcommandSpec] = &[
     SubcommandSpec {
         name: "state",
         aliases: &["estado"],
+    },
+];
+/// `job` suboperations (SAI-159): the local render-job controls
+/// over the persistent jobs store. `run` executes or resumes.
+const JOB_SUBCOMMANDS: &[SubcommandSpec] = &[
+    SubcommandSpec {
+        name: "submit",
+        aliases: &["enviar"],
+    },
+    SubcommandSpec {
+        name: "run",
+        aliases: &["ejecutar"],
+    },
+    SubcommandSpec {
+        name: "status",
+        aliases: &["estado"],
+    },
+    SubcommandSpec {
+        name: "cancel",
+        aliases: &["cancelar"],
     },
 ];
 const RECEIVED_SUBCOMMANDS: &[SubcommandSpec] = &[
@@ -438,6 +459,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         subcommands: PROCESSING_SUBCOMMANDS,
     },
     CommandSpec {
+        name: "job",
+        aliases: &["trabajo"],
+        summary: "Submit, run or resume, inspect and cancel local render jobs without duplicating work (legacy: trabajo)",
+        subcommands: JOB_SUBCOMMANDS,
+    },
+    CommandSpec {
         name: "received",
         aliases: &["recibida"],
         summary: "Import, compare, classify, reject or inspect a received take (legacy: recibida)",
@@ -657,6 +684,40 @@ pub const MCP_TOOLS: &[McpToolSpec] = &[
     },
 ];
 
+/// The opt-in local render-job tools (SAI-159), in `tools/list`
+/// order for the separately enabled jobs endpoint. They are
+/// deliberately **not** part of [`MCP_TOOLS`]: the read-only
+/// server's advertised surface stays read-only, and these
+/// tools appear only when the host enabled the jobs endpoint
+/// at startup (`mcp --jobs DIR`). `submit` and `cancel` write
+/// the local jobs store; `status` only reads it. Each mirrors
+/// the CLI `job` subcommand of the same name.
+pub const JOB_MCP_TOOLS: &[McpToolSpec] = &[
+    McpToolSpec {
+        name: "saiakera_job_submit",
+        description: "Submit a local render job intention (mirror of job submit --run): binds base revision, backend, input digest and quota to one stable job id, runs it locally to completion and returns its status, artifact handle and publication receipt. Replaying the same intention returns the existing job; a changed input under the same idempotency key conflicts. Only on the host-enabled jobs endpoint; never a remote or paid call.",
+        mirrors: "job submit",
+        read_only: false,
+    },
+    McpToolSpec {
+        name: "saiakera_job_status",
+        description: "Status of a local render job by id (mirror of job status): state (accepted, running, unknown, cancelled, failed, complete), bound intention fields, fencing generation and draft/handle evidence. Read-only.",
+        mirrors: "job status",
+        read_only: true,
+    },
+    McpToolSpec {
+        name: "saiakera_job_cancel",
+        description: "Explicitly cancel a local render job by id (mirror of job cancel): repeated cancellation is a safe no-op and a completed job keeps its artifact. Only on the host-enabled jobs endpoint with the cancel action granted.",
+        mirrors: "job cancel",
+        read_only: false,
+    },
+];
+
+/// Names of the opt-in job tools, in advertised order.
+pub fn job_mcp_tool_names() -> Vec<&'static str> {
+    JOB_MCP_TOOLS.iter().map(|tool| tool.name).collect()
+}
+
 /// The registry entry for a canonical name or a legacy alias.
 pub fn lookup_command(name: &str) -> Option<&'static CommandSpec> {
     COMMANDS
@@ -803,6 +864,11 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
     schema!("autorizacion_informe", authorization::PublicReport);
     schema!("tramite_informe", processing::ProcessingReport);
     schema!("tramite_estado", processing::PersistedState);
+    schema!("job_intention", crate::jobs::JobIntention);
+    schema!("job_ledger", crate::jobs::JobsLedger);
+    schema!("job_report", crate::jobs::JobView);
+    schema!("job_artifact_handle", crate::jobs::ArtifactHandle);
+    schema!("job_receipt", crate::jobs::PublishReceipt);
     schema!("cinematic_catalog", crate::cinematic_composition::Catalog);
     schema!(
         "cinematic_composition",
@@ -1564,6 +1630,94 @@ pub const OPERATIONS: &[OperationSpec] = &[
         errors: &["invalid_arguments"],
         example: "saiakera glb SUBJECT.json --at=0",
     },
+    OperationSpec {
+        name: "job-submit",
+        aliases: &["saiakera_job_submit", "job submit"],
+        summary: "Submit a local render job intention and run it locally: one stable job id per intention, quota reserved once, artifact published atomically with its handle and receipt",
+        keywords: &["job", "render", "submit", "resume", "local"],
+        scope: "local render job store",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input("idempotency_key", "string", None, true, None),
+            input("base_revision", "string", None, true, None),
+            input(
+                "backend",
+                "string",
+                None,
+                true,
+                Some("fake-render-v1 or cpu-render-v1"),
+            ),
+            input("frame", "integer", Some("frame"), true, Some("0..65535")),
+            input("count", "integer", Some("frame"), true, Some("1..65535")),
+            input("fps", "integer", None, true, Some(">= 1")),
+            input("end_cm", "integer", Some("cm"), true, Some("0..65535")),
+            input(
+                "quota",
+                "string AMOUNT:UNIT",
+                None,
+                true,
+                Some("must fit the store cap"),
+            ),
+            input("expires_on", "string AAAA-MM-DD", None, true, None),
+            input("date", "string AAAA-MM-DD", None, true, None),
+        ],
+        outputs: &[
+            "saiakera.jobs-report.v1 (job view)",
+            "job artifact handle with verified digest (when complete)",
+            "publication receipt bound to the handle",
+        ],
+        effects: "writes the local jobs store; renders locally; never calls a remote or paid service",
+        errors: &[
+            "invalid_intencion",
+            "idempotency_conflict",
+            "insufficient_quota",
+            "permiso_denegado",
+            "project_mismatch",
+        ],
+        example: "saiakera job submit DIR --backend=cpu-render-v1 --idempotency-key=K --frame=72 --count=960 --fps=24 --end-cm=550 --quota=120:frames --expires=YYYY-MM-DD --date=YYYY-MM-DD --run",
+    },
+    OperationSpec {
+        name: "job-status",
+        aliases: &["saiakera_job_status", "job status"],
+        summary: "Status of a local render job: accepted, running, unknown, cancelled, failed or complete, with its bound intention and evidence",
+        keywords: &["job", "status", "state", "unknown", "resume"],
+        scope: "local render job store",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[input("job_id", "string", None, true, None)],
+        outputs: &["saiakera.jobs-report.v1 (job view)"],
+        effects: "read-only",
+        errors: &["job_no_encontrado", "permiso_denegado"],
+        example: "saiakera job status DIR JOB_ID",
+    },
+    OperationSpec {
+        name: "job-cancel",
+        aliases: &["saiakera_job_cancel", "job cancel"],
+        summary: "Explicitly cancel a local render job; repeated cancellation is a safe no-op and a completed job keeps its artifact",
+        keywords: &["job", "cancel", "stop"],
+        scope: "local render job store",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input("job_id", "string", None, true, None),
+            input("reason", "string", None, true, None),
+            input("date", "string AAAA-MM-DD", None, true, None),
+        ],
+        outputs: &[
+            "saiakera.jobs-report.v1 (job view)",
+            "applied flag (false when already terminal)",
+        ],
+        effects: "writes the local jobs store (cancellation only); releases the quota once",
+        errors: &["job_no_encontrado", "permiso_denegado", "invalid_state"],
+        example: "saiakera job cancel DIR JOB_ID --reason=CODE --date=YYYY-MM-DD",
+    },
 ];
 
 /// Resolve a canonical name or legacy alias to one operation.
@@ -2189,6 +2343,46 @@ mod tests {
         let text = schemas["modulos"].to_string();
         for field in ["rig", "clip", "motion_track"] {
             assert!(text.contains(field), "modulos schema names {field}");
+        }
+    }
+
+    #[test]
+    fn job_registry_surfaces_stay_separate_from_the_read_only_tools() {
+        // SAI-159: `job` is a dispatchable CLI command with its
+        // four suboperations, and its MCP tools live outside
+        // MCP_TOOLS so the read-only server keeps advertising
+        // read-only tools only.
+        assert_eq!(canonical_command("job"), Some("job"));
+        assert_eq!(canonical_command("trabajo"), Some("job"));
+        let spec = lookup_command("job").expect("job is registered");
+        let subs: Vec<&str> = spec.subcommands.iter().map(|s| s.name).collect();
+        assert_eq!(subs, ["submit", "run", "status", "cancel"]);
+        assert!(
+            MCP_TOOLS.iter().all(|tool| tool.read_only),
+            "the read-only surface advertises only read-only tools"
+        );
+        assert_eq!(
+            job_mcp_tool_names(),
+            [
+                "saiakera_job_submit",
+                "saiakera_job_status",
+                "saiakera_job_cancel"
+            ]
+        );
+        assert!(!JOB_MCP_TOOLS[0].read_only && !JOB_MCP_TOOLS[2].read_only);
+        assert!(JOB_MCP_TOOLS[1].read_only);
+        for name in ["job-submit", "job-status", "job-cancel"] {
+            assert!(lookup_operation(name).is_some(), "{name} describes");
+        }
+        let schemas = schema_values();
+        for key in [
+            "job_intention",
+            "job_ledger",
+            "job_report",
+            "job_artifact_handle",
+            "job_receipt",
+        ] {
+            assert!(schemas.contains_key(key), "schema {key} is published");
         }
     }
 

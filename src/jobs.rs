@@ -1,0 +1,2138 @@
+//! Local render jobs that survive their client (SAI-159).
+//!
+//! A costly local render must be recoverable by a disconnected
+//! client, and an uncertain status must never cause a duplicate
+//! submission. This module is the local-compute counterpart of
+//! the `authorization` ledger (SAI-033): the same guarantees —
+//! deterministic identity, one reservation per intention, a
+//! persistent ledger under a per-store lock, explicit
+//! reconciliation of the uncertain — without any provider,
+//! network, account or charge. The "worker" is a replaceable
+//! local [`RenderBackend`]; the two shipped backends (the
+//! deterministic [`FakeRenderer`] and the real CPU renderer
+//! [`CpuRenderer`] over `render::rgb`) never leave the machine.
+//!
+//! **Identity.** A submission binds the project, the owner, the
+//! base revision, the backend, the input digest and the quota
+//! to a stable job id: `job-` plus 32 hex of the Blake3 of that
+//! canonical intention (no clock, no idempotency key, no expiry
+//! — the first submission's expiry wins). The caller also
+//! declares an idempotency key: reusing a key with a changed
+//! bound field (base revision, backend, input digest, quota or
+//! owner) is `idempotency_conflict`, never a silent second job;
+//! replaying the same intention, under any key, returns the
+//! existing job. When the previous generation of the same
+//! intention ended terminal (`cancelled`/`failed`), a new
+//! submission creates the next generation (`<base>-g2`, …) of
+//! the same base id, mirroring `authorization` — the terminal
+//! record is never rewritten and never runs again.
+//!
+//! **Quota.** The store declares one cap amount with its unit at
+//! open (changing it on reopen is refused, as in `authorization`).
+//! Committed quota — `accepted` + `running` + `unknown` +
+//! `complete` — never exceeds the cap; `cancelled` and `failed`
+//! release theirs. The quota is local accounting only: it
+//! grants no publishing, GPU or spending authority. Execution
+//! additionally draws on the shared [`crate::operation`] budget
+//! the caller threads through, so a resumed attempt under the
+//! same operation identity ([`crate::operation::OperationRegistry`])
+//! continues against the allowance already consumed (SAI-146)
+//! instead of receiving a fresh one.
+//!
+//! **Declared state machine.**
+//!
+//! - `accepted` —claimed→ `running` —published→ `complete`.
+//! - `running`/`accepted` —explicit cancel→ `cancelled`.
+//! - `running` —backend failure→ `failed` (terminal, releases).
+//! - `running` —interruption/cancellation→ `unknown`: the
+//!   outcome is uncertain and keeps counting against the cap.
+//! - `unknown` —reconcile→ `accepted` (no durable draft),
+//!   `accepted` with its draft kept (draft verifies), or
+//!   `complete` (the linked artifact verifies); then execute
+//!   re-claims it under a new generation.
+//! - `complete` —execute→ replay of the same receipt (no second
+//!   render, no second publication); `cancelled`/`failed` never
+//!   execute again.
+//!
+//! `running` is refused to a second execute with `job_running`:
+//! two workers never run one job concurrently — the second
+//! client must reconcile first. A process killed mid-claim
+//! leaves `running` on disk; [`JobStore::reconcile`] is the
+//! explicit takeover that declares it `unknown` (or adopts its
+//! durable draft/artifact) before any new claim.
+//!
+//! **Fencing.** Every claim bumps the record's `generation`
+//! (the fencing token); cancellation bumps it too. Publication
+//! rechecks the token under the lock — a stale writer from an
+//! interrupted generation is refused with `stale_writer` and
+//! publishes nothing ([`JobStore::publish_with_generation`] is
+//! the same guard exposed for embedders whose worker runs in
+//! another process).
+//!
+//! **Publication.** Rendering produces bytes in memory; the
+//! draft is published next to the store by `publish`'s
+//! temp-plus-hard-link pattern and only then recorded in the
+//! ledger, and the final artifact is published the same way
+//! before the ledger marks `complete`. A crash between the link
+//! and the mark leaves complete bytes that nothing marks valid:
+//! status stays non-terminal and no handle exists until a resume
+//! verifies the linked digest against the recorded draft and
+//! adopts it — without re-rendering or re-publishing. Handles
+//! ([`ArtifactHandle`]) bind job, project, relative path, Blake3
+//! digest, size, generation and a bounded expiry date;
+//! [`verify_receipt`] rejects an unrelated receipt and
+//! [`JobStore::open_artifact`] re-verifies project, expiry and
+//! digest on every open.
+//!
+//! **Grants.** Every action is explicit and checked: the caller
+//! presents a [`JobGrant`] whose principal must own the job and
+//! whose capability must cover the action (`submit`, `status`,
+//! `cancel`). A grant held for status alone can read and can
+//! never cancel, execute or submit. Dates are injected
+//! (`AAAA-MM-DD`, lexicographic): the logic never reads the
+//! clock. The read-only MCP surface serves none of this; the
+//! opt-in jobs endpoint and the CLI/SDK controls in `mcp`/`main`
+//! are the only other callers, over the same API.
+use crate::budget::Amount;
+use crate::calendar::is_valid_date;
+use crate::operation::{OperationContext, OperationError, OperationRegistry, ResourceAllowance};
+use crate::publish;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::error::Error;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// Identifier of the persisted jobs-ledger schema.
+pub const LEDGER_SCHEMA: &str = "saiakera.jobs-ledger.v1";
+/// Identifier of the public job-report schema.
+pub const REPORT_SCHEMA: &str = "saiakera.jobs-report.v1";
+/// Name of the state file inside the declared directory.
+pub const STATE_FILE: &str = "jobs.json";
+/// Name of the per-store lock file inside the declared directory.
+pub const LOCK_FILE: &str = "jobs.json.lock";
+/// Name of the deterministic fake backend (no rasterization).
+pub const FAKE_BACKEND: &str = "fake-render-v1";
+/// Name of the real local CPU backend (one `render::rgb` view).
+pub const CPU_BACKEND: &str = "cpu-render-v1";
+
+/// The job arguments are not usable.
+pub const INVALID_ARGUMENT: &str = "invalid_argument";
+/// The job intention does not match the contract.
+pub const INVALID_INTENTION: &str = "invalid_intencion";
+/// The requested job does not exist in the store.
+pub const JOB_NOT_FOUND: &str = "job_no_encontrado";
+/// The idempotency key was reused with a changed intention.
+pub const IDEMPOTENCY_CONFLICT: &str = "idempotency_conflict";
+/// The grant does not cover the action, or is not the owner.
+pub const PERMISSION_DENIED: &str = "permiso_denegado";
+/// The job is in a state that does not admit the transition.
+pub const INVALID_STATE: &str = "invalid_state";
+/// A worker holds the claim: reconcile before any new claim.
+pub const JOB_RUNNING: &str = "job_running";
+/// The writer's generation was superseded: it cannot publish.
+pub const STALE_WRITER: &str = "stale_writer";
+/// The committed quota would exceed the declared cap.
+pub const INSUFFICIENT_QUOTA: &str = "insufficient_quota";
+/// Two amounts declare different units.
+pub const MIXED_UNITS: &str = "unidades_mezcladas";
+/// The handle belongs to a different project than the store.
+pub const PROJECT_MISMATCH: &str = "project_mismatch";
+/// The receipt does not correspond to the handle.
+pub const RECEIPT_MISMATCH: &str = "receipt_mismatch";
+/// The handle's bounded expiry has passed.
+pub const HANDLE_EXPIRED: &str = "handle_expired";
+/// The artifact bytes do not match the recorded digest.
+pub const DIGEST_MISMATCH: &str = "digest_mismatch";
+/// The published artifact name is occupied by other bytes.
+pub const ARTIFACT_CONFLICT: &str = "artifact_conflict";
+/// The persisted store cannot be read or does not match.
+pub const INVALID_STORE: &str = "almacen_invalido";
+/// The per-store lock could not be taken within the bounded wait.
+pub const LOCK_TIMEOUT: &str = "bloqueo_agotado";
+/// The filesystem does not support the OS advisory lock.
+pub const LOCK_UNSUPPORTED: &str = "bloqueo_no_soportado";
+/// A simulated interruption point aborted the execution; the
+/// job is left `unknown`, never resent or marked valid.
+pub const INTERRUPTED: &str = "interrupted";
+
+/// Job error with stable code, message and path of the datum.
+#[derive(Debug, Clone)]
+pub struct JobError {
+    /// Stable code, readable without interpreting human text.
+    pub code: &'static str,
+    /// Explanation for the person reading the error.
+    pub message: String,
+    /// Path of the failing datum, like `intencion.cuota`.
+    pub path: Option<String>,
+}
+impl JobError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            path: None,
+        }
+    }
+    fn with_path(code: &'static str, message: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            path: Some(path.into()),
+        }
+    }
+}
+impl fmt::Display for JobError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.path {
+            Some(p) => write!(f, "{}: {} ({})", self.code, self.message, p),
+            None => write!(f, "{}: {}", self.code, self.message),
+        }
+    }
+}
+impl Error for JobError {}
+impl Serialize for JobError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            error: Detail<'a>,
+        }
+        #[derive(Serialize)]
+        struct Detail<'a> {
+            code: &'a str,
+            message: &'a str,
+            path: Option<&'a str>,
+        }
+        Body {
+            error: Detail {
+                code: self.code,
+                message: &self.message,
+                path: self.path.as_deref(),
+            },
+        }
+        .serialize(serializer)
+    }
+}
+impl From<OperationError> for JobError {
+    fn from(e: OperationError) -> Self {
+        Self {
+            code: e.code,
+            message: e.message,
+            path: None,
+        }
+    }
+}
+
+fn valid_identifier(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.chars().all(|c| !c.is_whitespace() && !c.is_control())
+}
+
+fn valid_unit(unit: &str) -> bool {
+    !unit.is_empty()
+        && unit.len() <= 32
+        && unit.chars().all(|c| !c.is_whitespace() && !c.is_control())
+}
+
+fn valid_hash(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+fn check_date(date: &str, path: &str) -> Result<(), JobError> {
+    if is_valid_date(date) {
+        Ok(())
+    } else {
+        Err(JobError::with_path(
+            INVALID_ARGUMENT,
+            format!("Date \"{date}\" is not in AAAA-MM-DD form"),
+            path.to_string(),
+        ))
+    }
+}
+
+/// The declared render input: one view of the local scene.
+/// `frame`/`count` are the view-clock coordinates
+/// (`scene::View::new`), `fps` its rate and `end_cm` the camera
+/// end in centimeters. The input digest binds exactly this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenderInput {
+    /// Frame index inside the declared count.
+    pub frame: u32,
+    /// Total frames of the declared clip.
+    pub count: u32,
+    /// Declared rate denominator unit (`fps` numerator over 1).
+    pub fps: u16,
+    /// Camera end in centimeters.
+    pub end_cm: u16,
+}
+
+impl RenderInput {
+    fn validate(&self, path: &str) -> Result<(), JobError> {
+        if self.frame > u32::from(u16::MAX) || self.count > u32::from(u16::MAX) {
+            return Err(JobError::with_path(
+                INVALID_INTENTION,
+                "frame and count must fit the v1 view clock (0..=65535)",
+                format!("{path}.frame"),
+            ));
+        }
+        if self.count == 0 {
+            return Err(JobError::with_path(
+                INVALID_INTENTION,
+                "count cannot be zero: the view clock needs at least one frame",
+                format!("{path}.count"),
+            ));
+        }
+        if self.fps == 0 {
+            return Err(JobError::with_path(
+                INVALID_INTENTION,
+                "fps cannot be zero",
+                format!("{path}.fps"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Blake3 (lowercase hex) of the canonical input JSON: the
+/// digest a submission binds and a resume re-derives.
+pub fn input_digest(input: &RenderInput) -> String {
+    let bytes = serde_json::json!({
+        "frame": input.frame,
+        "count": input.count,
+        "fps": input.fps,
+        "end_cm": input.end_cm,
+    })
+    .to_string();
+    blake3::hash(bytes.as_bytes()).to_hex().to_string()
+}
+
+/// The exact intention a submission stays bound to. Any change
+/// to a bound field (base revision, backend, input digest,
+/// quota, owner, project) under a reused idempotency key is a
+/// conflict; `expires_on` is the artifact handle's bounded
+/// expiry and is not part of the identity (the first
+/// submission's date wins on a replay). `input_digest` must be
+/// [`input_digest`] of `input`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobIntention {
+    /// Project the job belongs to; handles of any other project
+    /// are refused by its store.
+    pub project_id: String,
+    /// Owner principal: only its grants may act on the job.
+    pub owner: String,
+    /// Caller-declared idempotency key, reused safely on retry.
+    pub idempotency_key: String,
+    /// Declared base revision the render is bound to.
+    pub base_revision: String,
+    /// Backend name (`fake-render-v1`, `cpu-render-v1`, …).
+    pub backend: String,
+    /// Declared render input.
+    pub input: RenderInput,
+    /// Blake3 of the canonical input (see [`input_digest`]).
+    pub input_digest: String,
+    /// Exact quota reserved against the store cap, with unit.
+    pub quota: Amount,
+    /// Bounded artifact expiry (`AAAA-MM-DD`, inclusive).
+    pub expires_on: String,
+}
+
+/// Capabilities a principal presents for one action. The
+/// principal must also be the job's owner: a grant never
+/// transfers ownership, and `status` alone can never cancel,
+/// execute or submit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobGrant {
+    /// Declared principal identity (never a credential).
+    pub principal: String,
+    /// May submit (and execute/resume) owned jobs.
+    pub submit: bool,
+    /// May read owned jobs' status and open their artifacts.
+    pub status: bool,
+    /// May cancel owned jobs explicitly.
+    pub cancel: bool,
+}
+
+impl JobGrant {
+    /// The full owner grant: submit, status and cancel.
+    pub fn owner(principal: impl Into<String>) -> Self {
+        Self {
+            principal: principal.into(),
+            submit: true,
+            status: true,
+            cancel: true,
+        }
+    }
+    /// Read-only grant: status (and artifact opening) only.
+    pub fn status_only(principal: impl Into<String>) -> Self {
+        Self {
+            principal: principal.into(),
+            submit: false,
+            status: true,
+            cancel: false,
+        }
+    }
+    fn require(&self, capability: &str, allowed: bool, owner: &str) -> Result<(), JobError> {
+        if self.principal != owner || !allowed {
+            return Err(JobError::new(
+                PERMISSION_DENIED,
+                format!(
+                    "principal \"{}\" may not {capability} a job owned by \"{owner}\"{extra}",
+                    self.principal,
+                    extra = if self.principal == owner {
+                        ": the grant does not cover this action"
+                    } else {
+                        ""
+                    }
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Declared state of a job (AC2 vocabulary, published names).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    /// Reserved against the cap, not yet claimed by a worker.
+    Accepted,
+    /// A worker holds the claim and is rendering/publishing.
+    Running,
+    /// Interrupted with uncertain outcome; counts against the
+    /// cap until reconciled, never silently replaced.
+    Unknown,
+    /// Explicitly cancelled by its owner; quota released.
+    Cancelled,
+    /// The backend failed; terminal, quota released.
+    Failed,
+    /// Published atomically and marked valid exactly once.
+    Complete,
+}
+
+impl JobState {
+    /// Stable name of the state (published value).
+    pub fn name(self) -> &'static str {
+        match self {
+            JobState::Accepted => "accepted",
+            JobState::Running => "running",
+            JobState::Unknown => "unknown",
+            JobState::Cancelled => "cancelled",
+            JobState::Failed => "failed",
+            JobState::Complete => "complete",
+        }
+    }
+    /// Whether the job still counts its quota against the cap.
+    pub fn counts_against_cap(self) -> bool {
+        matches!(
+            self,
+            JobState::Accepted | JobState::Running | JobState::Unknown | JobState::Complete
+        )
+    }
+    /// Whether no transition out of the state exists (a retry
+    /// after `failed`/`cancelled` is a new generation instead).
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            JobState::Cancelled | JobState::Failed | JobState::Complete
+        )
+    }
+}
+
+fn validate_intention(intention: &JobIntention) -> Result<(), JobError> {
+    let path = "intencion";
+    for (field, value) in [
+        ("project_id", &intention.project_id),
+        ("owner", &intention.owner),
+        ("idempotency_key", &intention.idempotency_key),
+        ("base_revision", &intention.base_revision),
+        ("backend", &intention.backend),
+    ] {
+        if !valid_identifier(value) {
+            return Err(JobError::with_path(
+                INVALID_INTENTION,
+                format!("{field} is empty or contains spaces"),
+                format!("{path}.{field}"),
+            ));
+        }
+    }
+    intention.input.validate(&format!("{path}.input"))?;
+    if !valid_hash(&intention.input_digest) {
+        return Err(JobError::with_path(
+            INVALID_INTENTION,
+            "input_digest is not 64 lowercase Blake3 hex",
+            format!("{path}.input_digest"),
+        ));
+    }
+    if intention.input_digest != input_digest(&intention.input) {
+        return Err(JobError::with_path(
+            INVALID_INTENTION,
+            "input_digest does not correspond to the declared input",
+            format!("{path}.input_digest"),
+        ));
+    }
+    if intention.quota.amount_value == 0 || !valid_unit(&intention.quota.unit) {
+        return Err(JobError::with_path(
+            INVALID_INTENTION,
+            "the quota is zero or its unit is empty or contains spaces",
+            format!("{path}.cuota"),
+        ));
+    }
+    check_date(&intention.expires_on, &format!("{path}.expires_on"))?;
+    Ok(())
+}
+
+/// Whether two intentions bind the same job (bound fields; the
+/// idempotency key and the expiry are not identity).
+fn same_bound_intention(a: &JobIntention, b: &JobIntention) -> bool {
+    a.project_id == b.project_id
+        && a.owner == b.owner
+        && a.base_revision == b.base_revision
+        && a.backend == b.backend
+        && a.input_digest == b.input_digest
+        && a.quota == b.quota
+}
+
+/// Deterministic base id of an intention: `job-` plus 32 hex of
+/// the Blake3 of its bound canonical JSON. The same intention
+/// byte for byte derives the same id, also after a restart and
+/// under any idempotency key; a terminal generation keeps the
+/// base and adds `-g2`, `-g3`, … to its record id.
+pub fn job_id_for(intention: &JobIntention) -> String {
+    let canonical = serde_json::json!({
+        "project_id": intention.project_id,
+        "owner": intention.owner,
+        "base_revision": intention.base_revision,
+        "backend": intention.backend,
+        "input_digest": intention.input_digest,
+        "quota": {
+            "amount": intention.quota.amount_value,
+            "unit": intention.quota.unit,
+        },
+    });
+    format!(
+        "job-{}",
+        &blake3::hash(canonical.to_string().as_bytes())
+            .to_hex()
+            .as_str()[..32]
+    )
+}
+
+/// A durable rendered draft: complete bytes published next to
+/// the store and recorded before the final publication. A draft
+/// is never a valid product by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DraftRef {
+    /// Store-relative draft path (forward slashes).
+    pub path: String,
+    /// Blake3 of the draft bytes (64 lowercase hex).
+    pub blake3_hex: String,
+    /// Draft size in bytes.
+    pub size_bytes: u64,
+    /// Claim generation that rendered the draft.
+    pub generation: u64,
+}
+
+/// Handle of a published artifact. It travels without any host
+/// path: the store resolves it inside its own directory, checks
+/// its project, expiry and digest, and refuses foreign handles.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactHandle {
+    /// Record id (`job-…` or a `-gN` generation).
+    pub job_id: String,
+    /// Deterministic base id of the intention.
+    pub base_id: String,
+    /// Project the artifact belongs to.
+    pub project_id: String,
+    /// Store-relative artifact path (forward slashes).
+    pub path: String,
+    /// Blake3 of the artifact bytes.
+    pub blake3_hex: String,
+    /// Artifact size in bytes.
+    pub size_bytes: u64,
+    /// Claim generation that published it.
+    pub generation: u64,
+    /// Bounded expiry (`AAAA-MM-DD`, inclusive).
+    pub expires_on: String,
+}
+
+/// Attributable receipt of the single publication. Verifying it
+/// against a handle ([`verify_receipt`]) rejects any receipt
+/// that does not correspond to that handle's job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PublishReceipt {
+    /// Record id (`job-…` or a `-gN` generation).
+    pub job_id: String,
+    /// Deterministic base id of the intention.
+    pub base_id: String,
+    /// Project the artifact belongs to.
+    pub project_id: String,
+    /// Blake3 of the artifact bytes.
+    pub blake3_hex: String,
+    /// Artifact size in bytes.
+    pub size_bytes: u64,
+    /// Claim generation that published it.
+    pub generation: u64,
+}
+
+/// Rejects a receipt that does not correspond to the handle:
+/// job, base, project, digest, size and generation must all be
+/// the publication's own. Pure comparison; no store needed.
+pub fn verify_receipt(receipt: &PublishReceipt, handle: &ArtifactHandle) -> Result<(), JobError> {
+    let matches = receipt.job_id == handle.job_id
+        && receipt.base_id == handle.base_id
+        && receipt.project_id == handle.project_id
+        && receipt.blake3_hex == handle.blake3_hex
+        && receipt.size_bytes == handle.size_bytes
+        && receipt.generation == handle.generation;
+    if matches {
+        Ok(())
+    } else {
+        Err(JobError::new(
+            RECEIPT_MISMATCH,
+            "the receipt does not correspond to this artifact handle",
+        ))
+    }
+}
+
+/// One history event of a job (codes, no free texts).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobEvent {
+    /// Stable event code (`submitted`, `claimed`, `rendered`,
+    /// `published`, `cancelled`, `failed`, `unknown`,
+    /// `reconciled`).
+    pub kind: String,
+    /// Injected date of the event.
+    pub date: String,
+    /// Declared principal that executed the transition.
+    pub principal: String,
+    /// Declared reason code (cancellation, failure), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Persistent record of one job generation: the bound
+/// intention, every idempotency key submitted for it, the
+/// current state, the fencing generation, the live claim, the
+/// durable draft, the published handle and the history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobRecord {
+    /// Record id (`job-…`, or `<base>-gN` after a terminal).
+    pub job_id: String,
+    /// Deterministic base id every generation derives from.
+    pub base_id: String,
+    /// The bound intention (first submission's expiry wins).
+    pub intention: JobIntention,
+    /// Idempotency keys bound to this record, in submit order.
+    pub idempotency_keys: Vec<String>,
+    /// Current declared state.
+    pub state: JobState,
+    /// Fencing token: bumped by every claim and cancellation.
+    pub generation: u64,
+    /// Principal holding the live claim, if `running`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
+    /// Durable rendered draft, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftRef>,
+    /// Published artifact handle, if `complete`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<ArtifactHandle>,
+    /// Stable failure code, if `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+    /// Event history of the record.
+    pub history: Vec<JobEvent>,
+}
+
+impl JobRecord {
+    fn event(&mut self, kind: &str, date: &str, principal: &str, reason: Option<String>) {
+        self.history.push(JobEvent {
+            kind: kind.to_string(),
+            date: date.to_string(),
+            principal: principal.to_string(),
+            reason,
+        });
+    }
+    /// The public status view of this record.
+    pub fn view(&self) -> JobView {
+        JobView {
+            schema: REPORT_SCHEMA.to_string(),
+            job_id: self.job_id.clone(),
+            base_id: self.base_id.clone(),
+            state: self.state,
+            generation: self.generation,
+            project_id: self.intention.project_id.clone(),
+            owner: self.intention.owner.clone(),
+            idempotency_key: self.intention.idempotency_key.clone(),
+            base_revision: self.intention.base_revision.clone(),
+            backend: self.intention.backend.clone(),
+            input: self.intention.input,
+            input_digest: self.intention.input_digest.clone(),
+            quota: self.intention.quota.clone(),
+            expires_on: self.intention.expires_on.clone(),
+            draft: self.draft.clone(),
+            artifact: self.artifact.clone(),
+            failure: self.failure.clone(),
+            history: self.history.clone(),
+        }
+    }
+}
+
+/// The full persisted store: project binding, declared cap and
+/// every job record in creation order. It is what survives a
+/// restart (a reopened store is the resumed client).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobsLedger {
+    /// Schema of the ledger.
+    pub schema: String,
+    /// Project this store is bound to.
+    pub project_id: String,
+    /// Cap (authorized quota) declared when opening the store.
+    pub cap: Amount,
+    /// Job records, in creation order.
+    pub records: Vec<JobRecord>,
+}
+
+impl JobsLedger {
+    /// Exact committed quota now (accepted, running, unknown
+    /// and complete), or `None` when the sum leaves `u64` —
+    /// only reachable from a store written outside `submit`.
+    pub fn checked_committed(&self) -> Option<u64> {
+        self.records
+            .iter()
+            .filter(|r| r.state.counts_against_cap())
+            .map(|r| r.intention.quota.amount_value)
+            .try_fold(0u64, |acc, n| acc.checked_add(n))
+    }
+    fn find_mut(&mut self, job_id: &str) -> Option<&mut JobRecord> {
+        self.records.iter_mut().find(|r| r.job_id == job_id)
+    }
+    fn find(&self, job_id: &str) -> Option<&JobRecord> {
+        self.records.iter().find(|r| r.job_id == job_id)
+    }
+}
+
+/// Public status view of a job: the bound intention fields,
+/// state, fencing generation, draft/handle/failure evidence
+/// and history. Serializes under [`REPORT_SCHEMA`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobView {
+    /// Report schema (`saiakera.jobs-report.v1`).
+    #[serde(default = "report_schema")]
+    pub schema: String,
+    /// Record id (`job-…`, or `<base>-gN` after a terminal).
+    pub job_id: String,
+    /// Deterministic base id of the intention.
+    pub base_id: String,
+    /// Current declared state.
+    pub state: JobState,
+    /// Fencing generation (claims + cancellations so far).
+    pub generation: u64,
+    /// Owning project.
+    pub project_id: String,
+    /// Owning principal.
+    pub owner: String,
+    /// Idempotency key of the creating submission.
+    pub idempotency_key: String,
+    /// Declared base revision.
+    pub base_revision: String,
+    /// Declared backend name.
+    pub backend: String,
+    /// Declared render input.
+    pub input: RenderInput,
+    /// Bound input digest.
+    pub input_digest: String,
+    /// Reserved quota with unit.
+    pub quota: Amount,
+    /// Bounded artifact expiry.
+    pub expires_on: String,
+    /// Durable draft, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftRef>,
+    /// Published handle, if complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<ArtifactHandle>,
+    /// Stable failure code, if failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+    /// Event history.
+    pub history: Vec<JobEvent>,
+}
+
+fn report_schema() -> String {
+    REPORT_SCHEMA.to_string()
+}
+
+/// Outcome of submitting: the job view and whether this call
+/// created the record (`false` on an idempotent replay).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubmitOutcome {
+    /// The existing or newly created job.
+    pub view: JobView,
+    /// `true` if created now; `false` if replayed.
+    pub created: bool,
+}
+
+/// Outcome of executing: the final view, the publication
+/// receipt and handle, and whether this call rendered (a
+/// resume adopting a durable draft or the linked artifact
+/// reports `false` — no duplicate work).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecuteOutcome {
+    /// The job after execution (or its replayed completion).
+    pub view: JobView,
+    /// Receipt of the single publication.
+    pub receipt: PublishReceipt,
+    /// Handle of the published artifact.
+    pub handle: ArtifactHandle,
+    /// Whether this call rendered the bytes.
+    pub rendered: bool,
+}
+
+/// Outcome of cancelling: the job view and whether this call
+/// performed the cancellation (`false` when it was already
+/// terminal — repeated cancellation releases nothing).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CancelOutcome {
+    /// The job after cancellation (or intact if terminal).
+    pub view: JobView,
+    /// `true` if this call moved the job to `cancelled`.
+    pub applied: bool,
+}
+
+/// A replaceable local render backend. It receives only the
+/// declared input and the shared operation context (whose
+/// budget and cancellation it must consult); it returns the
+/// complete artifact bytes. Backends never touch the ledger,
+/// the network or any host path outside their return value.
+pub trait RenderBackend {
+    /// Declared backend name, bound into the intention.
+    fn name(&self) -> &str;
+    /// Render the complete artifact bytes for `input`.
+    fn render(&mut self, input: &RenderInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError>;
+}
+
+/// Deterministic fake renderer (`fake-render-v1`): expands the
+/// input digest into a fixed byte stream with a Blake3
+/// keystream — the same input always yields the same bytes, no
+/// rasterization runs, and the shared budget is charged one
+/// sample plus the result bytes. It exists so recovery tests
+/// are deterministic; it claims no image.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FakeRenderer;
+
+impl RenderBackend for FakeRenderer {
+    fn name(&self) -> &str {
+        FAKE_BACKEND
+    }
+    fn render(&mut self, input: &RenderInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError> {
+        ctx.charge(1)?;
+        let seed = input_digest(input);
+        let mut bytes = Vec::with_capacity(8192);
+        let mut counter = 0u32;
+        while bytes.len() < 8192 {
+            let block = blake3::hash(format!("{seed}:{counter}").as_bytes());
+            bytes.extend_from_slice(block.as_bytes());
+            counter += 1;
+        }
+        bytes.truncate(8192);
+        ctx.charge_work(crate::operation::WorkUnits::result_bytes(bytes.len() as u64))?;
+        Ok(bytes)
+    }
+}
+
+/// Real local CPU renderer (`cpu-render-v1`): draws the one
+/// declared view with `render::rgb` and returns its raw RGB
+/// bytes (`W × H × 3`). The whole image is charged as pixels
+/// to the shared budget before drawing, so cancellation or
+/// budget exhaustion aborts before any work is published.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CpuRenderer;
+
+impl RenderBackend for CpuRenderer {
+    fn name(&self) -> &str {
+        CPU_BACKEND
+    }
+    fn render(&mut self, input: &RenderInput, ctx: &OperationContext) -> Result<Vec<u8>, JobError> {
+        let pixels = (crate::scene::W * crate::scene::H) as u64;
+        ctx.charge_work(crate::operation::WorkUnits::pixels(pixels))?;
+        let view = crate::scene::View::new(
+            input.frame as u16,
+            input.count as u16,
+            input.fps,
+            input.end_cm,
+        );
+        Ok(crate::render::rgb(&view))
+    }
+}
+
+/// The shipped local backend named `name`, boxed for the
+/// execute/resume calls. Unknown names are refused: a job
+/// never silently falls back to a different backend.
+pub fn backend_by_name(name: &str) -> Result<Box<dyn RenderBackend + Send>, JobError> {
+    match name {
+        FAKE_BACKEND => Ok(Box::new(FakeRenderer)),
+        CPU_BACKEND => Ok(Box::new(CpuRenderer)),
+        other => Err(JobError::with_path(
+            INVALID_ARGUMENT,
+            format!("unknown local backend \"{other}\""),
+            "backend".to_string(),
+        )),
+    }
+}
+
+/// Interruption points of an execution, in order. The hook is
+/// the crash seam for tests and embedders: returning an error
+/// abandons the attempt exactly where a killed client would
+/// (the job is left `unknown`); returning `Ok` continues. The
+/// lock is never held across a hook or a render.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecPoint {
+    /// The claim is durable (`running`, generation bumped).
+    AfterClaim,
+    /// The bytes are rendered, before anything is durable.
+    BeforeCompletion,
+    /// The final artifact is linked, before the completion mark.
+    DuringPublication,
+}
+
+/// The default store cap for host surfaces that fix no cap of
+/// their own (the opt-in MCP endpoint): one billion frames of
+/// declared quota in the `frames` unit.
+pub fn default_cap() -> Amount {
+    Amount {
+        amount_value: 1_000_000_000,
+        unit: "frames".to_string(),
+    }
+}
+
+// The per-store lock below is the same pattern `authorization`
+// established (SAI-117/SAI-137): an OS advisory lock on a stable
+// per-directory file, non-blocking attempts classified by
+// outcome, a bounded wait, and fail-closed refusal where locking
+// is unsupported. It is repeated here rather than shared because
+// each ledger module owns its store directory and its error
+// vocabulary, exactly as `budget`/`processing` repeat their
+// small validators.
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+const LOCK_POLL: Duration = Duration::from_millis(10);
+
+enum LockAttempt {
+    Acquired,
+    Contended,
+    Unsupported(Option<i32>),
+}
+
+struct StoreLock {
+    file: std::fs::File,
+}
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        unlock_file(&self.file);
+    }
+}
+
+#[cfg(unix)]
+mod lock_ffi {
+    use std::os::unix::io::RawFd;
+
+    pub const LOCK_EX: i32 = 2;
+    pub const LOCK_NB: i32 = 4;
+    pub const LOCK_UN: i32 = 8;
+
+    unsafe extern "C" {
+        pub fn flock(fd: RawFd, operation: i32) -> i32;
+    }
+}
+
+#[cfg(unix)]
+fn try_lock_file(file: &std::fs::File) -> LockAttempt {
+    use std::os::unix::io::AsRawFd;
+    let rc = unsafe { lock_ffi::flock(file.as_raw_fd(), lock_ffi::LOCK_EX | lock_ffi::LOCK_NB) };
+    if rc == 0 {
+        return LockAttempt::Acquired;
+    }
+    let error = std::io::Error::last_os_error();
+    match error.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted => LockAttempt::Contended,
+        _ => LockAttempt::Unsupported(error.raw_os_error()),
+    }
+}
+
+#[cfg(unix)]
+fn unlock_file(file: &std::fs::File) {
+    use std::os::unix::io::AsRawFd;
+    let _ = unsafe { lock_ffi::flock(file.as_raw_fd(), lock_ffi::LOCK_UN) };
+}
+
+#[cfg(windows)]
+mod lock_ffi {
+    use std::os::raw::c_void;
+    use std::os::windows::io::RawHandle;
+
+    pub const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x0000_0001;
+    pub const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
+    pub const ERROR_LOCK_VIOLATION: u32 = 33;
+
+    #[repr(C)]
+    pub struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        event: *mut c_void,
+    }
+
+    impl Overlapped {
+        pub fn zeroed() -> Self {
+            Self {
+                internal: 0,
+                internal_high: 0,
+                offset: 0,
+                offset_high: 0,
+                event: std::ptr::null_mut(),
+            }
+        }
+    }
+
+    unsafe extern "system" {
+        pub fn LockFileEx(
+            handle: RawHandle,
+            flags: u32,
+            reserved: u32,
+            bytes_low: u32,
+            bytes_high: u32,
+            overlapped: *mut Overlapped,
+        ) -> i32;
+        pub fn UnlockFileEx(
+            handle: RawHandle,
+            reserved: u32,
+            bytes_low: u32,
+            bytes_high: u32,
+            overlapped: *mut Overlapped,
+        ) -> i32;
+        pub fn GetLastError() -> u32;
+    }
+}
+
+#[cfg(windows)]
+fn try_lock_file(file: &std::fs::File) -> LockAttempt {
+    use std::os::windows::io::AsRawHandle;
+    let mut overlapped = lock_ffi::Overlapped::zeroed();
+    let rc = unsafe {
+        lock_ffi::LockFileEx(
+            file.as_raw_handle(),
+            lock_ffi::LOCKFILE_EXCLUSIVE_LOCK | lock_ffi::LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            u32::MAX,
+            u32::MAX,
+            &mut overlapped,
+        )
+    };
+    if rc != 0 {
+        return LockAttempt::Acquired;
+    }
+    let error = unsafe { lock_ffi::GetLastError() };
+    if error == lock_ffi::ERROR_LOCK_VIOLATION {
+        LockAttempt::Contended
+    } else {
+        LockAttempt::Unsupported(Some(error as i32))
+    }
+}
+
+#[cfg(windows)]
+fn unlock_file(file: &std::fs::File) {
+    use std::os::windows::io::AsRawHandle;
+    let mut overlapped = lock_ffi::Overlapped::zeroed();
+    let _ = unsafe {
+        lock_ffi::UnlockFileEx(file.as_raw_handle(), 0, u32::MAX, u32::MAX, &mut overlapped)
+    };
+}
+
+#[cfg(not(any(unix, windows)))]
+fn try_lock_file(_file: &std::fs::File) -> LockAttempt {
+    LockAttempt::Unsupported(None)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn unlock_file(_file: &std::fs::File) {}
+
+/// Persistent local job store over a declared directory.
+/// Two instances over the same directory are the two clients:
+/// each mutation re-reads the ledger under the per-store lock,
+/// so interleavings in one process or across processes behave
+/// as the serial sequence of their calls. Reopening the store
+/// is the resumed client; the project and cap bound at creation
+/// must match on every reopen.
+#[derive(Clone, Debug)]
+pub struct JobStore {
+    directory: PathBuf,
+    project_id: String,
+    cap: Amount,
+}
+
+impl JobStore {
+    /// Opens (or creates) the store at `directory` for
+    /// `project_id` with the declared quota `cap`. An existing
+    /// store bound to another project or cap is refused
+    /// (`project_mismatch` / `almacen_invalido`), never silently
+    /// rebound. The `drafts/` and `artifacts/` subdirectories
+    /// are created beside the ledger.
+    pub fn open(
+        directory: impl Into<PathBuf>,
+        project_id: impl Into<String>,
+        cap: Amount,
+    ) -> Result<Self, JobError> {
+        let project_id = project_id.into();
+        if !valid_identifier(&project_id) {
+            return Err(JobError::with_path(
+                INVALID_ARGUMENT,
+                "The project identifier is empty or contains spaces",
+                "project_id".to_string(),
+            ));
+        }
+        if !valid_unit(&cap.unit) {
+            return Err(JobError::with_path(
+                INVALID_ARGUMENT,
+                "The cap unit is empty, exceeds 32 characters or contains spaces",
+                "cap.unit".to_string(),
+            ));
+        }
+        let store = Self {
+            directory: directory.into(),
+            project_id,
+            cap,
+        };
+        std::fs::create_dir_all(store.drafts_dir()).map_err(|e| {
+            JobError::with_path(
+                INVALID_STORE,
+                format!("Could not create the declared state directory: {e}"),
+                store.directory.display().to_string(),
+            )
+        })?;
+        std::fs::create_dir_all(store.artifacts_dir()).map_err(|e| {
+            JobError::with_path(
+                INVALID_STORE,
+                format!("Could not create the artifacts directory: {e}"),
+                store.directory.display().to_string(),
+            )
+        })?;
+        let _lock = store.acquire_lock()?;
+        if store.ledger_path().exists() {
+            let ledger = store.load_locked()?;
+            if ledger.project_id != store.project_id {
+                return Err(JobError::new(
+                    PROJECT_MISMATCH,
+                    format!(
+                        "Project \"{}\" does not own the store bound to \"{}\"",
+                        store.project_id, ledger.project_id
+                    ),
+                ));
+            }
+            if ledger.cap != store.cap {
+                return Err(JobError::new(
+                    INVALID_STORE,
+                    format!(
+                        "Declared cap \"{}\" is not that of the existing ledger \"{}\"",
+                        store.cap.text(),
+                        ledger.cap.text()
+                    ),
+                ));
+            }
+        } else {
+            let ledger = JobsLedger {
+                schema: LEDGER_SCHEMA.to_string(),
+                project_id: store.project_id.clone(),
+                cap: store.cap.clone(),
+                records: Vec::new(),
+            };
+            store.persist_locked(&ledger)?;
+        }
+        Ok(store)
+    }
+
+    /// Path of the state file inside the declared directory.
+    pub fn ledger_path(&self) -> PathBuf {
+        self.directory.join(STATE_FILE)
+    }
+
+    /// Path of the per-store lock file.
+    pub fn lock_path(&self) -> PathBuf {
+        self.directory.join(LOCK_FILE)
+    }
+
+    /// The project this store is bound to.
+    pub fn project_id(&self) -> &str {
+        &self.project_id
+    }
+
+    fn drafts_dir(&self) -> PathBuf {
+        self.directory.join("drafts")
+    }
+
+    fn artifacts_dir(&self) -> PathBuf {
+        self.directory.join("artifacts")
+    }
+
+    fn artifact_relative(job_id: &str) -> String {
+        format!("artifacts/{job_id}.bin")
+    }
+
+    fn draft_relative(job_id: &str, generation: u64) -> String {
+        format!("drafts/{job_id}-g{generation}.bin")
+    }
+
+    fn resolve_relative(&self, relative: &str) -> PathBuf {
+        self.directory.join(relative)
+    }
+
+    fn acquire_lock(&self) -> Result<StoreLock, JobError> {
+        let path = self.lock_path();
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| {
+                JobError::with_path(
+                    INVALID_STORE,
+                    format!(
+                        "Could not open the store lock file \"{}\": {e}",
+                        path.display()
+                    ),
+                    path.display().to_string(),
+                )
+            })?;
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            match try_lock_file(&file) {
+                LockAttempt::Acquired => return Ok(StoreLock { file }),
+                LockAttempt::Unsupported(errno) => {
+                    let detail = match errno {
+                        Some(errno) => format!(" (OS error {errno})"),
+                        None => " (platform without an OS advisory-lock binding)".to_string(),
+                    };
+                    return Err(JobError::with_path(
+                        LOCK_UNSUPPORTED,
+                        format!(
+                            "The filesystem at \"{}\" does not support OS advisory locking{detail}: refusing to access the store unlocked",
+                            path.display()
+                        ),
+                        path.display().to_string(),
+                    ));
+                }
+                LockAttempt::Contended => {
+                    if Instant::now() >= deadline {
+                        return Err(JobError::with_path(
+                            LOCK_TIMEOUT,
+                            format!(
+                                "The store lock could not be taken within {} seconds: another client holds it. Nothing was read or written",
+                                LOCK_WAIT.as_secs()
+                            ),
+                            path.display().to_string(),
+                        ));
+                    }
+                    std::thread::sleep(LOCK_POLL);
+                }
+            }
+        }
+    }
+
+    /// Reads the ledger; callers hold the lock.
+    fn load_locked(&self) -> Result<JobsLedger, JobError> {
+        let path = self.ledger_path();
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            JobError::with_path(
+                INVALID_STORE,
+                format!("Could not read the local store \"{}\": {e}", path.display()),
+                path.display().to_string(),
+            )
+        })?;
+        let ledger: JobsLedger = serde_json::from_str(&text).map_err(|e| {
+            JobError::with_path(
+                INVALID_STORE,
+                format!("The local store does not match the contract: {e}"),
+                path.display().to_string(),
+            )
+        })?;
+        if ledger.schema != LEDGER_SCHEMA {
+            return Err(JobError::with_path(
+                INVALID_STORE,
+                format!(
+                    "The store schema is \"{}\", not \"{LEDGER_SCHEMA}\"",
+                    ledger.schema
+                ),
+                path.display().to_string(),
+            ));
+        }
+        Ok(ledger)
+    }
+
+    /// Atomic write via a unique temporary file + rename;
+    /// callers hold the lock.
+    fn persist_locked(&self, ledger: &JobsLedger) -> Result<(), JobError> {
+        use std::io::Write;
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_path = self.directory.join(format!(
+            "{STATE_FILE}.tmp-{}-{sequence}-{nanos}",
+            std::process::id()
+        ));
+        let text = serde_json::to_string_pretty(ledger).map_err(|e| {
+            JobError::new(INVALID_STORE, format!("The store does not serialize: {e}"))
+        })?;
+        let written = (|| -> std::io::Result<()> {
+            let mut temp_file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp_path)?;
+            temp_file.write_all(text.as_bytes())?;
+            temp_file.sync_all()?;
+            drop(temp_file);
+            std::fs::rename(&temp_path, self.ledger_path())
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+        }
+        written.map_err(|e| {
+            JobError::with_path(
+                INVALID_STORE,
+                format!("Could not persist the local store: {e}"),
+                self.directory.display().to_string(),
+            )
+        })
+    }
+
+    /// The ledger as it is right now on disk (re-read under the
+    /// lock), for inspection by owners and tests.
+    pub fn current_state(&self) -> Result<JobsLedger, JobError> {
+        let _lock = self.acquire_lock()?;
+        self.load_locked()
+    }
+
+    fn record_or_err<'a>(ledger: &'a JobsLedger, job_id: &str) -> Result<&'a JobRecord, JobError> {
+        ledger.find(job_id).ok_or_else(|| {
+            JobError::with_path(
+                JOB_NOT_FOUND,
+                format!("Job \"{job_id}\" does not exist in this store"),
+                "job_id".to_string(),
+            )
+        })
+    }
+}
+
+impl JobStore {
+    /// Submits an intention under a `submit` grant of its
+    /// owner. The same intention — under the same or any other
+    /// idempotency key — returns the existing job; a reused key
+    /// with a changed bound field conflicts; when the previous
+    /// generation is terminal (`cancelled`/`failed`), a new
+    /// generation of the same base id is created. A `complete`
+    /// generation replays as-is: resubmission never duplicates
+    /// work or quota. New reservations are checked whole
+    /// against the cap before anything is written.
+    pub fn submit(
+        &self,
+        intention: &JobIntention,
+        grant: &JobGrant,
+        date: &str,
+    ) -> Result<SubmitOutcome, JobError> {
+        validate_intention(intention)?;
+        check_date(date, "date")?;
+        if intention.project_id != self.project_id {
+            return Err(JobError::new(
+                PROJECT_MISMATCH,
+                format!(
+                    "Intention project \"{}\" does not match this store's project \"{}\"",
+                    intention.project_id, self.project_id
+                ),
+            ));
+        }
+        grant.require("submit", grant.submit, &intention.owner)?;
+        if intention.quota.unit != self.cap.unit {
+            return Err(JobError::with_path(
+                MIXED_UNITS,
+                format!(
+                    "Quota unit \"{}\" differs from the store cap unit \"{}\"",
+                    intention.quota.unit, self.cap.unit
+                ),
+                "intencion.cuota".to_string(),
+            ));
+        }
+        let base_id = job_id_for(intention);
+        let _lock = self.acquire_lock()?;
+        let mut ledger = self.load_locked()?;
+
+        // Idempotency key index: a reused key with a changed
+        // bound intention is a conflict, whatever the state.
+        if let Some(existing) = ledger.records.iter().find(|r| {
+            r.idempotency_keys
+                .iter()
+                .any(|k| k == &intention.idempotency_key)
+        }) {
+            if !same_bound_intention(&existing.intention, intention) {
+                return Err(JobError::with_path(
+                    IDEMPOTENCY_CONFLICT,
+                    format!(
+                        "Idempotency key \"{}\" was already used for a different intention (job {})",
+                        intention.idempotency_key, existing.job_id
+                    ),
+                    "intencion.idempotency_key".to_string(),
+                ));
+            }
+            if !existing.state.is_terminal() || existing.state == JobState::Complete {
+                let view = existing.view();
+                return Ok(SubmitOutcome {
+                    view,
+                    created: false,
+                });
+            }
+            // Same key and intention over a cancelled/failed
+            // generation: fall through to the next generation.
+        }
+
+        // Same base intention already active (any key): replay.
+        let generations: Vec<&JobRecord> = ledger
+            .records
+            .iter()
+            .filter(|r| r.base_id == base_id)
+            .collect();
+        if let Some(active) = generations
+            .iter()
+            .rev()
+            .find(|r| !r.state.is_terminal() || r.state == JobState::Complete)
+        {
+            // Bind the new key to the active record for future
+            // conflict checks, without creating anything.
+            let active_id = active.job_id.clone();
+            let record = ledger.find_mut(&active_id).expect("active record");
+            if !record.idempotency_keys.contains(&intention.idempotency_key) {
+                record
+                    .idempotency_keys
+                    .push(intention.idempotency_key.clone());
+            }
+            let view = record.view();
+            self.persist_locked(&ledger)?;
+            return Ok(SubmitOutcome {
+                view,
+                created: false,
+            });
+        }
+
+        // A new record: first generation, or the next after
+        // every previous generation ended cancelled/failed.
+        let committed = ledger.checked_committed().ok_or_else(|| {
+            JobError::new(
+                INSUFFICIENT_QUOTA,
+                "The committed quota leaves the exact-representation budget",
+            )
+        })?;
+        let total = committed.checked_add(intention.quota.amount_value);
+        match total {
+            Some(total) if total <= self.cap.amount_value => {}
+            _ => {
+                return Err(JobError::with_path(
+                    INSUFFICIENT_QUOTA,
+                    format!(
+                        "The quota {} would commit {} against the cap {}",
+                        intention.quota.text(),
+                        total
+                            .map(|t| t.to_string())
+                            .unwrap_or_else(|| "overflow".into()),
+                        self.cap.text()
+                    ),
+                    "intencion.cuota".to_string(),
+                ));
+            }
+        }
+        let generation_number = generations.len() as u64;
+        let job_id = if generation_number == 0 {
+            base_id.clone()
+        } else {
+            format!("{base_id}-g{}", generation_number + 1)
+        };
+        let mut record = JobRecord {
+            job_id: job_id.clone(),
+            base_id: base_id.clone(),
+            intention: intention.clone(),
+            idempotency_keys: vec![intention.idempotency_key.clone()],
+            state: JobState::Accepted,
+            generation: 0,
+            worker: None,
+            draft: None,
+            artifact: None,
+            failure: None,
+            history: Vec::new(),
+        };
+        record.event("submitted", date, &grant.principal, None);
+        let view = record.view();
+        ledger.records.push(record);
+        self.persist_locked(&ledger)?;
+        Ok(SubmitOutcome {
+            view,
+            created: true,
+        })
+    }
+
+    /// Status of one job under a `status` grant of its owner.
+    pub fn status(&self, job_id: &str, grant: &JobGrant) -> Result<JobView, JobError> {
+        let _lock = self.acquire_lock()?;
+        let ledger = self.load_locked()?;
+        let record = Self::record_or_err(&ledger, job_id)?;
+        grant.require("read status of", grant.status, &record.intention.owner)?;
+        Ok(record.view())
+    }
+
+    /// Explicit cancellation under a `cancel` grant of the
+    /// owner. From `accepted`/`running`/`unknown` it moves the
+    /// job to `cancelled`, bumps the fencing generation (a
+    /// worker still rendering loses its publish right) and
+    /// releases the quota. Repeated cancellation, and cancelling
+    /// a `complete`/`failed` job, is a safe no-op
+    /// (`applied: false`): silence never releases, only this
+    /// recorded action does.
+    pub fn cancel(
+        &self,
+        job_id: &str,
+        grant: &JobGrant,
+        date: &str,
+        reason: &str,
+    ) -> Result<CancelOutcome, JobError> {
+        check_date(date, "date")?;
+        if !valid_identifier(reason) {
+            return Err(JobError::with_path(
+                INVALID_ARGUMENT,
+                "The cancellation reason is empty or contains spaces",
+                "reason".to_string(),
+            ));
+        }
+        let _lock = self.acquire_lock()?;
+        let mut ledger = self.load_locked()?;
+        let owner = Self::record_or_err(&ledger, job_id)?
+            .intention
+            .owner
+            .clone();
+        grant.require("cancel", grant.cancel, &owner)?;
+        let record = ledger.find_mut(job_id).expect("record exists");
+        if record.state.is_terminal() {
+            let view = record.view();
+            return Ok(CancelOutcome {
+                view,
+                applied: false,
+            });
+        }
+        record.state = JobState::Cancelled;
+        record.generation += 1;
+        record.worker = None;
+        record.event(
+            "cancelled",
+            date,
+            &grant.principal,
+            Some(reason.to_string()),
+        );
+        let view = record.view();
+        self.persist_locked(&ledger)?;
+        Ok(CancelOutcome {
+            view,
+            applied: true,
+        })
+    }
+}
+
+/// The handle does not correspond to the stored complete job.
+pub const HANDLE_INVALID: &str = "handle_invalid";
+
+fn receipt_of(handle: &ArtifactHandle) -> PublishReceipt {
+    PublishReceipt {
+        job_id: handle.job_id.clone(),
+        base_id: handle.base_id.clone(),
+        project_id: handle.project_id.clone(),
+        blake3_hex: handle.blake3_hex.clone(),
+        size_bytes: handle.size_bytes,
+        generation: handle.generation,
+    }
+}
+
+fn is_cancellation(code: &str) -> bool {
+    code == crate::operation::OPERATION_CANCELLED
+        || code == crate::operation::OPERATION_DEADLINE_EXCEEDED
+}
+
+impl JobStore {
+    /// Marks the claim `generation` abandoned as `unknown`
+    /// (uncertain outcome, quota kept). Best-effort: a newer
+    /// claim or a cancellation already superseded it.
+    fn mark_unknown(&self, job_id: &str, generation: u64, date: &str, principal: &str) {
+        let Ok(_lock) = self.acquire_lock() else {
+            return;
+        };
+        let Ok(mut ledger) = self.load_locked() else {
+            return;
+        };
+        let Some(record) = ledger.find_mut(job_id) else {
+            return;
+        };
+        if record.generation == generation && record.state == JobState::Running {
+            record.state = JobState::Unknown;
+            record.worker = None;
+            record.event("unknown", date, principal, Some(INTERRUPTED.to_string()));
+            let _ = self.persist_locked(&ledger);
+        }
+    }
+
+    /// Marks the claim `generation` as `failed` with the
+    /// backend's stable code (quota released by the state).
+    fn mark_failed(&self, job_id: &str, generation: u64, date: &str, principal: &str, code: &str) {
+        let Ok(_lock) = self.acquire_lock() else {
+            return;
+        };
+        let Ok(mut ledger) = self.load_locked() else {
+            return;
+        };
+        let Some(record) = ledger.find_mut(job_id) else {
+            return;
+        };
+        if record.generation == generation && record.state == JobState::Running {
+            record.state = JobState::Failed;
+            record.worker = None;
+            record.failure = Some(code.to_string());
+            record.event("failed", date, principal, Some(code.to_string()));
+            let _ = self.persist_locked(&ledger);
+        }
+    }
+
+    /// Fencing check under the held lock: the claim is still
+    /// the current generation of a running job owned by
+    /// `principal`. Returns the record handle for mutation.
+    fn fence<'a>(
+        ledger: &'a mut JobsLedger,
+        job_id: &str,
+        generation: u64,
+        principal: &str,
+    ) -> Result<&'a mut JobRecord, JobError> {
+        let record = ledger.find_mut(job_id).ok_or_else(|| {
+            JobError::with_path(
+                JOB_NOT_FOUND,
+                format!("Job \"{job_id}\" does not exist in this store"),
+                "job_id".to_string(),
+            )
+        })?;
+        if record.generation != generation
+            || record.state != JobState::Running
+            || record.worker.as_deref() != Some(principal)
+        {
+            return Err(JobError::new(
+                STALE_WRITER,
+                format!(
+                    "Generation {generation} of job {job_id} was superseded (current generation {}, state {}): it cannot publish",
+                    record.generation,
+                    record.state.name()
+                ),
+            ));
+        }
+        Ok(record)
+    }
+
+    /// Publishes `bytes` at `destination` through the atomic
+    /// hard-link pattern, adopting an already-linked identical
+    /// file instead of publishing twice. Returns whether this
+    /// call linked the destination.
+    fn link_artifact(
+        &self,
+        destination: &Path,
+        bytes: &[u8],
+        expected: &str,
+    ) -> Result<bool, JobError> {
+        if destination.exists() {
+            let existing = std::fs::read(destination).map_err(|e| {
+                JobError::new(
+                    INVALID_STORE,
+                    format!(
+                        "Could not read the existing artifact \"{}\": {e}",
+                        destination.display()
+                    ),
+                )
+            })?;
+            if blake3::hash(&existing).to_hex().to_string() == expected {
+                return Ok(false);
+            }
+            return Err(JobError::new(
+                ARTIFACT_CONFLICT,
+                format!(
+                    "The artifact name \"{}\" is already occupied by different bytes",
+                    destination.display()
+                ),
+            ));
+        }
+        publish::publish_bytes(destination, bytes).map_err(|e| {
+            JobError::new(
+                INVALID_STORE,
+                format!(
+                    "Could not publish the artifact \"{}\": {e}",
+                    destination.display()
+                ),
+            )
+        })?;
+        Ok(true)
+    }
+
+    /// Executes (or resumes) one job under a `submit` grant of
+    /// its owner, through the declared local backend. The
+    /// claim, reconciliation and publication steps are
+    /// documented on the module: an interruption at any
+    /// [`ExecPoint`] (hook error), a cancelled/deadline-expired
+    /// context or a backend failure leaves the job `unknown`
+    /// (retryable by resume) or `failed` (terminal) — never
+    /// `complete` without the single verified publication. A
+    /// second execute over a live `running` claim is refused
+    /// (`job_running`); reconcile first. Executing a `complete`
+    /// job replays its receipt without rendering.
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute(
+        &self,
+        job_id: &str,
+        grant: &JobGrant,
+        backend: &mut dyn RenderBackend,
+        ctx: &OperationContext,
+        date: &str,
+        hook: &mut dyn FnMut(ExecPoint) -> Result<(), JobError>,
+    ) -> Result<ExecuteOutcome, JobError> {
+        check_date(date, "date")?;
+        // Phase A (locked): validate, replay-terminal, or claim.
+        let (intention, generation, prior_draft) = {
+            let _lock = self.acquire_lock()?;
+            let mut ledger = self.load_locked()?;
+            let record = Self::record_or_err(&ledger, job_id)?;
+            grant.require("execute", grant.submit, &record.intention.owner)?;
+            if backend.name() != record.intention.backend {
+                return Err(JobError::with_path(
+                    INVALID_ARGUMENT,
+                    format!(
+                        "Backend \"{}\" does not match the job's bound backend \"{}\"",
+                        backend.name(),
+                        record.intention.backend
+                    ),
+                    "backend".to_string(),
+                ));
+            }
+            match record.state {
+                JobState::Complete => {
+                    let handle = record.artifact.clone().expect("complete has a handle");
+                    let view = record.view();
+                    return Ok(ExecuteOutcome {
+                        receipt: receipt_of(&handle),
+                        handle,
+                        view,
+                        rendered: false,
+                    });
+                }
+                JobState::Cancelled | JobState::Failed => {
+                    return Err(JobError::new(
+                        INVALID_STATE,
+                        format!(
+                            "Job {job_id} is {} and never runs again; resubmit its intention for a new generation",
+                            record.state.name()
+                        ),
+                    ));
+                }
+                JobState::Running => {
+                    return Err(JobError::new(
+                        JOB_RUNNING,
+                        format!(
+                            "Job {job_id} is claimed by another worker; reconcile it before any new claim"
+                        ),
+                    ));
+                }
+                JobState::Accepted | JobState::Unknown => {}
+            }
+            let intention = record.intention.clone();
+            let prior_draft = record.draft.clone();
+            let record = ledger.find_mut(job_id).expect("record exists");
+            record.generation += 1;
+            let generation = record.generation;
+            record.state = JobState::Running;
+            record.worker = Some(grant.principal.clone());
+            record.event("claimed", date, &grant.principal, None);
+            self.persist_locked(&ledger)?;
+            (intention, generation, prior_draft)
+        };
+        let principal = grant.principal.clone();
+        if let Err(e) = hook(ExecPoint::AfterClaim) {
+            self.mark_unknown(job_id, generation, date, &principal);
+            return Err(e);
+        }
+
+        // Adoption (unlocked reads): a linked artifact or a
+        // durable draft that verifies against the recorded
+        // digest is resumed without rendering again.
+        let artifact_path = self.resolve_relative(&Self::artifact_relative(job_id));
+        let mut bytes: Option<Vec<u8>> = None;
+        let mut rendered = false;
+        if let Some(draft) = &prior_draft {
+            if artifact_path.exists()
+                && let Ok(existing) = std::fs::read(&artifact_path)
+                && blake3::hash(&existing).to_hex().to_string() == draft.blake3_hex
+                && existing.len() as u64 == draft.size_bytes
+            {
+                bytes = Some(existing);
+            }
+            if bytes.is_none() {
+                let draft_path = self.resolve_relative(&draft.path);
+                if let Ok(existing) = std::fs::read(&draft_path)
+                    && blake3::hash(&existing).to_hex().to_string() == draft.blake3_hex
+                    && existing.len() as u64 == draft.size_bytes
+                {
+                    bytes = Some(existing);
+                }
+            }
+        }
+        if bytes.is_none() {
+            match backend.render(&intention.input, ctx) {
+                Ok(found) => bytes = Some(found),
+                Err(e) if is_cancellation(e.code) => {
+                    self.mark_unknown(job_id, generation, date, &principal);
+                    return Err(e);
+                }
+                Err(e) => {
+                    let code = e.code;
+                    self.mark_failed(job_id, generation, date, &principal, code);
+                    return Err(e);
+                }
+            }
+            rendered = true;
+            if let Err(e) = hook(ExecPoint::BeforeCompletion) {
+                self.mark_unknown(job_id, generation, date, &principal);
+                return Err(e);
+            }
+            let found = bytes.clone().expect("rendered bytes");
+            let digest = blake3::hash(&found).to_hex().to_string();
+            let draft_rel = Self::draft_relative(job_id, generation);
+            let draft_path = self.resolve_relative(&draft_rel);
+            match self.link_artifact(&draft_path, &found, &digest) {
+                Ok(_) => {}
+                Err(e) => {
+                    self.mark_unknown(job_id, generation, date, &principal);
+                    return Err(e);
+                }
+            }
+            // Record the draft durably, fenced, before publishing.
+            let _lock = self.acquire_lock()?;
+            let mut ledger = self.load_locked()?;
+            let record = Self::fence(&mut ledger, job_id, generation, &principal)?;
+            record.draft = Some(DraftRef {
+                path: draft_rel,
+                blake3_hex: digest,
+                size_bytes: found.len() as u64,
+                generation,
+            });
+            record.event("rendered", date, &principal, None);
+            self.persist_locked(&ledger)?;
+        }
+        let found = bytes.expect("bytes to publish");
+        let digest = blake3::hash(&found).to_hex().to_string();
+
+        // Publication (unlocked link, fenced mark).
+        if let Err(e) = self.link_artifact(&artifact_path, &found, &digest) {
+            self.mark_unknown(job_id, generation, date, &principal);
+            return Err(e);
+        }
+        if let Err(e) = hook(ExecPoint::DuringPublication) {
+            self.mark_unknown(job_id, generation, date, &principal);
+            return Err(e);
+        }
+        let _lock = self.acquire_lock()?;
+        let mut ledger = self.load_locked()?;
+        let handle = ArtifactHandle {
+            job_id: job_id.to_string(),
+            base_id: intention_base(&intention),
+            project_id: intention.project_id.clone(),
+            path: Self::artifact_relative(job_id),
+            blake3_hex: digest.clone(),
+            size_bytes: found.len() as u64,
+            generation,
+            expires_on: intention.expires_on.clone(),
+        };
+        let record = Self::fence(&mut ledger, job_id, generation, &principal)?;
+        record.state = JobState::Complete;
+        record.worker = None;
+        record.artifact = Some(handle.clone());
+        record.event("published", date, &principal, None);
+        let view = record.view();
+        self.persist_locked(&ledger)?;
+        Ok(ExecuteOutcome {
+            receipt: receipt_of(&handle),
+            handle,
+            view,
+            rendered,
+        })
+    }
+
+    /// [`Self::execute`] under the shared parent allowance of
+    /// `job_id` in `registry`: a resume passes the same registry
+    /// and identity, so the attempt continues against the
+    /// budget already consumed instead of a fresh one (SAI-146).
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_registered(
+        &self,
+        job_id: &str,
+        grant: &JobGrant,
+        backend: &mut dyn RenderBackend,
+        registry: &OperationRegistry,
+        allowance: ResourceAllowance,
+        token: crate::operation::CancellationToken,
+        date: &str,
+        hook: &mut dyn FnMut(ExecPoint) -> Result<(), JobError>,
+    ) -> Result<ExecuteOutcome, JobError> {
+        let budget = registry.budget_for(job_id, allowance)?;
+        let ctx = OperationContext::with_shared_budget(token, budget);
+        self.execute(job_id, grant, backend, &ctx, date, hook)
+    }
+}
+
+fn intention_base(intention: &JobIntention) -> String {
+    job_id_for(intention)
+}
+
+impl JobStore {
+    /// Explicit reconciliation of uncertain work under a
+    /// `status` grant of the owner — the required step before
+    /// any replacement claim. It adopts the on-disk truth:
+    /// a linked artifact verifying against the recorded draft
+    /// completes the job; a verifying draft returns it to
+    /// `accepted` with the draft kept (the resume publishes it
+    /// without re-rendering); anything else declares `unknown`
+    /// and clears the stale claim. Terminal and accepted jobs
+    /// reconcile as themselves. Reconciling never renders and
+    /// never publishes new bytes.
+    pub fn reconcile(
+        &self,
+        job_id: &str,
+        grant: &JobGrant,
+        date: &str,
+    ) -> Result<JobView, JobError> {
+        check_date(date, "date")?;
+        let _lock = self.acquire_lock()?;
+        let mut ledger = self.load_locked()?;
+        let owner = Self::record_or_err(&ledger, job_id)?
+            .intention
+            .owner
+            .clone();
+        grant.require("reconcile", grant.status, &owner)?;
+        let (state, draft) = {
+            let record = Self::record_or_err(&ledger, job_id)?;
+            (record.state, record.draft.clone())
+        };
+        if matches!(
+            state,
+            JobState::Accepted | JobState::Cancelled | JobState::Failed | JobState::Complete
+        ) {
+            return Ok(Self::record_or_err(&ledger, job_id)?.view());
+        }
+        // `running` (possibly a killed claim) or `unknown`:
+        // adopt what verifies on disk.
+        let mut settled: Option<JobState> = None;
+        if let Some(draft_ref) = &draft {
+            let artifact_path = self.resolve_relative(&Self::artifact_relative(job_id));
+            let artifact_ok = std::fs::read(&artifact_path).is_ok_and(|bytes| {
+                blake3::hash(&bytes).to_hex().to_string() == draft_ref.blake3_hex
+                    && bytes.len() as u64 == draft_ref.size_bytes
+            });
+            if artifact_ok {
+                settled = Some(JobState::Complete);
+            } else {
+                let draft_path = self.resolve_relative(&draft_ref.path);
+                let draft_ok = std::fs::read(&draft_path).is_ok_and(|bytes| {
+                    blake3::hash(&bytes).to_hex().to_string() == draft_ref.blake3_hex
+                        && bytes.len() as u64 == draft_ref.size_bytes
+                });
+                if draft_ok {
+                    settled = Some(JobState::Accepted);
+                }
+            }
+        }
+        let settled = settled.unwrap_or(JobState::Unknown);
+        let record = ledger.find_mut(job_id).expect("record exists");
+        record.worker = None;
+        if settled == JobState::Complete {
+            let handle = ArtifactHandle {
+                job_id: job_id.to_string(),
+                base_id: record.base_id.clone(),
+                project_id: record.intention.project_id.clone(),
+                path: Self::artifact_relative(job_id),
+                blake3_hex: draft
+                    .as_ref()
+                    .expect("draft for a complete adoption")
+                    .blake3_hex
+                    .clone(),
+                size_bytes: draft
+                    .as_ref()
+                    .expect("draft for a complete adoption")
+                    .size_bytes,
+                generation: record.generation,
+                expires_on: record.intention.expires_on.clone(),
+            };
+            record.artifact = Some(handle);
+        }
+        record.state = settled;
+        record.event(
+            "reconciled",
+            date,
+            &grant.principal,
+            Some(settled.name().to_string()),
+        );
+        let view = record.view();
+        self.persist_locked(&ledger)?;
+        Ok(view)
+    }
+
+    /// Guarded publication for embedders whose worker runs
+    /// outside [`Self::execute`]: publishes `content` as the
+    /// job's artifact and marks it `complete` only while
+    /// `generation` is still the record's current claim
+    /// generation of a `running` job. A superseded generation
+    /// is refused with `stale_writer` and publishes nothing;
+    /// content whose digest is not `expected_blake3` is refused
+    /// with `digest_mismatch`.
+    pub fn publish_with_generation(
+        &self,
+        job_id: &str,
+        generation: u64,
+        expected_blake3: &str,
+        content: &[u8],
+    ) -> Result<JobView, JobError> {
+        let _lock = self.acquire_lock()?;
+        let mut ledger = self.load_locked()?;
+        let record0 = Self::record_or_err(&ledger, job_id)?;
+        if record0.generation != generation || record0.state != JobState::Running {
+            return Err(JobError::new(
+                STALE_WRITER,
+                format!(
+                    "Generation {generation} of job {job_id} was superseded (current generation {}, state {}): it cannot publish",
+                    record0.generation,
+                    record0.state.name()
+                ),
+            ));
+        }
+        if blake3::hash(content).to_hex().to_string() != expected_blake3 {
+            return Err(JobError::new(
+                DIGEST_MISMATCH,
+                "The content does not match the expected digest",
+            ));
+        }
+        let intention = record0.intention.clone();
+        let base_id = record0.base_id.clone();
+        let worker = record0.worker.clone().unwrap_or_default();
+        let destination = self.resolve_relative(&Self::artifact_relative(job_id));
+        self.link_artifact(&destination, content, expected_blake3)?;
+        let record = Self::fence(&mut ledger, job_id, generation, &worker)?;
+        record.state = JobState::Complete;
+        record.worker = None;
+        record.artifact = Some(ArtifactHandle {
+            job_id: job_id.to_string(),
+            base_id,
+            project_id: intention.project_id.clone(),
+            path: Self::artifact_relative(job_id),
+            blake3_hex: expected_blake3.to_string(),
+            size_bytes: content.len() as u64,
+            generation,
+            expires_on: intention.expires_on.clone(),
+        });
+        let view = record.view();
+        self.persist_locked(&ledger)?;
+        Ok(view)
+    }
+
+    /// Opens a published artifact by handle under a `status`
+    /// grant of its owner, re-verifying on every open: the
+    /// handle must be the stored complete job's own handle
+    /// (`handle_invalid`), of this store's project
+    /// (`project_mismatch`), inside its bounded expiry
+    /// (`handle_expired`), and the bytes on disk must still
+    /// match its digest and size (`digest_mismatch`). Returns
+    /// the resolved path inside the store directory; the
+    /// handle itself carries no host path.
+    pub fn open_artifact(
+        &self,
+        handle: &ArtifactHandle,
+        grant: &JobGrant,
+        today: &str,
+    ) -> Result<PathBuf, JobError> {
+        check_date(today, "date")?;
+        if handle.project_id != self.project_id {
+            return Err(JobError::new(
+                PROJECT_MISMATCH,
+                format!(
+                    "Handle project \"{}\" does not match this store's project \"{}\"",
+                    handle.project_id, self.project_id
+                ),
+            ));
+        }
+        let _lock = self.acquire_lock()?;
+        let ledger = self.load_locked()?;
+        let record = Self::record_or_err(&ledger, &handle.job_id)?;
+        grant.require(
+            "open the artifact of",
+            grant.status,
+            &record.intention.owner,
+        )?;
+        if record.state != JobState::Complete || record.artifact.as_ref() != Some(handle) {
+            return Err(JobError::new(
+                HANDLE_INVALID,
+                format!(
+                    "Handle does not correspond to the complete job {}",
+                    handle.job_id
+                ),
+            ));
+        }
+        if today > handle.expires_on.as_str() {
+            return Err(JobError::new(
+                HANDLE_EXPIRED,
+                format!("Handle expired on {} (today is {today})", handle.expires_on),
+            ));
+        }
+        if handle.path != Self::artifact_relative(&handle.job_id) {
+            return Err(JobError::new(
+                HANDLE_INVALID,
+                "Handle path does not resolve inside this store",
+            ));
+        }
+        let path = self.resolve_relative(&handle.path);
+        let bytes = std::fs::read(&path).map_err(|e| {
+            JobError::new(
+                DIGEST_MISMATCH,
+                format!("The artifact \"{}\" cannot be read: {e}", path.display()),
+            )
+        })?;
+        if blake3::hash(&bytes).to_hex().to_string() != handle.blake3_hex
+            || bytes.len() as u64 != handle.size_bytes
+        {
+            return Err(JobError::new(
+                DIGEST_MISMATCH,
+                format!(
+                    "Artifact {} no longer matches its recorded digest",
+                    handle.job_id
+                ),
+            ));
+        }
+        Ok(path)
+    }
+}

@@ -158,6 +158,7 @@ pub mod film;
 pub mod geometry;
 #[allow(clippy::useless_conversion)]
 pub mod guide;
+pub mod jobs;
 pub mod lab;
 #[cfg(feature = "mcp")]
 pub mod mcp;

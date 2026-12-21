@@ -49,6 +49,19 @@
 //! identity keep the legacy fresh per-call budget. The allowance
 //! is local compute accounting only; it grants no publishing,
 //! GPU or provider-spending authority beyond this surface.
+//!
+//! **Opt-in jobs endpoint (SAI-159).** This default server is
+//! read-only and stays so: it cannot start jobs or publish, and
+//! no job tool is advertised. A *separately enabled* invocation
+//! (`--jobs DIR`, optionally `--job-actions=submit,status,cancel`,
+//! a subset) additionally serves `saiakera_job_submit`,
+//! `saiakera_job_status` and `saiakera_job_cancel` over the local
+//! [`crate::jobs`] store fixed by the host — matching `job submit
+//! --run`, `job status` and `job cancel`, with the host-fixed
+//! principal `mcp-host` as owner and the granted actions as its
+//! grant. A status-only grant reads status and can never submit
+//! or cancel. No remote or paid call occurs on any path; the
+//! render backends are the local ones of `crate::jobs`.
 
 use crate::cinematic_composition::{self, Catalog, Composition};
 use crate::creative_proposal::{self, Proposal};
@@ -203,6 +216,12 @@ impl From<creative_proposal::ProposalError> for DomainError {
         Self::new(e.code, e.message)
     }
 }
+// SAI-159: job errors keep their stable codes verbatim.
+impl From<crate::jobs::JobError> for DomainError {
+    fn from(e: crate::jobs::JobError) -> Self {
+        Self::new(e.code, e.message)
+    }
+}
 
 /// Reads a host-fixed document bounded to `max_bytes` (SAI-048): at
 /// most one byte past the limit is read and an excess is rejected
@@ -259,6 +278,53 @@ pub struct Config {
     /// calls carrying one `operation_id` share one budget for the
     /// session; calls without one keep a legacy fresh budget.
     parents: OperationRegistry,
+    /// Opt-in local jobs store directory (SAI-159, `--jobs`):
+    /// `None` on the default read-only server, which then
+    /// advertises no job tool and refuses every job call.
+    jobs: Option<PathBuf>,
+    /// Host-granted job actions when the endpoint is enabled
+    /// (SAI-159, `--job-actions` subset; all three by default).
+    job_actions: JobActions,
+}
+
+/// Host-granted actions of the opt-in jobs endpoint (SAI-159).
+/// The fixed principal is [`JOB_PRINCIPAL`]; a subset such as
+/// status-only reads status and can never submit or cancel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JobActions {
+    /// May submit (and run) local jobs.
+    pub submit: bool,
+    /// May read job status.
+    pub status: bool,
+    /// May cancel jobs explicitly.
+    pub cancel: bool,
+}
+
+impl Default for JobActions {
+    fn default() -> Self {
+        Self {
+            submit: true,
+            status: true,
+            cancel: true,
+        }
+    }
+}
+
+/// Fixed owner principal of MCP-submitted jobs (SAI-159).
+pub const JOB_PRINCIPAL: &str = "mcp-host";
+
+/// Project identity of the jobs store bound to this server's
+/// fixed root: `project-` plus 32 hex of the canonical root
+/// path hash (the same derivation the `job` CLI uses for its
+/// store directory). A store created for another root is
+/// refused by `crate::jobs` as a foreign project.
+fn jobs_project(root: &Path) -> String {
+    format!(
+        "project-{}",
+        &blake3::hash(root.to_string_lossy().as_bytes())
+            .to_hex()
+            .as_str()[..32]
+    )
 }
 
 /// Resolves a host document inside the root: relative and with canonical destination under the root; any escape is rejected at startup.
@@ -296,6 +362,8 @@ impl Config {
         let mut catalog: Option<String> = None;
         let mut composition: Option<String> = None;
         let mut timeline: Option<String> = None;
+        let mut jobs: Option<String> = None;
+        let mut job_actions: Option<String> = None;
         let mut i = 0;
         while i < args.len() {
             let arg = &args[i];
@@ -311,6 +379,8 @@ impl Config {
                 "--catalog" => &mut catalog,
                 "--composition" => &mut composition,
                 "--timeline" => &mut timeline,
+                "--jobs" => &mut jobs,
+                "--job-actions" => &mut job_actions,
                 other => return Err(format!("Unrecognized mcp option: {other}").into()),
             };
             if slot.is_some() || (inline.is_some() && inline == Some("")) {
@@ -370,6 +440,51 @@ impl Config {
             Some(path) => root.join(path),
             None => root.join(".saiakera-takes"),
         };
+        // SAI-159: the jobs endpoint is separately enabled by
+        // the host fixing a store directory (`--jobs`); granted
+        // actions default to all three and narrow by subset.
+        if jobs.is_none() && job_actions.is_some() {
+            return Err(
+                "--job-actions requires --jobs (the jobs endpoint is enabled by --jobs)".into(),
+            );
+        }
+        let jobs_path = match &jobs {
+            Some(path) if Path::new(path).is_absolute() => Some(PathBuf::from(path)),
+            Some(path) => Some(root.join(path)),
+            None => None,
+        };
+        let job_actions = match &job_actions {
+            Some(text) => {
+                let mut actions = JobActions {
+                    submit: false,
+                    status: false,
+                    cancel: false,
+                };
+                for part in text.split(',') {
+                    let part = part.trim();
+                    let slot = match part {
+                        "submit" => &mut actions.submit,
+                        "status" => &mut actions.status,
+                        "cancel" => &mut actions.cancel,
+                        other => {
+                            return Err(format!(
+                                "Unrecognized job action: {other} (expected a subset of submit,status,cancel)"
+                            )
+                            .into());
+                        }
+                    };
+                    if *slot {
+                        return Err(format!("Job action {part} appears twice").into());
+                    }
+                    *slot = true;
+                }
+                if !actions.submit && !actions.status && !actions.cancel {
+                    return Err("job actions must name at least one action".into());
+                }
+                actions
+            }
+            None => JobActions::default(),
+        };
         let config = Self {
             root,
             scene: scene_path,
@@ -384,6 +499,8 @@ impl Config {
             timeline: timeline_path,
             timeline_label,
             parents: OperationRegistry::new(),
+            jobs: jobs_path,
+            job_actions,
         };
         config.validate_startup()?;
         Ok(config)
@@ -412,6 +529,12 @@ impl Config {
         }
         if self.timeline.is_some() {
             self.load_timeline()?;
+        }
+        // SAI-159: an enabled jobs endpoint fails fast at
+        // startup when its store cannot be opened for this
+        // project (foreign project or cap included).
+        if self.jobs.is_some() {
+            self.jobs_store()?;
         }
         Ok(())
     }
@@ -446,6 +569,106 @@ impl Config {
             .ok_or_else(|| DomainError::not_configured("a timeline (--timeline)"))?;
         let bytes = cinematic_composition::read_document_bytes(path)?;
         Ok(cinematic_composition::parse_document(&bytes)?)
+    }
+
+    /// The host-fixed jobs store (SAI-159), or the structured
+    /// refusal of the read-only server: without `--jobs` no job
+    /// tool is advertised and every job call is denied here,
+    /// before any store is touched.
+    fn jobs_store(&self) -> Result<crate::jobs::JobStore, DomainError> {
+        let dir = self.jobs.as_ref().ok_or_else(|| {
+            DomainError::operation_not_allowed(
+                "The jobs endpoint is not enabled by the host (mcp --jobs DIR): the read-only server cannot start jobs or publish",
+            )
+        })?;
+        Ok(crate::jobs::JobStore::open(
+            dir,
+            jobs_project(&self.root),
+            crate::jobs::default_cap(),
+        )?)
+    }
+
+    /// The host grant presented to the jobs store: fixed
+    /// principal, host-granted actions (SAI-159).
+    fn jobs_grant(&self) -> crate::jobs::JobGrant {
+        crate::jobs::JobGrant {
+            principal: JOB_PRINCIPAL.to_string(),
+            submit: self.job_actions.submit,
+            status: self.job_actions.status,
+            cancel: self.job_actions.cancel,
+        }
+    }
+
+    /// `saiakera_job_submit` (SAI-159, mirror of `job submit
+    /// --run`): binds the intention in the host-fixed store and
+    /// runs it locally to completion under this call's shared
+    /// operation context, returning job, receipt and handle.
+    fn job_submit(&self, arguments: &Value, ctx: &OperationContext) -> Result<Value, DomainError> {
+        let args: JobSubmitArgs = args_of(arguments)?;
+        let store = self.jobs_store()?;
+        let grant = self.jobs_grant();
+        let input = crate::jobs::RenderInput {
+            frame: args.frame,
+            count: args.count,
+            fps: args.fps,
+            end_cm: args.end_cm,
+        };
+        let digest = crate::jobs::input_digest(&input);
+        if let Some(declared) = &args.input_digest
+            && declared != &digest
+        {
+            return Err(DomainError::invalid_arguments(format!(
+                "input_digest \"{declared}\" does not correspond to the declared input (computed \"{digest}\")"
+            )));
+        }
+        let intention = crate::jobs::JobIntention {
+            project_id: store.project_id().to_string(),
+            owner: JOB_PRINCIPAL.to_string(),
+            idempotency_key: args.idempotency_key,
+            base_revision: args.base_revision,
+            backend: args.backend.clone(),
+            input_digest: digest,
+            input,
+            quota: crate::budget::Amount {
+                amount_value: args.quota_amount,
+                unit: args.quota_unit,
+            },
+            expires_on: args.expires_on,
+        };
+        let submitted = store.submit(&intention, &grant, &args.date)?;
+        let mut backend = crate::jobs::backend_by_name(&args.backend)?;
+        let mut hook = |_: crate::jobs::ExecPoint| Ok(());
+        let done = store.execute(
+            &submitted.view.job_id,
+            &grant,
+            &mut *backend,
+            ctx,
+            &args.date,
+            &mut hook,
+        )?;
+        Ok(json!({
+            "job": done.view,
+            "receipt": done.receipt,
+            "handle": done.handle,
+            "rendered": done.rendered,
+            "created": submitted.created,
+        }))
+    }
+
+    /// `saiakera_job_status` (SAI-159, mirror of `job status`).
+    fn job_status(&self, arguments: &Value) -> Result<Value, DomainError> {
+        let args: JobStatusArgs = args_of(arguments)?;
+        let store = self.jobs_store()?;
+        let view = store.status(&args.job_id, &self.jobs_grant())?;
+        value_of(&view, "job status")
+    }
+
+    /// `saiakera_job_cancel` (SAI-159, mirror of `job cancel`).
+    fn job_cancel(&self, arguments: &Value) -> Result<Value, DomainError> {
+        let args: JobCancelArgs = args_of(arguments)?;
+        let store = self.jobs_store()?;
+        let cancelled = store.cancel(&args.job_id, &self.jobs_grant(), &args.date, &args.reason)?;
+        Ok(json!({"job": cancelled.view, "applied": cancelled.applied}))
     }
 
     fn load_scene(&self) -> Result<Brief, DomainError> {
@@ -669,6 +892,59 @@ fn reject_extra_args(tool: &str, arguments: &Value) -> Result<(), DomainError> {
             "{tool} admits no arguments under its published schema; got {arguments}"
         )))
     }
+}
+
+/// Arguments of `saiakera_job_submit` (SAI-159, mirror of
+/// `job submit --run`): intention fields as data (never paths);
+/// project and owner are host-fixed. `input_digest` is optional
+/// and, when declared, must equal the computed digest.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobSubmitArgs {
+    /// Caller idempotency key for this intention.
+    idempotency_key: String,
+    /// Bound base revision.
+    base_revision: String,
+    /// Local backend name (`fake-render-v1`/`cpu-render-v1`).
+    backend: String,
+    /// Declared input frame.
+    frame: u32,
+    /// Declared input count.
+    count: u32,
+    /// Declared input rate.
+    fps: u16,
+    /// Declared camera end in centimeters.
+    end_cm: u16,
+    /// Declared input digest, if the client computed one.
+    input_digest: Option<String>,
+    /// Reserved quota amount (integer of the declared unit).
+    quota_amount: u64,
+    /// Reserved quota unit (exact, e.g. `frames`).
+    quota_unit: String,
+    /// Bounded artifact expiry (`AAAA-MM-DD`).
+    expires_on: String,
+    /// Injected current date (`AAAA-MM-DD`).
+    date: String,
+}
+
+/// Arguments of `saiakera_job_status` (SAI-159).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobStatusArgs {
+    /// Job record id to read.
+    job_id: String,
+}
+
+/// Arguments of `saiakera_job_cancel` (SAI-159).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobCancelArgs {
+    /// Job record id to cancel.
+    job_id: String,
+    /// Declared cancellation reason code.
+    reason: String,
+    /// Injected current date (`AAAA-MM-DD`).
+    date: String,
 }
 
 /// Arguments of `saiakera_read_clock_range` (mirror of `clock-range`).
@@ -1383,8 +1659,11 @@ fn tool_def(name: &str, description: &str, read_only: bool, input_schema: Value)
 /// Names and descriptions are derived from the shared discovery
 /// registry (SAI-052); only the input schemas live here, keyed by
 /// tool name, so `tools/list`, `tool_names` and the CLI
-/// `capabilities` report cannot drift apart.
-fn tools_list() -> Value {
+/// `capabilities` report cannot drift apart. SAI-159: the opt-in
+/// job tools append only when the host enabled the jobs
+/// endpoint (`jobs_enabled`); the read-only server therefore
+/// advertises exactly the registry's read-only tools.
+fn tools_list(jobs_enabled: bool) -> Value {
     let object = |properties: Value, required: &[&str]| {
         json!({
             "type": "object",
@@ -1477,6 +1756,57 @@ fn tools_list() -> Value {
             tool_def(tool.name, tool.description, tool.read_only, schema)
         })
         .collect();
+    let mut tools = tools;
+    if jobs_enabled {
+        for tool in crate::discovery::JOB_MCP_TOOLS {
+            let schema = match tool.name {
+                "saiakera_job_submit" => object(
+                    json!({
+                        "idempotency_key": {"type": "string"},
+                        "base_revision": {"type": "string"},
+                        "backend": {"type": "string", "enum": ["fake-render-v1", "cpu-render-v1"]},
+                        "frame": {"type": "integer", "minimum": 0, "maximum": 65535},
+                        "count": {"type": "integer", "minimum": 1, "maximum": 65535},
+                        "fps": {"type": "integer", "minimum": 1, "maximum": 65535},
+                        "end_cm": {"type": "integer", "minimum": 0, "maximum": 65535},
+                        "input_digest": {"type": "string"},
+                        "quota_amount": {"type": "integer", "minimum": 1},
+                        "quota_unit": {"type": "string"},
+                        "expires_on": {"type": "string"},
+                        "date": {"type": "string"},
+                    }),
+                    &[
+                        "idempotency_key",
+                        "base_revision",
+                        "backend",
+                        "frame",
+                        "count",
+                        "fps",
+                        "end_cm",
+                        "quota_amount",
+                        "quota_unit",
+                        "expires_on",
+                        "date",
+                    ],
+                ),
+                "saiakera_job_status" => object(json!({"job_id": {"type": "string"}}), &["job_id"]),
+                _ => object(
+                    json!({
+                        "job_id": {"type": "string"},
+                        "reason": {"type": "string"},
+                        "date": {"type": "string"},
+                    }),
+                    &["job_id", "reason", "date"],
+                ),
+            };
+            tools.push(tool_def(
+                tool.name,
+                tool.description,
+                tool.read_only,
+                schema,
+            ));
+        }
+    }
     json!(tools)
 }
 
@@ -1515,6 +1845,12 @@ fn call_tool(
         "saiakera_cinematic_preview_proposal" => {
             ToolOutcome::text(config.cinematic_preview_proposal(arguments, ctx)?)
         }
+        // SAI-159: job tools dispatch only to the host-enabled
+        // endpoint's store; `jobs_store` refuses on the
+        // read-only server before anything is touched.
+        "saiakera_job_submit" => ToolOutcome::text(config.job_submit(arguments, ctx)?),
+        "saiakera_job_status" => ToolOutcome::text(config.job_status(arguments)?),
+        "saiakera_job_cancel" => ToolOutcome::text(config.job_cancel(arguments)?),
         other if is_forbidden_tool(other) => {
             return Err(DomainError::operation_not_allowed(format!(
                 "Operation {other} is outside the local MCP surface: with no persistent acceptance, publication, sending, spending nor commands (decision-004)"
@@ -1766,7 +2102,7 @@ fn process_line(config: &Config, line: &str, cancelled: &mut HashSet<String>) ->
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": tools_list()})),
+        "tools/list" => Ok(json!({"tools": tools_list(config.jobs.is_some())})),
         "tools/call" => {
             let name = params
                 .get("name")
@@ -1925,6 +2261,8 @@ mod tests {
             timeline: None,
             timeline_label: String::new(),
             parents: OperationRegistry::new(),
+            jobs: None,
+            job_actions: JobActions::default(),
         }
     }
 
@@ -1947,6 +2285,8 @@ mod tests {
             timeline: Some(root.join("06-narrative-continuity/solution.json")),
             timeline_label: "06-narrative-continuity/solution.json".to_string(),
             parents: OperationRegistry::new(),
+            jobs: None,
+            job_actions: JobActions::default(),
         }
     }
 
@@ -2074,7 +2414,7 @@ mod tests {
         // SAI-052: tools/list, tool_names and the shared registry
         // are one surface — same names, same order, descriptions
         // from the registry.
-        let listed = tools_list();
+        let listed = tools_list(false);
         let names: Vec<&str> = listed
             .as_array()
             .expect("tools array")
@@ -2092,6 +2432,143 @@ mod tests {
             assert_eq!(entry["name"], spec.name);
             assert_eq!(entry["description"], spec.description);
         }
+    }
+
+    /// SAI-159 AC4: the default read-only server advertises no
+    /// job tool and refuses every job call without touching a
+    /// store; the separately enabled endpoint serves matching
+    /// submit/status/cancel within its grant, and a
+    /// status-only grant can neither submit nor cancel.
+    #[test]
+    fn jobs_endpoint_is_opt_in_and_status_grant_cannot_cancel() {
+        let root = examples_root().to_string_lossy().into_owned();
+        let args = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let submit_args = json!({
+            "idempotency_key": "mcp-k1",
+            "base_revision": "revision-puerto-v1",
+            "backend": "fake-render-v1",
+            "frame": 72, "count": 960, "fps": 24, "end_cm": 550,
+            "quota_amount": 120, "quota_unit": "frames",
+            "expires_on": "2026-12-31", "date": "2026-12-21"
+        });
+
+        // Read-only server: no job tools listed, calls refused.
+        let store = temp_store("jobs-readonly");
+        let config = test_config(store.clone());
+        let responses = run_session(
+            &config,
+            &lines(&[
+                json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "it", "version": "0"}}}),
+                json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+                call(3, "saiakera_job_submit", submit_args.clone()),
+                call(4, "saiakera_job_status", json!({"job_id": "job-x"})),
+            ]),
+        );
+        let listed: Vec<&str> = by_id(&responses, 2)["result"]["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(listed, tool_names(), "the read-only list is unchanged");
+        assert!(
+            !listed.iter().any(|n| n.contains("job")),
+            "no job tool is advertised read-only: {listed:?}"
+        );
+        for id in [3, 4] {
+            assert_eq!(
+                by_id(&responses, id)["error"]["data"]["code"],
+                "operation_not_allowed",
+                "the read-only server refuses job calls"
+            );
+        }
+        let _ = fs::remove_dir_all(&store);
+
+        // Opt-in endpoint: submit runs locally, status reads,
+        // cancel of the completed job is a safe no-op.
+        let jobs_dir = temp_store("jobs-enabled");
+        let _ = fs::remove_dir_all(&jobs_dir);
+        let config = Config::parse(&args(&[
+            "--root",
+            &root,
+            "--scene",
+            "puerto.json",
+            "--jobs",
+            jobs_dir.to_str().expect("utf8 jobs dir"),
+        ]))
+        .expect("jobs-enabled configuration");
+        let responses = run_session(
+            &config,
+            &lines(&[
+                json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "it", "version": "0"}}}),
+                json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+                call(3, "saiakera_job_submit", submit_args.clone()),
+            ]),
+        );
+        let listed: Vec<&str> = by_id(&responses, 2)["result"]["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(
+            crate::discovery::job_mcp_tool_names()
+                .iter()
+                .all(|name| listed.contains(name)),
+            "the enabled endpoint advertises the job tools: {listed:?}"
+        );
+        let submitted = &by_id(&responses, 3)["result"]["structuredContent"];
+        assert_eq!(submitted["job"]["state"], "complete", "{submitted}");
+        assert_eq!(submitted["created"], true);
+        let job_id = submitted["job"]["job_id"]
+            .as_str()
+            .expect("job id")
+            .to_string();
+        let handle: crate::jobs::ArtifactHandle =
+            serde_json::from_value(submitted["handle"].clone()).expect("handle");
+        let receipt: crate::jobs::PublishReceipt =
+            serde_json::from_value(submitted["receipt"].clone()).expect("receipt");
+        crate::jobs::verify_receipt(&receipt, &handle).expect("receipt matches handle");
+
+        // Status-only grant over the same store: status reads,
+        // submit and cancel are denied by the jobs store.
+        let watcher = Config::parse(&args(&[
+            "--root",
+            &root,
+            "--scene",
+            "puerto.json",
+            "--jobs",
+            jobs_dir.to_str().expect("utf8 jobs dir"),
+            "--job-actions=status",
+        ]))
+        .expect("status-only configuration");
+        let responses = run_session(
+            &watcher,
+            &lines(&[
+                call(1, "saiakera_job_status", json!({"job_id": job_id})),
+                call(
+                    2,
+                    "saiakera_job_cancel",
+                    json!({"job_id": job_id, "reason": "nope", "date": "2026-12-21"}),
+                ),
+                call(3, "saiakera_job_submit", submit_args),
+            ]),
+        );
+        assert_eq!(
+            by_id(&responses, 1)["result"]["structuredContent"]["state"],
+            "complete",
+            "status alone can read: {responses:?}"
+        );
+        for id in [2, 3] {
+            assert_eq!(
+                by_id(&responses, id)["error"]["data"]["code"],
+                "permiso_denegado",
+                "status alone can neither cancel nor submit"
+            );
+        }
+        let _ = fs::remove_dir_all(&jobs_dir);
     }
 
     #[test]

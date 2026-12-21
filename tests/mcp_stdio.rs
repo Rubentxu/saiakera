@@ -307,3 +307,165 @@ fn cliente_real_lee_el_rango_de_reloj_sin_dibujar() {
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&store);
 }
+
+/// SAI-159 AC4 over real stdio: the default server advertises
+/// no job tool and refuses job calls; a separately enabled
+/// invocation (`--jobs DIR`) submits, reads and cancels local
+/// jobs within its grant, and a status-only grant over the
+/// same store can read but neither submit nor cancel.
+#[test]
+fn cliente_real_usa_el_endpoint_opt_in_de_trabajos() {
+    fn session_jobs(input: &str, extra: &[&str], jobs: &std::path::Path) -> Vec<Value> {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/examples");
+        let store =
+            std::env::temp_dir().join(format!("saiakera-mcp-jobs-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&store);
+        let mut argv: Vec<std::ffi::OsString> = vec![
+            "mcp".into(),
+            "--root".into(),
+            root.into(),
+            "--scene".into(),
+            "puerto.json".into(),
+            "--store".into(),
+            store.as_os_str().into(),
+            "--jobs".into(),
+            jobs.as_os_str().into(),
+        ];
+        argv.extend(extra.iter().map(std::ffi::OsString::from));
+        let mut child = Command::new(env!("CARGO_BIN_EXE_saiakera"))
+            .args(&argv)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("arrancar el servidor MCP con trabajos");
+        child
+            .stdin
+            .take()
+            .expect("stdin del servidor")
+            .write_all(input.as_bytes())
+            .expect("escribir la sesión");
+        let output = child.wait_with_output().expect("esperar al servidor");
+        assert!(
+            output.status.success(),
+            "el servidor debe salir limpio al EOF: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("stdout utf8");
+        let responses: Vec<Value> = stdout
+            .lines()
+            .map(|line| {
+                serde_json::from_str(line).unwrap_or_else(|_| panic!("stdout contaminado: {line}"))
+            })
+            .collect();
+        let _ = std::fs::remove_dir_all(&store);
+        responses
+    }
+
+    let submit = json!({
+        "idempotency_key": "stdio-k1",
+        "base_revision": "revision-puerto-v1",
+        "backend": "fake-render-v1",
+        "frame": 72, "count": 960, "fps": 24, "end_cm": 550,
+        "quota_amount": 120, "quota_unit": "frames",
+        "expires_on": "2026-12-31", "date": "2026-12-21"
+    });
+    let handshake = |id: i64| json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "it", "version": "0"}}});
+
+    // Read-only invocation (no --jobs): the helper above always
+    // passes --jobs, so this leg spawns the plain session.
+    let plain = [
+        handshake(1),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "saiakera_job_submit", "arguments": submit}}),
+    ];
+    let plain_input = plain
+        .iter()
+        .map(|m| m.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let responses = session(&plain_input, "jobs-readonly");
+    let names: Vec<&str> = by_id(&responses, 2)["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n.contains("job")),
+        "el servidor de solo lectura no anuncia trabajos: {names:?}"
+    );
+    assert_eq!(
+        by_id(&responses, 3)["error"]["data"]["code"],
+        "operation_not_allowed",
+        "el servidor de solo lectura no puede iniciar trabajos"
+    );
+
+    // Enabled endpoint over a temp store.
+    let jobs = std::env::temp_dir().join(format!("saiakera-mcp-jobs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&jobs);
+    let enabled = [
+        handshake(1),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "saiakera_job_submit", "arguments": submit}}),
+    ];
+    let enabled_input = enabled
+        .iter()
+        .map(|m| m.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let responses = session_jobs(&enabled_input, &[], &jobs);
+    let names: Vec<&str> = by_id(&responses, 2)["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for tool in [
+        "saiakera_job_submit",
+        "saiakera_job_status",
+        "saiakera_job_cancel",
+    ] {
+        assert!(names.contains(&tool), "{tool} anunciado: {names:?}");
+    }
+    let structured = &by_id(&responses, 3)["result"]["structuredContent"];
+    assert_eq!(structured["job"]["state"], "complete", "{structured}");
+    let job_id = structured["job"]["job_id"]
+        .as_str()
+        .expect("job id")
+        .to_string();
+    assert!(structured["handle"]["blake3_hex"].is_string());
+    assert!(structured["receipt"]["blake3_hex"].is_string());
+
+    // Status-only grant over the same store.
+    let watcher = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "saiakera_job_status", "arguments": {"job_id": job_id}}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "saiakera_job_cancel", "arguments": {"job_id": job_id, "reason": "nope", "date": "2026-12-21"}}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "saiakera_job_submit", "arguments": submit}}),
+    ];
+    let watcher_input = watcher
+        .iter()
+        .map(|m| m.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let responses = session_jobs(&watcher_input, &["--job-actions=status"], &jobs);
+    assert_eq!(
+        by_id(&responses, 1)["result"]["structuredContent"]["state"],
+        "complete",
+        "el grant de estado lee: {responses:?}"
+    );
+    assert_eq!(
+        by_id(&responses, 2)["error"]["data"]["code"],
+        "permiso_denegado"
+    );
+    assert_eq!(
+        by_id(&responses, 3)["error"]["data"]["code"],
+        "permiso_denegado"
+    );
+    let _ = std::fs::remove_dir_all(&jobs);
+}

@@ -199,6 +199,36 @@ mutating a schema copy in memory. On mismatch it exits 1 and
 prints the compatibility action: regenerate, review the diff
 as a contract change, update fixtures/tests, then re-check.
 
+Local render jobs (SAI-159) ride the same transport, one run
+per call, against a host-fixed jobs store directory
+(`jobsDir` at construction or per call):
+
+```ts
+const submitted = await sai.submitJob(
+  {
+    idempotencyKey: "take-1",
+    baseRevision: "revision-puerto-v1",
+    backend: "fake-render-v1", // or "cpu-render-v1" for a real local render
+    input: { frame: 72, count: 960, fps: 24, endCm: 550 },
+    quota: { amount: 120, unit: "frames" },
+    expiresOn: "2026-12-31",
+  },
+  { run: true, client: "alice", cap: { amount: 1000, unit: "frames" } },
+);
+const status = await sai.jobStatus(submitted.job.jobId, { client: "alice" });
+const cancelled = await sai.cancelJob(submitted.job.jobId, "too_late", { client: "alice" });
+```
+
+Submission binds base revision, backend, input digest and
+quota to one stable job id: replaying the same intention
+returns the existing job, and a changed input under the same
+idempotency key throws with Rust's `idempotency_conflict`.
+States are `accepted`, `running`, `unknown`, `cancelled`,
+`failed` and `complete`; publication is atomic with a verified
+digest, a bounded-expiry handle and a matching receipt. A
+grant held for status alone (another `client` is not the
+owner) can never cancel. No remote or paid call occurs.
+
 Note: `describe` reports availability under the current grant.
 In a CLI build without the `mcp` feature the clock-range card
 is present with full inputs and limits but `available: false`
