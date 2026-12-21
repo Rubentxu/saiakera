@@ -620,6 +620,18 @@ struct ReadFrameArgs {
     base_revision: Option<String>,
 }
 
+/// Arguments of `saiakera_read_clock_range` (mirror of `clock-range`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadClockRangeArgs {
+    /// First montage frame of the range (included).
+    start: u32,
+    /// First montage frame after the range (excluded).
+    end: u32,
+    /// Effective selected film revision the client claims to have inspected.
+    base_revision: Option<String>,
+}
+
 /// Result of a tool that did run: structured content and, for the frame, the JPEG image in base64.
 struct ToolOutcome {
     structured: Value,
@@ -1101,6 +1113,52 @@ impl Config {
             }),
         ))
     }
+
+    /// Film clock range (SAI-143): one bounded `[start, end)`
+    /// reading of the effectively selected assembly — ordered
+    /// montage, shot, local and world indices plus the declared
+    /// pauses intersecting the range — resolving the selected
+    /// take exactly once and drawing nothing. Mirrors the CLI
+    /// `clock-range` envelope: same rows, same pauses, under the
+    /// effective selected revision (which differs from the base
+    /// film's whenever a take rules in the store).
+    fn read_clock_range(
+        &self,
+        arguments: &Value,
+        ctx: &OperationContext,
+    ) -> Result<Value, DomainError> {
+        let args: ReadClockRangeArgs = args_of(arguments)?;
+        let given = args.base_revision.as_ref().ok_or_else(|| {
+            DomainError::invalid_arguments(
+                "film clock range requires base_revision: only the inspected revision's clock is read",
+            )
+        })?;
+        let film = self.load_film()?;
+        let (effective, selected) = self.effective_film(&film)?;
+        let revision = effective.revision();
+        if *given != revision {
+            return Err(DomainError::stale(
+                "The indicated revision is not the selected assembly's; ask saiakera_discover",
+            ));
+        }
+        let range = film::FrameInterval {
+            start: args.start,
+            end: args.end,
+        };
+        let clock = effective.clock_range_with_ctx(range, ctx)?;
+        let mut out = json!({
+            "schema": "saiakera.film.clock-range.v1",
+            "film": effective.film,
+            "revision": revision,
+            "selected_take_id": selected,
+        });
+        if let Value::Object(map) = &mut out
+            && let Value::Object(clock_map) = value_of(&clock, "the clock range")?
+        {
+            map.extend(clock_map);
+        }
+        Ok(out)
+    }
 }
 
 /// Stable error code: internal serialization or rendering failure.
@@ -1234,6 +1292,14 @@ fn tools_list() -> Value {
                     }),
                     &["frame"],
                 ),
+                "saiakera_read_clock_range" => object(
+                    json!({
+                        "start": {"type": "integer", "minimum": 0},
+                        "end": {"type": "integer", "minimum": 0},
+                        "base_revision": {"type": "string"},
+                    }),
+                    &["start", "end", "base_revision"],
+                ),
                 _ => object(json!({}), &[]),
             };
             tool_def(tool.name, tool.description, tool.read_only, schema)
@@ -1258,6 +1324,7 @@ fn call_tool(
         "saiakera_list_takes" => ToolOutcome::text(config.list_takes()?),
         "saiakera_open_take" => ToolOutcome::text(config.open_take(arguments)?),
         "saiakera_read_frame" => config.read_frame(arguments)?,
+        "saiakera_read_clock_range" => ToolOutcome::text(config.read_clock_range(arguments, ctx)?),
         "saiakera_cinematic_context" => ToolOutcome::text(config.cinematic_context(ctx)?),
         "saiakera_cinematic_impact" => ToolOutcome::text(config.cinematic_impact(arguments, ctx)?),
         "saiakera_cinematic_continuity" => ToolOutcome::text(config.cinematic_continuity()?),
@@ -1960,6 +2027,157 @@ mod tests {
         let open = &by_id(&responses, 23)["result"]["structuredContent"];
         assert_eq!(open["patched_revision"], accept.patched_revision);
         assert_eq!(open["check_matches"], true);
+        let _ = fs::remove_dir_all(&store);
+    }
+
+    /// SAI-143: the clock-range tool reads the selected film's
+    /// clock in one call with no image delivered, rejects stale,
+    /// missing-revision, oversized and reversed ranges with their
+    /// stable codes, never answers a pipelined-cancelled range,
+    /// and leaves the legacy film `read_frame` image untouched in
+    /// the same session. The fixed film is identity-mapped with
+    /// shot B at origin 30, so montage 100 reads local 40/world 70.
+    #[test]
+    fn rango_de_reloj_sin_imagen_y_legado_intacto() {
+        let store = temp_store("reloj");
+        let config = test_config(store);
+        let revision = film_revision();
+        let input = lines(&[
+            call(
+                31,
+                "saiakera_read_clock_range",
+                json!({"start": 100, "end": 103, "base_revision": revision}),
+            ),
+            call(
+                32,
+                "saiakera_read_clock_range",
+                json!({"start": 100, "end": 103, "base_revision": "0".repeat(64)}),
+            ),
+            call(
+                33,
+                "saiakera_read_clock_range",
+                json!({"start": 100, "end": 103}),
+            ),
+            call(
+                34,
+                "saiakera_read_clock_range",
+                json!({"start": 0, "end": 257, "base_revision": revision}),
+            ),
+            call(
+                35,
+                "saiakera_read_clock_range",
+                json!({"start": 103, "end": 100, "base_revision": revision}),
+            ),
+            call(
+                36,
+                "saiakera_read_clock_range",
+                json!({"start": 100, "end": 103, "base_revision": revision}),
+            ),
+            json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"requestId": 36}}),
+            call(
+                37,
+                "saiakera_read_frame",
+                json!({"surface": "film", "frame": 100, "base_revision": revision}),
+            ),
+            call(38, "saiakera_discover", json!({})),
+        ]);
+        let responses = run_session(&config, &input);
+        let clock = &by_id(&responses, 31)["result"];
+        let structured = &clock["structuredContent"];
+        assert_eq!(structured["schema"], "saiakera.film.clock-range.v1");
+        assert_eq!(structured["revision"], revision);
+        assert_eq!(structured["selected_take_id"], Value::Null);
+        assert_eq!(structured["start"], 100);
+        assert_eq!(structured["end"], 103);
+        assert_eq!(
+            structured["rows"],
+            json!([
+                {"montage": 100, "shot": "B", "local": 40, "world": 70},
+                {"montage": 101, "shot": "B", "local": 41, "world": 71},
+                {"montage": 102, "shot": "B", "local": 42, "world": 72},
+            ])
+        );
+        assert_eq!(structured["pauses"], json!([]));
+        assert_eq!(
+            clock["content"][0]["type"], "text",
+            "the clock range delivers text only, no image: {clock}"
+        );
+        let code = |id: i64| {
+            by_id(&responses, id)["error"]["data"]["code"]
+                .as_str()
+                .expect("code")
+                .to_string()
+        };
+        assert_eq!(code(32), "stale_revision");
+        assert_eq!(code(33), INVALID_ARGUMENTS);
+        assert_eq!(code(34), film::FRAME_BUDGET_EXCEEDED);
+        assert_eq!(code(35), film::INVALID_ARGUMENT);
+        assert!(
+            responses.iter().all(|r| r["id"] != 36),
+            "a cancelled clock range gets no response: {responses:?}"
+        );
+        let frame = &by_id(&responses, 37)["result"];
+        assert_eq!(frame["content"][0]["type"], "image");
+        assert_eq!(frame["content"][0]["mimeType"], "image/jpeg");
+        assert_eq!(frame["structuredContent"]["media_type"], "image/jpeg");
+        assert_eq!(frame["structuredContent"]["world_frame"], 70);
+        assert_eq!(frame["structuredContent"]["local_frame"], 40);
+        assert_eq!(
+            by_id(&responses, 38)["result"]["structuredContent"]["schema"],
+            "saiakera.mcp.discover.v1"
+        );
+        let _ = fs::remove_dir_all(&config.store);
+    }
+
+    /// SAI-143 (AC5): with a take ruling in the store, the clock
+    /// range resolves the effective selected revision — the
+    /// patched take's, not the base film's — and the base revision
+    /// is already stale for it, exactly as for `read_frame`.
+    #[test]
+    fn rango_de_reloj_sobre_la_toma_seleccionada() {
+        let store = temp_store("reloj-seleccionada");
+        let film = film::load(
+            &examples_root()
+                .join("film-repara-libre.json")
+                .to_string_lossy(),
+        )
+        .expect("fixed film");
+        let repair = film.repair("B", &[400, 500, 550, 900]).expect("repair");
+        let patch = repair.patch.expect("parche propuesto");
+        let accept = takes::accept(&film, &patch, "B", &[400, 500, 550, 900], &store)
+            .expect("accept in the temporary store");
+        assert!(accept.selected);
+        assert_ne!(accept.patched_revision, film_revision());
+        let config = test_config(store.clone());
+        let input = lines(&[
+            call(
+                41,
+                "saiakera_read_clock_range",
+                json!({"start": 100, "end": 103, "base_revision": accept.patched_revision}),
+            ),
+            call(
+                42,
+                "saiakera_read_clock_range",
+                json!({"start": 100, "end": 103, "base_revision": film_revision()}),
+            ),
+        ]);
+        let responses = run_session(&config, &input);
+        let structured = &by_id(&responses, 41)["result"]["structuredContent"];
+        assert_eq!(structured["revision"], accept.patched_revision);
+        assert_eq!(structured["selected_take_id"], accept.take_id.as_str());
+        assert_eq!(
+            structured["rows"],
+            json!([
+                {"montage": 100, "shot": "B", "local": 40, "world": 70},
+                {"montage": 101, "shot": "B", "local": 41, "world": 71},
+                {"montage": 102, "shot": "B", "local": 42, "world": 72},
+            ])
+        );
+        assert_eq!(
+            by_id(&responses, 42)["error"]["data"]["code"],
+            "stale_revision",
+            "the base film revision expired once the take ruled"
+        );
         let _ = fs::remove_dir_all(&store);
     }
 

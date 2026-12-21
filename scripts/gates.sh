@@ -1910,6 +1910,12 @@ lane_mcp() {
     if assert_selected "$gate" cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_negocia_diagnostica_y_cancela'; then
         run_test_step "$gate" debug cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_negocia_diagnostica_y_cancela' || true
     fi
+    # SAI-143: the clock-range stdio client (one bounded range with
+    # no image drawn, stale/missing-revision and oversized codes,
+    # pipelined cancellation, legacy read_frame image intact).
+    if assert_selected "$gate" cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_lee_el_rango_de_reloj_sin_dibujar'; then
+        run_test_step "$gate" debug cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_lee_el_rango_de_reloj_sin_dibujar' || true
+    fi
     # SAI-127: both targets are mandatory and checked independently, so
     # passing mcp:: lib tests can no longer mask a zero-execution or
     # absent mcp_stdio summary. Runs even when a step already failed,

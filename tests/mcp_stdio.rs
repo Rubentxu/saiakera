@@ -55,6 +55,40 @@ fn session(input: &str, store_name: &str) -> Vec<Value> {
         .collect()
 }
 
+/// SAI-143 stdio session over a temp root holding only the walk
+/// film field: the binary is spoken to as a real MCP client would.
+fn session_clock(input: &str, root: &std::path::Path, store: &std::path::Path) -> Vec<Value> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_saiakera"))
+        .args(["mcp", "--root"])
+        .arg(root)
+        .args(["--film", "film.json", "--store"])
+        .arg(store)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("arrancar el servidor MCP");
+    child
+        .stdin
+        .take()
+        .expect("stdin del servidor")
+        .write_all(input.as_bytes())
+        .expect("escribir la sesión");
+    let output = child.wait_with_output().expect("esperar al servidor");
+    assert!(
+        output.status.success(),
+        "el servidor debe salir limpio al EOF"
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout utf8");
+    stdout
+        .lines()
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|_| panic!("stdout contaminado, no es JSON-RPC: {line}"))
+        })
+        .collect()
+}
+
 fn by_id(responses: &[Value], id: i64) -> &Value {
     responses
         .iter()
@@ -122,4 +156,154 @@ fn cliente_real_negocia_diagnostica_y_cancela() {
         by_id(&responses, 7)["result"]["structuredContent"]["schema"],
         "saiakera.mcp.discover.v1"
     );
+}
+
+/// SAI-143: over real stdio, one bounded [41, 56) clock-range call
+/// returns the declared freeze (world 41, thirteen 42s, then 43)
+/// with no image content, rejects stale/missing-revision and
+/// oversized ranges with their stable codes, never answers a
+/// pipelined-cancelled range, and leaves the legacy film
+/// `read_frame` JPEG delivery intact in the same session. The
+/// expected worlds are the doc-006 oracle for the walk film,
+/// counted from its declared mapping segments.
+#[test]
+fn cliente_real_lee_el_rango_de_reloj_sin_dibujar() {
+    let root = std::env::temp_dir().join(format!("saiakera-mcp-clock-{}", std::process::id()));
+    let store =
+        std::env::temp_dir().join(format!("saiakera-mcp-clock-store-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&store);
+    std::fs::create_dir_all(&root).expect("temp root creates");
+    let rehearsal: Value = serde_json::from_reader(
+        std::fs::File::open(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/one-actor/walk-two-shot-rehearsal.json"
+        ))
+        .expect("walk rehearsal reads"),
+    )
+    .expect("walk rehearsal parses");
+    std::fs::write(
+        root.join("film.json"),
+        serde_json::to_string(&rehearsal["film"]).expect("film serializes"),
+    )
+    .expect("temp film writes");
+    let film: saiakera::film::Film =
+        serde_json::from_value(rehearsal["film"].clone()).expect("film field parses");
+    let revision = film.revision();
+
+    let call = |id: i64, name: &str, arguments: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}});
+    let messages = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "it", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+        call(
+            3,
+            "saiakera_read_clock_range",
+            json!({"start": 41, "end": 56, "base_revision": revision}),
+        ),
+        call(
+            4,
+            "saiakera_read_clock_range",
+            json!({"start": 41, "end": 56, "base_revision": "0".repeat(64)}),
+        ),
+        call(
+            5,
+            "saiakera_read_clock_range",
+            json!({"start": 41, "end": 56}),
+        ),
+        call(
+            6,
+            "saiakera_read_clock_range",
+            json!({"start": 0, "end": 257, "base_revision": revision}),
+        ),
+        call(
+            7,
+            "saiakera_read_clock_range",
+            json!({"start": 41, "end": 56, "base_revision": revision}),
+        ),
+        json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"requestId": 7}}),
+        call(
+            8,
+            "saiakera_read_frame",
+            json!({"surface": "film", "frame": 42, "base_revision": revision}),
+        ),
+    ];
+    let input = messages
+        .iter()
+        .map(|m| m.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let responses = session_clock(&input, &root, &store);
+
+    let names: Vec<&str> = by_id(&responses, 2)["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"saiakera_read_clock_range"),
+        "tool advertised: {names:?}"
+    );
+
+    let clock = &by_id(&responses, 3)["result"];
+    assert_eq!(
+        clock["content"][0]["type"], "text",
+        "no image content is drawn: {clock}"
+    );
+    let structured = &clock["structuredContent"];
+    assert_eq!(structured["schema"], "saiakera.film.clock-range.v1");
+    assert_eq!(structured["revision"], revision);
+    assert_eq!(structured["selected_take_id"], Value::Null);
+    let rows = structured["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 15);
+    let worlds: Vec<u64> = rows
+        .iter()
+        .map(|row| row["world"].as_u64().expect("world index"))
+        .collect();
+    assert_eq!(
+        worlds,
+        vec![41, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 43]
+    );
+    let montage: Vec<u64> = rows
+        .iter()
+        .map(|row| row["montage"].as_u64().expect("montage index"))
+        .collect();
+    assert_eq!(montage, (41..56).collect::<Vec<u64>>());
+    let locals: Vec<u64> = rows
+        .iter()
+        .map(|row| row["local"].as_u64().expect("local index"))
+        .collect();
+    assert_eq!(locals, (5..20).collect::<Vec<u64>>());
+    assert!(rows.iter().all(|row| row["shot"] == "B"));
+    assert_eq!(
+        structured["pauses"],
+        json!([{"shot": "B", "start": 42, "end": 54, "world": 42}])
+    );
+
+    let code = |id: i64| {
+        by_id(&responses, id)["error"]["data"]["code"]
+            .as_str()
+            .expect("code")
+            .to_string()
+    };
+    assert_eq!(code(4), "stale_revision");
+    assert_eq!(code(5), "invalid_arguments");
+    assert_eq!(code(6), "frame_budget_exceeded");
+    assert!(
+        responses.iter().all(|r| r["id"] != 7),
+        "la petición cancelada (id 7) no debe recibir respuesta: {responses:?}"
+    );
+
+    let frame = &by_id(&responses, 8)["result"];
+    assert_eq!(
+        frame["content"][0]["type"], "image",
+        "legacy read_frame intacta"
+    );
+    assert_eq!(frame["content"][0]["mimeType"], "image/jpeg");
+    assert_eq!(frame["structuredContent"]["world_frame"], 42);
+    assert_eq!(frame["structuredContent"]["local_frame"], 6);
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&store);
 }

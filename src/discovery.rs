@@ -336,6 +336,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         subcommands: &[],
     },
     CommandSpec {
+        name: "clock-range",
+        aliases: &[],
+        summary: "Read a bounded montage range of a Film document's clock (montage, local and world indices plus declared pauses) in one call, drawing nothing",
+        subcommands: &[],
+    },
+    CommandSpec {
         name: "repair",
         aliases: &[],
         summary: "Propose a camera repair patch for a shot",
@@ -614,6 +620,12 @@ pub const MCP_TOOLS: &[McpToolSpec] = &[
         read_only: true,
     },
     McpToolSpec {
+        name: "saiakera_read_clock_range",
+        description: "Reads a bounded montage range [start, end) of the selected film's clock in one call (mirror of clock-range): ordered montage, shot, local and world indices plus the declared pauses intersecting the range, with no image drawn. Requires the effective selected revision. Read-only.",
+        mirrors: "clock-range",
+        read_only: true,
+    },
+    McpToolSpec {
         name: "saiakera_cinematic_context",
         description: "Revision-bound context of the host-fixed catalog and composition (mirror of cinematic --context): coverage, missing references and provenance. Read-only; documents are fixed by the host inside the root.",
         mirrors: "cinematic --context",
@@ -705,6 +717,7 @@ pub fn limits_value() -> Value {
         "max_document_bytes": MAX_INPUT_BYTES,
         "max_message_bytes": MAX_MESSAGE_BYTES,
         "operation_budget_frames": crate::operation::DEFAULT_OPERATION_BUDGET,
+        "clock_range_max_frames": crate::film::MAX_CLOCK_RANGE_FRAMES,
         "cinematic_document_bytes": crate::cinematic_composition::MAX_DOCUMENT_BYTES,
         "cinematic_max_placements": crate::cinematic_composition::MAX_PLACEMENTS,
         "context_default_max_depth": crate::cinematic_context::DEFAULT_MAX_DEPTH,
@@ -761,6 +774,7 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
     schema!("diagnose_error", diagnose::ErrorResponse);
     schema!("film", Film);
     schema!("film_patch", FilmPatch);
+    schema!("film_clock_range", film::ClockRange);
     schema!("repair_report", film::RepairReport);
     schema!("check_report", film::CheckReport);
     schema!("package_manifest", package::PackageManifest);

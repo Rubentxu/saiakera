@@ -112,6 +112,12 @@ pub const MAX_TIME_RATE_DENOMINATOR: u32 = 10_000;
 /// Largest admitted |rate| of a time mapping, world frames per
 /// montage frame: 8x fast-motion is the ceiling, zero is freeze.
 pub const MAX_TIME_RATE_MAGNITUDE: i64 = 8;
+/// Largest number of montage frames one clock-range query may
+/// span (SAI-143): the reading is a cheap locator projection, not
+/// a sweep, but a hostile or mistaken request must not grow an
+/// unbounded response either, so oversized ranges are rejected
+/// with [`FRAME_BUDGET_EXCEEDED`] before any frame is located.
+pub const MAX_CLOCK_RANGE_FRAMES: u32 = 256;
 
 fn default_subject() -> ActorId {
     ActorId::from(PROBE_SUBJECT)
@@ -1378,6 +1384,68 @@ pub struct FrameQuery {
     pub world_exact: Option<ExactWorldPosition>,
 }
 
+/// One row of a clock-range reading (SAI-143): where one montage
+/// frame sits on the three clocks, and nothing else — no view, no
+/// measurement, no image. The wire names are short by contract
+/// (`montage`, `local`, `world`): this projection is the cheap
+/// reading an editor polls to learn the time of a freeze, and its
+/// compact form stays bounded well under the transport caps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ClockRangeRow {
+    /// Frame on the assembly (montage) clock.
+    #[serde(rename = "montage")]
+    pub montage_frame: u32,
+    /// Shot the frame belongs to.
+    pub shot: ShotId,
+    /// Frame inside the shot, on the shot's local clock.
+    #[serde(rename = "local")]
+    pub local_frame: u32,
+    /// World frame the montage frame reads, under the shot's
+    /// declared time mapping when it has one.
+    #[serde(rename = "world")]
+    pub world_frame: u32,
+}
+
+/// A declared pause intersecting a clock-range query (SAI-143):
+/// an interval of montage frames over which a shot's time mapping
+/// declares a zero rate, so the world clock is frozen while the
+/// montage advances. Derived only from segments whose declared
+/// rate numerator is `0`: repeated sampled frames under a nonzero
+/// rate (slow motion holding one world frame for several montage
+/// frames) are not a pause, however often the sampled world frame
+/// repeats. Reported clipped to the queried range.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ClockPause {
+    /// Shot declaring the pause.
+    pub shot: ShotId,
+    /// First montage frame of the pause intersection (included).
+    pub start: u32,
+    /// First montage frame after the pause intersection (excluded).
+    pub end: u32,
+    /// The single world frame read throughout a zero-rate segment.
+    #[serde(rename = "world")]
+    pub world_frame: u32,
+}
+
+/// Clock reading of a bounded montage range `[start, end)`
+/// (SAI-143): one ordered row per montage frame plus the declared
+/// pauses intersecting the range. This is the domain result the
+/// CLI and MCP adapters publish under their revision envelope;
+/// compactly serialized it carries no schema, film or revision
+/// fields of its own, so a 15-row reading stays small before any
+/// transport framing is added around it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ClockRange {
+    /// First montage frame of the range (included).
+    pub start: u32,
+    /// First montage frame after the range (excluded).
+    pub end: u32,
+    /// One row per montage frame, in assembly order.
+    pub rows: Vec<ClockRangeRow>,
+    /// Declared pauses intersecting the range, in assembly order.
+    pub pauses: Vec<ClockPause>,
+}
+
 /// Shot of the assembly, with its interval and world origin.
 #[derive(Clone, Debug, Serialize)]
 pub struct ShotInfo {
@@ -2393,6 +2461,118 @@ impl Film {
         ctx: &OperationContext,
     ) -> Result<FrameQuery, FilmError> {
         self.query_montage_with_ctx(MontageFrame(frame), ctx)
+    }
+
+    /// Reads the clock of a bounded montage range `[start, end)`
+    /// in one call (SAI-143): for every montage frame, its shot,
+    /// local frame and sampled world frame, plus the declared
+    /// pauses intersecting the range (see [`ClockPause`]).
+    ///
+    /// This is a locator projection only: it resolves placements
+    /// through [`Film::locate_montage`] and never builds a view,
+    /// measures a frame or draws anything, so no raster or JPEG
+    /// encoder is ever invoked. Empty or reversed ranges fail
+    /// with [`INVALID_ARGUMENT`], ranges spanning more than
+    /// [`MAX_CLOCK_RANGE_FRAMES`] frames with
+    /// [`FRAME_BUDGET_EXCEEDED`], and ranges leaving the assembly
+    /// with [`FRAME_OUT_OF_RANGE`] — all before the first frame
+    /// is located.
+    pub fn clock_range(&self, range: FrameInterval) -> Result<ClockRange, FilmError> {
+        self.clock_range_with_ctx(range, &OperationContext::unlimited())
+    }
+
+    /// Like [`Film::clock_range`], consulting the shared operation
+    /// context between rows (SAI-048): a cancellation aborts the
+    /// reading and no completed range is published, however many
+    /// rows were already located. Rows are located, never
+    /// measured, so nothing is charged to the frame budget.
+    pub fn clock_range_with_ctx(
+        &self,
+        range: FrameInterval,
+        ctx: &OperationContext,
+    ) -> Result<ClockRange, FilmError> {
+        if range.end <= range.start {
+            return Err(FilmError::new(
+                INVALID_ARGUMENT,
+                format!(
+                    "Clock range [{}, {}) is empty or reversed",
+                    range.start, range.end
+                ),
+            ));
+        }
+        let len = range.end - range.start;
+        if len > MAX_CLOCK_RANGE_FRAMES {
+            return Err(FilmError::new(
+                FRAME_BUDGET_EXCEEDED,
+                format!(
+                    "Clock range [{}, {}) spans {len} frames, over the {MAX_CLOCK_RANGE_FRAMES}-frame bound",
+                    range.start, range.end
+                ),
+            ));
+        }
+        if range.end > self.frames() {
+            return Err(FilmError::new(
+                FRAME_OUT_OF_RANGE,
+                format!(
+                    "Clock range [{}, {}) is outside the assembly of {} frames",
+                    range.start,
+                    range.end,
+                    self.frames()
+                ),
+            ));
+        }
+        let mut rows = Vec::with_capacity(len as usize);
+        for montage in range.start..range.end {
+            ctx.check()?;
+            let p = self.locate_montage(MontageFrame(montage))?;
+            rows.push(ClockRangeRow {
+                montage_frame: montage,
+                shot: p.shot.id.clone(),
+                local_frame: p.local_frame,
+                world_frame: p.world_frame,
+            });
+        }
+        ctx.check()?;
+        Ok(ClockRange {
+            start: range.start,
+            end: range.end,
+            rows,
+            pauses: self.declared_pauses(range),
+        })
+    }
+
+    /// Declared pauses intersecting `range`, clipped to it: the
+    /// zero-rate segments of each shot's time mapping, in
+    /// assembly order. A segment qualifies by its declared rate
+    /// alone — slow motion at a nonzero rate repeats sampled
+    /// world frames under `Hold` without ever being a pause.
+    fn declared_pauses(&self, range: FrameInterval) -> Vec<ClockPause> {
+        let mut pauses = Vec::new();
+        for shot in &self.shots {
+            let Some(mapping) = &shot.time_mapping else {
+                continue;
+            };
+            for segment in &mapping.segments {
+                if segment.rate.numerator != 0 {
+                    continue;
+                }
+                let start = (shot.start + segment.local_start).max(range.start);
+                let end = (shot.start + segment.local_end).min(range.end);
+                if start >= end {
+                    continue;
+                }
+                let Some(world) = mapping.sampled_at(LocalFrame(segment.local_start)) else {
+                    continue;
+                };
+                pauses.push(ClockPause {
+                    shot: shot.id.clone(),
+                    start,
+                    end,
+                    world_frame: world.get(),
+                });
+            }
+        }
+        pauses
     }
 
     /// Geometric verdict of the assembly under declared rules.

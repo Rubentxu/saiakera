@@ -176,7 +176,7 @@ expect_rc "1.7 valid selection with unrelated summary-less target passes" "$(g1_
 expect_contains "1.7 aggregate evidence from lib" "$out" \
     "EXECUTED-RESULT gate=g1 passed=1 failed=0 executed=1 targets=1 evidence=present"
 
-printf '%s\n' 'mcp::tests::sample: test' 'cliente_real_negocia_diagnostica_y_cancela: test' \
+printf '%s\n' 'mcp::tests::sample: test' 'cliente_real_negocia_diagnostica_y_cancela: test' 'cliente_real_lee_el_rango_de_reloj_sin_dibujar: test' \
     >"$workdir/target/mock-list.txt"
 cat >"$workdir/target/mock-run.txt" <<'EOF'
      Running unittests src/lib.rs (target/debug/deps/saiakera-123)
@@ -191,7 +191,7 @@ expect_rc "1.8 passing lib cannot mask ignored mcp_stdio" "$(g1_rc "$out")" 1
 expect_contains "1.8 lib executed" "$out" \
     "TARGET-EXECUTED-RESULT gate=lane-mcp target=lib passed=1 failed=0 ignored=0 executed=1 evidence=present result=PASS"
 expect_contains "1.8 mcp_stdio zero-execution named" "$out" \
-    "TARGET-EXECUTED-RESULT gate=lane-mcp target=mcp_stdio passed=0 failed=0 ignored=1 executed=0 evidence=present result=FAIL"
+    "TARGET-EXECUTED-RESULT gate=lane-mcp target=mcp_stdio passed=0 failed=0 ignored=2 executed=0 evidence=present result=FAIL"
 expect_contains "1.8 gate result FAIL" "$out" "GATE-RESULT gate=lane-mcp"
 
 cat >"$workdir/target/mock-run-stdio.txt" <<'EOF'
@@ -211,7 +211,7 @@ EOF
 MOCK_LANE=lane_mcp out=$(run_g1)
 expect_rc "1.10 both mcp targets executed passes" "$(g1_rc "$out")" 0
 expect_contains "1.10 mcp_stdio executed" "$out" \
-    "target=mcp_stdio passed=1 failed=0 ignored=0 executed=1 evidence=present result=PASS"
+    "target=mcp_stdio passed=2 failed=0 ignored=0 executed=2 evidence=present result=PASS"
 
 printf '%s\n' 'motion::physics::tests::sim::parry_backend_agrees_on_resting_contact: test' \
     >"$workdir/target/mock-list.txt"
