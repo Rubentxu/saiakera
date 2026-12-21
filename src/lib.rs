@@ -103,7 +103,11 @@
 //!   bounded declarative parameters resolving deterministically
 //!   to SAI-069 geometry plus SAI-070 parts and anchors, with
 //!   domain-separated fingerprints and a reusable recipe
-//!   catalog alongside the SAI-060 kinds.
+//!   catalog alongside the SAI-060 kinds. SAI-151 adds the
+//!   bounded variant evaluator ([`procedural::batch`]): one
+//!   base recipe and invocation, many named deltas, one
+//!   shared-budget host operation with per-item observations
+//!   and revision-bound detail handles.
 //! - [`motion::rig`] (SAI-085): the typed rig layer over
 //!   SAI-070 — bones naming host instances, fixed/revolute/
 //!   spherical joints (prismatic only for mechanism fixtures)

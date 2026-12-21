@@ -1126,3 +1126,199 @@ test("real binary: local job submit, status and safe cancel (SAI-159)", async (t
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// SAI-151: bounded variant batches. Planning is pure (zero
+// host calls); the planned wire document is what Rust's
+// `evaluate_batch` consumes, and `parseBatchReport` types
+// the summary Rust returns. Expected axis ids are the
+// f32-bit identities Rust hardcodes independently.
+
+test("batch: planBatch sends the base recipe once with explicit ids (AC1)", async () => {
+  let runs = 0;
+  const client = createSaiakeraClient({
+    transport: {
+      async run() {
+        runs += 1;
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  });
+  const planned = client.planBatch({
+    recipeId: "crate-box",
+    variants: [
+      { id: "w-060", delta: { parameters: { width: sdk.paramLength(0.6) } } },
+      { id: "w-061", delta: { parameters: { width: sdk.paramLength(0.61) } } },
+    ],
+  });
+  assert.equal(runs, 0, "planning a batch starts zero host calls");
+  assert.equal(planned.recipe_id, "crate-box");
+  assert.deepEqual(planned.base, { parameters: {}, seed: 0 });
+  assert.deepEqual(planned.variants[0], {
+    id: "w-060",
+    delta: { parameters: { width: { length: 0.6 } } },
+  });
+  assert.ok(Object.isFrozen(planned));
+  assert.ok(Object.isFrozen(planned.variants));
+});
+
+test("batch: duplicate and invalid ids and over-cap lists fail at planning (AC2)", () => {
+  assert.throws(
+    () =>
+      sdk.planBatch({
+        recipeId: "crate-box",
+        variants: [{ id: "same" }, { id: "same" }],
+      }),
+    /duplicate_variant_id/,
+  );
+  assert.throws(
+    () =>
+      sdk.planBatch({
+        recipeId: "crate-box",
+        variants: [{ id: "not an id!" }],
+      }),
+    /invalid_variant_id/,
+  );
+  assert.throws(
+    () => sdk.planBatch({ recipeId: "crate-box", variants: [] }),
+    /empty_batch/,
+  );
+  assert.throws(
+    () =>
+      sdk.planBatch({
+        recipeId: "crate-box",
+        variants: Array.from({ length: 257 }, (_, i) => ({ id: `v${i}` })),
+      }),
+    /batch_limit_exceeded/,
+  );
+});
+
+test("batch: a 2 by 3 axes product yields six stable identities (AC5)", () => {
+  const axes = [
+    { parameter: "width", values: [sdk.paramLength(0.6), sdk.paramLength(0.8)] },
+    {
+      parameter: "height",
+      values: [sdk.paramLength(0.4), sdk.paramLength(0.5), sdk.paramLength(0.6)],
+    },
+  ];
+  const expanded = sdk.expandAxes(axes);
+  assert.deepEqual(
+    expanded.map((v) => v.id),
+    [
+      "width-m3f19999a_height-m3ecccccd",
+      "width-m3f19999a_height-m3f000000",
+      "width-m3f19999a_height-m3f19999a",
+      "width-m3f4ccccd_height-m3ecccccd",
+      "width-m3f4ccccd_height-m3f000000",
+      "width-m3f4ccccd_height-m3f19999a",
+    ],
+  );
+  assert.deepEqual(expanded[0].delta.parameters, {
+    width: { length: 0.6 },
+    height: { length: 0.4 },
+  });
+  const planned = sdk.batchFromAxes({ recipeId: "crate-box", axes });
+  assert.equal(planned.recipe_id, "crate-box");
+  assert.equal(planned.variants.length, 6);
+  // 20 x 20 = 400 > 256: rejected from lengths, no partial list.
+  assert.throws(
+    () =>
+      sdk.expandAxes([
+        {
+          parameter: "width",
+          values: Array.from({ length: 20 }, (_, i) => sdk.paramLength(0.1 + i * 0.01)),
+        },
+        {
+          parameter: "height",
+          values: Array.from({ length: 20 }, (_, i) => sdk.paramLength(0.1 + i * 0.01)),
+        },
+      ]),
+    /variant_product_overflow/,
+  );
+  assert.equal(sdk.axisValueTag(sdk.paramScalar(0.5)), "s3f000000");
+  assert.equal(sdk.axisValueTag(sdk.paramCount(3)), "c3");
+  assert.equal(sdk.axisValueTag(sdk.paramBool(true)), "b1");
+  assert.equal(sdk.axisValueTag(sdk.paramChoice("steel")), "choice-steel");
+});
+
+test("batch: parseBatchReport types items and failures without rounding (AC3/AC4)", () => {
+  const report = sdk.parseBatchReport({
+    schema: "saiakera.procedural-batch.v1",
+    recipe_id: "crate-box",
+    recipe_revision: "abc",
+    generator_version: 1,
+    batch_revision: "def",
+    complete: false,
+    items: {
+      "w-060": {
+        id: "w-060",
+        status: "ok",
+        observation: {
+          id: "w-060",
+          fingerprint: "f".repeat(64),
+          generator_version: 1,
+          seed: 0,
+          parameters: { width: { length: 0.6000000238418579 } },
+          parts: [
+            {
+              id: "crate",
+              actor: "crate-box",
+              part: "crate",
+              kind: "shape",
+              descriptor: { box: { size: [0.6000000238418579, 0.5, 0.4] } },
+              placement_linear: [
+                [1, 0, 0],
+                [0, 1, 0],
+                [0, 0, 1],
+              ],
+              placement_translation: [0, 0.5, 0],
+              vertices: 24,
+              triangles: 12,
+            },
+          ],
+          anchors: [],
+          dependencies: [],
+          vertices: 24,
+          triangles: 12,
+          resident_bytes: 1487,
+          expansion_bytes: 2048,
+          cache_hit: false,
+          detail_handle: `sai-batch-detail/v1:w-060:${"f".repeat(64)}`,
+        },
+      },
+      mid: {
+        id: "mid",
+        status: "error",
+        error: {
+          code: "invalid_parameter",
+          message: "parameter `width` out of range",
+          path: "variants.mid.parameters.width",
+        },
+      },
+    },
+    totals: {
+      requested: 2,
+      succeeded: 1,
+      failed: 1,
+      cache_hits: 0,
+      visits: 1,
+      resident_bytes: 1487,
+      expansion_bytes: 2048,
+      triangles: 12,
+      vertices: 24,
+    },
+  });
+  assert.equal(report.complete, false);
+  assert.equal(report.recipeId, "crate-box");
+  const ok = report.items["w-060"];
+  assert.equal(ok.status, "ok");
+  // Full precision survives the parse untouched.
+  assert.equal(ok.observation.parameters.width.length, 0.6000000238418579);
+  assert.equal(ok.observation.detailHandle.startsWith("sai-batch-detail/v1:w-060:"), true);
+  assert.equal(ok.observation.parts[0].descriptor.box.size[0], 0.6000000238418579);
+  const bad = report.items["mid"];
+  assert.equal(bad.status, "error");
+  assert.equal(bad.error.code, "invalid_parameter");
+  assert.equal(bad.error.path, "variants.mid.parameters.width");
+  assert.equal(report.totals.failed, 1);
+  assert.throws(() => sdk.parseBatchReport({ schema: "nope" }), /not "saiakera\.procedural-batch\.v1"/);
+});

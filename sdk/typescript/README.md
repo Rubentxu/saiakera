@@ -172,6 +172,25 @@ expanded native document is produced and validated in Rust
 from the same descriptor. Runnable offline example:
 `node examples/orrery.mjs`.
 
+### Variant batches (`planBatch`, `batchFromAxes`)
+
+Twenty widths of one procedural object are one batch
+(SAI-151, Orbe v2.1): the base recipe travels once with an
+explicit id per delta. `sai.planBatch(...)` validates the
+list locally — duplicate or invalid ids, an empty list and
+over-cap lists fail planning with Rust's stable codes — and
+`batchFromAxes(...)` builds the same request from a bounded
+product of named axes, rejecting an overflowing product
+from axis lengths before any identity exists. Generated
+axis ids (`width-m3f19999a_height-m3ecccccd`) are identical
+to Rust's f32-bit tags. Planning is pure; Rust's
+`evaluate_batch` resolves every delta under one shared
+budget and returns the bounded summary that
+`parseBatchReport` types per item — observations at full
+precision (never rounded here), located per-item failures,
+aggregate totals and revision-bound detail handles.
+Runnable offline example: `node examples/batch.mjs`.
+
 ## Seeds
 
 Rust seeds are `u64`; a JavaScript number rounds everything

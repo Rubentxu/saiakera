@@ -45,6 +45,7 @@
 //! layout gained a `recipes/` kind. Missing, duplicate and
 //! ambiguous references are rejected with stable codes.
 
+pub mod batch;
 pub mod catalog;
 pub mod humanoid;
 pub mod orrery;
@@ -52,6 +53,13 @@ pub mod resolve;
 pub mod schema;
 pub mod world;
 
+pub use batch::{
+    BATCH_LIMIT_EXCEEDED, BATCH_SCHEMA, BatchError, BatchReport, BatchRequest, BatchTotals,
+    DUPLICATE_VARIANT_ID, DescriptorView, EMPTY_BATCH, FOREIGN_DETAIL_REFERENCE,
+    INVALID_VARIANT_ID, ItemFailure, ItemObservation, ItemOutcome, MAX_BATCH_AXES, MAX_BATCH_ITEMS,
+    NamedAxis, PartObservation, STALE_DETAIL_REFERENCE, VARIANT_PRODUCT_OVERFLOW, VariantDelta,
+    VariantRequest, axis_value_tag, detail_handle, evaluate_batch, expand_axes,
+};
 pub use catalog::RecipeCatalog;
 pub use humanoid::{
     BOOTS_RECIPE, COAT_RECIPE, CharacterBounds, FACE_DIRECTION, GeneratedCharacter, HAIR_RECIPE,

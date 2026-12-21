@@ -60,6 +60,11 @@ import {
   SaiakeraPlanError,
   planDirect,
 } from "./authoring.js";
+import {
+  BatchPlanInput,
+  BatchRequestWire,
+  planBatch,
+} from "./batch.js";
 import { Seed, protectBigIntegers, seedFromField, seedFromWire, seedToWire } from "./seed.js";
 import type { Film as FilmDocument } from "./generated.js";
 import {
@@ -492,6 +497,18 @@ export class SaiakeraClient {
    * orrery preset. Unknown recipe names fail at planning,
    * offering the permitted choice. Pure until submission.
    */
+  /**
+   * Plan a bounded variant batch (SAI-151): the base recipe
+   * once with an explicit id per delta, validated locally
+   * (duplicate/invalid ids and over-cap lists fail before
+   * any evaluation). Pure — zero host calls; the planned
+   * wire document is what Rust's `evaluate_batch` consumes.
+   * Axes products come from `batchFromAxes` the same way.
+   */
+  planBatch(input: BatchPlanInput): BatchRequestWire {
+    return planBatch(input);
+  }
+
   recipe(name: string, params?: { seed?: Seed }): OrreryRecipeBuilder {
     if (name !== "orrery") {
       throw new SaiakeraPlanError(
