@@ -82,6 +82,12 @@
 //!   resolved worlds, director-goal policies judging retained
 //!   native measures, and an honest review/no-match/incomplete
 //!   status bound to the document revision.
+//! - [`review`] (SAI-153): decisive-review selection and
+//!   reversible correction — eight event-derived still
+//!   references (or an explicit ordered frame list) with
+//!   sampling/projection/encoding counters, image-free
+//!   selected events, a pure clock read, and a
+//!   revision-bound camera patch that approves nothing.
 //! - [`creative_proposal`] (SAI-063): reversible,
 //!   revision-bound proposals over one declared document —
 //!   scoped diff preview (read-only) and acceptance behind the
@@ -191,6 +197,7 @@ pub mod processing;
 pub mod project;
 pub mod publish;
 pub mod received;
+pub mod review;
 pub mod render;
 pub mod request;
 pub mod scene;

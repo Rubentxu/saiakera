@@ -14,6 +14,9 @@
 //   measured or drawn per frame here)
 // - `measureModules()` -> `modules SCENE [--seed=N] [--frame=N]`
 // - `compare(film)`    -> `compare -` (plan wire on stdin, SAI-152)
+// - `preview(film)`    -> `review -` (plan wire on stdin, SAI-153)
+// - `inspect(ref)`     -> pure local read over the retained
+//   last preview report (SAI-153; Rust's inspector order)
 // - `submitJob(...)`   -> `job submit DIR ... [--run]` (SAI-159)
 // - `runJob(id)`       -> `job run DIR ID`
 // - `jobStatus(id)`    -> `job status DIR ID`
@@ -74,6 +77,14 @@ import {
   parseCompareReport,
   planCompare,
 } from "./compare.js";
+import {
+  ReviewOptionsInput,
+  ReviewReportView,
+  ReviewStillDetailView,
+  inspectReviewRef,
+  parseReviewReport,
+  planPreview,
+} from "./review.js";
 import {
   OrreryDirectIntent,
   OrreryPlan,
@@ -393,6 +404,7 @@ export class SaiakeraClient {
   readonly #transport: Transport;
   readonly #filmPath?: string;
   readonly #jobsDir?: string;
+  #lastReview: ReviewReportView | undefined;
 
   constructor(options: SaiakeraClientOptions = {}) {
     if (options.transport !== undefined) {
@@ -575,6 +587,60 @@ export class SaiakeraClient {
         response.stderr || response.stdout,
       )}`,
     );
+  }
+
+  /**
+   * Preview the decisive review stills of an installed
+   * orrery plan (SAI-153): the plan wire travels in exactly
+   * one transport run (`review -` on stdin) and Rust returns
+   * the bounded report. With no `frames`, the eight
+   * event-derived decisive stills come back as references;
+   * an explicit ordered list returns exactly those frames,
+   * deduplicated. `images` may draw and encode stills, but
+   * no payload is ever attached. The report is retained on
+   * this client for `inspect`.
+   */
+  async preview(
+    film: OrreryPlan,
+    options: ReviewOptionsInput = {},
+    callOptions: CallOptions = {},
+  ): Promise<ReviewReportView> {
+    const wire = planPreview(film, options);
+    const request = { args: ["review", "-"], stdin: JSON.stringify(wire) };
+    const response = await this.#transport.run(
+      callOptions.signal === undefined ? request : { ...request, signal: callOptions.signal },
+    );
+    if (response.exitCode === 0) {
+      const report = parseReviewReport(parseJsonExact(response.stdout, "review preview"));
+      this.#lastReview = report;
+      return report;
+    }
+    const inputError = inputErrorFrom(response);
+    if (inputError !== undefined) {
+      throw inputError;
+    }
+    throw new SaiakeraTransportError(
+      `review preview failed with exit ${response.exitCode} and no structured error: ${excerpt(
+        response.stderr || response.stdout,
+      )}`,
+    );
+  }
+
+  /**
+   * Resolve one still reference from the last preview this
+   * client ran (SAI-153): a pure local read over the
+   * retained report — draws nothing, mutates nothing.
+   * Foreign and stale handles raise SaiakeraInputError with
+   * Rust's codes, in Rust's order.
+   */
+  async inspect(reference: string): Promise<ReviewStillDetailView> {
+    if (this.#lastReview === undefined) {
+      throw new SaiakeraInputError(
+        "foreign_review_reference",
+        `still handle "${reference}" cannot be resolved: no preview has run on this client`,
+      );
+    }
+    return inspectReviewRef(this.#lastReview, reference);
   }
 
   /**

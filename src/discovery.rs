@@ -411,6 +411,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         subcommands: &[],
     },
     CommandSpec {
+        name: "review",
+        aliases: &[],
+        summary: "Select the decisive review stills of a take and preview a reversible camera correction in one bounded request (JSON file or stdin with -)",
+        subcommands: &[],
+    },
+    CommandSpec {
         name: "package",
         aliases: &[],
         summary: "Create or validate a sealed Film package (guide, key images, hashes); Film evidence only, it does not check a modules rehearsal",

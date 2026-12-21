@@ -1659,3 +1659,227 @@ test("real binary: compare over stdin returns the reference picks (AC1/AC2)", as
   assert.equal(zero.frames[19].isolatedPx, 6648);
   assert.equal(zero.frames[19].occludedPx, 1068);
 });
+
+// SAI-153: decisive-review selection. Planning is pure
+// (zero host calls); evaluation is exactly one transport
+// run carrying the plan wire on stdin; `sai.inspect(ref)`
+// resolves a still handle against the retained report.
+const REVIEW_REVISION = "rev153".padEnd(64, "0").slice(0, 64);
+function cannedReviewReport(overrides = {}) {
+  const montages = [0, 13, 19, 23, 24, 42, 60, 83];
+  const reasons = [
+    "shot-start",
+    "occlusion-onset",
+    "occlusion-peak",
+    "pre-hold",
+    "hold-start",
+    "hold-mid",
+    "hold-end",
+    "shot-end",
+  ];
+  const worldOf = (montage) => (montage < 24 ? montage : montage < 60 ? 24 : montage - 36);
+  return {
+    schema: "saiakera.review.v1",
+    revision: REVIEW_REVISION,
+    subject: "sol",
+    seed: 7,
+    mode: "default_selection",
+    look: "neutral",
+    coverage: {
+      kind: "review_selection",
+      covers_all_frames: false,
+      complete_interval_check: false,
+      checked_frames: 84,
+      total_frames: 84,
+    },
+    events: montages.map((montage, index) => ({
+      event_id: `uno:${reasons[index]}`,
+      shot: "uno",
+      subject: "sol",
+      shot_range: [0, 84],
+      montage,
+      local: montage,
+      world: worldOf(montage),
+      reason: reasons[index],
+      evidence_ref: `sai-review-evidence/v1:uno:${reasons[index]}:${REVIEW_REVISION}`,
+      pose_digest: `pose-${worldOf(montage)}`,
+    })),
+    stills: montages.map((montage) => ({
+      ref: `sai-review-still/v1:${montage}:${REVIEW_REVISION}`,
+      montage,
+      shot: "uno",
+      local: montage,
+      world: worldOf(montage),
+      encoded: false,
+      payload_digest: null,
+      encoded_bytes: 0,
+    })),
+    frame_facts: montages.map((montage) => ({
+      montage,
+      world: worldOf(montage),
+      isolated_px: 6648,
+      visible_px: montage === 19 ? 5580 : 6648,
+      occluded_px: montage === 19 ? 1068 : 0,
+      clipped: false,
+    })),
+    omitted: [],
+    continuation: null,
+    next_step: null,
+    counters: {
+      preparations: 1,
+      worlds_resolved: 48,
+      clock_rows: 0,
+      projections: 84,
+      encodings: 0,
+      encoded_bytes: 0,
+      bytes_attached: 0,
+    },
+    reuse: { worlds_reused: false, facts_reused: false, facts_measured: 84 },
+    ...overrides,
+  };
+}
+
+test("review: planPreview is pure, deduplicates, and refuses before work (AC7)", async () => {
+  const runs = [];
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request);
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  });
+  const film = await client.direct({ scene: "orrery", seed: 7n });
+  const wire = sdk.planPreview(film, { frames: [42, 42, 0] });
+  assert.deepEqual([...wire.frames], [42, 0], "equivalent requests deduplicated in order");
+  assert.equal(wire.limit, 8);
+  assert.equal(wire.images, 0);
+  assert.equal(wire.look, "neutral");
+  assert.equal(runs.length, 0, "planning starts zero host calls");
+
+  await assert.rejects(client.preview(film, { frames: [84] }), /frame_out_of_range/);
+  await assert.rejects(client.preview(film, { look: "noir" }), /invalid_look/);
+  await assert.rejects(
+    client.preview(film, { frames: [1], cursor: 2 }),
+    /invalid_cursor/,
+  );
+  await assert.rejects(client.preview(film, { limit: 0 }), /invalid_limit/);
+  assert.equal(runs.length, 0, "invalid requests refuse before any transport run");
+});
+
+test("review: sai.preview delegates once and sai.inspect resolves the retained report (AC7/AC8)", async () => {
+  const runs = [];
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request);
+        return { exitCode: 0, stdout: JSON.stringify(cannedReviewReport()), stderr: "" };
+      },
+    },
+  });
+  const film = await client.direct({ scene: "orrery", seed: 7n });
+  const report = await client.preview(film);
+  assert.equal(runs.length, 1, "exactly one domain call");
+  assert.deepEqual(runs[0].args, ["review", "-"]);
+  const wire = JSON.parse(runs[0].stdin);
+  assert.equal(wire.orrery_plan.recipe, "orrery");
+  assert.equal(wire.limit, 8);
+  assert.equal(wire.images, 0);
+  assert.deepEqual(
+    report.events.map((event) => event.montage),
+    [0, 13, 19, 23, 24, 42, 60, 83],
+  );
+  assert.equal(report.events[2].reason, "occlusion-peak");
+  assert.equal(report.coverage.completeIntervalCheck, false);
+  assert.equal(report.counters.bytesAttached, 0);
+  assert.equal(report.counters.worldsResolved, 48);
+  assert.equal(report.counters.projections, 84);
+  assert.equal(report.counters.encodings, 0);
+
+  const detail = await client.inspect(report.stills[2].ref);
+  assert.equal(detail.fact.montage, 19);
+  assert.equal(detail.fact.occludedPx, 1068);
+  assert.equal(detail.event.reason, "occlusion-peak");
+  assert.equal(detail.event.world, 19);
+
+  await assert.rejects(
+    client.inspect(`sai-review-still/v1:19:${"0".repeat(64)}`),
+    (error) => error instanceof SaiakeraInputError && error.code === "stale_review_reference",
+  );
+  await assert.rejects(
+    client.inspect("not-a-still-handle"),
+    (error) => error instanceof SaiakeraInputError && error.code === "foreign_review_reference",
+  );
+
+  const fresh = createSaiakeraClient({
+    transport: {
+      async run() {
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  });
+  await assert.rejects(
+    fresh.inspect(report.stills[0].ref),
+    (error) => error instanceof SaiakeraInputError && error.code === "foreign_review_reference",
+  );
+});
+
+test("review: an encoded still publishes its digest and attaches nothing (AC6)", async () => {
+  const encoded = cannedReviewReport({
+    mode: "explicit_frames",
+    counters: {
+      preparations: 1,
+      worlds_resolved: 48,
+      clock_rows: 0,
+      projections: 1,
+      encodings: 1,
+      encoded_bytes: 4321,
+      bytes_attached: 0,
+    },
+  });
+  encoded.stills = [
+    {
+      ...encoded.stills[2],
+      encoded: true,
+      payload_digest: "a".repeat(64),
+      encoded_bytes: 4321,
+    },
+  ];
+  encoded.events = [encoded.events[2]];
+  encoded.frame_facts = [encoded.frame_facts[2]];
+  const report = sdk.parseReviewReport(encoded);
+  assert.equal(report.stills[0].encoded, true);
+  assert.equal(report.stills[0].payloadDigest, "a".repeat(64));
+  assert.equal(report.counters.encodings, 1);
+  assert.equal(report.counters.bytesAttached, 0);
+  assert.throws(() => sdk.parseReviewReport({ schema: "nope" }), /not "saiakera\.review\.v1"/);
+});
+
+test("real binary: review returns the eight decisive stills and inspects one (AC1/AC7)", async (t) => {
+  if (!BINARY) {
+    t.skip("no saiakera binary resolvable (set SAIKERA_BIN)");
+    return;
+  }
+  const client = createSaiakeraClient({ binaryPath: BINARY });
+  const film = await client.direct({ scene: "orrery", seed: 7n });
+  const report = await client.preview(film);
+  assert.deepEqual(
+    report.events.map((event) => event.montage),
+    [0, 13, 19, 23, 24, 42, 60, 83],
+  );
+  assert.equal(report.events[1].reason, "occlusion-onset");
+  assert.equal(report.events[2].reason, "occlusion-peak");
+  assert.equal(report.counters.worldsResolved, 48);
+  assert.equal(report.counters.projections, 84);
+  assert.equal(report.counters.encodings, 0);
+  assert.equal(report.counters.bytesAttached, 0);
+  assert.equal(report.coverage.completeIntervalCheck, false);
+  const detail = await client.inspect(report.stills[2].ref);
+  assert.equal(detail.fact.occludedPx, 1068);
+  assert.equal(detail.event.montage, 19);
+
+  const one = await client.preview(film, { frames: [42] });
+  assert.equal(one.stills.length, 1);
+  assert.equal(one.stills[0].montage, 42);
+  assert.equal(one.stills[0].encoded, false);
+});

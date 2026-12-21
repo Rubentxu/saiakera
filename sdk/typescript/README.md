@@ -224,6 +224,27 @@ typed refusals (invalid limit, stale revision, exhausted
 budget) keep Rust's stable codes. Runnable example:
 `node examples/compare.mjs /path/to/saiakera`.
 
+### Decisive review (`preview`, `inspect`)
+
+Eight decisive images and one reversible correction start
+here (SAI-153, Orbe v2.1): `sai.preview(film, options)`
+carries the installed orrery plan once in a single
+transport run (`review -`, plan wire on stdin) and Rust
+returns references by default — the eight event-derived
+stills of the original take (0, 13, 19, 23, 24, 42, 60,
+83) with image-free events (shot, subject, montage, local,
+world, reason, evidence reference), exact coverage that
+never claims a full-interval check, and sampling,
+projection, encoding and attached-byte counters kept
+apart. An explicit ordered `frames` list returns exactly
+those stills, deduplicated, with invalid indices refused
+before anything is drawn; a small `limit` discloses hidden
+events with a `cursor:` continuation. `images` may draw
+and encode stills, but payloads are never attached — only
+the digest travels. `sai.inspect(ref)` then resolves one
+still handle against the retained report as a pure read.
+Runnable example: `node examples/review.mjs /path/to/saiakera`.
+
 ## Seeds
 
 Rust seeds are `u64`; a JavaScript number rounds everything
