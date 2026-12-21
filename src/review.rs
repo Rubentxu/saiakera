@@ -63,6 +63,7 @@ use crate::operation::{OperationContext, OperationError, WorkUnits};
 use crate::procedural::orrery::OrreryPlan;
 use crate::render::Appearance;
 use glam::Vec3;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -532,7 +533,7 @@ pub struct StillRef {
 
 /// One candidate the page limit hid, disclosed so the
 /// omission is never silent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OmittedEvent {
     /// Stable event identifier of the hidden candidate.
@@ -861,6 +862,11 @@ pub struct ReviewSession {
     worlds: BTreeMap<String, WorldSet>,
     facts: BTreeMap<String, BTreeMap<u32, CachedFact>>,
     totals: ReviewTotals,
+    // SAI-177: encoded still bytes retained by (montage, payload
+    // digest) so a storyboard page can be composed from already
+    // drawn stills without re-rasterizing. Reports never carry
+    // payloads; the bytes stay inside the session.
+    payloads: BTreeMap<(u32, String), Vec<u8>>,
 }
 impl ReviewSession {
     /// A fresh, empty session.
@@ -870,6 +876,15 @@ impl ReviewSession {
     /// Cumulative work this session has actually done.
     pub fn totals(&self) -> ReviewTotals {
         self.totals
+    }
+    /// Bytes of an encoded still this session drew, by montage
+    /// frame and the payload digest its report published.
+    /// `None` when this session never encoded that still (or
+    /// encoded different bytes under a moved-on revision).
+    pub fn encoded_payload(&self, montage: u32, payload_digest: &str) -> Option<&[u8]> {
+        self.payloads
+            .get(&(montage, payload_digest.to_string()))
+            .map(Vec::as_slice)
     }
 }
 
@@ -1330,8 +1345,11 @@ impl ReviewSession {
                 false,
             );
             let jpeg = encode_still_jpeg(&rgb)?;
+            let digest = blake3::hash(&jpeg).to_hex().to_string();
+            self.payloads
+                .insert((still.montage, digest.clone()), jpeg.clone());
             still.encoded = true;
-            still.payload_digest = Some(blake3::hash(&jpeg).to_hex().to_string());
+            still.payload_digest = Some(digest);
             still.encoded_bytes = jpeg.len();
             encodings += 1;
             encoded_bytes += jpeg.len();

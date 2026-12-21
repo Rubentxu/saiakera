@@ -417,6 +417,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         subcommands: &[],
     },
     CommandSpec {
+        name: "storyboard",
+        aliases: &[],
+        summary: "Arrange the decisive review events as an editable eight-panel storyboard and export its printable page in one bounded request (JSON file or stdin with -)",
+        subcommands: &[],
+    },
+    CommandSpec {
         name: "package",
         aliases: &[],
         summary: "Create or validate a sealed Film package (guide, key images, hashes); Film evidence only, it does not check a modules rehearsal",
@@ -941,6 +947,12 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
     // frame plan is a Serialize-only reading like the film
     // clock range (it carries `TimeFraction`), so it has no
     // schema here by the same precedent.
+    // SAI-177: the bounded board manifest and editable view.
+    // The wire request itself carries the orrery plan wire,
+    // which publishes no schema of its own (SAI-153
+    // precedent), so only the results are mapped here.
+    schema!("storyboard_manifest", crate::storyboard::BoardManifest);
+    schema!("storyboard_board_view", crate::storyboard::BoardView);
     schema!("vector_recipe", crate::vector::VectorRecipe);
     schema!("vector_reuse_report", crate::vector::ReuseReport);
     schema!("vector_cost_estimate", crate::vector::CostEstimate);

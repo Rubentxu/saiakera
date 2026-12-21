@@ -88,6 +88,12 @@
 //!   sampling/projection/encoding counters, image-free
 //!   selected events, a pure clock read, and a
 //!   revision-bound camera patch that approves nothing.
+//! - [`storyboard`] (SAI-177): editable eight-panel
+//!   storyboard and printable page over the SAI-153 review
+//!   references — image-free manifest with zero encodes,
+//!   per-panel materialization cached by identity keys,
+//!   caption edits that invalidate only their panel and the
+//!   page, and an offline sheet that approves no take.
 //! - [`creative_proposal`] (SAI-063): reversible,
 //!   revision-bound proposals over one declared document —
 //!   scoped diff preview (read-only) and acceptance behind the
@@ -197,11 +203,12 @@ pub mod processing;
 pub mod project;
 pub mod publish;
 pub mod received;
-pub mod review;
 pub mod render;
 pub mod request;
+pub mod review;
 pub mod scene;
 pub mod sound;
+pub mod storyboard;
 pub mod style;
 pub mod takes;
 pub mod vector;

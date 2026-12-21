@@ -287,6 +287,29 @@ inflections or vertical tangents), flat end caps, cusps
 and budgets are enforced authoritatively and the mesh is
 built. Runnable example: `node examples/rail.mjs`.
 
+### Editable storyboard (`board`, `editCaption`, `undoCaption`)
+
+The same eight events arranged as a printable board
+(SAI-177, Orbe v2.1): `sai.board(film, options)` carries
+the installed orrery plan once in a single transport run
+(`storyboard -`, plan wire on stdin) and Rust returns the
+image-free manifest with zero encodes — per panel the
+shot, subject, event, reason, declared camera, action,
+exact shot duration, optional caller-declared `dialogue`
+(keyed by event id) and the source revision, in SAI-153
+order. `sai.editCaption(panel, caption, boardRevision)`
+and `sai.undoCaption(boardRevision)` then mirror Rust's
+caption edits locally over the retained board: same
+checks and stable codes (`stale_board_revision`,
+`invalid_caption`, `unknown_panel`, `nothing_to_undo`),
+only the edited panel and the page invalidate, camera,
+pose and still keys survive, and editing approves no
+take. Materializing stills and exporting the printable
+page stay with the host session and the `storyboard`
+CLI (`storyboard REQUEST.json OUTPUT.html`); no payload
+travels through this client.
+Runnable example: `node examples/storyboard.mjs /path/to/saiakera`.
+
 ## Seeds
 
 Rust seeds are `u64`; a JavaScript number rounds everything

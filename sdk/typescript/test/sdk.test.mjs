@@ -2117,3 +2117,190 @@ test("SAI-165 rail compiles to the Rust sweep recipe document (AC4 wire)", () =>
   assert.deepEqual(supported.parts[0].sweep.support_spacing, { literal: 1.5 });
   assert.ok(Object.isFrozen(supported));
 });
+
+// SAI-177: editable storyboard over review references.
+// Planning is pure (zero host calls); `sai.board` is
+// exactly one transport run; caption edits mirror Rust
+// locally over the retained board.
+const BOARD_REVISION = "rev177".padEnd(64, "0").slice(0, 64);
+function cannedBoardManifest(overrides = {}) {
+  const montages = [0, 13, 19, 23, 24, 42, 60, 83];
+  const reasons = [
+    "shot-start",
+    "occlusion-onset",
+    "occlusion-peak",
+    "pre-hold",
+    "hold-start",
+    "hold-mid",
+    "hold-end",
+    "shot-end",
+  ];
+  const worldOf = (montage) => (montage < 24 ? montage : montage < 60 ? 24 : montage - 36);
+  return {
+    schema: "saiakera.storyboard.v1",
+    source_revision: BOARD_REVISION,
+    board_revision: `${BOARD_REVISION}#e0`,
+    subject: "sol",
+    seed: 7,
+    mode: "default_selection",
+    look: "neutral",
+    coverage: {
+      kind: "review_selection",
+      covers_all_frames: false,
+      complete_interval_check: false,
+      checked_frames: 84,
+      total_frames: 84,
+    },
+    panels: montages.map((montage, index) => ({
+      index,
+      shot: "uno",
+      subject: "sol",
+      event_id: `uno:${reasons[index]}`,
+      reason: reasons[index],
+      montage,
+      local: montage,
+      world: worldOf(montage),
+      shot_range: [0, 84],
+      camera: { shot: "uno", mode: "fija", eye: [0, 1, 2], target: [0, 0, 0], fov_deg: 40 },
+      camera_digest: `camera-${index}`,
+      action: `world frame ${worldOf(montage)}`,
+      duration: { frames: 84, seconds_numerator: 7, seconds_denominator: 2, seconds: 3.5 },
+      caption: `F${montage} · ${reasons[index]} · uno`,
+      caption_edited: false,
+      source_revision: BOARD_REVISION,
+      evidence_ref: `sai-review-evidence/v1:uno:${reasons[index]}:${BOARD_REVISION}`,
+      still_ref: `sai-review-still/v1:${montage}:${BOARD_REVISION}`,
+      pose_digest: `pose-${worldOf(montage)}`,
+    })),
+    omitted: [],
+    continuation: null,
+    counters: {
+      preparations: 1,
+      worlds_resolved: 48,
+      projections: 84,
+      encodings: 0,
+      encoded_bytes: 0,
+      bytes_attached: 0,
+      rasterizations: 0,
+    },
+    approves_take: false,
+    ...overrides,
+  };
+}
+
+test("storyboard: planBoard is pure and refuses before work (AC1)", async () => {
+  const runs = [];
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request);
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  });
+  const film = await client.direct({ scene: "orrery", seed: 7n });
+  const wire = sdk.planBoard(film, { dialogue: { "uno:occlusion-peak": "Hold." } });
+  assert.equal(wire.limit, 8);
+  assert.equal(wire.look, "neutral");
+  assert.equal(wire.operation, "manifest");
+  assert.equal(wire.dialogue["uno:occlusion-peak"], "Hold.");
+  assert.equal(runs.length, 0, "planning starts zero host calls");
+  await assert.rejects(client.board(film, { limit: 0 }), /invalid_limit/);
+  await assert.rejects(client.board(film, { limit: 9 }), /invalid_limit/);
+  await assert.rejects(client.board(film, { look: "noir" }), /invalid_look/);
+  await assert.rejects(client.board(film, { cursor: -1 }), /invalid_cursor/);
+  assert.throws(() => sdk.planBoard(film, { dialogue: { "uno:x": 3 } }), /invalid_dialogue/);
+  assert.equal(runs.length, 0, "refusals start zero host calls");
+});
+
+test("storyboard: sai.board delegates once; edits mirror Rust locally (AC1/AC3)", async () => {
+  const runs = [];
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request);
+        return { exitCode: 0, stdout: JSON.stringify(cannedBoardManifest()), stderr: "" };
+      },
+    },
+  });
+  const film = await client.direct({ scene: "orrery", seed: 7n });
+  const manifest = await client.board(film);
+  assert.equal(runs.length, 1, "exactly one transport run");
+  assert.deepEqual(runs[0].args, ["storyboard", "-"]);
+  assert.deepEqual(manifest.panels.map((panel) => panel.montage), [0, 13, 19, 23, 24, 42, 60, 83]);
+  assert.equal(manifest.counters.encodings, 0);
+  assert.equal(manifest.approvesTake, false);
+  assert.equal(manifest.panels[2].camera.mode, "fija");
+  assert.equal(manifest.panels[2].duration.frames, 84);
+
+  const edited = client.editCaption(2, "The probe clears the pillar.", manifest.boardRevision);
+  assert.equal(edited.editCount, 1);
+  assert.equal(edited.boardRevision, `${BOARD_REVISION}#e1`);
+  assert.deepEqual([...edited.invalidatedPanels], [2]);
+  assert.equal(edited.panels[2].caption, "The probe clears the pillar.");
+  assert.equal(edited.panels[2].stillRef, manifest.panels[2].stillRef);
+  assert.equal(edited.panels[2].poseDigest, manifest.panels[2].poseDigest);
+  assert.equal(edited.panels[2].cameraDigest, manifest.panels[2].cameraDigest);
+
+  assert.throws(
+    () => client.editCaption(2, "Late.", manifest.boardRevision),
+    (error) => error instanceof SaiakeraInputError && error.code === "stale_board_revision",
+  );
+  assert.throws(
+    () => client.editCaption(99, "Nowhere.", edited.boardRevision),
+    (error) => error instanceof SaiakeraInputError && error.code === "unknown_panel",
+  );
+  assert.throws(
+    () => client.editCaption(2, "x".repeat(201), edited.boardRevision),
+    (error) => error instanceof SaiakeraInputError && error.code === "invalid_caption",
+  );
+
+  const undone = client.undoCaption(edited.boardRevision);
+  assert.equal(undone.boardRevision, manifest.boardRevision);
+  assert.equal(undone.editCount, 0);
+  assert.equal(undone.panels[2].caption, manifest.panels[2].caption);
+  assert.equal(undone.panels[2].captionEdited, false);
+  assert.throws(
+    () => client.undoCaption(undone.boardRevision),
+    (error) => error instanceof SaiakeraInputError && error.code === "nothing_to_undo",
+  );
+  assert.equal(runs.length, 1, "local edits start no host calls");
+  assert.throws(() => sdk.parseBoardManifest({ schema: "nope" }), /not "saiakera\.storyboard\.v1"/);
+});
+
+test("real binary: storyboard board returns eight panels with zero encodes (AC1/AC3)", async (t) => {
+  if (!BINARY) {
+    t.skip("no saiakera binary resolvable (set SAIKERA_BIN)");
+    return;
+  }
+  const client = createSaiakeraClient({ binaryPath: BINARY });
+  const film = await client.direct({ scene: "orrery", seed: 7n });
+  const manifest = await client.board(film, {
+    dialogue: { "uno:occlusion-peak": "Hold on the probe." },
+  });
+  assert.deepEqual(
+    manifest.panels.map((panel) => panel.montage),
+    [0, 13, 19, 23, 24, 42, 60, 83],
+  );
+  assert.equal(manifest.counters.encodings, 0);
+  assert.equal(manifest.counters.bytesAttached, 0);
+  assert.equal(manifest.coverage.completeIntervalCheck, false);
+  assert.equal(manifest.approvesTake, false);
+  const peak = manifest.panels[2];
+  assert.equal(peak.eventId, "uno:occlusion-peak");
+  assert.equal(peak.reason, "occlusion-peak");
+  assert.equal(peak.dialogue, "Hold on the probe.");
+  assert.equal(peak.duration.frames, 84);
+  assert.ok(peak.duration.seconds > 0);
+  assert.ok(peak.camera.mode.length > 0);
+  assert.ok(peak.action.length > 0);
+  assert.equal(manifest.panels[0].dialogue, null);
+
+  const edited = client.editCaption(2, "The probe clears the pillar.", manifest.boardRevision);
+  assert.equal(edited.panels[2].caption, "The probe clears the pillar.");
+  assert.equal(edited.panels[2].stillRef, peak.stillRef);
+  assert.equal(edited.panels[2].poseDigest, peak.poseDigest);
+  const undone = client.undoCaption(edited.boardRevision);
+  assert.equal(undone.boardRevision, manifest.boardRevision);
+  assert.equal(undone.panels[2].caption, peak.caption);
+});

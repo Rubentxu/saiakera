@@ -954,7 +954,7 @@ impact_path_class() { # path -> docs-only|camera-only|physics-engine|motion-cont
         # src/film.rs and src/main.rs (binary note types over the
         # shared map) ride the conservative unknown fallback, whose
         # full set includes sdk since SAI-175.
-        src/discovery.rs | src/planner.rs | src/diagnose.rs | src/package.rs | src/takes.rs | src/request.rs | src/budget.rs | src/authorization.rs | src/processing.rs | src/jobs.rs | src/style.rs | src/creative_proposal.rs | src/narrative_continuity.rs | src/cinematic_context.rs | src/cinematic_composition.rs | src/cinematic_catalog.rs | src/procedural.rs) echo native-schema-contract ;;
+        src/discovery.rs | src/planner.rs | src/diagnose.rs | src/package.rs | src/takes.rs | src/request.rs | src/budget.rs | src/authorization.rs | src/processing.rs | src/jobs.rs | src/style.rs | src/creative_proposal.rs | src/narrative_continuity.rs | src/cinematic_context.rs | src/cinematic_composition.rs | src/cinematic_catalog.rs | src/procedural.rs | src/storyboard.rs) echo native-schema-contract ;;
         examples/camera.json | docs/examples/action-cinema/procedural/catalog-folder/cameras/*.json) echo camera-only ;;
         # SAI-175: procedural catalog recipe/character/environment/
         # prop/vehicle data (every catalog-folder kind except

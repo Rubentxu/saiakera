@@ -17,6 +17,9 @@
 // - `preview(film)`    -> `review -` (plan wire on stdin, SAI-153)
 // - `inspect(ref)`     -> pure local read over the retained
 //   last preview report (SAI-153; Rust's inspector order)
+// - `board(film)`      -> `storyboard -` (plan wire on stdin, SAI-177)
+// - `editCaption(...)` -> pure local edit over the retained
+//   board (SAI-177; Rust's edit order and codes) + `undoCaption`
 // - `submitJob(...)`   -> `job submit DIR ... [--run]` (SAI-159)
 // - `runJob(id)`       -> `job run DIR ID`
 // - `jobStatus(id)`    -> `job status DIR ID`
@@ -85,6 +88,17 @@ import {
   parseReviewReport,
   planPreview,
 } from "./review.js";
+import {
+  BoardEditState,
+  BoardManifestView,
+  BoardViewView,
+  StoryboardOptionsInput,
+  boardEditState,
+  editBoardCaption,
+  parseBoardManifest,
+  planBoard,
+  undoBoardCaption,
+} from "./storyboard.js";
 import {
   OrreryDirectIntent,
   OrreryPlan,
@@ -405,6 +419,7 @@ export class SaiakeraClient {
   readonly #filmPath?: string;
   readonly #jobsDir?: string;
   #lastReview: ReviewReportView | undefined;
+  #lastBoard: BoardEditState | undefined;
 
   constructor(options: SaiakeraClientOptions = {}) {
     if (options.transport !== undefined) {
@@ -641,6 +656,82 @@ export class SaiakeraClient {
       );
     }
     return inspectReviewRef(this.#lastReview, reference);
+  }
+
+  /**
+   * Arrange the decisive events of an installed orrery plan
+   * as an editable eight-panel storyboard (SAI-177): the
+   * plan wire travels in exactly one transport run
+   * (`storyboard -` on stdin) and Rust returns the bounded
+   * image-free manifest with zero encodes. The board is
+   * retained on this client for `editCaption`/`undoCaption`.
+   */
+  async board(
+    film: OrreryPlan,
+    options: StoryboardOptionsInput = {},
+    callOptions: CallOptions = {},
+  ): Promise<BoardManifestView> {
+    const wire = planBoard(film, options);
+    const request = { args: ["storyboard", "-"], stdin: JSON.stringify(wire) };
+    const response = await this.#transport.run(
+      callOptions.signal === undefined ? request : { ...request, signal: callOptions.signal },
+    );
+    if (response.exitCode === 0) {
+      const manifest = parseBoardManifest(parseJsonExact(response.stdout, "storyboard board"));
+      this.#lastBoard = boardEditState(manifest);
+      return manifest;
+    }
+    const inputError = inputErrorFrom(response);
+    if (inputError !== undefined) {
+      throw inputError;
+    }
+    throw new SaiakeraTransportError(
+      `storyboard board failed with exit ${response.exitCode} and no structured error: ${excerpt(
+        response.stderr || response.stdout,
+      )}`,
+    );
+  }
+
+  /**
+   * Edit one caption of the retained board (SAI-177): a pure
+   * local mirror of Rust's edit — same checks, same order,
+   * same codes. Draws nothing, encodes nothing and approves
+   * no take. Returns the live board view.
+   */
+  editCaption(
+    panel: number,
+    caption: string,
+    expectedBoardRevision: string,
+  ): BoardViewView {
+    if (this.#lastBoard === undefined) {
+      throw new SaiakeraInputError(
+        "board_not_built",
+        "caption cannot be edited: no board has run on this client",
+      );
+    }
+    this.#lastBoard = editBoardCaption(
+      this.#lastBoard,
+      panel,
+      caption,
+      expectedBoardRevision,
+    );
+    return this.#lastBoard.board;
+  }
+
+  /**
+   * Undo the last caption edit of the retained board
+   * (SAI-177): restores the caption and the earlier board
+   * revision locally; still identities never change.
+   */
+  undoCaption(expectedBoardRevision: string): BoardViewView {
+    if (this.#lastBoard === undefined) {
+      throw new SaiakeraInputError(
+        "board_not_built",
+        "caption cannot be undone: no board has run on this client",
+      );
+    }
+    this.#lastBoard = undoBoardCaption(this.#lastBoard, expectedBoardRevision);
+    return this.#lastBoard.board;
   }
 
   /**
