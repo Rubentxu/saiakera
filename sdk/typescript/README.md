@@ -139,6 +139,39 @@ the two installed presets above have submission paths wired;
 other operations can be described and called directly, but
 planning them through `direct` is not yet offered.
 
+### The orrery preset (`direct({ scene })` and `recipe()`)
+
+The seeded mechanical orrery (SAI-150, Orbe v2.1) is the first
+scene preset: one installed descriptor (`ORRERY_DESCRIPTOR`
+in `src/orrery.ts`, mirrored from the Rust original and
+cross-checked against its generated fixture) drives both
+forms, and both expand to the same immutable plan — same
+version, root (`orrery`), subject (`sol`), exact `seed`
+(`7n` travels as decimal text), resolved defaults with
+provenance and source paths, goals, freeze, camera and pivot
+anchor:
+
+```ts
+const direct = await sai.direct({ scene: "orrery", seed: 7n });
+const explicit = sai
+  .recipe("orrery", { seed: 7n })
+  .hold({ from: local(24), until: local(60) })
+  .camera("orbit-rise")
+  .plan();
+```
+
+The recipe builder is immutable (`.hold`, `.camera`,
+`.placeOn`, `.material`, `.param` each return a new builder;
+call order cannot change the exported subject) and parameter
+values are unit-tagged (`{ value: 1.6, unit: "meter" }`):
+unknown recipes, scenes, cameras, anchors, materials and
+parameters fail planning offering the permitted choices, and
+non-finite, wrong-unit, out-of-range or over-cap values are
+rejected before any evaluation. Planning stays pure — the
+expanded native document is produced and validated in Rust
+from the same descriptor. Runnable offline example:
+`node examples/orrery.mjs`.
+
 ## Seeds
 
 Rust seeds are `u64`; a JavaScript number rounds everything

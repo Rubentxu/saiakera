@@ -21,6 +21,7 @@
 // authority for clock, validation and measurement rules.
 
 export * from "./authoring.js";
+export * from "./orrery.js";
 export * from "./inspect.js";
 export * from "./brands.js";
 export * from "./client.js";

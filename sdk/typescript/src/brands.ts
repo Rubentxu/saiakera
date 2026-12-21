@@ -74,6 +74,12 @@ export function localFrame(value: number): LocalFrame {
   return frameValue("local", value) as LocalFrame;
 }
 
+/**
+ * Short form of `localFrame` (the doc-005 authoring form:
+ * `local(24)` inside `.hold({ from: local(24), ... })`).
+ */
+export const local = localFrame;
+
 /** Build a world-clock frame. Range rules stay in Rust. */
 export function worldFrame(value: number): WorldFrame {
   return frameValue("world", value) as WorldFrame;

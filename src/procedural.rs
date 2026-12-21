@@ -47,6 +47,7 @@
 
 pub mod catalog;
 pub mod humanoid;
+pub mod orrery;
 pub mod resolve;
 pub mod schema;
 pub mod world;
@@ -56,6 +57,13 @@ pub use humanoid::{
     BOOTS_RECIPE, COAT_RECIPE, CharacterBounds, FACE_DIRECTION, GeneratedCharacter, HAIR_RECIPE,
     HAT_RECIPE, HUMANOID_RECIPE, HairStyle, HumanoidSpec, INVALID_HUMANOID_PARAMETER,
     INVALID_PROPORTIONS, Palette, Proportions, generate, generate_proxy, standard_catalog,
+};
+pub use orrery::{
+    DescriptorParam, EXPANSION_LIMIT_EXCEEDED, FreezeSegment, ORBIT_RISE_CAMERA,
+    ORRERY_DESCRIPTOR_VERSION, ORRERY_ID, OrbitRiseCamera, OrreryDescriptor, OrreryParams,
+    OrreryPlan, PLANET_ID, PLANET_NAMES, ParamProvenance, PlanetParams, ResolvedOrrery,
+    ResolvedParam, orrery_catalog, orrery_descriptor, orrery_invocation, orrery_recipe,
+    planet_recipe,
 };
 pub use resolve::{
     AssetInspection, DEFAULT_MAX_RESOLUTION_CACHE_ENTRIES,

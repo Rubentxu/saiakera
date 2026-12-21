@@ -1,0 +1,220 @@
+{
+  "anchors": [
+    "sun",
+    "base"
+  ],
+  "camera_orbit_rise": {
+    "azimuth_span": 1.98,
+    "azimuth_start": -0.95,
+    "eye_height_drop": 0.98,
+    "eye_height_start": 2.87,
+    "fov_deg": 35.0,
+    "radius_base": 5.75,
+    "radius_dip": 0.58,
+    "target_height_start": 1.48,
+    "target_rise": 0.12
+  },
+  "cameras": [
+    "orbit-rise"
+  ],
+  "film_subject": "probe",
+  "fps": 24,
+  "frames": 84,
+  "freeze": {
+    "from": 24,
+    "until": 60
+  },
+  "goals": [
+    "show-transit",
+    "clear-subject"
+  ],
+  "ground_limit_m": 8.0,
+  "materials": [
+    "default",
+    "steel",
+    "painted-metal"
+  ],
+  "max_camera_keys": 256,
+  "max_trajectory_keys": 256,
+  "parameters": [
+    {
+      "default": "default",
+      "max": 1.0,
+      "min": 0.0,
+      "name": "style",
+      "unit": "choice"
+    },
+    {
+      "default": 0.4869999885559082,
+      "max": 2.0,
+      "min": 0.05,
+      "name": "sun_radius",
+      "unit": "meter"
+    },
+    {
+      "default": 1.6299999952316284,
+      "max": 10.0,
+      "min": 0.1,
+      "name": "sun_height",
+      "unit": "meter"
+    },
+    {
+      "default": 1.5299999713897705,
+      "max": 8.0,
+      "min": 0.05,
+      "name": "base_size_0",
+      "unit": "meter"
+    },
+    {
+      "default": 0.2199999988079071,
+      "max": 8.0,
+      "min": 0.05,
+      "name": "base_size_1",
+      "unit": "meter"
+    },
+    {
+      "default": 1.5299999713897705,
+      "max": 8.0,
+      "min": 0.05,
+      "name": "base_size_2",
+      "unit": "meter"
+    },
+    {
+      "default": 1.2599999904632568,
+      "max": 8.0,
+      "min": 0.01,
+      "name": "jade_distance",
+      "unit": "meter"
+    },
+    {
+      "default": 0.46000000834465027,
+      "max": 3.141592653589793,
+      "min": -3.141592653589793,
+      "name": "jade_inclination",
+      "unit": "radian"
+    },
+    {
+      "default": 0.2800000011920929,
+      "max": 6.283185307179586,
+      "min": -6.283185307179586,
+      "name": "jade_axis",
+      "unit": "radian"
+    },
+    {
+      "default": 0.41999998688697815,
+      "max": 6.283185307179586,
+      "min": -6.283185307179586,
+      "name": "jade_phase",
+      "unit": "radian"
+    },
+    {
+      "default": 1.8300000429153442,
+      "max": 10.0,
+      "min": -10.0,
+      "name": "jade_angular_speed",
+      "unit": "rad/s"
+    },
+    {
+      "default": 0.14900000393390656,
+      "max": 1.0,
+      "min": 0.01,
+      "name": "jade_body_radius",
+      "unit": "meter"
+    },
+    {
+      "default": 0.9399999976158142,
+      "max": 8.0,
+      "min": 0.01,
+      "name": "marfil_distance",
+      "unit": "meter"
+    },
+    {
+      "default": 1.0399999618530273,
+      "max": 3.141592653589793,
+      "min": -3.141592653589793,
+      "name": "marfil_inclination",
+      "unit": "radian"
+    },
+    {
+      "default": 2.0999999046325684,
+      "max": 6.283185307179586,
+      "min": -6.283185307179586,
+      "name": "marfil_axis",
+      "unit": "radian"
+    },
+    {
+      "default": 3.2300000190734863,
+      "max": 6.283185307179586,
+      "min": -6.283185307179586,
+      "name": "marfil_phase",
+      "unit": "radian"
+    },
+    {
+      "default": -2.299999952316284,
+      "max": 10.0,
+      "min": -10.0,
+      "name": "marfil_angular_speed",
+      "unit": "rad/s"
+    },
+    {
+      "default": 0.11299999803304672,
+      "max": 1.0,
+      "min": 0.01,
+      "name": "marfil_body_radius",
+      "unit": "meter"
+    },
+    {
+      "default": 1.1799999475479126,
+      "max": 8.0,
+      "min": 0.01,
+      "name": "cobre_distance",
+      "unit": "meter"
+    },
+    {
+      "default": 1.2599999904632568,
+      "max": 3.141592653589793,
+      "min": -3.141592653589793,
+      "name": "cobre_inclination",
+      "unit": "radian"
+    },
+    {
+      "default": -0.5600000023841858,
+      "max": 6.283185307179586,
+      "min": -6.283185307179586,
+      "name": "cobre_axis",
+      "unit": "radian"
+    },
+    {
+      "default": 1.600000023841858,
+      "max": 6.283185307179586,
+      "min": -6.283185307179586,
+      "name": "cobre_phase",
+      "unit": "radian"
+    },
+    {
+      "default": 1.6699999570846558,
+      "max": 10.0,
+      "min": -10.0,
+      "name": "cobre_angular_speed",
+      "unit": "rad/s"
+    },
+    {
+      "default": 0.09000000357627869,
+      "max": 1.0,
+      "min": 0.01,
+      "name": "cobre_body_radius",
+      "unit": "meter"
+    }
+  ],
+  "pivot": [
+    0.0,
+    1.6299999952316284,
+    0.0
+  ],
+  "pivot_anchor": "sun",
+  "recipe": "orrery",
+  "root": "orrery",
+  "shot": "uno",
+  "subject": "sol",
+  "version": 1
+}

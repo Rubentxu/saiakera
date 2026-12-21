@@ -58,6 +58,13 @@ import {
 } from "./authoring.js";
 import { Seed, protectBigIntegers, seedFromField, seedFromWire, seedToWire } from "./seed.js";
 import type { Film as FilmDocument } from "./generated.js";
+import {
+  OrreryDirectIntent,
+  OrreryPlan,
+  OrreryRecipeBuilder,
+  orreryRecipe,
+  planOrreryDirect,
+} from "./orrery.js";
 import { CliTransport, Transport, TransportResponse } from "./transport.js";
 
 /** Wire row of a clock-range reading, with the three clocks branded. */
@@ -321,8 +328,38 @@ export class SaiakeraClient {
    * is immutable and carries effective args, provenance and the
    * recipe version. Submit it with `submitPlan`.
    */
-  async direct(intent: DirectIntent, descriptor: DescribeCard): Promise<AuthoringPlan> {
-    return planDirect(intent, descriptor);
+  async direct(intent: DirectIntent, descriptor: DescribeCard): Promise<AuthoringPlan>;
+  /**
+   * Plan the orrery preset (SAI-150 AC8): the short form
+   * `sai.direct({ scene: "orrery", seed: 7n })` expands from
+   * the installed descriptor to the same plan as the explicit
+   * `sai.recipe("orrery", ...)` form. Pure local composition —
+   * zero host calls; the expanded native document stays
+   * Rust's to produce and validate.
+   */
+  async direct(intent: OrreryDirectIntent): Promise<OrreryPlan>;
+  async direct(
+    intent: DirectIntent | OrreryDirectIntent,
+    descriptor?: DescribeCard,
+  ): Promise<AuthoringPlan | OrreryPlan> {
+    if ("scene" in intent) {
+      return planOrreryDirect(intent);
+    }
+    return planDirect(intent, descriptor as DescribeCard);
+  }
+
+  /**
+   * Start an installed typed recipe (SAI-150): currently the
+   * orrery preset. Unknown recipe names fail at planning,
+   * offering the permitted choice. Pure until submission.
+   */
+  recipe(name: string, params?: { seed?: Seed }): OrreryRecipeBuilder {
+    if (name !== "orrery") {
+      throw new SaiakeraPlanError(
+        `unknown recipe "${name}"; permitted choices: orrery`,
+      );
+    }
+    return orreryRecipe(params);
   }
 
   /**

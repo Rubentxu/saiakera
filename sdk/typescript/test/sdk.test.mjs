@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -43,6 +43,7 @@ const {
   shotId,
   createSaiakeraClient,
   encodeSeedJsonNumber,
+  local,
   localFrame,
   degrees,
   montageFrame,
@@ -776,4 +777,191 @@ test("inspect: explanation distinguishes measured, skipped and unsupported (SAI-
   assert.doesNotMatch(text, /volume: 0 /);
   assert.match(text, /open_edge: .*repair: add the missing triangles/);
   assert.match(text, /detail=inspect:crate:abc/);
+});
+
+// ---------------------------------------------------------------------
+// SAI-150: the orrery preset. `sai.direct({ scene: "orrery",
+// seed: 7n })` and the explicit recipe form derive from one
+// descriptor and must expand to the same immutable plan (AC8),
+// with resolved defaults and source paths (AC5), permitted
+// choices on unknown terms and unit/finiteness/range rejection
+// at planning time (AC4), and local edits that stay local (AC3).
+
+test("orrery: direct() equals the explicit recipe form from one descriptor (AC8)", async () => {
+  const runs = [];
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request.args);
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  });
+
+  const direct = await client.direct({ scene: "orrery", seed: 7n });
+  const explicit = client
+    .recipe("orrery", { seed: 7n })
+    .hold({ from: local(24), until: local(60) })
+    .camera("orbit-rise")
+    .plan();
+  assert.deepEqual(direct, explicit);
+
+  const defaultsOnly = client.recipe("orrery", { seed: 7n }).plan();
+  assert.deepEqual(direct, defaultsOnly, "descriptor defaults are the explicit form's base");
+
+  assert.equal(runs.length, 0, "planning the orrery preset starts zero host calls");
+  assert.equal(direct.kind, "orrery");
+  assert.equal(direct.version, 1);
+  assert.equal(direct.recipe, "orrery");
+  assert.equal(direct.root, "orrery");
+  assert.equal(direct.subject, "sol");
+  assert.equal(direct.seed, "7");
+  assert.equal(direct.anchor, "sun");
+  assert.equal(direct.camera, "orbit-rise");
+  assert.deepEqual(direct.freeze, { from: 24, until: 60 });
+  assert.deepEqual(direct.goals, ["show-transit", "clear-subject"]);
+  assert.equal(direct.parameters.length, 24);
+  assert.ok(Object.isFrozen(direct), "plan is immutable");
+  assert.ok(Object.isFrozen(direct.parameters), "parameters are immutable");
+  assert.throws(() => {
+    direct.seed = "8";
+  }, TypeError);
+});
+
+test("orrery: descriptor mirror equals the Rust-generated fixture (AC8)", () => {
+  const fixturePath = join(
+    PACKAGE_ROOT,
+    "..",
+    "..",
+    "tests",
+    "fixtures",
+    "sai150",
+    "orrery-descriptor.json",
+  );
+  assert.ok(existsSync(fixturePath), `fixture must exist at ${fixturePath}`);
+  const fixture = JSON.parse(readFileSync(fixturePath, "utf8"));
+  assert.deepEqual(JSON.parse(JSON.stringify(sdk.ORRERY_DESCRIPTOR)), fixture);
+});
+
+test("orrery: immutable builders, one subject, reported provenance (AC5)", () => {
+  const client = createSaiakeraClient({
+    transport: {
+      async run() {
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  });
+  const base = client.recipe("orrery", { seed: 7n });
+  const first = base
+    .hold({ from: local(24), until: local(60) })
+    .camera("orbit-rise")
+    .placeOn("sun")
+    .material("steel")
+    .param("jade_distance", { value: 1.6, unit: "meter" })
+    .plan();
+  // Reordering the local helper calls cannot change the
+  // exported subject — or any other field of the plan.
+  const second = client
+    .recipe("orrery", { seed: 7n })
+    .param("jade_distance", { value: 1.6, unit: "meter" })
+    .material("steel")
+    .placeOn("sun")
+    .camera("orbit-rise")
+    .hold({ from: local(24), until: local(60) })
+    .plan();
+  assert.deepEqual(first, second);
+  assert.equal(first.subject, "sol");
+  assert.equal(first.style, "steel");
+  assert.equal(first.anchor, "sun");
+
+  // Deriving preserved the source builder and plan.
+  const untouched = base.plan();
+  assert.equal(untouched.style, "default");
+  assert.equal(
+    untouched.parameters.find((entry) => entry.name === "jade_distance").value,
+    sdk.ORRERY_DESCRIPTOR.parameters.find((param) => param.name === "jade_distance").default,
+  );
+
+  const jade = first.parameters.find((entry) => entry.name === "jade_distance");
+  assert.equal(jade.value, 1.6);
+  assert.equal(jade.unit, "meter");
+  assert.equal(jade.provenance.source, "intent");
+  assert.equal(jade.provenance.sourcePath, "intent.parameters.jade_distance");
+  const marfil = first.parameters.find((entry) => entry.name === "marfil_distance");
+  assert.equal(marfil.provenance.source, "descriptor-default");
+  assert.equal(marfil.provenance.sourcePath, "orrery.descriptor.parameters.marfil_distance");
+  const style = first.parameters.find((entry) => entry.name === "style");
+  assert.equal(style.value, "steel");
+  assert.equal(style.provenance.source, "intent");
+  assert.equal(style.provenance.sourcePath, "intent.material");
+});
+
+test("orrery: unknown terms offer permitted choices; bad values fail first (AC4)", async () => {
+  const client = createSaiakeraClient({
+    transport: {
+      async run() {
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  });
+  const planError = (pattern) => (error) => {
+    assert.ok(error instanceof SaiakeraPlanError, String(error));
+    assert.match(error.message, pattern);
+    return true;
+  };
+  assert.throws(() => client.recipe("rooftop", { seed: 7n }), planError(/unknown recipe "rooftop"; permitted choices: orrery/));
+  await assert.rejects(client.direct({ scene: "rooftop", seed: 7n }), planError(/unknown scene "rooftop"; permitted choices: orrery/));
+  assert.throws(() => client.recipe("orrery", { seed: 7n }).camera("bullet-time"), planError(/unknown camera "bullet-time"; permitted choices: orbit-rise/));
+  assert.throws(() => client.recipe("orrery", { seed: 7n }).placeOn("mast"), planError(/unknown anchor "mast"; permitted choices: sun, base/));
+  assert.throws(() => client.recipe("orrery", { seed: 7n }).material("chrome"), planError(/unknown material\/style "chrome"; permitted choices: default, steel, painted-metal/));
+  assert.throws(
+    () => client.recipe("orrery", { seed: 7n }).param("jade_orbit", { value: 1, unit: "meter" }),
+    planError(/unknown orrery parameter "jade_orbit"; permitted choices: .*jade_distance/),
+  );
+  assert.throws(
+    () => client.recipe("orrery", { seed: 7n }).param("jade_distance", { value: 1.26, unit: "radian" }),
+    planError(/parameter "jade_distance" expects unit "meter", not "radian"/),
+  );
+  assert.throws(
+    () => client.recipe("orrery", { seed: 7n }).param("jade_distance", { value: Number.NaN, unit: "meter" }),
+    planError(/parameter "jade_distance" must be a finite meter value/),
+  );
+  assert.throws(
+    () => client.recipe("orrery", { seed: 7n }).param("jade_distance", { value: 42, unit: "meter" }),
+    planError(/parameter "jade_distance" must be between 0\.01 and 8 meter/),
+  );
+  assert.throws(
+    () => client.recipe("orrery", { seed: 7n }).hold({ from: local(60), until: local(24) }),
+    planError(/freeze \[60, 24\) must be a non-empty segment/),
+  );
+  assert.throws(
+    () => client.recipe("orrery", { seed: 7n }).hold({ from: local(24), until: local(85) }),
+    planError(/freeze \[24, 85\) must be a non-empty segment/),
+  );
+});
+
+test("orrery: a local parameter edit leaves unrelated entries unchanged (AC3)", async () => {
+  const client = createSaiakeraClient({
+    transport: {
+      async run() {
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  });
+  const before = await client.direct({ scene: "orrery", seed: 7n });
+  const edited = await client.direct({
+    scene: "orrery",
+    seed: 7n,
+    parameters: { jade_distance: { value: 1.6, unit: "meter" } },
+  });
+  assert.equal(edited.seed, before.seed);
+  assert.deepEqual(edited.freeze, before.freeze);
+  for (const [index, entry] of before.parameters.entries()) {
+    if (entry.name === "jade_distance") {
+      assert.equal(edited.parameters[index].value, 1.6);
+      assert.notDeepEqual(edited.parameters[index], entry);
+    } else {
+      assert.deepEqual(edited.parameters[index], entry, `${entry.name} unchanged`);
+    }
+  }
 });
