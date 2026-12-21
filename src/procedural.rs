@@ -30,7 +30,12 @@
 //! Changing one recipe therefore rotates exactly its own
 //! fingerprint and those of its dependents; unrelated recipes
 //! keep theirs, which is what makes the fingerprint usable as
-//! the [`ResolutionCache`] key.
+//! the [`ResolutionCache`] key. The cache is bounded under
+//! its own limits (separate from the motion clip store):
+//! a hit is re-admitted under the caller's current geometry
+//! budget before it is cloned, and retained entries are
+//! charged by estimated resident bytes with FIFO eviction
+//! (SAI-161).
 //!
 //! Recipes live in the reusable catalog alongside the typed
 //! assets of SAI-060: [`crate::cinematic_composition::Catalog`]
@@ -53,8 +58,9 @@ pub use humanoid::{
     INVALID_PROPORTIONS, Palette, Proportions, generate, generate_proxy, standard_catalog,
 };
 pub use resolve::{
-    GENERATOR_VERSION, RecipeFingerprint, ResolutionCache, ResolvedAnchor, ResolvedAsset,
-    ResolvedPart, recipe_fingerprint, resolve, resolve_cached, resolve_with_context,
+    DEFAULT_MAX_RESOLUTION_CACHE_ENTRIES, DEFAULT_MAX_RESOLUTION_CACHE_RESIDENT_BYTES,
+    GENERATOR_VERSION, RecipeFingerprint, ResolutionCache, ResolutionCacheLimits, ResolvedAnchor,
+    ResolvedAsset, ResolvedPart, recipe_fingerprint, resolve, resolve_cached, resolve_with_context,
     resolve_with_generator_version,
 };
 pub use schema::{

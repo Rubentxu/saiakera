@@ -19,20 +19,20 @@ use super::schema::{
 };
 use super::schema::{
     CountExpr, ExtrudeTemplate, GeometryTemplate, LengthExpr, ParamAssignment, ParamDef,
-    ParameterValues, PlacementSpec, ProceduralError, RecipeDef, RecipeOp, RodTemplate,
+    ParamValue, ParameterValues, PlacementSpec, ProceduralError, RecipeDef, RecipeOp, RodTemplate,
     ShapeTemplate, invalid, invalid_param,
 };
 use crate::geometry::meshgen::{
     ExtrudeProfile, RodBetweenPoints, extrude_profile_with_context, generate_with_context, mirror,
     repeat_with_context, rod_between_points_with_context,
 };
-use crate::geometry::{Budget, Mesh, ShapeDescriptor, TOTAL_BUDGET_EXCEEDED};
+use crate::geometry::{Budget, Mesh, ShapeDescriptor, TOTAL_BUDGET_EXCEEDED, Vertex};
 use crate::modules::transforms::{Affine3, LocalTransform};
 use crate::operation::OperationContext;
 use crate::scene::Meter;
 use glam::Vec3;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 /// Semantic version of the procedural generator: bump it ONLY
@@ -64,6 +64,14 @@ impl RecipeFingerprint {
     /// The hex text of the fingerprint.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+    /// Length of the hex text of the fingerprint.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    /// Whether the hex text of the fingerprint is empty.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 impl fmt::Display for RecipeFingerprint {
@@ -1101,35 +1109,385 @@ pub fn resolve(
     )
 }
 
+fn sat_add(left: usize, right: usize) -> usize {
+    left.saturating_add(right)
+}
+
+fn sat_mul(left: usize, right: usize) -> usize {
+    left.saturating_mul(right)
+}
+
+impl ResolvedAsset {
+    /// Logical vertex count of the expanded asset: every
+    /// emitted part counts separately, repeat copies included.
+    /// This is the geometry a consumer expands to, tracked
+    /// apart from the resident bytes the cache actually
+    /// stores for the entry (see [`ResolutionCache`]).
+    pub fn logical_vertices(&self) -> u64 {
+        self.parts.iter().fold(0u64, |acc, part| {
+            acc.saturating_add(part.mesh.vertices.len() as u64)
+        })
+    }
+    /// Logical triangle count of the expanded asset (same
+    /// per-part counting as [`Self::logical_vertices`]).
+    pub fn logical_triangles(&self) -> u64 {
+        self.parts.iter().fold(0u64, |acc, part| {
+            acc.saturating_add(part.mesh.triangles() as u64)
+        })
+    }
+    /// Byte size of the expanded asset if every part were
+    /// materialized canonically (per part, vertices at
+    /// `size_of::<Vertex>()` plus indices at `size_of::<u32>()`):
+    /// the logical expansion a consumer receives, distinct
+    /// from the lean resident estimate charged for storage.
+    pub fn logical_expansion_bytes(&self) -> usize {
+        self.parts.iter().fold(0usize, |acc, part| {
+            sat_add(
+                acc,
+                sat_add(
+                    sat_mul(part.mesh.vertices.len(), size_of::<Vertex>()),
+                    sat_mul(part.mesh.indices.len(), size_of::<u32>()),
+                ),
+            )
+        })
+    }
+    /// Estimated resident bytes of this asset value as
+    /// stored: saturating sum of the value's own size, its
+    /// string and parameter payloads, each part at
+    /// `size_of::<ResolvedPart>()` plus its mesh buffers
+    /// (`vertices × size_of::<Vertex>()`, `indices ×
+    /// size_of::<u32>()`, an indexed-mesh descriptor's data
+    /// when present) and each anchor and dependency at its
+    /// `size_of` plus its strings. Buffers are charged at
+    /// their lengths, so the charge is a pure function of
+    /// the asset's content (a clone charges exactly as the
+    /// original): capacity slack, allocator rounding and
+    /// map-node internals are not counted — an accounting
+    /// estimate with the error bounds the motion store's
+    /// lean estimate documents, not an allocator-exact
+    /// count, with the `size_of` allowances erring upward.
+    /// The cache adds its key copies and bookkeeping on
+    /// top (see [`ResolutionCache::resident_charge`]).
+    pub fn estimated_resident_bytes(&self) -> usize {
+        let mut total = size_of::<Self>();
+        total = sat_add(total, self.recipe_id.len());
+        total = sat_add(total, self.fingerprint.len());
+        total = sat_add(total, self.recipe_revision.len());
+        for (name, value) in &self.parameters {
+            total = sat_add(total, name.len());
+            total = sat_add(total, size_of::<ParamValue>());
+            if let ParamValue::Choice(choice) = value {
+                total = sat_add(total, choice.len());
+            }
+        }
+        total = sat_add(total, sat_mul(self.parts.len(), size_of::<ResolvedPart>()));
+        for part in &self.parts {
+            total = sat_add(total, part.id.len());
+            total = sat_add(total, part.actor.len());
+            total = sat_add(total, part.part.len());
+            total = sat_add(total, part.mesh.id.as_str().len());
+            total = sat_add(total, part.mesh.source.len());
+            total = sat_add(
+                total,
+                sat_mul(part.mesh.vertices.len(), size_of::<Vertex>()),
+            );
+            total = sat_add(total, sat_mul(part.mesh.indices.len(), size_of::<u32>()));
+            if let Some(ShapeDescriptor::IndexedMesh(data)) = &part.descriptor {
+                total = sat_add(total, sat_mul(data.vertices.len(), size_of::<[Meter; 3]>()));
+                total = sat_add(total, sat_mul(data.indices.len(), size_of::<u32>()));
+            }
+        }
+        total = sat_add(
+            total,
+            sat_mul(self.anchors.len(), size_of::<ResolvedAnchor>()),
+        );
+        for anchor in &self.anchors {
+            total = sat_add(total, anchor.id.len());
+            total = sat_add(total, anchor.name.len());
+            if let Some(part_id) = &anchor.part_id {
+                total = sat_add(total, part_id.len());
+            }
+        }
+        total = sat_add(
+            total,
+            sat_mul(self.dependencies.len(), size_of::<DependencyRecord>()),
+        );
+        for dependency in &self.dependencies {
+            total = sat_add(total, dependency.namespace.len());
+            total = sat_add(total, dependency.recipe_id.len());
+            total = sat_add(total, dependency.fingerprint.len());
+        }
+        total
+    }
+}
+
+/// Default entry bound of a [`ResolutionCache`].
+pub const DEFAULT_MAX_RESOLUTION_CACHE_ENTRIES: usize = 64;
+/// Default resident-byte bound of a [`ResolutionCache`]:
+/// charged bytes ([`ResolutionCache::resident_charge`])
+/// retained across all entries. Sized to hold several
+/// assets resolved under the default [`Budget`] at once
+/// while still bounding growth; an asset charging more
+/// than the whole budget resolves and returns uncached.
+pub const DEFAULT_MAX_RESOLUTION_CACHE_RESIDENT_BYTES: usize = 64 * 1024 * 1024;
+
+/// The two simultaneous bounds of a [`ResolutionCache`]
+/// (SAI-161): at most `max_entries` retained resolutions
+/// and at most `max_resident_bytes` of summed entry
+/// charges ([`ResolutionCache::resident_charge`]).
+/// Separate from the motion clip store budgets
+/// (SAI-100/SAI-116): sharing a fingerprint or a budget
+/// axis here never spends the clip store's allowance, and
+/// vice versa. Zero in either bound admits nothing; that
+/// is a configuration, never a wrap or an implicit
+/// infinity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolutionCacheLimits {
+    /// Most resolutions retained at once.
+    pub max_entries: usize,
+    /// Most summed entry charge retained at once, in
+    /// estimated resident bytes.
+    pub max_resident_bytes: usize,
+}
+
+impl ResolutionCacheLimits {
+    /// Cache limits of `max_entries` resolutions and
+    /// `max_resident_bytes` charged resident bytes.
+    pub fn new(max_entries: usize, max_resident_bytes: usize) -> Self {
+        Self {
+            max_entries,
+            max_resident_bytes,
+        }
+    }
+}
+
+impl Default for ResolutionCacheLimits {
+    fn default() -> Self {
+        Self {
+            max_entries: DEFAULT_MAX_RESOLUTION_CACHE_ENTRIES,
+            max_resident_bytes: DEFAULT_MAX_RESOLUTION_CACHE_RESIDENT_BYTES,
+        }
+    }
+}
+
+/// One stored resolution plus the charge and logical
+/// expansion accounted for it at insertion (SAI-161). The
+/// figures are recorded, never recomputed at eviction: a
+/// stored asset cannot be mutated through the cache
+/// (`get` lends `&ResolvedAsset`), so they stay exact for
+/// the cache's whole accounting lifetime.
+#[derive(Clone, Debug)]
+struct CachedAsset {
+    asset: ResolvedAsset,
+    charge_bytes: usize,
+    logical_vertices: u64,
+    logical_triangles: u64,
+}
+
+/// Per-entry bookkeeping allowance in
+/// [`ResolutionCache::resident_charge`] (SAI-161): the
+/// FIFO queue's slot plus an amortized `BTreeMap` node
+/// share. An allowance, not an exact count — map
+/// internals are not the cache's contract.
+const CACHE_BOOKKEEPING_OVERHEAD_BYTES: usize = 64;
+
 /// In-memory resolution cache keyed by [`RecipeFingerprint`]:
 /// the key already embodies recipe revision, effective
 /// parameters, seed, dependencies and generator version, so an
 /// edit to one recipe misses exactly its own and its
 /// dependents' entries and hits everything unrelated.
-#[derive(Clone, Debug, Default)]
+///
+/// Two bounds bind simultaneously (SAI-161):
+/// [`ResolutionCacheLimits::max_entries`] entries and
+/// [`ResolutionCacheLimits::max_resident_bytes`] of summed
+/// entry charges. Admitting a resolution that would breach
+/// either bound evicts oldest-inserted entries first (FIFO
+/// insertion order; a hit does not refresh position), so
+/// the same insertion sequence always evicts the same
+/// entries. A resolution whose charge alone exceeds the
+/// byte budget — or any resolution under a zero entry or
+/// byte bound — is refused admission, stores nothing and
+/// evicts nothing. Admission refusal never fails a
+/// resolution: [`resolve_cached`] still returns the asset,
+/// it simply does not retain it.
+///
+/// Resident and logical accounting are tracked separately:
+/// `resident_bytes` sums the charges of retained entries
+/// (what the cache stores; re-inserting an already-cached
+/// fingerprint shares the one retained entry and charges
+/// nothing twice), while `logical_vertices` and
+/// `logical_triangles` sum the expanded geometry of the
+/// retained entries, every emitted part counting (repeat
+/// copies included). Distinct entries store distinct
+/// allocations today, so equal-content meshes in different
+/// entries charge in both figures; no cross-entry mesh
+/// deduplication is implied. (Behavior change from the
+/// pre-SAI-161 unbounded cache: `new`/`default` keep
+/// their signatures and gain the default bounds on top,
+/// and `insert` now keeps the first entry on a duplicate
+/// fingerprint as its contract always stated, instead of
+/// replacing it while reporting `false`.)
+#[derive(Clone, Debug)]
 pub struct ResolutionCache {
-    entries: BTreeMap<RecipeFingerprint, ResolvedAsset>,
+    entries: BTreeMap<RecipeFingerprint, CachedAsset>,
+    /// Fingerprints in first-insertion order; the FIFO
+    /// eviction queue. Its length always equals
+    /// `entries.len()` and its charges sum to
+    /// `resident_bytes` — every mutation path updates
+    /// them together.
+    insertion_order: VecDeque<RecipeFingerprint>,
+    /// Summed entry charges of retained resolutions.
+    resident_bytes: usize,
+    /// Summed logical vertices of retained resolutions.
+    logical_vertices: u64,
+    /// Summed logical triangles of retained resolutions.
+    logical_triangles: u64,
+    max_entries: usize,
+    max_resident_bytes: usize,
+}
+
+impl Default for ResolutionCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ResolutionCache {
-    /// An empty cache.
+    /// An empty cache under the default limits
+    /// ([`DEFAULT_MAX_RESOLUTION_CACHE_ENTRIES`] entries
+    /// and [`DEFAULT_MAX_RESOLUTION_CACHE_RESIDENT_BYTES`]
+    /// charged resident bytes).
     pub fn new() -> Self {
-        Self::default()
+        Self::with_limits(ResolutionCacheLimits::default())
+    }
+    /// An empty cache under `limits` (SAI-161).
+    pub fn with_limits(limits: ResolutionCacheLimits) -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            insertion_order: VecDeque::new(),
+            resident_bytes: 0,
+            logical_vertices: 0,
+            logical_triangles: 0,
+            max_entries: limits.max_entries,
+            max_resident_bytes: limits.max_resident_bytes,
+        }
+    }
+    /// The bounds this cache admits under.
+    pub fn limits(&self) -> ResolutionCacheLimits {
+        ResolutionCacheLimits {
+            max_entries: self.max_entries,
+            max_resident_bytes: self.max_resident_bytes,
+        }
+    }
+    /// Entry bound in retained resolutions.
+    pub fn max_entries(&self) -> usize {
+        self.max_entries
+    }
+    /// Byte budget in charged resident bytes.
+    pub fn max_resident_bytes(&self) -> usize {
+        self.max_resident_bytes
+    }
+    /// Summed entry charges of the resolutions currently
+    /// retained (the accounted resident cost; never above
+    /// [`Self::max_resident_bytes`] except when the budget
+    /// itself is `usize::MAX` and saturating addition has
+    /// stuck — see [`Self::resident_charge`]).
+    pub fn resident_bytes(&self) -> usize {
+        self.resident_bytes
+    }
+    /// Summed logical vertices of the retained resolutions
+    /// (expanded geometry, every emitted part counted;
+    /// tracked separately from [`Self::resident_bytes`]).
+    pub fn logical_vertices(&self) -> u64 {
+        self.logical_vertices
+    }
+    /// Summed logical triangles of the retained resolutions
+    /// (expanded geometry, every emitted part counted;
+    /// tracked separately from [`Self::resident_bytes`]).
+    pub fn logical_triangles(&self) -> u64 {
+        self.logical_triangles
+    }
+    /// The charge a resolution would be accounted at if
+    /// stored (SAI-161): the asset's
+    /// [`ResolvedAsset::estimated_resident_bytes`] plus two
+    /// copies of the fingerprint key (the map key and the
+    /// FIFO queue entry) plus the bookkeeping allowance
+    /// (`CACHE_BOOKKEEPING_OVERHEAD_BYTES`). The charge
+    /// bounds *retained* cost; the transient buffers of
+    /// resolving the asset itself are bounded by the
+    /// caller's [`Budget`] and [`OperationContext`].
+    pub fn resident_charge(asset: &ResolvedAsset) -> usize {
+        sat_add(
+            sat_add(
+                asset.estimated_resident_bytes(),
+                sat_mul(2, asset.fingerprint.len()),
+            ),
+            CACHE_BOOKKEEPING_OVERHEAD_BYTES,
+        )
     }
     /// The cached asset for `fingerprint`, when present.
+    /// This is the raw lookup: it applies no geometry
+    /// budget. The budget-gated consumer path is
+    /// [`resolve_cached`], which re-admits a hit under the
+    /// caller's current [`Budget`] before cloning it.
     pub fn get(&self, fingerprint: &RecipeFingerprint) -> Option<&ResolvedAsset> {
-        self.entries.get(fingerprint)
+        self.entries.get(fingerprint).map(|entry| &entry.asset)
     }
     /// Whether `fingerprint` is cached.
     pub fn contains(&self, fingerprint: &RecipeFingerprint) -> bool {
         self.entries.contains_key(fingerprint)
     }
-    /// Stores `asset` under its own fingerprint; returns false
-    /// (keeping the first entry) when it was already present.
+    /// Stores `asset` under its own fingerprint and
+    /// returns true when admitted. Re-inserting an
+    /// already-cached fingerprint keeps the first entry
+    /// and returns false (no growth, no eviction, no
+    /// order refresh, no double charge: the shared entry
+    /// is retained once). Admitting a new resolution that
+    /// would breach the entry or byte bound evicts
+    /// oldest-inserted entries (FIFO) until it fits. A
+    /// resolution whose charge alone exceeds the byte
+    /// budget, or any resolution under a zero bound,
+    /// returns false, stores nothing and evicts nothing.
     pub fn insert(&mut self, asset: ResolvedAsset) -> bool {
-        self.entries
-            .insert(asset.fingerprint.clone(), asset)
-            .is_none()
+        let fingerprint = asset.fingerprint.clone();
+        if self.entries.contains_key(&fingerprint) {
+            return false;
+        }
+        if self.max_entries == 0 {
+            return false;
+        }
+        let charge = Self::resident_charge(&asset);
+        if charge > self.max_resident_bytes {
+            return false;
+        }
+        // Evict FIFO until both bounds admit the new
+        // entry. Terminates: max_entries >= 1 and
+        // charge <= budget, so the empty cache admits.
+        while !self.insertion_order.is_empty()
+            && (self.entries.len() >= self.max_entries
+                || sat_add(self.resident_bytes, charge) > self.max_resident_bytes)
+        {
+            self.evict_oldest();
+        }
+        debug_assert_eq!(self.insertion_order.len(), self.entries.len());
+        debug_assert!(self.entries.len() < self.max_entries);
+        debug_assert!(sat_add(self.resident_bytes, charge) <= self.max_resident_bytes);
+        let logical_vertices = asset.logical_vertices();
+        let logical_triangles = asset.logical_triangles();
+        self.resident_bytes = sat_add(self.resident_bytes, charge);
+        self.logical_vertices = self.logical_vertices.saturating_add(logical_vertices);
+        self.logical_triangles = self.logical_triangles.saturating_add(logical_triangles);
+        self.insertion_order.push_back(fingerprint.clone());
+        self.entries.insert(
+            fingerprint,
+            CachedAsset {
+                asset,
+                charge_bytes: charge,
+                logical_vertices,
+                logical_triangles,
+            },
+        );
+        true
     }
     /// Number of cached resolutions.
     pub fn len(&self) -> usize {
@@ -1139,13 +1497,95 @@ impl ResolutionCache {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// Drops the oldest-inserted entry and subtracts its
+    /// recorded charge and logical expansion. Saturating
+    /// subtraction keeps a (should-be-impossible)
+    /// accounting drift from wrapping; the queue, map and
+    /// counters invariant is maintained by every caller
+    /// path here.
+    fn evict_oldest(&mut self) {
+        if let Some(oldest) = self.insertion_order.pop_front()
+            && let Some(evicted) = self.entries.remove(&oldest)
+        {
+            self.resident_bytes = self.resident_bytes.saturating_sub(evicted.charge_bytes);
+            self.logical_vertices = self
+                .logical_vertices
+                .saturating_sub(evicted.logical_vertices);
+            self.logical_triangles = self
+                .logical_triangles
+                .saturating_sub(evicted.logical_triangles);
+        }
+    }
 }
 
-/// Resolves through `cache`: computes the fingerprint first
-/// (charging one operation unit for the lookup), returns a
-/// clone on a hit, and on a miss resolves fully and stores the
-/// asset. A miss on one recipe never evicts or alters entries
-/// for unrelated recipes.
+/// Re-admits a cached asset under the caller's CURRENT
+/// `budget` by counts only (SAI-161): per-part vertex and
+/// triangle counts through [`Budget::check_estimate`],
+/// the summed triangle total after each part, and the
+/// part and anchor caps — the same stable codes, messages
+/// and boundary rule (`>` refuses, equality admits) the
+/// cold expansion enforces. No mesh is cloned, validated
+/// in depth or allocated here, so a refused hit costs the
+/// lookup already charged and nothing else. Assets the
+/// resolver produced satisfy the part and anchor caps by
+/// construction; those two checks guard hand-inserted
+/// entries. (A cold repeat trips its total check inside
+/// the repeat operation with its copy-count message; the
+/// code and limit enforced here are the same.)
+fn check_asset_against_budget(
+    asset: &ResolvedAsset,
+    budget: &Budget,
+) -> Result<(), ProceduralError> {
+    if asset.parts.len() > MAX_PARTS {
+        return Err(ProceduralError::at(
+            PART_LIMIT_EXCEEDED,
+            format!("resolution exceeds {MAX_PARTS} parts"),
+            format!("parts[{MAX_PARTS}]"),
+        ));
+    }
+    if asset.anchors.len() > MAX_RESOLVED_ANCHORS {
+        return Err(ProceduralError::at(
+            ANCHOR_LIMIT_EXCEEDED,
+            format!("resolution exceeds {MAX_RESOLVED_ANCHORS} anchors"),
+            format!("anchors[{MAX_RESOLVED_ANCHORS}]"),
+        ));
+    }
+    let mut total_triangles: u64 = 0;
+    for part in &asset.parts {
+        budget.check_estimate(
+            u32::try_from(part.mesh.vertices.len()).unwrap_or(u32::MAX),
+            u32::try_from(part.mesh.triangles()).unwrap_or(u32::MAX),
+        )?;
+        total_triangles = total_triangles.saturating_add(part.mesh.triangles() as u64);
+        if total_triangles > u64::from(budget.max_total_triangles) {
+            return Err(ProceduralError::new(
+                TOTAL_BUDGET_EXCEEDED,
+                format!(
+                    "the resolved asset needs {total_triangles} triangles and the total budget allows {}",
+                    budget.max_total_triangles
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Resolves through `cache`: consults cancellation first
+/// (parity with the cold path), computes the fingerprint,
+/// charges one operation unit for the lookup and, under
+/// the supplied context, applies the actual work — a hit
+/// re-admits the cached asset under the CURRENT `budget`
+/// by counts (see `check_asset_against_budget`) and only
+/// then clones it, so cold and warm enforce identical
+/// output limits and a refused hit neither clones nor
+/// recomputes (its entry is kept for a later call under a
+/// fitting budget); a miss resolves fully under `budget`
+/// and `ctx` and offers the asset to the cache, whose
+/// admission (bounds, FIFO eviction) never changes the
+/// returned asset. A miss on one recipe never evicts or
+/// alters entries for unrelated recipes beyond the FIFO
+/// order the admission bounds dictate.
 pub fn resolve_cached(
     catalog: &BTreeMap<String, RecipeDef>,
     recipe_id: &str,
@@ -1154,9 +1594,11 @@ pub fn resolve_cached(
     ctx: &OperationContext,
     cache: &mut ResolutionCache,
 ) -> Result<ResolvedAsset, ProceduralError> {
+    ctx.check()?;
     let fingerprint = recipe_fingerprint(catalog, recipe_id, invocation, GENERATOR_VERSION)?;
     ctx.charge(1)?;
     if let Some(hit) = cache.get(&fingerprint) {
+        check_asset_against_budget(hit, budget)?;
         return Ok(hit.clone());
     }
     let asset = resolve_with_context(catalog, recipe_id, invocation, budget, ctx)?;
@@ -2129,5 +2571,415 @@ mod tests {
         };
         let error = resolve(&catalog, "wrapper", &Invocation::default(), &bounded).unwrap_err();
         assert_eq!(error.code, PART_LIMIT_EXCEEDED, "{error}");
+    }
+
+    /// SAI-161 AC1 (first check): a recipe warmed under
+    /// permissive limits is re-admitted under the CURRENT
+    /// budget on every hit. At the exact boundary warm and
+    /// cold serve the identical asset for one lookup charge;
+    /// one unit over (vertices, per-mesh triangles or total
+    /// triangles) both refuse with the identical stable
+    /// error, the refused hit charges only the lookup (no
+    /// recompute, no clone served) and keeps its entry.
+    #[test]
+    fn warm_hit_enforces_current_budgets_at_and_over_boundary() {
+        let catalog = catalog_with(vec![("bollard", bollard())]);
+        let mut cache = ResolutionCache::new();
+        let warm_ctx = OperationContext::new(100_000);
+        let warmed = resolve_cached(
+            &catalog,
+            "bollard",
+            &Invocation::default(),
+            &Budget::default(),
+            &warm_ctx,
+            &mut cache,
+        )
+        .unwrap();
+        let max_vertices = warmed
+            .parts
+            .iter()
+            .map(|part| part.mesh.vertices.len())
+            .max()
+            .unwrap();
+        let max_triangles = warmed
+            .parts
+            .iter()
+            .map(|part| part.mesh.triangles())
+            .max()
+            .unwrap();
+        let total_triangles: usize = warmed.parts.iter().map(|part| part.mesh.triangles()).sum();
+        assert!(max_vertices > 1 && max_triangles > 1 && total_triangles > 1);
+
+        let at_boundary = [
+            Budget {
+                max_vertices: max_vertices as u32,
+                ..Budget::default()
+            },
+            Budget {
+                max_triangles: max_triangles as u32,
+                ..Budget::default()
+            },
+            Budget {
+                max_total_triangles: total_triangles as u32,
+                ..Budget::default()
+            },
+        ];
+        for budget in &at_boundary {
+            let cold = resolve(&catalog, "bollard", &Invocation::default(), budget).unwrap();
+            assert_eq!(cold, warmed);
+            let ctx = OperationContext::new(100_000);
+            let hit = resolve_cached(
+                &catalog,
+                "bollard",
+                &Invocation::default(),
+                budget,
+                &ctx,
+                &mut cache,
+            )
+            .unwrap();
+            assert_eq!(hit, warmed);
+            assert_eq!(ctx.used(), 1, "a boundary hit charges only the lookup");
+        }
+
+        let one_over = [
+            Budget {
+                max_vertices: max_vertices as u32 - 1,
+                ..Budget::default()
+            },
+            Budget {
+                max_triangles: max_triangles as u32 - 1,
+                ..Budget::default()
+            },
+            Budget {
+                max_total_triangles: total_triangles as u32 - 1,
+                ..Budget::default()
+            },
+        ];
+        for budget in &one_over {
+            let cold_err =
+                resolve(&catalog, "bollard", &Invocation::default(), budget).unwrap_err();
+            let ctx = OperationContext::new(100_000);
+            let warm_err = resolve_cached(
+                &catalog,
+                "bollard",
+                &Invocation::default(),
+                budget,
+                &ctx,
+                &mut cache,
+            )
+            .unwrap_err();
+            assert_eq!(
+                warm_err.code, cold_err.code,
+                "warm {warm_err} vs cold {cold_err}"
+            );
+            assert_eq!(warm_err.message, cold_err.message);
+            assert_eq!(warm_err.path, cold_err.path);
+            assert_eq!(
+                ctx.used(),
+                1,
+                "a refused hit charges the lookup only (no compute)"
+            );
+            assert!(
+                cache.contains(&warmed.fingerprint),
+                "a refused hit keeps its entry for a later permissive call"
+            );
+        }
+
+        let ctx = OperationContext::new(100_000);
+        let again = resolve_cached(
+            &catalog,
+            "bollard",
+            &Invocation::default(),
+            &Budget::default(),
+            &ctx,
+            &mut cache,
+        )
+        .unwrap();
+        assert_eq!(again, warmed);
+        assert_eq!(ctx.used(), 1);
+    }
+
+    /// SAI-161 AC3: cancellation and an exhausted context
+    /// abort a warm hit under the supplied context (nothing
+    /// served, nothing kept charged), the entry survives,
+    /// and a dependency edit still misses only its dependents
+    /// while unrelated fingerprints hit with equal parts and
+    /// anchors.
+    #[test]
+    fn cache_hit_preserves_cancellation_and_dependency_isolation() {
+        let catalog = catalog_with(vec![
+            ("arm", arm()),
+            ("figure", figure()),
+            ("bollard", bollard()),
+        ]);
+        let mut cache = ResolutionCache::new();
+        let ctx = OperationContext::new(100_000);
+        let figure_asset = resolve_cached(
+            &catalog,
+            "figure",
+            &Invocation::default(),
+            &Budget::default(),
+            &ctx,
+            &mut cache,
+        )
+        .unwrap();
+        let bollard_asset = resolve_cached(
+            &catalog,
+            "bollard",
+            &Invocation::default(),
+            &Budget::default(),
+            &ctx,
+            &mut cache,
+        )
+        .unwrap();
+
+        let cancelled = OperationContext::new(100_000);
+        cancelled.token().clone().cancel();
+        let error = resolve_cached(
+            &catalog,
+            "figure",
+            &Invocation::default(),
+            &Budget::default(),
+            &cancelled,
+            &mut cache,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, OPERATION_CANCELLED, "{error}");
+        assert_eq!(cancelled.used(), 0, "cancellation charges nothing");
+        assert!(cache.contains(&figure_asset.fingerprint));
+
+        let exhausted = OperationContext::new(0);
+        let error = resolve_cached(
+            &catalog,
+            "figure",
+            &Invocation::default(),
+            &Budget::default(),
+            &exhausted,
+            &mut cache,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, OPERATION_BUDGET_EXCEEDED, "{error}");
+        assert_eq!(exhausted.used(), 0);
+        assert!(cache.contains(&figure_asset.fingerprint));
+
+        // Editing the leaf dependency misses the dependent
+        // (full compute charge, rotated fingerprint) and
+        // leaves the unrelated recipe a one-charge hit
+        // reproducing parts and anchors exactly.
+        let mut changed = catalog.clone();
+        changed.get_mut("arm").unwrap().description = "edited arm".to_string();
+        let miss_ctx = OperationContext::new(100_000);
+        let figure_new = resolve_cached(
+            &changed,
+            "figure",
+            &Invocation::default(),
+            &Budget::default(),
+            &miss_ctx,
+            &mut cache,
+        )
+        .unwrap();
+        assert_ne!(figure_new.fingerprint, figure_asset.fingerprint);
+        assert!(
+            miss_ctx.used() > 1,
+            "a miss charges lookup plus compute, used={}",
+            miss_ctx.used()
+        );
+        let hit_ctx = OperationContext::new(100_000);
+        let bollard_again = resolve_cached(
+            &changed,
+            "bollard",
+            &Invocation::default(),
+            &Budget::default(),
+            &hit_ctx,
+            &mut cache,
+        )
+        .unwrap();
+        assert_eq!(bollard_again, bollard_asset);
+        assert_eq!(bollard_again.parts, bollard_asset.parts);
+        assert_eq!(bollard_again.anchors, bollard_asset.anchors);
+        assert_eq!(hit_ctx.used(), 1);
+    }
+
+    /// SAI-161 AC2: resident bytes are bounded across
+    /// unrelated recipes with FIFO eviction; the resident
+    /// counters release exactly the evicted charges (and
+    /// the logical expansion tracked separately); a
+    /// duplicate insert shares the one retained entry
+    /// without double-charging; an oversize insertion is
+    /// refused storing and evicting nothing, and a miss
+    /// whose asset is refused admission still returns it.
+    #[test]
+    fn cache_resident_budget_evicts_fifo_and_refuses_oversize() {
+        let catalog = catalog_with(vec![
+            ("arm", arm()),
+            ("bollard", bollard()),
+            ("fence", fence()),
+        ]);
+        let budget = Budget::default();
+        let bollard_asset = resolve(&catalog, "bollard", &Invocation::default(), &budget).unwrap();
+        let arm_asset = resolve(&catalog, "arm", &Invocation::default(), &budget).unwrap();
+        // Seed rotates only the fingerprint: same geometry,
+        // same charge — the deterministic eviction partner.
+        let seeded_bollard =
+            resolve(&catalog, "bollard", &invocation_with(vec![], 7), &budget).unwrap();
+        assert_ne!(seeded_bollard.fingerprint, bollard_asset.fingerprint);
+        assert_eq!(seeded_bollard.parts, bollard_asset.parts);
+        let charge_bollard = ResolutionCache::resident_charge(&bollard_asset);
+        let charge_arm = ResolutionCache::resident_charge(&arm_asset);
+        assert_eq!(
+            ResolutionCache::resident_charge(&seeded_bollard),
+            charge_bollard
+        );
+        assert!(charge_bollard > 0 && charge_arm > 0);
+        // Logical expansion is its own figure: per-part
+        // expanded counts and canonical-expanded bytes.
+        assert_eq!(
+            bollard_asset.logical_vertices(),
+            bollard_asset
+                .parts
+                .iter()
+                .map(|part| part.mesh.vertices.len() as u64)
+                .sum::<u64>()
+        );
+        assert_eq!(
+            bollard_asset.logical_triangles(),
+            bollard_asset
+                .parts
+                .iter()
+                .map(|part| part.mesh.triangles() as u64)
+                .sum::<u64>()
+        );
+        assert_eq!(
+            bollard_asset.logical_expansion_bytes(),
+            bollard_asset
+                .parts
+                .iter()
+                .map(|part| {
+                    part.mesh.vertices.len() * size_of::<Vertex>()
+                        + part.mesh.indices.len() * size_of::<u32>()
+                })
+                .sum::<usize>()
+        );
+        assert!(bollard_asset.estimated_resident_bytes() > bollard_asset.logical_expansion_bytes());
+
+        // Byte bound: admitting the seeded bollard evicts
+        // exactly the oldest (the plain bollard) and
+        // releases its resident and logical counters.
+        let byte_budget = charge_bollard + charge_arm;
+        let mut cache = ResolutionCache::with_limits(ResolutionCacheLimits::new(10, byte_budget));
+        assert!(cache.insert(bollard_asset.clone()));
+        assert!(cache.insert(arm_asset.clone()));
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.resident_bytes(), byte_budget);
+        assert_eq!(
+            cache.logical_vertices(),
+            bollard_asset.logical_vertices() + arm_asset.logical_vertices()
+        );
+        assert_eq!(
+            cache.logical_triangles(),
+            bollard_asset.logical_triangles() + arm_asset.logical_triangles()
+        );
+        assert!(cache.insert(seeded_bollard.clone()));
+        assert_eq!(cache.len(), 2);
+        assert!(
+            !cache.contains(&bollard_asset.fingerprint),
+            "oldest evicted"
+        );
+        assert!(cache.contains(&arm_asset.fingerprint));
+        assert!(cache.contains(&seeded_bollard.fingerprint));
+        assert_eq!(cache.resident_bytes(), byte_budget);
+        assert_eq!(
+            cache.logical_vertices(),
+            arm_asset.logical_vertices() + seeded_bollard.logical_vertices()
+        );
+        assert_eq!(
+            cache.logical_triangles(),
+            arm_asset.logical_triangles() + seeded_bollard.logical_triangles()
+        );
+
+        // Sharing: a duplicate insert keeps the one entry,
+        // charges nothing twice and evicts nothing.
+        assert!(!cache.insert(seeded_bollard.clone()));
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.resident_bytes(), byte_budget);
+        assert_eq!(
+            cache.logical_triangles(),
+            arm_asset.logical_triangles() + seeded_bollard.logical_triangles()
+        );
+
+        // Oversize insertion: refused, nothing stored,
+        // nothing evicted, counters untouched.
+        let wide_fence = resolve(
+            &catalog,
+            "fence",
+            &invocation_with(vec![("posts", ParamValue::Count(256))], 0),
+            &budget,
+        )
+        .unwrap();
+        assert!(
+            ResolutionCache::resident_charge(&wide_fence) > byte_budget,
+            "the 256-post fence must oversize the two-entry budget"
+        );
+        assert!(!cache.insert(wide_fence));
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.resident_bytes(), byte_budget);
+        assert!(cache.contains(&arm_asset.fingerprint));
+        assert!(cache.contains(&seeded_bollard.fingerprint));
+
+        // Entry bound evicts FIFO independently of bytes.
+        let mut counted = ResolutionCache::with_limits(ResolutionCacheLimits::new(2, usize::MAX));
+        assert!(counted.insert(bollard_asset.clone()));
+        assert!(counted.insert(arm_asset.clone()));
+        assert!(counted.insert(seeded_bollard.clone()));
+        assert_eq!(counted.len(), 2);
+        assert!(!counted.contains(&bollard_asset.fingerprint));
+        assert_eq!(
+            counted.resident_bytes(),
+            charge_arm + charge_bollard,
+            "eviction released the plain bollard's charge"
+        );
+
+        // Zero bounds admit nothing and store nothing.
+        let mut no_entries =
+            ResolutionCache::with_limits(ResolutionCacheLimits::new(0, usize::MAX));
+        assert!(!no_entries.insert(bollard_asset.clone()));
+        assert!(no_entries.is_empty());
+        assert_eq!(no_entries.resident_bytes(), 0);
+        let mut no_bytes = ResolutionCache::with_limits(ResolutionCacheLimits::new(10, 0));
+        assert!(!no_bytes.insert(bollard_asset.clone()));
+        assert!(no_bytes.is_empty());
+
+        // A miss refused admission still returns the asset
+        // (identical to cold) and retains nothing.
+        let mut tiny = ResolutionCache::with_limits(ResolutionCacheLimits::new(10, 1));
+        assert!(ResolutionCache::resident_charge(&bollard_asset) > 1);
+        let ctx = OperationContext::new(100_000);
+        let served = resolve_cached(
+            &catalog,
+            "bollard",
+            &Invocation::default(),
+            &budget,
+            &ctx,
+            &mut tiny,
+        )
+        .unwrap();
+        assert_eq!(served, bollard_asset);
+        assert!(tiny.is_empty());
+        assert_eq!(tiny.resident_bytes(), 0);
+        assert_eq!(tiny.logical_vertices(), 0);
+
+        // Defaults are the declared constants, separate
+        // from the motion clip store budgets.
+        let defaulted = ResolutionCache::new();
+        assert_eq!(defaulted.limits(), ResolutionCacheLimits::default());
+        assert_eq!(
+            defaulted.max_entries(),
+            DEFAULT_MAX_RESOLUTION_CACHE_ENTRIES
+        );
+        assert_eq!(
+            defaulted.max_resident_bytes(),
+            DEFAULT_MAX_RESOLUTION_CACHE_RESIDENT_BYTES
+        );
+        assert_eq!(defaulted.resident_bytes(), 0);
     }
 }
