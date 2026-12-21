@@ -2300,3 +2300,140 @@ fn content_digest_streams_without_materializing_the_document() {
         track.content_digest()
     );
 }
+
+// ---------------------------------------------------------------------
+// SAI-168: a declared contact interval checked over baked
+// samples. Sphere templates captured at sample 0 are placed
+// by each sample's rigid delta (the consumer composition the
+// lab uses); the prop sits 1 mm away from the hand in the
+// middle sample only.
+
+#[test]
+fn declared_contact_interval_over_baked_samples() {
+    use crate::motion::contact::{
+        ContactCheckOptions, ContactCheckStatus, ContactClock, ContactExpectation, ContactFrame,
+        check_contact_interval,
+    };
+    let body_ids: Vec<String> = ["hand", "prop", "scenery"]
+        .iter()
+        .map(|id| id.to_string())
+        .collect();
+    let dt = 0.25f32;
+    let header = TrackHeader {
+        version: TRACK_VERSION,
+        generator_version: GENERATOR_VERSION,
+        solver_version: DIRECTED_SOLVER_VERSION.to_string(),
+        source_kind: TrackSourceKind::Directed,
+        source_revision: "sai168-contact".to_string(),
+        rig_collider_digest: "0".repeat(64),
+        input_digest: "1".repeat(64),
+        content_digest: String::new(),
+        determinism_class: DeterminismClass::SamePlatformBitIdentical,
+        cross_platform_tolerance: DIRECTED_CROSS_PLATFORM_TOLERANCE,
+        units: TRACK_UNITS.to_string(),
+        dt_secs: dt,
+        world_origin: 0,
+        body_ids: body_ids.clone(),
+        sample_count: 0,
+        steps_taken: 0,
+        physics_settings: None,
+        directed_clip_fingerprint: None,
+    };
+    let body = |id: &str, translation: [f32; 3]| SampledBody {
+        body: BodyIdText(id.to_string()),
+        translation,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        linear_velocity: [0.0, 0.0, 0.0],
+        angular_velocity: [0.0, 0.0, 0.0],
+    };
+    let samples: Vec<TrackSample> = (0..5usize)
+        .map(|s| TrackSample {
+            time_seconds: s as f64 * f64::from(dt),
+            bodies: vec![
+                body("hand", [0.0, 0.0, 0.0]),
+                body("prop", [if s == 2 { 1.001 } else { 1.0 }, 0.0, 0.0]),
+                body("scenery", [50.0, 50.0, 0.0]),
+            ],
+        })
+        .collect();
+    let track = MotionTrack::sealed(header, samples).unwrap();
+
+    let templates: Vec<(&str, Collider)> = vec![
+        (
+            "hand",
+            Collider::sphere("hand", "hero", None, Vec3::ZERO, Meter(0.5)).unwrap(),
+        ),
+        (
+            "prop",
+            Collider::sphere(
+                "prop",
+                "scenery",
+                None,
+                Vec3::new(1.0, 0.0, 0.0),
+                Meter(0.5),
+            )
+            .unwrap(),
+        ),
+        (
+            "scenery",
+            Collider::sphere(
+                "scenery",
+                "scenery",
+                None,
+                Vec3::new(50.0, 50.0, 0.0),
+                Meter(0.5),
+            )
+            .unwrap(),
+        ),
+    ];
+    let frame0 = track.sample_exact(0).unwrap();
+    let mut frames = Vec::new();
+    for index in 0..track.sample_count() {
+        let resolved = track.sample_exact(index).unwrap();
+        let mut colliders = Vec::new();
+        for (body_id, template) in &templates {
+            let a0 = frame0.affine_of(body_id).unwrap();
+            let ai = resolved.affine_of(body_id).unwrap();
+            let linear = ai.linear * a0.linear.transpose();
+            let delta = Affine3 {
+                linear,
+                translation: ai.translation - linear * a0.translation,
+            };
+            colliders.push(template.placed_by_rigid_delta(&delta).unwrap());
+        }
+        frames.push(ContactFrame::new(resolved.time_seconds, colliders));
+    }
+
+    let expectation = |tolerance: f32| {
+        ContactExpectation::new(
+            "hand",
+            "prop",
+            ContactClock::TrackSeconds,
+            0.0,
+            1.25,
+            Meter(tolerance),
+        )
+        .unwrap()
+    };
+    let failed = check_contact_interval(
+        &expectation(0.0005),
+        &frames,
+        &ContactCheckOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(failed.status, ContactCheckStatus::Failed);
+    assert_eq!(failed.coverage.samples_checked, 5);
+    assert_eq!(failed.coverage.pair_queries, 5);
+    let first = failed.first_failure.as_ref().unwrap();
+    assert_eq!(first.time_seconds, 0.5);
+    assert!((first.excess.unwrap().0 - 0.0005).abs() <= 1e-6);
+
+    let passed = check_contact_interval(
+        &expectation(0.0015),
+        &frames,
+        &ContactCheckOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(passed.status, ContactCheckStatus::Passed);
+    assert_eq!(passed.coverage.pair_queries, 5);
+}

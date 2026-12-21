@@ -1389,3 +1389,401 @@ fn same_actor_scan_is_fully_accounted() {
     assert!(detailed.reports.is_empty());
     assert_eq!(ctx.used(), 44_850);
 }
+
+// ---------------------------------------------------------------------
+// SAI-168: declared contact intervals. First check: a one-
+// millimetre separation between named parts with 2, 8, 9 and
+// 256 total pieces, plus a single middle-frame miss.
+
+/// Two unit spheres `hand`/`prop` whose surface gap is
+/// `gap` meters, plus `total - 2` far-away fillers.
+fn crowded_frame(time: f64, gap: f32, total: usize) -> ContactFrame {
+    let mut colliders = vec![
+        sphere("hand", "hero", Vec3::ZERO, 0.5),
+        sphere("prop", "scenery", Vec3::new(1.0 + gap, 0.0, 0.0), 0.5),
+    ];
+    for i in 0..total.saturating_sub(2) {
+        colliders.push(sphere(
+            &format!("filler-{i:03}"),
+            "scenery",
+            Vec3::new(100.0 + 10.0 * i as f32, 50.0, 0.0),
+            0.5,
+        ));
+    }
+    ContactFrame::new(time, colliders)
+}
+
+fn gap_expectation(tolerance: f32) -> ContactExpectation {
+    ContactExpectation::new(
+        "hand",
+        "prop",
+        ContactClock::TrackSeconds,
+        0.0,
+        1.0,
+        m(tolerance),
+    )
+    .unwrap()
+}
+
+/// AC2 + first check: the same 1 mm gap fails at a 0.5 mm
+/// tolerance and passes at 1.5 mm, at every crowded size,
+/// with pair work bounded by the samples (not the pieces).
+/// A wide-gap sample before the interval and a released
+/// sample at the exclusive end are both outside [0, 1).
+#[test]
+fn one_mm_gap_tolerance_decides_at_every_crowded_size() {
+    for total in [2usize, 8, 9, 256] {
+        let frames: Vec<ContactFrame> = vec![
+            crowded_frame(-0.25, 1.0, total),
+            crowded_frame(0.0, 0.001, total),
+            crowded_frame(0.25, 0.001, total),
+            crowded_frame(0.5, 0.001, total),
+            crowded_frame(0.75, 0.001, total),
+            crowded_frame(1.0, 1.0, total),
+        ];
+        let failed = check_contact_interval(
+            &gap_expectation(0.0005),
+            &frames,
+            &ContactCheckOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(failed.status, ContactCheckStatus::Failed, "total {total}");
+        assert!(failed.coverage.complete, "total {total}");
+        assert_eq!(failed.coverage.frames_supplied, 6, "total {total}");
+        assert_eq!(failed.coverage.samples_in_interval, 4, "total {total}");
+        assert_eq!(failed.coverage.samples_checked, 4, "total {total}");
+        assert_eq!(
+            failed.coverage.pair_queries, 4,
+            "pair work is per sample, not per piece (total {total})"
+        );
+        let first = failed.first_failure.as_ref().unwrap();
+        assert_eq!(first.time_seconds, 0.0, "total {total}");
+        close(first.distance.unwrap().0, 0.001, 1e-6);
+        close(first.separation.unwrap().0, 0.001, 1e-6);
+        close(first.excess.unwrap().0, 0.0005, 1e-6);
+        assert_eq!(first.evidence, ContactEvidenceKind::ExactPairQuery);
+        assert_eq!(first.state, Some(PairState::Separated));
+        let worst = failed.worst_failure.as_ref().unwrap();
+        assert_eq!(
+            worst.time_seconds, 0.0,
+            "ties go to the earliest (total {total})"
+        );
+        assert_eq!(failed.distance_unit, "meters");
+        assert_eq!(failed.time_unit, "seconds");
+        assert_eq!(failed.evidence_scope, CONTACT_EVIDENCE_SCOPE);
+        assert_eq!(failed.expectation.tolerance, m(0.0005));
+
+        let passed = check_contact_interval(
+            &gap_expectation(0.0015),
+            &frames,
+            &ContactCheckOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(passed.status, ContactCheckStatus::Passed, "total {total}");
+        assert!(passed.coverage.complete, "total {total}");
+        assert!(passed.first_failure.is_none(), "total {total}");
+        assert!(passed.worst_failure.is_none(), "total {total}");
+        assert_eq!(passed.observations.len(), 4, "total {total}");
+        assert!(passed.observations.iter().all(|o| !o.is_failure()));
+    }
+}
+
+/// AC2: a single middle-frame miss is caught although both
+/// endpoints hold contact; the release at the exclusive end
+/// needs no observation.
+#[test]
+fn middle_frame_miss_caught_with_valid_endpoints() {
+    let frames: Vec<ContactFrame> = vec![
+        crowded_frame(0.0, 0.0, 2),
+        crowded_frame(0.25, 0.0, 2),
+        crowded_frame(0.5, 0.01, 2),
+        crowded_frame(0.75, 0.0, 2),
+        crowded_frame(1.0, 5.0, 2),
+    ];
+    let exp = ContactExpectation::new(
+        "hand",
+        "prop",
+        ContactClock::TrackSeconds,
+        0.0,
+        1.0,
+        m(0.0005),
+    )
+    .unwrap();
+    let report = check_contact_interval(&exp, &frames, &ContactCheckOptions::default()).unwrap();
+    assert_eq!(report.status, ContactCheckStatus::Failed);
+    let first = report.first_failure.as_ref().unwrap();
+    assert_eq!(first.time_seconds, 0.5);
+    close(first.excess.unwrap().0, 0.0095, 1e-6);
+    assert_eq!(report.worst_failure.as_ref().unwrap().time_seconds, 0.5);
+    assert_eq!(report.observations.len(), 4);
+    assert!(!report.observations[0].is_failure());
+    assert!(!report.observations[3].is_failure());
+}
+
+/// AC3: unknown ids are rejected; malformed expectations and
+/// malformed frames carry their own codes.
+#[test]
+fn interval_rejects_unknown_ids_and_malformed_input() {
+    let frames = vec![crowded_frame(0.0, 0.0, 2)];
+    let ghost = ContactExpectation::new(
+        "hand",
+        "ghost",
+        ContactClock::TrackSeconds,
+        0.0,
+        1.0,
+        m(0.0),
+    )
+    .unwrap();
+    let err = check_contact_interval(&ghost, &frames, &ContactCheckOptions::default()).unwrap_err();
+    assert_eq!(err.code, UNKNOWN_COLLIDER);
+    assert!(err.message.contains("ghost"));
+
+    for bad in [
+        ContactExpectation {
+            a: "hand".into(),
+            b: "hand".into(),
+            clock: ContactClock::TrackSeconds,
+            start_seconds: 0.0,
+            end_seconds: 1.0,
+            tolerance: m(0.0),
+        },
+        ContactExpectation {
+            start_seconds: 1.0,
+            end_seconds: 1.0,
+            ..gap_expectation(0.0)
+        },
+        ContactExpectation {
+            tolerance: m(-0.001),
+            ..gap_expectation(0.0)
+        },
+        ContactExpectation {
+            start_seconds: f64::NAN,
+            ..gap_expectation(0.0)
+        },
+    ] {
+        let err =
+            check_contact_interval(&bad, &frames, &ContactCheckOptions::default()).unwrap_err();
+        assert_eq!(err.code, INVALID_CONTACT_EXPECTATION, "{bad:?}");
+    }
+
+    let duplicate = ContactFrame::new(
+        0.0,
+        vec![
+            sphere("hand", "hero", Vec3::ZERO, 0.5),
+            sphere("hand", "hero", Vec3::new(2.0, 0.0, 0.0), 0.5),
+            sphere("prop", "scenery", Vec3::new(1.0, 0.0, 0.0), 0.5),
+        ],
+    );
+    let err = check_contact_interval(
+        &gap_expectation(0.0),
+        &[duplicate],
+        &ContactCheckOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, INVALID_CONTACT_SAMPLE);
+
+    let reversed = vec![crowded_frame(0.5, 0.0, 2), crowded_frame(0.25, 0.0, 2)];
+    let err = check_contact_interval(
+        &gap_expectation(0.0),
+        &reversed,
+        &ContactCheckOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, INVALID_CONTACT_SAMPLE);
+}
+
+/// AC3: absent and unsupported samples stay distinguishable
+/// from a verified exact contact and leave the check
+/// incomplete — never passed. An interval holding no sample
+/// at all is likewise incomplete.
+#[test]
+fn absent_unsupported_and_empty_are_incomplete_not_passed() {
+    let absent_frame = ContactFrame::new(0.25, vec![sphere("hand", "hero", Vec3::ZERO, 0.5)]);
+    let unsupported_frame = ContactFrame {
+        time_seconds: 0.5,
+        pieces: vec![
+            ContactPiece::Collider(sphere("hand", "hero", Vec3::ZERO, 0.5)),
+            ContactPiece::Unsupported {
+                id: "prop".into(),
+                code: UNSUPPORTED_COLLIDER.to_string(),
+            },
+        ],
+    };
+    let frames = vec![
+        crowded_frame(0.0, 0.0, 2),
+        absent_frame,
+        unsupported_frame,
+        crowded_frame(0.75, 0.0, 2),
+    ];
+    let report = check_contact_interval(
+        &gap_expectation(0.0),
+        &frames,
+        &ContactCheckOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(report.status, ContactCheckStatus::Incomplete);
+    assert!(!report.coverage.complete);
+    assert_eq!(report.coverage.samples_in_interval, 4);
+    assert_eq!(report.coverage.samples_checked, 2);
+    assert_eq!(report.coverage.samples_absent, 1);
+    assert_eq!(report.coverage.samples_unsupported, 1);
+    assert_eq!(
+        report.observations[1].evidence,
+        ContactEvidenceKind::AbsentSample
+    );
+    assert_eq!(report.observations[1].distance, None);
+    assert_eq!(
+        report.observations[2].evidence,
+        ContactEvidenceKind::Unsupported
+    );
+    assert_eq!(report.observations[2].distance, None);
+    assert_eq!(
+        report.observations[0].evidence,
+        ContactEvidenceKind::ExactPairQuery
+    );
+    assert!(report.first_failure.is_none());
+
+    let empty = check_contact_interval(
+        &ContactExpectation::new("hand", "prop", ContactClock::TrackSeconds, 5.0, 6.0, m(0.0))
+            .unwrap(),
+        &frames,
+        &ContactCheckOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(empty.status, ContactCheckStatus::Incomplete);
+    assert_eq!(empty.coverage.samples_in_interval, 0);
+    assert!(empty.observations.is_empty());
+}
+
+/// AC3: an exhausted pair budget — or an exhausted operation
+/// budget — leaves the check incomplete, with the
+/// observations gathered so far.
+#[test]
+fn exhausted_budget_remains_incomplete() {
+    let frames: Vec<ContactFrame> = (0..4)
+        .map(|i| crowded_frame(0.25 * i as f64, 0.0, 2))
+        .collect();
+    let capped = ContactCheckOptions {
+        max_pair_queries: 2,
+    };
+    let report = check_contact_interval(&gap_expectation(0.0), &frames, &capped).unwrap();
+    assert_eq!(report.status, ContactCheckStatus::Incomplete);
+    assert!(report.coverage.budget_exhausted);
+    assert!(!report.coverage.complete);
+    assert_eq!(report.coverage.pair_queries, 2);
+    assert_eq!(report.coverage.samples_checked, 2);
+    assert_eq!(report.coverage.samples_in_interval, 4);
+    assert_eq!(report.observations.len(), 2);
+
+    let ctx = OperationContext::new(2);
+    let report = check_contact_interval_with_context(
+        &ctx,
+        &gap_expectation(0.0),
+        &frames,
+        &ContactCheckOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(report.status, ContactCheckStatus::Incomplete);
+    assert!(report.coverage.budget_exhausted);
+    assert_eq!(report.coverage.pair_queries, 2);
+    assert_eq!(ctx.used(), 2);
+}
+
+/// AC1/AC3: penetration is measured through the same path,
+/// and a penetrating box–capsule pair is flagged approximate
+/// while a penetrating sphere pair stays exact.
+#[test]
+fn penetration_is_measured_and_box_capsule_flagged() {
+    let pen_frame = ContactFrame::new(
+        0.0,
+        vec![
+            sphere("hand", "hero", Vec3::ZERO, 0.5),
+            sphere("prop", "scenery", Vec3::new(0.9, 0.0, 0.0), 0.5),
+        ],
+    );
+    let report = check_contact_interval(
+        &gap_expectation(0.0),
+        &[pen_frame],
+        &ContactCheckOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(report.status, ContactCheckStatus::Passed);
+    let obs = &report.observations[0];
+    assert_eq!(obs.state, Some(PairState::Penetrating));
+    close(obs.penetration.unwrap().0, 0.1, 1e-6);
+    close(obs.distance.unwrap().0, -0.1, 1e-6);
+    assert_eq!(obs.evidence, ContactEvidenceKind::ExactPairQuery);
+
+    let box_capsule = ContactFrame::new(
+        0.0,
+        vec![
+            cuboid("hand", "hero", Vec3::ZERO, Vec3::new(0.5, 0.5, 0.5)),
+            capsule(
+                "prop",
+                "scenery",
+                Vec3::new(0.8, -0.5, 0.0),
+                Vec3::new(0.8, 0.5, 0.0),
+                0.5,
+            ),
+        ],
+    );
+    let report = check_contact_interval(
+        &gap_expectation(0.0),
+        &[box_capsule],
+        &ContactCheckOptions::default(),
+    )
+    .unwrap();
+    let obs = &report.observations[0];
+    assert_eq!(obs.state, Some(PairState::Penetrating));
+    assert!(obs.penetration.unwrap().0 > 0.0);
+    assert_eq!(obs.evidence, ContactEvidenceKind::ApproximateProxy);
+}
+
+/// AC3: inspection is pure and deterministic — inputs are
+/// untouched, piece order inside a frame does not matter,
+/// and repeating the check repeats the report.
+#[test]
+fn interval_inspection_is_pure_and_order_independent() {
+    let mut frames: Vec<ContactFrame> = (0..3)
+        .map(|i| crowded_frame(0.25 * i as f64, 0.001, 9))
+        .collect();
+    let before = frames.clone();
+    let exp = gap_expectation(0.0005);
+    let first = check_contact_interval(&exp, &frames, &ContactCheckOptions::default()).unwrap();
+    assert_eq!(frames, before, "inspection mutates nothing");
+    let repeated = check_contact_interval(&exp, &frames, &ContactCheckOptions::default()).unwrap();
+    assert_eq!(repeated, first);
+    for frame in &mut frames {
+        frame.pieces.reverse();
+    }
+    let shuffled = check_contact_interval(&exp, &frames, &ContactCheckOptions::default()).unwrap();
+    assert_eq!(shuffled, first);
+}
+
+/// SAI-168 bake support: rigid placement moves a template
+/// collider and refuses scaled deltas.
+#[test]
+fn rigid_delta_placement_moves_and_refuses_scale() {
+    let template = sphere("prop", "scenery", Vec3::new(1.0, 0.0, 0.0), 0.5);
+    let delta = Affine3 {
+        linear: Mat3::IDENTITY,
+        translation: Vec3::new(0.0, 2.0, 0.0),
+    };
+    let placed = template.placed_by_rigid_delta(&delta).unwrap();
+    match placed.kind {
+        ColliderKind::Sphere { center, .. } => {
+            assert_eq!(center, Vec3::new(1.0, 2.0, 0.0));
+        }
+        other => panic!("expected a sphere, got {other:?}"),
+    }
+    let scaled = Affine3 {
+        linear: Mat3::from_cols(
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::new(0.0, 0.0, 2.0),
+        ),
+        translation: Vec3::ZERO,
+    };
+    let err = template.placed_by_rigid_delta(&scaled).unwrap_err();
+    assert_eq!(err.code, INVALID_COLLIDER);
+}

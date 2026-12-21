@@ -115,6 +115,51 @@
 //! stays the default and the oracle the Parry results are
 //! cross-checked against in tests; nothing depends on Parry
 //! being enabled.
+//!
+//! ## Declared contact intervals (SAI-168)
+//!
+//! A director can state that two named colliders must be in
+//! contact over a half-open interval of the motion-track
+//! clock: a [`ContactExpectation`] names the pair by
+//! [`ColliderId`], the clock ([`ContactClock::TrackSeconds`]),
+//! the interval `[start_seconds, end_seconds)` and a gap
+//! `tolerance` in meters, declared before anything is
+//! measured. [`check_contact_interval`] then resolves only
+//! that pair — looked up by id in each supplied
+//! [`ContactFrame`], never by a silent all-pairs scan — and
+//! measures it on the same analytic path as [`pair_query`]:
+//! a sample satisfies the expectation when its signed
+//! distance is at most the tolerance (penetrating samples
+//! satisfy the gap test and report their penetration depth).
+//! Extra scenery in a frame cannot suppress the check, and
+//! the pair work is bounded by
+//! [`ContactCheckOptions::max_pair_queries`] regardless of
+//! how many pieces the scene holds.
+//!
+//! The typed [`ContactIntervalReport`] separates the verdict
+//! from its coverage: it echoes the expectation, reports the
+//! first and worst failing observation (earliest sample;
+//! largest excess over the tolerance, ties to the earliest),
+//! the units (meters, seconds), the evidence scope and the
+//! per-sample coverage counts. Every in-interval sample is
+//! examined, so a fault in a single middle frame is caught
+//! with valid endpoints, while a release exactly at the
+//! exclusive end needs no observation. Coverage precedes
+//! verdict: a sample where a declared id is absent
+//! ([`ContactEvidenceKind::AbsentSample`]), where its piece
+//! has no physical proxy
+//! ([`ContactEvidenceKind::Unsupported`]), an interval with
+//! no samples, or a check stopped by its pair or operation
+//! budget leaves the status
+//! [`ContactCheckStatus::Incomplete`] — never `Passed` —
+//! with the observations gathered so far still reported.
+//! A penetrating box–capsule pair is flagged
+//! [`ContactEvidenceKind::ApproximateProxy`] because its
+//! depth is the documented candidate-axis value, unlike the
+//! exact kernels. Unknown ids (present in no supplied
+//! frame) are rejected outright. Inspection is pure: it
+//! reads the supplied frames, steps no physics and changes
+//! no visibility.
 
 #[cfg(feature = "parry-backend")]
 pub mod parry_backend;
@@ -150,6 +195,17 @@ pub const PAIR_BUDGET_EXCEEDED: &str = "pair_budget_exceeded";
 /// The requested query combination is not defined here (for
 /// example a backend dispatcher refusing a shape pairing).
 pub const UNSUPPORTED_QUERY: &str = "unsupported_query";
+/// A declared contact expectation is malformed: the same id
+/// on both sides, a non-finite or empty/reversed half-open
+/// interval, or a negative/non-finite tolerance (SAI-168).
+pub const INVALID_CONTACT_EXPECTATION: &str = "invalid_contact_expectation";
+/// A declared expectation id appears in no supplied frame:
+/// the pair was never declared against this scene (SAI-168).
+pub const UNKNOWN_COLLIDER: &str = "unknown_collider";
+/// A supplied contact frame is malformed: a non-finite or
+/// out-of-order sample time, or a duplicate piece id within
+/// one frame (SAI-168).
+pub const INVALID_CONTACT_SAMPLE: &str = "invalid_contact_sample";
 
 /// Touching band at meter scale, in meters: a pair whose
 /// characteristic size (see `touching_band`) is at least 1 m
@@ -588,6 +644,57 @@ impl Collider {
             &descriptor,
             &resolved.world_affine(),
         )
+    }
+
+    /// Places this collider by a rigid delta — rotation and
+    /// translation only, the motion a baked body sample
+    /// applies to a template collider captured at the track's
+    /// first sample (SAI-168 consumers compose frames this
+    /// way). A delta with scale, shear, mirroring or
+    /// non-finite components is [`INVALID_COLLIDER`]: rigid
+    /// placement never silently reshapes the proxy.
+    pub fn placed_by_rigid_delta(&self, delta: &Affine3) -> Result<Self, ContactError> {
+        let (_rotation, scale) = decompose(delta)?;
+        if (scale.x - 1.0).abs() > ROTATION_TOLERANCE
+            || (scale.y - 1.0).abs() > ROTATION_TOLERANCE
+            || (scale.z - 1.0).abs() > ROTATION_TOLERANCE
+        {
+            return Err(ContactError::at(
+                INVALID_COLLIDER,
+                "a rigid placement must have unit scale on every axis (rotation and translation only)",
+                "affine.linear",
+            ));
+        }
+        let kind = match self.kind {
+            ColliderKind::Sphere { center, radius } => ColliderKind::Sphere {
+                center: delta.apply_point(center),
+                radius,
+            },
+            ColliderKind::Capsule {
+                seg_a,
+                seg_b,
+                radius,
+            } => ColliderKind::Capsule {
+                seg_a: delta.apply_point(seg_a),
+                seg_b: delta.apply_point(seg_b),
+                radius,
+            },
+            ColliderKind::Box {
+                center,
+                rotation,
+                half_extents,
+            } => ColliderKind::Box {
+                center: delta.apply_point(center),
+                rotation: delta.linear * rotation,
+                half_extents,
+            },
+        };
+        Ok(Self {
+            id: self.id.clone(),
+            actor: self.actor.clone(),
+            part: self.part.clone(),
+            kind,
+        })
     }
 }
 
@@ -1680,4 +1787,621 @@ pub fn check_ground(
         }
     }
     Ok(out)
+}
+
+// ---------------------------------------------------------------------
+// Declared contact intervals (SAI-168): expectation and
+// inspection over timed collider frames.
+
+/// Default cap on pair queries of one interval check,
+/// independent of the total pieces in the supplied frames.
+pub const DEFAULT_MAX_CONTACT_CHECKS: u64 = 8192;
+/// Distance unit every [`ContactIntervalReport`] measurement
+/// is declared in.
+pub const CONTACT_DISTANCE_UNIT: &str = "meters";
+/// Evidence scope of an interval report: the analytic pair
+/// query over the declared pair at the supplied sampled
+/// track times — no simulation stepped, no visibility
+/// measured (decision-007: coverage stays with the measure
+/// that produced it).
+pub const CONTACT_EVIDENCE_SCOPE: &str = "analytic_pair_query_at_sampled_track_times";
+
+/// Clock an expectation's interval is declared on. The one
+/// native clock samples carry is the motion-track clock:
+/// seconds, sample `index × dt_secs` as stored by the bake
+/// (`TrackSample::time_seconds`). Frame-based consumers
+/// convert their frame to this clock exactly as the bake
+/// does before declaring; mixing clocks is rejected by
+/// construction, never converted silently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactClock {
+    /// Track time in seconds (`index × dt_secs` of the bake).
+    TrackSeconds,
+}
+impl ContactClock {
+    /// Unit of the interval/sample times on this clock.
+    pub fn time_unit(&self) -> &'static str {
+        match self {
+            ContactClock::TrackSeconds => "seconds",
+        }
+    }
+}
+
+/// A director-declared contact expectation (SAI-168): the
+/// named pair `a`/`b` must be in contact throughout the
+/// half-open interval `[start_seconds, end_seconds)` on
+/// `clock`, where contact allows a signed distance of at
+/// most `tolerance` meters (a gap larger than the tolerance
+/// fails; penetration satisfies the gap test and is
+/// reported as penetration). Declared — with its numeric
+/// tolerance published — before anything is measured.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContactExpectation {
+    /// First collider of the declared pair.
+    pub a: ColliderId,
+    /// Second collider of the declared pair.
+    pub b: ColliderId,
+    /// Clock the interval times are declared on.
+    pub clock: ContactClock,
+    /// Inclusive interval start, in `clock` units (seconds).
+    pub start_seconds: f64,
+    /// Exclusive interval end, in `clock` units (seconds):
+    /// a sample exactly at the end is not required to hold
+    /// contact, so a hand may release there.
+    pub end_seconds: f64,
+    /// Largest allowed signed distance, in meters: zero
+    /// demands touching-or-penetrating; positive values
+    /// allow that much gap.
+    pub tolerance: Meter,
+}
+impl ContactExpectation {
+    /// Builds and validates an expectation.
+    pub fn new(
+        a: impl Into<ColliderId>,
+        b: impl Into<ColliderId>,
+        clock: ContactClock,
+        start_seconds: f64,
+        end_seconds: f64,
+        tolerance: Meter,
+    ) -> Result<Self, ContactError> {
+        let expectation = Self {
+            a: a.into(),
+            b: b.into(),
+            clock,
+            start_seconds,
+            end_seconds,
+            tolerance,
+        };
+        expectation.validate()?;
+        Ok(expectation)
+    }
+
+    /// Rejects a self-pair, a non-finite or empty/reversed
+    /// interval, and a negative or non-finite tolerance,
+    /// with [`INVALID_CONTACT_EXPECTATION`].
+    pub fn validate(&self) -> Result<(), ContactError> {
+        if self.a == self.b {
+            return Err(ContactError::at(
+                INVALID_CONTACT_EXPECTATION,
+                format!(
+                    "a contact expectation needs two different colliders, got `{}` twice",
+                    self.a
+                ),
+                "b",
+            ));
+        }
+        if !self.start_seconds.is_finite() || !self.end_seconds.is_finite() {
+            return Err(ContactError::at(
+                INVALID_CONTACT_EXPECTATION,
+                "the interval bounds must be finite, in seconds on the declared clock",
+                "start_seconds",
+            ));
+        }
+        if self.end_seconds <= self.start_seconds {
+            return Err(ContactError::at(
+                INVALID_CONTACT_EXPECTATION,
+                format!(
+                    "the half-open interval [{}, {}) is empty or reversed, in seconds",
+                    self.start_seconds, self.end_seconds
+                ),
+                "end_seconds",
+            ));
+        }
+        if !self.tolerance.0.is_finite() || self.tolerance.0 < 0.0 {
+            return Err(ContactError::at(
+                INVALID_CONTACT_EXPECTATION,
+                "the tolerance must be finite and non-negative, in meters",
+                "tolerance",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether `time_seconds` (on [`Self::clock`]) falls in
+    /// the half-open interval: start inclusive, end
+    /// exclusive.
+    pub fn contains(&self, time_seconds: f64) -> bool {
+        time_seconds >= self.start_seconds && time_seconds < self.end_seconds
+    }
+}
+
+/// One piece of a [`ContactFrame`]: a derived physical proxy,
+/// or a declared piece whose shape has no proxy (the caller
+/// maps an [`UNSUPPORTED_COLLIDER`] derivation rejection to
+/// the second form, keeping the rejection code as evidence).
+/// The inspection distinguishes the two instead of treating
+/// an unsupported piece as absent or, worse, as contacting.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContactPiece {
+    /// A derived box/capsule/sphere collider.
+    Collider(Collider),
+    /// A named piece with no physical proxy in this module.
+    Unsupported {
+        /// Stable identifier of the unsupported piece.
+        id: ColliderId,
+        /// Derivation rejection code (for example
+        /// [`UNSUPPORTED_COLLIDER`]).
+        code: String,
+    },
+}
+impl ContactPiece {
+    /// Stable identifier of the piece.
+    pub fn id(&self) -> &ColliderId {
+        match self {
+            ContactPiece::Collider(collider) => &collider.id,
+            ContactPiece::Unsupported { id, .. } => id,
+        }
+    }
+    /// The collider, when the piece has a proxy.
+    pub fn collider(&self) -> Option<&Collider> {
+        match self {
+            ContactPiece::Collider(collider) => Some(collider),
+            ContactPiece::Unsupported { .. } => None,
+        }
+    }
+}
+
+/// The colliders resolved at one instant of the track clock:
+/// a caller-resolved sample (from a bake replay, a rehearsal
+/// resolution, or direct construction) at `time_seconds`.
+/// Frames are supplied in clock order; the inspection never
+/// steps the scene that produced them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContactFrame {
+    /// Sample time on the track clock, in seconds.
+    pub time_seconds: f64,
+    /// Every piece resolved at this instant, in any order;
+    /// the declared pair is looked up by id.
+    pub pieces: Vec<ContactPiece>,
+}
+impl ContactFrame {
+    /// A frame holding only derived colliders.
+    pub fn new(time_seconds: f64, colliders: Vec<Collider>) -> Self {
+        Self {
+            time_seconds,
+            pieces: colliders.into_iter().map(ContactPiece::Collider).collect(),
+        }
+    }
+    /// The piece with `id`, when present in this frame.
+    pub fn piece(&self, id: &ColliderId) -> Option<&ContactPiece> {
+        self.pieces.iter().find(|piece| piece.id() == id)
+    }
+}
+
+/// How one in-interval sample was actually checked — the
+/// evidence behind its observation, kept distinct so an
+/// absent or approximate sample can never read as a verified
+/// exact contact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactEvidenceKind {
+    /// Both declared colliders were present and the analytic
+    /// [`pair_query`] measured them (exact separation; exact
+    /// penetration depth except for the box–capsule pair,
+    /// flagged [`Self::ApproximateProxy`] instead).
+    ExactPairQuery,
+    /// A penetrating box–capsule pair: the separation is
+    /// exact, but the penetration depth is the documented
+    /// candidate-axis value of the box–capsule kernel, not
+    /// an exact kernel depth.
+    ApproximateProxy,
+    /// A declared id is absent from this sample: nothing was
+    /// measured at this instant.
+    AbsentSample,
+    /// A declared piece is present but has no physical proxy
+    /// ([`ContactPiece::Unsupported`]): nothing was measured.
+    Unsupported,
+}
+
+/// What was observed at one in-interval sample. Measured
+/// observations carry the `pair_query` state, signed
+/// distance, separation, penetration depth and excess over
+/// the declared tolerance (`distance − tolerance`, in
+/// meters; positive is a failure) in meters, plus the
+/// report normal and surface points. Absent/unsupported
+/// observations carry `None` measurements — absence of
+/// evidence is shown, never filled in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContactObservation {
+    /// Sample time on the declared clock, in seconds.
+    pub time_seconds: f64,
+    /// How this sample was checked.
+    pub evidence: ContactEvidenceKind,
+    /// Separation classification, when measured.
+    pub state: Option<PairState>,
+    /// Signed distance in meters (positive separated,
+    /// negative penetrating), when measured.
+    pub distance: Option<Meter>,
+    /// Separation in meters (zero unless separated), when
+    /// measured.
+    pub separation: Option<Meter>,
+    /// Penetration depth in meters (zero unless
+    /// penetrating), when measured.
+    pub penetration: Option<Meter>,
+    /// `distance − tolerance` in meters, when measured:
+    /// positive means the sample violates the expectation
+    /// by that much.
+    pub excess: Option<Meter>,
+    /// Unit normal from `a` toward `b`, world space, when
+    /// measured.
+    pub normal: Option<[f32; 3]>,
+    /// Surface point on `a`, in meters, when measured.
+    pub point_a: Option<[f32; 3]>,
+    /// Surface point on `b`, in meters, when measured.
+    pub point_b: Option<[f32; 3]>,
+}
+impl ContactObservation {
+    /// Whether this sample was measured and violates the
+    /// expectation (excess over the tolerance).
+    pub fn is_failure(&self) -> bool {
+        matches!(self.excess, Some(excess) if excess.0 > 0.0)
+    }
+}
+
+/// Verdict of an interval check, with coverage decided
+/// first (see [`ContactIntervalReport`]): `Passed` and
+/// `Failed` claim complete coverage of the interval;
+/// anything short of that is `Incomplete`, however the
+/// measured samples looked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactCheckStatus {
+    /// Every in-interval sample was measured exactly and
+    /// satisfied the expectation.
+    Passed,
+    /// Every in-interval sample was measured and at least
+    /// one violated the expectation (`first_failure` /
+    /// `worst_failure` carry the evidence).
+    Failed,
+    /// Coverage is incomplete — absent or unsupported
+    /// samples, no samples in the interval, or a check
+    /// stopped by its budget. The verdict is unresolved;
+    /// observations gathered so far are still reported.
+    Incomplete,
+}
+
+/// Work and coverage accounting of an interval check: how
+/// many supplied frames fell in the interval and how each
+/// was disposed of. `pair_queries` counts the declared-pair
+/// queries actually run — one per measured sample, bounded
+/// by [`ContactCheckOptions::max_pair_queries`] however many
+/// pieces the frames hold.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContactCheckCoverage {
+    /// Clock the interval and sample times were read on.
+    pub clock: ContactClock,
+    /// Frames supplied to the check, in-interval or not.
+    pub frames_supplied: u64,
+    /// Supplied frames whose time falls in the half-open
+    /// interval.
+    pub samples_in_interval: u64,
+    /// In-interval samples where the declared pair was
+    /// measured (`pair_queries` runs these).
+    pub samples_checked: u64,
+    /// In-interval samples missing a declared id.
+    pub samples_absent: u64,
+    /// In-interval samples where a declared piece has no
+    /// proxy.
+    pub samples_unsupported: u64,
+    /// Declared-pair queries run by the check.
+    pub pair_queries: u64,
+    /// The check stopped early because the pair-query cap
+    /// or the operation budget was exhausted: remaining
+    /// in-interval samples were not examined.
+    pub budget_exhausted: bool,
+    /// Whether coverage is complete: at least one sample in
+    /// the interval, every one of them measured, and no
+    /// budget exhaustion. Only a complete check may carry a
+    /// `Passed`/`Failed` verdict.
+    pub complete: bool,
+}
+
+/// Options of an interval check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContactCheckOptions {
+    /// Maximum declared-pair queries one check may run,
+    /// however many pieces the frames hold. Reaching the
+    /// cap stops the check as incomplete (never as a silent
+    /// truncation).
+    pub max_pair_queries: u64,
+}
+impl Default for ContactCheckOptions {
+    fn default() -> Self {
+        Self {
+            max_pair_queries: DEFAULT_MAX_CONTACT_CHECKS,
+        }
+    }
+}
+
+/// Typed answer of one interval check: the echoed
+/// expectation, the verdict, its coverage, every
+/// in-interval observation examined (in supplied frame
+/// order), and the first/worst failure when one was
+/// measured. Distances/penetration/excess/tolerance are in
+/// [`CONTACT_DISTANCE_UNIT`]; times are in the declared
+/// clock's unit ([`ContactClock::time_unit`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContactIntervalReport {
+    /// The expectation that was checked, echoed verbatim.
+    pub expectation: ContactExpectation,
+    /// Verdict, coverage first (see [`ContactCheckStatus`]).
+    pub status: ContactCheckStatus,
+    /// Work/coverage accounting of the check.
+    pub coverage: ContactCheckCoverage,
+    /// Every in-interval observation examined, in frame
+    /// order; stops where a budget stopped the check.
+    pub observations: Vec<ContactObservation>,
+    /// First violating measured observation, when any was
+    /// measured (earliest in frame order).
+    pub first_failure: Option<ContactObservation>,
+    /// Worst violating measured observation, when any was
+    /// measured (largest excess; ties to the earliest).
+    pub worst_failure: Option<ContactObservation>,
+    /// Unit of every distance-like field, in meters.
+    pub distance_unit: &'static str,
+    /// Unit of every time field, from the declared clock.
+    pub time_unit: &'static str,
+    /// What was measured, where: see
+    /// [`CONTACT_EVIDENCE_SCOPE`].
+    pub evidence_scope: &'static str,
+}
+
+/// Checks one declared [`ContactExpectation`] against timed
+/// collider [`ContactFrame`]s (SAI-168): every supplied frame
+/// inside the half-open interval is resolved by piece id and
+/// measured with [`pair_query`] on the existing analytic
+/// path. The declared pair is always queried as declared —
+/// the same-actor batch filter of [`find_contacts`] does not
+/// apply, because the director named this pair — and no
+/// other pair is examined, so the work is one query per
+/// measured sample however crowded the scene is. Frames
+/// must be in non-decreasing clock order with unique piece
+/// ids per frame. Unknown ids (present in no frame) are
+/// rejected with [`UNKNOWN_COLLIDER`]; a check that cannot
+/// cover the interval reports
+/// [`ContactCheckStatus::Incomplete`] instead of passing.
+/// Pure inspection: the frames are read, never mutated, and
+/// no physics is stepped.
+pub fn check_contact_interval(
+    expectation: &ContactExpectation,
+    frames: &[ContactFrame],
+    options: &ContactCheckOptions,
+) -> Result<ContactIntervalReport, ContactError> {
+    check_contact_interval_inner(expectation, frames, options, None)
+}
+
+/// [`check_contact_interval`] additionally charging one
+/// SAI-048 unit per in-interval sample examined to `ctx`.
+/// Cancellation or budget exhaustion stops the check as
+/// incomplete (observations so far are still reported), per
+/// the SAI-168 contract, instead of aborting it.
+pub fn check_contact_interval_with_context(
+    ctx: &OperationContext,
+    expectation: &ContactExpectation,
+    frames: &[ContactFrame],
+    options: &ContactCheckOptions,
+) -> Result<ContactIntervalReport, ContactError> {
+    check_contact_interval_inner(expectation, frames, options, Some(ctx))
+}
+
+fn check_contact_interval_inner(
+    expectation: &ContactExpectation,
+    frames: &[ContactFrame],
+    options: &ContactCheckOptions,
+    ctx: Option<&OperationContext>,
+) -> Result<ContactIntervalReport, ContactError> {
+    expectation.validate()?;
+    let mut known: std::collections::BTreeSet<ColliderId> = std::collections::BTreeSet::new();
+    let mut previous_time: Option<f64> = None;
+    for frame in frames {
+        if !frame.time_seconds.is_finite() {
+            return Err(ContactError::at(
+                INVALID_CONTACT_SAMPLE,
+                "a contact frame time must be finite, in seconds on the declared clock",
+                "time_seconds",
+            ));
+        }
+        if let Some(previous) = previous_time
+            && frame.time_seconds < previous
+        {
+            return Err(ContactError::at(
+                INVALID_CONTACT_SAMPLE,
+                format!(
+                    "contact frames must be supplied in clock order ({} s after {} s)",
+                    frame.time_seconds, previous
+                ),
+                "time_seconds",
+            ));
+        }
+        previous_time = Some(frame.time_seconds);
+        let mut ids: Vec<&ColliderId> = frame.pieces.iter().map(ContactPiece::id).collect();
+        ids.sort();
+        for pair in ids.windows(2) {
+            if pair[0] == pair[1] {
+                return Err(ContactError::at(
+                    INVALID_CONTACT_SAMPLE,
+                    format!("duplicate piece id `{}` in one contact frame", pair[0]),
+                    "pieces",
+                ));
+            }
+        }
+        for id in ids {
+            known.insert(id.clone());
+        }
+    }
+    for (id, path) in [(&expectation.a, "a"), (&expectation.b, "b")] {
+        if !known.contains(id) {
+            return Err(ContactError::at(
+                UNKNOWN_COLLIDER,
+                format!("unknown collider id `{id}`: present in no supplied contact frame"),
+                path,
+            ));
+        }
+    }
+
+    let samples_in_interval = frames
+        .iter()
+        .filter(|frame| expectation.contains(frame.time_seconds))
+        .count() as u64;
+    let mut observations: Vec<ContactObservation> = Vec::new();
+    let mut samples_checked: u64 = 0;
+    let mut samples_absent: u64 = 0;
+    let mut samples_unsupported: u64 = 0;
+    let mut pair_queries: u64 = 0;
+    let mut budget_exhausted = false;
+
+    'frames: for frame in frames {
+        if !expectation.contains(frame.time_seconds) {
+            continue;
+        }
+        if let Some(ctx) = ctx
+            && ctx.charge(1).is_err()
+        {
+            budget_exhausted = true;
+            break;
+        }
+        let piece_a = frame.piece(&expectation.a);
+        let piece_b = frame.piece(&expectation.b);
+        let (Some(piece_a), Some(piece_b)) = (piece_a, piece_b) else {
+            samples_absent += 1;
+            observations.push(ContactObservation {
+                time_seconds: frame.time_seconds,
+                evidence: ContactEvidenceKind::AbsentSample,
+                state: None,
+                distance: None,
+                separation: None,
+                penetration: None,
+                excess: None,
+                normal: None,
+                point_a: None,
+                point_b: None,
+            });
+            continue;
+        };
+        let (Some(collider_a), Some(collider_b)) = (piece_a.collider(), piece_b.collider()) else {
+            samples_unsupported += 1;
+            observations.push(ContactObservation {
+                time_seconds: frame.time_seconds,
+                evidence: ContactEvidenceKind::Unsupported,
+                state: None,
+                distance: None,
+                separation: None,
+                penetration: None,
+                excess: None,
+                normal: None,
+                point_a: None,
+                point_b: None,
+            });
+            continue;
+        };
+        if pair_queries >= options.max_pair_queries {
+            budget_exhausted = true;
+            break 'frames;
+        }
+        pair_queries += 1;
+        samples_checked += 1;
+        let rep = pair_query(collider_a, collider_b);
+        let approximate = rep.state == PairState::Penetrating
+            && matches!(
+                (&collider_a.kind, &collider_b.kind),
+                (ColliderKind::Box { .. }, ColliderKind::Capsule { .. })
+                    | (ColliderKind::Capsule { .. }, ColliderKind::Box { .. })
+            );
+        observations.push(ContactObservation {
+            time_seconds: frame.time_seconds,
+            evidence: if approximate {
+                ContactEvidenceKind::ApproximateProxy
+            } else {
+                ContactEvidenceKind::ExactPairQuery
+            },
+            state: Some(rep.state),
+            distance: Some(rep.distance),
+            separation: Some(rep.separation()),
+            penetration: Some(rep.penetration_depth()),
+            excess: Some(Meter(rep.distance.0 - expectation.tolerance.0)),
+            normal: Some(rep.normal),
+            point_a: Some(rep.point_a),
+            point_b: Some(rep.point_b),
+        });
+    }
+
+    let mut first_failure: Option<ContactObservation> = None;
+    let mut worst_failure: Option<ContactObservation> = None;
+    for observation in &observations {
+        if !observation.is_failure() {
+            continue;
+        }
+        if first_failure.is_none() {
+            first_failure = Some(observation.clone());
+        }
+        let worse = match (&worst_failure, observation.excess) {
+            (None, _) => true,
+            (Some(worst), Some(excess)) => {
+                excess.0 > worst.excess.map_or(f32::MIN, |worst_excess| worst_excess.0)
+            }
+            (Some(_), None) => false,
+        };
+        if worse {
+            worst_failure = Some(observation.clone());
+        }
+    }
+
+    let complete = !budget_exhausted
+        && samples_in_interval > 0
+        && samples_checked == samples_in_interval
+        && samples_absent == 0
+        && samples_unsupported == 0;
+    let status = if !complete {
+        ContactCheckStatus::Incomplete
+    } else if first_failure.is_some() {
+        ContactCheckStatus::Failed
+    } else {
+        ContactCheckStatus::Passed
+    };
+    Ok(ContactIntervalReport {
+        expectation: expectation.clone(),
+        status,
+        coverage: ContactCheckCoverage {
+            clock: expectation.clock,
+            frames_supplied: frames.len() as u64,
+            samples_in_interval,
+            samples_checked,
+            samples_absent,
+            samples_unsupported,
+            pair_queries,
+            budget_exhausted,
+            complete,
+        },
+        observations,
+        first_failure,
+        worst_failure,
+        distance_unit: CONTACT_DISTANCE_UNIT,
+        time_unit: expectation.clock.time_unit(),
+        evidence_scope: CONTACT_EVIDENCE_SCOPE,
+    })
 }
