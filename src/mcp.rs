@@ -32,20 +32,33 @@
 //! an excess is consumed whole and rejected before dispatch with the
 //! structured `message_too_large` error (id `null`, framing recovers
 //! at the next line). Host-fixed documents are read bounded to
-//! [`MAX_DOCUMENT_BYTES`]. Each `tools/call` runs under a fresh
-//! shared operation budget ([`crate::operation`]) consulted by the
+//! [`MAX_DOCUMENT_BYTES`]. Each `tools/call` runs under a shared
+//! operation budget ([`crate::operation`]) consulted by the
 //! measuring tools at every frame boundary; cancellation arriving
 //! before dispatch is honored as before, while a cancellation that
 //! arrives mid-computation cannot interrupt this single-threaded
 //! ordered loop (declared limit, unchanged). `saiakera_discover`
 //! publishes these limits under `limits`.
+//!
+//! **Parent allowance (SAI-146).** A `tools/call` may carry an
+//! optional `operation_id` string in its JSON-RPC `params` (never
+//! in the tool arguments): calls sharing one identity draw on one
+//! parent allowance over calls, samples, variants, pixels, result
+//! bytes and time, however widely a recipe fans the intent out, so
+//! splitting work across calls cannot renew it. Calls without an
+//! identity keep the legacy fresh per-call budget. The allowance
+//! is local compute accounting only; it grants no publishing,
+//! GPU or provider-spending authority beyond this surface.
 
 use crate::cinematic_composition::{self, Catalog, Composition};
 use crate::creative_proposal::{self, Proposal};
 use crate::diagnose::{self, DiagnoseError};
 use crate::film::{self, Film, FilmError, FilmPatch, Placement};
 use crate::narrative_continuity::{self, Timeline};
-use crate::operation::{OperationContext, OperationError};
+use crate::operation::{
+    CancellationToken, OperationContext, OperationError, OperationRegistry, ResourceAllowance,
+    WorkUnits,
+};
 use crate::planner::{Brief, Patch};
 use crate::render;
 use crate::scene::{H, Layout, View, W};
@@ -242,6 +255,10 @@ pub struct Config {
     /// Host-fixed continuity timeline (`--timeline`).
     timeline: Option<PathBuf>,
     timeline_label: String,
+    /// Parent allowances keyed by operation identity (SAI-146):
+    /// calls carrying one `operation_id` share one budget for the
+    /// session; calls without one keep a legacy fresh budget.
+    parents: OperationRegistry,
 }
 
 /// Resolves a host document inside the root: relative and with canonical destination under the root; any escape is rejected at startup.
@@ -366,6 +383,7 @@ impl Config {
             composition_label,
             timeline: timeline_path,
             timeline_label,
+            parents: OperationRegistry::new(),
         };
         config.validate_startup()?;
         Ok(config)
@@ -920,6 +938,11 @@ impl Config {
                 None
             }
         };
+        if patch.is_some() {
+            // SAI-146: a proposed end is one variant opened from
+            // the parent intent.
+            ctx.charge_work(WorkUnits::variants(1))?;
+        }
         let opts = diagnose::Options {
             scene: self.scene_label.clone(),
             patch: None,
@@ -942,6 +965,10 @@ impl Config {
     /// CLI `repair`: computed proposal, never written.
     fn repair(&self, arguments: &Value, ctx: &OperationContext) -> Result<Value, DomainError> {
         let args: RepairArgs = args_of(arguments)?;
+        // SAI-146: the candidate set is the fan-out opened by this
+        // call; charge it against the parent allowance before the
+        // sweep starts expanding it.
+        ctx.charge_work(WorkUnits::variants(args.candidate_ends_cm.len() as u64))?;
         let film = self.load_film()?;
         let (effective, _) = self.effective_film(&film)?;
         if let Some(revision) = &args.base_revision
@@ -958,6 +985,7 @@ impl Config {
     /// CLI `check-film`: independent verification, writing nothing.
     fn check_film(&self, arguments: &Value, ctx: &OperationContext) -> Result<Value, DomainError> {
         let args: CheckFilmArgs = args_of(arguments)?;
+        ctx.charge_work(WorkUnits::variants(args.candidate_ends_cm.len() as u64))?;
         let patch: FilmPatch = serde_json::from_value(args.patch.clone()).map_err(|e| {
             DomainError::new(
                 film::INVALID_PATCH,
@@ -1095,7 +1123,11 @@ impl Config {
 
     /// Authorized frame: in scene, the CLI's `still` (with proposal validated as in `still`, even if it does not pass); in film, the
     /// selected assembly's frame, requiring its current revision.
-    fn read_frame(&self, arguments: &Value) -> Result<ToolOutcome, DomainError> {
+    fn read_frame(
+        &self,
+        arguments: &Value,
+        ctx: &OperationContext,
+    ) -> Result<ToolOutcome, DomainError> {
         let args: ReadFrameArgs = args_of(arguments)?;
         let surface = match args.surface.as_deref() {
             Some(value @ ("scene" | "film")) => value.to_string(),
@@ -1108,13 +1140,17 @@ impl Config {
             None => "scene".to_string(),
         };
         if surface == "scene" {
-            self.read_scene_frame(&args)
+            self.read_scene_frame(&args, ctx)
         } else {
-            self.read_film_frame(&args)
+            self.read_film_frame(&args, ctx)
         }
     }
 
-    fn read_scene_frame(&self, args: &ReadFrameArgs) -> Result<ToolOutcome, DomainError> {
+    fn read_scene_frame(
+        &self,
+        args: &ReadFrameArgs,
+        ctx: &OperationContext,
+    ) -> Result<ToolOutcome, DomainError> {
         let brief = self.load_scene()?;
         let frame = u16::try_from(args.frame).map_err(|_| {
             DomainError::new(
@@ -1162,12 +1198,21 @@ impl Config {
             }
             (None, None) => brief.camera_end_cm,
         };
+        // SAI-146: charge the image's sample and pixels before
+        // rendering it, so an exhausted parent allowance rejects
+        // the expansion instead of paying for it.
+        ctx.charge_work(WorkUnits {
+            samples: 1,
+            pixels: (W * H) as u64,
+            ..WorkUnits::default()
+        })?;
         let jpeg = render::jpeg(&brief.view(frame, end_cm)).map_err(|e| {
             DomainError::new(
                 INTERNAL_ERROR,
                 format!("No se pudo renderizar el fotograma: {e}"),
             )
         })?;
+        ctx.charge_work(WorkUnits::result_bytes(jpeg.len() as u64))?;
         Ok(image_outcome(
             jpeg,
             json!({
@@ -1181,7 +1226,11 @@ impl Config {
         ))
     }
 
-    fn read_film_frame(&self, args: &ReadFrameArgs) -> Result<ToolOutcome, DomainError> {
+    fn read_film_frame(
+        &self,
+        args: &ReadFrameArgs,
+        ctx: &OperationContext,
+    ) -> Result<ToolOutcome, DomainError> {
         if args.end_cm.is_some() {
             return Err(DomainError::invalid_arguments(
                 "end_cm solo aplica a surface scene; en film manda el montaje seleccionado",
@@ -1201,12 +1250,18 @@ impl Config {
             ));
         }
         let placement = effective.locate(args.frame)?;
+        ctx.charge_work(WorkUnits {
+            samples: 1,
+            pixels: (W * H) as u64,
+            ..WorkUnits::default()
+        })?;
         let jpeg = render::jpeg(&film_view(&effective, &placement)).map_err(|e| {
             DomainError::new(
                 INTERNAL_ERROR,
                 format!("No se pudo renderizar el fotograma: {e}"),
             )
         })?;
+        ctx.charge_work(WorkUnits::result_bytes(jpeg.len() as u64))?;
         Ok(image_outcome(
             jpeg,
             json!({
@@ -1432,6 +1487,11 @@ fn call_tool(
     arguments: &Value,
     ctx: &OperationContext,
 ) -> Result<ToolOutcome, DomainError> {
+    // SAI-146: every dispatched call charges one `calls` unit
+    // against the shared parent allowance (a no-op cap under the
+    // legacy per-call budget). Cancellation and the deadline are
+    // consulted here, before any tool runs.
+    ctx.charge_work(WorkUnits::call())?;
     let outcome = match name {
         "saiakera_discover" => ToolOutcome::text(config.discover(arguments)?),
         "saiakera_diagnose" => ToolOutcome::text(config.diagnose(arguments, ctx)?),
@@ -1440,7 +1500,7 @@ fn call_tool(
         "saiakera_check_film" => ToolOutcome::text(config.check_film(arguments, ctx)?),
         "saiakera_list_takes" => ToolOutcome::text(config.list_takes(arguments)?),
         "saiakera_open_take" => ToolOutcome::text(config.open_take(arguments)?),
-        "saiakera_read_frame" => config.read_frame(arguments)?,
+        "saiakera_read_frame" => config.read_frame(arguments, ctx)?,
         "saiakera_read_clock_range" => ToolOutcome::text(config.read_clock_range(arguments, ctx)?),
         "saiakera_cinematic_context" => {
             ToolOutcome::text(config.cinematic_context(arguments, ctx)?)
@@ -1626,6 +1686,39 @@ fn drain_buffered<R: Read>(
     }
 }
 
+/// Maximum length of a client-supplied operation identity.
+const MAX_OPERATION_IDENTITY_LEN: usize = 128;
+
+/// Operation context of one `tools/call` (SAI-146). Without an
+/// `operation_id` in `params`, the legacy fresh per-call budget.
+/// With one, the shared parent budget registered for that identity
+/// (created under the default parent allowance on first use) and
+/// a fresh per-attempt token: earlier calls under the identity
+/// have already spent from the same allowance, deadline included.
+fn parent_context(config: &Config, params: &Value) -> Result<OperationContext, DomainError> {
+    match params.get("operation_id") {
+        None => Ok(OperationContext::with_default_budget()),
+        Some(Value::String(identity))
+            if !identity.is_empty()
+                && identity.len() <= MAX_OPERATION_IDENTITY_LEN
+                && !identity
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control()) =>
+        {
+            let budget = config
+                .parents
+                .budget_for(identity, ResourceAllowance::parent_default())?;
+            Ok(OperationContext::with_shared_budget(
+                CancellationToken::new(),
+                budget,
+            ))
+        }
+        Some(_) => Err(DomainError::invalid_arguments(
+            "operation_id must be a non-empty string of at most 128 characters without whitespace",
+        )),
+    }
+}
+
 /// Processes an already read JSON-RPC message. Returns the response to write to stdout, or `None` for notifications, cancellations and requests
 /// cancelled before dispatch (which get no response nor trigger any computation).
 fn process_line(config: &Config, line: &str, cancelled: &mut HashSet<String>) -> Option<Value> {
@@ -1688,11 +1781,16 @@ fn process_line(config: &Config, line: &str, cancelled: &mut HashSet<String>) ->
                     "tools/call exige name y arguments como objeto",
                 ))
             } else {
-                // SAI-048: one fresh shared budget per call; the
-                // token starts uncancelled (a request cancelled
-                // before dispatch was already dropped above).
-                let ctx = OperationContext::with_default_budget();
-                call_tool(config, name, &arguments, &ctx).and_then(tool_result)
+                // SAI-048/SAI-146: the shared budget of this call —
+                // fresh unless params carry an operation identity,
+                // in which case earlier calls under it already
+                // spent from the same parent allowance. The token
+                // starts uncancelled (a request cancelled before
+                // dispatch was already dropped above).
+                match parent_context(config, &params) {
+                    Ok(ctx) => call_tool(config, name, &arguments, &ctx).and_then(tool_result),
+                    Err(error) => Err(error),
+                }
             }
         }
         "prompts/list" => Ok(json!({"prompts": []})),
@@ -1826,6 +1924,7 @@ mod tests {
             composition_label: String::new(),
             timeline: None,
             timeline_label: String::new(),
+            parents: OperationRegistry::new(),
         }
     }
 
@@ -1847,6 +1946,7 @@ mod tests {
             composition_label: "04-station-duel/solution.composition.json".to_string(),
             timeline: Some(root.join("06-narrative-continuity/solution.json")),
             timeline_label: "06-narrative-continuity/solution.json".to_string(),
+            parents: OperationRegistry::new(),
         }
     }
 
@@ -1910,6 +2010,63 @@ mod tests {
     fn call(id: i64, tool: &str, arguments: Value) -> Value {
         json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
                "params": {"name": tool, "arguments": arguments}})
+    }
+
+    fn call_with_identity(id: i64, tool: &str, arguments: Value, identity: &str) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+               "params": {"name": tool, "arguments": arguments,
+                          "operation_id": identity}})
+    }
+
+    /// SAI-146 AC1/AC4: calls sharing one operation identity draw
+    /// on one parent allowance — two frames fit the seeded pixels,
+    /// the third is rejected naming pixels before rendering —
+    /// while another identity and the legacy identity-less call
+    /// keep their own budgets.
+    #[test]
+    fn parent_identity_caps_pixels_across_calls_without_renewal() {
+        let store = temp_store("parent-pixels");
+        let config = test_config(store.clone());
+        config.parents.register(
+            "intent-pixels",
+            std::sync::Arc::new(crate::operation::OperationBudget::with_allowance(
+                ResourceAllowance {
+                    pixels: 2 * (W * H) as u64,
+                    ..ResourceAllowance::unlimited()
+                },
+            )),
+        );
+        let frame = || json!({"surface": "scene", "frame": 0});
+        let input = lines(&[
+            call_with_identity(1, "saiakera_read_frame", frame(), "intent-pixels"),
+            call_with_identity(2, "saiakera_read_frame", frame(), "intent-pixels"),
+            call_with_identity(3, "saiakera_read_frame", frame(), "intent-pixels"),
+            call_with_identity(4, "saiakera_read_frame", frame(), "intent-other"),
+            call(5, "saiakera_read_frame", frame()),
+        ]);
+        let responses = run_session(&config, &input);
+        assert!(by_id(&responses, 1).get("error").is_none(), "{responses:?}");
+        assert!(by_id(&responses, 2).get("error").is_none(), "{responses:?}");
+        let exhausted = by_id(&responses, 3);
+        assert_eq!(
+            exhausted["error"]["data"]["code"], "operation_budget_exceeded",
+            "{exhausted}"
+        );
+        assert!(
+            exhausted["error"]["data"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("pixels")),
+            "{exhausted}"
+        );
+        assert!(
+            by_id(&responses, 4).get("error").is_none(),
+            "another identity keeps its own allowance: {responses:?}"
+        );
+        assert!(
+            by_id(&responses, 5).get("error").is_none(),
+            "legacy identity-less calls keep the fresh budget: {responses:?}"
+        );
+        let _ = fs::remove_dir_all(&store);
     }
 
     #[test]

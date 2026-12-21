@@ -1100,7 +1100,11 @@ impl Brief {
     ) -> Result<Evaluation, String> {
         match self.check_with_ctx(p, cache, &OperationContext::unlimited()) {
             Ok(result) => result,
-            Err(OperationError { code, message }) => {
+            Err(OperationError {
+                code,
+                message,
+                resource: _,
+            }) => {
                 unreachable!("unlimited context never aborts: {code}: {message}")
             }
         }
