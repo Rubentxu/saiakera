@@ -405,6 +405,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         subcommands: &[],
     },
     CommandSpec {
+        name: "compare",
+        aliases: &[],
+        summary: "Compare camera yaw alternatives against director goals in one bounded request (JSON file or stdin with -)",
+        subcommands: &[],
+    },
+    CommandSpec {
         name: "package",
         aliases: &[],
         summary: "Create or validate a sealed Film package (guide, key images, hashes); Film evidence only, it does not check a modules rehearsal",

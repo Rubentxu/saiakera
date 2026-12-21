@@ -21,6 +21,8 @@ import { SaiakeraCancelledError, SaiakeraTransportError } from "./errors.js";
 export interface TransportRequest {
   /** Arguments after the binary name, already split. */
   args: string[];
+  /** Optional request document written to the child's stdin. */
+  stdin?: string;
   /** Caller cancellation; aborting kills the child and rejects. */
   signal?: AbortSignal;
 }
@@ -56,7 +58,7 @@ export class CliTransport implements Transport {
   }
 
   run(request: TransportRequest): Promise<TransportResponse> {
-    const { args, signal } = request;
+    const { args, stdin, signal } = request;
     if (signal?.aborted) {
       return Promise.reject(new SaiakeraCancelledError());
     }
@@ -65,8 +67,13 @@ export class CliTransport implements Transport {
       try {
         child = spawn(this.binaryPath, args, {
           shell: false,
-          stdio: ["ignore", "pipe", "pipe"],
+          stdio: ["pipe", "pipe", "pipe"],
         });
+        if (stdin !== undefined) {
+          child.stdin?.end(stdin, "utf8");
+        } else {
+          child.stdin?.end();
+        }
       } catch (error) {
         reject(
           new SaiakeraTransportError(

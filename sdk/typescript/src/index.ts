@@ -22,6 +22,7 @@
 
 export * from "./authoring.js";
 export * from "./batch.js";
+export * from "./compare.js";
 export * from "./orrery.js";
 export * from "./inspect.js";
 export * from "./brands.js";

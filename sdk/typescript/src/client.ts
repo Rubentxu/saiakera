@@ -13,6 +13,7 @@
 //   for the whole bounded range; rows are located by Rust, never
 //   measured or drawn per frame here)
 // - `measureModules()` -> `modules SCENE [--seed=N] [--frame=N]`
+// - `compare(film)`    -> `compare -` (plan wire on stdin, SAI-152)
 // - `submitJob(...)`   -> `job submit DIR ... [--run]` (SAI-159)
 // - `runJob(id)`       -> `job run DIR ID`
 // - `jobStatus(id)`    -> `job status DIR ID`
@@ -68,8 +69,15 @@ import {
 import { Seed, protectBigIntegers, seedFromField, seedFromWire, seedToWire } from "./seed.js";
 import type { Film as FilmDocument } from "./generated.js";
 import {
+  CompareOptionsInput,
+  CompareReportView,
+  parseCompareReport,
+  planCompare,
+} from "./compare.js";
+import {
   OrreryDirectIntent,
   OrreryPlan,
+  OrreryPlanBinder,
   OrreryRecipeBuilder,
   orreryRecipe,
   planOrreryDirect,
@@ -487,7 +495,7 @@ export class SaiakeraClient {
     descriptor?: DescribeCard,
   ): Promise<AuthoringPlan | OrreryPlan> {
     if ("scene" in intent) {
-      return planOrreryDirect(intent);
+      return planOrreryDirect(intent, this.#orreryBinder());
     }
     return planDirect(intent, descriptor as DescribeCard);
   }
@@ -515,7 +523,58 @@ export class SaiakeraClient {
         `unknown recipe "${name}"; permitted choices: orrery`,
       );
     }
-    return orreryRecipe(params);
+    return orreryRecipe(params, this.#orreryBinder());
+  }
+
+  /**
+   * Attach the `findBestTakes` facade to one fresh plan
+   * before it freezes (SAI-152 AC5/AC7): a non-enumerable
+   * method delegating once to `compare` with the plan
+   * profile, so plan data and deep equality are unchanged.
+   */
+  #orreryBinder(): OrreryPlanBinder {
+    const client = this;
+    return (plan: OrreryPlan): void => {
+      Object.defineProperty(plan, "findBestTakes", {
+        value: (limit: number): Promise<CompareReportView> => client.compare(plan, { limit }),
+        enumerable: false,
+        writable: false,
+        configurable: false,
+      });
+    };
+  }
+
+  /**
+   * Evaluate one intent-aware camera comparison over an
+   * installed orrery plan (SAI-152): the plan wire travels
+   * in exactly one transport run (`compare -` on stdin) and
+   * Rust returns the bounded report. Planning judges the
+   * limit, image, goal and axis policies locally first;
+   * engine refusals keep Rust's stable code. Review,
+   * no-match and incomplete are returned values.
+   */
+  async compare(
+    film: OrreryPlan,
+    options: CompareOptionsInput = {},
+    callOptions: CallOptions = {},
+  ): Promise<CompareReportView> {
+    const wire = planCompare(film, options);
+    const request = { args: ["compare", "-"], stdin: JSON.stringify(wire) };
+    const response = await this.#transport.run(
+      callOptions.signal === undefined ? request : { ...request, signal: callOptions.signal },
+    );
+    if (response.exitCode === 0) {
+      return parseCompareReport(parseJsonExact(response.stdout, "compare"));
+    }
+    const inputError = inputErrorFrom(response);
+    if (inputError !== undefined) {
+      throw inputError;
+    }
+    throw new SaiakeraTransportError(
+      `compare failed with exit ${response.exitCode} and no structured error: ${excerpt(
+        response.stderr || response.stdout,
+      )}`,
+    );
   }
 
   /**

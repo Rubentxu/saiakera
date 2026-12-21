@@ -25,12 +25,12 @@ declare module "node:buffer" {
 declare module "node:child_process" {
   export interface SpawnOptions {
     shell?: false;
-    stdio?: ["ignore", "pipe", "pipe"];
+    stdio?: ["pipe", "pipe", "pipe"];
   }
 
   export interface ChildProcess {
     readonly pid: number | undefined;
-    stdin: { end(): void } | null;
+    stdin: { end(data?: string, encoding?: string): void } | null;
     stdout: {
       on(event: "data", listener: (chunk: Uint8Array) => void): void;
     } | null;

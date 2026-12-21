@@ -24,6 +24,7 @@
 
 import { SaiakeraPlanError } from "./authoring.js";
 import { LocalFrame, frameNumber } from "./brands.js";
+import type { CompareReportView } from "./compare.js";
 import { Seed, seedToWire } from "./seed.js";
 
 /** One parameter declaration of the orrery descriptor. */
@@ -362,7 +363,23 @@ export interface OrreryPlan {
   readonly fps: number;
   /** Effective parameters in descriptor order, with provenance. */
   readonly parameters: readonly OrreryResolvedParam[];
+  /**
+   * The `findBestTakes` facade (SAI-152): delegates once to
+   * `sai.compare(plan, { limit })` with this plan's profile.
+   * Bound by client-created plans (`sai.direct`/`sai.recipe`)
+   * as a non-enumerable method, so the expanded plan data —
+   * and its deep equality across both forms — is unchanged.
+   */
+  readonly findBestTakes?: (limit: number) => Promise<CompareReportView>;
 }
+
+/**
+ * Binds client behaviour onto a freshly built plan before it
+ * is frozen (the client attaches `findBestTakes`). Internal
+ * wiring for `SaiakeraClient`; standalone planning exports
+ * leave plans unbound.
+ */
+export type OrreryPlanBinder = (plan: OrreryPlan) => void;
 
 interface OrreryState {
   seed: Seed;
@@ -481,7 +498,7 @@ function defaultState(seed: Seed): OrreryState {
   };
 }
 
-function buildPlan(state: OrreryState): OrreryPlan {
+function buildPlan(state: OrreryState, binder?: OrreryPlanBinder): OrreryPlan {
   const parameters: OrreryResolvedParam[] = ORRERY_DESCRIPTOR.parameters.map((param) => {
     if (param.name === "style") {
       const fromIntent = state.styleSourcePath !== "orrery.descriptor.parameters.style";
@@ -517,7 +534,7 @@ function buildPlan(state: OrreryState): OrreryPlan {
       },
     };
   });
-  return deepFreeze({
+  const plan: OrreryPlan = {
     kind: "orrery" as const,
     version: ORRERY_DESCRIPTOR.version,
     recipe: ORRERY_DESCRIPTOR.recipe,
@@ -532,7 +549,9 @@ function buildPlan(state: OrreryState): OrreryPlan {
     frames: ORRERY_DESCRIPTOR.frames,
     fps: ORRERY_DESCRIPTOR.fps,
     parameters,
-  });
+  };
+  binder?.(plan);
+  return deepFreeze(plan);
 }
 
 /**
@@ -544,17 +563,19 @@ function buildPlan(state: OrreryState): OrreryPlan {
  */
 export class OrreryRecipeBuilder {
   readonly #state: OrreryState;
+  readonly #binder?: OrreryPlanBinder;
 
-  constructor(state: OrreryState) {
+  constructor(state: OrreryState, binder?: OrreryPlanBinder) {
     this.#state = deepFreeze({
       ...state,
       overrides: { ...state.overrides },
       freeze: { ...state.freeze },
     });
+    this.#binder = binder;
   }
 
   #derive(patch: Partial<OrreryState>): OrreryRecipeBuilder {
-    return new OrreryRecipeBuilder({ ...this.#state, ...patch });
+    return new OrreryRecipeBuilder({ ...this.#state, ...patch }, this.#binder);
   }
 
   /** Declare the freeze segment in shot-local frames. */
@@ -591,7 +612,7 @@ export class OrreryRecipeBuilder {
 
   /** Freeze this builder state as the expanded orrery plan. */
   plan(): OrreryPlan {
-    return buildPlan(this.#state);
+    return buildPlan(this.#state, this.#binder);
   }
 }
 
@@ -600,8 +621,11 @@ export class OrreryRecipeBuilder {
  * `sai.recipe("orrery", { seed: 7n }).hold(...).camera(...)`.
  * Unknown recipe names fail here, offering the installed one.
  */
-export function orreryRecipe(params?: { readonly seed?: Seed }): OrreryRecipeBuilder {
-  return new OrreryRecipeBuilder(defaultState(params?.seed ?? 0n));
+export function orreryRecipe(
+  params?: { readonly seed?: Seed },
+  binder?: OrreryPlanBinder,
+): OrreryRecipeBuilder {
+  return new OrreryRecipeBuilder(defaultState(params?.seed ?? 0n), binder);
 }
 
 /**
@@ -609,13 +633,13 @@ export function orreryRecipe(params?: { readonly seed?: Seed }): OrreryRecipeBui
  * descriptor and the same builder state as the explicit form,
  * so both expanded plans are identical by construction.
  */
-export function planOrreryDirect(intent: OrreryDirectIntent): OrreryPlan {
+export function planOrreryDirect(intent: OrreryDirectIntent, binder?: OrreryPlanBinder): OrreryPlan {
   if (intent === null || typeof intent !== "object" || intent.scene !== "orrery") {
     throw new SaiakeraPlanError(
       `unknown scene "${String((intent as { scene?: unknown } | null)?.scene)}"; permitted choices: orrery`,
     );
   }
-  let builder = new OrreryRecipeBuilder(defaultState(intent.seed));
+  let builder = new OrreryRecipeBuilder(defaultState(intent.seed), binder);
   if (intent.style !== undefined) {
     builder = builder.material(intent.style);
   }

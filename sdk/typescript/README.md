@@ -191,6 +191,29 @@ precision (never rounded here), located per-item failures,
 aggregate totals and revision-bound detail handles.
 Runnable offline example: `node examples/batch.mjs`.
 
+### Camera comparison (`compare`, `findBestTakes`)
+
+Two camera alternatives that respect the director's intent
+are one compare (SAI-152, Orbe v2.1): `sai.compare(film,
+options)` carries the installed orrery plan once in a single
+transport run (`compare -`, plan wire on stdin) and Rust
+measures every yaw view over every output sample against
+shared resolved worlds — 17 views x 84 samples = 1,428 view
+checks over 48 world instants for the published sweep, with
+no image encoded. `film.findBestTakes(limit)` delegates
+once to `sai.compare` with the plan profile (declared
+goals, published yaw axis). Goals are `show-transit` (one
+interior occlusion band of 5-12 frames peaking at 10-18 %)
+and `clear-subject` (zero occlusion); ranking is absolute
+yaw, then signed yaw, then id, so input order and seed
+cannot change the picks. The report status is honest:
+`review` (one or two qualified picks), `no_match` (complete
+evaluation, zero eligible picks) or `incomplete` (coverage
+gaps, zero certified picks) — returned as values, while
+typed refusals (invalid limit, stale revision, exhausted
+budget) keep Rust's stable codes. Runnable example:
+`node examples/compare.mjs /path/to/saiakera`.
+
 ## Seeds
 
 Rust seeds are `u64`; a JavaScript number rounds everything

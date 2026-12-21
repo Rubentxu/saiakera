@@ -77,6 +77,11 @@
 //!   spatial continuity diagnostics over a timeline, with
 //!   intentional cuts kept distinct from conflicts and
 //!   undeclared state reported `unknown`, never verified.
+//! - [`compare`] (SAI-152): intent-aware camera comparison —
+//!   one request over discrete yaw candidates reusing shared
+//!   resolved worlds, director-goal policies judging retained
+//!   native measures, and an honest review/no-match/incomplete
+//!   status bound to the document revision.
 //! - [`creative_proposal`] (SAI-063): reversible,
 //!   revision-bound proposals over one declared document —
 //!   scoped diff preview (read-only) and acceptance behind the
@@ -162,6 +167,7 @@ pub mod cinematic_catalog;
 pub mod cinematic_composition;
 pub mod cinematic_context;
 pub mod cinematic_project;
+pub mod compare;
 pub mod creative_proposal;
 pub mod diagnose;
 pub mod discovery;

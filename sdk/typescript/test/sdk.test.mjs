@@ -1322,3 +1322,287 @@ test("batch: parseBatchReport types items and failures without rounding (AC3/AC4
   assert.equal(report.totals.failed, 1);
   assert.throws(() => sdk.parseBatchReport({ schema: "nope" }), /not "saiakera\.procedural-batch\.v1"/);
 });
+
+// SAI-152: intent-aware camera comparison. Planning is pure
+// (zero host calls); evaluation is exactly one transport run
+// carrying the plan wire on stdin; `film.findBestTakes(n)`
+// delegates once to `sai.compare` with the plan profile.
+function cannedFact(id, yawDeg, overrides = {}) {
+  return {
+    status: "evaluated",
+    id,
+    yaw_deg: yawDeg,
+    frames: [
+      { montage: 0, world: 0, isolated_px: 6648, visible_px: 6648, occluded_px: 0, clipped: false },
+      { montage: 19, world: 19, isolated_px: 6648, visible_px: 5580, occluded_px: 1068, clipped: false },
+    ],
+    bands: [],
+    worst_frame: 19,
+    worst_fraction: 0,
+    occluded_frames: 0,
+    measured_frames: 84,
+    clipped_frames: [],
+    occluders: {},
+    satisfied_goals: [],
+    eligible: true,
+    ...overrides,
+  };
+}
+
+function cannedCompareReport(overrides = {}) {
+  return {
+    schema: "saiakera.camera-compare.v1",
+    status: "review",
+    revision: "rev-152".padEnd(64, "0").slice(0, 64),
+    subject: "sol",
+    seed: 7,
+    goals: ["show-transit", "clear-subject"],
+    limit: 2,
+    claim: "best_among_evaluated_candidates_only",
+    picks: [
+      {
+        id: "yaw+0",
+        yaw_deg: 0,
+        goals: ["show-transit"],
+        reasons: ["satisfies:show-transit", "rank:absolute_yaw_then_signed_yaw_then_id", "original_take"],
+        worst_fraction: 1068 / 6648,
+        worst_frame: 19,
+        ref: "sai-compare-detail/v1:yaw+0:rev",
+      },
+      {
+        id: "yaw+135",
+        yaw_deg: 135,
+        goals: ["clear-subject"],
+        reasons: ["satisfies:clear-subject", "rank:absolute_yaw_then_signed_yaw_then_id"],
+        worst_fraction: 0,
+        worst_frame: 0,
+        ref: "sai-compare-detail/v1:yaw+135:rev",
+      },
+    ],
+    deferred_goals: [],
+    candidates: {
+      "yaw+0": cannedFact("yaw+0", 0, {
+        bands: [{ start: 13, len: 11, peak_fraction: 1068 / 6648, peak_frame: 19 }],
+        worst_fraction: 1068 / 6648,
+        occluded_frames: 11,
+        occluders: { jade: 1068 },
+        satisfied_goals: ["show-transit"],
+      }),
+      "yaw+135": cannedFact("yaw+135", 135, {
+        worst_fraction: 0,
+        satisfied_goals: ["clear-subject"],
+      }),
+    },
+    rejected: [],
+    gaps: [],
+    totals: {
+      candidates_requested: 17,
+      candidates_evaluated: 17,
+      candidates_failed: 0,
+      frames_per_candidate: 84,
+      view_checks: 1428,
+      world_instants_resolved: 48,
+      preparations: 1,
+    },
+    ...overrides,
+  };
+}
+
+test("compare: planCompare is pure and carries the plan once (AC1/AC7)", async () => {
+  const runs = [];
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request);
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  });
+  const film = await client.direct({ scene: "orrery", seed: 7n });
+  const wire = sdk.planCompare(film);
+  assert.equal(runs.length, 0, "planning a compare starts zero host calls");
+  assert.deepEqual(wire.goals, ["show-transit", "clear-subject"]);
+  assert.equal(wire.limit, 2);
+  assert.equal(wire.images, 0);
+  assert.equal(wire.orrery_plan.seed, "7");
+  assert.equal(wire.orrery_plan.subject, "sol");
+  assert.equal(wire.orrery_plan.parameters.length, 24);
+  assert.ok(
+    wire.orrery_plan.parameters.every((param) => !("provenance" in param)),
+    "wire parameters carry no provenance",
+  );
+  const ids = sdk.expandYawAxis(wire.yaw_axis);
+  assert.equal(ids.length, 17, "12 coarse + 5 refinement views");
+  assert.equal(ids[0], "yaw-150");
+  assert.equal(ids[5], "yaw+0");
+  assert.equal(ids[14], "yaw+135");
+  assert.equal(ids[16], "yaw+145");
+});
+
+test("compare: limit, image, goal and axis policies fail at planning, before work (AC5)", async () => {
+  const runs = [];
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request);
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  });
+  const film = await client.direct({ scene: "orrery", seed: 7n });
+  assert.throws(() => sdk.planCompare(film, { limit: 0 }), /invalid_limit/);
+  assert.throws(() => sdk.planCompare(film, { limit: 3 }), /invalid_limit/);
+  assert.throws(() => sdk.planCompare(film, { images: 1 }), /images_not_supported/);
+  assert.throws(() => sdk.planCompare(film, { goals: ["fly-away"] }), /invalid_goals/);
+  assert.throws(
+    () => sdk.planCompare(film, { goals: ["clear-subject", "clear-subject"] }),
+    /invalid_goals/,
+  );
+  assert.throws(
+    () => sdk.planCompare(film, { yawAxis: { first_deg: 0, last_deg: 90, step_deg: 0 } }),
+    /invalid_yaw_axis/,
+  );
+  await assert.rejects(client.compare(film, { limit: 0 }), /invalid_limit/);
+  assert.equal(runs.length, 0, "out-of-policy limits never reach the host");
+});
+
+test("compare: one transport run carries the wire and types the picks (AC1/AC3)", async () => {
+  const runs = [];
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request);
+        return { exitCode: 0, stdout: JSON.stringify(cannedCompareReport()), stderr: "" };
+      },
+    },
+  });
+  const film = await client.direct({ scene: "orrery", seed: 7n });
+  const report = await client.compare(film);
+  assert.equal(runs.length, 1, "one domain call is one transport run");
+  assert.deepEqual(runs[0].args, ["compare", "-"]);
+  const wire = JSON.parse(runs[0].stdin);
+  assert.equal(wire.orrery_plan.recipe, "orrery");
+  assert.equal(wire.yaw_axis.first_deg, -150);
+  assert.equal(wire.yaw_axis.refine.step_deg, 5);
+  assert.equal(report.status, "review");
+  assert.equal(report.seed, 7n, "the exact seed survives the parse");
+  assert.equal(report.picks[0].id, "yaw+0");
+  assert.deepEqual(report.picks[0].goals, ["show-transit"]);
+  assert.equal(report.picks[0].worstFrame, 19);
+  assert.equal(report.picks[0].worstFraction, 1068 / 6648, "full precision, unrounded");
+  assert.equal(report.picks[1].id, "yaw+135");
+  assert.equal(report.totals.viewChecks, 1428);
+  assert.equal(report.totals.worldInstantsResolved, 48);
+  assert.equal(report.candidates["yaw+0"].status, "evaluated");
+  assert.equal(report.candidates["yaw+0"].fact.bands[0].peakFrame, 19);
+});
+
+test("compare: findBestTakes delegates once and matches the explicit call (AC5/AC7)", async () => {
+  const runs = [];
+  const transport = {
+    async run(request) {
+      runs.push(request);
+      const wire = JSON.parse(request.stdin);
+      const report = cannedCompareReport({
+        limit: wire.limit,
+        picks: wire.limit === 1 ? cannedCompareReport().picks.slice(0, 1) : cannedCompareReport().picks,
+        deferred_goals: wire.limit === 1 ? ["clear-subject"] : [],
+      });
+      return { exitCode: 0, stdout: JSON.stringify(report), stderr: "" };
+    },
+  };
+  const client = createSaiakeraClient({ transport });
+  const film = await client.direct({ scene: "orrery", seed: 7n });
+  assert.equal(typeof film.findBestTakes, "function", "the facade rides on the plan");
+  assert.ok(!Object.keys(film).includes("findBestTakes"), "plan data stays enumerable-clean");
+
+  const viaFacade = await film.findBestTakes(2);
+  assert.equal(runs.length, 1, "the facade delegates exactly once");
+  const explicit = await client.compare(film, { limit: 2 });
+  assert.equal(runs.length, 2);
+  assert.deepEqual(viaFacade, explicit);
+
+  const one = await film.findBestTakes(1);
+  assert.equal(one.picks.length, 1);
+  assert.deepEqual(one.deferredGoals, ["clear-subject"], "limit one discloses the deferred goal");
+  const explicitOne = await client.compare(film, { limit: 1 });
+  assert.deepEqual(one, explicitOne);
+
+  const before = runs.length;
+  await assert.rejects(film.findBestTakes(0), /invalid_limit/);
+  assert.equal(runs.length, before, "limit zero is refused before work");
+});
+
+test("compare: typed engine errors stay distinct; incomplete parses as a value (AC6)", async () => {
+  const runs = [];
+  const failing = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request);
+        return {
+          exitCode: 1,
+          stdout: "",
+          stderr: JSON.stringify({
+            error: { code: "stale_revision", message: "moved on", path: "expected_revision" },
+          }),
+        };
+      },
+    },
+  });
+  const film = await failing.direct({ scene: "orrery", seed: 7n });
+  await assert.rejects(failing.compare(film), (error) => {
+    assert.ok(error instanceof SaiakeraInputError);
+    assert.equal(error.code, "stale_revision");
+    return true;
+  });
+  assert.equal(runs.length, 1);
+
+  const incomplete = sdk.parseCompareReport(
+    cannedCompareReport({
+      status: "incomplete",
+      picks: [],
+      deferred_goals: ["show-transit", "clear-subject"],
+      gaps: [
+        {
+          code: "subject_not_measured",
+          candidate_id: "yaw+0",
+          frames: [0, 1],
+          message: "no subject pixel",
+          next_step: "re-run framed",
+        },
+      ],
+    }),
+  );
+  assert.equal(incomplete.status, "incomplete");
+  assert.equal(incomplete.picks.length, 0, "incomplete certifies zero picks");
+  assert.equal(incomplete.gaps[0].code, "subject_not_measured");
+
+  const noMatch = sdk.parseCompareReport(
+    cannedCompareReport({ status: "no_match", picks: [] }),
+  );
+  assert.equal(noMatch.status, "no_match", "complete with zero picks is a value");
+  assert.throws(() => sdk.parseCompareReport({ schema: "nope" }), /not "saiakera\.camera-compare\.v1"/);
+});
+
+test("real binary: compare over stdin returns the reference picks (AC1/AC2)", async (t) => {
+  if (!BINARY) {
+    t.skip("no saiakera binary resolvable (set SAIKERA_BIN)");
+    return;
+  }
+  const client = createSaiakeraClient({ binaryPath: BINARY });
+  const film = await client.direct({ scene: "orrery", seed: 7n });
+  const report = await client.compare(film, {
+    yawAxis: { first_deg: 0, last_deg: 135, step_deg: 135 },
+    limit: 2,
+  });
+  assert.equal(report.status, "review");
+  assert.equal(report.totals.viewChecks, 168);
+  assert.equal(report.totals.worldInstantsResolved, 48);
+  assert.equal(report.picks[0].id, "yaw+0");
+  assert.equal(report.picks[0].worstFrame, 19);
+  assert.equal(report.picks[1].id, "yaw+135");
+  const zero = report.candidates["yaw+0"].fact;
+  assert.equal(zero.occludedFrames, 11);
+  assert.equal(zero.frames[19].isolatedPx, 6648);
+  assert.equal(zero.frames[19].occludedPx, 1068);
+});
