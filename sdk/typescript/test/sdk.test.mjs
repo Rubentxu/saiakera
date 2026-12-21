@@ -657,6 +657,59 @@ test("film().scene() compiles to the same root, preserves source, fails coherent
   assert.equal(runs.length, 0, "authoring failures never reach the host");
 });
 
+// SAI-170: named look on the film builder. `.look("wet-night")`
+// is an immutable named edit alongside the existing dusk case:
+// it returns a new builder, preserves the source and the
+// prepared scenes, and plans pure-locally (zero host calls).
+// Unknown looks fail before evaluation, listing the permitted
+// choices; Rust resolves the shared descriptor at submission.
+test("film().look() carries an immutable named look, preserves source (SAI-170)", async () => {
+  const runs = [];
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request.args);
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  });
+  const base = client.film({ filmId: filmId("station-look") }).scene({
+    shotId: shotId("A"),
+    start: montageFrame(0),
+    end: montageFrame(36),
+    worldOrigin: worldFrame(0),
+    cameraEndCm: 0,
+  });
+  const wet = base.look("wet-night");
+  assert.equal(base.lookName, null, "source builder preserved without a look");
+  assert.equal(wet.lookName, "wet-night");
+  assert.equal(wet.scenes.length, 1, "prepared scenes carried unchanged");
+  assert.deepEqual(sdk.LOOK_NAMES, ["dusk", "wet-night"]);
+
+  const plan = wet.plan();
+  assert.equal(plan.root.look, "wet-night");
+  assert.equal(plan.args["look"], "wet-night");
+  assert.deepEqual(plan.provenance["look"], { source: "intent" });
+  assert.ok(Object.isFrozen(plan.root));
+  assert.equal(runs.length, 0, "look planning is pure local composition");
+
+  // The default builder plans no look at all.
+  assert.equal(base.plan().root.look, undefined);
+  assert.equal("look" in base.plan().args, false);
+
+  // Unknown look names fail before evaluation, with the
+  // permitted choices offered at the source.
+  assert.throws(
+    () => base.look("neon"),
+    (error) => {
+      assert.ok(error instanceof SaiakeraPlanError);
+      assert.match(error.message, /unknown look "neon"; permitted choices: dusk, wet-night/);
+      return true;
+    },
+  );
+  assert.equal(runs.length, 0, "look failures never reach the host");
+});
+
 test("submitPlan runs clock-range through Rust and compiles film plans (AC7/AC8)", async () => {
   const runs = [];
   const transport = {

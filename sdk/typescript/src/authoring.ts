@@ -113,7 +113,23 @@ export interface FilmRoot {
   kind: "film";
   film: FilmIntent;
   scenes: readonly SceneIntent[];
+  /** Named look carried by `.look(...)` (SAI-170), when set. */
+  look?: string;
 }
+
+/**
+ * Named looks the SDK can plan (SAI-170): the same registry
+ * the Rust `saiakera::look` descriptors resolve (`dusk` is
+ * the pre-existing dry case; `wet-night` is the wet surface
+ * style). A look name is authoring metadata on the plan —
+ * Rust resolves materials and lighting from the shared
+ * descriptor at submission; naming a wet surface style
+ * never claims a rain simulation or a measured reflection.
+ */
+export const LOOK_NAMES = ["dusk", "wet-night"] as const;
+
+/** One permitted named look. */
+export type LookName = (typeof LOOK_NAMES)[number];
 
 /** The one typed root both authoring forms compile against. */
 export type PlanRoot = DirectRoot | FilmRoot;
@@ -290,17 +306,25 @@ export class FilmBuilder {
   readonly #scenes: readonly SceneIntent[];
   readonly #recipeVersion: string;
   readonly #descriptorCacheKey: string | null;
+  readonly #look: string | null;
 
   constructor(
     film: FilmIntent,
     scenes: readonly SceneIntent[] = [],
     recipeVersion = "unbound",
     descriptorCacheKey: string | null = null,
+    look: string | null = null,
   ) {
     this.#film = deepFreeze({ ...film });
     this.#scenes = deepFreeze([...scenes]);
     this.#recipeVersion = recipeVersion;
     this.#descriptorCacheKey = descriptorCacheKey;
+    this.#look = look;
+  }
+
+  /** Named look carried by this builder, or `null` when unset. */
+  get lookName(): string | null {
+    return this.#look;
   }
 
   /** The film intent this builder carries. */
@@ -321,6 +345,31 @@ export class FilmBuilder {
       [...this.#scenes, validated],
       this.#recipeVersion,
       this.#descriptorCacheKey,
+      this.#look,
+    );
+  }
+
+  /**
+   * A new builder carrying the named look (SAI-170); this
+   * builder is preserved untouched. The look applies to the
+   * already prepared scenes without moving them: Rust
+   * resolves material and lighting defaults from the shared
+   * descriptor when the plan is submitted. Unknown names
+   * fail here, before any evaluation, listing the permitted
+   * choices.
+   */
+  look(name: string): FilmBuilder {
+    if (!(LOOK_NAMES as readonly string[]).includes(name)) {
+      throw new SaiakeraPlanError(
+        `unknown look "${name}"; permitted choices: ${LOOK_NAMES.join(", ")}`,
+      );
+    }
+    return new FilmBuilder(
+      this.#film,
+      [...this.#scenes],
+      this.#recipeVersion,
+      this.#descriptorCacheKey,
+      name,
     );
   }
 
@@ -335,6 +384,7 @@ export class FilmBuilder {
       kind: "film",
       film: { ...this.#film },
       scenes: [...this.#scenes],
+      ...(this.#look !== null ? { look: this.#look } : {}),
     });
     const args: Record<string, unknown> = {
       filmId: this.#film.filmId,
@@ -348,12 +398,14 @@ export class FilmBuilder {
     };
     if (this.#film.subject !== undefined) args["subject"] = this.#film.subject;
     if (this.#film.fps !== undefined) args["fps"] = this.#film.fps;
+    if (this.#look !== null) args["look"] = this.#look;
     const provenance: Record<string, ArgProvenance> = {
       filmId: { source: "intent" },
       scenes: { source: "intent" },
     };
     if (this.#film.subject !== undefined) provenance["subject"] = { source: "intent" };
     if (this.#film.fps !== undefined) provenance["fps"] = { source: "intent" };
+    if (this.#look !== null) provenance["look"] = { source: "intent" };
     const plan: AuthoringPlan = {
       root,
       operation: "film",

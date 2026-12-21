@@ -126,6 +126,16 @@ const reading = await sai.submitPlan(plan); // one Rust call
   vs interval, duplicate shots, empty intervals and misspelled
   scene fields fail locally; mixed clocks fail at compile time
   through the branded frame types.
+- `.look(name)` (SAI-170) derives a builder carrying a named
+  look — `dusk` (the existing dry case) or `wet-night` (the
+  wet surface style) — without touching the prepared scenes:
+  the plan records the look with intent provenance, and Rust
+  resolves material and lighting defaults from the shared
+  `saiakera::look` descriptor at submission. Unknown names
+  fail planning listing the permitted choices. A wet surface
+  style is not a rain simulation and carries no measured
+  reflections; the Rust resolution reports both as
+  unsupported explicitly.
 - `submitPlan(plan)` runs clock-range/rehearsal plans through
   the existing typed calls (Rust validates authoritatively);
   film plans compile to documents that Rust validates when

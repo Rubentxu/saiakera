@@ -1,0 +1,8 @@
+{
+  "id": "wet-steel",
+  "base_color_srgb": [0.22, 0.25, 0.29, 1.0],
+  "roughness": 0.22,
+  "metallic": 0.85,
+  "emissive_srgb": [0.0, 0.0, 0.0],
+  "emissive_intensity": 0.0
+}

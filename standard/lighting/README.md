@@ -9,6 +9,7 @@ profile; the file stem is the catalog id and must equal the
 |---|---|
 | `neutral` | White key light (10 000 lx) with shadows, neutral ambient, no fog, no sweep, no waves |
 | `industrial-night` | Warm key light (2 600 lx) with shadows, cool ambient, exponential fog, key-light sweep and procedural waves |
+| `wet-night` | Dim blue key light (350 lx) with shadows, dark ambient, dense fog (0.055/m), no sweep and a calm wave surface (SAI-170). A wet *surface* style shared with the portable descriptor in `src/look.rs`: it is not a rain simulation and carries no measured reflections. |
 
 | Field | Meaning | Bounds |
 |---|---|---|

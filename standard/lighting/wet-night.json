@@ -1,0 +1,30 @@
+{
+  "id": "wet-night",
+  "key_light": {
+    "color_srgb": [0.55, 0.65, 0.9],
+    "illuminance_lux": 350.0,
+    "azimuth_deg": -120.0,
+    "elevation_deg": 55.0,
+    "shadows": true
+  },
+  "ambient": {
+    "color_srgb": [0.16, 0.22, 0.38],
+    "brightness": 6.0
+  },
+  "fog": {
+    "color_srgb": [0.04, 0.055, 0.09],
+    "density_per_m": 0.055
+  },
+  "sweep": {
+    "enabled": false,
+    "period_s": 24.0,
+    "amplitude_deg": 0.0
+  },
+  "waves": {
+    "enabled": true,
+    "amplitude_m": 0.03,
+    "wavelength_m": 2.0,
+    "speed_mps": 0.5,
+    "level_m": 0.03
+  }
+}

@@ -18,6 +18,13 @@ pub enum AppearanceView {
     Neutral,
     /// Blue night with amber beacons over fog and simplified water.
     BlueNight,
+    /// Wet night (SAI-170): the named `wet-night` look of
+    /// [`crate::look`] through the portable consumer — darker
+    /// blue grade, reinforced amber lamps, seeded grain, fog
+    /// and the simplified water sheet. It is a wet *surface
+    /// style*: it simulates neither rain nor measured
+    /// reflections.
+    WetNight,
 }
 
 impl AppearanceView {
@@ -26,6 +33,7 @@ impl AppearanceView {
         match self {
             AppearanceView::Neutral => "neutra",
             AppearanceView::BlueNight => "noche-azul",
+            AppearanceView::WetNight => "wet-night",
         }
     }
 }
@@ -81,6 +89,33 @@ impl Appearance {
         }
     }
 
+    /// Wet night (SAI-170): the portable form of the `wet-night`
+    /// look descriptor ([`crate::look`]). The default fog below
+    /// is the descriptor's portable default (`0.55`, dimensionless
+    /// 0..=1 of this module); callers resolving a bounded request
+    /// pass the effective fog the resolution reported. Water goes
+    /// simplified, as in the blue-night view.
+    #[allow(dead_code)]
+    pub fn wet_night(seed: u64, instant: f32, fog: f32) -> Self {
+        Self {
+            view: AppearanceView::WetNight,
+            seed,
+            instant,
+            fog,
+            amber: DEFAULT_AMBER,
+            simple_water: true,
+        }
+    }
+
+    /// Whether this view carries the seeded grain (blue night
+    /// and wet night share the seeded grain path).
+    pub fn seeded_grain(&self) -> bool {
+        matches!(
+            self.view,
+            AppearanceView::BlueNight | AppearanceView::WetNight
+        )
+    }
+
     /// Rejects out-of-domain values, with the cause in the message.
     pub fn validate(&self) -> Result<(), String> {
         if !self.fog.is_finite() || !(0.0..=1.0).contains(&self.fog) {
@@ -131,6 +166,10 @@ fn fog_color(ap: &Appearance) -> C {
     match ap.view {
         AppearanceView::Neutral => vec3(168., 178., 188.),
         AppearanceView::BlueNight => vec3(18., 28., 52.),
+        // Wet night fog is darker and greyer than blue night's:
+        // the descriptor's fog colour (sRGB 0.04, 0.055, 0.09)
+        // scaled to this module's RGB 0..=255 domain.
+        AppearanceView::WetNight => vec3(10., 14., 23.),
     }
 }
 
@@ -156,6 +195,16 @@ pub fn grade(c: C, t: f32, ap: &Appearance) -> C {
         let calido = sat((c.x - c.z - 24.0) / 128.0) * sat(c.x / 180.0);
         out = out * vec3(0.30, 0.40, 0.72) + vec3(3., 5., 12.);
         out = out.lerp(ap.amber_vec() * sat(c.x / 255.0), 0.35 * calido);
+    }
+    if ap.view == AppearanceView::WetNight {
+        // Wet night (SAI-170): darker and more desaturated than
+        // blue night — wet surfaces at night read near-black
+        // with the lamp row (warm accents) reinforced. This is
+        // a colour grade over already measured pixels: no rain
+        // is simulated and no reflection is measured.
+        let calido = sat((c.x - c.z - 24.0) / 128.0) * sat(c.x / 180.0);
+        out = out * vec3(0.16, 0.22, 0.42) + vec3(2., 3., 7.);
+        out = out.lerp(ap.amber_vec() * sat(c.x / 255.0), 0.55 * calido);
     }
     if ap.fog > 0.0 {
         out = out.lerp(fog_color(ap), fog_factor(ap.fog, t));
@@ -461,7 +510,7 @@ pub fn rgb_with(v: &View, ap: &Appearance) -> Vec<u8> {
             let c = grade(c0, t, ap);
             let vx = x as f32 / W as f32 - 0.5;
             let vy = y as f32 / H as f32 - 0.5;
-            let grano = if ap.view == AppearanceView::BlueNight {
+            let grano = if ap.seeded_grain() {
                 let seed = ap.seed ^ ap.instant.to_bits() as u64;
                 (hashf(seed, x as i64, y as i64) - 0.5) * 6.
             } else {

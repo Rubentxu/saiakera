@@ -1,0 +1,8 @@
+{
+  "id": "wet-concrete",
+  "base_color_srgb": [0.16, 0.17, 0.18, 1.0],
+  "roughness": 0.28,
+  "metallic": 0.0,
+  "emissive_srgb": [0.0, 0.0, 0.0],
+  "emissive_intensity": 0.0
+}

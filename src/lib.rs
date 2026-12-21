@@ -177,6 +177,7 @@ pub mod geometry;
 pub mod guide;
 pub mod jobs;
 pub mod lab;
+pub mod look;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod modules;

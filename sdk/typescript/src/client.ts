@@ -608,6 +608,7 @@ export class SaiakeraClient {
         [...plan.root.scenes],
         plan.recipeVersion,
         plan.descriptorCacheKey,
+        plan.root.look ?? null,
       );
       return builder.toFilmDocument();
     }

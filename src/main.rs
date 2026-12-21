@@ -954,10 +954,12 @@ fn split_blind(args: &[String]) -> Result<BlindFlags, Box<dyn Error>> {
                 flags.view = Some(match valor.as_str() {
                     "neutra" => render::AppearanceView::Neutral,
                     "noche-azul" => render::AppearanceView::BlueNight,
+                    "wet-night" => render::AppearanceView::WetNight,
                     _ => {
-                        return Err(
-                            format!("--vista debe ser neutra o noche-azul, no `{valor}`").into(),
-                        );
+                        return Err(format!(
+                            "--vista debe ser neutra, noche-azul o wet-night, no `{valor}`"
+                        )
+                        .into());
                     }
                 });
             }
@@ -1019,6 +1021,9 @@ fn blind_provenance(flags: &BlindFlags) -> modules::blind::Provenance {
 fn blind_appearance(flags: &BlindFlags) -> Result<render::Appearance, Box<dyn Error>> {
     let apariencia = match flags.view {
         Some(render::AppearanceView::BlueNight) => render::Appearance::night(0, 0.0, 0.35),
+        // Wet night (SAI-170): the descriptor's portable form
+        // at the blind defaults (seed 0, instant 0, fog 0.55).
+        Some(render::AppearanceView::WetNight) => render::Appearance::wet_night(0, 0.0, 0.55),
         _ => render::Appearance::no_effects(),
     };
     apariencia.validate()?;

@@ -3553,6 +3553,14 @@ fn shade(r: &Resolved, d: Vec3, normal: Vec3, ap: &Appearance) -> Vec3 {
         let mitad = (luz - d).normalize();
         color += Vec3::splat(120.) * normal.dot(mitad).max(0.0).powi(24);
     }
+    if ap.view == AppearanceView::WetNight && r.form == Form::Box {
+        // Wet gloss (SAI-170): the portable substitution for
+        // the descriptor's low roughness — a tight highlight
+        // on dry-shaded boxes, disclosed in the look
+        // resolution. It measures no reflection.
+        let mitad = (luz - d).normalize();
+        color += Vec3::splat(90.) * normal.dot(mitad).max(0.0).powi(24);
+    }
     color
 }
 
@@ -3781,11 +3789,16 @@ pub struct Options {
 
 /// Parses the arguments of the `modules` command.
 ///
-/// `SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view neutral|blue-night]`
-/// `[--fog 0..1] [--amber R,G,B] [--seed N] [--instant S]`
-/// `[--simple-water] [--legibility] [--frame N] [--rehearsal DEST.mp4]`. Legacy Spanish flags remain as aliases (see CLI). Without appearance options the view is
+/// `SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view neutral|blue-night|wet-night]`
+/// `[--look dusk|wet-night] [--fog 0..1] [--amber R,G,B] [--seed N]`
+/// `[--instant S] [--simple-water] [--legibility] [--frame N]`
+/// `[--rehearsal DEST.mp4]`. Legacy Spanish flags remain as aliases (see CLI). Without appearance options the view is
 /// the usual neutral no-effects one. Night view preposes fog 0.35 and
-/// simplified water unless others are explicitly requested. `--frame`
+/// simplified water unless others are explicitly requested. `--look`
+/// (SAI-170) applies a named look descriptor from `crate::look`:
+/// `wet-night` preposes its portable form (fog 0.55, simplified
+/// water) and `dusk` the neutral no-effects grade; an explicit
+/// `--fog` still wins over either default. `--frame`
 /// (SAI-012) samples trajectories at that world-clock frame
 /// and is not combined with `--move`, which displaces the static pose
 /// of a free instance and refuses rig-owned ones (SAI-139). `--rehearsal`
@@ -3798,6 +3811,7 @@ pub fn parse(args: &[String]) -> Result<Options, SceneError> {
     let mut move_id: Option<String> = None;
     let mut move_delta = [0.0; 3];
     let mut appearance = Appearance::no_effects();
+    let mut look_name: Option<String> = None;
     let mut explicit_fog = false;
     let mut explicit_water = false;
     let mut legibility = false;
@@ -3843,13 +3857,19 @@ pub fn parse(args: &[String]) -> Result<Options, SceneError> {
             appearance.view = match value.as_str() {
                 "neutra" | "neutral" => AppearanceView::Neutral,
                 "noche-azul" | "noche_azul" | "noche" | "blue-night" => AppearanceView::BlueNight,
+                "wet-night" => AppearanceView::WetNight,
                 other => {
                     return Err(SceneError::without_path(
                         INVALID_ARGUMENT,
-                        format!("The view {other} does not exist: use neutra or noche-azul"),
+                        format!(
+                            "The view {other} does not exist: use neutra, noche-azul or wet-night"
+                        ),
                     ));
                 }
             };
+        } else if arg == "--look" || arg.starts_with("--look=") {
+            let inline = arg.strip_prefix("--look=");
+            look_name = Some(value_of!("--look", inline));
         } else if arg == "--niebla"
             || arg == "--fog"
             || arg.starts_with("--niebla=")
@@ -3944,9 +3964,44 @@ pub fn parse(args: &[String]) -> Result<Options, SceneError> {
             ));
         }
     }
+    if let Some(name) = &look_name {
+        // Named look (SAI-170): the descriptor's portable
+        // defaults. Explicit --fog/--simple-water still win.
+        match name.as_str() {
+            "wet-night" => {
+                appearance.view = AppearanceView::WetNight;
+                if !explicit_fog {
+                    appearance.fog = 0.55;
+                }
+                if !explicit_water {
+                    appearance.simple_water = true;
+                }
+            }
+            "dusk" => {
+                appearance.view = AppearanceView::Neutral;
+                if !explicit_fog {
+                    appearance.fog = 0.0;
+                }
+            }
+            other => {
+                return Err(SceneError::without_path(
+                    INVALID_ARGUMENT,
+                    format!("The look {other} does not exist: use dusk or wet-night"),
+                ));
+            }
+        }
+    }
     if appearance.view == AppearanceView::BlueNight {
         if !explicit_fog {
             appearance.fog = 0.35;
+        }
+        if !explicit_water {
+            appearance.simple_water = true;
+        }
+    }
+    if appearance.view == AppearanceView::WetNight && look_name.is_none() {
+        if !explicit_fog {
+            appearance.fog = 0.55;
         }
         if !explicit_water {
             appearance.simple_water = true;
