@@ -18,6 +18,16 @@
 //! measurement — and encoding itself now draws through that one
 //! sampler path.
 //!
+//! A shot camera may instead declare a keyframed path
+//! (`CameraMode::Path` + `ShotCamera::path`, SAI-148): bounded
+//! local-time keys of eye and target sampled by
+//! `camera_at_with_path` at the shot's local progress `u`, so the
+//! camera radius can move inward and outward while the target
+//! moves, inside the one shot and on the shot's own clock —
+//! during a declared hold the world pose freezes while the
+//! camera keeps travelling. Fixed, travelling, tracking and
+//! orbital shots keep their endpoint reading unchanged.
+//!
 //! `guide` does not serve for this: its source is Puerto (`Film`/`Brief`
 //! rendered with `render::View`) and it offers no API to inject
 //! `modules` frames. This module encodes with the same publication criteria
@@ -49,10 +59,11 @@
 //! (`missing_sample` in the planner verdict), never as a
 //! certified direction.
 use super::{
-    Assembly, CAMERA_INSIDE_SOLID, Camera, CameraMode, DUPLICATE_ID, INVALID_ARGUMENT,
+    Assembly, CAMERA_INSIDE_SOLID, Camera, CameraMode, CameraPath, DUPLICATE_ID, INVALID_ARGUMENT,
     INVALID_DIMENSION, INVALID_SCENE, PreparedScene, Resolved, ResolvedCamera, SceneError,
-    UNKNOWN_INSTANCE, VerticalReserve, better, camera_at, camera_inside_solid, draw_with, impact,
-    pose_digest, resolve, resolve_subject, resolve_target, subject_anchor, valid_id,
+    UNKNOWN_INSTANCE, VerticalReserve, better, camera_at, camera_at_with_path, camera_inside_solid,
+    draw_with, impact, pose_digest, resolve, resolve_subject, resolve_target, subject_anchor,
+    valid_id,
 };
 use crate::film::{
     ExactWorldPosition, FRAME_BUDGET_EXCEEDED, FRAME_OUT_OF_RANGE, Film, FrameInterval,
@@ -111,6 +122,12 @@ pub struct ShotCamera {
     pub note: Option<String>,
     /// SAI-013 camera of the shot.
     pub camera: Camera,
+    /// Keyframed eye/target path of the shot (SAI-148): required
+    /// exactly when `camera.mode` is `path`, rejected with every
+    /// other mode. Absent on endpoint documents, which keep
+    /// round-tripping unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<CameraPath>,
 }
 
 /// Rehearsal document: editable scene + montage + camera per shot.
@@ -240,6 +257,10 @@ struct ManifestShot {
     eye: [f32; 3],
     eye_end: Option<[f32; 3]>,
     target: [f32; 3],
+    /// Declared keyframed path, as in the document (SAI-148);
+    /// absent on endpoint shots.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<CameraPath>,
     #[serde(skip_serializing_if = "Option::is_none")]
     up: Option<[f32; 3]>,
     fov_deg: f32,
@@ -437,7 +458,8 @@ impl Rehearsal {
     }
 
     /// Validates a shot camera: domain, mode coherence, known
-    /// target actor and eye outside solids at the shot's ends.
+    /// target actor and eye outside solids at the shot's ends —
+    /// at every declared key for a path camera (SAI-148).
     fn validate_camera(
         &self,
         i: usize,
@@ -469,6 +491,38 @@ impl Rehearsal {
                 INVALID_DIMENSION,
                 "The camera has no valid position",
                 base.clone(),
+            ));
+        }
+        // Path coherence (SAI-148): the keys belong to path mode
+        // alone. A path target is declared per key — never the
+        // base target, never an actor, never the origin.
+        if cam.mode == CameraMode::Path {
+            if shot_cam.path.is_none() {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "Path mode needs its keys in path",
+                    format!("camaras[{i}].path"),
+                ));
+            }
+            if cam.eye_end.is_some() {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "A path camera does not declare an end extreme",
+                    format!("{base}.eye_end"),
+                ));
+            }
+            if cam.target_actor.is_some() {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "A path camera declares its target per key, not in target_actor",
+                    format!("{base}.target_actor"),
+                ));
+            }
+        } else if shot_cam.path.is_some() {
+            return Err(SceneError::with_path(
+                INVALID_DIMENSION,
+                "Camera path keys belong to path mode; this camera declares another mode",
+                format!("camaras[{i}].path"),
             ));
         }
         match cam.mode {
@@ -511,6 +565,9 @@ impl Rehearsal {
             }
             _ => {}
         }
+        if let Some(path) = &shot_cam.path {
+            path.validate(&format!("camaras[{i}].path"))?;
+        }
         if let Some(actor) = &cam.target_actor
             && (!valid_id(actor) || resolve_subject(resolved_scene, actor).is_none())
         {
@@ -551,6 +608,49 @@ impl Rehearsal {
                 }
             }
         };
+        // Path cameras are certified at every key before drawing
+        // (SAI-148): the key eye outside solids at the world pose
+        // its local time reads, and the keyed camera healthy there.
+        if cam.mode == CameraMode::Path {
+            if frames == 0 {
+                return Ok(());
+            }
+            let path = shot_cam.path.as_ref().expect("coherence checked above");
+            for (k, key) in path.keys.iter().enumerate() {
+                let local = ((key.u * (frames - 1) as f32).round() as u32).min(frames - 1);
+                let world = match shot.world_of_local(LocalFrame(local)) {
+                    Some(world) => world,
+                    None => {
+                        let index = self
+                            .film
+                            .shots
+                            .iter()
+                            .position(|s| s.id == shot.id)
+                            .unwrap_or(usize::MAX);
+                        return Err(SceneError::with_path(
+                            INVALID_SCENE,
+                            format!(
+                                "Shot {}'s time mapping does not resolve key {}'s frame",
+                                shot.id, k
+                            ),
+                            format!("pelicula.shots[{index}].time_mapping"),
+                        ));
+                    }
+                };
+                let resolved = prepared.resolve_at(world.get());
+                if let Some(id) = camera_inside_solid(glam::Vec3::from_array(key.eye), &resolved) {
+                    return Err(SceneError::with_path(
+                        CAMERA_INSIDE_SOLID,
+                        format!("The camera is inside {id} at key {k}"),
+                        format!("camaras[{i}].path.keys[{k}].eye"),
+                    ));
+                }
+                camera_at_with_path(cam, path, &resolved, key.u).map_err(|e| {
+                    SceneError::with_path(e.code, e.message, format!("camaras[{i}].path.keys[{k}]"))
+                })?;
+            }
+            return Ok(());
+        }
         for (frame, u) in endpoints {
             let resolved = prepared.resolve_at(frame);
             let mut ojos: Vec<([f32; 3], &str)> = vec![(cam.eye, "eye")];
@@ -655,7 +755,8 @@ pub struct EffectiveCamera {
     /// Vertical camera axis (unit): the declared `up` gathered
     /// through the documented reserve order when it cannot serve.
     pub up: Vec3,
-    /// Resolved target point in meters: the `target_actor`
+    /// Resolved target point in meters: the keyed target at this
+    /// instant on a path shot (SAI-148), else the `target_actor`
     /// anchor at this instant when declared (instance or first
     /// actor part), else the declared point `target`.
     pub target: Vec3,
@@ -784,6 +885,7 @@ pub struct PreparedRehearsal<'a> {
     doc: &'a Rehearsal,
     prepared: PreparedScene<'a>,
     cameras: BTreeMap<&'a str, &'a Camera>,
+    paths: BTreeMap<&'a str, &'a CameraPath>,
     pivots: BTreeMap<&'a str, Vec3>,
     preparations: u64,
     samples_resolved: AtomicU64,
@@ -803,6 +905,11 @@ impl<'a> PreparedRehearsal<'a> {
                 .cameras
                 .iter()
                 .map(|c| (c.id.as_str(), &c.camera))
+                .collect(),
+            paths: doc
+                .cameras
+                .iter()
+                .filter_map(|c| c.path.as_ref().map(|p| (c.id.as_str(), p)))
                 .collect(),
             pivots: doc
                 .scene
@@ -955,9 +1062,28 @@ impl<'a> PreparedRehearsal<'a> {
         } else {
             p.local_frame as f32 / (len - 1) as f32
         };
-        let camera_resolved =
-            camera_at(shot_camera, &resolved, u).map_err(|e| at_montage(e, montage))?;
-        let target = resolve_target(shot_camera, &resolved).map_err(|e| at_montage(e, montage))?;
+        // Path shots (SAI-148) resolve eye and target from the
+        // keys at this local progress; every other mode keeps the
+        // endpoint reading. The target restated on the sample is
+        // the keyed target itself, never a fallback.
+        let (camera_resolved, target) = match self.paths.get(p.shot.id.as_str()) {
+            Some(path) => {
+                let resolved_camera = camera_at_with_path(shot_camera, path, &resolved, u)
+                    .map_err(|e| at_montage(e, montage))?;
+                let target = path
+                    .sample(u)
+                    .map(|(_, target)| target)
+                    .map_err(|e| at_montage(e, montage))?;
+                (resolved_camera, target)
+            }
+            None => {
+                let resolved_camera =
+                    camera_at(shot_camera, &resolved, u).map_err(|e| at_montage(e, montage))?;
+                let target =
+                    resolve_target(shot_camera, &resolved).map_err(|e| at_montage(e, montage))?;
+                (resolved_camera, target)
+            }
+        };
         let mut appearance = *appearance;
         appearance.instant += p.world_frame as f32 / film.fps as f32;
         let transforms = resolved
@@ -1633,6 +1759,7 @@ fn generate_with_program(
                     eye: cam.eye,
                     eye_end: cam.eye_end,
                     target: cam.target,
+                    path: shot_cam.path.clone(),
                     up: cam.up,
                     fov_deg: cam.fov_deg,
                     note: shot_cam.note.clone(),
@@ -1729,7 +1856,9 @@ fn generate_with_program(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Form, Instance, Road, parse, resolve_at};
+    use super::super::{
+        CameraPath, CameraPathKey, CameraPathSampling, Form, Instance, Road, parse, resolve_at,
+    };
     use super::*;
     use crate::planner::CutVerdict;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -2354,6 +2483,524 @@ mod tests {
                 "carro en screen_point en F{frame}: ({px}, {py})"
             );
         }
+    }
+
+    /// SAI-148 Orbe reference document: one 84-frame shot whose
+    /// declared hold freezes the world at 24 during [24, 60)
+    /// while the keyframed camera keeps moving (doc-006).
+    fn orbe() -> Rehearsal {
+        serde_json::from_str(include_str!("../../examples/orbe-ensayo.json")).unwrap()
+    }
+
+    /// Reference eye/target of output frame `i`, from the
+    /// doc-006 formulas in f64, components rounded to seven
+    /// decimals as the reference prescribes.
+    fn orbe_reference(i: u32) -> ([f64; 3], [f64; 3]) {
+        let u = f64::from(i) / 83.0;
+        let smooth = u * u * (3.0 - 2.0 * u);
+        let azimuth = -0.95 + 1.98 * smooth;
+        let radius = 5.75 - 0.58 * (std::f64::consts::PI * u).sin();
+        let round = |v: f64| (v * 1.0e7).round() / 1.0e7;
+        (
+            [
+                round(radius * azimuth.sin()),
+                round(2.87 - 0.98 * u),
+                round(radius * azimuth.cos()),
+            ],
+            [0.0, round(1.48 + 0.12 * u), 0.0],
+        )
+    }
+
+    /// Reference world frame of a montage frame under the Orbe
+    /// hold: identity before 24, frozen at 24, then montage − 36.
+    fn orbe_world(montage: u32) -> u32 {
+        if montage < 24 {
+            montage
+        } else if montage < 60 {
+            24
+        } else {
+            montage - 36
+        }
+    }
+
+    /// Reference planet centre at world frame `w` (doc-006).
+    fn orbe_planet(dist: f64, incl: f64, axis: f64, phase: f64, speed: f64, w: u32) -> Vec3 {
+        let q = phase + speed * f64::from(w) / 24.0;
+        let x = dist * q.cos();
+        let z = dist * incl.cos() * q.sin();
+        let y = 1.63 + dist * incl.sin() * q.sin();
+        Vec3::new(
+            (x * axis.cos() - z * axis.sin()) as f32,
+            y as f32,
+            (x * axis.sin() + z * axis.cos()) as f32,
+        )
+    }
+
+    /// SAI-148 AC1: the keyframed Orbe shot round-trips through
+    /// `PreparedRehearsal` as one shot with no invented cuts, and
+    /// its effective camera agrees with every reference ray and
+    /// projection within 0.01 px at 576 × 324 — early, middle
+    /// and late distances included (radius in, then back out).
+    #[test]
+    fn sai148_orbe_reference_agrees_within_a_hundredth_pixel() {
+        let doc = orbe();
+        doc.validate().unwrap();
+        assert_eq!(doc.film.shots.len(), 1, "one shot, zero invented cuts");
+        assert_eq!(doc.film.frames(), 84);
+        let sampler = PreparedRehearsal::new(&doc);
+        let mut distances = [0.0f32; 3];
+        let mut worst_px = 0.0f32;
+        let mut worst_at = String::new();
+        for i in 0..84u32 {
+            let sample = sampler.sample(i).unwrap();
+            assert_eq!(sample.shot.as_str(), "uno", "frame {i}");
+            assert_eq!(sample.world_frame, orbe_world(i), "frame {i} world");
+            let (eye_ref, target_ref) = orbe_reference(i);
+            let eye_ref = Vec3::new(eye_ref[0] as f32, eye_ref[1] as f32, eye_ref[2] as f32);
+            let target_ref = Vec3::new(
+                target_ref[0] as f32,
+                target_ref[1] as f32,
+                target_ref[2] as f32,
+            );
+            assert!(
+                (sample.camera.eye - eye_ref).length() < 1.0e-4,
+                "frame {i}: eye {} vs reference {eye_ref}",
+                sample.camera.eye
+            );
+            assert!(
+                (sample.camera.target - target_ref).length() < 1.0e-4,
+                "frame {i}: target {} vs reference {target_ref}",
+                sample.camera.target
+            );
+            if [0, 42, 83].contains(&i) {
+                distances[[0, 42, 83].iter().position(|&x| x == i).unwrap()] =
+                    (sample.camera.eye - sample.camera.target).length();
+            }
+            // Reference camera from the formula, independent of
+            // the declared keys: cast its rays onto a far plane
+            // and through the sampled camera, in pixels.
+            let reference = ResolvedCamera::new(&Camera {
+                eye: eye_ref.to_array(),
+                eye_end: None,
+                target: target_ref.to_array(),
+                target_actor: None,
+                fov_deg: 35.0,
+                up: None,
+                mode: CameraMode::Fixed,
+            })
+            .unwrap();
+            for y in (0..H).step_by(27) {
+                for x in (0..W).step_by(31) {
+                    let point = eye_ref + reference.ray(x, y) * 10.0;
+                    let (px, py) = sample
+                        .resolved_camera
+                        .project(point)
+                        .unwrap_or_else(|| panic!("frame {i} pixel ({x},{y}) behind camera"));
+                    // project() returns continuous image coordinates;
+                    // ray(x, y) casts through the pixel centre.
+                    let diff = (px - (x as f32 + 0.5)).hypot(py - (y as f32 + 0.5));
+                    if diff > worst_px {
+                        worst_px = diff;
+                        worst_at = format!("frame {i} ray pixel ({x},{y}) -> ({px},{py})");
+                    }
+                }
+            }
+            // Scene projections: sun centre and the three planets
+            // at this frame's world pose, both cameras.
+            let w = orbe_world(i);
+            let points = [
+                Vec3::new(0.0, 1.63, 0.0),
+                orbe_planet(1.26, 0.46, 0.28, 0.42, 1.83, w),
+                orbe_planet(0.94, 1.04, 2.10, 3.23, -2.30, w),
+                orbe_planet(1.18, 1.26, -0.56, 1.60, 1.67, w),
+            ];
+            for point in points {
+                let expected = reference.project(point).expect("point before camera");
+                let actual = sample
+                    .resolved_camera
+                    .project(point)
+                    .expect("point before sampled camera");
+                let diff = (actual.0 - expected.0).hypot(actual.1 - expected.1);
+                if diff > worst_px {
+                    worst_px = diff;
+                    worst_at = format!(
+                        "frame {i} world {w} point {point} expected {expected:?} actual {actual:?}"
+                    );
+                }
+            }
+        }
+        assert!(
+            worst_px < 0.01,
+            "worst ray/projection disagreement {worst_px} px at {worst_at}"
+        );
+        assert!(
+            distances[1] < distances[0] && distances[1] < distances[2],
+            "radius dips in the middle: early {}, middle {}, late {}",
+            distances[0],
+            distances[1],
+            distances[2]
+        );
+    }
+
+    /// SAI-148 AC2: during [24, 61) the world pose is one frozen
+    /// sample while all 37 eyes and targets are distinct, the
+    /// target rises without ever falling back to the origin, and
+    /// reverse seeks are identical (60, 24, 60 included).
+    #[test]
+    fn sai148_freeze_holds_one_pose_while_37_cameras_move() {
+        let doc = orbe();
+        doc.validate().unwrap();
+        let sampler = PreparedRehearsal::new(&doc);
+        let at60 = sampler.sample(60).unwrap();
+        let at24 = sampler.sample(24).unwrap();
+        let at60_again = sampler.sample(60).unwrap();
+        assert_eq!(at60.world_frame, 24);
+        assert_eq!(at24.world_frame, 24);
+        let bits = |v: Vec3| (v.x.to_bits(), v.y.to_bits(), v.z.to_bits());
+        assert_eq!(
+            (bits(at60.camera.eye), bits(at60.camera.target)),
+            (bits(at60_again.camera.eye), bits(at60_again.camera.target)),
+            "seeking 60, 24, 60 must reproduce 60 exactly"
+        );
+        assert_ne!(at60.camera.eye, at24.camera.eye, "camera moved in the hold");
+
+        let frozen = sampler.sample_range(
+            crate::film::FrameInterval { start: 24, end: 61 },
+            None,
+            &Appearance::no_effects(),
+        );
+        let frozen = frozen.unwrap();
+        assert_eq!(frozen.len(), 37);
+        let mut eyes = BTreeSet::new();
+        let mut targets = BTreeSet::new();
+        let mut previous_y = f32::NEG_INFINITY;
+        for sample in &frozen {
+            assert_eq!(sample.world_frame, 24, "one world sample");
+            assert_eq!(sample.pose_digest, at24.pose_digest, "one frozen pose");
+            assert_ne!(sample.camera.target, Vec3::ZERO, "target never the origin");
+            assert!(
+                sample.camera.target.y > previous_y,
+                "target rises through the hold: {} after {previous_y}",
+                sample.camera.target.y
+            );
+            previous_y = sample.camera.target.y;
+            eyes.insert((
+                sample.camera.eye.x.to_bits(),
+                sample.camera.eye.y.to_bits(),
+                sample.camera.eye.z.to_bits(),
+            ));
+            targets.insert((
+                sample.camera.target.x.to_bits(),
+                sample.camera.target.y.to_bits(),
+                sample.camera.target.z.to_bits(),
+            ));
+        }
+        assert_eq!(eyes.len(), 37, "37 distinct eyes");
+        assert_eq!(targets.len(), 37, "37 distinct targets");
+
+        let forward: Vec<(u32, u32, u32, u32, u32, u32)> = (0..84)
+            .map(|i| {
+                let s = sampler.sample(i).unwrap();
+                (
+                    s.camera.eye.x.to_bits(),
+                    s.camera.eye.y.to_bits(),
+                    s.camera.eye.z.to_bits(),
+                    s.camera.target.x.to_bits(),
+                    s.camera.target.y.to_bits(),
+                    s.camera.target.z.to_bits(),
+                )
+            })
+            .collect();
+        let backward: Vec<(u32, u32, u32, u32, u32, u32)> = (0..84)
+            .rev()
+            .map(|i| {
+                let s = sampler.sample(i).unwrap();
+                (
+                    s.camera.eye.x.to_bits(),
+                    s.camera.eye.y.to_bits(),
+                    s.camera.eye.z.to_bits(),
+                    s.camera.target.x.to_bits(),
+                    s.camera.target.y.to_bits(),
+                    s.camera.target.z.to_bits(),
+                )
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        assert_eq!(forward, backward, "reverse seeks are identical");
+    }
+
+    /// SAI-148 AC1/AC3 round-trips: the Orbe path document
+    /// serializes and re-reads with identical sampling, and the
+    /// existing endpoint documents keep round-tripping without
+    /// inventing a `path` key.
+    #[test]
+    fn sai148_round_trips_and_endpoint_documents_stay_unchanged() {
+        let doc = orbe();
+        let text = serde_json::to_string(&doc).unwrap();
+        assert!(text.contains("\"path\""), "declared path is serialized");
+        assert!(
+            text.contains("\"lineal\""),
+            "sampling policy is serialized explicitly"
+        );
+        let again: Rehearsal = serde_json::from_str(&text).unwrap();
+        again.validate().unwrap();
+        assert_eq!(serde_json::to_string(&again).unwrap(), text);
+        let path = again.cameras[0].path.as_ref().unwrap();
+        assert_eq!(path.sampling, CameraPathSampling::Linear);
+        assert_eq!(path.keys.len(), 84);
+        let before = PreparedRehearsal::new(&doc);
+        let after = PreparedRehearsal::new(&again);
+        for i in [0, 24, 60, 83] {
+            let (a, b) = (before.sample(i).unwrap(), after.sample(i).unwrap());
+            assert_eq!(a.camera.eye, b.camera.eye, "frame {i}");
+            assert_eq!(a.camera.target, b.camera.target, "frame {i}");
+        }
+
+        for existing in [el_paso(), mini()] {
+            let text = serde_json::to_string(&existing).unwrap();
+            assert!(
+                !text.contains("\"path\""),
+                "endpoint documents gain no path key"
+            );
+            let reparsed: Rehearsal = serde_json::from_str(&text).unwrap();
+            reparsed.validate().unwrap();
+            assert_eq!(
+                serde_json::to_string(&reparsed).unwrap(),
+                text,
+                "existing endpoint document round-trips unchanged"
+            );
+        }
+
+        // The declared smooth policy shapes each segment with the
+        // v1 smoothing: quarter segment advances 0.15625.
+        let smooth_path = CameraPath {
+            sampling: CameraPathSampling::Smooth,
+            keys: vec![
+                CameraPathKey {
+                    u: 0.0,
+                    eye: [0.0, 0.0, 8.0],
+                    target: [0.0, 0.0, 0.0],
+                },
+                CameraPathKey {
+                    u: 1.0,
+                    eye: [8.0, 0.0, 8.0],
+                    target: [0.0, 4.0, 0.0],
+                },
+            ],
+        };
+        let (eye, target) = smooth_path.sample(0.25).unwrap();
+        assert_eq!(eye, Vec3::new(1.25, 0.0, 8.0));
+        assert_eq!(target, Vec3::new(0.0, 0.625, 0.0));
+    }
+
+    /// SAI-148 AC3: incompatible modes, end gaps, ambiguous or
+    /// decreasing knots, singular keys, out-of-range or
+    /// non-finite data and excessive key counts are rejected by
+    /// whole-document validation — before any frame is drawn —
+    /// and sampling an invalid path fails instead of guessing.
+    #[test]
+    fn sai148_rejects_incompatible_gapped_ambiguous_and_singular_paths() {
+        let base = orbe();
+        let path_at = |doc: &Rehearsal| doc.cameras[0].path.as_ref().unwrap().clone();
+        let mut cases: Vec<(String, Rehearsal, &str, &str)> = Vec::new();
+        let mut fixed = base.clone();
+        fixed.cameras[0].camera.mode = CameraMode::Fixed;
+        cases.push((
+            "path keys under fixed mode".into(),
+            fixed,
+            INVALID_DIMENSION,
+            "camaras[0].path",
+        ));
+        let mut missing = base.clone();
+        missing.cameras[0].path = None;
+        cases.push((
+            "path mode without keys".into(),
+            missing,
+            INVALID_DIMENSION,
+            "camaras[0].path",
+        ));
+        let mut actor = base.clone();
+        actor.cameras[0].camera.target_actor = Some("sol".into());
+        cases.push((
+            "path target declared as actor".into(),
+            actor,
+            INVALID_DIMENSION,
+            "camaras[0].camera.target_actor",
+        ));
+        let mut end = base.clone();
+        end.cameras[0].camera.eye_end = Some([0.0, 2.0, 6.0]);
+        cases.push((
+            "path mode with eye_end".into(),
+            end,
+            INVALID_DIMENSION,
+            "camaras[0].camera.eye_end",
+        ));
+        let mut gap_start = base.clone();
+        gap_start.cameras[0].path.as_mut().unwrap().keys[0].u = 0.05;
+        cases.push((
+            "gap before first key".into(),
+            gap_start,
+            INVALID_DIMENSION,
+            "camaras[0].path.keys[0].u",
+        ));
+        let mut gap_end = base.clone();
+        gap_end.cameras[0].path.as_mut().unwrap().keys[83].u = 0.95;
+        cases.push((
+            "gap after last key".into(),
+            gap_end,
+            INVALID_DIMENSION,
+            "camaras[0].path.keys[83].u",
+        ));
+        let mut duplicate = base.clone();
+        duplicate.cameras[0].path.as_mut().unwrap().keys[1].u = 0.0;
+        cases.push((
+            "ambiguous knot".into(),
+            duplicate,
+            "contradictory_key",
+            "camaras[0].path.keys[1].u",
+        ));
+        let mut decreasing = base.clone();
+        {
+            let keys = &mut decreasing.cameras[0].path.as_mut().unwrap().keys;
+            keys[5].u = keys[4].u - 0.001;
+        }
+        cases.push((
+            "decreasing knots".into(),
+            decreasing,
+            INVALID_DIMENSION,
+            "camaras[0].path.keys[5].u",
+        ));
+        let mut singular = base.clone();
+        {
+            let keys = &mut singular.cameras[0].path.as_mut().unwrap().keys;
+            keys[10].target = keys[10].eye;
+        }
+        cases.push((
+            "singular key".into(),
+            singular,
+            INVALID_DIMENSION,
+            "camaras[0].path.keys[10].target",
+        ));
+        let mut range = base.clone();
+        range.cameras[0].path.as_mut().unwrap().keys[10].u = 1.5;
+        cases.push((
+            "key time out of range".into(),
+            range,
+            INVALID_DIMENSION,
+            "camaras[0].path.keys[10].u",
+        ));
+        let mut nonfinite = base.clone();
+        nonfinite.cameras[0].path.as_mut().unwrap().keys[3].eye[1] = f32::NAN;
+        cases.push((
+            "non-finite key eye".into(),
+            nonfinite,
+            INVALID_DIMENSION,
+            "camaras[0].path.keys[3].eye",
+        ));
+        let mut excessive = base.clone();
+        {
+            let path = excessive.cameras[0].path.as_mut().unwrap();
+            let extra = path.keys[1].clone();
+            for _ in 0..173 {
+                path.keys.push(extra.clone());
+            }
+        }
+        cases.push((
+            "excessive key count".into(),
+            excessive,
+            INVALID_SCENE,
+            "camaras[0].path.keys",
+        ));
+        let mut empty = base.clone();
+        empty.cameras[0].path.as_mut().unwrap().keys.clear();
+        cases.push((
+            "empty path".into(),
+            empty,
+            INVALID_SCENE,
+            "camaras[0].path.keys",
+        ));
+
+        assert_eq!(path_at(&base).keys.len(), 84);
+        for (name, doc, code, datum) in &cases {
+            let err = doc.validate().unwrap_err();
+            assert_eq!(err.code, *code, "{name}: {err:?}");
+            assert_eq!(err.path.as_deref(), Some(*datum), "{name}: {err:?}");
+        }
+        // Sampling an invalid path fails explicitly; it never
+        // interpolates around an ambiguous knot.
+        let mut invalid = base.clone();
+        invalid.cameras[0].path.as_mut().unwrap().keys[1].u = 0.0;
+        let sampler = PreparedRehearsal::new(&invalid);
+        assert!(sampler.sample(0).is_err(), "invalid path must not sample");
+        // And camera_at refuses path mode outright: without the
+        // keys it would have to guess eye and target.
+        let sampler = PreparedRehearsal::new(&base);
+        let sample = sampler.sample(0).unwrap();
+        let err = camera_at(&base.cameras[0].camera, &sample.resolved, 0.0).unwrap_err();
+        assert_eq!(err.code, INVALID_DIMENSION);
+        assert_eq!(err.path.as_deref(), Some("camera.path"));
+    }
+
+    /// SAI-148 consumer serialization: a path shot publishes its
+    /// mode and declared keys in the manifest, and endpoint
+    /// shots in the same document gain no `path` key.
+    #[test]
+    fn sai148_path_shot_publishes_declared_path_in_manifest() {
+        if !ffmpeg_present() {
+            eprintln!("ffmpeg absent: manifest check skipped");
+            return;
+        }
+        let mut doc = mini();
+        doc.cameras[0].camera.mode = CameraMode::Path;
+        doc.cameras[0].path = Some(CameraPath {
+            sampling: CameraPathSampling::Linear,
+            keys: vec![
+                CameraPathKey {
+                    u: 0.0,
+                    eye: [0.0, 1.0, 8.0],
+                    target: [0.0, 0.0, 0.0],
+                },
+                CameraPathKey {
+                    u: 0.5,
+                    eye: [2.0, 1.0, 6.0],
+                    target: [0.0, 0.5, 0.0],
+                },
+                CameraPathKey {
+                    u: 1.0,
+                    eye: [0.0, 1.0, 8.0],
+                    target: [0.0, 0.0, 0.0],
+                },
+            ],
+        });
+        doc.validate().unwrap();
+        let dir = tmpdir("sai148-manifest");
+        let destination = dir.join("mini.mp4");
+        let report = generate_with_program(
+            &doc,
+            destination.to_str().unwrap(),
+            &Appearance::no_effects(),
+            Path::new("ffmpeg"),
+        )
+        .unwrap();
+        assert_eq!(report.shots[0].mode, "path");
+        assert_eq!(report.shots[1].mode, "fija");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&report.manifest).unwrap()).unwrap();
+        let shots = manifest["shots"].as_array().unwrap();
+        assert_eq!(shots[0]["modo"], "path");
+        assert_eq!(shots[0]["path"]["sampling"], "lineal");
+        assert_eq!(shots[0]["path"]["keys"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            shots[0]["path"]["keys"][1]["eye"],
+            serde_json::json!([2.0, 1.0, 6.0])
+        );
+        assert!(
+            shots[1].get("path").is_none(),
+            "endpoint shot gains no path key: {shots:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Optional dump (SAI014_DUMP_DIR) of pre-codec RGB of

@@ -796,6 +796,15 @@ pub enum CameraMode {
     /// [`camera_at`] (SAI-076; typed form: [`OrbitSpec`]).
     /// Requires `eye_end`.
     Orbital,
+    /// The eye and target follow the declared [`CameraPath`] keys
+    /// on the rehearsal shot camera (SAI-148): neither an endpoint
+    /// pair nor a shortest arc can reproduce a radius that moves
+    /// inward and outward while the target moves. Sampled with
+    /// [`camera_at_with_path`]; [`camera_at`] rejects it because
+    /// the keys live on the shot camera, not on this base camera.
+    /// Requires `path` on the shot camera and forbids `eye_end`
+    /// and `target_actor`.
+    Path,
 }
 impl CameraMode {
     /// Stable name of the mode, for the report (published v1 value).
@@ -805,6 +814,7 @@ impl CameraMode {
             CameraMode::Travelling => "travelling",
             CameraMode::Tracking => "seguimiento",
             CameraMode::Orbital => "orbital",
+            CameraMode::Path => "path",
         }
     }
 }
@@ -1052,6 +1062,212 @@ impl OrbitSpec {
     }
 }
 
+/// Sampling policy of a [`CameraPath`] (SAI-148): how the segment
+/// fraction between two keys advances the eye and the target.
+/// Declared on the path itself, never left to the sampler.
+///
+/// - `lineal`: the fraction itself; constant speed in the segment.
+/// - `suave`: the v1 smoothing `u²(3−2u)` applied
+///   inside the segment; rest at both keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraPathSampling {
+    /// Advances with the segment fraction (published v1 value `lineal`).
+    #[default]
+    #[serde(rename = "lineal", alias = "linear")]
+    Linear,
+    /// Advances with the segment fraction smoothed (published v1 value `suave`).
+    #[serde(rename = "suave", alias = "smooth")]
+    Smooth,
+}
+impl CameraPathSampling {
+    /// Stable name of the policy, for reports (published v1 value).
+    pub fn name(self) -> &'static str {
+        match self {
+            CameraPathSampling::Linear => "lineal",
+            CameraPathSampling::Smooth => "suave",
+        }
+    }
+    /// Fraction of the segment traveled at local fraction `s` (0..=1).
+    fn shape(self, s: f32) -> f32 {
+        match self {
+            CameraPathSampling::Linear => s,
+            CameraPathSampling::Smooth => smooth(s),
+        }
+    }
+}
+
+/// One key of a [`CameraPath`] (SAI-148): the eye and the target
+/// the camera holds at normalized local time `u` of its shot
+/// (`0` at the first local frame, `1` at the last — the same `u`
+/// [`camera_at_with_path`] receives). Both points are required
+/// at every key: a key without a target is rejected, so a moving
+/// target never silently falls back to the origin or to an actor.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraPathKey {
+    /// Normalized local time of the shot, in `[0, 1]`.
+    pub u: f32,
+    /// Camera position in meters at `u`.
+    pub eye: [f32; 3],
+    /// Point the camera looks at, in meters, at `u`.
+    pub target: [f32; 3],
+}
+
+/// Bounded local-time path of eye and target for one shot
+/// (SAI-148): the keyed form of [`CameraMode::Path`], declared on
+/// the rehearsal shot camera. The keys tile the shot's local
+/// time without gaps — the first key sits at `u = 0` and the last
+/// at `u = 1`, in strictly increasing order — and
+/// [`CameraPath::sample`] interpolates eye and target between
+/// neighbouring keys under the declared [`CameraPathSampling`].
+/// Sampling is a pure function of `u`: seeking the same instant
+/// in any order returns the same eye and target, anchors never
+/// move, and the world clock of the shot (SAI-114) is untouched,
+/// so the camera keeps moving while a declared hold freezes the
+/// world.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CameraPath {
+    /// How segments advance; by default linear. Always written
+    /// when the path is serialized: the policy is part of the
+    /// declaration, not of the sampler.
+    #[serde(default)]
+    pub sampling: CameraPathSampling,
+    /// Keys in strictly increasing `u` order, from `0` to `1`.
+    #[serde(rename = "keys", alias = "claves")]
+    pub keys: Vec<CameraPathKey>,
+}
+
+/// Cap of keys per camera path (SAI-148): the same bound as a
+/// trajectory's keys. The 84-key Orbe reference fits; a path
+/// over the cap is rejected before any frame is drawn.
+pub const MAX_CAMERA_PATH_KEYS: usize = 256;
+
+impl CameraPath {
+    /// Validates the declared keys against `path` (the datum
+    /// prefix, e.g. `camaras[0].path`): non-empty and within
+    /// [`MAX_CAMERA_PATH_KEYS`], every `u` finite in `[0, 1]`
+    /// and strictly increasing (a repeated `u` is an ambiguous
+    /// knot, rejected with [`CONTRADICTORY_KEY`]), the first key
+    /// at `u = 0` and the last at `u = 1` (no gap at either
+    /// end), and every eye/target finite with the eye off its
+    /// target (a singular key is rejected here instead of
+    /// degenerating the camera base at draw time).
+    pub fn validate(&self, path: &str) -> Result<(), SceneError> {
+        if self.keys.is_empty() {
+            return Err(SceneError::with_path(
+                INVALID_SCENE,
+                "The camera path declares no keys",
+                format!("{path}.keys"),
+            ));
+        }
+        if self.keys.len() > MAX_CAMERA_PATH_KEYS {
+            return Err(SceneError::with_path(
+                INVALID_SCENE,
+                format!(
+                    "The camera path declares {} keys; the maximum is {MAX_CAMERA_PATH_KEYS}",
+                    self.keys.len()
+                ),
+                format!("{path}.keys"),
+            ));
+        }
+        let last = self.keys.len() - 1;
+        if self.keys[0].u != 0.0 {
+            return Err(SceneError::with_path(
+                INVALID_DIMENSION,
+                "The camera path must start at local time 0: a gap before the first key",
+                format!("{path}.keys[0].u"),
+            ));
+        }
+        if self.keys[last].u != 1.0 {
+            return Err(SceneError::with_path(
+                INVALID_DIMENSION,
+                "The camera path must end at local time 1: a gap after the last key",
+                format!("{path}.keys[{last}].u"),
+            ));
+        }
+        let mut previous: Option<f32> = None;
+        for (j, key) in self.keys.iter().enumerate() {
+            if !key.u.is_finite() || !(0.0..=1.0).contains(&key.u) {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "The camera path key time must be a finite number in [0, 1]",
+                    format!("{path}.keys[{j}].u"),
+                ));
+            }
+            if let Some(before) = previous {
+                if key.u == before {
+                    return Err(SceneError::with_path(
+                        CONTRADICTORY_KEY,
+                        format!("Two camera path keys share local time {}", key.u),
+                        format!("{path}.keys[{j}].u"),
+                    ));
+                }
+                if key.u < before {
+                    return Err(SceneError::with_path(
+                        INVALID_DIMENSION,
+                        "Camera path keys must be in strictly increasing local time",
+                        format!("{path}.keys[{j}].u"),
+                    ));
+                }
+            }
+            previous = Some(key.u);
+            for (datum, point) in [("eye", key.eye), ("target", key.target)] {
+                if !point.iter().all(|v| v.is_finite()) {
+                    return Err(SceneError::with_path(
+                        INVALID_DIMENSION,
+                        "The camera path key point is not a finite number",
+                        format!("{path}.keys[{j}].{datum}"),
+                    ));
+                }
+            }
+            let eye = Vec3::from_array(key.eye);
+            let target = Vec3::from_array(key.target);
+            if (target - eye).length_squared() < 1.0e-12 {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "The camera path key looks at its own viewpoint",
+                    format!("{path}.keys[{j}].target"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `(eye, target)` at normalized local time `u` in `[0, 1]`,
+    /// interpolated between the neighbouring keys under the
+    /// declared sampling policy and exact at the keys. Pure
+    /// function of `u`: random access and reverse seeks return
+    /// identical points. The path is validated on every call
+    /// (at most [`MAX_CAMERA_PATH_KEYS`] keys), as
+    /// [`OrbitSpec::eye_at`] does.
+    pub fn sample(&self, u: f32) -> Result<(Vec3, Vec3), SceneError> {
+        if !u.is_finite() || !(0.0..=1.0).contains(&u) {
+            return Err(SceneError::without_path(
+                INVALID_ARGUMENT,
+                "The camera instant goes from 0 to 1",
+            ));
+        }
+        self.validate("camera.path")?;
+        let next = self.keys.partition_point(|key| key.u <= u);
+        if next == 0 {
+            let key = &self.keys[0];
+            return Ok((Vec3::from_array(key.eye), Vec3::from_array(key.target)));
+        }
+        if next == self.keys.len() {
+            let key = self.keys.last().expect("validated non-empty");
+            return Ok((Vec3::from_array(key.eye), Vec3::from_array(key.target)));
+        }
+        let from = &self.keys[next - 1];
+        let to = &self.keys[next];
+        let s = self.sampling.shape((u - from.u) / (to.u - from.u));
+        let eye = Vec3::from_array(from.eye).lerp(Vec3::from_array(to.eye), s);
+        let target = Vec3::from_array(from.target).lerp(Vec3::from_array(to.target), s);
+        Ok((eye, target))
+    }
+}
+
 /// Editable scene of modules and their beacons.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1213,6 +1429,14 @@ impl Assembly {
                         "camera.eye_end",
                     ));
                 }
+            }
+            CameraMode::Path => {
+                return Err(SceneError::with_path(
+                    INVALID_DIMENSION,
+                    "A path camera is declared on the rehearsal shot camera, \
+                     not on the scene preview camera",
+                    "camera.mode",
+                ));
             }
             CameraMode::Tracking => {
                 if self.camera.eye_end.is_none() {
@@ -2089,10 +2313,7 @@ fn inverse_affine(affine: &Affine3) -> Affine3 {
 /// fold at resolution (SAI-107/145).
 type ArticulationOverrides = (BTreeMap<usize, Affine3>, BTreeMap<usize, Affine3>);
 
-fn articulation_overrides(
-    scene: &Assembly,
-    frame: Option<u32>,
-) -> Option<ArticulationOverrides> {
+fn articulation_overrides(scene: &Assembly, frame: Option<u32>) -> Option<ArticulationOverrides> {
     // Legacy reserve (SAI-107): an articulation that cannot be
     // evaluated folds the legacy locals; `Assembly::validate` is
     // the gate. The checked sibling below keeps every failure
@@ -2631,6 +2852,14 @@ pub fn camera_at(
             };
             inicio.lerp(Vec3::from_array(fin), smooth(u))
         }
+        CameraMode::Path => {
+            return Err(SceneError::with_path(
+                INVALID_DIMENSION,
+                "Path mode declares its eye and target keys on the shot \
+                 camera; sample it with camera_at_with_path",
+                "camera.path",
+            ));
+        }
     };
     if let Some(id) = camera_inside_solid(eye, resolved) {
         return Err(SceneError::with_path(
@@ -2649,6 +2878,58 @@ pub fn camera_at(
             INVALID_DIMENSION,
             "The camera looks at its own viewpoint",
             ruta,
+        ));
+    }
+    ResolvedCamera::new(&Camera {
+        eye: eye.to_array(),
+        eye_end: None,
+        target: target.to_array(),
+        target_actor: None,
+        fov_deg: camera.fov_deg,
+        up: camera.up,
+        mode: CameraMode::Fixed,
+    })
+}
+
+/// Keyframed rehearsal camera at instant `u` of its shot (SAI-148).
+///
+/// The shot camera's [`CameraPath`] rules: eye and target come
+/// from the keys at `u` (see [`CameraPath::sample`]), `fov_deg`
+/// and `up` come from the base camera, and the result passes the
+/// same inside-solid and [`ResolvedCamera::new`] checks as
+/// [`camera_at`]. The base camera's `eye`/`eye_end`/`mode` do not
+/// participate: an endpoint pair cannot reproduce a radius that
+/// moves inward and outward, and a key target is always the
+/// declared point at that key — never the origin and never an
+/// actor fallback. The resolved scene is consulted only by the
+/// inside-solid check, so seeking the same `u` in any order
+/// returns the same camera while the world pose stays sampled
+/// on the shot's own clock.
+pub fn camera_at_with_path(
+    camera: &Camera,
+    path: &CameraPath,
+    resolved: &[Resolved],
+    u: f32,
+) -> Result<ResolvedCamera, SceneError> {
+    if !u.is_finite() || !(0.0..=1.0).contains(&u) {
+        return Err(SceneError::without_path(
+            INVALID_ARGUMENT,
+            "The camera instant goes from 0 to 1",
+        ));
+    }
+    let (eye, target) = path.sample(u)?;
+    if let Some(id) = camera_inside_solid(eye, resolved) {
+        return Err(SceneError::with_path(
+            CAMERA_INSIDE_SOLID,
+            format!("The camera is inside {id}"),
+            "camera.path",
+        ));
+    }
+    if (target - eye).length_squared() < 1.0e-12 {
+        return Err(SceneError::with_path(
+            INVALID_DIMENSION,
+            "The camera looks at its own viewpoint",
+            "camera.path",
         ));
     }
     ResolvedCamera::new(&Camera {

@@ -487,6 +487,11 @@ impl CameraRigDef {
                     return Err(bad("an orbital rig needs eye_end"));
                 }
             }
+            CameraMode::Path => {
+                return Err(bad(
+                    "a path mode is declared on the rehearsal shot camera, not on a rig",
+                ));
+            }
         }
         if let Some(actor) = &cam.target_actor
             && !valid_catalog_id(actor)
