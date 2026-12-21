@@ -1,0 +1,734 @@
+// SDK regression suite (SAI-147). Pure unit and injected-transport
+// tests always run; real-binary tests run when a saiakera binary
+// is resolvable (SAIKERA_BIN, else `cargo metadata` target dir),
+// which the gates lane guarantees by building first. Expectations
+// for the reference clock range are the hand-derived SAI-143
+// values, never read back from the implementation.
+
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const DIST_INDEX = join(PACKAGE_ROOT, "dist", "index.js");
+
+function ensureBuilt() {
+  if (existsSync(DIST_INDEX)) return;
+  const tsc = process.env.SAIKERA_TSC ?? "tsc";
+  const built = spawnSync(tsc, ["-p", "tsconfig.json"], {
+    cwd: PACKAGE_ROOT,
+    encoding: "utf8",
+  });
+  if (built.status !== 0) {
+    throw new Error(
+      `SDK dist is missing and building with ${tsc} failed: ${built.stderr ?? built.stdout ?? "unknown error"}; run tsc -p tsconfig.json (or set SAIKERA_TSC) first`,
+    );
+  }
+}
+
+ensureBuilt();
+
+const sdk = await import("../dist/index.js");
+const {
+  SaiakeraCancelledError,
+  SaiakeraInputError,
+  SaiakeraPlanError,
+  SaiakeraTransportError,
+  effectiveRevision,
+  filmId,
+  shotId,
+  createSaiakeraClient,
+  encodeSeedJsonNumber,
+  localFrame,
+  degrees,
+  montageFrame,
+  protectBigIntegers,
+  radians,
+  reportSeed,
+  seedFromField,
+  seedFromNumber,
+  seedFromWire,
+  seedToWire,
+  toDegrees,
+  toRadians,
+  worldFrame,
+} = sdk;
+
+function resolveBinary() {
+  if (process.env.SAIKERA_BIN) return process.env.SAIKERA_BIN;
+  try {
+    const meta = JSON.parse(
+      execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], {
+        cwd: PACKAGE_ROOT,
+        encoding: "utf8",
+      }),
+    );
+    const candidate = join(meta.target_directory, "release", "saiakera");
+    return existsSync(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+const BINARY = resolveBinary();
+
+function tempDir(prefix) {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+const PASS_SCENE = {
+  version: 1,
+  name: "sdk-probe",
+  road: { x_limits: [-9, 9], z_limits: [-1.5, 1.5] },
+  camera: {
+    eye: [0, 3, 9],
+    target: [0, 0.5, 0],
+    target_actor: "beacon",
+    fov_deg: 38,
+    mode: "fixed",
+  },
+  subject: "beacon",
+  instances: [{ id: "beacon", form: "sphere", radius: 0.5, position: [0, 0.5, 0] }],
+};
+
+function sceneFile(dir, scene) {
+  const path = join(dir, "scene.json");
+  writeFileSync(path, JSON.stringify(scene));
+  return path;
+}
+
+test("seed codec preserves 64-bit values exactly and rejects unsafe numbers (AC5)", () => {
+  assert.equal(seedToWire(9007199254740992n), "9007199254740992");
+  assert.equal(seedToWire(9007199254740993n), "9007199254740993");
+  assert.equal(seedFromWire("9007199254740993"), 9007199254740993n);
+  assert.equal(encodeSeedJsonNumber(9007199254740993n), "9007199254740993");
+  assert.equal(seedFromField("9007199254740992"), 9007199254740992n);
+  // The double 9007199254740992 is past the safe-integer bound:
+  // accepting it would silently change which seed was meant.
+  assert.throws(() => seedFromNumber(9007199254740992), /safe-integer|bigint/);
+  assert.throws(() => seedFromNumber(1.5), /safe-integer|bigint/);
+  assert.equal(seedFromNumber(42), 42n);
+  assert.throws(() => seedToWire(-1n), /\[0, 2\^64\)/);
+  assert.throws(() => seedToWire(1n << 64n), /\[0, 2\^64\)/);
+  const protectedText = protectBigIntegers('{"semilla":9007199254740993}');
+  assert.equal(JSON.parse(protectedText).semilla, "9007199254740993");
+});
+
+test("frame and angle constructors check representability only (AC2/AC5)", () => {
+  assert.equal(Number(montageFrame(41)), 41);
+  assert.equal(Number(localFrame(5)), 5);
+  assert.equal(Number(worldFrame(42)), 42);
+  assert.throws(() => montageFrame(-1), /non-negative safe integer/);
+  assert.throws(() => montageFrame(1.5), /non-negative safe integer/);
+  assert.throws(() => degrees(Number.NaN), /finite/);
+  const rad = toRadians(degrees(180));
+  assert.ok(Math.abs(Number(rad) - Math.PI) < 1e-12);
+  assert.ok(Math.abs(Number(toDegrees(radians(1))) - 57.29577951308232) < 1e-9);
+});
+
+test("injected transport: one run maps a clock range with branded rows (AC3)", async () => {
+  const runs = [];
+  const revision = "a".repeat(64);
+  const transport = {
+    async run(request) {
+      runs.push(request.args);
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          schema: "saiakera.film.clock-range.v1",
+          film: "walk-two-shot",
+          revision,
+          selected_take_id: null,
+          start: 41,
+          end: 43,
+          rows: [
+            { montage: 41, shot: "B", local: 5, world: 41 },
+            { montage: 42, shot: "B", local: 6, world: 42 },
+          ],
+          pauses: [{ shot: "B", start: 42, end: 43, world: 42 }],
+        }),
+        stderr: "",
+      };
+    },
+  };
+  const client = createSaiakeraClient({ transport, filmPath: "film.json" });
+  const range = await client.clockRange({ start: montageFrame(41), end: montageFrame(43) });
+  assert.equal(runs.length, 1, "one domain call is one transport run, never per-frame");
+  assert.deepEqual(runs[0], ["clock-range", "film.json", "41", "43"]);
+  assert.equal(range.baseRevision, revision);
+  assert.equal(range.effectiveRevision, revision);
+  assert.equal(range.selectedTakeId, null);
+  assert.equal(Number(range.rows[0].montage), 41);
+  assert.equal(Number(range.rows[0].local), 5);
+  assert.equal(Number(range.rows[1].world), 42);
+  assert.equal(String(range.pauses[0].shot), "B");
+});
+
+test("injected transport: take-aware envelope keeps effective revision distinct (AC5)", async () => {
+  const effective = "b".repeat(64);
+  const take = "c".repeat(64);
+  const transport = {
+    async run() {
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          schema: "saiakera.film.clock-range.v1",
+          film: "walk-two-shot",
+          revision: effective,
+          selected_take_id: take,
+          start: 0,
+          end: 1,
+          rows: [{ montage: 0, shot: "A", local: 0, world: 0 }],
+          pauses: [],
+        }),
+        stderr: "",
+      };
+    },
+  };
+  const client = createSaiakeraClient({ transport, filmPath: "film.json" });
+  const range = await client.clockRange({ start: montageFrame(0), end: montageFrame(1) });
+  assert.equal(range.baseRevision, null, "a take-resolved envelope does not invent a base revision");
+  assert.equal(range.effectiveRevision, effective);
+  assert.equal(range.selectedTakeId, take);
+});
+
+test("injected transport: exit 1 stays a typed input error, exit 2 stays a result (AC6)", async () => {
+  const failing = {
+    async run() {
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: JSON.stringify({
+          error: { code: "invalid_dimension", message: "bad size", path: "instances[0].size[1]" },
+        }),
+      };
+    },
+  };
+  const clientA = createSaiakeraClient({ transport: failing });
+  await assert.rejects(clientA.measureModules("scene.json"), (error) => {
+    assert.ok(error instanceof SaiakeraInputError);
+    assert.equal(error.code, "invalid_dimension");
+    assert.equal(error.path, "instances[0].size[1]");
+    return true;
+  });
+
+  const negative = {
+    async run() {
+      return {
+        exitCode: 2,
+        stdout: JSON.stringify({
+          schema: "saiakera.modulos.v1",
+          name: "sdk-probe",
+          version: 1,
+          measurement: {
+            subject: "beacon",
+            diagnostic: "occluded",
+            isolated_px: 100,
+            visible_px: 0,
+            occluded_px: 100,
+            clipped: false,
+            occluded_by: "wall",
+            depth_cm: 450,
+            passed: false,
+          },
+          appearance: {
+            vista: "neutra",
+            semilla: 7,
+            instante: 0,
+            niebla: 0,
+            ambar: [0, 0, 0],
+            agua_simple: false,
+            legibilidad_marcada: false,
+          },
+        }),
+        stderr: "",
+      };
+    },
+  };
+  const clientB = createSaiakeraClient({ transport: negative });
+  const report = await clientB.measureModules("scene.json");
+  assert.equal(report.measurement.passed, false, "exit 2 is a typed result, never retried as transport failure");
+  assert.equal(reportSeed(report), 7n);
+});
+
+test("cancellation rejects with the published cancelled code (AC3)", async (t) => {
+  if (!BINARY) {
+    t.skip("no saiakera binary resolvable (set SAIKERA_BIN)");
+    return;
+  }
+  const client = createSaiakeraClient({ binaryPath: BINARY });
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    client.capabilities({ signal: controller.signal }),
+    (error) => {
+      assert.ok(error instanceof SaiakeraCancelledError);
+      assert.equal(error.code, "operation_cancelled");
+      return true;
+    },
+  );
+});
+
+test("real binary: discovery, reference clock range and authoritative rejections (AC1/AC2)", async (t) => {
+  if (!BINARY) {
+    t.skip("no saiakera binary resolvable (set SAIKERA_BIN)");
+    return;
+  }
+  const filmPath = join(PACKAGE_ROOT, "examples", "reference-film.json");
+  const client = createSaiakeraClient({ binaryPath: BINARY, filmPath });
+
+  const version = await client.version();
+  assert.equal(version.schema, "saiakera.version.v1");
+  assert.match(version.build_revision, /^([0-9a-f]{7,40}|unknown)$/);
+
+  const caps = await client.capabilities();
+  assert.equal(caps.schema, "saiakera.capabilities.v1");
+  assert.equal(caps.limits.clock_range_max_frames, 256);
+  assert.equal(caps.discovery.topic_max_bytes, 2048);
+  assert.match(caps.discovery.schema_fingerprint, /^[0-9a-f]{64}$/);
+  assert.ok(caps.commands.some((command) => command.name === "clock-range"));
+
+  const topic = await client.topic("clock range");
+  assert.equal(topic.schema, "saiakera.discovery.topic.v1");
+  assert.ok(topic.results.length >= 1 && topic.results.length <= 5);
+  assert.equal(topic.results[0].name, "clock-range");
+
+  const card = await client.describe("clock-range");
+  assert.deepEqual(
+    card.inputs.map((input) => input.name),
+    ["start", "end", "base_revision"],
+  );
+  assert.ok(card.errors.includes("stale_revision"));
+  assert.equal(card.limits.clock_range_max_frames, 256);
+
+  // Legacy alias resolves to the same canonical card.
+  const aliasCard = await client.describe("modulos");
+  assert.equal(aliasCard.name, "rehearsal");
+
+  // Unknown operation: Rust's structured rejection, hint included.
+  await assert.rejects(client.describe("zzqxwobble"), (error) => {
+    assert.ok(error instanceof SaiakeraInputError);
+    assert.match(`${error.code} ${error.message}`, /unknown_operation|invalid_argument/);
+    assert.match(error.message, /rehearsal/);
+    return true;
+  });
+
+  // Reference range [41,56): hand-derived from the declared mapping
+  // (SAI-143): 41, thirteen times 42 (freeze locals plus resumed
+  // first frame), then 43; declared pause [42,54) at world 42.
+  const range = await client.clockRange({ start: montageFrame(41), end: montageFrame(56) });
+  assert.deepEqual(
+    range.rows.map((row) => Number(row.world)),
+    [41, ...Array(13).fill(42), 43],
+  );
+  assert.deepEqual(
+    range.rows.map((row) => Number(row.local)),
+    Array.from({ length: 15 }, (_, i) => 5 + i),
+  );
+  assert.equal(range.pauses.length, 1);
+  assert.equal(Number(range.pauses[0].start), 42);
+  assert.equal(Number(range.pauses[0].end), 54);
+  assert.equal(Number(range.pauses[0].world), 42);
+  assert.equal(range.baseRevision, range.effectiveRevision);
+  assert.equal(range.selectedTakeId, null);
+
+  // Invalid raw ranges are rejected authoritatively by Rust with
+  // stable codes; the SDK adds no clock rules of its own.
+  for (const [start, end, code] of [
+    [56, 41, "invalid_argument"],
+    [41, 41, "invalid_argument"],
+    [0, 257, "frame_budget_exceeded"],
+    [59, 61, "frame_out_of_range"],
+  ]) {
+    await assert.rejects(
+      client.clockRange({ start: montageFrame(start), end: montageFrame(end) }),
+      (error) => {
+        assert.ok(error instanceof SaiakeraInputError, `expected input error, got ${error}`);
+        assert.equal(error.code, code);
+        return true;
+      },
+    );
+  }
+
+  const schemas = await client.schemas();
+  assert.ok(schemas["film_clock_range"], "schema map publishes film_clock_range");
+  assert.ok(schemas["film"], "schema map publishes film");
+});
+
+test("real binary: modules exit 2 is a typed result, exit 1 an input error, seed exact (AC5/AC6)", async (t) => {
+  if (!BINARY) {
+    t.skip("no saiakera binary resolvable (set SAIKERA_BIN)");
+    return;
+  }
+  const dir = tempDir("saiakera-sdk-modules-");
+  try {
+    const client = createSaiakeraClient({ binaryPath: BINARY });
+
+    const passing = await client.measureModules(sceneFile(dir, PASS_SCENE));
+    assert.equal(passing.measurement.passed, true);
+
+    const occludedScene = {
+      ...PASS_SCENE,
+      instances: [
+        ...PASS_SCENE.instances,
+        { id: "wall", form: "box", size: [6, 4, 0.5], position: [0, 1.5, 4.5] },
+      ],
+    };
+    const occluded = await client.measureModules(sceneFile(dir, occludedScene));
+    assert.equal(occluded.measurement.passed, false, "exit 2 returns the measured report");
+    assert.equal(occluded.measurement.visible_px, 0);
+    assert.equal(occluded.measurement.occluded_by, "wall");
+
+    const invalidScene = {
+      ...PASS_SCENE,
+      instances: [
+        ...PASS_SCENE.instances,
+        { id: "flat", form: "box", size: [4, 0, 2], position: [0, 0, 0] },
+      ],
+    };
+    await assert.rejects(client.measureModules(sceneFile(dir, invalidScene)), (error) => {
+      assert.ok(error instanceof SaiakeraInputError);
+      assert.equal(error.code, "invalid_dimension");
+      return true;
+    });
+
+    const seeded = await client.measureModules(sceneFile(dir, PASS_SCENE), {
+      seed: 9007199254740993n,
+    });
+    assert.equal(reportSeed(seeded), 9007199254740993n, "u64 seed survives the boundary digit for digit");
+    assert.equal(seeded.appearance.semilla, "9007199254740993");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("clean consumer in a temporary directory installs and runs offline (AC1)", async (t) => {
+  if (!BINARY) {
+    t.skip("no saiakera binary resolvable (set SAIKERA_BIN)");
+    return;
+  }
+  const npm = spawnSync("npm", ["--version"], { encoding: "utf8" });
+  if (npm.status !== 0) {
+    t.skip("npm not available for the clean-consumer install");
+    return;
+  }
+  const dir = tempDir("saiakera-sdk-consumer-");
+  try {
+    execFileSync(
+      "npm",
+      ["install", "--ignore-scripts", "--no-audit", "--no-fund", PACKAGE_ROOT],
+      { cwd: dir, encoding: "utf8", stdio: "pipe" },
+    );
+    const consumer = join(dir, "consumer.mjs");
+    writeFileSync(
+      consumer,
+      [
+        'import { createSaiakeraClient, montageFrame } from "@saiakera/sdk";',
+        `const sai = createSaiakeraClient({ binaryPath: ${JSON.stringify(BINARY)}, filmPath: ${JSON.stringify(join(PACKAGE_ROOT, "examples", "reference-film.json"))} });`,
+        'const card = await sai.describe("clock-range");',
+        "const range = await sai.clockRange({ start: montageFrame(41), end: montageFrame(56) });",
+        'console.log(JSON.stringify({ inputs: card.inputs.map((i) => i.name), worlds: range.rows.map((r) => Number(r.world)) }));',
+      ].join("\n"),
+    );
+    const out = execFileSync("node", [consumer], { cwd: dir, encoding: "utf8" });
+    const summary = JSON.parse(out.trim());
+    assert.deepEqual(summary.inputs, ["start", "end", "base_revision"]);
+    assert.deepEqual(summary.worlds, [41, ...Array(13).fill(42), 43]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("injected transport: unstructured failure is a transport error (AC3)", async () => {
+  const garbage = {
+    async run() {
+      return { exitCode: 3, stdout: "", stderr: "boom without json" };
+    },
+  };
+  const client = createSaiakeraClient({ transport: garbage });
+  await assert.rejects(client.capabilities(), (error) => {
+    assert.ok(error instanceof SaiakeraTransportError);
+    return true;
+  });
+});
+
+function clockRangeDescriptor() {
+  return {
+    schema: "saiakera.discovery.describe.v1",
+    name: "clock-range",
+    aliases: ["saiakera_read_clock_range"],
+    summary: "Read a bounded montage range",
+    scope: "Film document",
+    surface: "mcp",
+    available: true,
+    callable: true,
+    revision: "test-build-revision",
+    cache_key: "test-cache-key",
+    inputs: [
+      { name: "start", type: "integer", required: true, unit: "frame" },
+      { name: "end", type: "integer", required: true, unit: "frame" },
+      { name: "base_revision", type: "string", required: true },
+    ],
+    outputs: [],
+    effects: "read-only; draws nothing",
+    errors: ["invalid_arguments", "stale_revision"],
+    limits: {},
+    example: "saiakera_read_clock_range {}",
+  };
+}
+
+test("direct() plans with zero host calls and preserves the source on edit (AC7)", async () => {
+  const runs = [];
+  const transport = {
+    async run(request) {
+      runs.push(request.args);
+      return { exitCode: 0, stdout: JSON.stringify(clockRangeDescriptor()), stderr: "" };
+    },
+  };
+  const client = createSaiakeraClient({ transport, filmPath: "film.json" });
+  const descriptor = await client.descriptor("clock-range");
+  assert.equal(runs.length, 1, "loading the descriptor is the only host call");
+
+  const plan = await client.direct(
+    {
+      operation: "clock-range",
+      start: montageFrame(41),
+      end: montageFrame(56),
+      effectiveRevision: effectiveRevision("a".repeat(64)),
+    },
+    descriptor,
+  );
+  assert.equal(runs.length, 1, "planning starts zero host calls");
+  assert.equal(plan.operation, "clock-range");
+  assert.equal(plan.recipeVersion, "test-build-revision");
+  assert.equal(plan.descriptorCacheKey, "test-cache-key");
+  assert.equal(plan.args.start, 41);
+  assert.equal(plan.args.base_revision, "a".repeat(64));
+  assert.equal(plan.provenance.start.source, "intent");
+  assert.ok(Object.isFrozen(plan), "plan is immutable");
+  assert.ok(Object.isFrozen(plan.args), "plan args are immutable");
+  assert.throws(() => {
+    plan.args.end = 60;
+  }, TypeError);
+
+  const derived = plan.withArgs({ end: 60 });
+  assert.equal(runs.length, 1, "deriving a plan stays local");
+  assert.equal(derived.args.end, 60);
+  assert.equal(plan.args.end, 56, "the source plan is preserved");
+  assert.notEqual(derived, plan);
+});
+
+test("direct() fails before evaluation on misspellings and missing inputs (AC7/AC8)", async () => {
+  const client = createSaiakeraClient({
+    transport: {
+      async run() {
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  });
+  const descriptor = clockRangeDescriptor();
+  const plan = await client.direct(
+    {
+      operation: "clock-range",
+      start: montageFrame(41),
+      end: montageFrame(56),
+      effectiveRevision: effectiveRevision("a".repeat(64)),
+    },
+    descriptor,
+  );
+  assert.throws(() => plan.withArgs({ bogusField: 1 }), (error) => {
+    assert.ok(error instanceof SaiakeraPlanError);
+    assert.match(error.message, /unknown field "bogusField"/);
+    assert.match(error.message, /start/);
+    return true;
+  });
+  // Missing the descriptor-required effective revision.
+  await assert.rejects(
+    client.direct({ operation: "clock-range", start: montageFrame(41), end: montageFrame(56) }, descriptor),
+    (error) => {
+      assert.ok(error instanceof SaiakeraPlanError);
+      assert.match(error.message, /requires "base_revision"/);
+      return true;
+    },
+  );
+  // Descriptor for another operation cannot drive this intent.
+  await assert.rejects(
+    client.direct(
+      {
+        operation: "clock-range",
+        start: montageFrame(41),
+        end: montageFrame(56),
+        effectiveRevision: effectiveRevision("a".repeat(64)),
+      },
+      { ...descriptor, name: "rehearsal" },
+    ),
+    /descriptor is for "rehearsal"/,
+  );
+});
+
+test("film().scene() compiles to the same root, preserves source, fails coherently (AC8)", async () => {
+  const runs = [];
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request.args);
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  });
+  const base = client.film({ filmId: filmId("walk-two-shot"), fps: 30 });
+  const one = base.scene({
+    shotId: shotId("A"),
+    start: montageFrame(0),
+    end: montageFrame(36),
+    durationFrames: 36,
+    worldOrigin: worldFrame(0),
+    cameraEndCm: 0,
+  });
+  const two = one.scene({
+    shotId: shotId("B"),
+    start: montageFrame(36),
+    end: montageFrame(60),
+    worldOrigin: worldFrame(36),
+    cameraEndCm: 400,
+  });
+  assert.equal(base.scenes.length, 0, "source builder preserved");
+  assert.equal(one.scenes.length, 1, "intermediate builder preserved");
+  assert.equal(two.scenes.length, 2);
+  assert.equal(runs.length, 0, "composition is pure local planning");
+
+  const plan = two.plan();
+  assert.equal(plan.root.kind, "film");
+  assert.equal(plan.operation, "film");
+  assert.ok(Object.isFrozen(plan.root));
+  const document = two.toFilmDocument();
+  assert.equal(document.film, "walk-two-shot");
+  assert.equal(document.fps, 30);
+  assert.equal(document.shots.length, 2);
+  assert.deepEqual(document.shots[1], {
+    id: "B",
+    start: 36,
+    end: 60,
+    world_origin: 36,
+    camera_end_cm: 400,
+  });
+
+  // Conflicting duration and frame count fail before evaluation.
+  assert.throws(
+    () =>
+      base.scene({
+        shotId: shotId("X"),
+        start: montageFrame(0),
+        end: montageFrame(10),
+        durationFrames: 99,
+        worldOrigin: worldFrame(0),
+        cameraEndCm: 0,
+      }),
+    (error) => {
+      assert.ok(error instanceof SaiakeraPlanError);
+      assert.match(error.message, /conflicting duration and frame count/);
+      return true;
+    },
+  );
+  // Misspelled scene field and duplicate shot fail locally too.
+  assert.throws(
+    () =>
+      base.scene({
+        shotId: shotId("X"),
+        start: montageFrame(0),
+        end: montageFrame(10),
+        worldOrogin: worldFrame(0),
+        cameraEndCm: 0,
+      }),
+    /unknown scene field "worldOrogin"/,
+  );
+  assert.throws(() => two.scene({
+    shotId: shotId("B"),
+    start: montageFrame(60),
+    end: montageFrame(61),
+    worldOrigin: worldFrame(60),
+    cameraEndCm: 0,
+  }), /duplicate shot "B"/);
+  assert.equal(runs.length, 0, "authoring failures never reach the host");
+});
+
+test("submitPlan runs clock-range through Rust and compiles film plans (AC7/AC8)", async () => {
+  const runs = [];
+  const transport = {
+    async run(request) {
+      runs.push(request.args);
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          schema: "saiakera.film.clock-range.v1",
+          film: "walk-two-shot",
+          revision: "a".repeat(64),
+          selected_take_id: null,
+          start: 41,
+          end: 56,
+          rows: [{ montage: 41, shot: "B", local: 5, world: 41 }],
+          pauses: [],
+        }),
+        stderr: "",
+      };
+    },
+  };
+  const client = createSaiakeraClient({ transport, filmPath: "film.json" });
+  const plan = await client.direct(
+    {
+      operation: "clock-range",
+      start: montageFrame(41),
+      end: montageFrame(56),
+      effectiveRevision: effectiveRevision("a".repeat(64)),
+    },
+    clockRangeDescriptor(),
+  );
+  const submitted = await client.submitPlan(plan);
+  assert.equal(runs.length, 1, "submission is exactly one host call");
+  assert.deepEqual(runs[0], ["clock-range", "film.json", "41", "56"]);
+  assert.equal(Number(submitted.rows[0].world), 41);
+
+  const filmPlan = client
+    .film({ filmId: filmId("walk-two-shot") })
+    .scene({
+      shotId: shotId("A"),
+      start: montageFrame(0),
+      end: montageFrame(36),
+      worldOrigin: worldFrame(0),
+      cameraEndCm: 0,
+    })
+    .plan();
+  const document = await client.submitPlan(filmPlan);
+  assert.equal(document.film, "walk-two-shot");
+  assert.equal(runs.length, 1, "film submission compiles locally; Rust validates on read");
+});
+
+test("real binary: descriptor -> direct -> submit reads the reference range (AC7)", async (t) => {
+  if (!BINARY) {
+    t.skip("no saiakera binary resolvable (set SAIKERA_BIN)");
+    return;
+  }
+  const filmPath = join(PACKAGE_ROOT, "examples", "reference-film.json");
+  const client = createSaiakeraClient({ binaryPath: BINARY, filmPath });
+  const inspected = await client.clockRange({ start: montageFrame(41), end: montageFrame(56) });
+  const descriptor = await client.descriptor("clock-range");
+  const plan = await client.direct(
+    {
+      operation: "clock-range",
+      start: montageFrame(41),
+      end: montageFrame(56),
+      effectiveRevision: inspected.effectiveRevision,
+    },
+    descriptor,
+  );
+  assert.equal(plan.recipeVersion, descriptor.revision);
+  const submitted = await client.submitPlan(plan);
+  assert.deepEqual(
+    submitted.rows.map((row) => Number(row.world)),
+    [41, ...Array(13).fill(42), 43],
+  );
+});

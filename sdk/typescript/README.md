@@ -1,0 +1,183 @@
+# Saiakera TypeScript SDK
+
+Typed access to the locally installed `saiakera` binary from a
+short Node program — no Rust checkout, GPU, sandbox or API key
+is needed at use time, only the binary and the document paths
+you choose to read (SAI-147).
+
+```ts
+import { createSaiakeraClient, montageFrame } from "@saiakera/sdk";
+
+const sai = createSaiakeraClient({
+  binaryPath: "/path/to/saiakera",
+  filmPath: "film.json",
+});
+
+const card = await sai.describe("clock-range");
+const range = await sai.clockRange({
+  start: montageFrame(41),
+  end: montageFrame(56),
+});
+```
+
+## Quickstart
+
+Build the SDK once (requires a TypeScript compiler; no package
+is downloaded — the SDK has zero dependencies):
+
+```bash
+tsc -p tsconfig.json          # emits dist/
+tsc -p tsconfig.check.json    # typechecks src + compile fixtures
+```
+
+Run the executable minimal consumer against a built engine:
+
+```bash
+SAIKERA_BIN=/path/to/saiakera node examples/minimal-consumer.mjs
+```
+
+Install into a clean consumer project from this folder
+(`npm install /path/to/sdk/typescript`); it needs no network
+because there are no dependencies to fetch.
+
+## One authority per decision
+
+Rust owns the catalog, validation, units, clock arithmetic,
+measurement and limits. This SDK owns only compile-time handle
+distinctions and transport:
+
+- Types in `src/generated.ts` are generated from the published
+  JSON Schemas (`saiakera schema`). Edit them only by
+  regenerating (below).
+- `src/brands.ts` brands the three frame domains (montage,
+  local, world), degrees vs radians, base vs effective revision
+  handles, and film/shot/actor/take identifiers. Passing a
+  `LocalFrame` where a `MontageFrame` belongs, a `Degree` where
+  a `Radian` belongs, or a base revision where an effective one
+  belongs is a compile error (see `fixtures/`). Constructors
+  check only TypeScript representability; every domain rule
+  (empty/reversed/oversized/out-of-assembly ranges, document
+  shapes) is rejected by Rust with its stable code.
+- `src/discovery-types.ts` types the capabilities, topic,
+  describe and version reports. `scripts/check-contracts.mjs`
+  verifies those shapes, the limits vocabulary and the
+  clock-range signature against the live binary.
+
+Each client method is one domain call and one transport run —
+a clock range is never fetched frame by frame. The transport
+is injectable (`createSaiakeraClient({ transport })`); the
+default `CliTransport` spawns the binary directly with an
+argument array (no shell).
+
+## Errors and exit codes
+
+One typed model on every surface (`src/errors.ts`):
+
+- `SaiakeraInputError` — the engine rejected the input (exit
+  1); `code`, `message` and `path` are Rust's, verbatim.
+- `SaiakeraTransportError` — the binary could not be run or
+  understood. Never raised for a measured failure.
+- `SaiakeraCancelledError` — your `AbortSignal` fired; code
+  `operation_cancelled`, nothing published.
+- `modules` exit 2 with a valid report is a measured negative
+  observation: `measureModules` returns it as a typed
+  `ModulesReport` with `measurement.passed === false`. It is
+  never retried as a transport failure.
+
+Advertised limits (byte caps, the 256-frame clock-range bound,
+the shared operation budget, every stable code) are read from
+`capabilities().limits` and from each describe card — never
+hard-coded for enforcement here.
+
+## Authoring plans (`direct` and `film().scene()`)
+
+Two authoring forms compile against one typed plan root
+(`src/authoring.ts`). Planning is pure local work — zero host
+calls, renders, jobs or writes — and submission stays Rust's
+call:
+
+```ts
+const descriptor = await sai.descriptor("clock-range");
+const plan = await sai.direct(
+  {
+    operation: "clock-range",
+    start: montageFrame(41),
+    end: montageFrame(56),
+    effectiveRevision: inspected.effectiveRevision,
+  },
+  descriptor,
+);
+const derived = plan.withArgs({ end: 60 }); // source preserved
+const reading = await sai.submitPlan(plan); // one Rust call
+```
+
+- `direct(intent, descriptor)` plans an installed preset
+  (`clock-range`, `rehearsal`) against its loaded descriptor.
+  The immutable plan carries effective arguments, per-field
+  provenance (`intent` vs preset/client defaults), the recipe
+  (operation) identity, its version (descriptor revision) and
+  the descriptor cache key. Misspelled/unknown fields, missing
+  required inputs and descriptor mismatches fail planning with
+  `SaiakeraPlanError` before any evaluation.
+- `sai.film(intent).scene(...)` composes the long form: each
+  `scene()` returns a new immutable builder (source preserved);
+  `.plan()` freezes the same root and `.toFilmDocument()`
+  compiles a generated `Film`. Conflicting `durationFrames`
+  vs interval, duplicate shots, empty intervals and misspelled
+  scene fields fail locally; mixed clocks fail at compile time
+  through the branded frame types.
+- `submitPlan(plan)` runs clock-range/rehearsal plans through
+  the existing typed calls (Rust validates authoritatively);
+  film plans compile to documents that Rust validates when
+  read through the CLI/MCP film surfaces.
+
+Declared limits: describe cards publish no per-input defaults
+today, so effective values are intent fields plus the preset's
+declared extras (`seed` for rehearsal) — provenance marks each
+field's source honestly instead of inventing defaults. Only
+the two installed presets above have submission paths wired;
+other operations can be described and called directly, but
+planning them through `direct` is not yet offered.
+
+## Seeds
+
+Rust seeds are `u64`; a JavaScript number rounds everything
+past 2^53 (9007199254740993 becomes ...992). Seeds therefore
+travel as `bigint` and decimal text (`src/seed.ts`):
+`seedFromNumber` rejects unsafe numbers instead of rounding,
+`seedToWire` renders `--seed=N`, and engine output is shielded
+before `JSON.parse` so `appearance.semilla` reads back digit
+for digit via `reportSeed`.
+
+## Generated types and contract check
+
+After any Rust contract change:
+
+```bash
+node scripts/generate-types.mjs --binary /path/to/saiakera
+node scripts/check-contracts.mjs --binary /path/to/saiakera --self-test
+```
+
+The check regenerates the types from the live schemas and
+requires a byte-identical match, a matching schema
+fingerprint, the same limits vocabulary and the same
+clock-range signature. `--self-test` proves the catcher by
+mutating a schema copy in memory. On mismatch it exits 1 and
+prints the compatibility action: regenerate, review the diff
+as a contract change, update fixtures/tests, then re-check.
+
+Note: `describe` reports availability under the current grant.
+In a CLI build without the `mcp` feature the clock-range card
+is present with full inputs and limits but `available: false`
+(the MCP mirror needs the feature); the CLI `clock-range`
+command itself works in every build, and this SDK calls it.
+
+## Development
+
+```bash
+tsc -p tsconfig.json                                   # build dist/
+tsc -p tsconfig.check.json                             # fixtures (positive + negative)
+node scripts/check-contracts.mjs --binary <bin> --self-test
+SAIKERA_BIN=<bin> node --test test/*.test.mjs          # unit + real-binary + clean-consumer
+./scripts/gates.sh lane sdk                            # from the repo root; builds the binary too
+```

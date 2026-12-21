@@ -28,6 +28,11 @@
 #                                      (SAI-118; always executes, never
 #                                      reuses — the test target is not in
 #                                      the reuse key paths)
+#   ./scripts/gates.sh lane sdk        TypeScript SDK contracts (SAI-147):
+#                                      generated-types regeneration + contract
+#                                      check, compile fixtures, node:test suite
+#                                      incl. clean consumer; NOT_RUN without
+#                                      node/npm/tsc; always executes.
 #   ./scripts/gates.sh lane direct     Release --lib direct contracts:
 #                                      lab::tests:: + modules::tests:: +
 #                                      diagnose::tests:: (camera.json) +
@@ -906,6 +911,9 @@ impact_path_class() { # path -> docs-only|camera-only|physics-engine|motion-cont
         # the stdio integration target) routes lane mcp; neither the
         # default subset nor g2 (no mcp feature) ever runs them.
         src/mcp.rs | src/mcp/* | tests/mcp_stdio.rs) echo mcp-contract ;;
+        # SAI-147: TypeScript SDK package (generated types, transport,
+        # fixtures, node tests, examples) routes lane sdk only.
+        sdk/typescript/*) echo sdk-contract ;;
         examples/camera.json | docs/examples/action-cinema/procedural/catalog-folder/cameras/*.json) echo camera-only ;;
         src/motion/physics/rapier_backend.rs | src/motion/physics/tests.rs | src/motion/contact/parry_backend.rs | src/motion/contact/tests.rs) echo physics-engine ;;
         src/motion/rig/* | src/motion/ik/* | src/motion/clip/* | src/motion/bake/* | src/motion/transition/* | src/motion/physics/mod.rs | src/motion/contact/mod.rs | src/motion/mod.rs) echo motion-contract ;;
@@ -941,6 +949,7 @@ impact_lanes_for() { # class -> routed lane set (csv)
         camera-only) echo default,direct,media ;;
         academy-manual) echo direct ;;
         mcp-contract) echo mcp ;;
+        sdk-contract) echo sdk ;;
         physics-engine) echo default,parry,rapier,combined-backend ;;
         motion-contract) echo default,parry,rapier,combined-backend,gpu-render-parity ;;
         render-resolution) echo default,direct,media,gpu-render-parity ;;
@@ -957,7 +966,7 @@ impact_lanes_union() {
     for clase in "$@"; do
         conocidas="$conocidas,$(impact_lanes_for "$clase")"
     done
-    for lane in g0 g2 default parry rapier combined-backend mcp direct media gpu-capability gpu-render-parity; do
+    for lane in g0 g2 default parry rapier combined-backend mcp direct media gpu-capability gpu-render-parity sdk; do
         case ",$conocidas," in
             *",$lane,"*)
                 if [ -z "$canon" ]; then canon=$lane; else canon="$canon,$lane"; fi
@@ -1062,8 +1071,8 @@ cmd_plan() {
 cmd_plan_has() {
     local lane=${1:-}
     case "$lane" in
-        g0 | g2 | default | parry | rapier | combined-backend | mcp | direct | media | gpu-capability | gpu-render-parity) ;;
-        *) echo "FALLO plan-has: unknown lane '${lane}' (g0|g2|default|parry|rapier|combined-backend|mcp|direct|media|gpu-capability|gpu-render-parity)" >&2; return 2 ;;
+        g0 | g2 | default | parry | rapier | combined-backend | mcp | sdk | direct | media | gpu-capability | gpu-render-parity) ;;
+        *) echo "FALLO plan-has: unknown lane '${lane}' (g0|g2|default|parry|rapier|combined-backend|mcp|sdk|direct|media|gpu-capability|gpu-render-parity)" >&2; return 2 ;;
     esac
     shift
     local base=""
@@ -1304,10 +1313,12 @@ routed_run_lane() {
         rapier) lane_rapier ;;
         combined-backend) lane_combined_backend ;;
         mcp) lane_mcp ;;
+        sdk) lane_sdk ;;
         media) lane_media ;;
         gpu-capability) lane_gpu_capability ;;
         gpu-render-parity) lane_gpu_render_parity ;;
         direct) lane_direct ;;
+        sdk) lane_sdk ;;
         *) echo "FALLO routed: unknown lane '$1'" >&2; return 1 ;;
     esac
 }
@@ -1921,6 +1932,78 @@ lane_mcp() {
     # absent mcp_stdio summary. Runs even when a step already failed,
     # so every missing guarantee is reported by name.
     assert_targets_executed "$gate" lib mcp_stdio || true
+    t1=$(ahora_ns)
+    resultado=PASS
+    [ "$gate_fallo" -ne 0 ] && resultado=FAIL
+    gate_result "$gate" "$frio" "$(segundos "$t0" "$t1")" "$resultado"
+    return "$gate_fallo"
+}
+
+# lane sdk (SAI-147): TypeScript SDK contracts — schema->types
+# regeneration check, compile fixtures (positive + negative
+# brands), contract check with intentional-change self-test, and
+# the node:test suite (injected transport, real binary, clean
+# consumer). Always executes (no reuse, like lane mcp).
+# Capability needs: node + npm + cargo (binary build) and a
+# resolvable tsc (SAIAKERA_TSC, PATH, or an asdf nodejs install;
+# the host shim needs a pinned version). The SDK has zero npm
+# dependencies, so nothing is fetched. Missing capability =
+# NOT_RUN exit 3, never PASS. Impact routing for sdk/** lives
+# in impact_path_class (sdk-contract -> lane sdk); completing
+# the certification/unknown full sets is SAI-175's scope.
+lane_sdk() {
+    local gate=lane-sdk
+    local frio t0 t1 resultado
+    frio=$(es_frio release)
+    t0=$(ahora_ns)
+    gate_fallo=0
+    echo "CAPABILITY gate=$gate needs=node,npm,cargo binary build,tsc (offline; SDK has zero deps)"
+    local tsc_bin=""
+    if [ -n "${SAIAKERA_TSC:-}" ] && [ -x "$SAIAKERA_TSC" ]; then
+        tsc_bin=$SAIAKERA_TSC
+    elif command -v tsc >/dev/null 2>&1 && tsc --version >/dev/null 2>&1; then
+        tsc_bin=$(command -v tsc)
+    else
+        local cand
+        for cand in "$HOME"/.asdf/installs/nodejs/*/bin/tsc; do
+            if [ -x "$cand" ] && "$cand" --version >/dev/null 2>&1; then
+                tsc_bin=$cand
+                break
+            fi
+        done
+    fi
+    if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1 || [ -z "$tsc_bin" ]; then
+        echo "NOT_RUN $gate: node/npm/tsc unavailable (node=$(command -v node || echo missing) npm=$(command -v npm || echo missing) tsc=${tsc_bin:-missing}; set SAIKERA_TSC)"
+        t1=$(ahora_ns)
+        gate_result "$gate" "$frio" "$(segundos "$t0" "$t1")" NOT_RUN
+        return 3
+    fi
+    echo "CAPABILITY gate=$gate result=AVAILABLE node=$(node --version) tsc=$("$tsc_bin" --version)"
+    run_step "$gate" release cargo build --release --locked || true
+    local bin=""
+    if [ "$gate_fallo" -eq 0 ]; then
+        bin=$(python3 -c 'import json,os,subprocess; m=json.loads(subprocess.run(["cargo","metadata","--format-version","1","--no-deps"],capture_output=True,text=True,check=True).stdout); print(os.path.join(m["target_directory"],"release","saiakera"))' 2>/dev/null || true)
+        if [ -z "$bin" ] || [ ! -x "$bin" ]; then
+            echo "FALLO $gate: release binary not found at '${bin:-unknown}' after a passing build"
+            gate_fallo=1
+        fi
+    fi
+    if [ "$gate_fallo" -eq 0 ]; then
+        pushd sdk/typescript >/dev/null
+        run_step "$gate" - "$tsc_bin" -p tsconfig.json || true
+        if [ "$gate_fallo" -eq 0 ]; then
+            run_step "$gate" - "$tsc_bin" -p tsconfig.check.json || true
+        fi
+        popd >/dev/null
+    fi
+    if [ "$gate_fallo" -eq 0 ]; then
+        run_step "$gate" - node sdk/typescript/scripts/check-contracts.mjs --binary "$bin" --self-test || true
+    fi
+    if [ "$gate_fallo" -eq 0 ]; then
+        export SAIKERA_BIN="$bin"
+        export SAIKERA_TSC="$tsc_bin"
+        run_step "$gate" - node --test sdk/typescript/test/sdk.test.mjs || true
+    fi
     t1=$(ahora_ns)
     resultado=PASS
     [ "$gate_fallo" -ne 0 ] && resultado=FAIL
@@ -2599,13 +2682,14 @@ lane() {
         gpu-media) lane_gpu_media ;;
         combined-backend) lane_combined_backend ;;
         mcp) lane_mcp ;;
+        sdk) lane_sdk ;;
         direct) lane_direct ;;
         *) uso >&2; return 2 ;;
     esac
 }
 
 uso() {
-    echo "Uso: $0 g0 | g1 [FILTRO...] | g2 | g3 | all | lane <default|parry|rapier|combined-backend|mcp|direct|media|gpu-capability|gpu-render-parity|gpu-media> | impact [--base REV] | impact-check <class> [--base REV] | routed [--base REV] | plan [--base REV] | plan-has <lane> [--base REV] | regressions [--serial|--jobs N]"
+    echo "Uso: $0 g0 | g1 [FILTRO...] | g2 | g3 | all | lane <default|parry|rapier|combined-backend|mcp|sdk|direct|media|gpu-capability|gpu-render-parity|gpu-media> | impact [--base REV] | impact-check <class> [--base REV] | routed [--base REV] | plan [--base REV] | plan-has <lane> [--base REV] | regressions [--serial|--jobs N]"
     echo "  g0  fmt --check + clippy -D warnings + suite debug (rápida)"
     echo "  g1  suite release filtrada (sin filtro: completa; empty selection FAILs, SAI-118)"
     echo "  g2  suite release completa + regresión Puerto/F72"
@@ -2613,6 +2697,7 @@ uso() {
     echo "  all g0 + g2 + g3"
     echo "  lane default|parry|rapier  SAI-099 feature lanes (exit 3 NOT_RUN when capability missing)"
     echo "  lane combined-backend|mcp|direct  SAI-118 direct-contract lanes (both physics features / mcp stdio / release lab+modules+diagnose+academy)"
+    echo "  lane sdk  SAI-147 TypeScript SDK contracts (generated types + compile fixtures + contract check + node tests; NOT_RUN without node/npm/tsc)"
     echo "  lane media|gpu-capability|gpu-render-parity  SAI-105 GPU guarantees (separate GUARANTEE-RESULT verdicts)"
     echo "  lane gpu-media  SAI-105 alias: media + gpu-capability only (never Bevy parity)"
     echo "  impact|routed  SAI-106/111/118 impact class + routed lane selection (unknown = full coverage incl. g2)"

@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "film": "walk-two-shot",
+  "fps": 30,
+  "subject": "probe",
+  "continuity": {
+    "preserve_direction": true,
+    "min_displacement_px": 0.5
+  },
+  "shots": [
+    {
+      "id": "A",
+      "start": 0,
+      "end": 36,
+      "world_origin": 0,
+      "camera_end_cm": 0
+    },
+    {
+      "id": "B",
+      "start": 36,
+      "end": 60,
+      "world_origin": 36,
+      "camera_end_cm": 0,
+      "time_mapping": {
+        "interpolation": "hold",
+        "segments": [
+          {
+            "local_start": 0,
+            "local_end": 6,
+            "rate": {
+              "numerator": 1,
+              "denominator": 1
+            },
+            "world_at_start": 36
+          },
+          {
+            "local_start": 6,
+            "local_end": 18,
+            "rate": {
+              "numerator": 0,
+              "denominator": 1
+            },
+            "world_at_start": 42
+          },
+          {
+            "local_start": 18,
+            "local_end": 24,
+            "rate": {
+              "numerator": 1,
+              "denominator": 1
+            },
+            "world_at_start": 42
+          }
+        ]
+      }
+    }
+  ]
+}

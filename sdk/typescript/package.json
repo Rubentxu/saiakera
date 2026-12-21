@@ -1,0 +1,26 @@
+{
+  "name": "@saiakera/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Typed TypeScript SDK for the locally installed saiakera binary (SAI-147). Types derive from the published JSON Schemas; Rust remains the only authority for clock, validation and measurement rules.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.check.json",
+    "generate": "node scripts/generate-types.mjs",
+    "check": "node scripts/check-contracts.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT OR Apache-2.0"
+}

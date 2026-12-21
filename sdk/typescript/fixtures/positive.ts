@@ -1,0 +1,103 @@
+// Positive compile fixture (SAI-147 AC2): correct handle, frame
+// and unit usage must typecheck. Run with:
+//   tsc -p tsconfig.check.json
+import {
+  AuthoringPlan,
+  BaseRevision,
+  ClockRangeResult,
+  DescribeCard,
+  Degree,
+  EffectiveRevision,
+  MontageFrame,
+  Radian,
+  SaiakeraClient,
+  Seed,
+  baseRevision,
+  degrees,
+  effectiveRevision,
+  filmId,
+  localFrame,
+  montageFrame,
+  radians,
+  seedFromWire,
+  shotId,
+  takeId,
+  toDegrees,
+  toRadians,
+  worldFrame,
+} from "../src/index.js";
+
+declare const client: SaiakeraClient;
+
+// Frame domains stay distinct: a montage interval takes two
+// montage frames, and row fields come back already branded.
+async function readRange(): Promise<ClockRangeResult> {
+  const start: MontageFrame = montageFrame(41);
+  const end: MontageFrame = montageFrame(56);
+  const result = await client.clockRange({ start, end });
+  const firstLocal = result.rows[0]?.local;
+  const firstWorld = result.rows[0]?.world;
+  void localFrame(0);
+  void worldFrame(0);
+  void firstLocal;
+  void firstWorld;
+  return result;
+}
+
+// Angular units convert explicitly, never by assignment.
+function cameraAngles(): { fov: Degree; twist: Radian } {
+  const fov = degrees(38);
+  const twist = toRadians(fov);
+  const backAgain: Degree = toDegrees(radians(0.5));
+  void backAgain;
+  return { fov, twist };
+}
+
+// Base and effective revision handles flow to their own consumers.
+function revisions(base: BaseRevision, effective: EffectiveRevision): EffectiveRevision {
+  void baseRevision("a".repeat(64));
+  const fromResult: EffectiveRevision = effective;
+  return effectiveRevision(fromResult);
+}
+
+// Identifiers are distinct handles; seeds are bigints.
+function handles(): void {
+  void filmId("walk-two-shot");
+  void shotId("B");
+  void takeId("c".repeat(64));
+  const seed: Seed = 9007199254740993n;
+  void seedFromWire("9007199254740992");
+}
+
+// Authoring (AC7/AC8): direct intents and the film builder compile
+// against the same plan root; derived plans stay independent.
+async function authoring(descriptor: DescribeCard): Promise<AuthoringPlan> {
+  const direct = await client.direct(
+    {
+      operation: "clock-range",
+      start: montageFrame(41),
+      end: montageFrame(56),
+      effectiveRevision: effectiveRevision("a".repeat(64)),
+    },
+    descriptor,
+  );
+  void direct.withArgs({ end: 60 });
+  const builder = client
+    .film({ filmId: filmId("walk-two-shot"), fps: 30 })
+    .scene({
+      shotId: shotId("B"),
+      start: montageFrame(36),
+      end: montageFrame(60),
+      durationFrames: 24,
+      worldOrigin: worldFrame(36),
+      cameraEndCm: 400,
+    });
+  void builder.toFilmDocument();
+  return builder.plan();
+}
+
+void authoring;
+void readRange;
+void cameraAngles;
+void revisions;
+void handles;

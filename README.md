@@ -73,6 +73,12 @@ integration with Puerto/F72 regression and multimedia) run with
 whether it compiled cold or warm. Detail and real measurements
 in [docs/gates.md](docs/gates.md).
 
+A typed TypeScript SDK for the installed binary lives in
+[`sdk/typescript/`](sdk/typescript/README.md): discovery,
+clock-range reads and modules measurement in one domain call
+each, types generated from the published schemas, verified by
+`./scripts/gates.sh lane sdk`.
+
 Open the generated local report in a browser with JavaScript.
 It needs no AI account. The last order protects existing files.
 Use another name if a report already exists. To review the

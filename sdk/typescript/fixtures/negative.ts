@@ -1,0 +1,93 @@
+// Negative compile fixtures (SAI-147 AC2): every misuse below
+// must be a compile error. Each line carries @ts-expect-error, so
+// `tsc -p tsconfig.check.json` passing proves every misuse is
+// still rejected — if a brand ever stops distinguishing, the
+// corresponding directive becomes unused and the check fails.
+import {
+  Degree,
+  DescribeCard,
+  EffectiveRevision,
+  MontageFrame,
+  Radian,
+  SaiakeraClient,
+  Seed,
+  baseRevision,
+  degrees,
+  effectiveRevision,
+  filmId,
+  localFrame,
+  montageFrame,
+  radians,
+  shotId,
+  worldFrame,
+} from "../src/index.js";
+
+declare const client: SaiakeraClient;
+declare const effective: EffectiveRevision;
+
+// Wrong frame kind: a local frame is not a montage bound.
+async function wrongFrameKind(): Promise<void> {
+  // @ts-expect-error LocalFrame is not a MontageFrame
+  await client.clockRange({ start: localFrame(41), end: montageFrame(56) });
+  // @ts-expect-error LocalFrame is not a MontageFrame
+  await client.clockRange({ start: montageFrame(41), end: localFrame(56) });
+  const start: MontageFrame = montageFrame(41);
+  // @ts-expect-error a bare number is not a branded frame
+  const bare: MontageFrame = 41;
+  void start;
+  void bare;
+}
+
+// Wrong angular unit: degrees are not radians, either way round.
+function wrongAngularUnit(): void {
+  // @ts-expect-error Degree is not a Radian
+  const asRadian: Radian = degrees(30);
+  // @ts-expect-error Radian is not a Degree
+  const asDegree: Degree = radians(1);
+  void asRadian;
+  void asDegree;
+}
+
+// Incompatible revision handles: base is not effective.
+function wrongRevisionHandle(): void {
+  // @ts-expect-error BaseRevision is not an EffectiveRevision
+  const wrongWay: EffectiveRevision = baseRevision("a".repeat(64));
+  // @ts-expect-error EffectiveRevision is not a BaseRevision
+  const otherWay: ReturnType<typeof baseRevision> = effective;
+  void wrongWay;
+  void otherWay;
+}
+
+// Incompatible identifier handles.
+function wrongIdHandle(): void {
+  // @ts-expect-error FilmId is not a ShotId
+  const shot: ReturnType<typeof shotId> = filmId("walk-two-shot");
+  void shot;
+}
+
+// Seeds are bigints: a JSON number literal is not a Seed, so the
+// rounding of 9007199254740993 through a double cannot compile.
+function wrongSeed(): void {
+  // @ts-expect-error a number is not a Seed
+  const seed: Seed = 9007199254740993;
+  void seed;
+}
+
+// Authoring (AC7/AC8): wrong-clock frames in intents and scenes
+// fail compilation before any evaluation.
+async function wrongAuthoringClock(): Promise<void> {
+  const descriptor = null as unknown as DescribeCard;
+  // @ts-expect-error a LocalFrame is not a clock-range start
+  await client.direct({ operation: "clock-range", start: localFrame(41), end: montageFrame(56), effectiveRevision: effectiveRevision("a".repeat(64)) }, descriptor);
+  client
+    .film({ filmId: filmId("walk-two-shot") })
+    // @ts-expect-error a WorldFrame is not a montage scene start
+    .scene({ shotId: shotId("B"), start: worldFrame(36), end: montageFrame(60), worldOrigin: worldFrame(36), cameraEndCm: 400 });
+}
+
+void wrongAuthoringClock;
+void wrongFrameKind;
+void wrongAngularUnit;
+void wrongRevisionHandle;
+void wrongIdHandle;
+void wrongSeed;

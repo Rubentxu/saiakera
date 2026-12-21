@@ -1,0 +1,211 @@
+// Contract check (SAI-147 AC4): catch an intentional schema
+// change before it reaches a consumer, and name the action.
+//
+//   node scripts/check-contracts.mjs --binary /path/to/saiakera
+//   node scripts/check-contracts.mjs --binary /path/to/saiakera --self-test
+//
+// Checks, all against the live binary:
+// 1. regenerating src/generated.ts from the live schema map
+//    reproduces the committed file byte for byte;
+// 2. the discovery schema fingerprint in the generated header
+//    equals the live `capabilities` fingerprint;
+// 3. the advertised limits vocabulary (keys, and the
+//    clock-range bound) matches discovery-types.ts expectations;
+// 4. `describe clock-range` still publishes the same input names
+//    and error codes the SDK is typed against;
+// 5. topic answers stay inside the advertised byte/result budget.
+//
+// `--self-test` additionally proves the catcher works: it mutates
+// a copy of the live schemas (renames a field), regenerates in
+// memory, and requires the comparison to detect the difference.
+// The committed file is never touched by the self-test.
+//
+// On failure the script exits 1 and prints the compatibility
+// action: regenerate, review the diff as a contract change,
+// update fixtures/tests, then re-run this check.
+
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { generateTypes } from "./generate-types.mjs";
+
+const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const GENERATED_PATH = join(PACKAGE_ROOT, "src", "generated.ts");
+const ACTION =
+  "compatibility action: run `node scripts/generate-types.mjs --binary <saiakera>`, review the generated diff as a contract change (field renames/removals are breaking for consumers), update fixtures/tests that relied on the old shape, then re-run this check";
+
+const EXPECTED_LIMIT_KEYS = [
+  "ambiguous_reference_code",
+  "articulation_max_bones",
+  "articulation_max_frames_per_second",
+  "cinematic_document_bytes",
+  "cinematic_max_placements",
+  "clock_range_max_frames",
+  "context_default_max_depth",
+  "context_default_max_nodes",
+  "continuity_max_actors_per_scene",
+  "continuity_max_scenes",
+  "input_too_large_code",
+  "invalid_bake_code",
+  "invalid_clip_code",
+  "invalid_proposal_code",
+  "invalid_rig_code",
+  "invalid_scope_code",
+  "invalid_timeline_code",
+  "max_document_bytes",
+  "max_input_bytes",
+  "max_message_bytes",
+  "message_too_large_code",
+  "operation_budget_exceeded_code",
+  "operation_budget_frames",
+  "operation_cancelled_code",
+  "proposal_max_bytes",
+  "proposal_max_diff_paths",
+  "stale_context_code",
+  "stale_proposal_code",
+  "traversal_bound_exceeded_code",
+];
+
+const EXPECTED_CLOCK_RANGE_INPUTS = ["start", "end", "base_revision"];
+const EXPECTED_CLOCK_RANGE_ERRORS = ["invalid_arguments", "stale_revision", "invalid_range"];
+
+function runBinary(binary, args) {
+  try {
+    return execFileSync(binary, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  } catch (error) {
+    const stderr = error?.stderr ? String(error.stderr) : "";
+    throw new Error(`could not run ${binary} ${args.join(" ")}: ${error.message}${stderr ? `\n${stderr}` : ""}`);
+  }
+}
+
+function fail(failures, message) {
+  failures.push(message);
+  console.error(`FAIL ${message}`);
+}
+
+function headerFingerprint(text) {
+  const match = /^\/\/ schema_fingerprint: (\S+)$/m.exec(text);
+  return match ? match[1] : undefined;
+}
+
+function diffHint(expected, actual) {
+  const a = expected.split("\n");
+  const b = actual.split("\n");
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    if (a[i] !== b[i]) {
+      return `first difference at line ${i + 1}:\n  committed: ${a[i] ?? "<missing>"}\n  live:      ${b[i] ?? "<missing>"}`;
+    }
+  }
+  return "files differ only in trailing whitespace";
+}
+
+function checkContracts(binary, failures) {
+  const schemas = JSON.parse(runBinary(binary, ["schema"]));
+  const caps = JSON.parse(runBinary(binary, ["capabilities", "--json"]));
+  const card = JSON.parse(runBinary(binary, ["capabilities", "--describe", "clock-range"]));
+  const topicWire = runBinary(binary, ["capabilities", "--topic", "clock range"]);
+  const topic = JSON.parse(topicWire);
+  const fingerprint = caps?.discovery?.schema_fingerprint;
+  const committed = readFileSync(GENERATED_PATH, "utf8");
+
+  // 2. Fingerprint recorded at generation time still matches.
+  if (headerFingerprint(committed) !== fingerprint) {
+    fail(
+      failures,
+      `schema fingerprint changed (committed ${headerFingerprint(committed)}, live ${fingerprint}); ${ACTION}`,
+    );
+  }
+  // 1. Regeneration reproduces the committed types.
+  const regenerated = generateTypes(schemas, fingerprint);
+  if (regenerated !== committed) {
+    fail(failures, `generated types drift from live schemas: ${diffHint(committed, regenerated)}; ${ACTION}`);
+  }
+  // 3. Limits vocabulary unchanged.
+  const liveKeys = Object.keys(caps?.limits ?? {}).sort();
+  const expectedKeys = [...EXPECTED_LIMIT_KEYS].sort();
+  if (JSON.stringify(liveKeys) !== JSON.stringify(expectedKeys)) {
+    fail(
+      failures,
+      `limits vocabulary changed (missing: ${expectedKeys.filter((k) => !liveKeys.includes(k)).join(", ") || "none"}; extra: ${liveKeys.filter((k) => !expectedKeys.includes(k)).join(", ") || "none"}); ${ACTION}`,
+    );
+  }
+  if (card?.limits?.clock_range_max_frames !== caps?.limits?.clock_range_max_frames) {
+    fail(failures, "describe card limits disagree with capabilities limits");
+  }
+  // 4. Clock-range signature unchanged.
+  const inputNames = (card?.inputs ?? []).map((input) => input.name);
+  if (JSON.stringify(inputNames) !== JSON.stringify(EXPECTED_CLOCK_RANGE_INPUTS)) {
+    fail(failures, `describe clock-range inputs changed (${inputNames.join(", ")}); ${ACTION}`);
+  }
+  for (const code of EXPECTED_CLOCK_RANGE_ERRORS) {
+    if (!(card?.errors ?? []).includes(code)) {
+      fail(failures, `describe clock-range no longer publishes error code ${code}; ${ACTION}`);
+    }
+  }
+  // 5. Topic budget holds on the wire.
+  const maxBytes = caps?.discovery?.topic_max_bytes;
+  const maxResults = caps?.discovery?.topic_max_results;
+  if (typeof maxBytes === "number" && topicWire.trim().length > maxBytes) {
+    fail(failures, `topic answer is ${topicWire.trim().length} bytes, over the advertised ${maxBytes}`);
+  }
+  if (typeof maxResults === "number" && (topic?.results?.length ?? 0) > maxResults) {
+    fail(failures, `topic answer exceeds the advertised ${maxResults} results`);
+  }
+  return { schemas, fingerprint, committed };
+}
+
+function selfTest(schemas, fingerprint, committed, failures) {
+  const mutated = JSON.parse(JSON.stringify(schemas));
+  const row = mutated?.film_clock_range?.$defs?.ClockRangeRow;
+  if (!row?.properties?.world) {
+    fail(failures, "self-test setup: ClockRangeRow.world not found in live schemas");
+    return;
+  }
+  row.properties.world_frame = row.properties.world;
+  delete row.properties.world;
+  if (Array.isArray(row.required)) {
+    row.required = row.required.map((name) => (name === "world" ? "world_frame" : name));
+  }
+  const mutatedText = generateTypes(mutated, fingerprint);
+  if (mutatedText === committed) {
+    fail(failures, "self-test: the checker FAILED to detect an intentional schema change (world renamed to world_frame)");
+    return;
+  }
+  console.log(
+    `SELF-TEST PASS intentional schema change detected (ClockRangeRow.world -> world_frame); ${ACTION}`,
+  );
+}
+
+function main(argv) {
+  const args = argv.slice(2);
+  const binaryIndex = args.indexOf("--binary");
+  const binary =
+    binaryIndex === -1 ? process.env.SAIKERA_BIN : args[binaryIndex + 1];
+  if (binary === undefined) {
+    console.error(
+      "check-contracts needs --binary <saiakera> (or SAIKERA_BIN); compatibility action: build saiakera first (cargo build --release --locked) and pass its binary path",
+    );
+    process.exit(2);
+  }
+  const failures = [];
+  let state;
+  try {
+    state = checkContracts(binary, failures);
+  } catch (error) {
+    console.error(`FAIL could not run contract checks: ${error.message}; ${ACTION}`);
+    process.exit(1);
+  }
+  if (args.includes("--self-test")) {
+    selfTest(state.schemas, state.fingerprint, state.committed, failures);
+  }
+  if (failures.length > 0) {
+    console.error(`contract check FAILED with ${failures.length} finding(s)`);
+    process.exit(1);
+  }
+  console.log(
+    `contract check PASS fingerprint=${state.fingerprint} schemas=${Object.keys(state.schemas).length}`,
+  );
+}
+
+main(process.argv);
