@@ -208,6 +208,39 @@ expanded native document is produced and validated in Rust
 from the same descriptor. Runnable offline example:
 `node examples/orrery.mjs`.
 
+### The evade-and-fall recipe (`recipe("evade-and-fall")`)
+
+SAI-169 adds one action recipe on the same pattern: a brief
+call expands from the installed descriptor
+(`EVADE_FALL_DESCRIPTOR` in `src/evade-fall.ts`, mirrored
+from the Rust fixture `tests/fixtures/sai169/descriptor.json`)
+to the same plan as the explicit recipe form:
+
+```ts
+const direct = await sai.direct({
+  scene: "rooftop", actor: "Lur", action: "evade-and-fall",
+  camera: "bullet-time", look: "wet-night", duration: 6,
+  constraints: ["continuous-camera", "natural-body-motion",
+                "visible-hands", "grounded-feet", "remain-grounded"],
+});
+const explicit = sai.recipe("evade-and-fall", { impactWorldFrame: 48 });
+```
+
+Unknown scene/actor/action/camera/look/outfit/constraint
+terms fail planning naming their permitted choices;
+unsupported settings (a duration other than the 6 s fixture,
+a rooftop other than the authored 30 m, an impact outside
+{44, 48, 52}, a height outside [1.2, 2.2] m) fail precisely.
+The plan carries the declared tolerances, the one explicit
+film-root binding (rooftop / urban-rooftop / Lur /
+evade-and-fall / bullet-time / wet-night) and the capability
+absences verbatim: rigid parts only (no skinning), the
+outfit is a preset with no cloth simulation, and no planar
+cutout mapping is declared — `evadeFallAnchorSupport()`
+states the pure-reading anchor support without starting
+physics. Runnable offline example:
+`node examples/evade-fall.mjs`.
+
 ### Variant batches (`planBatch`, `batchFromAxes`)
 
 Twenty widths of one procedural object are one batch

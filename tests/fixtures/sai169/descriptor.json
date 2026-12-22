@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "recipe": "evade-and-fall",
+  "root": "rooftop",
+  "scene": "rooftop",
+  "environment": "urban-rooftop",
+  "actor": "Lur",
+  "action": "evade-and-fall",
+  "camera": "bullet-time",
+  "look": "wet-night",
+  "outfit_presets": [
+    "long-jacket",
+    "none"
+  ],
+  "fps": 24,
+  "local_frames": 144,
+  "world_frames": 96,
+  "hold": {
+    "from": 36,
+    "until": 84
+  },
+  "beats": [
+    {
+      "name": "anticipation",
+      "world": 0
+    },
+    {
+      "name": "dodge",
+      "world": 36
+    },
+    {
+      "name": "hold",
+      "world": 36
+    },
+    {
+      "name": "impact",
+      "world": 48
+    },
+    {
+      "name": "settle",
+      "world": 84
+    },
+    {
+      "name": "rest",
+      "world": 95
+    }
+  ],
+  "orbit": {
+    "from": 36,
+    "until": 84,
+    "yaw_deg": 180.0,
+    "radius_m": 4.0,
+    "height_m": 1.3,
+    "easing": "smooth"
+  },
+  "constraints": [
+    "continuous-camera",
+    "natural-body-motion",
+    "visible-hands",
+    "grounded-feet",
+    "remain-grounded"
+  ],
+  "tolerances": {
+    "support_gap_m": 0.02,
+    "penetration_m": 0.01,
+    "segment_error_m": 0.001,
+    "pose_step_m": 0.3,
+    "joint_limit_tolerance_rad": 0.01,
+    "settle_speed_mps": 0.1,
+    "settle_drift_m": 0.05,
+    "camera_step_m": 0.5,
+    "hand_visible_fraction_min": 0.25,
+    "impact_gap_m": 0.05
+  },
+  "rig_bones": [
+    "pelvis",
+    "torso",
+    "thigh-l",
+    "shin-l",
+    "foot-l",
+    "thigh-r",
+    "shin-r",
+    "foot-r",
+    "upper-l",
+    "fore-l",
+    "upper-r",
+    "fore-r"
+  ],
+  "rig_joints": [
+    "waist",
+    "hip-l",
+    "knee-l",
+    "ankle-l",
+    "hip-r",
+    "knee-r",
+    "ankle-r",
+    "shoulder-l",
+    "elbow-l",
+    "shoulder-r",
+    "elbow-r"
+  ],
+  "hand_anchors": {
+    "leftHand": "fore-l",
+    "rightHand": "fore-r"
+  },
+  "actor_height_m": 1.82,
+  "rooftop_size_m": 30.0,
+  "capabilities": {
+    "skin_deformation": "unsupported_rigid_part_pose_mapping_only",
+    "cloth_simulation": false,
+    "planar_cutout_rig": false,
+    "planar_mapping": "absent",
+    "dynamic_solver_feature": "rapier-backend"
+  }
+}

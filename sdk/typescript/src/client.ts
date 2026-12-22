@@ -109,6 +109,13 @@ import {
   orreryRecipe,
   planOrreryDirect,
 } from "./orrery.js";
+import {
+  EvadeFallDirectIntent,
+  EvadeFallPlan,
+  EvadeFallRecipeParams,
+  evadeFallRecipe,
+  planEvadeFallDirect,
+} from "./evade-fall.js";
 import { CliTransport, Transport, TransportResponse } from "./transport.js";
 
 /** Wire row of a clock-range reading, with the three clocks branded. */
@@ -539,14 +546,27 @@ export class SaiakeraClient {
    * Rust's to produce and validate.
    */
   async direct(intent: OrreryDirectIntent): Promise<OrreryPlan>;
+  /**
+   * Plan the evade-and-fall recipe (SAI-169): the brief form
+   * `sai.direct({ scene: "rooftop", actor: "Lur",
+   * action: "evade-and-fall", camera: "bullet-time",
+   * look: "wet-night", duration: 6, constraints: [...] })`
+   * expands from the installed descriptor to the same plan
+   * as the explicit `sai.recipe("evade-and-fall", ...)` form.
+   * Pure local composition — zero host calls.
+   */
+  async direct(intent: EvadeFallDirectIntent): Promise<EvadeFallPlan>;
   async direct(
-    intent: DirectIntent | OrreryDirectIntent,
+    intent: DirectIntent | OrreryDirectIntent | EvadeFallDirectIntent,
     descriptor?: DescribeCard,
-  ): Promise<AuthoringPlan | OrreryPlan> {
-    if ("scene" in intent) {
-      return planOrreryDirect(intent, this.#orreryBinder());
+  ): Promise<AuthoringPlan | OrreryPlan | EvadeFallPlan> {
+    if ("scene" in intent && intent.scene === "rooftop") {
+      return planEvadeFallDirect(intent as EvadeFallDirectIntent);
     }
-    return planDirect(intent, descriptor as DescribeCard);
+    if ("scene" in intent) {
+      return planOrreryDirect(intent as OrreryDirectIntent, this.#orreryBinder());
+    }
+    return planDirect(intent as DirectIntent, descriptor as DescribeCard);
   }
 
   /**
@@ -566,13 +586,18 @@ export class SaiakeraClient {
     return planBatch(input);
   }
 
-  recipe(name: string, params?: { seed?: Seed }): OrreryRecipeBuilder {
+  recipe(name: "evade-and-fall", params?: EvadeFallRecipeParams): EvadeFallPlan;
+  recipe(name: string, params?: { seed?: Seed }): OrreryRecipeBuilder;
+  recipe(name: string, params?: { seed?: Seed } | EvadeFallRecipeParams): OrreryRecipeBuilder | EvadeFallPlan {
+    if (name === "evade-and-fall") {
+      return evadeFallRecipe(params as EvadeFallRecipeParams);
+    }
     if (name !== "orrery") {
       throw new SaiakeraPlanError(
-        `unknown recipe "${name}"; permitted choices: orrery`,
+        `unknown recipe "${name}"; permitted choices: orrery, evade-and-fall`,
       );
     }
-    return orreryRecipe(params, this.#orreryBinder());
+    return orreryRecipe(params as { seed?: Seed }, this.#orreryBinder());
   }
 
   /**

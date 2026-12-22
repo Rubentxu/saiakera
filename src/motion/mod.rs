@@ -57,6 +57,16 @@ pub mod clip;
 /// and optionally cross-checked through Parry behind the
 /// `parry-backend` feature (off by default).
 pub mod contact;
+/// One evade-impact-settled-fall recipe (SAI-169): brief
+/// SDK intent to typed descriptor, authored clip over the
+/// existing humanoid rig, SAI-090 transfer at the impact
+/// (directed fallback explicitly labelled when Rapier is
+/// absent), declared tolerances evaluated as five guide
+/// constraints over SAI-168 contact intervals, one film
+/// root with the 144/96 hold clock and SAI-149 orbit,
+/// rigid replay verification and pure-reading hand anchors
+/// with explicit planar absence.
+pub mod evade_fall;
 /// Optional bounded Rapier simulation (SAI-088): fixed-step
 /// rigid bodies, multibody/impulse joints and ground contact
 /// built from SAI-085 rigs and SAI-087 colliders, publishing

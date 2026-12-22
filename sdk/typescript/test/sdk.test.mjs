@@ -60,6 +60,12 @@ const {
   orbit,
   fixed,
   camera,
+  EVADE_FALL_DESCRIPTOR,
+  SaiakeraError,
+  evadeFallAnchorSupport,
+  evadeFallRecipe,
+  planEvadeFallDirect,
+  worldOfEvadeFallLocal,
 } = sdk;
 
 function resolveBinary() {
@@ -965,8 +971,7 @@ test("orrery: unknown terms offer permitted choices; bad values fail first (AC4)
     assert.match(error.message, pattern);
     return true;
   };
-  assert.throws(() => client.recipe("rooftop", { seed: 7n }), planError(/unknown recipe "rooftop"; permitted choices: orrery/));
-  await assert.rejects(client.direct({ scene: "rooftop", seed: 7n }), planError(/unknown scene "rooftop"; permitted choices: orrery/));
+  assert.throws(() => client.recipe("rooftop", { seed: 7n }), planError(/unknown recipe "rooftop"; permitted choices: orrery, evade-and-fall/));
   assert.throws(() => client.recipe("orrery", { seed: 7n }).camera("bullet-time"), planError(/unknown camera "bullet-time"; permitted choices: orbit-rise/));
   assert.throws(() => client.recipe("orrery", { seed: 7n }).placeOn("mast"), planError(/unknown anchor "mast"; permitted choices: sun, base/));
   assert.throws(() => client.recipe("orrery", { seed: 7n }).material("chrome"), planError(/unknown material\/style "chrome"; permitted choices: default, steel, painted-metal/));
@@ -2303,4 +2308,50 @@ test("real binary: storyboard board returns eight panels with zero encodes (AC1/
   const undone = client.undoCaption(edited.boardRevision);
   assert.equal(undone.boardRevision, manifest.boardRevision);
   assert.equal(undone.panels[2].caption, peak.caption);
+});
+
+// SAI-169 evade-and-fall: descriptor mirror, brief/recipe
+// expansion, precise refusals, clock and anchor support.
+test("evade-fall descriptor mirrors the Rust fixture", () => {
+  const fixture = JSON.parse(readFileSync(
+    join(PACKAGE_ROOT, "..", "..", "tests", "fixtures", "sai169", "descriptor.json"), "utf8"));
+  assert.deepEqual(EVADE_FALL_DESCRIPTOR, fixture);
+  assert.equal(EVADE_FALL_DESCRIPTOR.capabilities.cloth_simulation, false);
+  assert.equal(EVADE_FALL_DESCRIPTOR.capabilities.planar_cutout_rig, false);
+});
+
+test("evade-fall brief form equals the recipe form", async () => {
+  const client = createSaiakeraClient({ binaryPath: "unused-binary" });
+  const brief = await client.direct({
+    scene: "rooftop", actor: "Lur", action: "evade-and-fall",
+    camera: "bullet-time", look: "wet-night", duration: 6,
+    constraints: ["continuous-camera", "natural-body-motion",
+                  "visible-hands", "grounded-feet", "remain-grounded"],
+  });
+  assert.deepEqual(brief, client.recipe("evade-and-fall"));
+  assert.equal(brief.filmRoot.environment, "urban-rooftop");
+  assert.equal(brief.timeMapping.holdLocalFrames, 48);
+  assert.equal(brief.timeMapping.consecutiveDodgeReadings, 49);
+  assert.equal(brief.beats.find((b) => b.name === "impact").world, 48);
+});
+
+test("evade-fall refusals name permitted choices and settings", () => {
+  const code = (error) => error instanceof SaiakeraError && error.code;
+  assert.throws(() => planEvadeFallDirect({ scene: "rooftop", camera: "static" }),
+    (e) => code(e) === "unsupported_evade_fall_term" && /bullet-time/.test(e.message));
+  assert.throws(() => evadeFallRecipe({ rooftopSizeM: 12 }),
+    (e) => code(e) === "unsupported_evade_fall_setting" && /30/.test(e.message));
+  assert.throws(() => evadeFallRecipe({ outfit: "cape" }),
+    (e) => code(e) === "unsupported_evade_fall_term" && /long-jacket/.test(e.message));
+});
+
+test("evade-fall clock and anchor support declarations", () => {
+  assert.equal(worldOfEvadeFallLocal(localFrame(84)), 36);
+  assert.equal(worldOfEvadeFallLocal(localFrame(85)), 37);
+  assert.equal(worldOfEvadeFallLocal(localFrame(96)), 48);
+  assert.equal(worldOfEvadeFallLocal(localFrame(144)), null);
+  const support = evadeFallAnchorSupport();
+  assert.equal(support.planar_mapping, "absent");
+  assert.equal(support.planar_cutout_rig, false);
+  assert.match(support.skin_deformation, /unsupported/);
 });

@@ -33,7 +33,7 @@ pub(super) fn mat3_to_quat(m: Mat3) -> Quat {
         [(m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s]
     } else if m00 > m11 && m00 > m22 {
         let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
-        [0.25 * s, (m01 + m10) / s, (m12 + m21) / s, (m21 - m12) / s]
+        [0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s]
     } else if m11 > m22 {
         let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
         [(m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s]

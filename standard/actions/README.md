@@ -18,6 +18,7 @@ evaluation, never by the clip.
 | `look` | once, 1.6 s | external | Head look-around (head-turn + neck) |
 | `crouch` | once, 1.2 s | clip-owned | Crouch down (root sinks 0.34 m) |
 | `evade` | once, 0.7 s | clip-owned | Backward duck/evade (root steps back 0.55 m) |
+| `evade-and-fall` | once, 3.958 s (95 steps @24fps) | clip-owned | SAI-169 recipe clip (anticipation, dodge, impact, settled rest); loaded by the recipe module, not part of the seven-preset `STANDARD_CATALOG` |
 
 ## Conventions
 

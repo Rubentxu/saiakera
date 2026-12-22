@@ -164,6 +164,16 @@
 //!   unresolved into one SAI-089 track plus a residual
 //!   report (joint, ground-contact and replay residuals);
 //!   includes the original stylized fall fixture.
+//! - [`motion::evade_fall`] (SAI-169): one recipe for an
+//!   original evade, impact and settled fall — brief intent
+//!   to typed descriptor, authored clip over the existing
+//!   humanoid rig, a single SAI-090 transfer at the impact
+//!   (directed fallback explicitly labelled when Rapier is
+//!   absent), tolerances declared before evaluation as five
+//!   guide constraints over SAI-168 contact intervals, one
+//!   film root with the 144/96 hold clock and SAI-149 orbit,
+//!   rigid replay verification and pure-reading hand anchors
+//!   with explicit planar absence.
 //! - [`vector`] (SAI-179): typed vector title cards — clipped
 //!   Bézier paths with gradient fill and stroke, ellipses and
 //!   tracked captions over the shared film clock, planned

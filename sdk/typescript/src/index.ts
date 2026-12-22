@@ -28,6 +28,7 @@ export * from "./review.js";
 export * from "./camera.js";
 export * from "./storyboard.js";
 export * from "./orrery.js";
+export * from "./evade-fall.js";
 export * from "./inspect.js";
 export * from "./brands.js";
 export * from "./client.js";
