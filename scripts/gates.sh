@@ -439,10 +439,16 @@ assert_file() { # gate descripcion ruta
 # are pure validation/comparison over synthetic frames (no raster);
 # the real native fixture renders run in the release integration
 # suite (tests/sai171_finish_visibility.rs via g1/g2).
+# SAI-178 adds headless_encode::: the bounded-encode binding unit
+# tests are pure profile/slot/reassembly logic over synthetic
+# buffers (no device, no encoder process); the live Bevy session
+# evidence is the spike `encode` mode, reported separately and
+# never claimed by this subset.
 G0_PURE_FILTERS=(scene:: film:: style:: sound:: render:: processing:: takes:: \
     motion::rig:: motion::ik:: motion::clip:: motion::contact:: \
     motion::bake:: motion::transition:: procedural:: geometry:: \
-    modules::transforms:: modules::meshview:: finish::)
+    modules::transforms:: modules::meshview:: finish:: \
+    headless_encode::)
 
 # SAI-118 direct-contract subset (lane direct, release --lib): the unit
 # tests that directly cover lab (src/lab.rs), the modules assembly

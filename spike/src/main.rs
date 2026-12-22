@@ -31,7 +31,7 @@
 //! W=576 H=324, vertical half-FOV 19 deg, smoothstep dolly, drone bob
 //! 0.12*sin(seconds*2.7) with seconds = frame/24.
 //!
-//! Usage: sai025-bevy-spike [sequential|reordered|sweep12|two-obstacles|limitations|procedural|capabilities|look|resolved|resolved-cpu]
+//! Usage: sai025-bevy-spike [sequential|reordered|sweep12|two-obstacles|limitations|procedural|capabilities|look|resolved|resolved-cpu|encode]
 //! Output: one JSON object per line (startup row, then per-mode rows).
 //!
 //! SAI-072 adds two modes beside the Puerto probes: `procedural`
@@ -82,6 +82,7 @@ use bevy::window::ExitCondition;
 // renderer) lives beside the proven Puerto probe below; both
 // share ProbeMaterial, the u24 decode and the readback sizing.
 mod contract;
+mod encode;
 mod look;
 mod procedural;
 mod resolved;
@@ -1068,6 +1069,28 @@ fn main() {
         .unwrap_or_else(|| "sequential".to_string());
     if mode == "limitations" {
         std::process::exit(run_limitations());
+    }
+    // SAI-178 bounded headless encode: one live session
+    // behind the typed local job. Same explicit-device
+    // guards as `procedural`: a forced absence exits 2 with
+    // a limitation row before any device is created, and a
+    // device panic is a device_unavailable row, never a
+    // fallback image or movie.
+    if mode == "encode" {
+        let force_absent = std::env::var("SAI178_FORCE_NO_DEVICE").as_deref() == Ok("1")
+            || std::env::var("SAI072_FORCE_NO_DEVICE").as_deref() == Ok("1");
+        if let Err(l) = ensure_device(force_absent) {
+            println!("{}", limitation_json(&l));
+            std::process::exit(2);
+        }
+        match std::panic::catch_unwind(AssertUnwindSafe(encode::run_encode)) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                let l = Limitation::DeviceAbsentReal(panic_message(&e));
+                println!("{}", limitation_json(&l));
+                std::process::exit(2);
+            }
+        }
     }
     // SAI-072 capability discovery needs no device: it declares
     // what the adapter does and does not support up front.

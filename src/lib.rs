@@ -195,6 +195,14 @@
 //!   invalidations, beat evidence that keeps translucent
 //!   effects unverified, and an honest NOT_RUN device-route
 //!   (Hanabi candidate) declaration.
+//! - [`headless_encode`] (SAI-178): bounded headless encode
+//!   job binding — typed profile (range, pixel format, clock,
+//!   encoder) digested into the existing job identity,
+//!   hardware-device assessment that refuses software
+//!   fallbacks, encoder discovery over the external ffmpeg,
+//!   bounded readback slots, padded-row stripping and
+//!   in-order reassembly, with the device session itself in
+//!   the optional Bevy adapter (`spike/`).
 //! - [`vector`] (SAI-179): typed vector title cards — clipped
 //!   Bézier paths with gradient fill and stroke, ellipses and
 //!   tracked captions over the shared film clock, planned
@@ -221,6 +229,7 @@ pub mod finish;
 pub mod geometry;
 #[allow(clippy::useless_conversion)]
 pub mod guide;
+pub mod headless_encode;
 pub mod jobs;
 pub mod lab;
 pub mod look;

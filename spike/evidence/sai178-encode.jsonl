@@ -1,0 +1,14 @@
+{"row":"discovery","backend":"bevy-encode-v1-d00e553db32a486b","profile_digest":"d00e553db32a486b7f589ef89b31f30f5a1afe096d7d2ec069b2bb3ed0f4912f","width":576,"height":324,"fps":24,"frames":24,"range":"limited","pixel_format":"yuv420p","encoder":{"name":"libx264","ffmpeg_version":"ffmpeg version 9.0.2 Copyright (c) 2000-2026 the FFmpeg developers"},"device":"pending_live_session"}
+{"row":"profile_conflict","key":"sai178-encode-24","changed":"range","result":"idempotency_conflict","conflict_before_render":true}
+{"row":"adapter","name":"NVIDIA GeForce RTX 4060 Ti","driver":"NVIDIA","device_type":"DiscreteGpu","hardware_assessed":true}
+{"row":"cancel_attempt","job_id":"job-6276e6253d847cae9d4cde7491bd61e0","frames_rendered":3,"error_code":"operation_cancelled","cancel_applied":true,"session_initializations":1}
+{"row":"cancelled_job","job_id":"job-6276e6253d847cae9d4cde7491bd61e0","state":"cancelled","artifact_published":false,"partial_movie_reported_complete":false,"slots_resident_after":0}
+{"row":"completed_job","job_id":"job-6276e6253d847cae9d4cde7491bd61e0-g2","base_id":"job-6276e6253d847cae9d4cde7491bd61e0","generation":1,"rendered":true,"size_bytes":19978,"blake3":"7a1389fe7c2fc760e20d5e204b3043ebdf49b99a9572753f7a9cd558b4b4437e"}
+{"row":"marker","frame":0,"reference":[197.7,114.1],"decoded_centroid":[196.8,113.9],"marker_pixels":1068,"error_px":0.90}
+{"row":"marker","frame":12,"reference":[291.9,114.1],"decoded_centroid":[291.2,113.8],"marker_pixels":1055,"error_px":0.80}
+{"row":"marker","frame":23,"reference":[378.3,114.1],"decoded_centroid":[377.8,113.8],"marker_pixels":1076,"error_px":0.60}
+{"row":"decode","frames_decoded":24,"distinct_frames":24,"encoded_order_ok":true,"first_hash":"5700a1e68e56"}
+{"row":"pick","instance_index":203,"instance_key":"bay-203","expected_id":1203,"sampled_id":1203,"pixel":[291,296],"match":true}
+{"row":"pick","instance_index":194,"instance_key":"bay-194","expected_id":1194,"sampled_id":1194,"pixel":[205,291],"match":true}
+{"row":"counters","instances":256,"mesh_allocations":2,"mesh_uploads":2,"rgb_material_allocations":2,"rgb_material_uploads":2,"id_material_allocations":256,"draws_rgb_submitted":6939,"draws_id_submitted":256,"transform_updates":50,"frames_rendered":27,"frames_encoded":25,"attempt_frames":[3, 24],"readback_slots_peak":3,"readback_peak_bytes":2239488,"readback_admitted":27,"readback_released":27,"encoder_backlog_peak":3,"session_initializations":1,"slow_encoder_ms":150,"construct_ms":472.3}
+{"row":"summary","mode":"encode","status":"pass","duration_ms":9973.9,"job_dir":"target/sai178-jobs-1888499"}
