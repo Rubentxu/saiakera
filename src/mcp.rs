@@ -1283,6 +1283,39 @@ struct DrawingHoldsRecipeArgs {
     expected_revision: Option<String>,
 }
 
+/// Typed arguments of `parallax-landscape`
+/// (SAI-185): one frame at one pan, an optional
+/// viewport, an optional plate view inside the
+/// declared cone, and an optional vegetation-
+/// scoped reseed. There is deliberately no
+/// per-layer or per-element field: unknown keys
+/// refuse as `invalid_arguments`. Program text
+/// has no field.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParallaxRecipeArgs {
+    /// Clock frame for the subject track (default 0).
+    frame: Option<u32>,
+    /// Pan X in design pixels (default 0).
+    pan_x_px: Option<f64>,
+    /// Pan Y in design pixels (default 0).
+    pan_y_px: Option<f64>,
+    /// Seed scoped to the vegetation layer only.
+    vegetation_seed: Option<u64>,
+    /// Viewport width in render pixels (default 960).
+    viewport_width_px: Option<u32>,
+    /// Viewport height in render pixels (default 540).
+    viewport_height_px: Option<u32>,
+    /// Flat-plate yaw in degrees (default 0).
+    plate_yaw_deg: Option<f64>,
+    /// Flat-plate pitch in degrees (default 0).
+    plate_pitch_deg: Option<f64>,
+    /// Requested encoded images; only zero is admitted.
+    images: Option<u32>,
+    /// Descriptor revision the caller expects.
+    expected_revision: Option<String>,
+}
+
 impl EvadeRecipeArgs {
     /// Whether any explicit-form parameter travelled.
     fn has_explicit(&self) -> bool {
@@ -1906,6 +1939,98 @@ fn compact_drawing_holds(
             "host_launches": estimate.host_launches,
             "encodings": estimate.encodings,
             "remote_resources_opened": estimate.remote_resources_opened,
+        },
+    })
+}
+
+/// Compact parallax projection (SAI-185): one
+/// row per named layer (factor, exact shift,
+/// coverage gaps, fingerprint), the anchored
+/// subject with measured readability, fixed
+/// screen labels, the flat-plate declaration
+/// and the scoped-reseed reuse account, under
+/// the published 8 KiB domain cap. Element
+/// anchors stay in the typed report; no image
+/// travels and no back side is claimed.
+fn compact_parallax(
+    plan: &crate::parallax::ParallaxPlan,
+    report: &crate::parallax::ParallaxReport,
+    reuse: Option<&crate::parallax::ReuseReport>,
+) -> Value {
+    let (regenerated, reused, generations): (Vec<String>, Vec<String>, u32) = match reuse {
+        Some(report) => (
+            report.regenerated_layers.clone(),
+            report.reused_layers.clone(),
+            report.generations,
+        ),
+        None => (
+            Vec::new(),
+            plan.recipe().layers.iter().map(|l| l.id.clone()).collect(),
+            0,
+        ),
+    };
+    json!({
+        "schema": crate::parallax::SCHEMA,
+        "recipe": crate::parallax::RECIPE_ID,
+        "revision": crate::parallax::source_revision(),
+        "frame": report.frame,
+        "pan_px": report.pan_px,
+        "viewport": {"width_px": report.viewport.width_px, "height_px": report.viewport.height_px},
+        "viewport_scale": report.viewport_scale,
+        "visible_design_rect": report.visible_design_rect,
+        "layers": report.layers.iter().map(|layer| json!({
+            "layer_id": layer.layer_id,
+            "factor": layer.factor,
+            "shift_px": layer.shift_px,
+            "covers_viewport": layer.covers_viewport,
+            "gaps_px": {
+                "left": layer.gap_left_px, "right": layer.gap_right_px,
+                "top": layer.gap_top_px, "bottom": layer.gap_bottom_px,
+            },
+            "elements": layer.elements.len(),
+            "fingerprint": layer.fingerprint,
+        })).collect::<Vec<_>>(),
+        "subject": {
+            "subject_id": report.subject.subject_id,
+            "plane_layer_id": report.subject.plane_layer_id,
+            "position_design_px": report.subject.position_design_px,
+            "inside_visible": report.subject.inside_visible,
+            "readable": report.subject.readable,
+            "foreground_occlusion_fraction": round4(report.subject.foreground_occlusion_fraction),
+            "vegetation_occlusion_fraction": round4(report.subject.vegetation_occlusion_fraction),
+        },
+        "screen_labels": report.screen_labels.iter().map(|label| json!({
+            "label_id": label.label_id,
+            "text": label.text,
+            "position_design_px": label.position_design_px,
+        })).collect::<Vec<_>>(),
+        "plate": {
+            "asset_id": report.plate.asset_id,
+            "layer_id": report.plate.layer_id,
+            "scale_px_per_unit": report.plate.scale_px_per_unit,
+            "yaw_deg": report.plate.yaw_deg,
+            "pitch_deg": report.plate.pitch_deg,
+            "allowed_yaw_deg": report.plate.allowed_yaw_deg,
+            "allowed_pitch_deg": report.plate.allowed_pitch_deg,
+            "depth_claim": report.plate.depth_claim,
+            "unseen_sides_claimed": report.plate.unseen_sides_claimed,
+            "volumetric_depth_claimed": report.plate.volumetric_depth_claimed,
+        },
+        "occlusion_order": report.occlusion_order,
+        "depth_claim": report.depth_claim,
+        "reuse": {
+            "regenerated_layers": regenerated,
+            "reused_layers": reused,
+            "generations": generations,
+        },
+        "counters": {
+            "layers": report.counters.layers,
+            "elements": report.counters.elements,
+            "samples_read": report.counters.samples_read,
+            "layers_generated": report.counters.layers_generated,
+            "environment_generations": report.counters.environment_generations,
+            "generation_count": plan.generation_count(),
+            "encodings": report.counters.encodings,
         },
     })
 }
@@ -2597,6 +2722,9 @@ impl Config {
                 self.recipe_pose_character(recipe.id, &args.arguments, request_bytes)
             }
             "hold-drawings" => self.recipe_hold_drawings(recipe.id, &args.arguments, request_bytes),
+            "parallax-landscape" => {
+                self.recipe_parallax_landscape(recipe.id, &args.arguments, request_bytes)
+            }
             "orrery-animatic" => {
                 self.recipe_animatic(recipe.id, &args.arguments, ctx, request_bytes)
             }
@@ -3543,6 +3671,133 @@ impl Config {
             "bytes_attached": 0, "images_encoded": 0,
             "host_launches": estimate.host_launches,
             "remote_resources_opened": estimate.remote_resources_opened,
+        });
+        recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
+    }
+
+    /// `parallax-landscape` (SAI-185): one frame
+    /// at one pan over the installed seeded
+    /// landscape — exact per-layer shifts, strip
+    /// coverage, the anchored subject, fixed
+    /// labels and the flat-plate cone — with an
+    /// optional vegetation-scoped reseed that
+    /// regenerates only that layer. There is no
+    /// per-element argument: unknown keys refuse
+    /// as `invalid_arguments`. Domain refusals
+    /// (pan outside limits, view outside the
+    /// cone) return their stable code with the
+    /// nearest bound as the next action. Zero
+    /// images are encoded.
+    fn recipe_parallax_landscape(
+        &self,
+        recipe_id: &str,
+        arguments: &Value,
+        request_bytes: usize,
+    ) -> ToolOutcome {
+        use crate::parallax::{
+            EvaluationRequest, INSTALLED_CANVAS, PlateView, installed_recipe, plan, source_revision,
+        };
+        use crate::vector::CanvasSize;
+        let args: ParallaxRecipeArgs = match parse_recipe_args(recipe_id, arguments, request_bytes)
+        {
+            Ok(args) => args,
+            Err(outcome) => return outcome,
+        };
+        if args.images.is_some_and(|images| images != 0) {
+            return recipe_error(
+                recipe_id,
+                "images_not_supported",
+                "this recipe encodes no image; images must be 0",
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            );
+        }
+        let current = source_revision();
+        if let Some(expected) = &args.expected_revision
+            && expected != &current
+        {
+            return recipe_error(
+                recipe_id,
+                STALE_REVISION,
+                "the expected revision is not the current parallax descriptor revision; ask saiakera_discover",
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            );
+        }
+        let base_plan = match plan(&installed_recipe()) {
+            Ok(planned) => planned,
+            Err(error) => {
+                return recipe_error(
+                    recipe_id,
+                    error.code,
+                    error.message,
+                    error.next_action.as_deref().unwrap_or(RECIPE_NEXT_ACTION),
+                    request_bytes,
+                );
+            }
+        };
+        let (planned, reuse) = match args.vegetation_seed {
+            Some(seed) => match base_plan.reseed_layer(crate::parallax::VEGETATION_LAYER, seed) {
+                Ok((reseeded, report)) => (reseeded, Some(report)),
+                Err(error) => {
+                    return recipe_error(
+                        recipe_id,
+                        error.code,
+                        error.message,
+                        error.next_action.as_deref().unwrap_or(RECIPE_NEXT_ACTION),
+                        request_bytes,
+                    );
+                }
+            },
+            None => (base_plan, None),
+        };
+        let request = EvaluationRequest {
+            frame: args.frame.unwrap_or(0),
+            pan_px: [args.pan_x_px.unwrap_or(0.0), args.pan_y_px.unwrap_or(0.0)],
+            viewport: CanvasSize {
+                width_px: args.viewport_width_px.unwrap_or(INSTALLED_CANVAS.width_px),
+                height_px: args
+                    .viewport_height_px
+                    .unwrap_or(INSTALLED_CANVAS.height_px),
+            },
+            plate_view: PlateView {
+                yaw_deg: args.plate_yaw_deg.unwrap_or(0.0),
+                pitch_deg: args.plate_pitch_deg.unwrap_or(0.0),
+            },
+        };
+        let report = match planned.evaluate(&request) {
+            Ok(report) => report,
+            Err(error) => {
+                return recipe_error(
+                    recipe_id,
+                    error.code,
+                    error.message,
+                    error.next_action.as_deref().unwrap_or(RECIPE_NEXT_ACTION),
+                    request_bytes,
+                );
+            }
+        };
+        let compact = compact_parallax(&planned, &report, reuse.as_ref());
+        let compact_bytes = serde_json::to_string(&compact).map_or(usize::MAX, |s| s.len());
+        if compact_bytes > crate::discovery::RECIPE_PARALLAX_COMPACT_MAX_BYTES {
+            return recipe_error(
+                recipe_id,
+                crate::discovery::RESULT_TOO_LARGE,
+                format!(
+                    "the compact parallax evaluation is {compact_bytes} bytes over the {}-byte cap",
+                    crate::discovery::RECIPE_PARALLAX_COMPACT_MAX_BYTES
+                ),
+                "layer rows are bounded by the recipe; report the overflow instead of truncating shifts",
+                request_bytes,
+            );
+        }
+        let internal = json!({
+            "calls": 1, "samples": report.counters.samples_read, "preparations": 0,
+            "worlds_resolved": 0, "projections": report.counters.layers as u64,
+            "variants": 0, "cache_hits": 0,
+            "generations": planned.generation_count(),
+            "visits": 0, "thumbnails_rendered": 0, "encodings": 0,
+            "encoded_bytes": 0, "bytes_attached": 0, "images_encoded": 0,
         });
         recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
     }

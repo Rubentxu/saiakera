@@ -593,7 +593,8 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
             "station-concept-sheet",
             "pose-2d-character",
             "hold-drawings",
-            "orrery-animatic"
+            "orrery-animatic",
+            "parallax-landscape"
         ])
     );
     assert!(
@@ -648,7 +649,8 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
             "station-concept-sheet",
             "pose-2d-character",
             "hold-drawings",
-            "orrery-animatic"
+            "orrery-animatic",
+            "parallax-landscape"
         ]
     );
 
@@ -1190,6 +1192,125 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
     let (_, env) = envelope(&out_of_range);
     assert_eq!(env["error"]["code"], "frame_out_of_range");
     let imaged = recipe("hold-drawings", json!({"images": 1}));
+    let (_, env) = envelope(&imaged);
+    assert_eq!(env["error"]["code"], "images_not_supported");
+
+    // SAI-185: the four-layer parallax landscape
+    // joins the same door. One typed call at frame
+    // 24, pan +60 returns the exact shifts and the
+    // anchored subject compact with zero encodings;
+    // a vegetation-scoped reseed regenerates only
+    // that layer's fingerprint; cone, pan, shape
+    // and image refusals stay in the domain channel.
+    let panned = recipe("parallax-landscape", json!({"frame": 24, "pan_x_px": 60}));
+    let (is_error, env) = envelope(&panned);
+    assert!(!is_error, "parallax ok: {env}");
+    assert_eq!(env["recipe_id"], "parallax-landscape");
+    assert_eq!(env["internal"]["encodings"], 0);
+    assert_eq!(env["internal"]["images_encoded"], 0);
+    let result = env["result"].clone();
+    let compact_len = serde_json::to_string(&result).expect("serializes").len();
+    assert!(
+        compact_len <= 8192,
+        "compact domain JSON {compact_len} bytes over cap"
+    );
+    assert_eq!(result["schema"], "saiakera.parallax.v1");
+    assert_eq!(result["frame"], 24);
+    assert_eq!(result["counters"]["encodings"], 0);
+    assert_eq!(result["counters"]["layers"], 4);
+    assert_eq!(result["plate"]["depth_claim"], "flat_plane_only");
+    assert_eq!(result["plate"]["unseen_sides_claimed"], false);
+    assert_eq!(result["plate"]["volumetric_depth_claimed"], false);
+    assert_eq!(
+        result["occlusion_order"],
+        json!([
+            "sky",
+            "mountains",
+            "vegetation",
+            "walker",
+            "foreground",
+            "label:title",
+            "label:subject-note"
+        ])
+    );
+    let layer_rows = result["layers"].as_array().expect("layer rows travel");
+    let shifts: Vec<f64> = layer_rows
+        .iter()
+        .map(|row| row["shift_px"][0].as_f64().expect("shift travels"))
+        .collect();
+    assert_eq!(shifts, [-6.0, -18.0, -36.0, -72.0]);
+    let fingerprints: Vec<String> = layer_rows
+        .iter()
+        .map(|row| {
+            row["fingerprint"]
+                .as_str()
+                .expect("fingerprint travels")
+                .to_string()
+        })
+        .collect();
+    let labels = result["screen_labels"].clone();
+
+    let reseeded = recipe(
+        "parallax-landscape",
+        json!({"frame": 24, "pan_x_px": 60, "vegetation_seed": 99}),
+    );
+    let (is_error, env) = envelope(&reseeded);
+    assert!(!is_error, "reseeded parallax ok: {env}");
+    let reseeded_result = &env["result"];
+    assert_eq!(
+        reseeded_result["reuse"]["regenerated_layers"],
+        json!(["vegetation"])
+    );
+    assert_eq!(
+        reseeded_result["reuse"]["reused_layers"],
+        json!(["sky", "mountains", "foreground"])
+    );
+    let reseeded_fingerprints: Vec<String> = reseeded_result["layers"]
+        .as_array()
+        .expect("layer rows travel")
+        .iter()
+        .map(|row| {
+            row["fingerprint"]
+                .as_str()
+                .expect("fingerprint")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(reseeded_fingerprints[0], fingerprints[0], "sky reused");
+    assert_eq!(
+        reseeded_fingerprints[1], fingerprints[1],
+        "mountains reused"
+    );
+    assert_ne!(
+        reseeded_fingerprints[2], fingerprints[2],
+        "vegetation regenerated"
+    );
+    assert_eq!(
+        reseeded_fingerprints[3], fingerprints[3],
+        "foreground reused"
+    );
+
+    let labels_again = recipe(
+        "parallax-landscape",
+        json!({"frame": 47, "pan_x_px": -180, "pan_y_px": 45}),
+    );
+    let (is_error, env) = envelope(&labels_again);
+    assert!(!is_error, "opposite pan ok: {env}");
+    assert_eq!(env["result"]["screen_labels"], labels);
+
+    let coned = recipe("parallax-landscape", json!({"plate_yaw_deg": 30}));
+    let (is_error, env) = envelope(&coned);
+    assert!(is_error);
+    assert_eq!(env["error"]["code"], "view_outside_cone");
+    let badly_panned = recipe("parallax-landscape", json!({"pan_x_px": 999}));
+    let (is_error, env) = envelope(&badly_panned);
+    assert!(is_error);
+    assert_eq!(env["error"]["code"], "invalid_pan");
+    let elemented = recipe("parallax-landscape", json!({"tree": 3}));
+    let (is_error, env) = envelope(&elemented);
+    assert!(is_error);
+    assert_eq!(env["error"]["code"], "invalid_arguments");
+    let imaged = recipe("parallax-landscape", json!({"images": 1}));
     let (_, env) = envelope(&imaged);
     assert_eq!(env["error"]["code"], "images_not_supported");
 

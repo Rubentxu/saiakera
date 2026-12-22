@@ -225,6 +225,15 @@
 //!   without touching limb keys; per-part failures with
 //!   exactly one corrected-still request, session undo,
 //!   and a hand-off to the SAI-179 vector pipeline.
+//! - [`parallax`] (SAI-185): four procedural layers
+//!   (sky 0.1, mountains 0.3, vegetation 0.6,
+//!   foreground 1.2) under one seeded pan, an
+//!   anchored subject with measured readability,
+//!   fixed screen-space labels, per-layer scoped
+//!   reseeds, a bounded framing report before
+//!   preview, and one flat plate mapped to a
+//!   declared plane inside a bounded viewing
+//!   cone with no unseen-side or volumetric claim.
 //! - [`drawing_holds`] (SAI-184): drawing holds on twos
 //!   and threes at the full output rate — an indexed
 //!   exposure track over a bounded local atlas with an
@@ -273,6 +282,7 @@ pub mod motion;
 pub mod narrative_continuity;
 pub mod operation;
 pub mod package;
+pub mod parallax;
 pub mod planner;
 pub mod procedural;
 pub mod processing;

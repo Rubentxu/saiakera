@@ -910,6 +910,10 @@ pub fn limits_value() -> Value {
             "recipe_drawing_holds_compact_max_bytes",
             json!(RECIPE_DRAWING_HOLDS_COMPACT_MAX_BYTES),
         ),
+        (
+            "recipe_parallax_compact_max_bytes",
+            json!(RECIPE_PARALLAX_COMPACT_MAX_BYTES),
+        ),
         ("recipe_detail_max_bytes", json!(RECIPE_DETAIL_MAX_BYTES)),
         (
             "recipe_text_fallback_max_bytes",
@@ -1210,6 +1214,15 @@ pub const RECIPE_CHARACTER2D_COMPACT_MAX_BYTES: usize = 8192;
 /// 20-entry run-length schedule and the work counters;
 /// no pixels travel and no host is launched per frame.
 pub const RECIPE_DRAWING_HOLDS_COMPACT_MAX_BYTES: usize = 8192;
+/// Maximum bytes of the compact domain JSON of one
+/// parallax-landscape evaluation (SAI-185): one
+/// row per named layer (factor, exact shift,
+/// coverage gaps, fingerprint), the anchored
+/// subject with its measured readability, fixed
+/// screen labels, the flat-plate declaration and
+/// reuse counters; element anchors stay in the
+/// typed report and no image travels.
+pub const RECIPE_PARALLAX_COMPACT_MAX_BYTES: usize = 8192;
 /// Maximum bytes of one resolved recipe detail (SAI-156
 /// AC3/AC5): a detail fetch returns retained facts only,
 /// bounded before it travels.
@@ -2789,6 +2802,133 @@ pub const RECIPES: &[RecipeSpec] = &[
         ],
         example: "saiakera_run_recipe {\"recipe_id\": \"orrery-animatic\", \"arguments\": {\"intent\": {\"scene\": \"orrery\", \"seed\": \"7\"}}}",
     },
+    // SAI-185: the four-layer parallax landscape
+    // joins the same registry. The id is the
+    // descriptor's own (`parallax-landscape`,
+    // RECIPE_ID in `crate::parallax`); one typed
+    // call evaluates a frame at a pan — exact
+    // per-layer shifts, strip coverage, the
+    // anchored subject, fixed labels and the
+    // flat-plate cone — with an optional
+    // vegetation-scoped reseed, zero encodings.
+    RecipeSpec {
+        id: "parallax-landscape",
+        aliases: &["parallax", "four-layer-landscape"],
+        summary: "Four procedural parallax layers (sky 0.1, mountains 0.3, vegetation 0.6, foreground 1.2) under one seeded pan: exact design-pixel shifts, strip coverage at both pan limits, an anchored subject with measured readability, fixed screen labels, a bounded framing report and one flat plate inside its viewing cone, zero encoded images",
+        keywords: &[
+            "parallax",
+            "landscape",
+            "layers",
+            "sky",
+            "mountains",
+            "vegetation",
+            "foreground",
+            "pan",
+            "depth",
+            "seed",
+            "subject",
+            "framing",
+            "plate",
+        ],
+        operation: "parallax-landscape",
+        descriptor: "parallax",
+        inputs: &[
+            input(
+                "frame",
+                "integer",
+                None,
+                false,
+                Some("clock frame for the subject track in 0..48 (default 0)"),
+            ),
+            input(
+                "pan_x_px",
+                "number",
+                Some("design-pixel"),
+                false,
+                Some("-180..=180 design px; layer shifts are -factor * pan (default 0)"),
+            ),
+            input(
+                "pan_y_px",
+                "number",
+                Some("design-pixel"),
+                false,
+                Some("-45..=45 design px; layer shifts are -factor * pan (default 0)"),
+            ),
+            input(
+                "vegetation_seed",
+                "integer",
+                None,
+                false,
+                Some(
+                    "reseed scoped to the vegetation layer only; the other three layers are reused (default: the installed seed 33)",
+                ),
+            ),
+            input(
+                "viewport_width_px",
+                "integer",
+                None,
+                false,
+                Some("viewport width in render px; default 960; pair with viewport_height_px"),
+            ),
+            input(
+                "viewport_height_px",
+                "integer",
+                None,
+                false,
+                Some("viewport height in render px; default 540; scaling is height-anchored"),
+            ),
+            input(
+                "plate_yaw_deg",
+                "number",
+                Some("degree"),
+                false,
+                Some("-18..=18 installed cone; views outside it are refused (default 0)"),
+            ),
+            input(
+                "plate_pitch_deg",
+                "number",
+                Some("degree"),
+                false,
+                Some("-12..=12 installed cone; views outside it are refused (default 0)"),
+            ),
+            input(
+                "images",
+                "integer",
+                None,
+                false,
+                Some("must be 0; this recipe encodes no image"),
+            ),
+            input(
+                "expected_revision",
+                "string",
+                None,
+                false,
+                Some(
+                    "must equal the parallax descriptor revision or the call is refused stale_revision",
+                ),
+            ),
+        ],
+        outputs: &[
+            "saiakera.recipe-result.v1 wrapping the compact saiakera.parallax.v1 (per-layer factor/shift/coverage rows with fingerprints, anchored subject with readability and occlusion shares, fixed screen labels, flat-plate declaration with flat_plane_only claim, reuse counters with zero encodings)",
+        ],
+        effects: "read-only; pure typed projection over the installed seeded landscape, encodes nothing, writes nothing; a vegetation seed regenerates only that layer and reuses the other three fingerprints",
+        errors: &[
+            "unknown_recipe",
+            "program_text_not_allowed",
+            "result_too_large",
+            "invalid_arguments",
+            "images_not_supported",
+            "stale_revision",
+            "invalid_parallax_recipe",
+            "invalid_pan",
+            "view_outside_cone",
+            "unknown_layer",
+            "invalid_viewport",
+            "frame_out_of_range",
+            "duplicate_id",
+        ],
+        example: "saiakera_run_recipe {\"recipe_id\": \"parallax-landscape\", \"arguments\": {\"frame\": 24, \"pan_x_px\": 60}}",
+    },
 ];
 
 /// Resolve a canonical recipe id or alias to one recipe.
@@ -2822,6 +2962,9 @@ fn recipe_scope(recipe: &RecipeSpec) -> &'static str {
         }
         "drawing-holds" => {
             "installed drawing-holds descriptor (twos-and-threes exposition over a bounded local atlas, independent camera track, typed frame argument)"
+        }
+        "parallax" => {
+            "installed parallax descriptor (four seeded layers at fixed depth factors, anchored subject, bounded framing and flat-plate cone as typed arguments)"
         }
         _ => "installed orrery plan (intent or plan wire as data)",
     }
@@ -4122,7 +4265,8 @@ mod tests {
                 "station-concept-sheet",
                 "pose-2d-character",
                 "hold-drawings",
-                "orrery-animatic"
+                "orrery-animatic",
+                "parallax-landscape"
             ]
         );
         assert_eq!(
@@ -4440,5 +4584,81 @@ mod tests {
             limits_value()["recipe_drawing_holds_compact_max_bytes"],
             RECIPE_DRAWING_HOLDS_COMPACT_MAX_BYTES
         );
+    }
+
+    /// SAI-185 (discovery side): the parallax
+    /// descriptor id resolves through topic and
+    /// targeted describe with its own scope, the
+    /// published compact cap is the enforced
+    /// constant, and the domain codes travel in
+    /// the error list. Without the `mcp` feature
+    /// the same describe reports explicit
+    /// capability absence while local use stands.
+    #[test]
+    fn parallax_recipe_binds_topic_describe_and_scope() {
+        let recipe = lookup_recipe("parallax-landscape").expect("descriptor id resolves");
+        assert_eq!(recipe.id, crate::parallax::RECIPE_ID);
+        assert_eq!(recipe.descriptor, "parallax");
+        assert_eq!(
+            lookup_recipe("parallax").expect("alias resolves").id,
+            "parallax-landscape"
+        );
+        assert_eq!(
+            recipe_for_operation("parallax-landscape")
+                .expect("parallax door")
+                .id,
+            "parallax-landscape"
+        );
+
+        let grant = DiscoveryGrant::cli();
+        let topic = topic_value("parallax landscape layers vegetation pan framing", &grant);
+        let text = serde_json::to_string(&topic).expect("topic serializes");
+        assert!(text.len() <= TOPIC_MAX_BYTES, "{} bytes > cap", text.len());
+        let results = topic["results"].as_array().expect("results");
+        assert!(
+            results.iter().any(|entry| entry["name"] == "parallax-landscape"
+                && entry["kind"] == "recipe"
+                && entry["descriptor"] == "parallax"
+                && entry["scope"]
+                    == "installed parallax descriptor (four seeded layers at fixed depth factors, anchored subject, bounded framing and flat-plate cone as typed arguments)"),
+            "topic names the parallax door with its own scope: {results:?}"
+        );
+
+        let described = describe_operation("parallax-landscape", &grant)
+            .expect("recipe describes through the operation door");
+        assert_eq!(described["kind"], "recipe");
+        assert_eq!(described["recipe_id"], "parallax-landscape");
+        assert_eq!(described["operation"], "parallax-landscape");
+        assert_eq!(described["descriptor"], "parallax");
+        let errors = described["errors"].as_array().expect("errors");
+        for code in [
+            "invalid_pan",
+            "view_outside_cone",
+            "unknown_layer",
+            "frame_out_of_range",
+        ] {
+            assert!(
+                errors.iter().any(|c| c == code),
+                "parallax code {code} is published: {described:?}"
+            );
+        }
+        assert_eq!(
+            limits_value()["recipe_parallax_compact_max_bytes"],
+            RECIPE_PARALLAX_COMPACT_MAX_BYTES
+        );
+        // Transport absence is explicit, never a
+        // silent pass: without the mcp feature
+        // compiled in, describe says so (SAI-185
+        // DoD2) while the local Rust door stands.
+        if !cfg!(feature = "mcp") {
+            assert_eq!(described["available"], false);
+            assert!(
+                described["unavailable_reason"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("mcp"),
+                "explicit absence named: {described:?}"
+            );
+        }
     }
 }

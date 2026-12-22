@@ -449,10 +449,15 @@ assert_file() { # gate descripcion ruta
 # (no raster, no device); the vector-pipeline render smoke runs in
 # the release integration suite (tests/sai183_character2d.rs via
 # g1/g2) and the headless lane vector stays on vector::.
+# SAI-185 adds parallax::: the four-layer landscape unit tests
+# are pure seeded projection and validation over typed data
+# (no raster, no device); the vector-pipeline render smoke runs
+# in the release integration suite (tests/sai185_parallax.rs
+# via g1/g2) and the headless lane vector stays on vector::.
 G0_PURE_FILTERS=(scene:: film:: style:: sound:: render:: processing:: takes:: \
     motion::rig:: motion::ik:: motion::clip:: motion::contact:: \
     motion::bake:: motion::transition:: procedural:: geometry:: \
-    modules::transforms:: modules::meshview:: finish:: character2d:: \
+    modules::transforms:: modules::meshview:: finish:: character2d:: parallax:: \
     headless_encode:: quality_profile::)
 
 # SAI-118 direct-contract subset (lane direct, release --lib): the unit
