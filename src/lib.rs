@@ -174,6 +174,14 @@
 //!   film root with the 144/96 hold clock and SAI-149 orbit,
 //!   rigid replay verification and pure-reading hand anchors
 //!   with explicit planar absence.
+//! - [`effects`] (SAI-172): time-aware trails and
+//!   atmosphere — a typed brass/cool lighting binding with
+//!   a world-clock trail and seeded sparse particles over
+//!   the same SAI-169 bake, output-clock mist through the
+//!   hold, pre-render budgets, separate style/time
+//!   invalidations, beat evidence that keeps translucent
+//!   effects unverified, and an honest NOT_RUN device-route
+//!   (Hanabi candidate) declaration.
 //! - [`vector`] (SAI-179): typed vector title cards — clipped
 //!   Bézier paths with gradient fill and stroke, ellipses and
 //!   tracked captions over the shared film clock, planned
@@ -193,6 +201,7 @@ pub mod compare;
 pub mod creative_proposal;
 pub mod diagnose;
 pub mod discovery;
+pub mod effects;
 pub mod film;
 pub mod finish;
 pub mod geometry;
