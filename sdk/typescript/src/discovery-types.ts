@@ -67,6 +67,15 @@ export interface Limits {
   missing_font_code: string;
   missing_glyph_code: string;
   device_unavailable_code: string;
+  foreign_reference_code: string;
+  no_retained_result_code: string;
+  program_text_not_allowed_code: string;
+  recipe_compare_compact_max_bytes: number;
+  recipe_detail_max_bytes: number;
+  recipe_review_compact_max_bytes: number;
+  recipe_text_fallback_max_bytes: number;
+  result_too_large_code: string;
+  unknown_recipe_code: string;
 }
 
 /** One dispatchable CLI command in the capabilities report. */
