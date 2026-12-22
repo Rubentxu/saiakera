@@ -37,6 +37,16 @@
 //! charged by estimated resident bytes with FIFO eviction
 //! (SAI-161).
 //!
+//! SAI-167 adds identifiable shared-prototype instances
+//! ([`gallery`]): a brief seed-and-spacing gallery recipe
+//! (linear bays or radial ticks, at most 256 copies) over
+//! one resident prototype mesh, with stable instance keys,
+//! per-instance transforms and material bindings kept
+//! separate from the prototype — and an on-demand
+//! expansion back to the resolved-part form above, which
+//! stays the compatibility route. See
+//! `docs/gallery-instances.md`.
+//!
 //! Recipes live in the reusable catalog alongside the typed
 //! assets of SAI-060: [`crate::cinematic_composition::Catalog`]
 //! gained an optional `recipes` map (legacy documents omit it
@@ -48,6 +58,7 @@
 pub mod batch;
 pub mod catalog;
 pub mod dial;
+pub mod gallery;
 pub mod humanoid;
 pub mod orrery;
 pub mod resolve;
@@ -65,6 +76,12 @@ pub use catalog::RecipeCatalog;
 pub use dial::{
     DIAL_ANCHOR_CENTRE, DIAL_ANCHOR_INNER, DIAL_ANCHOR_OUTER, DIAL_ID, DIAL_PART, dial_catalog,
     dial_recipe,
+};
+pub use gallery::{
+    DUPLICATE_INSTANCE_KEY, Gallery, GalleryDrawReport, GalleryError, GalleryFrame,
+    GalleryInstance, GalleryNaming, GalleryReport, GallerySpacing, GallerySpec, INVALID_GALLERY,
+    InstanceMaterialEdit, InstanceTransformEdit, MAX_GALLERY_INSTANCES, MaterialBinding,
+    UNKNOWN_INSTANCE_KEY,
 };
 pub use humanoid::{
     BOOTS_RECIPE, COAT_RECIPE, CharacterBounds, FACE_DIRECTION, GeneratedCharacter, HAIR_RECIPE,

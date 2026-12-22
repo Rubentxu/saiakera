@@ -62,6 +62,14 @@
 //!   token and cumulative frame budget threaded through the long
 //!   operations; the plain entry points delegate with an unlimited
 //!   context.
+//! - [`procedural::gallery`] (SAI-167): shared-prototype
+//!   galleries — up to 256 identifiable instances (linear
+//!   bays or radial ticks) over one resident prototype,
+//!   each with a stable key, its own transform and
+//!   material binding, a separated resident/logical
+//!   budget accounting, an on-demand expansion to the
+//!   resolved-part form, and a native (device-free) view —
+//!   with GPU batching left to a device consumer.
 //! - [`cinematic_composition`] (SAI-060): the typed cinematic
 //!   catalog and placements (Character, Actor, Prop, Vehicle,
 //!   Environment, CameraRig, Action, visual intent), their pure

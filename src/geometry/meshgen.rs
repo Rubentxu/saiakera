@@ -26,11 +26,13 @@ use super::{
     INVALID_PROFILE, MIN_HOLE_CLEARANCE_M, Mesh, MeshData, Meter, Radian, ShapeDescriptor,
     TOTAL_BUDGET_EXCEEDED, UNSUPPORTED_HOLE_CUT, Vertex, content_id,
 };
+use crate::modules::transforms::Affine3;
 use crate::operation::OperationContext;
-use glam::{Vec3, vec3};
+use glam::{Mat3, Vec3, vec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
+use std::sync::Arc;
 
 /// Mirrors a `Meter` field list as plain meters (descriptor
 /// fields stay [`Meter`]; only mesh output is plain arrays).
@@ -2240,6 +2242,105 @@ pub fn repeat(
     )
 }
 
+/// One shared-prototype repetition (SAI-167): the single
+/// resident prototype mesh plus one placement affine per
+/// copy. Copy `i` is `transforms[i]` applied to the
+/// prototype — the offset lives in the transform exactly
+/// once, never baked into a per-copy vertex array.
+#[derive(Clone, Debug)]
+pub struct SharedRepeat {
+    /// The one resident prototype, built once and shared by
+    /// every copy (`Arc` identity is the sharing evidence).
+    pub prototype: Arc<Mesh>,
+    /// Placement affine per copy, in copy order: pure
+    /// translations `step * i` for the linear repeat.
+    pub transforms: Vec<Affine3>,
+}
+
+/// Shared-prototype form of [`repeat_with_context`]
+/// (SAI-167): same validation, same logical-total budget
+/// and same per-copy context charges as the expanded
+/// repeat — one charge per copy, consulted before that
+/// copy's transform is produced, so a cancelled shared
+/// repeat returns the error and no partial result — but
+/// the prototype mesh is built once and retained under
+/// [`Arc`], and each copy is only its affine. The logical
+/// expansion (`prototype triangles × count`) is rejected
+/// over [`Budget::max_total_triangles`] exactly as the
+/// expanded form rejects it: sharing residency never
+/// admits a logically larger scene.
+pub fn repeat_shared_with_context(
+    descriptor: &ShapeDescriptor,
+    step: [Meter; 3],
+    count: u32,
+    budget: &Budget,
+    ctx: &OperationContext,
+) -> Result<SharedRepeat, GeometryError> {
+    descriptor.validate()?;
+    for (k, component) in step.iter().enumerate() {
+        if !component.0.is_finite() {
+            return Err(GeometryError::at(
+                INVALID_DIMENSION,
+                format!("step[{k}] must be finite, in meters"),
+                format!("step[{k}]"),
+            ));
+        }
+    }
+    if count == 0 || count > super::MAX_REPEAT_COUNT {
+        return Err(GeometryError::at(
+            INVALID_DIMENSION,
+            format!("count must be between 1 and {}", super::MAX_REPEAT_COUNT),
+            "count",
+        ));
+    }
+    let (vertices, triangles) = estimate(descriptor);
+    budget.check_estimate(vertices, triangles)?;
+    let total = u64::from(triangles) * u64::from(count);
+    if total > u64::from(budget.max_total_triangles) {
+        return Err(GeometryError::new(
+            TOTAL_BUDGET_EXCEEDED,
+            format!(
+                "{count} copies of {triangles} triangles need {total} and the total budget allows {}",
+                budget.max_total_triangles
+            ),
+        ));
+    }
+    let base = build_mesh(descriptor, budget)?;
+    let mut transforms: Vec<Affine3> = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        ctx.charge(1)?;
+        transforms.push(Affine3 {
+            linear: Mat3::IDENTITY,
+            translation: vec3(
+                step[0].0 * i as f32,
+                step[1].0 * i as f32,
+                step[2].0 * i as f32,
+            ),
+        });
+    }
+    Ok(SharedRepeat {
+        prototype: Arc::new(base),
+        transforms,
+    })
+}
+
+/// Shared-prototype repeat along `step`, unlimited
+/// context (SAI-167).
+pub fn repeat_shared(
+    descriptor: &ShapeDescriptor,
+    step: [Meter; 3],
+    count: u32,
+    budget: &Budget,
+) -> Result<SharedRepeat, GeometryError> {
+    repeat_shared_with_context(
+        descriptor,
+        step,
+        count,
+        budget,
+        &OperationContext::unlimited(),
+    )
+}
+
 /// Coordinate plane of a [`mirror`]: reflection through the
 /// origin plane perpendicular to this axis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2896,6 +2997,63 @@ mod tests {
         let ctx = OperationContext::new(1);
         let err = repeat_with_context(&descriptor, step, 3, &budget, &ctx).unwrap_err();
         assert_eq!(err.code, OPERATION_BUDGET_EXCEEDED);
+    }
+
+    /// SAI-167: the shared-prototype repeat places every
+    /// legacy copy exactly (transform applied to the one
+    /// prototype), charges identically, and rejects the
+    /// same over-quota logical expansions.
+    #[test]
+    fn repeat_shared_matches_expanded_repeat() {
+        let budget = Budget::default();
+        let descriptor = ShapeDescriptor::Box {
+            size: [m(0.7), m(1.1), m(0.35)],
+        };
+        let step = [m(1.2), m(0.0), m(0.25)];
+        let legacy_ctx = OperationContext::new(100);
+        let legacy = repeat_with_context(&descriptor, step, 4, &budget, &legacy_ctx).unwrap();
+        let shared_ctx = OperationContext::new(100);
+        let shared =
+            repeat_shared_with_context(&descriptor, step, 4, &budget, &shared_ctx).unwrap();
+        assert_eq!(shared_ctx.used(), legacy_ctx.used(), "identical charges");
+        assert_eq!(shared.transforms.len(), 4);
+        for (i, transform) in shared.transforms.iter().enumerate() {
+            for (got, want) in shared.prototype.vertices.iter().zip(&legacy[i].vertices) {
+                let placed = transform.apply_point(Vec3::from_array(got.position));
+                assert_eq!(placed.to_array(), want.position, "copy {i} vertex");
+                assert_eq!(got.normal, want.normal);
+            }
+            assert_eq!(shared.prototype.indices, legacy[i].indices);
+        }
+        // Deterministic: equal inputs share nothing but content.
+        let again = repeat_shared(&descriptor, step, 4, &budget).unwrap();
+        assert_eq!(again.prototype, shared.prototype);
+        assert_eq!(again.transforms, shared.transforms);
+        assert!(!Arc::ptr_eq(&again.prototype, &shared.prototype));
+
+        let tight_total = Budget {
+            max_total_triangles: 30,
+            ..Budget::default()
+        };
+        assert_eq!(
+            repeat_shared(&descriptor, step, 4, &tight_total)
+                .unwrap_err()
+                .code,
+            TOTAL_BUDGET_EXCEEDED
+        );
+        assert_eq!(
+            repeat_shared(&descriptor, step, MAX_REPEAT_COUNT + 1, &budget)
+                .unwrap_err()
+                .code,
+            INVALID_DIMENSION
+        );
+        let cancelled = OperationContext::new(1);
+        assert_eq!(
+            repeat_shared_with_context(&descriptor, step, 4, &budget, &cancelled)
+                .unwrap_err()
+                .code,
+            OPERATION_BUDGET_EXCEEDED
+        );
     }
 
     /// AC3/AC2: mirror reflects positions and normals, restores
