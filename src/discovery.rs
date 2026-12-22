@@ -700,6 +700,18 @@ pub const MCP_TOOLS: &[McpToolSpec] = &[
         mirrors: "cinematic --preview-proposal",
         read_only: true,
     },
+    // SAI-156: the one recipe door, appended after the
+    // pre-existing fourteen so the baseline prefix of
+    // `tools/list` is unchanged. Every reviewed recipe
+    // (compare, review, inspect) runs through this single
+    // tool by typed id; adding a recipe changes only the
+    // [`RECIPES`] discovery data, never this list.
+    McpToolSpec {
+        name: "saiakera_run_recipe",
+        description: "Run one reviewed shot recipe by typed id over typed arguments, never program text: orrery-compare finds intent-aware camera takes with zero encoded images, orrery-review previews decisive still references, and orrery-inspect resolves one retained detail or still reference without redrawing. Current and plan travel as data, never as paths; commits and approves nothing. Read-only.",
+        mirrors: "compare / review recipes",
+        read_only: true,
+    },
 ];
 
 /// The opt-in local render-job tools (SAI-159), in `tools/list`
@@ -866,6 +878,29 @@ pub fn limits_value() -> Value {
             "device_unavailable_code",
             json!(crate::vector::DEVICE_UNAVAILABLE),
         ),
+        // SAI-156 recipe transport caps and codes, from the
+        // constants that enforce them.
+        (
+            "recipe_compare_compact_max_bytes",
+            json!(RECIPE_COMPARE_COMPACT_MAX_BYTES),
+        ),
+        (
+            "recipe_review_compact_max_bytes",
+            json!(RECIPE_REVIEW_COMPACT_MAX_BYTES),
+        ),
+        ("recipe_detail_max_bytes", json!(RECIPE_DETAIL_MAX_BYTES)),
+        (
+            "recipe_text_fallback_max_bytes",
+            json!(RECIPE_TEXT_FALLBACK_MAX_BYTES),
+        ),
+        ("unknown_recipe_code", json!(UNKNOWN_RECIPE)),
+        (
+            "program_text_not_allowed_code",
+            json!(PROGRAM_TEXT_NOT_ALLOWED),
+        ),
+        ("result_too_large_code", json!(RESULT_TOO_LARGE)),
+        ("foreign_reference_code", json!(FOREIGN_REFERENCE)),
+        ("no_retained_result_code", json!(NO_RETAINED_RESULT)),
     ] {
         obj.insert(key.to_string(), v);
     }
@@ -1089,6 +1124,16 @@ pub fn capabilities_value() -> Value {
             "feature": "mcp",
             "available": MCP_FEATURE_ENABLED,
             "tools": tools,
+            // SAI-156: the reviewed recipe registry, derived
+            // from the same RECIPES data topic, describe and
+            // invocation read.
+            "recipes": RECIPES.iter().map(|recipe| json!({
+                "id": recipe.id,
+                "summary": recipe.summary,
+                "operation": recipe.operation,
+                "descriptor": recipe.descriptor,
+                "read_only": true,
+            })).collect::<Vec<_>>(),
         },
     })
 }
@@ -1108,6 +1153,36 @@ pub const UNKNOWN_OPERATION: &str = "unknown_operation";
 /// Stable error code: an operation requires a capability the
 /// effective schema or grant does not offer.
 pub const MISSING_CAPABILITY: &str = "missing_capability";
+/// Maximum bytes of the compact domain JSON of one recipe
+/// comparison (SAI-156 AC2): candidate summaries ride as
+/// tuples, full frame facts stay behind detail references.
+pub const RECIPE_COMPARE_COMPACT_MAX_BYTES: usize = 2048;
+/// Maximum bytes of the compact domain JSON of one recipe
+/// review preview (SAI-156 AC3): lean events and still
+/// references; frame facts stay behind still references.
+pub const RECIPE_REVIEW_COMPACT_MAX_BYTES: usize = 4096;
+/// Maximum bytes of one resolved recipe detail (SAI-156
+/// AC3/AC5): a detail fetch returns retained facts only,
+/// bounded before it travels.
+pub const RECIPE_DETAIL_MAX_BYTES: usize = 65536;
+/// Maximum bytes of the text fallback of a recipe result
+/// (SAI-156 AC5), derived from the same structured content
+/// the result carries.
+pub const RECIPE_TEXT_FALLBACK_MAX_BYTES: usize = 2048;
+/// Stable error code: no published recipe matches an id.
+pub const UNKNOWN_RECIPE: &str = "unknown_recipe";
+/// Stable error code: supplied program text where typed
+/// recipe arguments belong (SAI-156 AC6).
+pub const PROGRAM_TEXT_NOT_ALLOWED: &str = "program_text_not_allowed";
+/// Stable error code: a recipe result exceeds its published
+/// compact or detail cap (SAI-156 AC3).
+pub const RESULT_TOO_LARGE: &str = "result_too_large";
+/// Stable error code: a reference no retained result minted
+/// and no published prefix claims (SAI-156 AC3).
+pub const FOREIGN_REFERENCE: &str = "foreign_reference";
+/// Stable error code: a detail fetch in a session that has
+/// retained no result of that kind yet (SAI-156 AC3).
+pub const NO_RETAINED_RESULT: &str = "no_retained_result";
 
 /// The effective grant a discovery answer is computed under
 /// (SAI-144): which compiled feature serves MCP, which
@@ -1944,6 +2019,364 @@ pub const OPERATIONS: &[OperationSpec] = &[
     },
 ];
 
+/// One reviewed shot recipe (SAI-156): a fixed, typed
+/// invocation over an installed descriptor, discovered and
+/// described through the same registry as [`OPERATIONS`] and
+/// run through the one `saiakera_run_recipe` MCP tool.
+/// Adding a visual recipe appends one entry here; no tool
+/// per method or output format is ever added for it. The
+/// recipe id and its argument vocabulary mirror the
+/// TypeScript SDK registry (`sai.compare`, `sai.preview`
+/// and the still/detail inspectors of SAI-152/153), so one
+/// intent names the same invocation on every surface.
+#[derive(Debug, Clone, Copy)]
+pub struct RecipeSpec {
+    /// Canonical typed recipe id (`orrery-compare`).
+    pub id: &'static str,
+    /// Alternative accepted spellings of the id.
+    pub aliases: &'static [&'static str],
+    /// One-line English summary.
+    pub summary: &'static str,
+    /// Topic keywords matched by discovery queries.
+    pub keywords: &'static [&'static str],
+    /// Discoverable operation this recipe invokes through
+    /// the shared SDK operation (`compare`, `review`, or
+    /// the detail resolution over both).
+    pub operation: &'static str,
+    /// Installed direction descriptor the recipe binds to
+    /// (`orrery`, SAI-150); intent forms name it in `scene`.
+    pub descriptor: &'static str,
+    /// Typed arguments the invocation accepts, with units
+    /// and limits. Program text is never an argument.
+    pub inputs: &'static [InputSpec],
+    /// Published output shapes, in words.
+    pub outputs: &'static [&'static str],
+    /// What the invocation does to the world.
+    pub effects: &'static str,
+    /// Stable error codes the invocation can return.
+    pub errors: &'static [&'static str],
+    /// One runnable example reaching the invocation.
+    pub example: &'static str,
+}
+
+/// Every reviewed recipe, in registration order (SAI-156).
+/// The defaults each recipe reads when a field is omitted
+/// are the SDK plan defaults of SAI-152/153: plan goals,
+/// the published orrery yaw axis, limit 2 for compare,
+/// limit 8 / images 0 / look `neutral` for review.
+pub const RECIPES: &[RecipeSpec] = &[
+    RecipeSpec {
+        id: "orrery-compare",
+        aliases: &["orrery_compare"],
+        summary: "Intent-aware camera comparison over an installed orrery plan: up to two qualified takes, zero encoded images, compact candidate facts",
+        keywords: &[
+            "orrery", "compare", "camera", "yaw", "orbit", "takes", "intent", "best",
+        ],
+        operation: "compare",
+        descriptor: "orrery",
+        inputs: &[
+            input(
+                "intent",
+                "object",
+                None,
+                false,
+                Some(
+                    "exactly one of intent | orrery_plan; {scene: \"orrery\", seed: decimal string} reads the descriptor defaults",
+                ),
+            ),
+            input(
+                "orrery_plan",
+                "object",
+                None,
+                false,
+                Some(
+                    "installed orrery plan wire as data, never a path; exactly one of intent | orrery_plan",
+                ),
+            ),
+            input(
+                "goals",
+                "array<string>",
+                None,
+                false,
+                Some("show-transit | clear-subject; default: the plan goals"),
+            ),
+            input(
+                "yaw_axis",
+                "object",
+                Some("degree"),
+                false,
+                Some("default: the published orrery sweep (17 views)"),
+            ),
+            input("limit", "integer", None, false, Some("1..=2; default 2")),
+            input(
+                "images",
+                "integer",
+                None,
+                false,
+                Some("must be 0; compare encodes no image"),
+            ),
+            input(
+                "expected_revision",
+                "string",
+                None,
+                false,
+                Some("must equal the plan revision or the call is refused stale"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.recipe-result.v1 wrapping the compact saiakera.camera-compare.v1 (status, picks with retained refs, candidate tuples [worst_frame, worst_fraction, occluded_frames, measured_frames, satisfied_goals, eligible], totals)",
+        ],
+        effects: "read-only; measures natively, encodes nothing, writes nothing; retains the full report in this session for orrery-inspect",
+        errors: &[
+            "unknown_recipe",
+            "program_text_not_allowed",
+            "result_too_large",
+            "invalid_limit",
+            "images_not_supported",
+            "invalid_goals",
+            "invalid_yaw_axis",
+            "empty_candidates",
+            "stale_revision",
+            "invalid_plan_wire",
+        ],
+        example: "saiakera_run_recipe {\"recipe_id\": \"orrery-compare\", \"arguments\": {\"intent\": {\"scene\": \"orrery\", \"seed\": \"7\"}}}",
+    },
+    RecipeSpec {
+        id: "orrery-review",
+        aliases: &["orrery_review"],
+        summary: "Decisive-review preview over an installed orrery plan: event-derived still references, image-free by default, revision-bound",
+        keywords: &[
+            "orrery", "review", "board", "decisive", "stills", "still", "preview", "render",
+        ],
+        operation: "review",
+        descriptor: "orrery",
+        inputs: &[
+            input(
+                "intent",
+                "object",
+                None,
+                false,
+                Some(
+                    "exactly one of intent | orrery_plan; {scene: \"orrery\", seed: decimal string} reads the descriptor defaults",
+                ),
+            ),
+            input(
+                "orrery_plan",
+                "object",
+                None,
+                false,
+                Some(
+                    "installed orrery plan wire as data, never a path; exactly one of intent | orrery_plan",
+                ),
+            ),
+            input(
+                "frames",
+                "array<integer>",
+                Some("frame"),
+                false,
+                Some("ordered; at most 64 distinct; validated before drawing"),
+            ),
+            input("limit", "integer", None, false, Some("1..=8; default 8")),
+            input(
+                "images",
+                "integer",
+                None,
+                false,
+                Some("0..=8; payloads are never attached, digests travel"),
+            ),
+            input(
+                "look",
+                "string",
+                None,
+                false,
+                Some("neutral | blue-night; default neutral"),
+            ),
+            input(
+                "cursor",
+                "integer",
+                None,
+                false,
+                Some("continuation offset for the default selection"),
+            ),
+            input(
+                "expected_revision",
+                "string",
+                None,
+                false,
+                Some("must equal the plan revision or the call is refused stale"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.recipe-result.v1 wrapping the compact saiakera.review.v1 (lean events, still references, coverage, sampling/projection/encoding counters counted apart)",
+        ],
+        effects: "read-only; retains the report and any encoded stills in this session for orrery-inspect without attaching payloads; writes nothing",
+        errors: &[
+            "unknown_recipe",
+            "program_text_not_allowed",
+            "result_too_large",
+            "invalid_limit",
+            "invalid_images",
+            "invalid_frames",
+            "frame_out_of_range",
+            "invalid_cursor",
+            "stale_revision",
+            "invalid_look",
+            "invalid_plan_wire",
+        ],
+        example: "saiakera_run_recipe {\"recipe_id\": \"orrery-review\", \"arguments\": {\"intent\": {\"scene\": \"orrery\", \"seed\": \"7\"}}}",
+    },
+    RecipeSpec {
+        id: "orrery-inspect",
+        aliases: &["orrery_inspect", "inspect"],
+        summary: "Resolve one opaque retained reference (a compare detail handle or a review still reference) to its retained facts, drawing and encoding nothing",
+        keywords: &[
+            "inspect",
+            "detail",
+            "reference",
+            "ref",
+            "still",
+            "facts",
+            "retained",
+        ],
+        operation: "inspect (compare detail and review stills)",
+        descriptor: "orrery",
+        inputs: &[input(
+            "ref",
+            "string",
+            None,
+            true,
+            Some("opaque reference minted by orrery-compare or orrery-review in this session"),
+        )],
+        outputs: &[
+            "saiakera.recipe-result.v1 wrapping the retained candidate fact or still detail, byte-bounded",
+        ],
+        effects: "read-only pure read; never redraws, re-encodes or advances any job; mutates nothing",
+        errors: &[
+            "unknown_recipe",
+            "program_text_not_allowed",
+            "result_too_large",
+            "no_retained_result",
+            "foreign_reference",
+            "stale_detail_reference",
+            "foreign_detail_reference",
+            "stale_review_reference",
+            "foreign_review_reference",
+        ],
+        example: "saiakera_run_recipe {\"recipe_id\": \"orrery-inspect\", \"arguments\": {\"ref\": \"<reference from a compare pick or review still>\"}}",
+    },
+];
+
+/// Resolve a canonical recipe id or alias to one recipe.
+pub fn lookup_recipe(name: &str) -> Option<&'static RecipeSpec> {
+    RECIPES
+        .iter()
+        .find(|recipe| recipe.id == name || recipe.aliases.contains(&name))
+}
+
+/// The recipe that invokes one discoverable operation, when
+/// the operation has a reviewed recipe door.
+pub fn recipe_for_operation(operation: &str) -> Option<&'static RecipeSpec> {
+    RECIPES.iter().find(|recipe| recipe.operation == operation)
+}
+
+/// Canonical ids of every published recipe, in registry order.
+pub fn recipe_ids() -> Vec<&'static str> {
+    RECIPES.iter().map(|recipe| recipe.id).collect()
+}
+
+fn recipe_score(recipe: &RecipeSpec, terms: &[String]) -> usize {
+    let mut score = 0;
+    for term in terms {
+        if recipe.id == term {
+            score += 10;
+        } else if recipe.id.contains(term.as_str()) {
+            score += 6;
+        }
+        if recipe.aliases.contains(&term.as_str()) {
+            score += 9;
+        }
+        if recipe.keywords.iter().any(|keyword| keyword == term) {
+            score += 5;
+        } else if recipe
+            .keywords
+            .iter()
+            .any(|keyword| keyword.contains(term.as_str()))
+        {
+            score += 3;
+        }
+        let summary = recipe.summary.to_lowercase();
+        if summary.contains(term.as_str()) {
+            score += 2;
+        }
+    }
+    score
+}
+
+/// Machine-readable description of one recipe (SAI-156):
+/// the same card shape `describe` returns for operations,
+/// with the recipe id, its operation, the installed
+/// descriptor it binds to, typed inputs, outputs, effects,
+/// stable errors, availability under the grant and one
+/// runnable example. An unknown id fails with
+/// `unknown_recipe` and a hint over published ids only.
+pub fn describe_recipe(name: &str, grant: &DiscoveryGrant) -> Result<Value, DiscoveryError> {
+    let Some(recipe) = lookup_recipe(name) else {
+        return Err(DiscoveryError {
+            code: UNKNOWN_RECIPE.to_string(),
+            message: format!("No published recipe named '{name}'"),
+            hint: Some(format!(
+                "Try one of the published recipes ({}) over saiakera_run_recipe, or a topic query such as \"orrery compare\"",
+                recipe_ids().join(", ")
+            )),
+        });
+    };
+    let available = grant.mcp_feature || grant.features.iter().any(|active| active == "mcp");
+    let inputs: Vec<Value> = recipe
+        .inputs
+        .iter()
+        .map(|input| {
+            let mut entry = json!({
+                "name": input.name,
+                "type": input.ty,
+                "required": input.required,
+            });
+            if let Some(unit) = input.unit {
+                entry["unit"] = json!(unit);
+            }
+            if let Some(limits) = input.limits {
+                entry["limits"] = json!(limits);
+            }
+            entry
+        })
+        .collect();
+    let mut out = json!({
+        "schema": "saiakera.discovery.describe.v1",
+        "kind": "recipe",
+        "name": recipe.id,
+        "recipe_id": recipe.id,
+        "aliases": recipe.aliases,
+        "summary": recipe.summary,
+        "scope": "installed orrery plan (intent or plan wire as data)",
+        "operation": recipe.operation,
+        "descriptor": recipe.descriptor,
+        "surface": "mcp",
+        "available": available,
+        "callable": available,
+        "revision": BUILD_REVISION,
+        "cache_key": discovery_cache_key(grant),
+        "inputs": inputs,
+        "outputs": recipe.outputs,
+        "effects": recipe.effects,
+        "errors": recipe.errors,
+        "limits": limits_value(),
+        "example": recipe.example,
+    });
+    if !available {
+        out["unavailable_reason"] = json!("requires the mcp feature, not compiled in this build");
+    }
+    Ok(out)
+}
+
 /// Resolve a canonical name or legacy alias to one operation.
 pub fn lookup_operation(name: &str) -> Option<&'static OperationSpec> {
     OPERATIONS
@@ -2128,17 +2561,16 @@ fn operation_score(op: &OperationSpec, terms: &[String]) -> usize {
 /// published operations, never a hidden capability.
 pub fn topic_value(query: &str, grant: &DiscoveryGrant) -> Value {
     let terms = topic_terms(query);
-    let mut scored: Vec<(usize, usize, &OperationSpec)> = OPERATIONS
-        .iter()
-        .enumerate()
-        .map(|(index, op)| (operation_score(op, &terms), index, op))
-        .filter(|(score, _, _)| *score > 0)
-        .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    let cache_key = discovery_cache_key(grant);
-    let mut results: Vec<Value> = Vec::new();
-    let mut example: Option<String> = None;
-    for (_, _, op) in scored.iter().take(TOPIC_MAX_RESULTS) {
+    // SAI-156: operations and reviewed recipes share one
+    // ranked shortlist, so a topic search that names the
+    // compare operation also names the recipe door that
+    // runs it. Ties keep registry order, operations first.
+    let mut scored: Vec<(usize, usize, Value, String)> = Vec::new();
+    for (index, op) in OPERATIONS.iter().enumerate() {
+        let score = operation_score(op, &terms);
+        if score == 0 {
+            continue;
+        }
         let (available, reason) = operation_availability(op, grant);
         let missing = missing_capabilities(op, grant);
         let mut entry = json!({
@@ -2148,16 +2580,45 @@ pub fn topic_value(query: &str, grant: &DiscoveryGrant) -> Value {
             "revision": BUILD_REVISION,
             "next_actions": if available { json!(["describe", "call"]) } else { json!(["describe"]) },
         });
+        if let Some(recipe) = recipe_for_operation(op.name) {
+            entry["recipe_id"] = json!(recipe.id);
+        }
         if let Some(reason) = reason {
             entry["unavailable_reason"] = json!(reason);
         }
         if !missing.is_empty() {
             entry["missing_capabilities"] = json!(missing);
         }
-        if example.is_none() {
-            example = Some(op.example.to_string());
+        scored.push((score, index, entry, op.example.to_string()));
+    }
+    let recipe_available = grant.mcp_feature || grant.features.iter().any(|active| active == "mcp");
+    for (index, recipe) in RECIPES.iter().enumerate() {
+        let score = recipe_score(recipe, &terms);
+        if score == 0 {
+            continue;
         }
-        results.push(entry);
+        let entry = json!({
+            "name": recipe.id,
+            "kind": "recipe",
+            "recipe_id": recipe.id,
+            "operation": recipe.operation,
+            "descriptor": recipe.descriptor,
+            "available": recipe_available,
+            "scope": "installed orrery plan (intent or plan wire as data)",
+            "revision": BUILD_REVISION,
+            "next_actions": if recipe_available { json!(["describe", "call"]) } else { json!(["describe"]) },
+        });
+        scored.push((score, 1000 + index, entry, recipe.example.to_string()));
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let cache_key = discovery_cache_key(grant);
+    let mut results: Vec<Value> = Vec::new();
+    let mut example: Option<String> = None;
+    for (_, _, entry, entry_example) in scored.iter().take(TOPIC_MAX_RESULTS) {
+        if example.is_none() {
+            example = Some(entry_example.clone());
+        }
+        results.push(entry.clone());
     }
     let mut out = json!({
         "schema": "saiakera.discovery.topic.v1",
@@ -2221,13 +2682,20 @@ pub struct DiscoveryError {
 /// with `unknown_operation` and a hint over published names.
 pub fn describe_operation(name: &str, grant: &DiscoveryGrant) -> Result<Value, DiscoveryError> {
     let Some(op) = lookup_operation(name) else {
+        // SAI-156: recipe ids describe through the same
+        // targeted door, so topic, describe and invocation
+        // share one registry.
+        if lookup_recipe(name).is_some() {
+            return describe_recipe(name, grant);
+        }
         let known: Vec<&str> = OPERATIONS.iter().map(|op| op.name).collect();
         return Err(DiscoveryError {
             code: UNKNOWN_OPERATION.to_string(),
             message: format!("No published operation named '{name}'"),
             hint: Some(format!(
-                "Try one of the published operations ({}) or a topic query such as \"rehearsal actor\"",
-                known.join(", ")
+                "Try one of the published operations ({}) or recipes ({}) or a topic query such as \"rehearsal actor\"",
+                known.join(", "),
+                recipe_ids().join(", ")
             )),
         });
     };
@@ -2278,6 +2746,11 @@ pub fn describe_operation(name: &str, grant: &DiscoveryGrant) -> Result<Value, D
     }
     if op.requires_feature.is_some() {
         out["requires_feature"] = json!(op.requires_feature);
+    }
+    // SAI-156: an operation with a reviewed recipe door
+    // names the typed id that runs it.
+    if let Some(recipe) = recipe_for_operation(op.name) {
+        out["recipe_id"] = json!(recipe.id);
     }
     Ok(out)
 }
@@ -2568,6 +3041,12 @@ pub fn route_value(brief: &str, grant: &DiscoveryGrant) -> Value {
     out["lens"] = json!(lens.name);
     out["operation"] = json!(op.name);
     out["descriptor"] = json!(op.name);
+    // SAI-156: the routed operation names its reviewed
+    // recipe door when one exists, binding the lens search
+    // to the fixed invocation the descriptor describes.
+    if let Some(recipe) = recipe_for_operation(op.name) {
+        out["recipe_id"] = json!(recipe.id);
+    }
     out["available"] = json!(available);
     out["callable"] = json!(available);
     if let Some(reason) = reason {
@@ -3040,5 +3519,100 @@ mod tests {
         assert_ne!(discovery_cache_key(&grant), base_key);
         assert!(discovery_is_stale(&base_key, &grant));
         assert!(!discovery_is_stale(&discovery_cache_key(&grant), &grant));
+    }
+
+    #[test]
+    fn recipe_registry_binds_topic_describe_and_invocation() {
+        // SAI-156 AC1/AC6/AC7: the fourteen baseline tools
+        // keep their order prefix, the recipe door appends
+        // once, and topic, describe and the operation card
+        // name the same typed recipe ids over the installed
+        // orrery descriptor.
+        let baseline14: Vec<&str> = vec![
+            "saiakera_discover",
+            "saiakera_diagnose",
+            "saiakera_film_report",
+            "saiakera_repair",
+            "saiakera_check_film",
+            "saiakera_list_takes",
+            "saiakera_open_take",
+            "saiakera_read_frame",
+            "saiakera_read_clock_range",
+            "saiakera_cinematic_context",
+            "saiakera_cinematic_impact",
+            "saiakera_cinematic_continuity",
+            "saiakera_cinematic_compose_preview",
+            "saiakera_cinematic_preview_proposal",
+        ];
+        let names = mcp_tool_names();
+        assert_eq!(
+            &names[..14],
+            baseline14.as_slice(),
+            "baseline prefix intact"
+        );
+        assert_eq!(names[14], "saiakera_run_recipe");
+        assert!(MCP_TOOLS.iter().all(|tool| tool.read_only));
+
+        assert_eq!(
+            recipe_ids(),
+            ["orrery-compare", "orrery-review", "orrery-inspect"]
+        );
+        assert_eq!(
+            lookup_recipe("orrery_compare").expect("alias resolves").id,
+            "orrery-compare"
+        );
+        assert_eq!(
+            recipe_for_operation("compare").expect("compare door").id,
+            "orrery-compare"
+        );
+        assert_eq!(
+            recipe_for_operation("review").expect("review door").id,
+            "orrery-review"
+        );
+
+        let grant = DiscoveryGrant::cli();
+        let topic = topic_value("orrery compare camera", &grant);
+        let text = serde_json::to_string(&topic).expect("topic serializes");
+        assert!(text.len() <= TOPIC_MAX_BYTES, "{} bytes > cap", text.len());
+        let results = topic["results"].as_array().expect("results");
+        assert!(
+            results.iter().any(|entry| entry["name"] == "orrery-compare"
+                && entry["kind"] == "recipe"
+                && entry["descriptor"] == "orrery"),
+            "topic names the recipe door: {results:?}"
+        );
+        assert!(
+            results
+                .iter()
+                .any(|entry| entry["name"] == "compare" && entry["recipe_id"] == "orrery-compare"),
+            "operation entry binds its recipe door: {results:?}"
+        );
+
+        let described = describe_operation("orrery-compare", &grant)
+            .expect("recipe describes through the operation door");
+        assert_eq!(described["kind"], "recipe");
+        assert_eq!(described["recipe_id"], "orrery-compare");
+        assert_eq!(described["operation"], "compare");
+        assert_eq!(described["descriptor"], "orrery");
+        assert!(described["inputs"].as_array().expect("inputs").len() >= 2);
+        let operation = describe_operation("compare", &grant).expect("compare describes");
+        assert_eq!(operation["recipe_id"], "orrery-compare");
+        let routed = route_value("orbit camera alternatives", &grant);
+        assert_eq!(routed["recipe_id"], "orrery-compare");
+
+        let unknown = describe_recipe("orrery-bogus", &grant).unwrap_err();
+        assert_eq!(unknown.code, UNKNOWN_RECIPE);
+        let limits = limits_value();
+        assert_eq!(
+            limits["recipe_compare_compact_max_bytes"],
+            RECIPE_COMPARE_COMPACT_MAX_BYTES
+        );
+        assert_eq!(limits["unknown_recipe_code"], UNKNOWN_RECIPE);
+        let capabilities = capabilities_value();
+        let recipes = capabilities["mcp"]["recipes"]
+            .as_array()
+            .expect("recipes published");
+        assert_eq!(recipes.len(), RECIPES.len());
+        assert_eq!(recipes[0]["id"], "orrery-compare");
     }
 }

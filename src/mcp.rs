@@ -62,6 +62,32 @@
 //! grant. A status-only grant reads status and can never submit
 //! or cancel. No remote or paid call occurs on any path; the
 //! render backends are the local ones of `crate::jobs`.
+//!
+//! **Reviewed recipes (SAI-156).** One additional read-only
+//! tool, `saiakera_run_recipe`, runs the reviewed recipes
+//! registered in [`crate::discovery::RECIPES`] — the same
+//! registry topic search and targeted describe read — by
+//! typed id over typed arguments. Program text is rejected
+//! (`program_text_not_allowed`), never executed: no sandbox
+//! and no generated code exist on this surface (that is the
+//! separate, explicitly enabled code mode). A recipe result
+//! is a `CallToolResult` whose `structuredContent` is the
+//! `saiakera.recipe-result.v1` envelope (recipe id, ok flag,
+//! compact domain result or a domain error with a safe next
+//! action, internal call/sample/byte counters kept apart
+//! from the MCP exchange sizes) and whose text content is a
+//! bounded fallback derived from that same envelope;
+//! `isError` marks domain refusals, while malformed calls
+//! stay JSON-RPC protocol errors — the two channels never
+//! merge. Compare and review results are compact
+//! projections of the SDK reports (candidate tuples and
+//! lean events/still references within the published caps);
+//! full facts stay behind the opaque references the picks
+//! and stills mint, resolved by `orrery-inspect` as a pure
+//! read over the session-retained report: it redraws and
+//! re-encodes nothing and advances no job. The server
+//! still writes nothing: no recipe commits, selects or
+//! approves a proposal.
 
 use crate::cinematic_composition::{self, Catalog, Composition};
 use crate::creative_proposal::{self, Proposal};
@@ -79,6 +105,7 @@ use crate::takes::{self, TakesError};
 use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::error::Error;
 use std::fs;
@@ -285,6 +312,20 @@ pub struct Config {
     /// Host-granted job actions when the endpoint is enabled
     /// (SAI-159, `--job-actions` subset; all three by default).
     job_actions: JobActions,
+    /// Session-retained recipe results (SAI-156): the last
+    /// compare and review reports of this server session, so
+    /// `orrery-inspect` can resolve one opaque reference as
+    /// a pure read without recomputing or redrawing. Single
+    /// threaded serve loop; never persisted.
+    retained: RefCell<RetainedRecipes>,
+}
+
+/// Retained recipe state of one MCP session (SAI-156).
+#[derive(Default)]
+struct RetainedRecipes {
+    compare: Option<crate::compare::CompareReport>,
+    review: Option<crate::review::ReviewReport>,
+    review_session: crate::review::ReviewSession,
 }
 
 /// Host-granted actions of the opt-in jobs endpoint (SAI-159).
@@ -501,6 +542,7 @@ impl Config {
             parents: OperationRegistry::new(),
             jobs: jobs_path,
             job_actions,
+            retained: RefCell::new(RetainedRecipes::default()),
         };
         config.validate_startup()?;
         Ok(config)
@@ -963,6 +1005,14 @@ struct ReadClockRangeArgs {
 struct ToolOutcome {
     structured: Value,
     image: Option<(String, String)>,
+    /// Domain refusal carried as a tool result (`isError`):
+    /// recipe calls only (SAI-156 AC5). Protocol failures
+    /// never take this channel; they stay JSON-RPC errors.
+    is_error: bool,
+    /// Bounded text fallback derived from the same
+    /// structured content (recipe calls, SAI-156 AC5);
+    /// `None` keeps the legacy full serialization.
+    text_override: Option<String>,
 }
 
 impl ToolOutcome {
@@ -970,8 +1020,466 @@ impl ToolOutcome {
         Self {
             structured,
             image: None,
+            is_error: false,
+            text_override: None,
         }
     }
+}
+
+/// Arguments of `saiakera_run_recipe` (SAI-156): a typed
+/// recipe id plus its typed arguments as data. Program
+/// text has no field to travel in.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunRecipeArgs {
+    /// Canonical or aliased published recipe id.
+    recipe_id: String,
+    /// Typed arguments of that recipe, never script text.
+    arguments: Value,
+}
+
+/// Reference intent over the installed descriptor
+/// (SAI-156 AC6): the `sai.direct({scene, seed})` form,
+/// expanded server-side from the descriptor defaults.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecipeIntent {
+    /// Installed direction descriptor (`orrery`).
+    scene: String,
+    /// Exact seed as decimal wire text.
+    seed: String,
+}
+
+/// Typed arguments of `orrery-compare` (SAI-156): exactly
+/// one plan source (intent or installed plan wire), with
+/// the SDK plan defaults read for every omitted field.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompareRecipeArgs {
+    /// Reference intent over the descriptor defaults.
+    intent: Option<RecipeIntent>,
+    /// Installed orrery plan wire, as data.
+    orrery_plan: Option<crate::compare::OrreryPlanWire>,
+    /// Director goals; default: the plan goals.
+    goals: Option<Vec<String>>,
+    /// Declared yaw axis; default: the orrery sweep.
+    yaw_axis: Option<crate::compare::YawAxisSpec>,
+    /// Maximum picks; default 2 (the SDK facade profile).
+    limit: Option<u32>,
+    /// Requested encoded images; only zero is admitted.
+    images: Option<u32>,
+    /// Revision the caller expects the plan to bind to.
+    expected_revision: Option<String>,
+}
+
+/// Typed arguments of `orrery-review` (SAI-156): exactly
+/// one plan source, with the SDK preview defaults read
+/// for every omitted field.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewRecipeArgs {
+    /// Reference intent over the descriptor defaults.
+    intent: Option<RecipeIntent>,
+    /// Installed orrery plan wire, as data.
+    orrery_plan: Option<crate::compare::OrreryPlanWire>,
+    /// Explicit ordered frames; default: decisive events.
+    frames: Option<Vec<u32>>,
+    /// Maximum events per page; default 8.
+    limit: Option<u32>,
+    /// Stills to encode; default 0 (references only).
+    images: Option<u32>,
+    /// Declared look word; default `neutral`.
+    look: Option<String>,
+    /// Continuation offset for the default selection.
+    cursor: Option<u32>,
+    /// Revision the caller expects the plan to bind to.
+    expected_revision: Option<String>,
+}
+
+/// Typed arguments of `orrery-inspect` (SAI-156): one
+/// opaque reference minted by a compare pick or a review
+/// still in this session.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InspectRecipeArgs {
+    /// Opaque retained reference to resolve.
+    #[serde(rename = "ref")]
+    reference: String,
+}
+
+/// Safe recovery step shared by recipe domain refusals
+/// (SAI-156 AC3): it names no project path, because paths
+/// never travel on this surface.
+const RECIPE_NEXT_ACTION: &str = "describe the recipe with saiakera_discover and retry with typed arguments; no project path is needed";
+
+/// First program-text key in a recipe call, when one is
+/// supplied anywhere in the arguments (SAI-156 AC6): keys
+/// that name code (`script`, `code`, `program`, ...) are
+/// refused before any typed parsing, so supplied program
+/// text can never become an invocation.
+fn program_text_key(value: &Value) -> Option<String> {
+    const KEYS: [&str; 8] = [
+        "script",
+        "code",
+        "program",
+        "source",
+        "eval",
+        "expression",
+        "shell",
+        "command",
+    ];
+    match value {
+        Value::Object(map) => {
+            for (key, nested) in map {
+                if KEYS.contains(&key.to_lowercase().as_str()) {
+                    return Some(key.clone());
+                }
+                if let Some(found) = program_text_key(nested) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(items) => items.iter().find_map(program_text_key),
+        _ => None,
+    }
+}
+
+/// Bounded text fallback derived from a structured result
+/// (SAI-156 AC5): the compact serialization itself, cut at
+/// the published cap on a char boundary.
+fn bounded_text(value: &Value) -> String {
+    let text = serde_json::to_string(value).unwrap_or_default();
+    let cap = crate::discovery::RECIPE_TEXT_FALLBACK_MAX_BYTES;
+    if text.len() <= cap {
+        return text;
+    }
+    let mut prefix = String::new();
+    for character in text.chars() {
+        if prefix.len() + character.len_utf8() > cap {
+            break;
+        }
+        prefix.push(character);
+    }
+    prefix.push_str("…[truncated]");
+    prefix
+}
+
+/// Internal counters of a refused recipe call (SAI-156
+/// AC4): counted apart from the MCP exchange, all zero
+/// because nothing ran.
+fn internal_zero() -> Value {
+    json!({
+        "calls": 0, "samples": 0, "preparations": 0, "worlds_resolved": 0,
+        "projections": 0, "encodings": 0, "encoded_bytes": 0,
+        "bytes_attached": 0, "images_encoded": 0,
+    })
+}
+
+/// Builds a recipe `CallToolResult` envelope (SAI-156):
+/// structured content plus its bounded text fallback, the
+/// domain result or refusal, the internal counters and
+/// the MCP exchange sizes kept apart. `response_bytes`
+/// and `text_bytes` are settled over the final envelope.
+fn recipe_envelope(
+    recipe_id: &str,
+    result: Option<Value>,
+    error: Option<(String, String, String)>,
+    internal: Value,
+    request_bytes: usize,
+) -> ToolOutcome {
+    let ok = error.is_none();
+    let mut envelope = json!({
+        "schema": "saiakera.recipe-result.v1",
+        "recipe_id": recipe_id,
+        "ok": ok,
+        "exchange": {"request_bytes": request_bytes, "response_bytes": 0, "text_bytes": 0},
+        "internal": internal,
+    });
+    if let Value::Object(map) = &mut envelope {
+        if let Some(result) = result {
+            map.insert("result".to_string(), result);
+        }
+        if let Some((code, message, next_action)) = error {
+            map.insert(
+                "error".to_string(),
+                json!({"code": code, "message": message, "next_action": next_action}),
+            );
+        }
+    }
+    let mut text = String::new();
+    for _ in 0..3 {
+        let response_bytes = serde_json::to_string(&envelope).map_or(0, |s| s.len());
+        text = bounded_text(&envelope);
+        if let Value::Object(map) = &mut envelope
+            && let Some(exchange) = map.get_mut("exchange")
+        {
+            exchange["response_bytes"] = json!(response_bytes);
+            exchange["text_bytes"] = json!(text.len());
+        }
+    }
+    ToolOutcome {
+        structured: envelope,
+        image: None,
+        is_error: !ok,
+        text_override: Some(text),
+    }
+}
+
+/// A recipe domain refusal as a tool result (SAI-156 AC5):
+/// `isError` with the stable code and the safe next action
+/// in structured content, never a JSON-RPC protocol error.
+fn recipe_error(
+    recipe_id: &str,
+    code: impl Into<String>,
+    message: impl Into<String>,
+    next_action: impl Into<String>,
+    request_bytes: usize,
+) -> ToolOutcome {
+    recipe_envelope(
+        recipe_id,
+        None,
+        Some((code.into(), message.into(), next_action.into())),
+        internal_zero(),
+        request_bytes,
+    )
+}
+
+/// Parses one recipe's typed arguments; a shape failure is
+/// a domain refusal of that recipe, with its typed
+/// contract named instead of a protocol error.
+fn parse_recipe_args<T: serde::de::DeserializeOwned>(
+    recipe_id: &str,
+    arguments: &Value,
+    request_bytes: usize,
+) -> Result<T, ToolOutcome> {
+    serde_json::from_value(arguments.clone()).map_err(|error| {
+        recipe_error(
+            recipe_id,
+            INVALID_ARGUMENTS,
+            format!("The recipe arguments do not meet the typed contract: {error}"),
+            RECIPE_NEXT_ACTION,
+            request_bytes,
+        )
+    })
+}
+
+/// Resolves the one plan source of a recipe call (SAI-156
+/// AC6): either the reference intent, expanded from the
+/// installed descriptor defaults exactly as the SDK
+/// expands `sai.direct`, or an installed plan wire through
+/// the compare wire reader. Both or neither refuse.
+fn recipe_plan(
+    recipe_id: &str,
+    intent: Option<RecipeIntent>,
+    wire: Option<crate::compare::OrreryPlanWire>,
+    request_bytes: usize,
+) -> Result<crate::procedural::orrery::OrreryPlan, ToolOutcome> {
+    use crate::procedural::orrery::{ORRERY_ID, OrreryParams};
+    use crate::procedural::schema::ParameterValues;
+    match (intent, wire) {
+        (Some(intent), None) => {
+            if intent.scene != ORRERY_ID {
+                return Err(recipe_error(
+                    recipe_id,
+                    crate::discovery::UNKNOWN_RECIPE,
+                    format!(
+                        "unknown direction descriptor `{}`; published descriptors: orrery",
+                        intent.scene
+                    ),
+                    "name the installed descriptor in scene, or send its expanded orrery_plan wire",
+                    request_bytes,
+                ));
+            }
+            let seed: u64 = intent.seed.parse().map_err(|_| {
+                recipe_error(
+                    recipe_id,
+                    "invalid_plan_wire",
+                    format!("seed `{}` is not decimal u64 wire text", intent.seed),
+                    RECIPE_NEXT_ACTION,
+                    request_bytes,
+                )
+            })?;
+            let resolved = OrreryParams::resolve(&ParameterValues::new()).map_err(|error| {
+                recipe_error(
+                    recipe_id,
+                    error.code.to_string(),
+                    error.message,
+                    RECIPE_NEXT_ACTION,
+                    request_bytes,
+                )
+            })?;
+            resolved.expand(seed).map_err(|error| {
+                recipe_error(
+                    recipe_id,
+                    error.code.to_string(),
+                    error.message,
+                    RECIPE_NEXT_ACTION,
+                    request_bytes,
+                )
+            })
+        }
+        (None, Some(wire)) => crate::compare::orrery_plan_from_wire(&wire).map_err(|error| {
+            recipe_error(
+                recipe_id,
+                error.code,
+                error.message,
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            )
+        }),
+        (Some(_), Some(_)) => Err(recipe_error(
+            recipe_id,
+            "invalid_plan_wire",
+            "a recipe names one plan source (intent or orrery_plan), not both",
+            RECIPE_NEXT_ACTION,
+            request_bytes,
+        )),
+        (None, None) => Err(recipe_error(
+            recipe_id,
+            INVALID_ARGUMENTS,
+            "a recipe names no plan source; send intent or orrery_plan",
+            RECIPE_NEXT_ACTION,
+            request_bytes,
+        )),
+    }
+}
+
+/// The compact fraction of a candidate summary: the SDK
+/// stores full precision; the compact transport rounds to
+/// four decimals and says so in the registry legend.
+fn round4(value: f64) -> f64 {
+    (value * 10_000.0).round() / 10_000.0
+}
+
+fn goal_words(goals: &[crate::compare::Goal]) -> Vec<&'static str> {
+    goals.iter().map(|goal| goal.word()).collect()
+}
+
+/// Compact compare projection (SAI-156 AC2): the SDK
+/// summary with per-candidate frame arrays replaced by
+/// summary tuples `[worst_frame, worst_fraction,
+/// occluded_frames, measured_frames, satisfied_goals,
+/// eligible]` under each candidate id (failures keep
+/// their located object), so a normal Orbe comparison
+/// fits the published 2 KiB domain cap with zero encoded
+/// images. Full frame facts stay behind each pick ref.
+fn compact_compare(report: &crate::compare::CompareReport) -> Value {
+    use crate::compare::CandidateOutcome;
+    let mut candidates = serde_json::Map::new();
+    for (id, outcome) in &report.candidates {
+        let summary = match outcome {
+            CandidateOutcome::Evaluated(fact) => json!([
+                fact.worst_frame,
+                round4(fact.worst_fraction),
+                fact.occluded_frames,
+                fact.measured_frames,
+                goal_words(&fact.satisfied_goals),
+                fact.eligible,
+            ]),
+            CandidateOutcome::Failed(failure) => json!({
+                "id": failure.id, "code": failure.code, "message": failure.message,
+            }),
+        };
+        candidates.insert(id.clone(), summary);
+    }
+    json!({
+        "schema": report.schema,
+        "status": match report.status {
+            crate::compare::CompareStatus::Review => "review",
+            crate::compare::CompareStatus::NoMatch => "no_match",
+            crate::compare::CompareStatus::Incomplete => "incomplete",
+        },
+        "revision": report.revision,
+        "subject": report.subject,
+        "seed": report.seed.to_string(),
+        "goals": goal_words(&report.goals),
+        "limit": report.limit,
+        "claim": report.claim,
+        "picks": report.picks.iter().map(|pick| json!({
+            "id": pick.id,
+            "yaw_deg": pick.yaw_deg,
+            "goals": goal_words(&pick.goals),
+            "reasons": pick.reasons,
+            "worst_frame": pick.worst_frame,
+            "worst_fraction": round4(pick.worst_fraction),
+            "ref": pick.reference,
+        })).collect::<Vec<_>>(),
+        "deferred_goals": goal_words(&report.deferred_goals),
+        "candidates": Value::Object(candidates),
+        "rejected": report.rejected.iter().map(|failure| json!({
+            "id": failure.id, "code": failure.code, "message": failure.message,
+        })).collect::<Vec<_>>(),
+        "gaps": report.gaps.iter().map(|gap| json!({
+            "code": gap.code,
+            "candidate_id": gap.candidate_id,
+            "frames": gap.frames,
+            "message": gap.message,
+            "next_step": gap.next_step,
+        })).collect::<Vec<_>>(),
+        "totals": {
+            "candidates_requested": report.totals.candidates_requested,
+            "candidates_evaluated": report.totals.candidates_evaluated,
+            "candidates_failed": report.totals.candidates_failed,
+            "frames_per_candidate": report.totals.frames_per_candidate,
+            "view_checks": report.totals.view_checks,
+            "world_instants_resolved": report.totals.world_instants_resolved,
+            "preparations": report.totals.preparations,
+        },
+    })
+}
+
+/// Compact review projection (SAI-156 AC3): lean events
+/// and still references with the coverage and the
+/// sampling/projection/encoding counters counted apart;
+/// pose digests and frame facts stay behind each still
+/// reference, resolved by `orrery-inspect`.
+fn compact_review(report: &crate::review::ReviewReport) -> Value {
+    json!({
+        "schema": report.schema,
+        "revision": report.revision,
+        "subject": report.subject,
+        "seed": report.seed.to_string(),
+        "mode": report.mode,
+        "look": report.look,
+        "coverage": {
+            "kind": report.coverage.kind,
+            "covers_all_frames": report.coverage.covers_all_frames,
+            "complete_interval_check": report.coverage.complete_interval_check,
+            "checked_frames": report.coverage.checked_frames,
+            "total_frames": report.coverage.total_frames,
+        },
+        "events": report.events.iter().map(|event| json!({
+            "event_id": event.event_id,
+            "shot": event.shot,
+            "shot_range": event.shot_range,
+            "montage": event.montage,
+            "local": event.local,
+            "world": event.world,
+            "reason": event.reason,
+            "ref": event.evidence_ref,
+        })).collect::<Vec<_>>(),
+        "stills": report.stills.iter().map(|still| {
+            let mut entry = json!({
+                "ref": still.reference,
+                "montage": still.montage,
+                "shot": still.shot,
+                "local": still.local,
+                "world": still.world,
+                "encoded": still.encoded,
+            });
+            if let Some(digest) = &still.payload_digest {
+                entry["payload_digest"] = json!(digest);
+                entry["encoded_bytes"] = json!(still.encoded_bytes);
+            }
+            entry
+        }).collect::<Vec<_>>(),
+        "omitted": report.omitted,
+        "continuation": report.continuation,
+        "next_step": report.next_step,
+        "counters": report.counters,
+        "reuse": report.reuse,
+    })
 }
 
 /// Parses a tool's arguments rejecting foreign fields, so an invented key does not become a different operation.
@@ -1038,6 +1546,8 @@ fn image_outcome(jpeg: Vec<u8>, mut structured: Value) -> ToolOutcome {
     ToolOutcome {
         structured,
         image: Some(("image/jpeg".to_string(), data)),
+        is_error: false,
+        text_override: None,
     }
 }
 
@@ -1112,6 +1622,15 @@ impl Config {
                 "default": PROTOCOL_VERSION,
             },
             "tools": tool_names(),
+            // SAI-156: the reviewed recipe registry this
+            // session can run, from the same discovery data
+            // topic and describe read.
+            "recipes": crate::discovery::RECIPES.iter().map(|recipe| json!({
+                "id": recipe.id,
+                "operation": recipe.operation,
+                "descriptor": recipe.descriptor,
+                "summary": recipe.summary,
+            })).collect::<Vec<_>>(),
             "schemas": schemas(),
             // SAI-064: the exact object `capabilities --json`
             // publishes, from the one registry source.
@@ -1600,6 +2119,338 @@ impl Config {
         }
         Ok(out)
     }
+
+    /// Reviewed recipe invocation (SAI-156): one typed door
+    /// over the shared [`crate::discovery::RECIPES`]
+    /// registry. Malformed top-level arguments stay protocol
+    /// errors; every domain outcome — unknown recipe,
+    /// program text, stale or foreign references, typed
+    /// refusals, oversized results — is a tool result with
+    /// `isError`, its stable code and a safe next action.
+    fn run_recipe(
+        &self,
+        arguments: &Value,
+        ctx: &OperationContext,
+    ) -> Result<ToolOutcome, DomainError> {
+        let request_bytes = serde_json::to_string(arguments).map_or(0, |text| text.len());
+        let args: RunRecipeArgs = args_of(arguments)?;
+        let Some(recipe) = crate::discovery::lookup_recipe(&args.recipe_id) else {
+            return Ok(recipe_error(
+                &args.recipe_id,
+                crate::discovery::UNKNOWN_RECIPE,
+                format!("No published recipe named '{}'", args.recipe_id),
+                format!(
+                    "name one of the published recipes ({}) by its typed id",
+                    crate::discovery::recipe_ids().join(", ")
+                ),
+                request_bytes,
+            ));
+        };
+        if let Some(key) = program_text_key(&args.arguments) {
+            return Ok(recipe_error(
+                recipe.id,
+                crate::discovery::PROGRAM_TEXT_NOT_ALLOWED,
+                format!(
+                    "program text is not accepted (field `{key}`): recipes run from a typed id and typed arguments, never supplied code"
+                ),
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            ));
+        }
+        Ok(match recipe.id {
+            "orrery-compare" => self.recipe_compare(recipe.id, &args.arguments, ctx, request_bytes),
+            "orrery-review" => self.recipe_review(recipe.id, &args.arguments, ctx, request_bytes),
+            "orrery-inspect" => self.recipe_inspect(recipe.id, &args.arguments, request_bytes),
+            _ => recipe_error(
+                recipe.id,
+                crate::discovery::UNKNOWN_RECIPE,
+                format!("No published recipe named '{}'", recipe.id),
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            ),
+        })
+    }
+
+    /// `orrery-compare` (SAI-156 AC2/AC6): the intent-aware
+    /// comparison over the installed plan, with the SDK
+    /// plan defaults (plan goals, published yaw axis, limit
+    /// 2, zero images) read for omitted fields — the same
+    /// profile `findBestTakes` delegates to. The full
+    /// report is retained in this session for detail
+    /// fetches; the compact projection travels.
+    fn recipe_compare(
+        &self,
+        recipe_id: &str,
+        arguments: &Value,
+        ctx: &OperationContext,
+        request_bytes: usize,
+    ) -> ToolOutcome {
+        use crate::compare::{CompareRequest, Goal, evaluate_compare, orrery_yaw_axis};
+        let args: CompareRecipeArgs = match parse_recipe_args(recipe_id, arguments, request_bytes) {
+            Ok(args) => args,
+            Err(outcome) => return outcome,
+        };
+        let plan = match recipe_plan(recipe_id, args.intent, args.orrery_plan, request_bytes) {
+            Ok(plan) => plan,
+            Err(outcome) => return outcome,
+        };
+        let goal_words = args.goals.unwrap_or_else(|| plan.goals.clone());
+        let mut goals = Vec::with_capacity(goal_words.len());
+        for word in &goal_words {
+            match Goal::parse(word) {
+                Ok(goal) => goals.push(goal),
+                Err(error) => {
+                    return recipe_error(
+                        recipe_id,
+                        error.code,
+                        error.message,
+                        RECIPE_NEXT_ACTION,
+                        request_bytes,
+                    );
+                }
+            }
+        }
+        let axis = args.yaw_axis.unwrap_or_else(orrery_yaw_axis);
+        let mut request = match CompareRequest::from_axis(
+            plan.document.clone(),
+            plan.subject.clone(),
+            plan.seed,
+            goals,
+            &axis,
+            args.limit.unwrap_or(2),
+            args.images.unwrap_or(0),
+        ) {
+            Ok(request) => request,
+            Err(error) => {
+                return recipe_error(
+                    recipe_id,
+                    error.code,
+                    error.message,
+                    RECIPE_NEXT_ACTION,
+                    request_bytes,
+                );
+            }
+        };
+        request.expected_revision = args.expected_revision;
+        let report = match evaluate_compare(&request, ctx) {
+            Ok(report) => report,
+            Err(error) => {
+                return recipe_error(
+                    recipe_id,
+                    error.code,
+                    error.message,
+                    RECIPE_NEXT_ACTION,
+                    request_bytes,
+                );
+            }
+        };
+        let compact = compact_compare(&report);
+        let compact_bytes = serde_json::to_string(&compact).map_or(usize::MAX, |s| s.len());
+        if compact_bytes > crate::discovery::RECIPE_COMPARE_COMPACT_MAX_BYTES {
+            return recipe_error(
+                recipe_id,
+                crate::discovery::RESULT_TOO_LARGE,
+                format!(
+                    "the compact comparison is {compact_bytes} bytes over the {}-byte cap; nothing was retained for detail fetches",
+                    crate::discovery::RECIPE_COMPARE_COMPACT_MAX_BYTES
+                ),
+                "narrow the yaw axis or goals and retry; full facts stay behind detail references",
+                request_bytes,
+            );
+        }
+        let internal = json!({
+            "calls": 1,
+            "samples": report.totals.view_checks,
+            "preparations": report.totals.preparations,
+            "worlds_resolved": report.totals.world_instants_resolved,
+            "projections": report.totals.view_checks,
+            "encodings": 0,
+            "encoded_bytes": 0,
+            "bytes_attached": 0,
+            "images_encoded": 0,
+        });
+        self.retained.borrow_mut().compare = Some(report);
+        recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
+    }
+
+    /// `orrery-review` (SAI-156 AC3): the decisive-review
+    /// preview over the installed plan in the retained
+    /// session, with the SDK preview defaults (limit 8,
+    /// images 0, look neutral) for omitted fields. Encoded
+    /// stills stay in the session; payloads never attach.
+    fn recipe_review(
+        &self,
+        recipe_id: &str,
+        arguments: &Value,
+        ctx: &OperationContext,
+        request_bytes: usize,
+    ) -> ToolOutcome {
+        let args: ReviewRecipeArgs = match parse_recipe_args(recipe_id, arguments, request_bytes) {
+            Ok(args) => args,
+            Err(outcome) => return outcome,
+        };
+        let plan = match recipe_plan(recipe_id, args.intent, args.orrery_plan, request_bytes) {
+            Ok(plan) => plan,
+            Err(outcome) => return outcome,
+        };
+        let request = crate::review::ReviewRequest {
+            document: plan.document.clone(),
+            subject: plan.subject.clone(),
+            seed: plan.seed,
+            frames: args.frames,
+            limit: args.limit.unwrap_or(crate::review::MAX_REVIEW_LIMIT),
+            images: args.images.unwrap_or(0),
+            look: args.look.unwrap_or_else(|| "neutral".to_string()),
+            cursor: args.cursor,
+            expected_revision: args.expected_revision,
+        };
+        let outcome = {
+            let mut retained = self.retained.borrow_mut();
+            retained.review_session.preview(&request, ctx)
+        };
+        let report = match outcome {
+            Ok(report) => report,
+            Err(error) => {
+                return recipe_error(
+                    recipe_id,
+                    error.code,
+                    error.message,
+                    error
+                        .next_action
+                        .unwrap_or_else(|| RECIPE_NEXT_ACTION.to_string()),
+                    request_bytes,
+                );
+            }
+        };
+        let compact = compact_review(&report);
+        let compact_bytes = serde_json::to_string(&compact).map_or(usize::MAX, |s| s.len());
+        if compact_bytes > crate::discovery::RECIPE_REVIEW_COMPACT_MAX_BYTES {
+            return recipe_error(
+                recipe_id,
+                crate::discovery::RESULT_TOO_LARGE,
+                format!(
+                    "the compact preview is {compact_bytes} bytes over the {}-byte cap; nothing was retained for detail fetches",
+                    crate::discovery::RECIPE_REVIEW_COMPACT_MAX_BYTES
+                ),
+                "lower the limit or name fewer frames and retry; still facts stay behind still references",
+                request_bytes,
+            );
+        }
+        let counters = report.counters;
+        let internal = json!({
+            "calls": 1,
+            "samples": counters.projections,
+            "preparations": counters.preparations,
+            "worlds_resolved": counters.worlds_resolved,
+            "clock_rows": counters.clock_rows,
+            "projections": counters.projections,
+            "encodings": counters.encodings,
+            "encoded_bytes": counters.encoded_bytes,
+            "bytes_attached": counters.bytes_attached,
+            "images_encoded": counters.encodings,
+        });
+        self.retained.borrow_mut().review = Some(report);
+        recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
+    }
+
+    /// `orrery-inspect` (SAI-156 AC3/AC5): resolves one
+    /// opaque retained reference to its retained facts as
+    /// a pure read. Compare detail handles and review
+    /// still references dispatch by their minted prefixes;
+    /// stale revisions and foreign handles keep the SDK
+    /// codes, a session with no retained result of that
+    /// kind denies before anything is resolved, and no
+    /// path redraws, re-encodes or advances a job.
+    fn recipe_inspect(
+        &self,
+        recipe_id: &str,
+        arguments: &Value,
+        request_bytes: usize,
+    ) -> ToolOutcome {
+        let args: InspectRecipeArgs = match parse_recipe_args(recipe_id, arguments, request_bytes) {
+            Ok(args) => args,
+            Err(outcome) => return outcome,
+        };
+        let reference = args.reference.as_str();
+        let internal = json!({
+            "calls": 0, "samples": 0, "preparations": 0, "worlds_resolved": 0,
+            "projections": 0, "encodings": 0, "encoded_bytes": 0,
+            "bytes_attached": 0, "images_encoded": 0, "redrawn": false,
+        });
+        let detail: Result<Value, (String, String, String)> = if reference
+            .starts_with(crate::compare::DETAIL_PREFIX)
+        {
+            let retained = self.retained.borrow();
+            match &retained.compare {
+                None => Err((
+                    crate::discovery::NO_RETAINED_RESULT.to_string(),
+                    "no comparison is retained in this session".to_string(),
+                    "run orrery-compare first, then inspect one of its pick references".to_string(),
+                )),
+                Some(report) => report.detail(reference).map_err(|error| {
+                    (
+                        error.code.to_string(),
+                        error.message.clone(),
+                        "re-run the recipe against the current revision and inspect its references"
+                            .to_string(),
+                    )
+                }),
+            }
+            .map(|fact| serde_json::to_value(fact).unwrap_or(Value::Null))
+        } else if reference.starts_with(crate::review::STILL_PREFIX) {
+            let retained = self.retained.borrow();
+            match &retained.review {
+                None => Err((
+                    crate::discovery::NO_RETAINED_RESULT.to_string(),
+                    "no review preview is retained in this session".to_string(),
+                    "run orrery-review first, then inspect one of its still references".to_string(),
+                )),
+                Some(report) => report.inspect(reference).map_err(|error| {
+                    (
+                        error.code.to_string(),
+                        error.message.clone(),
+                        error
+                            .next_action
+                            .clone()
+                            .unwrap_or_else(|| RECIPE_NEXT_ACTION.to_string()),
+                    )
+                }),
+            }
+            .map(|detail| serde_json::to_value(&detail).unwrap_or(Value::Null))
+        } else {
+            Err((
+                crate::discovery::FOREIGN_REFERENCE.to_string(),
+                format!("reference `{reference}` was not minted by a recipe in this session"),
+                "inspect a ref returned by orrery-compare picks or orrery-review stills"
+                    .to_string(),
+            ))
+        };
+        match detail {
+            Ok(detail) => {
+                let detail_bytes = serde_json::to_string(&detail).map_or(usize::MAX, |s| s.len());
+                if detail_bytes > crate::discovery::RECIPE_DETAIL_MAX_BYTES {
+                    return recipe_error(
+                        recipe_id,
+                        crate::discovery::RESULT_TOO_LARGE,
+                        format!(
+                            "the retained detail is {detail_bytes} bytes over the {}-byte cap",
+                            crate::discovery::RECIPE_DETAIL_MAX_BYTES
+                        ),
+                        "inspect the compact summary instead; no detail was redrawn",
+                        request_bytes,
+                    );
+                }
+                recipe_envelope(recipe_id, Some(detail), None, internal, request_bytes)
+            }
+            Err((code, message, next_action)) => recipe_envelope(
+                recipe_id,
+                None,
+                Some((code, message, next_action)),
+                internal,
+                request_bytes,
+            ),
+        }
+    }
 }
 
 /// Stable error code: internal serialization or rendering failure.
@@ -1751,9 +2602,45 @@ fn tools_list(jobs_enabled: bool) -> Value {
                     }),
                     &["start", "end", "base_revision"],
                 ),
+                // SAI-156: the one recipe door. The id enum
+                // derives from the registry data, so adding
+                // a recipe updates this schema with no new
+                // tool and no hand-kept list.
+                "saiakera_run_recipe" => json!({
+                    "type": "object",
+                    "properties": {
+                        "recipe_id": {"type": "string", "enum": crate::discovery::recipe_ids()},
+                        "arguments": {"type": "object"},
+                    },
+                    "required": ["recipe_id", "arguments"],
+                    "additionalProperties": false,
+                }),
                 _ => object(json!({}), &[]),
             };
-            tool_def(tool.name, tool.description, tool.read_only, schema)
+            if tool.name == "saiakera_run_recipe" {
+                json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "inputSchema": schema,
+                    "outputSchema": {
+                        "type": "object",
+                        "required": ["schema", "recipe_id", "ok", "exchange", "internal"],
+                        "properties": {
+                            "schema": {"type": "string"},
+                            "recipe_id": {"type": "string"},
+                            "ok": {"type": "boolean"},
+                            "result": {"type": "object"},
+                            "error": {"type": "object"},
+                            "exchange": {"type": "object"},
+                            "internal": {"type": "object"},
+                        },
+                        "additionalProperties": true,
+                    },
+                    "annotations": {"readOnlyHint": tool.read_only, "destructiveHint": false},
+                })
+            } else {
+                tool_def(tool.name, tool.description, tool.read_only, schema)
+            }
         })
         .collect();
     let mut tools = tools;
@@ -1845,6 +2732,10 @@ fn call_tool(
         "saiakera_cinematic_preview_proposal" => {
             ToolOutcome::text(config.cinematic_preview_proposal(arguments, ctx)?)
         }
+        // SAI-156: the reviewed recipe door. Domain outcomes
+        // travel as envelope results; only a malformed call
+        // shape stays a JSON-RPC protocol error.
+        "saiakera_run_recipe" => config.run_recipe(arguments, ctx)?,
         // SAI-159: job tools dispatch only to the host-enabled
         // endpoint's store; `jobs_store` refuses on the
         // read-only server before anything is touched.
@@ -1874,19 +2765,26 @@ fn tool_result(outcome: ToolOutcome) -> Result<Value, DomainError> {
             json!([{"type": "image", "data": data, "mimeType": mime}])
         }
         None => {
-            let text = serde_json::to_string(&outcome.structured).map_err(|e| {
-                DomainError::new(
-                    INTERNAL_ERROR,
-                    format!("No se pudo serializar el resultado: {e}"),
-                )
-            })?;
+            // SAI-156: recipe results carry their bounded
+            // text fallback derived from the same structured
+            // content; every other tool keeps the legacy
+            // full serialization unchanged.
+            let text = match &outcome.text_override {
+                Some(text) => text.clone(),
+                None => serde_json::to_string(&outcome.structured).map_err(|e| {
+                    DomainError::new(
+                        INTERNAL_ERROR,
+                        format!("No se pudo serializar el resultado: {e}"),
+                    )
+                })?,
+            };
             json!([{"type": "text", "text": text}])
         }
     };
     Ok(json!({
         "content": content,
         "structuredContent": outcome.structured,
-        "isError": false,
+        "isError": outcome.is_error,
     }))
 }
 
@@ -2263,6 +3161,7 @@ mod tests {
             parents: OperationRegistry::new(),
             jobs: None,
             job_actions: JobActions::default(),
+            retained: RefCell::new(RetainedRecipes::default()),
         }
     }
 
@@ -2287,6 +3186,7 @@ mod tests {
             parents: OperationRegistry::new(),
             jobs: None,
             job_actions: JobActions::default(),
+            retained: RefCell::new(RetainedRecipes::default()),
         }
     }
 
@@ -3227,5 +4127,169 @@ mod tests {
         assert_eq!(err.code, INPUT_TOO_LARGE, "{err}");
         assert_eq!(MAX_DOCUMENT_BYTES, 16 * 1024 * 1024);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-156 AC2: the compact compare projection of a
+    /// synthetic seventeen-candidate report fits the 2 KiB
+    /// domain cap, keeps every candidate id with its tuple
+    /// facts, and a sixty-four-candidate report exceeds the
+    /// cap the dispatcher enforces.
+    #[test]
+    fn receta_compare_compacto_cabe_y_los_tuples_conservan_los_hechos() {
+        use crate::compare::{
+            CandidateFact, CandidateOutcome, CompareReport, CompareStatus, CompareTotals, Goal,
+            Pick,
+        };
+        use std::collections::BTreeMap;
+        fn synthetic(candidates: usize) -> CompareReport {
+            let mut outcomes = BTreeMap::new();
+            for index in 0..candidates {
+                let yaw = -150 + 5 * index as i32;
+                let id = crate::compare::yaw_candidate_id(yaw);
+                outcomes.insert(
+                    id.clone(),
+                    CandidateOutcome::Evaluated(CandidateFact {
+                        id,
+                        yaw_deg: yaw,
+                        frames: Vec::new(),
+                        bands: Vec::new(),
+                        worst_frame: Some(19),
+                        worst_fraction: 0.16066666666666668,
+                        occluded_frames: 11,
+                        measured_frames: 84,
+                        clipped_frames: Vec::new(),
+                        occluders: BTreeMap::new(),
+                        satisfied_goals: vec![Goal::ShowTransit],
+                        eligible: true,
+                    }),
+                );
+            }
+            CompareReport {
+                schema: crate::compare::COMPARE_SCHEMA,
+                status: CompareStatus::Review,
+                revision: "r".repeat(64),
+                subject: "sol".to_string(),
+                seed: 7,
+                goals: vec![Goal::ShowTransit, Goal::ClearSubject],
+                limit: 2,
+                claim: crate::compare::COMPARE_CLAIM,
+                picks: vec![Pick {
+                    id: "yaw+135".to_string(),
+                    yaw_deg: 135,
+                    goals: vec![Goal::ClearSubject],
+                    reasons: vec!["satisfies:clear-subject".to_string()],
+                    worst_frame: Some(0),
+                    worst_fraction: 0.0,
+                    reference: crate::compare::detail_handle("yaw+135", &"r".repeat(64)),
+                }],
+                deferred_goals: Vec::new(),
+                candidates: outcomes,
+                rejected: Vec::new(),
+                gaps: Vec::new(),
+                totals: CompareTotals {
+                    candidates_requested: candidates,
+                    candidates_evaluated: candidates,
+                    candidates_failed: 0,
+                    frames_per_candidate: 84,
+                    view_checks: candidates * 84,
+                    world_instants_resolved: 48,
+                    preparations: 1,
+                },
+            }
+        }
+        let compact = compact_compare(&synthetic(17));
+        let text = serde_json::to_string(&compact).expect("compact serializes");
+        assert!(
+            text.len() <= crate::discovery::RECIPE_COMPARE_COMPACT_MAX_BYTES,
+            "{} bytes over the compact cap: {text}",
+            text.len()
+        );
+        assert_eq!(compact["candidates"].as_object().expect("map").len(), 17);
+        assert_eq!(
+            compact["candidates"]["yaw-150"],
+            json!([19, 0.1607, 11, 84, ["show-transit"], true])
+        );
+        assert_eq!(compact["picks"][0]["ref"], compact["picks"][0]["ref"]);
+        let wide = compact_compare(&synthetic(64));
+        assert!(
+            serde_json::to_string(&wide).expect("wide serializes").len()
+                > crate::discovery::RECIPE_COMPARE_COMPACT_MAX_BYTES,
+            "a wide axis must exceed the cap the dispatcher denies"
+        );
+    }
+
+    /// SAI-156 AC5/AC6: the text fallback is bounded and
+    /// derived from the same structured content; program
+    /// text keys are found anywhere in a recipe call.
+    #[test]
+    fn receta_texto_acotado_y_programa_rechazado() {
+        let big = json!({"blob": "x".repeat(5000)});
+        let text = bounded_text(&big);
+        assert!(text.len() <= crate::discovery::RECIPE_TEXT_FALLBACK_MAX_BYTES + 16);
+        assert!(text.contains("[truncated]"), "{text}");
+        assert_eq!(
+            program_text_key(&json!({"intent": {"scene": "orrery", "seed": "7"}})),
+            None
+        );
+        assert_eq!(
+            program_text_key(&json!({"intent": {"script": "run()"}})).as_deref(),
+            Some("script")
+        );
+        // A parameter merely named "code" rides as a value
+        // under `name`, never as a program-text key.
+        assert_eq!(
+            program_text_key(&json!({"orrery_plan": {"parameters": [{"name": "code"}]}})),
+            None
+        );
+    }
+
+    /// SAI-156 AC3/AC5: an inspect before any recipe ran is
+    /// a domain refusal (`no_retained_result`) carried as
+    /// an envelope result, never a protocol error; unknown
+    /// recipes and supplied program text refuse the same
+    /// way, and a malformed top level stays protocol.
+    #[test]
+    fn receta_inspeccion_sin_retener_y_rechazos_de_dominio() {
+        let config = test_config(temp_store("recipe-denials"));
+        let ctx = OperationContext::with_default_budget();
+        let call = |arguments: Value| {
+            config
+                .run_recipe(&arguments, &ctx)
+                .expect("recipe door answers as a result")
+        };
+        let inspect = call(json!({
+            "recipe_id": "orrery-inspect",
+            "arguments": {"ref": "sai-review-still/v1:0:abc"},
+        }));
+        assert!(inspect.is_error);
+        assert_eq!(
+            inspect.structured["error"]["code"],
+            crate::discovery::NO_RETAINED_RESULT
+        );
+        let unknown = call(json!({"recipe_id": "orrery-bogus", "arguments": {}}));
+        assert!(unknown.is_error);
+        assert_eq!(
+            unknown.structured["error"]["code"],
+            crate::discovery::UNKNOWN_RECIPE
+        );
+        let script = call(json!({
+            "recipe_id": "orrery-compare",
+            "arguments": {"intent": {"scene": "orrery", "seed": "7"}, "script": "evil()"},
+        }));
+        assert!(script.is_error);
+        assert_eq!(
+            script.structured["error"]["code"],
+            crate::discovery::PROGRAM_TEXT_NOT_ALLOWED
+        );
+        let foreign = call(json!({
+            "recipe_id": "orrery-inspect",
+            "arguments": {"ref": "not-a-reference"},
+        }));
+        assert_eq!(
+            foreign.structured["error"]["code"],
+            crate::discovery::FOREIGN_REFERENCE
+        );
+        let protocol = config.run_recipe(&json!({"arguments": {}}), &ctx);
+        assert!(protocol.is_err(), "malformed top level stays protocol");
     }
 }

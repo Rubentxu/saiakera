@@ -2033,6 +2033,14 @@ lane_mcp() {
     if assert_selected "$gate" cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_usa_el_endpoint_opt_in_de_trabajos'; then
         run_test_step "$gate" debug cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_usa_el_endpoint_opt_in_de_trabajos' || true
     fi
+    # SAI-156: the reviewed-recipe stdio client (topic,
+    # describe and one typed recipe invocation over the
+    # shared registry; compact compare, still by opaque
+    # reference without redrawing, domain refusals kept
+    # apart from protocol errors).
+    if assert_selected "$gate" cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar'; then
+        run_test_step "$gate" debug cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar' || true
+    fi
     # SAI-127: both targets are mandatory and checked independently, so
     # passing mcp:: lib tests can no longer mask a zero-execution or
     # absent mcp_stdio summary. Runs even when a step already failed,

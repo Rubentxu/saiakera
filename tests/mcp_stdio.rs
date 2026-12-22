@@ -469,3 +469,433 @@ fn cliente_real_usa_el_endpoint_opt_in_de_trabajos() {
     );
     let _ = std::fs::remove_dir_all(&jobs);
 }
+
+/// SAI-156 over real stdio with an interactive client: topic
+/// search, targeted describe and the fixed recipe invocation
+/// share one registry; a reviewed Orbe comparison runs in
+/// one outer call after discovery (SDK plan wire and
+/// reference intent forms, zero encoded images, compact
+/// domain JSON within its cap, internal counters kept apart
+/// from the MCP exchange); a still/detail is then requested
+/// by its opaque reference without redrawing; foreign,
+/// stale, unexpected-field, program-text and oversized
+/// requests are domain refusals with safe next actions and
+/// no project paths; the read-only surface still cannot
+/// commit or approve. The full 17-view sweep runs only in
+/// release (the debug lane uses a four-view axis over the
+/// same plan, so the lane stays fast).
+#[test]
+fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
+    use std::io::{BufRead, BufReader, Write as _};
+
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/examples");
+    let store = std::env::temp_dir().join(format!("saiakera-mcp-recipe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&store);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_saiakera"))
+        .args([
+            "mcp",
+            "--root",
+            root,
+            "--scene",
+            "puerto.json",
+            "--film",
+            "film-repara-libre.json",
+            "--store",
+        ])
+        .arg(&store)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("arrancar el servidor MCP");
+    struct Client {
+        stdin: std::process::ChildStdin,
+        stdout: BufReader<std::process::ChildStdout>,
+        next_id: i64,
+    }
+    impl Client {
+        fn request(&mut self, method: &str, params: Value) -> Value {
+            self.next_id += 1;
+            let message =
+                json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params});
+            writeln!(self.stdin, "{message}").expect("escribir el mensaje");
+            self.stdin.flush().expect("flush");
+            let mut line = String::new();
+            self.stdout.read_line(&mut line).expect("leer la respuesta");
+            serde_json::from_str(&line).unwrap_or_else(|_| panic!("respuesta no JSON-RPC: {line}"))
+        }
+        fn call(&mut self, name: &str, arguments: Value) -> Value {
+            self.request("tools/call", json!({"name": name, "arguments": arguments}))
+        }
+        fn notify(&mut self, method: &str) {
+            writeln!(
+                self.stdin,
+                "{}",
+                json!({"jsonrpc": "2.0", "method": method})
+            )
+            .unwrap();
+            self.stdin.flush().unwrap();
+        }
+    }
+    let mut client = Client {
+        stdin: child.stdin.take().expect("stdin del servidor"),
+        stdout: BufReader::new(child.stdout.take().expect("stdout del servidor")),
+        next_id: 0,
+    };
+
+    let hello = client.request(
+        "initialize",
+        json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "it", "version": "0"}}),
+    );
+    assert_eq!(hello["result"]["protocolVersion"], "2024-11-05");
+    client.notify("notifications/initialized");
+
+    // AC7: the fourteen baseline tools keep their prefix and
+    // the one recipe door appends with its output schema.
+    let listed = client.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().expect("tools");
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    let baseline14 = [
+        "saiakera_discover",
+        "saiakera_diagnose",
+        "saiakera_film_report",
+        "saiakera_repair",
+        "saiakera_check_film",
+        "saiakera_list_takes",
+        "saiakera_open_take",
+        "saiakera_read_frame",
+        "saiakera_read_clock_range",
+        "saiakera_cinematic_context",
+        "saiakera_cinematic_impact",
+        "saiakera_cinematic_continuity",
+        "saiakera_cinematic_compose_preview",
+        "saiakera_cinematic_preview_proposal",
+    ];
+    assert_eq!(
+        &names[..14],
+        baseline14.as_slice(),
+        "baseline prefix: {names:?}"
+    );
+    assert_eq!(names[14], "saiakera_run_recipe");
+    assert_eq!(names.len(), 15, "no tool per recipe or format: {names:?}");
+    let door = tools
+        .iter()
+        .find(|t| t["name"] == "saiakera_run_recipe")
+        .unwrap();
+    assert_eq!(door["annotations"]["readOnlyHint"], true);
+    assert_eq!(
+        door["inputSchema"]["properties"]["recipe_id"]["enum"],
+        json!(["orrery-compare", "orrery-review", "orrery-inspect"])
+    );
+    assert!(
+        door["outputSchema"].is_object(),
+        "structured output schema published"
+    );
+
+    // AC1/AC6: topic, describe and full discovery name the
+    // same registry entries the invocation accepts.
+    let topic = client.call(
+        "saiakera_discover",
+        json!({"topic": "orrery compare camera"}),
+    );
+    let topic = &topic["result"]["structuredContent"];
+    assert!(
+        serde_json::to_string(topic).expect("serializes").len() <= 2048,
+        "topic stays compact"
+    );
+    let topic_results = topic["results"].as_array().expect("topic results");
+    assert!(
+        topic_results
+            .iter()
+            .any(|r| r["name"] == "orrery-compare" && r["kind"] == "recipe"),
+        "topic names the recipe door: {topic_results:?}"
+    );
+    assert!(
+        topic_results
+            .iter()
+            .any(|r| r["name"] == "compare" && r["recipe_id"] == "orrery-compare"),
+        "compare entry binds its door: {topic_results:?}"
+    );
+    let described = client.call("saiakera_discover", json!({"describe": "orrery-compare"}));
+    let described = &described["result"]["structuredContent"];
+    assert_eq!(described["kind"], "recipe");
+    assert_eq!(described["descriptor"], "orrery");
+    assert_eq!(described["operation"], "compare");
+    let full = client.call("saiakera_discover", json!({}));
+    let full = &full["result"]["structuredContent"];
+    let recipe_ids: Vec<&str> = full["recipes"]
+        .as_array()
+        .expect("recipes")
+        .iter()
+        .filter_map(|r| r["id"].as_str())
+        .collect();
+    assert_eq!(
+        recipe_ids,
+        ["orrery-compare", "orrery-review", "orrery-inspect"]
+    );
+
+    let mut recipe = |id: &str, arguments: Value| {
+        client.call(
+            "saiakera_run_recipe",
+            json!({"recipe_id": id, "arguments": arguments}),
+        )
+    };
+    let envelope = |response: &Value| -> (bool, Value) {
+        let result = &response["result"];
+        (
+            result["isError"].as_bool().expect("isError flag"),
+            result["structuredContent"].clone(),
+        )
+    };
+
+    // AC2/AC6 (wire form): the installed SDK plan wire over
+    // a four-view axis gives the same pick and revision the
+    // intent form binds to.
+    let resolved =
+        saiakera::procedural::OrreryParams::resolve(&saiakera::procedural::ParameterValues::new())
+            .expect("default parameters resolve");
+    let plan = resolved.expand(7).expect("reference plan expands");
+    let wire = json!({
+        "version": plan.version, "recipe": plan.recipe, "root": plan.root,
+        "subject": plan.subject, "seed": plan.seed.to_string(), "style": plan.style,
+        "anchor": plan.anchor, "camera": plan.camera, "goals": plan.goals,
+        "freeze": {"from": plan.freeze.from, "until": plan.freeze.until},
+        "frames": plan.frames, "fps": plan.fps,
+        "parameters": plan.resolved_parameters.iter().map(|p| json!({
+            "name": p.name, "value": p.value, "unit": p.unit,
+        })).collect::<Vec<_>>(),
+    });
+    let narrow_axis = json!({"first_deg": -150, "last_deg": 180, "step_deg": 90});
+    let wired = recipe(
+        "orrery-compare",
+        json!({"orrery_plan": wire, "yaw_axis": narrow_axis.clone()}),
+    );
+    assert_eq!(
+        wired["result"]["content"][0]["type"], "text",
+        "no image content"
+    );
+    let (is_error, env) = envelope(&wired);
+    assert!(!is_error, "wire compare ok: {env}");
+    assert_eq!(env["result"]["picks"][0]["id"], "yaw+30");
+    let wired_revision = env["result"]["revision"]
+        .as_str()
+        .expect("revision")
+        .to_string();
+
+    // AC2/AC6 (intent form): omitted fields read the SDK
+    // plan defaults. Release runs the full published sweep
+    // against the doc-006 oracle; debug runs the same plan
+    // over the four-view axis so the lane stays fast.
+    let intent_arguments = if cfg!(debug_assertions) {
+        json!({"intent": {"scene": "orrery", "seed": "7"}, "yaw_axis": narrow_axis})
+    } else {
+        json!({"intent": {"scene": "orrery", "seed": "7"}})
+    };
+    let compared = recipe("orrery-compare", intent_arguments);
+    assert_eq!(
+        compared["result"]["content"][0]["type"], "text",
+        "zero images encoded"
+    );
+    let text = compared["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text fallback");
+    assert!(
+        text.len() <= 2048 + 16,
+        "bounded text fallback: {} bytes",
+        text.len()
+    );
+    assert!(
+        text.contains("orrery-compare"),
+        "fallback derives from the same envelope"
+    );
+    let (is_error, env) = envelope(&compared);
+    assert!(!is_error, "compare ok: {env}");
+    assert_eq!(env["recipe_id"], "orrery-compare");
+    let result = &env["result"];
+    assert_eq!(
+        result["revision"], wired_revision,
+        "intent and wire bind one revision"
+    );
+    let compact_len = serde_json::to_string(result).expect("serializes").len();
+    assert!(
+        compact_len <= 2048,
+        "compact domain JSON {compact_len} bytes over cap"
+    );
+    assert_eq!(env["internal"]["images_encoded"], 0);
+    assert_eq!(env["internal"]["encodings"], 0);
+    assert_eq!(
+        env["internal"]["samples"], result["totals"]["view_checks"],
+        "internal samples counted apart from the exchange"
+    );
+    assert!(
+        env["exchange"]["request_bytes"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+    );
+    assert!(
+        env["exchange"]["response_bytes"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+    );
+    assert_eq!(
+        result["candidates"].as_object().expect("candidates").len(),
+        result["totals"]["candidates_requested"]
+            .as_u64()
+            .expect("requested") as usize
+    );
+    if cfg!(debug_assertions) {
+        assert_eq!(result["totals"]["candidates_requested"], 4);
+        assert_eq!(result["picks"][0]["id"], "yaw+30");
+    } else {
+        // doc-006 oracle through the SDK facade facts.
+        assert_eq!(result["status"], "review");
+        assert_eq!(result["totals"]["candidates_requested"], 17);
+        assert_eq!(result["totals"]["view_checks"], 1428);
+        assert_eq!(result["totals"]["world_instants_resolved"], 48);
+        let picks: Vec<&str> = result["picks"]
+            .as_array()
+            .expect("picks")
+            .iter()
+            .filter_map(|p| p["id"].as_str())
+            .collect();
+        assert_eq!(picks, ["yaw+0", "yaw+135"], "SDK-equivalent picks");
+        assert_eq!(
+            result["candidates"]["yaw+0"],
+            json!([19, 0.1606, 11, 84, ["show-transit"], true])
+        );
+        assert_eq!(
+            result["candidates"]["yaw+135"][2], 0,
+            "zero occluded at +135"
+        );
+        assert_eq!(result["candidates"]["yaw+135"][4], json!(["clear-subject"]));
+    }
+    let pick_ref = result["picks"][0]["ref"]
+        .as_str()
+        .expect("pick ref")
+        .to_string();
+    let pick_id = result["picks"][0]["id"]
+        .as_str()
+        .expect("pick id")
+        .to_string();
+
+    // AC3/AC5: detail by opaque reference, pure read.
+    for _ in 0..2 {
+        let inspected = recipe("orrery-inspect", json!({"ref": pick_ref}));
+        let (is_error, env) = envelope(&inspected);
+        assert!(!is_error, "inspect ok: {env}");
+        assert_eq!(env["result"]["id"], pick_id);
+        assert_eq!(
+            env["result"]["frames"].as_array().expect("frames").len(),
+            84
+        );
+        assert_eq!(env["internal"]["redrawn"], false);
+        assert_eq!(
+            env["internal"]["samples"], 0,
+            "a detail fetch draws nothing"
+        );
+        assert_eq!(env["internal"]["encodings"], 0);
+    }
+    let stale_ref = format!("sai-compare-detail/v1:{pick_id}:{}", "0".repeat(64));
+    let stale = recipe("orrery-inspect", json!({"ref": stale_ref}));
+    assert!(
+        stale.get("error").is_none(),
+        "domain refusal is not a protocol error"
+    );
+    let (is_error, env) = envelope(&stale);
+    assert!(is_error);
+    assert_eq!(env["error"]["code"], "stale_detail_reference");
+    assert!(
+        env["error"]["next_action"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    let foreign = recipe("orrery-inspect", json!({"ref": "not-a-reference"}));
+    let (_, env) = envelope(&foreign);
+    assert_eq!(env["error"]["code"], "foreign_reference");
+
+    // AC6/AC3: program text, unexpected fields and unknown
+    // recipes refuse as domain results without project paths.
+    let scripted = recipe(
+        "orrery-compare",
+        json!({"intent": {"scene": "orrery", "seed": "7"}, "script": "evil()"}),
+    );
+    let (is_error, env) = envelope(&scripted);
+    assert!(is_error);
+    assert_eq!(env["error"]["code"], "program_text_not_allowed");
+    let unexpected = recipe(
+        "orrery-review",
+        json!({"intent": {"scene": "orrery", "seed": "7"}, "bogus": 1}),
+    );
+    let (_, env) = envelope(&unexpected);
+    assert_eq!(env["error"]["code"], "invalid_arguments");
+    let unknown = recipe("orrery-bogus", json!({}));
+    let (_, env) = envelope(&unknown);
+    assert_eq!(env["error"]["code"], "unknown_recipe");
+    let refusal_text = format!(
+        "{} {}",
+        env["error"]["message"], env["error"]["next_action"]
+    );
+    assert!(
+        !refusal_text.contains("/examples") && !refusal_text.contains(root),
+        "safe recovery without project paths: {refusal_text}"
+    );
+
+    // AC3: review references, then a still by reference.
+    let reviewed = recipe(
+        "orrery-review",
+        json!({"intent": {"scene": "orrery", "seed": "7"}}),
+    );
+    let (is_error, env) = envelope(&reviewed);
+    assert!(!is_error, "review ok: {env}");
+    let review_result = &env["result"];
+    assert_eq!(review_result["stills"].as_array().expect("stills").len(), 8);
+    assert_eq!(review_result["events"].as_array().expect("events").len(), 8);
+    assert_eq!(review_result["coverage"]["covers_all_frames"], false);
+    assert_eq!(review_result["counters"]["bytes_attached"], 0);
+    assert_eq!(env["internal"]["images_encoded"], 0);
+    assert!(
+        serde_json::to_string(review_result)
+            .expect("serializes")
+            .len()
+            <= 4096,
+        "compact review within its cap"
+    );
+    let still = &review_result["stills"][0];
+    let still_ref = still["ref"].as_str().expect("still ref").to_string();
+    let still_montage = still["montage"].clone();
+    let inspected = recipe("orrery-inspect", json!({"ref": still_ref}));
+    let (is_error, env) = envelope(&inspected);
+    assert!(!is_error, "still inspect ok: {env}");
+    assert_eq!(env["result"]["still"]["ref"], still_ref);
+    assert_eq!(env["result"]["fact"]["montage"], still_montage);
+    assert_eq!(env["internal"]["redrawn"], false);
+    assert_eq!(env["internal"]["encodings"], 0, "inspect never re-encodes");
+    let stale_still = format!("sai-review-still/v1:{}:{}", still_montage, "0".repeat(64));
+    let stale = recipe("orrery-inspect", json!({"ref": stale_still}));
+    let (is_error, env) = envelope(&stale);
+    assert!(is_error);
+    assert_eq!(env["error"]["code"], "stale_review_reference");
+
+    // AC3: an oversized explicit preview is denied whole.
+    let frames: Vec<u32> = (0..64).collect();
+    let oversized = recipe(
+        "orrery-review",
+        json!({"intent": {"scene": "orrery", "seed": "7"}, "frames": frames}),
+    );
+    let (is_error, env) = envelope(&oversized);
+    assert!(is_error, "oversized preview denied: {env}");
+    assert_eq!(env["error"]["code"], "result_too_large");
+
+    // AC4: no commit or approval through either door.
+    let committing = recipe("accept", json!({}));
+    let (is_error, env) = envelope(&committing);
+    assert!(is_error);
+    assert_eq!(env["error"]["code"], "unknown_recipe");
+    let accepted = client.call("saiakera_accept", json!({}));
+    assert_eq!(accepted["error"]["data"]["code"], "operation_not_allowed");
+
+    drop(client);
+    let output = child.wait_with_output().expect("esperar al servidor");
+    assert!(output.status.success(), "el servidor sale limpio al EOF");
+    let _ = std::fs::remove_dir_all(&store);
+}
