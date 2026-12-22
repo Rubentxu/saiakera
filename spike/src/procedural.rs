@@ -450,7 +450,12 @@ impl ProceduralSpike {
             // StandardMaterial> in Bevy 0.19 (adding it again
             // panics with "plugin was already added", observed
             // in the first SAI-072 smoke attempt).
-            .add_plugins(MaterialPlugin::<ProbeMaterial>::default());
+            .add_plugins(MaterialPlugin::<ProbeMaterial>::default())
+            // SAI-186: ink hull material for the `toon` mode.
+            // Registered here (construction time) like the
+            // probe; modes that never spawn hull entities
+            // neither upload its buffers nor draw it.
+            .add_plugins(MaterialPlugin::<crate::toon::InkMaterial>::default());
         app.finish();
         app.cleanup();
         let mut apps = std::mem::take(app.sub_apps_mut());
@@ -463,6 +468,8 @@ impl ProceduralSpike {
                 .add(Shader::from_wgsl(PROBE_WGSL, "sai025_probe.wgsl"))
         };
         let _ = PROBE_SHADER.set(shader_handle);
+        // SAI-186: adapter-owned ink shader (never user text).
+        crate::toon::register_ink_shader(apps.main.world_mut());
 
         let mut make_target = |format: TextureFormat| {
             let mut image = Image::new_target_texture(W, H, format, None);
@@ -1928,6 +1935,336 @@ pub fn run_resolved() -> i32 {
     println!(
         "{{\"row\":\"summary\",\"mode\":\"resolved\",\"status\":\"{}\",\"sources\":[\"fk_rigworld\",\"motiontrack_sample_exact_10\"],\"passes\":[\"rgb_rigid\",\"id_cpu_vs_gpu\",\"actor_mask\",\"skin_cpu_vs_gpu\"],\"unsupported\":[\"transparent_actors\",\"textures\",\"msaa\",\"skinned_rgb\"],\"total_ms\":{:.3}}}",
         if pass { "pass" } else { "fail" },
+        ms(total_start.elapsed())
+    );
+    if pass { 0 } else { 2 }
+}
+
+/// SAI-186 device run of the typed cartoon-ink look over
+/// the generic contract scene: neutral RGB readback with
+/// ink disabled (no hull entity and no ink material handle
+/// exists yet), then the same scene with scaled back-face
+/// ink hulls visible, then ID-pass invariance across the
+/// two phases. The three-band quantization stays with the
+/// portable consumer and is reported unsupported here;
+/// no user shader text is involved at any point.
+pub fn run_toon() -> i32 {
+    use crate::toon::{INK_SCALE, resolve_toon_settings, toon_pass_plan};
+    let settings = match resolve_toon_settings() {
+        Ok(settings) => settings,
+        Err(e) => {
+            println!(
+                "{{\"row\":\"limitation\",\"kind\":\"{}\",\"status\":\"unsupported\",\"detail\":\"{}\"}}",
+                e.code,
+                e.message.replace('"', "'").replace('\\', "/")
+            );
+            return 2;
+        }
+    };
+    let plan = toon_pass_plan(&settings);
+    let scene = match build_scene() {
+        Ok(scene) => scene,
+        Err(e) => {
+            println!("{}", e.to_json_row());
+            return 2;
+        }
+    };
+    let geometry_fp = match crate::look::geometry_fingerprint_items(&scene.items) {
+        Ok(fp) => fp,
+        Err(e) => {
+            println!("{}", e.to_json_row());
+            return 2;
+        }
+    };
+    let passes_json = plan
+        .passes
+        .iter()
+        .map(|p| format!("\"{p}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    let buffers_json = plan
+        .buffers
+        .iter()
+        .map(|b| format!("\"{b}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    println!(
+        "{{\"row\":\"toon_plan\",\"mode\":\"toon\",\"look_id\":\"{}\",\"settings_fingerprint\":\"{}\",\"ink_width_ref_px\":{},\"effective_ink_width_px\":{},\"ink_scale\":{},\"passes\":[{}],\"buffers\":[{}],\"user_shader_text\":false,\"geometry_fingerprint\":\"{}\",\"frame\":{}}}",
+        settings.look_id,
+        settings.fingerprint(),
+        settings.ink_width_ref_px,
+        plan.effective_ink_width_px,
+        INK_SCALE,
+        passes_json,
+        buffers_json,
+        geometry_fp,
+        FRAME
+    );
+
+    let total_start = Instant::now();
+    let (mut spike, construct_ms) = ProceduralSpike::new(&scene);
+    let first_ms = spike.init_device();
+    let rgb_target = spike.rgb_target.clone();
+    let id_target = spike.id_target.clone();
+    println!(
+        "{{\"row\":\"startup\",\"mode\":\"toon\",\"construct_ms\":{:.3},\"first_update_ms\":{:.3},\"frame\":{},\"adapter\":{}}}",
+        construct_ms,
+        first_ms,
+        FRAME,
+        spike.adapter_json()
+    );
+
+    // Neutral look resolution for the body pass (the look
+    // mode's neutral profile; appearance only).
+    let standard_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../standard");
+    let catalog = match crate::look::LookCatalog::load(
+        &standard_root.join("materials"),
+        &standard_root.join("lighting"),
+    ) {
+        Ok(catalog) => catalog,
+        Err(e) => {
+            println!("{}", e.to_json_row());
+            return 2;
+        }
+    };
+    let water_preset = match catalog.material("water") {
+        Some(preset) => preset.clone(),
+        None => {
+            println!(
+                "{{\"row\":\"limitation\",\"kind\":\"unknown_material\",\"status\":\"unsupported\",\"detail\":\"material water required by the toon mode is not in the look catalog\"}}"
+            );
+            return 2;
+        }
+    };
+    let known_items: Vec<String> = scene.items.iter().map(|i| i.name.clone()).collect();
+    let neutral = match crate::look::resolve_look(
+        &catalog,
+        &crate::look::LookRequest {
+            lighting_id: "neutral".to_string(),
+            assignments: look_assignments(),
+            seed: LOOK_SEED,
+            time_s: LOOK_TIME_S,
+        },
+        &known_items,
+    ) {
+        Ok(look) => look,
+        Err(e) => {
+            println!("{}", e.to_json_row());
+            return 2;
+        }
+    };
+    spike.apply_look(&neutral, &water_preset);
+
+    // Exact ink-colour pixels (settings sRGB +-4 per
+    // channel): the clear colour is black, so a dark-pixel
+    // count would conflate background with ink.
+    let ink_px = |rgb: &[u8]| -> u32 {
+        let target = settings.ink_srgb;
+        rgb.as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| (0..3).all(|c| (px[c] as i32 - target[c] as i32).abs() <= 4))
+            .count() as u32
+    };
+
+    // Phase 1 — ink disabled: no hull entity exists and no
+    // ink material handle has been created. Both counts are
+    // reported as the absence evidence (AC4).
+    spike.show_rgb();
+    let _ = spike.render(&rgb_target);
+    let (rgb_off, _) = spike.render(&rgb_target);
+    let (rgb_off2, _) = spike.render(&rgb_target);
+    let off_off_diff = shadow_diff_px(&rgb_off, &rgb_off2);
+    spike.show_id(false, false);
+    let (id_off, _) = spike.render(&id_target);
+    println!(
+        "{{\"row\":\"toon_ink_disabled\",\"mode\":\"toon\",\"ink_hull_entities\":0,\"ink_material_handles\":0,\"ink_pass_present\":false,\"ink_mask_buffer_present\":false,\"ink_color_px\":{},\"off_off_diff_px\":{},\"content_px\":{}}}",
+        ink_px(&rgb_off),
+        off_off_diff,
+        rgb_stats(&rgb_off).content_px
+    );
+
+    // Spawn the hulls: shared ink material from the typed
+    // settings colour (sRGB -> linear for the uniform),
+    // one scaled copy per scene item mesh.
+    let ink_handle = {
+        let linear = bevy::color::Color::Srgba(bevy::color::Srgba {
+            red: settings.ink_srgb[0] as f32 / 255.0,
+            green: settings.ink_srgb[1] as f32 / 255.0,
+            blue: settings.ink_srgb[2] as f32 / 255.0,
+            alpha: 1.0,
+        })
+        .to_linear();
+        spike
+            .apps
+            .main
+            .world_mut()
+            .resource_mut::<Assets<crate::toon::InkMaterial>>()
+            .add(crate::toon::InkMaterial {
+                ink_r: linear.red,
+                ink_g: linear.green,
+                ink_b: linear.blue,
+            })
+    };
+    // Hull meshes are baked per item, expanded about the
+    // item mesh centroid: contract meshes already carry
+    // world-space vertices under identity entity transforms,
+    // so scaling the entity would scale about the world
+    // origin and displace the hull instead of rimming it.
+    let mut hull_entities: Vec<Entity> = Vec::new();
+    for item in &scene.items {
+        let baked = crate::contract::bake(item).expect("scene items validated above");
+        let n = baked.positions.len() as f32;
+        let centroid = baked
+            .positions
+            .iter()
+            .fold([0.0f32; 3], |acc, q| {
+                [acc[0] + q[0], acc[1] + q[1], acc[2] + q[2]]
+            })
+            .map(|v| v / n);
+        let scaled: Vec<[f32; 3]> = baked
+            .positions
+            .iter()
+            .map(|q| {
+                [
+                    centroid[0] + (q[0] - centroid[0]) * INK_SCALE,
+                    centroid[1] + (q[1] - centroid[1]) * INK_SCALE,
+                    centroid[2] + (q[2] - centroid[2]) * INK_SCALE,
+                ]
+            })
+            .collect();
+        let mesh_handle = {
+            let world = spike.apps.main.world_mut();
+            world
+                .resource_mut::<Assets<Mesh>>()
+                .add(bevy_mesh(&crate::contract::BakedMesh {
+                    positions: scaled,
+                    normals: baked.normals,
+                    indices: baked.indices,
+                }))
+        };
+        let entity = spike
+            .apps
+            .main
+            .world_mut()
+            .spawn((
+                Mesh3d(mesh_handle),
+                MeshMaterial3d::<crate::toon::InkMaterial>(ink_handle.clone()),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+            ))
+            .id();
+        hull_entities.push(entity);
+    }
+    let hull_count = hull_entities.len();
+
+    // Phase 2 — ink enabled: hulls visible around the same
+    // neutral body render.
+    spike.show_rgb();
+    for entity in &hull_entities {
+        *spike
+            .apps
+            .main
+            .world_mut()
+            .get_mut::<Visibility>(*entity)
+            .expect("hull visibility") = Visibility::Visible;
+    }
+    let _ = spike.render(&rgb_target);
+    let (rgb_on, _) = spike.render(&rgb_target);
+    for entity in &hull_entities {
+        *spike
+            .apps
+            .main
+            .world_mut()
+            .get_mut::<Visibility>(*entity)
+            .expect("hull visibility") = Visibility::Hidden;
+    }
+    spike.show_id(false, false);
+    let (id_on, _) = spike.render(&id_target);
+
+    let assigned: Vec<u32> = scene.items.iter().map(|i| i.actor_id).collect();
+    let counts_off = id_stats(&id_off, &assigned);
+    let counts_on = id_stats(&id_on, &assigned);
+    let counts_match = counts_off.counts == counts_on.counts
+        && counts_off.background_px == counts_on.background_px;
+    let dark_off = ink_px(&rgb_off);
+    let dark_on = ink_px(&rgb_on);
+    let ink_added_px = shadow_diff_px(&rgb_off, &rgb_on);
+    let (diff_on_subject, diff_on_background) = {
+        let mut on_subject = 0u32;
+        let mut on_background = 0u32;
+        for (idx, (a, b)) in rgb_off
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(rgb_on.as_chunks::<4>().0.iter())
+            .enumerate()
+        {
+            if a[..3] == b[..3] {
+                continue;
+            }
+            let id_px: &[u8] = &id_off[idx * 4..idx * 4 + 4];
+            if decode24(id_px) != 0 {
+                on_subject += 1;
+            } else {
+                on_background += 1;
+            }
+        }
+        (on_subject, on_background)
+    };
+    let top_diff: Vec<([u8; 3], u32)> = {
+        use std::collections::HashMap;
+        let mut histogram: HashMap<[u8; 3], u32> = HashMap::new();
+        for (a, b) in rgb_off
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(rgb_on.as_chunks::<4>().0.iter())
+        {
+            if a[..3] != b[..3] {
+                *histogram.entry([b[0], b[1], b[2]]).or_default() += 1;
+            }
+        }
+        let mut ranked: Vec<([u8; 3], u32)> = histogram.into_iter().collect();
+        ranked.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        ranked.truncate(5);
+        ranked
+    };
+    let top_diff_json = top_diff
+        .iter()
+        .map(|(color, count)| format!("[{},{},{},{}]", color[0], color[1], color[2], count))
+        .collect::<Vec<_>>()
+        .join(",");
+    println!(
+        "{{\"row\":\"toon_ink_enabled\",\"mode\":\"toon\",\"ink_hull_entities\":{},\"ink_material_handles\":1,\"ink_pass_present\":true,\"ink_color_px_off\":{},\"ink_color_px_on\":{},\"ink_added_diff_px\":{},\"diff_on_subject\":{},\"diff_on_background\":{},\"top_diff_top5\":[{}],\"content_px_on\":{},\"distinct_colors_on\":{}}}",
+        hull_count,
+        dark_off,
+        dark_on,
+        ink_added_px,
+        diff_on_subject,
+        diff_on_background,
+        top_diff_json,
+        rgb_stats(&rgb_on).content_px,
+        rgb_stats(&rgb_on).distinct_colors
+    );
+    println!(
+        "{{\"row\":\"toon_id_invariance\",\"mode\":\"toon\",\"counts_identical_across_ink\":{},\"unknown_px_off\":{},\"unknown_px_on\":{},\"background_px_off\":{},\"background_px_on\":{}}}",
+        counts_match,
+        counts_off.unknown_px,
+        counts_on.unknown_px,
+        counts_off.background_px,
+        counts_on.background_px
+    );
+    let pass = counts_match
+        && counts_off.unknown_px == 0
+        && counts_on.unknown_px == 0
+        && hull_count == scene.items.len()
+        && dark_on > dark_off + 50
+        && ink_added_px > 50;
+    println!(
+        "{{\"row\":\"summary\",\"mode\":\"toon\",\"status\":\"{}\",\"frame_clock\":{},\"passes\":[\"toon_plan\",\"rgb_neutral_ink_disabled\",\"rgb_ink_hulls_enabled\",\"id_invariance\"],\"unsupported\":[\"gpu_band_quantization_not_run\",\"transparent_actors\",\"textures\",\"custom_shaders_user_text\",\"msaa\"],\"user_shader_text\":false,\"total_ms\":{:.3}}}",
+        if pass { "pass" } else { "fail" },
+        FRAME,
         ms(total_start.elapsed())
     );
     if pass { 0 } else { 2 }

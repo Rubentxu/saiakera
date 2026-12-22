@@ -454,11 +454,17 @@ assert_file() { # gate descripcion ruta
 # (no raster, no device); the vector-pipeline render smoke runs
 # in the release integration suite (tests/sai185_parallax.rs
 # via g1/g2) and the headless lane vector stays on vector::.
+# SAI-186 adds toon::: the cartoon-ink unit tests are pure
+# validation and band/silhouette logic over synthetic frames
+# (no raster beyond the fixture buffer, no device); the real
+# bake/meshview integration runs in the release suite
+# (tests/sai186_toon.rs via g1/g2) and the GPU evidence is
+# the spike `toon` mode, reported separately.
 G0_PURE_FILTERS=(scene:: film:: style:: sound:: render:: processing:: takes:: \
     motion::rig:: motion::ik:: motion::clip:: motion::contact:: \
     motion::bake:: motion::transition:: procedural:: geometry:: \
     modules::transforms:: modules::meshview:: finish:: character2d:: parallax:: \
-    headless_encode:: quality_profile::)
+    headless_encode:: quality_profile:: toon::)
 
 # SAI-118 direct-contract subset (lane direct, release --lib): the unit
 # tests that directly cover lab (src/lab.rs), the modules assembly

@@ -252,6 +252,12 @@
 //!   preview, and one flat plate mapped to a
 //!   declared plane inside a bounded viewing
 //!   cone with no unseen-side or volumetric claim.
+//! - [`toon`] (SAI-186): typed cartoon-ink look — three
+//!   ordered light bands and a centered ink silhouette
+//!   over the same baked performance, with final-pass
+//!   hand re-measurement that declines certification
+//!   instead of copying a neutral verdict; the GPU half
+//!   lives in the spike adapter (`spike/`).
 //! - [`drawing_holds`] (SAI-184): drawing holds on twos
 //!   and threes at the full output rate — an indexed
 //!   exposure track over a bounded local atlas with an
@@ -326,6 +332,7 @@ pub mod sound;
 pub mod storyboard;
 pub mod style;
 pub mod takes;
+pub mod toon;
 pub mod vector;
 
 #[cfg(test)]
