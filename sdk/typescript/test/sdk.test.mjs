@@ -2451,3 +2451,98 @@ test("evade-fall clock and anchor support declarations", () => {
   assert.equal(support.planar_cutout_rig, false);
   assert.match(support.skin_deformation, /unsupported/);
 });
+
+// SAI-182: animatic playback over held storyboard stills.
+// Planning is pure (zero host calls); `sai.animatic` is
+// exactly one transport run returning Rust's validated
+// range manifest; `sai.animaticMovie` encodes host-side.
+function cannedAnimaticManifest(overrides = {}) {
+  const ranges = [[0, 13], [13, 19], [19, 23], [23, 24], [24, 42], [42, 60], [60, 83], [83, 84]];
+  const montages = [0, 13, 19, 23, 24, 42, 60, 83];
+  const worlds = [0, 13, 19, 23, 24, 24, 24, 47];
+  return {
+    schema: "saiakera.animatic.v1",
+    artifact_kind: "animatic",
+    certifies_continuous_action: false,
+    source_revision: BOARD_REVISION,
+    board_revision: `${BOARD_REVISION}#e0`,
+    animatic_revision: `${BOARD_REVISION}#e0#a0`,
+    edit_count: 0,
+    manifest_digest: "d".repeat(64),
+    total_source_frames: 84,
+    source_rate: { numerator: 24, denominator: 1 },
+    output_rate: { numerator: 24, denominator: 1 },
+    output_frames: 84,
+    duration: { frames: 84, seconds_numerator: 7, seconds_denominator: 2, seconds: 3.5 },
+    gap_policy: "refuse",
+    fills: [],
+    ranges: ranges.map(([source_start, source_end], index) => ({
+      panel_index: index,
+      event_id: `uno:event-${index}`,
+      shot: "uno",
+      source_start,
+      source_end,
+      source_montage: montages[index],
+      world: worlds[index],
+      still_ref: `sai-review-still/v1:${montages[index]}:${BOARD_REVISION}`,
+    })),
+    output_ranges: ranges,
+    distinct_source_stills: 8,
+    held_source_frames: 76,
+    approves_take: false,
+    ...overrides,
+  };
+}
+
+test("animatic: planAnimatic is pure and refuses before work (AC1)", async () => {
+  const runs = [];
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request);
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  });
+  const film = await client.direct({ scene: "orrery", seed: 7n });
+  const wire = sdk.planAnimatic(film, { gapPolicy: "extend_next", edges: [{ boundary: 4, frame: 25 }] });
+  assert.equal(wire.limit, 8);
+  assert.equal(wire.gap_policy, "extend_next");
+  assert.deepEqual(wire.edges, [{ boundary: 4, frame: 25 }]);
+  assert.equal(runs.length, 0, "planning starts zero host calls");
+  await assert.rejects(client.animatic(film, { gapPolicy: "smear" }), /invalid_animatic/);
+  await assert.rejects(client.animatic(film, { outputRate: { numerator: 0, denominator: 1 } }), /invalid_animatic/);
+  await assert.rejects(
+    client.animaticMovie(film, ""),
+    (error) => error instanceof SaiakeraInputError && error.code === "invalid_argument",
+  );
+  assert.equal(runs.length, 0, "refusals start zero host calls");
+});
+
+test("animatic: sai.animatic delegates once with exact coverage (AC1/AC2)", async () => {
+  const runs = [];
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request);
+        return { exitCode: 0, stdout: JSON.stringify(cannedAnimaticManifest()), stderr: "" };
+      },
+    },
+  });
+  const film = await client.direct({ scene: "orrery", seed: 7n });
+  const manifest = await client.animatic(film);
+  assert.equal(runs.length, 1, "exactly one transport run");
+  assert.deepEqual(runs[0].args, ["animatic", "-"]);
+  assert.equal(manifest.artifactKind, "animatic");
+  assert.equal(manifest.certifiesContinuousAction, false);
+  assert.equal(manifest.totalSourceFrames, 84);
+  assert.equal(manifest.outputFrames, 84);
+  assert.equal(manifest.duration.seconds, 3.5);
+  assert.deepEqual(
+    manifest.ranges.map((range) => [range.sourceStart, range.sourceEnd]),
+    [[0, 13], [13, 19], [19, 23], [23, 24], [24, 42], [42, 60], [60, 83], [83, 84]],
+  );
+  assert.equal(manifest.distinctSourceStills, 8);
+  assert.equal(manifest.heldSourceFrames, 76);
+  assert.equal(manifest.approvesTake, false);
+});

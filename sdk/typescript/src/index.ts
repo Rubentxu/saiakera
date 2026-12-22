@@ -27,6 +27,7 @@ export * from "./compare.js";
 export * from "./review.js";
 export * from "./camera.js";
 export * from "./storyboard.js";
+export * from "./animatic.js";
 export * from "./orrery.js";
 export * from "./evade-fall.js";
 export * from "./inspect.js";

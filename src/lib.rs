@@ -101,6 +101,13 @@
 //!   sampling/projection/encoding counters, image-free
 //!   selected events, a pure clock read, and a
 //!   revision-bound camera patch that approves nothing.
+//! - [`animatic`] (SAI-182): storyboard playback as a
+//!   labelled animatic — a validated range manifest over
+//!   `[0, total)` published before encoding, held-still
+//!   retiming with undo, exact rational output mapping,
+//!   zero new scene renders on a warm board, and a job
+//!   backend whose cancellation preserves the last
+//!   complete version; never continuous-action evidence.
 //! - [`storyboard`] (SAI-177): editable eight-panel
 //!   storyboard and printable page over the SAI-153 review
 //!   references — image-free manifest with zero encodes,
@@ -234,6 +241,7 @@
 //!   optional `vector-render` feature adds one headless CPU
 //!   rasterizer ([`vector::render`]) behind the same boundary.
 pub mod academy;
+pub mod animatic;
 pub mod authorization;
 pub mod budget;
 pub(crate) mod calendar;

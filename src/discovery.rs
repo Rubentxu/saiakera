@@ -423,6 +423,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         subcommands: &[],
     },
     CommandSpec {
+        name: "animatic",
+        aliases: &[],
+        summary: "Publish the validated animatic range manifest of a storyboard, or encode its held stills as a labelled animatic movie with zero new scene renders (JSON file or stdin with -)",
+        subcommands: &[],
+    },
+    CommandSpec {
         name: "package",
         aliases: &[],
         summary: "Create or validate a sealed Film package (guide, key images, hashes); Film evidence only, it does not check a modules rehearsal",
@@ -2703,6 +2709,86 @@ pub const RECIPES: &[RecipeSpec] = &[
         ],
         example: "saiakera_run_recipe {\"recipe_id\": \"hold-drawings\", \"arguments\": {\"frame\": 27}}",
     },
+    RecipeSpec {
+        id: "orrery-animatic",
+        aliases: &["orrery_animatic", "animatic"],
+        summary: "Animatic range manifest over an installed orrery board: held-panel ranges covering the film exactly once, exact rational output mapping, zero encoded images; the movie itself is local CLI/SDK only",
+        keywords: &[
+            "orrery",
+            "animatic",
+            "storyboard",
+            "playback",
+            "retime",
+            "holds",
+            "ranges",
+            "offline",
+            "preview",
+        ],
+        operation: "animatic",
+        descriptor: "orrery",
+        inputs: &[
+            input(
+                "intent",
+                "object",
+                None,
+                false,
+                Some(
+                    "exactly one of intent | orrery_plan; {scene: \"orrery\", seed: decimal string} reads the descriptor defaults",
+                ),
+            ),
+            input(
+                "orrery_plan",
+                "object",
+                None,
+                false,
+                Some(
+                    "installed orrery plan wire as data, never a path; exactly one of intent | orrery_plan",
+                ),
+            ),
+            input("limit", "integer", None, false, Some("1..=8; default 8")),
+            input(
+                "gap_policy",
+                "string",
+                None,
+                false,
+                Some("refuse | extend_previous | extend_next; default refuse"),
+            ),
+            input(
+                "output_rate",
+                "object",
+                Some("fps"),
+                false,
+                Some("exact rational rate {numerator, denominator}; default the source rate"),
+            ),
+            input(
+                "expected_revision",
+                "string",
+                None,
+                false,
+                Some("must equal the plan revision or the call is refused stale"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.recipe-result.v1 wrapping the compact saiakera.animatic.v1 (held ranges with source montage and world, output ranges, exact rates and duration, fills disclosed, distinct stills and held frames; movie not encoded over this transport)",
+        ],
+        effects: "read-only; builds the board and validates the range manifest, encodes nothing, writes nothing; movie encoding is the local animatic CLI/SDK surface only and is never counted as this transport integrating it",
+        errors: &[
+            "unknown_recipe",
+            "program_text_not_allowed",
+            "result_too_large",
+            "invalid_arguments",
+            "invalid_limit",
+            "stale_revision",
+            "invalid_plan_wire",
+            "invalid_animatic",
+            "missing_first_frame",
+            "range_gap",
+            "range_overlap",
+            "empty_hold",
+            "invalid_source_panel",
+        ],
+        example: "saiakera_run_recipe {\"recipe_id\": \"orrery-animatic\", \"arguments\": {\"intent\": {\"scene\": \"orrery\", \"seed\": \"7\"}}}",
+    },
 ];
 
 /// Resolve a canonical recipe id or alias to one recipe.
@@ -4036,6 +4122,7 @@ mod tests {
                 "station-concept-sheet",
                 "pose-2d-character",
                 "hold-drawings"
+                "orrery-animatic"
             ]
         );
         assert_eq!(

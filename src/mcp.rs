@@ -1107,6 +1107,28 @@ struct ReviewRecipeArgs {
     expected_revision: Option<String>,
 }
 
+/// Typed arguments of `orrery-animatic` (SAI-182): exactly
+/// one plan source, the page limit, the explicit gap policy
+/// and an optional exact output rate. The recipe publishes
+/// the validated range manifest only; encoding a movie is
+/// the local CLI/SDK surface, never this transport.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnimaticRecipeArgs {
+    /// Reference intent over the descriptor defaults.
+    intent: Option<RecipeIntent>,
+    /// Installed orrery plan wire, as data.
+    orrery_plan: Option<crate::compare::OrreryPlanWire>,
+    /// Maximum events per page; default 8.
+    limit: Option<u32>,
+    /// Gap policy word; default `refuse`.
+    gap_policy: Option<String>,
+    /// Exact output rate; default the source rate.
+    output_rate: Option<crate::film::FrameRate>,
+    /// Revision the caller expects the plan to bind to.
+    expected_revision: Option<String>,
+}
+
 /// Typed arguments of `orrery-inspect` (SAI-156): one
 /// opaque reference minted by a compare pick or a review
 /// still in this session.
@@ -2575,6 +2597,9 @@ impl Config {
                 self.recipe_pose_character(recipe.id, &args.arguments, request_bytes)
             }
             "hold-drawings" => self.recipe_hold_drawings(recipe.id, &args.arguments, request_bytes),
+            "orrery-animatic" => {
+                self.recipe_animatic(recipe.id, &args.arguments, ctx, request_bytes)
+            }
             _ => recipe_error(
                 recipe.id,
                 crate::discovery::UNKNOWN_RECIPE,
@@ -2764,6 +2789,167 @@ impl Config {
             "images_encoded": counters.encodings,
         });
         self.retained.borrow_mut().review = Some(report);
+        recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
+    }
+
+    /// `orrery-animatic` (SAI-182): builds the board over
+    /// the installed orrery plan and publishes the validated
+    /// animatic range manifest, compact and bounded. It
+    /// encodes nothing and writes nothing — no movie travels
+    /// over MCP; encoding is the local `animatic` CLI/SDK
+    /// surface, and this absence is stated in the result
+    /// (`movie: not_encoded_local_only`), never counted as
+    /// live transport integration. Range refusals keep their
+    /// stable animatic codes as domain results.
+    fn recipe_animatic(
+        &self,
+        recipe_id: &str,
+        arguments: &Value,
+        ctx: &OperationContext,
+        request_bytes: usize,
+    ) -> ToolOutcome {
+        let args: AnimaticRecipeArgs = match parse_recipe_args(recipe_id, arguments, request_bytes)
+        {
+            Ok(args) => args,
+            Err(outcome) => return outcome,
+        };
+        let plan = match recipe_plan(recipe_id, args.intent, args.orrery_plan, request_bytes) {
+            Ok(plan) => plan,
+            Err(outcome) => return outcome,
+        };
+        let gap_policy = match args.gap_policy.as_deref() {
+            Some(word) => match crate::animatic::GapPolicy::from_word(word) {
+                Ok(policy) => policy,
+                Err(error) => {
+                    return recipe_error(
+                        recipe_id,
+                        error.code,
+                        error.message,
+                        error
+                            .next_action
+                            .unwrap_or_else(|| RECIPE_NEXT_ACTION.to_string()),
+                        request_bytes,
+                    );
+                }
+            },
+            None => crate::animatic::GapPolicy::Refuse,
+        };
+        let request = crate::storyboard::StoryboardRequest {
+            document: plan.document.clone(),
+            subject: plan.subject.clone(),
+            seed: plan.seed,
+            limit: args.limit.unwrap_or(crate::storyboard::MAX_BOARD_PANELS),
+            look: "neutral".to_string(),
+            cursor: None,
+            dialogue: std::collections::BTreeMap::new(),
+            expected_revision: args.expected_revision,
+        };
+        let source_rate = plan.document.film.rate();
+        let manifest = {
+            let mut board = crate::storyboard::StoryboardSession::new();
+            let built = board.build_manifest(&request, ctx);
+            match built {
+                Ok(_) => {
+                    let mut session = crate::animatic::AnimaticSession::new();
+                    let plan_animatic = crate::animatic::AnimaticPlan {
+                        gap_policy,
+                        output_rate: args.output_rate,
+                        edges: Vec::new(),
+                        undo_last: false,
+                    };
+                    match crate::animatic::prepare_animatic(
+                        &mut session,
+                        &board,
+                        &plan_animatic,
+                        source_rate,
+                    ) {
+                        Ok(manifest) => (
+                            manifest.clone(),
+                            board.view().map(|view| view.rasterizations).unwrap_or(0),
+                        ),
+                        Err(error) => {
+                            return recipe_error(
+                                recipe_id,
+                                error.code,
+                                error.message,
+                                error
+                                    .next_action
+                                    .unwrap_or_else(|| RECIPE_NEXT_ACTION.to_string()),
+                                request_bytes,
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    return recipe_error(
+                        recipe_id,
+                        error.code,
+                        error.message,
+                        error
+                            .next_action
+                            .unwrap_or_else(|| RECIPE_NEXT_ACTION.to_string()),
+                        request_bytes,
+                    );
+                }
+            }
+        };
+        let (manifest, rasterizations) = manifest;
+        let compact = json!({
+            "schema": manifest.schema,
+            "artifact_kind": manifest.artifact_kind,
+            "certifies_continuous_action": manifest.certifies_continuous_action,
+            "source_revision": manifest.source_revision,
+            "board_revision": manifest.board_revision,
+            "animatic_revision": manifest.animatic_revision,
+            "manifest_digest": manifest.manifest_digest,
+            "total_source_frames": manifest.total_source_frames,
+            "source_rate": {"numerator": manifest.source_rate.numerator, "denominator": manifest.source_rate.denominator},
+            "output_rate": {"numerator": manifest.output_rate.numerator, "denominator": manifest.output_rate.denominator},
+            "output_frames": manifest.output_frames,
+            "duration_seconds": manifest.duration.seconds,
+            "gap_policy": manifest.gap_policy.name(),
+            "fills": manifest.fills,
+            "ranges": manifest.ranges.iter().map(|range| json!({
+                "panel": range.panel_index,
+                "event_id": range.event_id,
+                "shot": range.shot,
+                "source": [range.source_start, range.source_end],
+                "source_montage": range.source_montage,
+                "world": range.world,
+                "still_ref": range.still_ref,
+            })).collect::<Vec<_>>(),
+            "output_ranges": manifest.output_ranges,
+            "distinct_source_stills": manifest.distinct_source_stills,
+            "held_source_frames": manifest.held_source_frames,
+            "movie": "not_encoded_local_only",
+            "approves_take": manifest.approves_take,
+        });
+        let compact_bytes = serde_json::to_string(&compact).map_or(usize::MAX, |s| s.len());
+        if compact_bytes > crate::discovery::RECIPE_REVIEW_COMPACT_MAX_BYTES {
+            return recipe_error(
+                recipe_id,
+                crate::discovery::RESULT_TOO_LARGE,
+                format!(
+                    "the compact animatic manifest is {compact_bytes} bytes over the {}-byte cap",
+                    crate::discovery::RECIPE_REVIEW_COMPACT_MAX_BYTES
+                ),
+                "lower the limit and retry; the full manifest stays on the local animatic surface",
+                request_bytes,
+            );
+        }
+        let internal = json!({
+            "calls": 1,
+            "samples": 0,
+            "preparations": 1,
+            "worlds_resolved": 0,
+            "projections": 0,
+            "encodings": 0,
+            "encoded_bytes": 0,
+            "bytes_attached": 0,
+            "images_encoded": 0,
+            "scene_renders": 0,
+            "rasterizations": rasterizations,
+        });
         recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
     }
 
@@ -5200,6 +5386,66 @@ mod tests {
         );
         let protocol = config.run_recipe(&json!({"arguments": {}}), &ctx);
         assert!(protocol.is_err(), "malformed top level stays protocol");
+    }
+
+    /// SAI-182: the `orrery-animatic` recipe publishes the
+    /// validated range manifest (eight held ranges covering
+    /// 0..84 exactly once, movie explicitly not encoded over
+    /// this transport) with zero encodes; an unknown gap
+    /// policy refuses as a typed domain result.
+    #[test]
+    fn receta_animatic_manifiesto_y_rechazo_tipado() {
+        let config = test_config(temp_store("recipe-animatic"));
+        let ctx = OperationContext::with_default_budget();
+        let call = |arguments: Value| {
+            config
+                .run_recipe(&arguments, &ctx)
+                .expect("recipe door answers as a result")
+        };
+        let ok = call(json!({
+            "recipe_id": "orrery-animatic",
+            "arguments": {"intent": {"scene": "orrery", "seed": "7"}},
+        }));
+        assert!(
+            !ok.is_error,
+            "animatic manifest succeeds: {}",
+            ok.text_override.unwrap_or_default()
+        );
+        let result = &ok.structured["result"];
+        assert_eq!(result["schema"], "saiakera.animatic.v1");
+        assert_eq!(result["artifact_kind"], "animatic");
+        assert_eq!(result["certifies_continuous_action"], false);
+        assert_eq!(result["movie"], "not_encoded_local_only");
+        assert_eq!(result["total_source_frames"], 84);
+        assert_eq!(result["output_frames"], 84);
+        assert_eq!(result["distinct_source_stills"], 8);
+        let ranges = result["ranges"].as_array().expect("ranges travel");
+        assert_eq!(ranges.len(), 8);
+        let expected: Vec<(u32, u32)> = vec![
+            (0, 13),
+            (13, 19),
+            (19, 23),
+            (23, 24),
+            (24, 42),
+            (42, 60),
+            (60, 83),
+            (83, 84),
+        ];
+        for (range, &(start, end)) in ranges.iter().zip(&expected) {
+            assert_eq!(range["source"], json!([start, end]));
+        }
+        assert_eq!(ok.structured["internal"]["encodings"], 0);
+        assert_eq!(ok.structured["internal"]["scene_renders"], 0);
+
+        let bad = call(json!({
+            "recipe_id": "orrery-animatic",
+            "arguments": {
+                "intent": {"scene": "orrery", "seed": "7"},
+                "gap_policy": "smear",
+            },
+        }));
+        assert!(bad.is_error);
+        assert_eq!(bad.structured["error"]["code"], "invalid_animatic");
     }
 
     /// SAI-191 AC1/AC2: the brief evade-and-fall invocation

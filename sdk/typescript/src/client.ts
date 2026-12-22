@@ -102,6 +102,14 @@ import {
   undoBoardCaption,
 } from "./storyboard.js";
 import {
+  AnimaticManifestView,
+  AnimaticOptionsInput,
+  AnimaticReportView,
+  parseAnimaticManifest,
+  parseAnimaticReport,
+  planAnimatic,
+} from "./animatic.js";
+import {
   OrreryDirectIntent,
   OrreryPlan,
   OrreryPlanBinder,
@@ -734,6 +742,80 @@ export class SaiakeraClient {
     }
     throw new SaiakeraTransportError(
       `storyboard board failed with exit ${response.exitCode} and no structured error: ${excerpt(
+        response.stderr || response.stdout,
+      )}`,
+    );
+  }
+
+  /**
+   * Publish the validated animatic range manifest of an
+   * installed orrery plan (SAI-182): the plan wire travels
+   * in exactly one transport run (`animatic -` on stdin)
+   * and Rust returns the held ranges covering the film
+   * exactly once, with zero encodes and zero draws. No
+   * movie is encoded by this call.
+   */
+  async animatic(
+    film: OrreryPlan,
+    options: AnimaticOptionsInput = {},
+    callOptions: CallOptions = {},
+  ): Promise<AnimaticManifestView> {
+    const wire = planAnimatic(film, options);
+    const request = { args: ["animatic", "-"], stdin: JSON.stringify(wire) };
+    const response = await this.#transport.run(
+      callOptions.signal === undefined ? request : { ...request, signal: callOptions.signal },
+    );
+    if (response.exitCode === 0) {
+      return parseAnimaticManifest(parseJsonExact(response.stdout, "animatic manifest"));
+    }
+    const inputError = inputErrorFrom(response);
+    if (inputError !== undefined) {
+      throw inputError;
+    }
+    throw new SaiakeraTransportError(
+      `animatic manifest failed with exit ${response.exitCode} and no structured error: ${excerpt(
+        response.stderr || response.stdout,
+      )}`,
+    );
+  }
+
+  /**
+   * Encode the held stills of an installed orrery plan as a
+   * labelled animatic movie at a new host path (SAI-182):
+   * exactly one transport run (`animatic - OUTPUT.mp4`).
+   * Rust validates the ranges first, materializes each
+   * panel once and reuses its still — zero new scene
+   * renders. The bounded report discloses retained frames
+   * and never certifies continuous action; the movie bytes
+   * stay at the named host path.
+   */
+  async animaticMovie(
+    film: OrreryPlan,
+    outputPath: string,
+    options: AnimaticOptionsInput = {},
+    callOptions: CallOptions = {},
+  ): Promise<AnimaticReportView> {
+    if (typeof outputPath !== "string" || outputPath.length === 0) {
+      throw new SaiakeraInputError(
+        "invalid_argument",
+        "animaticMovie needs a non-empty output path on the host",
+        "outputPath",
+      );
+    }
+    const wire = planAnimatic(film, options);
+    const request = { args: ["animatic", "-", outputPath], stdin: JSON.stringify(wire) };
+    const response = await this.#transport.run(
+      callOptions.signal === undefined ? request : { ...request, signal: callOptions.signal },
+    );
+    if (response.exitCode === 0) {
+      return parseAnimaticReport(parseJsonExact(response.stdout, "animatic report"));
+    }
+    const inputError = inputErrorFrom(response);
+    if (inputError !== undefined) {
+      throw inputError;
+    }
+    throw new SaiakeraTransportError(
+      `animatic encode failed with exit ${response.exitCode} and no structured error: ${excerpt(
         response.stderr || response.stdout,
       )}`,
     );

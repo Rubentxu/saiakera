@@ -854,6 +854,45 @@ impl StoryboardSession {
         Ok(done)
     }
 
+    /// SAI-182 additive extension (read-only): encoded JPEG
+    /// bytes of one materialized panel still, retained by
+    /// this session. The animatic encoder decodes these
+    /// held stills instead of drawing the scene again;
+    /// payloads still never travel in reports.
+    pub fn encoded_still_bytes(&self, panel_index: usize) -> Result<&[u8], StoryboardError> {
+        let panel = self.panel(panel_index)?.clone();
+        let still = self.materialized.get(&panel.montage).ok_or_else(|| {
+            StoryboardError::at(
+                STILL_UNAVAILABLE,
+                format!("panel {panel_index} is not materialized in this session"),
+                "materialize",
+                "materialize the panel in this session before reading its bytes",
+            )
+        })?;
+        self.review
+            .encoded_payload(panel.montage, &still.payload_digest)
+            .ok_or_else(|| {
+                StoryboardError::at(
+                    STILL_UNAVAILABLE,
+                    format!(
+                        "encoded bytes for panel {panel_index} are not retained by the session"
+                    ),
+                    "materialize",
+                    "materialize through this session; payloads never travel in reports",
+                )
+            })
+    }
+
+    /// SAI-182 additive extension (read-only): total montage
+    /// frames of the retained review report, when a board
+    /// stands. The animatic manifest covers exactly this
+    /// interval.
+    pub fn total_frames(&self) -> Option<u32> {
+        self.report
+            .as_ref()
+            .map(|report| report.coverage.total_frames)
+    }
+
     /// Materialized ledger entry of one panel, when drawn.
     pub fn materialized(&self, panel_index: usize) -> Option<&MaterializedStill> {
         let panel = self.board.as_ref()?.panels.get(panel_index)?;
