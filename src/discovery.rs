@@ -192,6 +192,24 @@ const PROCESSING_SUBCOMMANDS: &[SubcommandSpec] = &[
 /// `narration` suboperations (SAI-190): the local narration mix
 /// over an existing cut (`mix`) and text-only subtitle correction
 /// (`correct`, legacy: corregir).
+const LESSON_SUBCOMMANDS: &[SubcommandSpec] = &[
+    SubcommandSpec {
+        name: "plan",
+        aliases: &[],
+    },
+    SubcommandSpec {
+        name: "cues",
+        aliases: &[],
+    },
+    SubcommandSpec {
+        name: "encode",
+        aliases: &[],
+    },
+    SubcommandSpec {
+        name: "verify",
+        aliases: &[],
+    },
+];
 const NARRATION_SUBCOMMANDS: &[SubcommandSpec] = &[
     SubcommandSpec {
         name: "mix",
@@ -362,6 +380,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         summary: "Mix local narration and pulses over an existing cut and export a synchronized WebVTT sidecar (mix, correct)",
         subcommands: NARRATION_SUBCOMMANDS,
+    },
+    CommandSpec {
+        name: "lesson",
+        aliases: &[],
+        summary: "Plan, export cues, encode and verify the 60 s narrated Kubernetes Service lesson from one typed brief (plan, cues, encode, verify)",
+        subcommands: LESSON_SUBCOMMANDS,
     },
     CommandSpec {
         name: "modules",
@@ -955,6 +979,10 @@ pub fn limits_value() -> Value {
             "finish_max_samples",
             json!(crate::finish_publication::MAX_FINISH_SAMPLES),
         ),
+        (
+            "recipe_lesson_compact_max_bytes",
+            json!(RECIPE_LESSON_COMPACT_MAX_BYTES),
+        ),
         ("recipe_detail_max_bytes", json!(RECIPE_DETAIL_MAX_BYTES)),
         (
             "recipe_text_fallback_max_bytes",
@@ -1277,6 +1305,12 @@ pub const RECIPE_FINISH_COMPACT_MAX_BYTES: usize = 16384;
 /// reuse counters; element anchors stay in the
 /// typed report and no image travels.
 pub const RECIPE_PARALLAX_COMPACT_MAX_BYTES: usize = 8192;
+/// Maximum bytes of the compact domain JSON of one
+/// k8s-service-lesson plan (SAI-189): beats, resolved cue
+/// endpoints, bounds verdicts and arrow endpoints as lean
+/// rows; the full report, the video encode and the cue
+/// manifest export stay on the local CLI/library surface.
+pub const RECIPE_LESSON_COMPACT_MAX_BYTES: usize = 8192;
 /// Maximum bytes of one resolved recipe detail (SAI-156
 /// AC3/AC5): a detail fetch returns retained facts only,
 /// bounded before it travels.
@@ -3259,6 +3293,85 @@ pub const RECIPES: &[RecipeSpec] = &[
         ],
         example: "saiakera_run_recipe {\"recipe_id\": \"finish-visibility\", \"arguments\": {\"finish_placements\": [\"rear\", \"front\"]}}",
     },
+    // SAI-189: the narrated Kubernetes request-path lesson
+    // joins the same registry. The id is the descriptor's own
+    // (`k8s-service-lesson`, RECIPE_ID in `crate::lesson`);
+    // the typed brief (labels, three eligible Pods, the traced
+    // Pod, the inert excerpt, canvas, offsets, captions)
+    // plans the 60 s / 24 fps lesson with zero encodes; the
+    // video encode, preview rasterization and cue-manifest
+    // export are the local CLI/library surface only and are
+    // never counted as this read-only transport integrating
+    // them.
+    RecipeSpec {
+        id: "k8s-service-lesson",
+        aliases: &["k8s_service_lesson", "kubernetes-lesson", "k8s-lesson"],
+        summary: "Narrated Kubernetes Service request-path lesson from one typed brief: 60 s at 24 fps (1,440 frames), one traced request to one eligible Pod with alternatives shown separately, resolved cue endpoints and safe-area verdicts, zero encoded images; video and cue export are local CLI/library only",
+        keywords: &[
+            "kubernetes",
+            "k8s",
+            "service",
+            "pod",
+            "lesson",
+            "request",
+            "trace",
+            "selector",
+            "endpoints",
+            "caption",
+            "cue",
+            "diagram",
+        ],
+        operation: "k8s-service-lesson",
+        descriptor: "k8s-service-lesson",
+        inputs: &[
+            input(
+                "brief",
+                "object",
+                None,
+                true,
+                Some(
+                    "typed LessonBrief wire as data, never a path or program text: {client_label, service_label, pods[3]{label,eligible}, chosen_pod, code_lines, highlight_line, width_px (640|1280), height_px (360|720), node_offsets?[{id,dx_px,dy_px}], captions?[6 strings]}",
+                ),
+            ),
+            input(
+                "images",
+                "integer",
+                None,
+                false,
+                Some("must be 0; this recipe encodes no image"),
+            ),
+            input(
+                "expected_revision",
+                "string",
+                None,
+                false,
+                Some(
+                    "must equal the k8s-service-lesson descriptor revision or the call is refused stale_revision",
+                ),
+            ),
+        ],
+        outputs: &[
+            "saiakera.recipe-result.v1 wrapping the compact saiakera.k8s-service-lesson.v1 (beats, cue endpoints [start_frame,end_frame,start_ms,end_ms], per-cue safe-area verdicts, arrow endpoints, canvas, chosen Pod, no-fan-out/no-round-robin declarations and zero-encode counters)",
+        ],
+        effects: "read-only; pure typed planning over the brief with the declared measurer, encodes nothing, writes nothing, starts no cluster or encoder; video encode and cue export are the local CLI/library surface only and are never counted as this transport integrating them",
+        errors: &[
+            "unknown_recipe",
+            "program_text_not_allowed",
+            "result_too_large",
+            "invalid_arguments",
+            "images_not_supported",
+            "stale_revision",
+            "invalid_brief",
+            "invalid_pod_count",
+            "pod_not_eligible",
+            "chosen_pod_out_of_range",
+            "invalid_canvas",
+            "invalid_code_excerpt",
+            "invalid_node_offset",
+            "missing_font",
+        ],
+        example: "saiakera_run_recipe {\"recipe_id\": \"k8s-service-lesson\", \"arguments\": {\"brief\": {\"client_label\": \"client\", \"service_label\": \"Service\", \"pods\": [{\"label\": \"pod-1\", \"eligible\": true}, {\"label\": \"pod-2\", \"eligible\": true}, {\"label\": \"pod-3\", \"eligible\": true}], \"chosen_pod\": 1, \"code_lines\": [\"kind: Service\"], \"highlight_line\": 0, \"width_px\": 640, \"height_px\": 360}}}",
+    },
 ];
 
 /// Resolve a canonical recipe id or alias to one recipe.
@@ -3298,6 +3411,9 @@ fn recipe_scope(recipe: &RecipeSpec) -> &'static str {
         }
         "finish" => {
             "installed finish-visibility descriptor (native opaque rail fixture: per-sample placements, revision and material as typed arguments)"
+        }
+        "k8s-service-lesson" => {
+            "installed k8s-service-lesson descriptor (typed lesson brief as data: diagram labels, three eligible Pods, traced Pod, inert excerpt, canvas and node offsets)"
         }
         _ => "installed orrery plan (intent or plan wire as data)",
     }
@@ -4601,7 +4717,8 @@ mod tests {
                 "orrery-animatic",
                 "parallax-landscape",
                 "orrery-comic-pages",
-                "finish-visibility"
+                "finish-visibility",
+                "k8s-service-lesson"
             ]
         );
         assert_eq!(
@@ -4669,6 +4786,10 @@ mod tests {
         assert_eq!(
             limits["finish_max_samples"],
             crate::finish_publication::MAX_FINISH_SAMPLES
+        );
+        assert_eq!(
+            limits["recipe_lesson_compact_max_bytes"],
+            RECIPE_LESSON_COMPACT_MAX_BYTES
         );
         assert_eq!(limits["unknown_recipe_code"], UNKNOWN_RECIPE);
         let capabilities = capabilities_value();

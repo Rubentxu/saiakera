@@ -1159,6 +1159,23 @@ struct ComicRecipeArgs {
     halftone: bool,
 }
 
+/// Typed arguments of `k8s-service-lesson` (SAI-189): the
+/// single typed lesson brief as data, never a path or
+/// program text. The brief validates in the lesson planner
+/// with its stable codes.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LessonRecipeArgs {
+    /// The typed lesson brief wire.
+    brief: crate::lesson::LessonBrief,
+    /// Must be 0; this recipe encodes no image.
+    #[serde(default)]
+    images: Option<i64>,
+    /// Must equal the lesson descriptor revision.
+    #[serde(default)]
+    expected_revision: Option<String>,
+}
+
 /// Typed arguments of `orrery-inspect` (SAI-156): one
 /// opaque reference minted by a compare pick or a review
 /// still in this session.
@@ -2065,6 +2082,42 @@ fn compact_parallax(
     })
 }
 
+/// Compact k8s-service-lesson projection (SAI-189): beats,
+/// cue endpoint tuples with their safe-area verdicts, arrow
+/// endpoints and the honesty declarations, under the published
+/// 8 KiB domain cap. Caption texts and bounds stay in the
+/// typed report; no image travels.
+fn compact_lesson(report: &crate::lesson::LessonReport) -> Value {
+    json!({
+        "schema": crate::lesson::SCHEMA,
+        "recipe": crate::lesson::RECIPE_ID,
+        "revision": report.revision,
+        "frames": report.frames,
+        "fps": report.fps,
+        "canvas": {"width_px": report.canvas[0], "height_px": report.canvas[1]},
+        "beats": report.beats.iter().map(|(name, start, end)| json!([name, start, end])).collect::<Vec<_>>(),
+        "cues": report.cues.iter().zip(report.caption_bounds.iter()).map(|(cue, bounds)| json!([
+            cue.id, cue.start_frame, cue.end_frame, cue.start_ms, cue.end_ms, bounds.fits_safe_area,
+        ])).collect::<Vec<_>>(),
+        "arrows": report.arrows.iter().map(|arrow| json!({
+            "id": arrow.id, "kind": arrow.kind, "from": arrow.from, "to": arrow.to,
+        })).collect::<Vec<_>>(),
+        "chosen_pod": report.chosen_pod,
+        "chosen_pod_label": report.chosen_pod_label,
+        "implies_fan_out": report.implies_fan_out,
+        "guarantees_round_robin": report.guarantees_round_robin,
+        "code_font_px": round4(report.code_font_px),
+        "highlight_line": report.highlight_line,
+        "measurer_id": report.measurer_id,
+        "counters": {
+            "images_encoded": report.counters.images_encoded,
+            "frames_sampled": report.counters.frames_sampled,
+            "frames_recomposed": report.counters.frames_recomposed,
+            "frames_encoded": report.counters.frames_encoded,
+        },
+    })
+}
+
 /// Parses a tool's arguments rejecting foreign fields, so an invented key does not become a different operation.
 fn args_of<T: serde::de::DeserializeOwned>(arguments: &Value) -> Result<T, DomainError> {
     serde_json::from_value(arguments.clone()).map_err(|e| {
@@ -2754,6 +2807,9 @@ impl Config {
             "hold-drawings" => self.recipe_hold_drawings(recipe.id, &args.arguments, request_bytes),
             "parallax-landscape" => {
                 self.recipe_parallax_landscape(recipe.id, &args.arguments, request_bytes)
+            }
+            "k8s-service-lesson" => {
+                self.recipe_k8s_lesson(recipe.id, &args.arguments, request_bytes)
             }
             "orrery-animatic" => {
                 self.recipe_animatic(recipe.id, &args.arguments, ctx, request_bytes)
@@ -4085,6 +4141,84 @@ impl Config {
             "preparations": 0, "worlds_resolved": 0, "projections": 0,
             "encodings": 0, "encoded_bytes": 0, "bytes_attached": 0,
             "images_encoded": 0,
+        });
+        recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
+    }
+    /// `k8s-service-lesson` (SAI-189): one typed brief
+    /// planned through the declared measurer — the 60 s /
+    /// 24 fps beat table, cue endpoints on the montage clock,
+    /// safe-area verdicts and arrow endpoints, with zero
+    /// encoded images. The video encode, preview
+    /// rasterization and cue-manifest export are the local
+    /// CLI/library surface only; this read-only transport
+    /// never integrates them and never counts them.
+    fn recipe_k8s_lesson(
+        &self,
+        recipe_id: &str,
+        arguments: &Value,
+        request_bytes: usize,
+    ) -> ToolOutcome {
+        let args: LessonRecipeArgs = match parse_recipe_args(recipe_id, arguments, request_bytes) {
+            Ok(args) => args,
+            Err(outcome) => return outcome,
+        };
+        if args.images.is_some_and(|images| images != 0) {
+            return recipe_error(
+                recipe_id,
+                "images_not_supported",
+                "this recipe encodes no image; images must be 0",
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            );
+        }
+        let current = crate::lesson::source_revision();
+        if let Some(expected) = &args.expected_revision
+            && expected != &current
+        {
+            return recipe_error(
+                recipe_id,
+                STALE_REVISION,
+                "the expected revision is not the current k8s-service-lesson descriptor revision; ask saiakera_discover",
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            );
+        }
+        let plan = match crate::lesson::direct_lesson_declared(args.brief) {
+            Ok(plan) => plan,
+            Err(error) => {
+                let message = match &error.field {
+                    Some(field) => format!("{} ({field})", error.message),
+                    None => error.message.clone(),
+                };
+                return recipe_error(
+                    recipe_id,
+                    error.code,
+                    message,
+                    RECIPE_NEXT_ACTION,
+                    request_bytes,
+                );
+            }
+        };
+        let report = crate::lesson::lesson_report(&plan);
+        let compact = compact_lesson(&report);
+        let compact_bytes = serde_json::to_string(&compact).map_or(usize::MAX, |s| s.len());
+        if compact_bytes > crate::discovery::RECIPE_LESSON_COMPACT_MAX_BYTES {
+            return recipe_error(
+                recipe_id,
+                crate::discovery::RESULT_TOO_LARGE,
+                format!(
+                    "the compact k8s-service-lesson plan is {compact_bytes} bytes over the {}-byte cap",
+                    crate::discovery::RECIPE_LESSON_COMPACT_MAX_BYTES
+                ),
+                "narrow the brief labels and retry; the full report stays on the local lesson plan surface",
+                request_bytes,
+            );
+        }
+        let internal = json!({
+            "calls": 1, "samples": report.counters.frames_sampled, "preparations": 0,
+            "worlds_resolved": 0, "projections": 0, "variants": 0, "cache_hits": 0,
+            "generations": 0, "visits": 0, "thumbnails_rendered": 0, "encodings": 0,
+            "encoded_bytes": 0, "bytes_attached": 0, "images_encoded": 0,
         });
         recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
     }
@@ -5878,6 +6012,80 @@ mod tests {
             program_text_key(&json!({"orrery_plan": {"parameters": [{"name": "code"}]}})),
             None
         );
+    }
+
+    /// SAI-189: the k8s-service-lesson recipe plans the
+    /// typed brief read-only (beats, cue endpoints, arrow
+    /// endpoints, zero encodes) and refuses typed domain
+    /// errors (ineligible Pod, stale revision, images) as
+    /// envelope results with their stable codes.
+    #[test]
+    fn receta_k8s_lesson_plan_y_rechazos() {
+        let config = test_config(temp_store("recipe-lesson"));
+        let ctx = OperationContext::with_default_budget();
+        let brief = serde_json::to_value(crate::lesson::sample_brief()).expect("brief serializes");
+        let ok = config
+            .run_recipe(
+                &json!({"recipe_id": "k8s-service-lesson", "arguments": {"brief": brief}}),
+                &ctx,
+            )
+            .expect("lesson door answers as a result");
+        assert!(!ok.is_error, "{}", ok.structured);
+        assert_eq!(ok.structured["ok"], true);
+        let result = &ok.structured["result"];
+        assert_eq!(result["schema"], crate::lesson::SCHEMA);
+        assert_eq!(result["frames"], 1440);
+        assert_eq!(result["fps"], json!([24, 1]));
+        assert_eq!(
+            result["cues"][0],
+            json!(["cue-001", 0, 240, 0, 10000, true])
+        );
+        assert_eq!(result["cues"][2][1], 480);
+        assert_eq!(result["implies_fan_out"], false);
+        assert_eq!(result["guarantees_round_robin"], false);
+        assert_eq!(result["counters"]["images_encoded"], 0);
+        assert_eq!(ok.structured["internal"]["encodings"], 0);
+
+        let mut ineligible = crate::lesson::sample_brief();
+        ineligible.pods[0].eligible = false;
+        let denied = config
+            .run_recipe(
+                &json!({
+                    "recipe_id": "k8s-service-lesson",
+                    "arguments": {"brief": serde_json::to_value(ineligible).expect("brief")},
+                }),
+                &ctx,
+            )
+            .expect("refusal is a result");
+        assert!(denied.is_error);
+        assert_eq!(
+            denied.structured["error"]["code"],
+            crate::lesson::POD_NOT_ELIGIBLE
+        );
+
+        let stale = config
+            .run_recipe(
+                &json!({
+                    "recipe_id": "k8s-service-lesson",
+                    "arguments": {"brief": brief, "expected_revision": "stale"},
+                }),
+                &ctx,
+            )
+            .expect("stale is a result");
+        assert!(stale.is_error);
+        assert_eq!(stale.structured["error"]["code"], STALE_REVISION);
+
+        let images = config
+            .run_recipe(
+                &json!({
+                    "recipe_id": "k8s-service-lesson",
+                    "arguments": {"brief": brief, "images": 2},
+                }),
+                &ctx,
+            )
+            .expect("images refusal is a result");
+        assert!(images.is_error);
+        assert_eq!(images.structured["error"]["code"], "images_not_supported");
     }
 
     /// SAI-156 AC3/AC5: an inspect before any recipe ran is

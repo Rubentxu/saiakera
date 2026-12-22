@@ -132,6 +132,15 @@
 //!   AAC mux over the copied guide video checked within one
 //!   frame, and text-only subtitle correction that leaves the
 //!   muxed streams byte-identical.
+//! - [`lesson`] (SAI-189): one typed brief becomes a 60 s /
+//!   24 fps narrated Kubernetes request-path lesson — an
+//!   anchored vector diagram, one traced request to one
+//!   eligible Pod (alternatives shown separately, never a
+//!   fan-out or a guaranteed order), an inert highlighted code
+//!   excerpt, zero-encode cue/bounds planning, a bounded
+//!   `[480, 600)` text correction, and explicit local-job
+//!   delivery of the video plus a portable SAI-190 cue
+//!   manifest.
 //! - [`creative_proposal`] (SAI-063): reversible,
 //!   revision-bound proposals over one declared document —
 //!   scoped diff preview (read-only) and acceptance behind the
@@ -307,6 +316,7 @@ pub mod guide;
 pub mod headless_encode;
 pub mod jobs;
 pub mod lab;
+pub mod lesson;
 pub mod look;
 #[cfg(feature = "mcp")]
 pub mod mcp;

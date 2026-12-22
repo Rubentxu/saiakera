@@ -8,6 +8,7 @@ use saiakera::discovery;
 use saiakera::film;
 use saiakera::guide;
 use saiakera::lab;
+use saiakera::lesson;
 #[cfg(feature = "mcp")]
 use saiakera::mcp;
 use saiakera::modules;
@@ -3689,13 +3690,14 @@ fn print_capabilities_plain() {
     }
 }
 
-const HELP_TEXT: &str = r#"saiakera version [--json] | --version | capabilities [--json] [--topic QUERY] [--describe NAME] [--route BRIEF] | doctor [--json] | init --template puerto [DIR] | demo [DIR] | cinematic --academy DIR | cinematic PROJECT COMPOSITION OUTPUT | cinematic --context PROJECT COMPOSITION | cinematic --impact PROJECT COMPOSITION TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N] | cinematic --catalog-folder DIR COMPOSITION OUTPUT | cinematic --continuity TIMELINE | cinematic --propose BEFORE AFTER INTENT | cinematic --preview-proposal CURRENT PROPOSAL | cinematic --reverse-proposal PROPOSAL | schema | mcp --root DIR [--scene REL] [--film REL] [--catalog REL [--composition REL]] [--timeline REL] [--store DIR] (only with --features mcp; local MCP surface over stdio with reviewed shot recipes via saiakera_run_recipe) | inspect SCENE [--cache[=DIR]] | plan SCENE [--cache[=DIR]] | check SCENE PATCH [--cache[=DIR]] | diagnose SCENE [PATCH] [F] | compare REQUEST.json | compare - | review REQUEST.json | review - | storyboard REQUEST.json [OUTPUT.html] | storyboard - [OUTPUT.html] | animatic REQUEST.json [OUTPUT.mp4] | animatic - [OUTPUT.mp4] | comic REQUEST.json [OUTPUT.html] | comic - [OUTPUT.html] | finish REQUEST.json | finish - | still SCENE F [PATCH] | rgb SCENE [PATCH] | lab SCENE REPORT.html | lab --compare BEFORE.json AFTER.json REPORT.html | lab --director FILM REPORT.html | lab --director --compare BEFORE.json AFTER.json REPORT.html | film SCENE | frame SCENE F | clock-range FILM START END | repair FILM SHOT ENDS | check-film FILM PATCH SHOT ENDS | accept FILM PATCH SHOT ENDS [--store[=DIR]] | takes FILM [--store[=DIR]] | open-take FILM TAKE [--store[=DIR]] | select FILM TAKE|--original [--store[=DIR]] | guide SCENE DEST.mp4 [PATCH] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | sound FILM DEST.wav [--marks=PATH|--marcas=RUTA] (legacy: sonido) | narration mix FILM CUES.json VOICE.wav|- GUIDE.mp4 DEST.mp4 [--guide-only] [--voice-gain=N] [--pulse-gain=N] [--channel-policy=mono-duplicate|stereo-passthrough] | narration correct MUXED.mp4 OLD.vtt CORRECTIONS.json NEW.vtt (legacy: corregir) | modules SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view=neutral|blue-night|--vista=neutra|noche-azul] [--fog=0..1|--niebla=0..1] [--amber=R,G,B|--ambar=R,G,B] [--seed=N|--semilla=N] [--instant=S|--instante=S] [--simple-water|--agua-simple] [--legibility|--legibilidad] [--frame=N|--fotograma=N] [--rehearsal DEST.mp4|--ensayo DESTINO.mp4] (legacy: modulos) | note FILM NOTE [--recorded=R] [--budget=N] | glb SUBJECT.json [--view=detailed|simplified|--vista=detallada|simplificada] [--at=SECONDS [--clip=N]] | blind build REHEARSAL.json DEST [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind rest REHEARSAL.json CUSTODY.mp4 [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind response PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic|--procedencia-kind=humano|sintetico] [--provenance-desc=TEXT|--procedencia-desc=TEXTO] | blind deliver PACKAGE CUSTODY.mp4 | blind compare PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic] [--provenance-desc=TEXT] | blind --validate PACKAGE (legacy: ciego; suboperations resto|rest, respuesta|response, entregar|deliver) | style preview REHEARSAL DECLARATION REPORT.html [--cut=N|--corte=N] | style attach REHEARSAL DECLARATION MANIFEST.json [--cut=N|--corte=N] | style compare BEFORE.json AFTER.json (legacy: estilo) | request CATALOG.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] (legacy: peticion) | received import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] | received compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE|--anotacion=FICHERO] [--guide-manifest=PATH] | received classify RECORD_DIR GUIDE.mp4 --class=CLASS|--clase=CLASE [--text=TEXT|--texto=TEXTO] [--guide-manifest=PATH] | received reject RECORD_DIR GUIDE.mp4 [--reason=TEXT|--motivo=TEXTO] [--guide-manifest=PATH] | received viewer RECORD_DIR GUIDE.mp4 REPORT.html [--guide-manifest=PATH] | received previous RECORD_DIR (legacy: recibida; suboperations importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous) | assembly build DECLARATION.json MANIFEST.json | assembly substitute MANIFEST.json SHOT SOURCE NEW.json [--kind=local|guide|received|--kind=local|guia|recibida [--identity=ID]] [--normalize=resample_rate,scale_crop_geometry,adjust_duration|--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=WHO --reason=TEXT|--motivo=TEXTO] | assembly revert MANIFEST.json NEW.json | assembly junctions MANIFEST.json EXPORTED.mp4 SHOT | assembly export MANIFEST.json DEST.mp4 (legacy: montaje; suboperations sustituir|substitute, revertir|revert, uniones|junctions, exportar|export) | budget OFFER.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | budget --simulated REQUEST.json|--simulada REQUEST.json [--date=YYYY-MM-DD] (legacy: presupuesto) | authorization open DIR --limit=AMOUNT:UNIT|--tope=CANT:UNIDAD | authorization authorize DIR INTENTION.json | authorization send DIR OPERATION [--provider=ok|timeout|rejected|--proveedor=ok|timeout|rechazo] | authorization reconcile DIR OPERATION [--result=confirmed|rejected|--resultado=confirmada|rechazada] [--response=ID|--respuesta=ID] | authorization cancel DIR OPERATION --reason=CODE|--motivo=CODIGO | authorization state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID|--cliente=ID] (legacy: autorizacion; suboperations abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state) | processing execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4|--resultado=RESULTADO.mp4 [--provider=ok|timeout|rejected|pending[:N]|--proveedor=ok|timeout|rechazo|pendiente[:N]] [--reconcile|--conciliar] [--limit=AMOUNT:UNIT|--tope=CANT:UNIDAD] [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | processing state PROCESSING_DIR (legacy: tramite; suboperations ejecutar|execute, estado|state) | environment compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] | environment export REPORT.json DEST.mp4 (legacy: entorno; suboperations componer|compose, exportar|export) | job submit DIR --backend=NAME --base-revision=R --idempotency-key=K --frame=N --count=N --fps=N --end-cm=N --quota=AMOUNT:UNIT --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--run] | job run DIR JOB [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | job status DIR JOB [--client=ID] [--cap=AMOUNT:UNIT] | job cancel DIR JOB --reason=CODE [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] (legacy: trabajo; suboperations enviar|submit, ejecutar|run, estado|status, cancelar|cancel)
+const HELP_TEXT: &str = r#"saiakera version [--json] | --version | capabilities [--json] [--topic QUERY] [--describe NAME] [--route BRIEF] | doctor [--json] | init --template puerto [DIR] | demo [DIR] | cinematic --academy DIR | cinematic PROJECT COMPOSITION OUTPUT | cinematic --context PROJECT COMPOSITION | cinematic --impact PROJECT COMPOSITION TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N] | cinematic --catalog-folder DIR COMPOSITION OUTPUT | cinematic --continuity TIMELINE | cinematic --propose BEFORE AFTER INTENT | cinematic --preview-proposal CURRENT PROPOSAL | cinematic --reverse-proposal PROPOSAL | schema | mcp --root DIR [--scene REL] [--film REL] [--catalog REL [--composition REL]] [--timeline REL] [--store DIR] (only with --features mcp; local MCP surface over stdio with reviewed shot recipes via saiakera_run_recipe) | inspect SCENE [--cache[=DIR]] | plan SCENE [--cache[=DIR]] | check SCENE PATCH [--cache[=DIR]] | diagnose SCENE [PATCH] [F] | compare REQUEST.json | compare - | review REQUEST.json | review - | storyboard REQUEST.json [OUTPUT.html] | storyboard - [OUTPUT.html] | animatic REQUEST.json [OUTPUT.mp4] | animatic - [OUTPUT.mp4] | comic REQUEST.json [OUTPUT.html] | comic - [OUTPUT.html] | finish REQUEST.json | finish - | still SCENE F [PATCH] | rgb SCENE [PATCH] | lab SCENE REPORT.html | lab --compare BEFORE.json AFTER.json REPORT.html | lab --director FILM REPORT.html | lab --director --compare BEFORE.json AFTER.json REPORT.html | film SCENE | frame SCENE F | clock-range FILM START END | repair FILM SHOT ENDS | check-film FILM PATCH SHOT ENDS | accept FILM PATCH SHOT ENDS [--store[=DIR]] | takes FILM [--store[=DIR]] | open-take FILM TAKE [--store[=DIR]] | select FILM TAKE|--original [--store[=DIR]] | guide SCENE DEST.mp4 [PATCH] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | sound FILM DEST.wav [--marks=PATH|--marcas=RUTA] (legacy: sonido) | narration mix FILM CUES.json VOICE.wav|- GUIDE.mp4 DEST.mp4 [--guide-only] [--voice-gain=N] [--pulse-gain=N] [--channel-policy=mono-duplicate|stereo-passthrough] | narration correct MUXED.mp4 OLD.vtt CORRECTIONS.json NEW.vtt (legacy: corregir) lesson plan BRIEF.json [--font=PATH] | lesson cues BRIEF.json DEST.json | lesson encode BRIEF.json DEST.mp4 --font=PATH --store=DIR --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | lesson verify BRIEF.json MOVIE.mp4 | | modules SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view=neutral|blue-night|--vista=neutra|noche-azul] [--fog=0..1|--niebla=0..1] [--amber=R,G,B|--ambar=R,G,B] [--seed=N|--semilla=N] [--instant=S|--instante=S] [--simple-water|--agua-simple] [--legibility|--legibilidad] [--frame=N|--fotograma=N] [--rehearsal DEST.mp4|--ensayo DESTINO.mp4] (legacy: modulos) | note FILM NOTE [--recorded=R] [--budget=N] | glb SUBJECT.json [--view=detailed|simplified|--vista=detallada|simplificada] [--at=SECONDS [--clip=N]] | blind build REHEARSAL.json DEST [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind rest REHEARSAL.json CUSTODY.mp4 [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind response PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic|--procedencia-kind=humano|sintetico] [--provenance-desc=TEXT|--procedencia-desc=TEXTO] | blind deliver PACKAGE CUSTODY.mp4 | blind compare PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic] [--provenance-desc=TEXT] | blind --validate PACKAGE (legacy: ciego; suboperations resto|rest, respuesta|response, entregar|deliver) | style preview REHEARSAL DECLARATION REPORT.html [--cut=N|--corte=N] | style attach REHEARSAL DECLARATION MANIFEST.json [--cut=N|--corte=N] | style compare BEFORE.json AFTER.json (legacy: estilo) | request CATALOG.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] (legacy: peticion) | received import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] | received compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE|--anotacion=FICHERO] [--guide-manifest=PATH] | received classify RECORD_DIR GUIDE.mp4 --class=CLASS|--clase=CLASE [--text=TEXT|--texto=TEXTO] [--guide-manifest=PATH] | received reject RECORD_DIR GUIDE.mp4 [--reason=TEXT|--motivo=TEXTO] [--guide-manifest=PATH] | received viewer RECORD_DIR GUIDE.mp4 REPORT.html [--guide-manifest=PATH] | received previous RECORD_DIR (legacy: recibida; suboperations importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous) | assembly build DECLARATION.json MANIFEST.json | assembly substitute MANIFEST.json SHOT SOURCE NEW.json [--kind=local|guide|received|--kind=local|guia|recibida [--identity=ID]] [--normalize=resample_rate,scale_crop_geometry,adjust_duration|--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=WHO --reason=TEXT|--motivo=TEXTO] | assembly revert MANIFEST.json NEW.json | assembly junctions MANIFEST.json EXPORTED.mp4 SHOT | assembly export MANIFEST.json DEST.mp4 (legacy: montaje; suboperations sustituir|substitute, revertir|revert, uniones|junctions, exportar|export) | budget OFFER.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | budget --simulated REQUEST.json|--simulada REQUEST.json [--date=YYYY-MM-DD] (legacy: presupuesto) | authorization open DIR --limit=AMOUNT:UNIT|--tope=CANT:UNIDAD | authorization authorize DIR INTENTION.json | authorization send DIR OPERATION [--provider=ok|timeout|rejected|--proveedor=ok|timeout|rechazo] | authorization reconcile DIR OPERATION [--result=confirmed|rejected|--resultado=confirmada|rechazada] [--response=ID|--respuesta=ID] | authorization cancel DIR OPERATION --reason=CODE|--motivo=CODIGO | authorization state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID|--cliente=ID] (legacy: autorizacion; suboperations abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state) | processing execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4|--resultado=RESULTADO.mp4 [--provider=ok|timeout|rejected|pending[:N]|--proveedor=ok|timeout|rechazo|pendiente[:N]] [--reconcile|--conciliar] [--limit=AMOUNT:UNIT|--tope=CANT:UNIDAD] [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | processing state PROCESSING_DIR (legacy: tramite; suboperations ejecutar|execute, estado|state) | environment compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] | environment export REPORT.json DEST.mp4 (legacy: entorno; suboperations componer|compose, exportar|export) | job submit DIR --backend=NAME --base-revision=R --idempotency-key=K --frame=N --count=N --fps=N --end-cm=N --quota=AMOUNT:UNIT --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--run] | job run DIR JOB [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | job status DIR JOB [--client=ID] [--cap=AMOUNT:UNIT] | job cancel DIR JOB --reason=CODE [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] (legacy: trabajo; suboperations enviar|submit, ejecutar|run, estado|status, cancelar|cancel)
 clock-range FILM START END reads the clock of the montage range [START, END) of a Film document in one call and publishes saiakera.film.clock-range.v1 (0 success; 1 incorrect usage or invalid range —with its stable code in the error JSON—): ordered rows with montage, shot, local and world indices plus the declared pauses intersecting the range, under the film's revision. It only locates frames on the film clock: no view is built, measured or drawn, so no raster or encoder runs. The range must be non-empty, ordered, inside the assembly and span at most 256 frames (published as clock_range_max_frames in capabilities); repeated sampled frames under a nonzero rate are not pauses — only a declared zero-rate segment is. Its MCP mirror saiakera_read_clock_range resolves the effectively selected take (original or ruling take) once and requires that effective revision as base_revision; the legacy frame command and the read_frame image tool are unchanged.
 --cache enables the local measure cache in inspect, plan and check; with no value it uses .saiakera-cache in the current directory, and with no option there is no cache. diagnose and film do not admit it in this increment.
 --store fixes the local take store of accept, takes, open-take and select; with no value it uses .saiakera-takes in the current directory. accept makes an already check-film-verified proposal durable (0 if saved or already saved, 1 if rejected without touching the store); the original document is never written. open-take returns 0 only if the saved check reproduces, and 2 if it no longer does.
 note FILM NOTE [--recorded=R] [--budget=N] transforms a director's note into data and returns bounded options verified with check-film (0 if there are options or a recorded proposal passes, 2 if there are no options, if the note demands moving the locked instant —it asks for an editorial decision without emitting a patch— or if the loop stops by repetition or budget, 1 if the note or the responses do not meet the contract). --recorded replays recorded proposals from a local file, with no network nor agent; the film is never written.
 sound FILM DEST.wav [--marks=PATH] publishes a guide WAV track PCM s16le at 48 kHz stereo with a 20 ms pulse at each mark; without --marks the marks are the cuts (shot starts except the first) and with --marks the assembly-clock frames of a JSON [576, 720] or {"marks": [576, 720]} rule, validated against the duration. Each frame's onset is exact round-half-even (no floats nor accumulation) of frame*48000*inverse rate: at 24 fps, F576→1152000 and F720→1440000. guide admits [--sound] [--marks=PATH] and also publishes <guide>.sound.wav next to the MP4, never muxed inside (an AAC would shift the onset); without --sound the guide is the usual one, with no audio nor track, and --marks without --sound is rejected.
 narration mix FILM CUES.json VOICE GUIDE.mp4 DEST.mp4 mixes one authorized local PCM voice asset (48 kHz s16le WAV; `-` with --guide-only for the pulses-only guide mix) and the SAI-015 timing pulses at every cue start over the existing cut, publishes DEST.mp4 with the guide video stream copied and the mix as AAC plus the `<dest>.mixed.wav` and `<dest>.vtt` sidecars, and returns saiakera.narration.v1 with drift, coverage and bounded references: cues resolve from absolute montage frames with the sound round-half-even rule (at 24 fps F36/F84/F96 start at samples 72000/168000/192000), so a world hold or a cut cannot shift speech or subtitles; gains are declared permille, clipping saturates and is counted, and the muxed artifact is probed for its AAC priming and decoded back, every cue pulse checked within one video frame at the film rate (24 fps and 30000/1001 exercised). Zero-length, overlapping or out-of-range cues, and oversized or malformed voices, are rejected before anything is published; a cancelled operation retains the prior valid output. narration correct MUXED.mp4 OLD.vtt CORRECTIONS.json NEW.vtt rewrites only the named cue texts with identical timings (saiakera.narration-correct.v1): the subtitle stays external, so the muxed video and audio streams are reused byte-for-byte (equal digests in the report). No TTS provider, cloud upload or new player is involved.
+lesson plan BRIEF.json [--font=PATH] plans the 60 s / 24 fps Kubernetes Service lesson from one typed brief (saiakera.k8s-service-lesson.v1): six beats over 1,440 frames, one traced request to one eligible Pod with alternatives shown separately (never a fan-out, never a guaranteed round-robin order), an inert highlighted code excerpt, resolved cue endpoints and per-cue safe-area verdicts — with zero encoded images. lesson cues BRIEF.json DEST.json exports the portable saiakera.narration-cues.v1 manifest (usable without any editor or LMS). lesson encode BRIEF.json DEST.mp4 --font=PATH --store=DIR --expires=YYYY-MM-DD submits and executes an explicit local job (vector-render feature only; without it the answer is the typed device_unavailable refusal), rasterizing every frame through the vector plan into the discovered ffmpeg and publishing DEST.mp4 plus DEST.mp4.cues.json; a missing encoder fails the job with encoder_unavailable and publishes no video. lesson verify BRIEF.json MOVIE.mp4 decodes all 1,440 outputs and checks the beat event order against the brief.
 lab --compare BEFORE.json AFTER.json REPORT.html compares two revisions of the same assembly, writes the sheet to a new destination (never overwrites an existing one) and publishes the comparison's JSON report to stdout; it returns 0 if the sheet was generated, even if the compared revisions have failures, and 1 if usage is incorrect, an input is missing or the destination already exists. Without --compare, lab SCENE REPORT.html keeps its usual behavior.
 lab --director FILM REPORT.html writes the Director View (SAI-079) of one film revision to a new destination and publishes its JSON report to stdout; lab --director --compare BEFORE.json AFTER.json REPORT.html writes the two-take Director View with affected-shot impact. The sheet shows shots, declared subjects with their SAI-077 verdicts, the first failure, measured occlusions and a bounded contact sheet whose frames synchronize RGB, top-view and actor-mask images of the same montage frame with the frame/time overlay burned into each image; declared subjects this surface cannot measure stay unknown, never pass. Sampling charges the shared operation budget and embedded frames are capped. The two-take sheet also embeds a bounded alternatives index (saiakera.director-alternatives.v1): one keyboard selection names the same review frame in both candidates with their native verdicts, and a side without a retained measure is reported as not measured, never as zero; when the browser exposes WebMCP (navigator.modelContext) the page registers only saiakera_inspect_alternative and saiakera_select_review_frame against the loaded report, and without it the offline comparison is unchanged (SAI-160); it returns 0 if the sheet was generated, even when verdicts fail, and 1 on usage, input, budget or destination errors.
 package FILM SHOT DEST [--take ID|--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | package FILM SHOT DEST ENDS --patch PATCH [--expected-revision=R] | package --validate DIR [--expected-revision=R]
@@ -3805,6 +3807,237 @@ fn job_amount(text: &str, flag: &str) -> Result<budget::Amount, Box<dyn Error>> 
 /// JobError; never 2). The evaluation date defaults to real UTC
 /// at this host boundary; the library API never reads the clock.
 #[allow(clippy::too_many_lines)]
+/// `lesson` (SAI-189): plan, cue export, explicit local-job
+/// encode and independent decode verification of the narrated
+/// Kubernetes Service lesson. `plan`/`cues`/`verify` need no
+/// rasterizer; `encode` re-plans through the caller's font
+/// file and refuses typed `device_unavailable` without the
+/// `vector-render` feature, and `encoder_unavailable` (never
+/// a complete-looking video) when ffmpeg lacks libx264.
+fn run_lesson(args: &[String]) -> Result<bool, Box<dyn Error>> {
+    const USAGE: &str = "Usage: lesson plan BRIEF.json [--font=PATH] | lesson cues BRIEF.json DEST.json | lesson encode BRIEF.json DEST.mp4 --font=PATH --store=DIR --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | lesson verify BRIEF.json MOVIE.mp4. Try saiakera help";
+    let usage = || usage_error(USAGE.to_string(), "lesson");
+    let Some(sub) = args.get(1) else {
+        return Err(usage());
+    };
+    let mut positional: Vec<String> = Vec::new();
+    let mut font: Option<String> = None;
+    let mut store_dir: Option<String> = None;
+    let mut expires: Option<String> = None;
+    let mut date: Option<String> = None;
+    let mut client: Option<String> = None;
+    let mut cap: Option<saiakera::budget::Amount> = None;
+    for arg in &args[2..] {
+        if let Some(value) = arg.strip_prefix("--font=") {
+            font = Some(value.to_string());
+        } else if let Some(value) = arg.strip_prefix("--store=") {
+            store_dir = Some(value.to_string());
+        } else if let Some(value) = arg.strip_prefix("--expires=") {
+            expires = Some(value.to_string());
+        } else if let Some(value) = arg.strip_prefix("--date=") {
+            date = Some(value.to_string());
+        } else if let Some(value) = arg.strip_prefix("--client=") {
+            client = Some(value.to_string());
+        } else if let Some(value) = arg.strip_prefix("--cap=") {
+            let (amount, unit) = value.split_once(':').ok_or_else(usage)?;
+            let amount: u64 = amount.parse().map_err(|_| usage())?;
+            cap = Some(saiakera::budget::Amount {
+                amount_value: amount,
+                unit: unit.to_string(),
+            });
+        } else if arg.starts_with("--") {
+            return Err(usage());
+        } else {
+            positional.push(arg.clone());
+        }
+    }
+    let read_brief = |path: &str| -> Result<lesson::LessonBrief, Box<dyn Error>> {
+        let bytes = fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+        if bytes.len() as u64 > saiakera::discovery::MAX_INPUT_BYTES {
+            return Err(Box::new(lesson::LessonError {
+                code: saiakera::film::INPUT_TOO_LARGE,
+                message: format!("{} exceeds the input maximum", path),
+                field: Some(path.to_string()),
+            }));
+        }
+        let brief: lesson::LessonBrief = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("{path} is not a lesson brief: {e}"))?;
+        Ok(brief)
+    };
+    match sub.as_str() {
+        "plan" => {
+            if positional.len() != 1 {
+                return Err(usage());
+            }
+            let brief = read_brief(&positional[0])?;
+            #[cfg(feature = "vector-render")]
+            let plan = match &font {
+                Some(font_path) => {
+                    let fonts = lesson_font_set(font_path)?;
+                    let label = Path::new(font_path)
+                        .file_name()
+                        .map(|name| format!("font:{}", name.to_string_lossy()))
+                        .unwrap_or_else(|| "font".to_string());
+                    lesson::direct_lesson_named(brief, &fonts, &label)?
+                }
+                None => lesson::direct_lesson_declared(brief)?,
+            };
+            #[cfg(not(feature = "vector-render"))]
+            let plan = {
+                if font.is_some() {
+                    // A font file without the rasterizer feature
+                    // cannot shape through real glyphs: the
+                    // explicit absence is the typed refusal.
+                    return Err(Box::new(lesson::LessonError {
+                        code: saiakera::vector::DEVICE_UNAVAILABLE,
+                        message: "planning through a font file needs the vector-render feature; omit --font for the declared measurer".into(),
+                        field: Some("font".into()),
+                    }));
+                }
+                lesson::direct_lesson_declared(brief)?
+            };
+            emit(lesson::lesson_report(&plan))?;
+            Ok(true)
+        }
+        "cues" => {
+            if positional.len() != 2 {
+                return Err(usage());
+            }
+            let brief = read_brief(&positional[0])?;
+            let plan = lesson::direct_lesson_declared(brief)?;
+            let manifest = lesson::export_cue_manifest(&plan);
+            saiakera::publish::publish_bytes(Path::new(&positional[1]), manifest.as_bytes())?;
+            emit(json!({
+                "schema": saiakera::narration::CUES_SCHEMA,
+                "film": lesson::FILM_ID,
+                "cues": plan.cues.len(),
+                "dest": positional[1],
+                "portable": true,
+            }))?;
+            Ok(true)
+        }
+        "encode" => {
+            if positional.len() != 2 {
+                return Err(usage());
+            }
+            #[cfg(feature = "vector-render")]
+            {
+                let brief = read_brief(&positional[0])?;
+                let font_path = font.ok_or_else(usage)?;
+                let store = store_dir.ok_or_else(usage)?;
+                let expires_on = expires.ok_or_else(usage)?;
+                let on = date.unwrap_or_else(|| expires_on.clone());
+                let owner = client.unwrap_or_else(|| "director".to_string());
+                let cap = cap.unwrap_or(saiakera::budget::Amount {
+                    amount_value: 100_000,
+                    unit: "frame".into(),
+                });
+                let fonts = lesson_font_set(&font_path)?;
+                let mut backend = lesson::LessonBackend::new(&brief, fonts)?;
+                let rasterized = backend.frames_rasterized();
+                let intention = backend.intention(
+                    "k8s-service-lesson",
+                    owner.clone(),
+                    lesson::source_revision(),
+                    expires_on,
+                );
+                let store =
+                    saiakera::jobs::JobStore::open(Path::new(&store), "k8s-service-lesson", cap)?;
+                let grant = saiakera::jobs::JobGrant::owner(owner);
+                let submitted = store.submit(&intention, &grant, &on)?;
+                let ctx = operation_ctx();
+                let mut hook = |_: saiakera::jobs::ExecPoint| Ok(());
+                let done = store.execute(
+                    &submitted.view.job_id,
+                    &grant,
+                    &mut backend,
+                    &ctx,
+                    &on,
+                    &mut hook,
+                )?;
+                let opened = store.open_artifact(&done.handle, &grant, &on)?;
+                let bytes = fs::read(&opened)?;
+                saiakera::publish::publish_bytes(Path::new(&positional[1]), &bytes)?;
+                let plan = lesson::direct_lesson_declared(brief)?;
+                let cues_dest = format!("{}.cues.json", positional[1]);
+                saiakera::publish::publish_bytes(
+                    Path::new(&cues_dest),
+                    lesson::export_cue_manifest(&plan).as_bytes(),
+                )?;
+                emit(json!({
+                    "schema": "saiakera.k8s-service-lesson-encode.v1",
+                    "job_id": done.view.job_id,
+                    "state": done.view.state.name(),
+                    "frames_rasterized": rasterized.load(std::sync::atomic::Ordering::SeqCst),
+                    "frames_encoded": lesson::FRAMES,
+                    "dest": positional[1],
+                    "cues_dest": cues_dest,
+                }))?;
+                Ok(true)
+            }
+            #[cfg(not(feature = "vector-render"))]
+            {
+                let _ = (&store_dir, &expires, &date, &client, &cap);
+                lesson::require_device()?;
+                unreachable!("require_device refuses without the feature")
+            }
+        }
+        "verify" => {
+            if positional.len() != 2 {
+                return Err(usage());
+            }
+            let brief = read_brief(&positional[0])?;
+            let bytes = fs::read(&positional[1])
+                .map_err(|e| format!("cannot read {}: {e}", positional[1]))?;
+            let frames = saiakera::headless_encode::decode_all_frames(
+                &bytes,
+                brief.width_px,
+                brief.height_px,
+            )?;
+            let digests: Vec<String> = frames
+                .iter()
+                .map(|frame| blake3::hash(frame).to_hex().to_string())
+                .collect();
+            let mids = [120u32, 360, 600, 840, 1080, 1320];
+            let mid_digests: Vec<String> = mids
+                .iter()
+                .map(|&frame| digests.get(frame as usize).cloned().unwrap_or_default())
+                .collect();
+            let distinct = {
+                let mut unique = std::collections::BTreeSet::new();
+                let all = mid_digests
+                    .iter()
+                    .all(|digest| unique.insert(digest.clone()));
+                all && unique.len() == mids.len()
+            };
+            let stable = digests.len() == 1440
+                && digests[60] == digests[180]
+                && digests[540] == digests[660]
+                && digests[1260] == digests[1400];
+            let passed = digests.len() == 1440 && distinct && stable;
+            emit(json!({
+                "schema": "saiakera.k8s-service-lesson-verify.v1",
+                "frames_decoded": digests.len(),
+                "expected_frames": 1440,
+                "beat_mid_digests": mid_digests,
+                "beat_mids_distinct": distinct,
+                "within_beat_stable": stable,
+                "passed": passed,
+            }))?;
+            Ok(passed)
+        }
+        _ => Err(usage()),
+    }
+}
+
+#[cfg(feature = "vector-render")]
+fn lesson_font_set(path: &str) -> Result<saiakera::vector::render::FontSet, Box<dyn Error>> {
+    let bytes = fs::read(path).map_err(|e| format!("cannot read font {path}: {e}"))?;
+    let mut fonts = saiakera::vector::render::FontSet::new();
+    fonts.add_bytes(lesson::FONT_ID, bytes);
+    Ok(fonts)
+}
+
 fn run_job(args: &[String]) -> Result<bool, Box<dyn Error>> {
     use saiakera::jobs::{self, JobGrant, JobIntention, RenderInput};
     const USAGE: &str = "Usage: job submit DIR --backend=NAME --base-revision=R --idempotency-key=K --frame=N --count=N --fps=N --end-cm=N --quota=AMOUNT:UNIT --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--run] | job run DIR JOB [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | job status DIR JOB [--client=ID] [--cap=AMOUNT:UNIT] | job cancel DIR JOB --reason=CODE [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] (legacy: trabajo; suboperations enviar|submit, ejecutar|run, estado|status, cancelar|cancel). Try saiakera help";
@@ -4389,6 +4622,9 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 return Err("Incorrect command or argument count. Try saiakera help".into());
             }
         }
+    }
+    if command == "lesson" {
+        return run_lesson(&args);
     }
     if matches!(command, "modulos" | "modules") {
         let opts = modules::parse(&args[1..])?;
@@ -5886,6 +6122,15 @@ fn main() -> std::process::ExitCode {
             // SAI-192: finish errors carry the same structured shape.
             if let Some(f) = e.downcast_ref::<saiakera::finish::FinishError>() {
                 eprintln!("{}", json!(f));
+                return std::process::ExitCode::FAILURE;
+            }
+            // SAI-189: lesson and encode errors carry the same shape.
+            if let Some(l) = e.downcast_ref::<lesson::LessonError>() {
+                eprintln!("{}", json!(l));
+                return std::process::ExitCode::FAILURE;
+            }
+            if let Some(enc) = e.downcast_ref::<saiakera::headless_encode::EncodeError>() {
+                eprintln!("{}", json!(enc));
                 return std::process::ExitCode::FAILURE;
             }
             let value = match e.downcast_ref::<diagnose::DiagnoseError>() {

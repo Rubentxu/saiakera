@@ -78,6 +78,7 @@ export interface Limits {
   finish_max_samples: number;
   recipe_drawing_holds_compact_max_bytes: number;
   recipe_parallax_compact_max_bytes: number;
+  recipe_lesson_compact_max_bytes: number;
   recipe_detail_max_bytes: number;
   recipe_review_compact_max_bytes: number;
   recipe_text_fallback_max_bytes: number;

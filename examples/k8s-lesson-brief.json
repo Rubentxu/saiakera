@@ -1,0 +1,24 @@
+{
+  "client_label": "client",
+  "service_label": "Service · web-svc",
+  "pods": [
+    { "label": "pod-1", "eligible": true },
+    { "label": "pod-2", "eligible": true },
+    { "label": "pod-3", "eligible": true }
+  ],
+  "chosen_pod": 1,
+  "code_lines": [
+    "apiVersion: v1",
+    "kind: Service",
+    "metadata:",
+    "  name: web-svc",
+    "spec:",
+    "  selector:",
+    "    app: web",
+    "  ports:"
+  ],
+  "highlight_line": 6,
+  "width_px": 1280,
+  "height_px": 720,
+  "node_offsets": []
+}

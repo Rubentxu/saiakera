@@ -596,7 +596,8 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
             "orrery-animatic",
             "parallax-landscape",
             "orrery-comic-pages",
-            "finish-visibility"
+            "finish-visibility",
+            "k8s-service-lesson"
         ])
     );
     assert!(
@@ -654,7 +655,8 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
             "orrery-animatic",
             "parallax-landscape",
             "orrery-comic-pages",
-            "finish-visibility"
+            "finish-visibility",
+            "k8s-service-lesson"
         ]
     );
 
