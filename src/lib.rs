@@ -114,6 +114,16 @@
 //!   per-panel materialization cached by identity keys,
 //!   caption edits that invalidate only their panel and the
 //!   page, and an offline sheet that approves no take.
+//! - [`comic`] (SAI-188): two-page comic layout over the
+//!   storyboard panels — typed page recipe reusing the
+//!   board's stable panel/subject/still identities, crop
+//!   transforms, gutters, explicit reading order and an
+//!   ordered transcript; dialogue tails anchored to the
+//!   declared speaker in page coordinates with glyph, bleed
+//!   and protected-face checks (bounded alternatives or a
+//!   located overflow, text intact), single-balloon edits
+//!   reflowing only their page at zero new renders, and an
+//!   ink/halftone treatment that certifies no source fact.
 //! - [`creative_proposal`] (SAI-063): reversible,
 //!   revision-bound proposals over one declared document —
 //!   scoped diff preview (read-only) and acceptance behind the
@@ -259,6 +269,7 @@ pub mod cinematic_catalog;
 pub mod cinematic_composition;
 pub mod cinematic_context;
 pub mod cinematic_project;
+pub mod comic;
 pub mod compare;
 pub mod concept_sheet;
 pub mod creative_proposal;

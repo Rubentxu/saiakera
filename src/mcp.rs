@@ -1129,6 +1129,36 @@ struct AnimaticRecipeArgs {
     expected_revision: Option<String>,
 }
 
+/// Typed arguments of `orrery-comic-pages` (SAI-188):
+/// exactly one plan source and the page limit. The recipe
+/// publishes the bounded two-page layout only; exporting
+/// the HTML pages is the local CLI/SDK surface, never this
+/// transport (stated as `export: not_attached_local_only`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComicRecipeArgs {
+    /// Reference intent over the descriptor defaults.
+    intent: Option<RecipeIntent>,
+    /// Installed orrery plan wire, as data.
+    orrery_plan: Option<crate::compare::OrreryPlanWire>,
+    /// Maximum events per board page; default 8.
+    limit: Option<u32>,
+    /// Revision the caller expects the plan to bind to.
+    expected_revision: Option<String>,
+    /// Declared speakers by stable event id.
+    #[serde(default)]
+    speakers: std::collections::BTreeMap<String, crate::comic::SpeakerDecl>,
+    /// Declared dialogue by stable event id.
+    #[serde(default)]
+    dialogue: std::collections::BTreeMap<String, String>,
+    /// Local ink treatment switch (decorative only).
+    #[serde(default)]
+    ink: bool,
+    /// Local halftone decoration switch (decorative only).
+    #[serde(default)]
+    halftone: bool,
+}
+
 /// Typed arguments of `orrery-inspect` (SAI-156): one
 /// opaque reference minted by a compare pick or a review
 /// still in this session.
@@ -2728,6 +2758,9 @@ impl Config {
             "orrery-animatic" => {
                 self.recipe_animatic(recipe.id, &args.arguments, ctx, request_bytes)
             }
+            "orrery-comic-pages" => {
+                self.recipe_comic_pages(recipe.id, &args.arguments, ctx, request_bytes)
+            }
             _ => recipe_error(
                 recipe.id,
                 crate::discovery::UNKNOWN_RECIPE,
@@ -3077,6 +3110,179 @@ impl Config {
             "images_encoded": 0,
             "scene_renders": 0,
             "rasterizations": rasterizations,
+        });
+        recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
+    }
+
+    /// `orrery-comic-pages` (SAI-188): builds the board
+    /// over the installed orrery plan and publishes the
+    /// bounded two-page layout, compact. It encodes
+    /// nothing and writes nothing — no exported page
+    /// travels over MCP; export is the local `comic`
+    /// CLI/SDK surface, and this absence is stated in the
+    /// result (`export: not_attached_local_only`), never
+    /// counted as live transport integration. Comic
+    /// refusals keep their stable codes as domain results
+    /// and name page/panel by opaque reference.
+    fn recipe_comic_pages(
+        &self,
+        recipe_id: &str,
+        arguments: &Value,
+        ctx: &OperationContext,
+        request_bytes: usize,
+    ) -> ToolOutcome {
+        let args: ComicRecipeArgs = match parse_recipe_args(recipe_id, arguments, request_bytes) {
+            Ok(args) => args,
+            Err(outcome) => return outcome,
+        };
+        let plan = match recipe_plan(recipe_id, args.intent, args.orrery_plan, request_bytes) {
+            Ok(plan) => plan,
+            Err(outcome) => return outcome,
+        };
+        let request = crate::storyboard::StoryboardRequest {
+            document: plan.document.clone(),
+            subject: plan.subject.clone(),
+            seed: plan.seed,
+            limit: args.limit.unwrap_or(crate::storyboard::MAX_BOARD_PANELS),
+            look: "neutral".to_string(),
+            cursor: None,
+            dialogue: std::collections::BTreeMap::new(),
+            expected_revision: args.expected_revision.clone(),
+        };
+        let mut board = crate::storyboard::StoryboardSession::new();
+        if let Err(error) = board.build_manifest(&request, ctx) {
+            return recipe_error(
+                recipe_id,
+                error.code,
+                error.message,
+                error
+                    .next_action
+                    .unwrap_or_else(|| RECIPE_NEXT_ACTION.to_string()),
+                request_bytes,
+            );
+        }
+        let view = match board.view() {
+            Ok(view) => view,
+            Err(error) => {
+                return recipe_error(
+                    recipe_id,
+                    error.code,
+                    error.message,
+                    RECIPE_NEXT_ACTION,
+                    request_bytes,
+                );
+            }
+        };
+        let comic_request = crate::comic::ComicRequest {
+            expected_source_revision: args.expected_revision,
+            speakers: args.speakers,
+            dialogue: args.dialogue,
+            external_refs: std::collections::BTreeMap::new(),
+            ink: args.ink,
+            halftone: args.halftone,
+        };
+        let layout = match crate::comic::layout_comic_pages(&view, &comic_request) {
+            Ok(layout) => layout,
+            Err(error) => {
+                let mut message = error.message.clone();
+                if let (Some(page), Some(panel)) = (&error.page_ref, &error.panel_ref) {
+                    message = format!("{message} (page {page}, panel {panel})");
+                }
+                return recipe_error(
+                    recipe_id,
+                    error.code,
+                    message,
+                    error
+                        .next_action
+                        .unwrap_or_else(|| RECIPE_NEXT_ACTION.to_string()),
+                    request_bytes,
+                );
+            }
+        };
+        let compact = json!({
+            "schema": layout.schema,
+            "source_revision": layout.source_revision,
+            "comic_revision": layout.comic_revision,
+            "edit_count": layout.edit_count,
+            "approves_take": layout.approves_take,
+            "certifies_source_shot": layout.certifies_source_shot,
+            "ink_applied": layout.ink_applied,
+            "halftone_applied": layout.halftone_applied,
+            "measurer": layout.measurer,
+            "reading_order": layout.reading_order,
+            "pages": layout.pages.iter().map(|page| json!({
+                "page": page.page,
+                "page_ref": page.page_ref,
+                "preset": page.preset,
+                "trim_pt": [page.trim_w_pt, page.trim_h_pt],
+                "bleed_pt": page.bleed_pt,
+                "safe_rect": page.safe_rect,
+                "gutters": page.gutters,
+                "panels": page.panels.iter().map(|panel| json!({
+                    "reading_order": panel.reading_order,
+                    "panel": panel.panel_index,
+                    "event_id": panel.event_id,
+                    "shot": panel.shot,
+                    "subject": panel.subject,
+                    "montage": panel.montage,
+                    "panel_ref": panel.panel_ref,
+                    "dest": panel.dest,
+                    "crop_scale": [panel.crop.scale_x, panel.crop.scale_y],
+                    "crop_translate": [panel.crop.translate_x, panel.crop.translate_y],
+                })).collect::<Vec<_>>(),
+                "balloons": page.balloons.iter().map(|balloon| json!({
+                    "panel": balloon.panel_index,
+                    "event_id": balloon.event_id,
+                    "speaker": balloon.speaker,
+                    "status": balloon.status,
+                    "rect": balloon.rect,
+                    "glyph_bounds": balloon.glyph_bounds,
+                    "tail": balloon.tail,
+                    "alternatives": balloon.alternatives.iter().map(|alt| json!({
+                        "collides_face": alt.collides_face,
+                        "exceeds_safe_area": alt.exceeds_safe_area,
+                        "exceeds_trim": alt.exceeds_trim,
+                        "collides_balloon": alt.collides_balloon,
+                        "accepted": alt.accepted,
+                    })).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "transcript": layout.transcript.iter().map(|entry| json!({
+                "reading_order": entry.reading_order,
+                "event_id": entry.event_id,
+                "speaker": entry.speaker,
+                "text": entry.text,
+            })).collect::<Vec<_>>(),
+            "counters": layout.counters,
+            "export": "not_attached_local_only",
+        });
+        let compact_bytes = serde_json::to_string(&compact).map_or(usize::MAX, |s| s.len());
+        if compact_bytes > crate::discovery::RECIPE_REVIEW_COMPACT_MAX_BYTES {
+            return recipe_error(
+                recipe_id,
+                crate::discovery::RESULT_TOO_LARGE,
+                format!(
+                    "the compact comic layout is {compact_bytes} bytes over the {}-byte cap",
+                    crate::discovery::RECIPE_REVIEW_COMPACT_MAX_BYTES
+                ),
+                "lower the limit and retry; the full layout stays on the local comic surface",
+                request_bytes,
+            );
+        }
+        let internal = json!({
+            "calls": 1,
+            "samples": 0,
+            "preparations": 1,
+            "worlds_resolved": view.panels.len(),
+            "projections": 0,
+            "encodings": 0,
+            "encoded_bytes": 0,
+            "bytes_attached": 0,
+            "images_encoded": 0,
+            "scene_renders": 0,
+            "pose_renders": layout.counters.pose_renders,
+            "still_renders": layout.counters.still_renders,
+            "rasterizations": view.rasterizations,
         });
         recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
     }
@@ -5701,6 +5907,63 @@ mod tests {
         }));
         assert!(bad.is_error);
         assert_eq!(bad.structured["error"]["code"], "invalid_animatic");
+    }
+
+    /// SAI-188: the `orrery-comic-pages` recipe publishes
+    /// the bounded two-page layout (8 panels, explicit
+    /// reading order, ordered transcript) with zero encodes
+    /// and the export explicitly not attached over this
+    /// transport; a dialogue line without a declared
+    /// speaker refuses as a typed domain result.
+    #[test]
+    fn receta_comic_paginas_y_rechazo_tipado() {
+        let config = test_config(temp_store("recipe-comic"));
+        let ctx = OperationContext::with_default_budget();
+        let call = |arguments: Value| {
+            config
+                .run_recipe(&arguments, &ctx)
+                .expect("recipe door answers as a result")
+        };
+        let ok = call(json!({
+            "recipe_id": "orrery-comic-pages",
+            "arguments": {"intent": {"scene": "orrery", "seed": "7"}},
+        }));
+        assert!(
+            !ok.is_error,
+            "comic layout succeeds: {}",
+            ok.text_override.unwrap_or_default()
+        );
+        let result = &ok.structured["result"];
+        assert_eq!(result["schema"], "saiakera.comic.v1");
+        assert_eq!(result["export"], "not_attached_local_only");
+        assert_eq!(result["certifies_source_shot"], false);
+        assert_eq!(result["approves_take"], false);
+        assert_eq!(result["reading_order"], json!([0, 1, 2, 3, 4, 5, 6, 7]));
+        let pages = result["pages"].as_array().expect("pages travel");
+        assert_eq!(pages.len(), 2, "two pages");
+        for page in pages {
+            assert_eq!(page["panels"].as_array().expect("panels").len(), 4);
+            assert_eq!(page["gutters"].as_array().expect("gutters").len(), 2);
+        }
+        let transcript = result["transcript"].as_array().expect("transcript");
+        assert_eq!(transcript.len(), 8);
+        for (index, entry) in transcript.iter().enumerate() {
+            assert_eq!(entry["reading_order"], index + 1);
+        }
+        assert_eq!(ok.structured["internal"]["encodings"], 0);
+        assert_eq!(ok.structured["internal"]["pose_renders"], 0);
+        assert_eq!(ok.structured["internal"]["still_renders"], 0);
+
+        // Dialogue without a declared speaker refuses typed.
+        let bad = call(json!({
+            "recipe_id": "orrery-comic-pages",
+            "arguments": {
+                "intent": {"scene": "orrery", "seed": "7"},
+                "dialogue": {"uno:occlusion-peak": "Espera, ¿qué es eso?"},
+            },
+        }));
+        assert!(bad.is_error);
+        assert_eq!(bad.structured["error"]["code"], "unknown_speaker");
     }
 
     /// SAI-191 AC1/AC2: the brief evade-and-fall invocation

@@ -595,6 +595,7 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
             "hold-drawings",
             "orrery-animatic",
             "parallax-landscape"
+            "orrery-comic-pages"
         ])
     );
     assert!(
@@ -651,6 +652,7 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
             "hold-drawings",
             "orrery-animatic",
             "parallax-landscape"
+            "orrery-comic-pages"
         ]
     );
 

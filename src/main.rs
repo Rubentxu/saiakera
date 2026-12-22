@@ -3610,7 +3610,7 @@ fn print_capabilities_plain() {
     }
 }
 
-const HELP_TEXT: &str = r#"saiakera version [--json] | --version | capabilities [--json] [--topic QUERY] [--describe NAME] [--route BRIEF] | doctor [--json] | init --template puerto [DIR] | demo [DIR] | cinematic --academy DIR | cinematic PROJECT COMPOSITION OUTPUT | cinematic --context PROJECT COMPOSITION | cinematic --impact PROJECT COMPOSITION TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N] | cinematic --catalog-folder DIR COMPOSITION OUTPUT | cinematic --continuity TIMELINE | cinematic --propose BEFORE AFTER INTENT | cinematic --preview-proposal CURRENT PROPOSAL | cinematic --reverse-proposal PROPOSAL | schema | mcp --root DIR [--scene REL] [--film REL] [--catalog REL [--composition REL]] [--timeline REL] [--store DIR] (only with --features mcp; local MCP surface over stdio with reviewed shot recipes via saiakera_run_recipe) | inspect SCENE [--cache[=DIR]] | plan SCENE [--cache[=DIR]] | check SCENE PATCH [--cache[=DIR]] | diagnose SCENE [PATCH] [F] | compare REQUEST.json | compare - | review REQUEST.json | review - | storyboard REQUEST.json [OUTPUT.html] | storyboard - [OUTPUT.html] | animatic REQUEST.json [OUTPUT.mp4] | animatic - [OUTPUT.mp4] | still SCENE F [PATCH] | rgb SCENE [PATCH] | lab SCENE REPORT.html | lab --compare BEFORE.json AFTER.json REPORT.html | lab --director FILM REPORT.html | lab --director --compare BEFORE.json AFTER.json REPORT.html | film SCENE | frame SCENE F | clock-range FILM START END | repair FILM SHOT ENDS | check-film FILM PATCH SHOT ENDS | accept FILM PATCH SHOT ENDS [--store[=DIR]] | takes FILM [--store[=DIR]] | open-take FILM TAKE [--store[=DIR]] | select FILM TAKE|--original [--store[=DIR]] | guide SCENE DEST.mp4 [PATCH] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | sound FILM DEST.wav [--marks=PATH|--marcas=RUTA] (legacy: sonido) | modules SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view=neutral|blue-night|--vista=neutra|noche-azul] [--fog=0..1|--niebla=0..1] [--amber=R,G,B|--ambar=R,G,B] [--seed=N|--semilla=N] [--instant=S|--instante=S] [--simple-water|--agua-simple] [--legibility|--legibilidad] [--frame=N|--fotograma=N] [--rehearsal DEST.mp4|--ensayo DESTINO.mp4] (legacy: modulos) | note FILM NOTE [--recorded=R] [--budget=N] | glb SUBJECT.json [--view=detailed|simplified|--vista=detallada|simplificada] [--at=SECONDS [--clip=N]] | blind build REHEARSAL.json DEST [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind rest REHEARSAL.json CUSTODY.mp4 [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind response PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic|--procedencia-kind=humano|sintetico] [--provenance-desc=TEXT|--procedencia-desc=TEXTO] | blind deliver PACKAGE CUSTODY.mp4 | blind compare PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic] [--provenance-desc=TEXT] | blind --validate PACKAGE (legacy: ciego; suboperations resto|rest, respuesta|response, entregar|deliver) | style preview REHEARSAL DECLARATION REPORT.html [--cut=N|--corte=N] | style attach REHEARSAL DECLARATION MANIFEST.json [--cut=N|--corte=N] | style compare BEFORE.json AFTER.json (legacy: estilo) | request CATALOG.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] (legacy: peticion) | received import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] | received compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE|--anotacion=FICHERO] [--guide-manifest=PATH] | received classify RECORD_DIR GUIDE.mp4 --class=CLASS|--clase=CLASE [--text=TEXT|--texto=TEXTO] [--guide-manifest=PATH] | received reject RECORD_DIR GUIDE.mp4 [--reason=TEXT|--motivo=TEXTO] [--guide-manifest=PATH] | received viewer RECORD_DIR GUIDE.mp4 REPORT.html [--guide-manifest=PATH] | received previous RECORD_DIR (legacy: recibida; suboperations importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous) | assembly build DECLARATION.json MANIFEST.json | assembly substitute MANIFEST.json SHOT SOURCE NEW.json [--kind=local|guide|received|--kind=local|guia|recibida [--identity=ID]] [--normalize=resample_rate,scale_crop_geometry,adjust_duration|--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=WHO --reason=TEXT|--motivo=TEXTO] | assembly revert MANIFEST.json NEW.json | assembly junctions MANIFEST.json EXPORTED.mp4 SHOT | assembly export MANIFEST.json DEST.mp4 (legacy: montaje; suboperations sustituir|substitute, revertir|revert, uniones|junctions, exportar|export) | budget OFFER.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | budget --simulated REQUEST.json|--simulada REQUEST.json [--date=YYYY-MM-DD] (legacy: presupuesto) | authorization open DIR --limit=AMOUNT:UNIT|--tope=CANT:UNIDAD | authorization authorize DIR INTENTION.json | authorization send DIR OPERATION [--provider=ok|timeout|rejected|--proveedor=ok|timeout|rechazo] | authorization reconcile DIR OPERATION [--result=confirmed|rejected|--resultado=confirmada|rechazada] [--response=ID|--respuesta=ID] | authorization cancel DIR OPERATION --reason=CODE|--motivo=CODIGO | authorization state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID|--cliente=ID] (legacy: autorizacion; suboperations abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state) | processing execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4|--resultado=RESULTADO.mp4 [--provider=ok|timeout|rejected|pending[:N]|--proveedor=ok|timeout|rechazo|pendiente[:N]] [--reconcile|--conciliar] [--limit=AMOUNT:UNIT|--tope=CANT:UNIDAD] [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | processing state PROCESSING_DIR (legacy: tramite; suboperations ejecutar|execute, estado|state) | environment compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] | environment export REPORT.json DEST.mp4 (legacy: entorno; suboperations componer|compose, exportar|export) | job submit DIR --backend=NAME --base-revision=R --idempotency-key=K --frame=N --count=N --fps=N --end-cm=N --quota=AMOUNT:UNIT --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--run] | job run DIR JOB [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | job status DIR JOB [--client=ID] [--cap=AMOUNT:UNIT] | job cancel DIR JOB --reason=CODE [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] (legacy: trabajo; suboperations enviar|submit, ejecutar|run, estado|status, cancelar|cancel)
+const HELP_TEXT: &str = r#"saiakera version [--json] | --version | capabilities [--json] [--topic QUERY] [--describe NAME] [--route BRIEF] | doctor [--json] | init --template puerto [DIR] | demo [DIR] | cinematic --academy DIR | cinematic PROJECT COMPOSITION OUTPUT | cinematic --context PROJECT COMPOSITION | cinematic --impact PROJECT COMPOSITION TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N] | cinematic --catalog-folder DIR COMPOSITION OUTPUT | cinematic --continuity TIMELINE | cinematic --propose BEFORE AFTER INTENT | cinematic --preview-proposal CURRENT PROPOSAL | cinematic --reverse-proposal PROPOSAL | schema | mcp --root DIR [--scene REL] [--film REL] [--catalog REL [--composition REL]] [--timeline REL] [--store DIR] (only with --features mcp; local MCP surface over stdio with reviewed shot recipes via saiakera_run_recipe) | inspect SCENE [--cache[=DIR]] | plan SCENE [--cache[=DIR]] | check SCENE PATCH [--cache[=DIR]] | diagnose SCENE [PATCH] [F] | compare REQUEST.json | compare - | review REQUEST.json | review - | storyboard REQUEST.json [OUTPUT.html] | storyboard - [OUTPUT.html] | animatic REQUEST.json [OUTPUT.mp4] | animatic - [OUTPUT.mp4] | comic REQUEST.json [OUTPUT.html] | comic - [OUTPUT.html] | still SCENE F [PATCH] | rgb SCENE [PATCH] | lab SCENE REPORT.html | lab --compare BEFORE.json AFTER.json REPORT.html | lab --director FILM REPORT.html | lab --director --compare BEFORE.json AFTER.json REPORT.html | film SCENE | frame SCENE F | clock-range FILM START END | repair FILM SHOT ENDS | check-film FILM PATCH SHOT ENDS | accept FILM PATCH SHOT ENDS [--store[=DIR]] | takes FILM [--store[=DIR]] | open-take FILM TAKE [--store[=DIR]] | select FILM TAKE|--original [--store[=DIR]] | guide SCENE DEST.mp4 [PATCH] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | sound FILM DEST.wav [--marks=PATH|--marcas=RUTA] (legacy: sonido) | modules SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view=neutral|blue-night|--vista=neutra|noche-azul] [--fog=0..1|--niebla=0..1] [--amber=R,G,B|--ambar=R,G,B] [--seed=N|--semilla=N] [--instant=S|--instante=S] [--simple-water|--agua-simple] [--legibility|--legibilidad] [--frame=N|--fotograma=N] [--rehearsal DEST.mp4|--ensayo DESTINO.mp4] (legacy: modulos) | note FILM NOTE [--recorded=R] [--budget=N] | glb SUBJECT.json [--view=detailed|simplified|--vista=detallada|simplificada] [--at=SECONDS [--clip=N]] | blind build REHEARSAL.json DEST [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind rest REHEARSAL.json CUSTODY.mp4 [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind response PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic|--procedencia-kind=humano|sintetico] [--provenance-desc=TEXT|--procedencia-desc=TEXTO] | blind deliver PACKAGE CUSTODY.mp4 | blind compare PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic] [--provenance-desc=TEXT] | blind --validate PACKAGE (legacy: ciego; suboperations resto|rest, respuesta|response, entregar|deliver) | style preview REHEARSAL DECLARATION REPORT.html [--cut=N|--corte=N] | style attach REHEARSAL DECLARATION MANIFEST.json [--cut=N|--corte=N] | style compare BEFORE.json AFTER.json (legacy: estilo) | request CATALOG.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] (legacy: peticion) | received import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] | received compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE|--anotacion=FICHERO] [--guide-manifest=PATH] | received classify RECORD_DIR GUIDE.mp4 --class=CLASS|--clase=CLASE [--text=TEXT|--texto=TEXTO] [--guide-manifest=PATH] | received reject RECORD_DIR GUIDE.mp4 [--reason=TEXT|--motivo=TEXTO] [--guide-manifest=PATH] | received viewer RECORD_DIR GUIDE.mp4 REPORT.html [--guide-manifest=PATH] | received previous RECORD_DIR (legacy: recibida; suboperations importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous) | assembly build DECLARATION.json MANIFEST.json | assembly substitute MANIFEST.json SHOT SOURCE NEW.json [--kind=local|guide|received|--kind=local|guia|recibida [--identity=ID]] [--normalize=resample_rate,scale_crop_geometry,adjust_duration|--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=WHO --reason=TEXT|--motivo=TEXTO] | assembly revert MANIFEST.json NEW.json | assembly junctions MANIFEST.json EXPORTED.mp4 SHOT | assembly export MANIFEST.json DEST.mp4 (legacy: montaje; suboperations sustituir|substitute, revertir|revert, uniones|junctions, exportar|export) | budget OFFER.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | budget --simulated REQUEST.json|--simulada REQUEST.json [--date=YYYY-MM-DD] (legacy: presupuesto) | authorization open DIR --limit=AMOUNT:UNIT|--tope=CANT:UNIDAD | authorization authorize DIR INTENTION.json | authorization send DIR OPERATION [--provider=ok|timeout|rejected|--proveedor=ok|timeout|rechazo] | authorization reconcile DIR OPERATION [--result=confirmed|rejected|--resultado=confirmada|rechazada] [--response=ID|--respuesta=ID] | authorization cancel DIR OPERATION --reason=CODE|--motivo=CODIGO | authorization state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID|--cliente=ID] (legacy: autorizacion; suboperations abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state) | processing execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4|--resultado=RESULTADO.mp4 [--provider=ok|timeout|rejected|pending[:N]|--proveedor=ok|timeout|rechazo|pendiente[:N]] [--reconcile|--conciliar] [--limit=AMOUNT:UNIT|--tope=CANT:UNIDAD] [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | processing state PROCESSING_DIR (legacy: tramite; suboperations ejecutar|execute, estado|state) | environment compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] | environment export REPORT.json DEST.mp4 (legacy: entorno; suboperations componer|compose, exportar|export) | job submit DIR --backend=NAME --base-revision=R --idempotency-key=K --frame=N --count=N --fps=N --end-cm=N --quota=AMOUNT:UNIT --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--run] | job run DIR JOB [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | job status DIR JOB [--client=ID] [--cap=AMOUNT:UNIT] | job cancel DIR JOB --reason=CODE [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] (legacy: trabajo; suboperations enviar|submit, ejecutar|run, estado|status, cancelar|cancel)
 clock-range FILM START END reads the clock of the montage range [START, END) of a Film document in one call and publishes saiakera.film.clock-range.v1 (0 success; 1 incorrect usage or invalid range —with its stable code in the error JSON—): ordered rows with montage, shot, local and world indices plus the declared pauses intersecting the range, under the film's revision. It only locates frames on the film clock: no view is built, measured or drawn, so no raster or encoder runs. The range must be non-empty, ordered, inside the assembly and span at most 256 frames (published as clock_range_max_frames in capabilities); repeated sampled frames under a nonzero rate are not pauses — only a declared zero-rate segment is. Its MCP mirror saiakera_read_clock_range resolves the effectively selected take (original or ruling take) once and requires that effective revision as base_revision; the legacy frame command and the read_frame image tool are unchanged.
 --cache enables the local measure cache in inspect, plan and check; with no value it uses .saiakera-cache in the current directory, and with no option there is no cache. diagnose and film do not admit it in this increment.
 --store fixes the local take store of accept, takes, open-take and select; with no value it uses .saiakera-takes in the current directory. accept makes an already check-film-verified proposal durable (0 if saved or already saved, 1 if rejected without touching the store); the original document is never written. open-take returns 0 only if the saved check reproduces, and 2 if it no longer does.
@@ -4585,6 +4585,116 @@ fn run() -> Result<bool, Box<dyn Error>> {
             .map_err(|e| format!("cannot create {}: {e}", args[2]))?;
         file.write_all(&movie)?;
         println!("{}", serde_json::to_string(&report)?);
+        return Ok(true);
+    }
+    if command == "comic" {
+        // SAI-188: lay out two comic pages over one
+        // storyboard. Without an output argument the
+        // bounded layout (zero encodes, zero draws) is one
+        // JSON line. With OUTPUT.html the operation must
+        // name the export: panels materialize through
+        // their review references and the self-contained
+        // pages are written to the new destination
+        // (existing files protected); the summary JSON
+        // line reports revisions and draw counters. Typed
+        // refusals keep their stable codes (exit 1).
+        if args.len() != 2 && args.len() != 3 {
+            return Err("Usage: comic REQUEST.json [OUTPUT.html] | comic - [OUTPUT.html]".into());
+        }
+        let wire: saiakera::comic::ComicWireRequest = if args[1] == "-" {
+            use std::io::Read as _;
+            let mut bytes = Vec::new();
+            std::io::stdin()
+                .take(MAX_INPUT_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX_INPUT_BYTES {
+                return Err(Box::new(InputError::with_path(
+                    INPUT_TOO_LARGE,
+                    "the comic request exceeds the input cap".to_string(),
+                    "-",
+                )));
+            }
+            serde_json::from_slice(&bytes).map_err(|e| {
+                InputError::with_path(
+                    INVALID_INPUT,
+                    format!("comic request does not match the contract: {e}"),
+                    "-",
+                )
+            })?
+        } else {
+            read_json(Path::new(&args[1]))?
+        };
+        let (request, comic_request, operation, balloon_edits, undo_last) = wire.into_native()?;
+        let wants_export = args.len() == 3;
+        if wants_export && operation != saiakera::comic::OP_EXPORT {
+            return Err(Box::new(saiakera::comic::ComicError {
+                code: saiakera::comic::INVALID_OPERATION,
+                message: "an OUTPUT.html argument requires operation \"export\"".to_string(),
+                page_ref: None,
+                panel_ref: None,
+                next_action: Some(
+                    "name operation \"export\" alongside the output path, or omit the path for the layout"
+                        .to_string(),
+                ),
+            }));
+        }
+        if !wants_export && operation == saiakera::comic::OP_EXPORT {
+            return Err(Box::new(saiakera::comic::ComicError {
+                code: saiakera::comic::INVALID_OPERATION,
+                message: "operation \"export\" requires an OUTPUT.html argument".to_string(),
+                page_ref: None,
+                panel_ref: None,
+                next_action: Some(
+                    "name the output page path, or omit operation for the layout".to_string(),
+                ),
+            }));
+        }
+        let ctx = operation_ctx();
+        let mut board = saiakera::storyboard::StoryboardSession::new();
+        board.build_manifest(&request, &ctx)?;
+        let view = board.view()?;
+        let mut session = saiakera::comic::ComicSession::new();
+        session.build(&view, &comic_request)?;
+        saiakera::comic::apply_balloon_edits(&mut session, &balloon_edits, undo_last)?;
+        let layout = session.layout()?.clone();
+        if wants_export {
+            let mut stills: std::collections::BTreeMap<usize, Vec<u8>> =
+                std::collections::BTreeMap::new();
+            for panel in &layout.reading_order {
+                board.materialize(*panel, &ctx)?;
+                stills.insert(*panel, board.encoded_still_bytes(*panel)?.to_vec());
+            }
+            let html = saiakera::comic::export_pages_html(&layout, &stills, 1.0);
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&args[2])
+                .map_err(|e| format!("cannot create {}: {e}", args[2]))?;
+            file.write_all(html.as_bytes())?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "schema": layout.schema,
+                    "source_revision": layout.source_revision,
+                    "comic_revision": layout.comic_revision,
+                    "edit_count": layout.edit_count,
+                    "pages": layout.pages.len(),
+                    "panels": layout.counters.panels_placed,
+                    "balloons_placed": layout.counters.balloons_placed,
+                    "balloons_overflow": layout.counters.balloons_overflow,
+                    "transcript_entries": layout.transcript.len(),
+                    "pose_renders": layout.counters.pose_renders,
+                    "still_renders": layout.counters.still_renders,
+                    "rasterizations": board.rasterizations(),
+                    "approves_take": layout.approves_take,
+                    "certifies_source_shot": layout.certifies_source_shot,
+                    "output": args[2],
+                })
+            );
+            return Ok(true);
+        }
+        println!("{}", serde_json::to_string(&layout)?);
         return Ok(true);
     }
     if command == "package" {
