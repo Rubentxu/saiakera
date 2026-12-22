@@ -32,6 +32,7 @@ export * from "./orrery.js";
 export * from "./evade-fall.js";
 export * from "./finish.js";
 export * from "./inspect.js";
+export * from "./codemode.js";
 export * from "./brands.js";
 export * from "./client.js";
 export * from "./discovery-types.js";

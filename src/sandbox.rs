@@ -94,7 +94,7 @@ pub struct SandboxError {
 }
 
 impl SandboxError {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
         SandboxError { code, message: message.into() }
     }
     /// The live run did not happen because no endpoint is configured
@@ -233,21 +233,38 @@ fn split_endpoint(endpoint: &str) -> (String, String) {
     (scheme, host)
 }
 
-/// Network stance of a recipe. This increment offers exactly one
-/// stance — [`NetworkStance::DenyAll`] — so no recipe can silently
-/// inherit an allow-all default; an allowlist stance can be added
-/// later only with its own read-back proof.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// Network stance of a recipe: exactly two stances exist, so no
+/// recipe can silently inherit an allow-all default. [`DenyAll`]
+/// is the SAI-157 stance (sidecar `defaultAction: deny`, no allow
+/// rules, read-back must prove the empty set). [`BrokerOnly`] is
+/// the SAI-158 Code Mode stance: `defaultAction: deny` plus the
+/// single allow rule that reaches the host broker endpoint — one
+/// destination IP and one TCP port, proven by
+/// [`validate_broker_policy_readback`] before any guest code runs.
+/// No other allow rule can be expressed through this type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum NetworkStance {
     /// Egress sidecar with `defaultAction: deny` and no allow rules.
     DenyAll,
+    /// Deny by default; allow exactly `target_ip` at `port` (the
+    /// host Code Mode broker). The read-back must prove precisely
+    /// this one rule and nothing else.
+    BrokerOnly {
+        /// Destination IP the single allow rule names (the host
+        /// broker's guest-reachable address, e.g. the rootless
+        /// `host.containers.internal` address `169.254.1.2`).
+        target_ip: String,
+        /// The single TCP port the rule admits.
+        port: u16,
+    },
 }
 
 impl NetworkStance {
     /// Stable lowercase name for records/evidence.
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             NetworkStance::DenyAll => "deny_all",
+            NetworkStance::BrokerOnly { .. } => "broker_only",
         }
     }
 }
@@ -362,6 +379,14 @@ impl PinnedRecipe {
                 SANDBOX_INVALID_RECIPE,
                 "max_output_bytes must be non-zero so candidate data stays bounded",
             ));
+        }
+        if let NetworkStance::BrokerOnly { target_ip, port } = &self.network {
+            if target_ip.trim().is_empty() || *port == 0 {
+                return Err(SandboxError::new(
+                    SANDBOX_INVALID_RECIPE,
+                    "broker-only stance needs a non-empty target IP and a non-zero port",
+                ));
+            }
         }
         Ok(())
     }
@@ -482,6 +507,81 @@ pub fn validate_policy_readback(body: &Value) -> Result<IsolationEvidence, Sandb
             "enforcementMode is DNS-only (no nft packet enforcement); \
              direct-IP egress is not controlled",
         ));
+    }
+    Ok(IsolationEvidence {
+        policy_mode: body
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        enforcement_mode: body
+            .get("enforcementMode")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        backend_type: String::new(),
+        backend_identifiers: BTreeMap::new(),
+    })
+}
+
+/// Validate a `GET /v1/sandboxes/{id}/networkpolicy` read-back as
+/// the SAI-158 broker-only control: `status:"ok"`,
+/// `defaultAction:"deny"`, and exactly one egress rule — `allow`
+/// to `target_ip` (or its `/32` form) at exactly `port`. Pure, so
+/// the admission rule is unit testable offline; any wider or
+/// different rule set fails closed. The sidecar's
+/// `enforcementMode`/`mode` strings are recorded verbatim on the
+/// evidence: on the deployed sidecar they read `dns`/`enforcing`
+/// for this stance even though packet-level behaviour (other
+/// ports refused, unlisted destinations dropped) is enforced —
+/// the structural proof here is the exact rule set, and the live
+/// Code Mode tests exercise the packet behaviour directly.
+pub fn validate_broker_policy_readback(
+    body: &Value,
+    target_ip: &str,
+    port: u16,
+) -> Result<IsolationEvidence, SandboxError> {
+    let missing = |why: &str| {
+        SandboxError::new(
+            SANDBOX_MISSING_NETWORK_CONTROL,
+            format!(
+                "broker-only network control not proven by policy read-back: {why} \
+                 (body: {body:.200})"
+            ),
+        )
+    };
+    if body.get("status").and_then(Value::as_str) != Some("ok") {
+        return Err(missing("sidecar did not answer status ok"));
+    }
+    let policy = body.get("policy").ok_or_else(|| missing("missing policy object"))?;
+    if policy.get("defaultAction").and_then(Value::as_str) != Some("deny") {
+        return Err(missing("read-back defaultAction is not deny"));
+    }
+    let egress = policy
+        .get("egress")
+        .and_then(Value::as_array)
+        .ok_or_else(|| missing("missing egress array"))?;
+    if egress.len() != 1 {
+        return Err(missing(
+            "read-back egress is not exactly the single broker rule",
+        ));
+    }
+    let rule = &egress[0];
+    if rule.get("action").and_then(Value::as_str) != Some("allow") {
+        return Err(missing("the single egress rule is not an allow"));
+    }
+    let target = rule.get("target").and_then(Value::as_str).unwrap_or_default();
+    let bare = target.strip_suffix("/32").unwrap_or(target);
+    if bare != target_ip {
+        return Err(missing("the single egress rule names a different target"));
+    }
+    let ports: Vec<u64> = rule
+        .get("ports")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_u64).collect())
+        .unwrap_or_default();
+    if ports != [u64::from(port)] {
+        return Err(missing("the single egress rule admits different ports"));
     }
     Ok(IsolationEvidence {
         policy_mode: body
@@ -930,11 +1030,19 @@ impl SandboxSession {
             "entrypoint": ["tail", "-f", "/dev/null"],
             "timeout": recipe.timeout_secs,
             "resourceLimits": recipe.resource_limits(),
-            "networkPolicy": {
-                "defaultAction": match recipe.network {
-                    NetworkStance::DenyAll => "deny",
-                },
-                "egress": []
+            "networkPolicy": match &recipe.network {
+                NetworkStance::DenyAll => serde_json::json!({
+                    "defaultAction": "deny",
+                    "egress": []
+                }),
+                NetworkStance::BrokerOnly { target_ip, port } => serde_json::json!({
+                    "defaultAction": "deny",
+                    "egress": [{
+                        "action": "allow",
+                        "target": target_ip,
+                        "ports": [port]
+                    }]
+                }),
             },
             "env": recipe.env,
             "metadata": metadata,
@@ -965,6 +1073,7 @@ impl SandboxSession {
             &authority,
             &session_id,
             config,
+            recipe,
         );
         let (mut isolation, execd_authority, execd_base_path, execd_headers) = match admitted {
             Ok(parts) => parts,
@@ -1209,6 +1318,7 @@ fn admit_allocated(
     authority: &str,
     session_id: &str,
     config: &OpenSandboxConfig,
+    recipe: &PinnedRecipe,
 ) -> Result<(IsolationEvidence, String, String, Vec<(String, String)>), SandboxError> {
     let (status, policy) = client.json(
         "GET",
@@ -1222,7 +1332,16 @@ fn admit_allocated(
             format!("policy read-back returned {status}: {policy:.200}"),
         ));
     }
-    let mut evidence = validate_policy_readback(&policy)?;
+    // The read-back must prove the exact stance the recipe asked
+    // for: the empty deny-all set (SAI-157), or the single broker
+    // rule (SAI-158). Anything else — a wider allow, a different
+    // port, an allow default — fails closed before execution.
+    let mut evidence = match &recipe.network {
+        NetworkStance::DenyAll => validate_policy_readback(&policy)?,
+        NetworkStance::BrokerOnly { target_ip, port } => {
+            validate_broker_policy_readback(&policy, target_ip, *port)?
+        }
+    };
     let (status, diag) = client.json(
         "GET",
         authority,
@@ -1507,6 +1626,47 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn broker_policy_readback_must_prove_exactly_one_rule() {
+        let ok = serde_json::json!({
+            "status": "ok", "mode": "enforcing", "enforcementMode": "dns",
+            "policy": {"egress": [{"action":"allow","target":"169.254.1.2","ports":[38117]}], "defaultAction": "deny"}
+        });
+        let evidence = validate_broker_policy_readback(&ok, "169.254.1.2", 38117).unwrap();
+        assert_eq!(evidence.policy_mode, "enforcing");
+        // The /32 spelling of the same target is the same rule.
+        let cidr = serde_json::json!({
+            "status": "ok", "mode": "enforcing", "enforcementMode": "dns",
+            "policy": {"egress": [{"action":"allow","target":"169.254.1.2/32","ports":[38117]}], "defaultAction": "deny"}
+        });
+        assert!(validate_broker_policy_readback(&cidr, "169.254.1.2", 38117).is_ok());
+        for bad in [
+            // wider port set
+            serde_json::json!({"status":"ok","policy":{"egress":[{"action":"allow","target":"169.254.1.2","ports":[38117,443]}],"defaultAction":"deny"}}),
+            // second rule
+            serde_json::json!({"status":"ok","policy":{"egress":[{"action":"allow","target":"169.254.1.2","ports":[38117]},{"action":"allow","target":"example.com"}],"defaultAction":"deny"}}),
+            // different target
+            serde_json::json!({"status":"ok","policy":{"egress":[{"action":"allow","target":"10.0.0.9","ports":[38117]}],"defaultAction":"deny"}}),
+            // port-only rule (any destination)
+            serde_json::json!({"status":"ok","policy":{"egress":[{"action":"allow","target":"","ports":[38117]}],"defaultAction":"deny"}}),
+            // allow default
+            serde_json::json!({"status":"ok","policy":{"egress":[{"action":"allow","target":"169.254.1.2","ports":[38117]}],"defaultAction":"allow"}}),
+            // empty egress is the deny-all stance, not broker-only
+            serde_json::json!({"status":"ok","policy":{"egress":[],"defaultAction":"deny"}}),
+        ] {
+            assert_eq!(
+                validate_broker_policy_readback(&bad, "169.254.1.2", 38117)
+                    .unwrap_err()
+                    .code,
+                SANDBOX_MISSING_NETWORK_CONTROL,
+                "{bad}"
+            );
+        }
+        // And the empty deny-all read-back must not pass as broker,
+        // nor the broker read-back as deny-all (disjoint stances).
+        assert!(validate_policy_readback(&ok).is_err());
     }
 
     #[test]

@@ -68,6 +68,13 @@
 //!   guest, read-back network denial, finite limits and confirmed
 //!   cleanup; absent infrastructure reports `NOT_RUN` and offline
 //!   recipes stay available. See `docs/opensandbox-local-setup.md`.
+//! - [`codemode`] (SAI-158, feature `opensandbox`): isolated Code
+//!   Mode — model TypeScript runs inside the pinned guest and may
+//!   call only the granted SDK subset through the host broker,
+//!   which validates every envelope against grant, revision,
+//!   session generation, schema and one shared parent budget; the
+//!   host never evaluates guest code and returns no paths, pixels
+//!   or images. See `docs/sai158-codemode.md`.
 //! - [`procedural::gallery`] (SAI-167): shared-prototype
 //!   galleries — up to 256 identifiable instances (linear
 //!   bays or radial ticks) over one resident prototype,
@@ -353,6 +360,8 @@ pub mod render;
 pub mod request;
 pub mod review;
 pub mod scene;
+#[cfg(feature = "opensandbox")]
+pub mod codemode;
 #[cfg(feature = "opensandbox")]
 pub mod sandbox;
 pub mod sound;
