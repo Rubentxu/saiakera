@@ -12,6 +12,12 @@ export const CODEMODE_ENVELOPE_VERSION = 1;
 /** Schema identifier of one compact broker compare result. */
 export const CODEMODE_COMPARE_SCHEMA = "saiakera.codemode-compare.v1";
 
+/** Schema identifier of one compact broker overlay result (SAI-180). */
+export const CODEMODE_OVERLAY_SCHEMA = "saiakera.codemode-overlay.v1";
+
+/** Opaque evidence-reference prefix minted for overlay facts. */
+export const OVERLAY_DETAIL_PREFIX = "sai-overlay-detail/v1:";
+
 /** One versioned guest→broker message. */
 export interface CodeModeEnvelope<A = unknown> {
   readonly v: typeof CODEMODE_ENVELOPE_VERSION;
@@ -117,6 +123,47 @@ export interface CodeModeProposalInput {
   readonly summary: string;
   readonly evidence_refs?: readonly string[];
   readonly chosen?: string;
+}
+
+/** `overlay` arguments (SAI-180); `images` admits only literal 0. */
+export interface CodeModeOverlayArgs {
+  readonly positions: readonly string[];
+  readonly images: 0;
+}
+
+/** One measured label position crossing to the guest (no pixels). */
+export interface CodeModeOverlayFactView {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  /** `clear`, `crosses` or `incomplete`. */
+  readonly status: string;
+  readonly covered_subject_px: number;
+  readonly subject_px: number;
+  /** Host evidence reference, resolvable via `inspect`. */
+  readonly ref: string;
+}
+
+/** One clear label position an overlay dispatch picked. */
+export interface CodeModeOverlayPickView {
+  readonly id: string;
+  readonly ref: string;
+  readonly covered_subject_px: number;
+}
+
+/** Compact result of one broker `overlay` dispatch. */
+export interface CodeModeOverlayView {
+  readonly schema: typeof CODEMODE_OVERLAY_SCHEMA;
+  readonly status: string;
+  readonly panel_ref: string;
+  readonly sample: number;
+  readonly positions: readonly CodeModeOverlayFactView[];
+  readonly picks: readonly CodeModeOverlayPickView[];
+  readonly variants_requested: number;
+  readonly images: 0;
+  readonly budget: CodeModeBudgetView;
 }
 
 /** Broker receipt for an accepted guest proposal. */

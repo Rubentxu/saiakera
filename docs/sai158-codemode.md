@@ -71,6 +71,14 @@ is ungranted by default → `missing_grant`):
   proposal receipt (`provenance: guest_authored_unmeasured`).
   Unknown fields — including any `verdict`/`measured` claim —
   reject; references must resolve in the host store.
+- `overlay {positions:[ids], images:0}` (SAI-180, only when
+  the grant carries an overlay profile) → compact measured
+  label positions over one host-held base frame: covered
+  protected-subject pixels per predeclared position, `clear`
+  picks, and opaque `sai-overlay-detail/v1:` references
+  resolvable through `inspect`/`submit`. The third declared
+  position is a reserve with the same complete-miss discipline
+  as the reserve height. See `docs/sai180-overlay-journey.md`.
 
 Variant profile and the reserve batch (AC7/AC8): the grant
 advertises heights (default `[1.0, 1.3, 1.6, 1.9]`) and yaws

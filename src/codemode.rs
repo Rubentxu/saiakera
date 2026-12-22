@@ -48,6 +48,7 @@ use crate::compare::{
     CompareRequest, CompareStatus, Goal, YawCandidate, DETAIL_PREFIX,
 };
 use crate::discovery::{describe_operation, DiscoveryGrant};
+use crate::finish::CaptionRect;
 use crate::modules::rehearsal::Rehearsal;
 use crate::operation::{
     CancellationToken, OperationContext, OperationError, OperationRegistry, ResourceAllowance,
@@ -84,6 +85,18 @@ pub const DEFAULT_BROKER_HOST_NAME: &str = "host.containers.internal";
 pub const ENVELOPE_VERSION: u32 = 1;
 /// Schema of one compact compare result crossing to the guest.
 pub const CODEMODE_COMPARE_SCHEMA: &str = "saiakera.codemode-compare.v1";
+/// Schema of one compact overlay result crossing to the guest
+/// (SAI-180): label-position measurements against the protected
+/// subject of one host-held base frame.
+pub const CODEMODE_OVERLAY_SCHEMA: &str = "saiakera.codemode-overlay.v1";
+/// Opaque evidence-reference prefix minted for overlay facts.
+/// References carry only the position id and a content digest —
+/// never pixels, paths or host geometry beyond the declared
+/// rectangle the guest already named by id.
+pub const OVERLAY_DETAIL_PREFIX: &str = "sai-overlay-detail/v1:";
+/// Byte cap of the compact domain summary one SAI-180 journey
+/// reports across routes (AC1: at most 2,048 UTF-8 bytes).
+pub const JOURNEY_SUMMARY_MAX_BYTES: usize = 2048;
 /// Maximum request body bytes the broker accepts from the guest.
 pub const MAX_ENVELOPE_BYTES: usize = 256 * 1024;
 /// Maximum guest result line the host parses from stdout.
@@ -124,7 +137,14 @@ pub const FOREIGN_EVIDENCE: &str = "foreign_evidence";
 /// Every function name the broker knows, granted or not. A name
 /// outside this set is [`UNKNOWN_FUNCTION`]; inside the set but
 /// outside the grant is [`MISSING_GRANT`].
-pub const KNOWN_FUNCTIONS: &[&str] = &["discover", "compare", "inspect", "submit", "review"];
+pub const KNOWN_FUNCTIONS: &[&str] = &[
+    "discover",
+    "compare",
+    "inspect",
+    "submit",
+    "review",
+    "overlay",
+];
 
 /// The host-side grant one Code Mode session is minted under.
 /// The document itself never leaves the host: the guest learns
@@ -160,6 +180,163 @@ pub struct CodeModeGrant {
     pub max_calls: u64,
     /// Shared parent wall-clock allowance from broker start.
     pub time_budget: Duration,
+    /// Optional timed-overlay profile (SAI-180): when present
+    /// and `"overlay"` is in [`Self::operations`], the guest may
+    /// ask the broker to measure predeclared label positions
+    /// against the protected subject of one host-held base
+    /// frame. `None` leaves the binding absent (`missing_grant`
+    /// for any grant that does not offer it).
+    pub overlay: Option<OverlayProfile>,
+}
+
+/// One predeclared label position of an [`OverlayProfile`]:
+/// the guest names only the id; the rectangle never needs to
+/// cross the boundary for the guest to try it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverlayPosition {
+    /// Host-declared position identifier (opaque to the guest
+    /// beyond naming it back).
+    pub id: &'static str,
+    /// Label rectangle in base-frame pixels.
+    pub rect: CaptionRect,
+}
+
+/// Host-held timed-overlay subject (SAI-180): one panel of an
+/// already-built board, its base control-id frame, and the
+/// predeclared label positions a strategy may try. The base
+/// ids stay host-resident (shared through an `Arc`, cloned
+/// cheaply with the grant); the guest receives only compact
+/// per-position counts. Positions are tried in declaration
+/// order; the third is the reserve, reachable only after a
+/// complete miss over the earlier positions (the broker
+/// enforces the same reserve discipline as compare heights).
+#[derive(Clone)]
+pub struct OverlayProfile {
+    /// Opaque board panel reference (e.g. an event id), never
+    /// a host path.
+    pub panel_ref: String,
+    /// Montage sample the label sits on (the panel's timed
+    /// frame).
+    pub sample: u32,
+    /// Base-frame width in pixels.
+    pub width: u32,
+    /// Base-frame height in pixels.
+    pub height: u32,
+    /// Render id of the protected subject in `base_ids`.
+    pub subject_render_id: u32,
+    /// Host-held base control ids, row-major `width * height`.
+    pub base_ids: Arc<[u32]>,
+    /// Predeclared positions (at most three are meaningful:
+    /// two first-batch positions plus one reserve).
+    pub positions: Vec<OverlayPosition>,
+}
+
+/// One host-measured overlay fact: how many protected-subject
+/// pixels a label position would cover on the base frame.
+/// `status` is `clear` (covers none), `crosses` (covers some)
+/// or `incomplete` (the base mask cannot certify this
+/// position — truncated ids, no subject pixels, or a rectangle
+/// outside the frame). It is the same fact the fixed host route
+/// measures directly, so both routes mint identical references.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OverlayFact {
+    /// Predeclared position id.
+    pub position_id: String,
+    /// Label rectangle left edge (pixels).
+    pub x: u32,
+    /// Label rectangle top edge (pixels).
+    pub y: u32,
+    /// Label rectangle width (pixels).
+    pub width: u32,
+    /// Label rectangle height (pixels).
+    pub height: u32,
+    /// Protected-subject pixels inside the rectangle.
+    pub covered_subject_px: u32,
+    /// Protected-subject pixels in the whole base frame.
+    pub subject_px: u32,
+    /// `clear`, `crosses` or `incomplete`.
+    pub status: String,
+    /// Opaque evidence reference resolvable through `inspect`.
+    pub reference: String,
+}
+
+/// Measures one predeclared label position over the profile's
+/// base frame: counts protected-subject pixels inside the
+/// rectangle. Pure host arithmetic over already-drawn ids —
+/// no render, no physics, no encode. A rectangle outside the
+/// frame, a truncated base mask, or a base frame without the
+/// subject yields `incomplete`, never a silent clear.
+pub fn measure_overlay_position(
+    profile: &OverlayProfile,
+    position: &OverlayPosition,
+) -> OverlayFact {
+    let rect = position.rect;
+    let subject_px = profile
+        .base_ids
+        .iter()
+        .filter(|&&id| id == profile.subject_render_id)
+        .count();
+    let subject_px = u32::try_from(subject_px).unwrap_or(u32::MAX);
+    let inside = rect.width > 0
+        && rect.height > 0
+        && rect
+            .x
+            .checked_add(rect.width)
+            .is_some_and(|end| end <= profile.width)
+        && rect
+            .y
+            .checked_add(rect.height)
+            .is_some_and(|end| end <= profile.height);
+    let complete = inside
+        && profile.base_ids.len()
+            == (u64::from(profile.width) * u64::from(profile.height)) as usize
+        && subject_px > 0;
+    let covered_subject_px = if complete {
+        let stride = profile.width as usize;
+        let mut covered = 0u32;
+        for row in rect.y..rect.y + rect.height {
+            let start = row as usize * stride + rect.x as usize;
+            covered += profile.base_ids[start..start + rect.width as usize]
+                .iter()
+                .filter(|&&id| id == profile.subject_render_id)
+                .count() as u32;
+        }
+        covered
+    } else {
+        0
+    };
+    let status = if !complete {
+        "incomplete"
+    } else if covered_subject_px == 0 {
+        "clear"
+    } else {
+        "crosses"
+    };
+    let material = format!(
+        "sai180-overlay:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        profile.panel_ref,
+        profile.sample,
+        position.id,
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+        covered_subject_px,
+        subject_px,
+        status
+    );
+    let digest = blake3::hash(material.as_bytes()).to_hex().to_string();
+    OverlayFact {
+        position_id: position.id.to_string(),
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        covered_subject_px,
+        subject_px,
+        status: status.to_string(),
+        reference: format!("{OVERLAY_DETAIL_PREFIX}{}:{:.32}", position.id, digest),
+    }
 }
 
 impl CodeModeGrant {
@@ -185,6 +362,7 @@ impl CodeModeGrant {
             max_variants: 8,
             max_calls: 64,
             time_budget: Duration::from_secs(600),
+            overlay: None,
         }
     }
 
@@ -298,6 +476,17 @@ fn default_limit() -> u32 {
     2
 }
 
+/// `overlay` arguments (SAI-180): predeclared position ids to
+/// measure this dispatch, and the literal image count `0` —
+/// image bytes never cross to the guest.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverlayArgs {
+    positions: Vec<String>,
+    #[serde(default)]
+    images: u32,
+}
+
 /// `inspect` arguments: one opaque evidence reference.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -356,6 +545,15 @@ pub struct BrokerSnapshot {
     pub reserve_dispatched: bool,
     /// Evidence references minted into the host store.
     pub evidence_refs: Vec<String>,
+    /// Overlay evidence references minted this session (SAI-180).
+    pub overlay_refs: Vec<String>,
+    /// Status of the completed first overlay batch (`miss`,
+    /// `clear` or `incomplete`), when one completed.
+    pub overlay_first_batch_status: Option<String>,
+    /// Whether the reserve (third) overlay position dispatched.
+    pub overlay_reserve_dispatched: bool,
+    /// Overlay positions evaluated across the session.
+    pub overlay_positions_evaluated: u64,
     /// Validated guest proposals accepted by `submit`.
     pub proposals: Vec<GuestProposal>,
     /// Image payloads returned to the guest (always zero).
@@ -377,6 +575,11 @@ struct CoreState {
     reports: Vec<StoredReport>,
     first_batch_status: Option<CompareStatus>,
     reserve_dispatched: bool,
+    overlay_facts: BTreeMap<String, OverlayFact>,
+    overlay_stale_refs: HashSet<String>,
+    overlay_first_batch_status: Option<String>,
+    overlay_reserve_dispatched: bool,
+    overlay_positions_evaluated: u64,
     calls_by_fn: BTreeMap<String, u64>,
     rejections_by_code: BTreeMap<String, u64>,
     proposals: Vec<GuestProposal>,
@@ -438,6 +641,11 @@ impl BrokerCore {
                 reports: Vec::new(),
                 first_batch_status: None,
                 reserve_dispatched: false,
+                overlay_facts: BTreeMap::new(),
+                overlay_stale_refs: HashSet::new(),
+                overlay_first_batch_status: None,
+                overlay_reserve_dispatched: false,
+                overlay_positions_evaluated: 0,
                 calls_by_fn: BTreeMap::new(),
                 rejections_by_code: BTreeMap::new(),
                 proposals: Vec::new(),
@@ -472,6 +680,14 @@ impl BrokerCore {
         state.reports.clear();
         state.first_batch_status = None;
         state.reserve_dispatched = false;
+        // Overlay facts minted under the old revision expire:
+        // their references move to the stale set so a later
+        // `inspect` names the expiry instead of a foreign ref.
+        let expired: Vec<String> = state.overlay_facts.keys().cloned().collect();
+        state.overlay_facts.clear();
+        state.overlay_stale_refs.extend(expired);
+        state.overlay_first_batch_status = None;
+        state.overlay_reserve_dispatched = false;
     }
 
     fn reject(&self, code: &str, message: impl Into<String>) -> (u16, Value) {
@@ -523,6 +739,10 @@ impl BrokerCore {
             first_batch_status: state.first_batch_status.map(|s| status_word(s).to_string()),
             reserve_dispatched: state.reserve_dispatched,
             evidence_refs,
+            overlay_refs: state.overlay_facts.keys().cloned().collect(),
+            overlay_first_batch_status: state.overlay_first_batch_status.clone(),
+            overlay_reserve_dispatched: state.overlay_reserve_dispatched,
+            overlay_positions_evaluated: state.overlay_positions_evaluated,
             proposals: state.proposals.clone(),
             images_returned: 0,
             cancelled: self.token_cancel.is_cancelled(),
@@ -630,6 +850,7 @@ impl BrokerCore {
             "compare" => self.dispatch_compare(&env),
             "inspect" => self.dispatch_inspect(&env),
             "submit" => self.dispatch_submit(&env),
+            "overlay" => self.dispatch_overlay(&env),
             _ => unreachable!("known+granted gated above"),
         };
         // Charge the response bytes against the same parent budget.
@@ -695,6 +916,11 @@ impl BrokerCore {
             "yaws_deg": grant.yaws_deg,
             "goals": grant.goals.iter().map(|g| g.word()).collect::<Vec<_>>(),
             "variants_limit": grant.max_variants,
+            "overlay_profile": grant.overlay.as_ref().map(|p| json!({
+                "panel_ref": p.panel_ref,
+                "sample": p.sample,
+                "positions": p.positions.iter().map(|pos| pos.id).collect::<Vec<_>>(),
+            })),
             "budget": self.budget_view(),
         })))
     }
@@ -933,6 +1159,146 @@ impl BrokerCore {
         })))
     }
 
+    /// SAI-180 overlay dispatch: measures predeclared label
+    /// positions over the grant's host-held base frame and
+    /// returns compact counts only. Reserve discipline mirrors
+    /// compare heights: the third declared position may be
+    /// requested only as its own batch, once, after a completed
+    /// first batch in which every measured position crossed
+    /// (a complete miss). An incomplete base mask measures
+    /// `incomplete`, never unlocks the reserve, and charges
+    /// the shared parent allowance like any other dispatch.
+    fn dispatch_overlay(&self, env: &Envelope) -> Result<(u16, Value), (u16, Value)> {
+        let args: OverlayArgs = match serde_json::from_value(env.args.clone()) {
+            Ok(a) => a,
+            Err(e) => return Err(self.reject(UNKNOWN_FIELD, format!("overlay args rejected: {e}"))),
+        };
+        if args.images != 0 {
+            return Err(self.reject(
+                crate::compare::IMAGES_NOT_SUPPORTED,
+                format!(
+                    "overlay returns no images; images must be 0, not {}",
+                    args.images
+                ),
+            ));
+        }
+        let profile = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.grant.overlay.clone()
+        };
+        let profile = match profile {
+            Some(p) => p,
+            None => {
+                return Err(self.reject(MISSING_GRANT, "`overlay` is not granted to this session"));
+            }
+        };
+        if args.positions.is_empty() || args.positions.len() > profile.positions.len() {
+            return Err(self.reject(
+                UNSUPPORTED_CANDIDATE,
+                format!(
+                    "overlay names {} positions; admitted 1..={}",
+                    args.positions.len(),
+                    profile.positions.len()
+                ),
+            ));
+        }
+        let mut chosen: Vec<&OverlayPosition> = Vec::with_capacity(args.positions.len());
+        for id in &args.positions {
+            if chosen.iter().any(|p| p.id == id.as_str()) {
+                return Err(self.reject(
+                    UNSUPPORTED_CANDIDATE,
+                    format!("position `{id}` is named twice"),
+                ));
+            }
+            match profile.positions.iter().find(|p| p.id == id.as_str()) {
+                Some(p) => chosen.push(p),
+                None => {
+                    return Err(self.reject(
+                        UNSUPPORTED_CANDIDATE,
+                        format!("position `{id}` is not predeclared by this grant"),
+                    ));
+                }
+            }
+        }
+        // Reserve gate: the third declared position, alone,
+        // once, only after a complete miss.
+        let reserve_id: Option<&str> = profile.positions.get(2).map(|p| p.id);
+        let has_reserve = reserve_id.is_some_and(|r| args.positions.iter().any(|id| id == r));
+        if has_reserve {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let allowed = args.positions.len() == 1
+                && !state.overlay_reserve_dispatched
+                && state.overlay_first_batch_status.as_deref() == Some("miss");
+            drop(state);
+            if !allowed {
+                return Err(self.reject(
+                    SECOND_BATCH_NOT_ALLOWED,
+                    "the reserve position requires a completed complete-miss first batch, as its own batch, once",
+                ));
+            }
+        }
+        let ctx = self.shared_ctx();
+        self.charge_call(&ctx, "overlay")?;
+        ctx.charge_work(WorkUnits {
+            variants: chosen.len() as u64,
+            ..WorkUnits::default()
+        })
+        .map_err(|e: OperationError| self.reject(e.code, e.message.clone()))?;
+        if has_reserve {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.overlay_reserve_dispatched = true;
+        }
+        let mut views: Vec<Value> = Vec::with_capacity(chosen.len());
+        let mut picks: Vec<Value> = Vec::new();
+        let mut status = "miss";
+        for position in &chosen {
+            let fact = measure_overlay_position(&profile, position);
+            match fact.status.as_str() {
+                "clear" => {
+                    status = "clear";
+                    picks.push(json!({
+                        "id": fact.position_id,
+                        "ref": fact.reference,
+                        "covered_subject_px": fact.covered_subject_px,
+                    }));
+                }
+                "incomplete" => status = "incomplete",
+                _ => {}
+            }
+            views.push(json!({
+                "id": fact.position_id,
+                "x": fact.x,
+                "y": fact.y,
+                "width": fact.width,
+                "height": fact.height,
+                "status": fact.status,
+                "covered_subject_px": fact.covered_subject_px,
+                "subject_px": fact.subject_px,
+                "ref": fact.reference,
+            }));
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.overlay_positions_evaluated += 1;
+            state.overlay_facts.insert(fact.reference.clone(), fact);
+        }
+        if !has_reserve {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.overlay_first_batch_status.is_none() {
+                state.overlay_first_batch_status = Some(status.to_string());
+            }
+        }
+        Ok(ok_response(json!({
+            "schema": CODEMODE_OVERLAY_SCHEMA,
+            "status": status,
+            "panel_ref": profile.panel_ref,
+            "sample": profile.sample,
+            "positions": views,
+            "picks": picks,
+            "variants_requested": chosen.len(),
+            "images": 0,
+            "budget": self.budget_view(),
+        })))
+    }
+
     fn dispatch_inspect(&self, env: &Envelope) -> Result<(u16, Value), (u16, Value)> {
         let args: InspectArgs = match serde_json::from_value(env.args.clone()) {
             Ok(a) => a,
@@ -945,6 +1311,52 @@ impl BrokerCore {
         };
         let ctx = self.shared_ctx();
         self.charge_call(&ctx, "inspect")?;
+        // Overlay references (SAI-180) resolve against facts
+        // minted this session; a reference expired by document
+        // rotation names `stale_detail_reference`, a fabricated
+        // one stays foreign.
+        if args.reference.starts_with(OVERLAY_DETAIL_PREFIX) {
+            let (fact, stale) = {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                (
+                    state.overlay_facts.get(&args.reference).cloned(),
+                    state.overlay_stale_refs.contains(&args.reference),
+                )
+            };
+            if let Some(fact) = fact {
+                return Ok(ok_response(json!({
+                    "schema": "saiakera.codemode-inspect.v1",
+                    "candidate": {
+                        "id": fact.position_id,
+                        "x": fact.x,
+                        "y": fact.y,
+                        "width": fact.width,
+                        "height": fact.height,
+                        "status": fact.status,
+                        "covered_subject_px": fact.covered_subject_px,
+                        "subject_px": fact.subject_px,
+                        "ref": fact.reference,
+                    },
+                    "budget": self.budget_view(),
+                })));
+            }
+            if stale {
+                return Err(self.reject(
+                    crate::compare::STALE_DETAIL_REFERENCE,
+                    format!(
+                        "evidence reference `{}` expired with its document revision",
+                        args.reference
+                    ),
+                ));
+            }
+            return Err(self.reject(
+                crate::compare::FOREIGN_DETAIL_REFERENCE,
+                format!(
+                    "evidence reference `{}` was not minted in this session",
+                    args.reference
+                ),
+            ));
+        }
         // Resolve under the lock but reject only after dropping
         // it (`reject` locks the same mutex to count itself).
         let mut stale_hit: Option<(u16, Value)> = None;
@@ -1022,12 +1434,14 @@ impl BrokerCore {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut refusal = None;
             for reference in &args.evidence_refs {
-                if !reference.starts_with(DETAIL_PREFIX)
-                    || !state
-                        .reports
-                        .iter()
-                        .any(|stored| stored.report.detail(reference).is_ok())
-                {
+                let resolves = reference.starts_with(OVERLAY_DETAIL_PREFIX)
+                    && state.overlay_facts.contains_key(reference)
+                    || reference.starts_with(DETAIL_PREFIX)
+                        && state
+                            .reports
+                            .iter()
+                            .any(|stored| stored.report.detail(reference).is_ok());
+                if !resolves {
                     refusal = Some(format!(
                         "evidence reference `{reference}` does not resolve in this session"
                     ));
@@ -1040,7 +1454,10 @@ impl BrokerCore {
                         stored.report.candidates.keys().any(|id| {
                             variant_id(yaw_from_candidate_id(id), stored.height_milli) == *chosen
                         })
-                    });
+                    }) || state
+                        .overlay_facts
+                        .values()
+                        .any(|fact| fact.position_id == *chosen);
                     if !known {
                         refusal = Some(format!(
                             "chosen candidate `{chosen}` is not a stored variant"
@@ -1157,6 +1574,7 @@ fn projected_signature(func: &str) -> String {
         }
         "inspect" => "inspect(ref: string): Promise<InspectView>".to_string(),
         "submit" => "submit(proposal: ProposalInput): Promise<ProposalReceipt>".to_string(),
+        "overlay" => "overlay(args: OverlayArgs): Promise<OverlayView>".to_string(),
         other => format!("{other}(...): unknown"),
     }
 }
@@ -1173,19 +1591,19 @@ pub fn project_typescript_signatures(grant: &CodeModeGrant) -> String {
         out.push_str(&format!("declare function {};\n", projected_signature(func)));
     }
     out.push_str(
-        "interface CompareArgs { candidates: { yaw_deg: number; height_m: number }[]; goals: string[]; limit: number; images: 0 }\n",
+        "interface CompareArgs { candidates: { yaw_deg: number; height_m: number }[]; goals: string[]; limit: number; images: 0 }\ninterface OverlayArgs { positions: string[]; images: 0 }\ninterface OverlayView { schema: string; status: string; panel_ref: string; sample: number; positions: OverlayFactView[]; picks: { id: string; ref: string; covered_subject_px: number }[]; variants_requested: number; images: 0; budget: BudgetView }\ninterface OverlayFactView { id: string; x: number; y: number; width: number; height: number; status: string; covered_subject_px: number; subject_px: number; ref: string }\n",
     );
     out
 }
 
 /// Host-authored guest SDK shim (TypeScript, erasable types only
 /// so Node's type stripping runs it directly). It is the ONLY
-/// capability the guest code receives: four typed functions over
+/// capability the guest code receives: the typed functions over
 /// one authenticated, sequenced fetch channel. No filesystem,
 /// process, path or general-network helper is exported.
 pub fn guest_shim_ts() -> &'static str {
     r#"// sai SDK shim for isolated Code Mode guests (host-authored).
-// Typed surface only: discover/compare/inspect/submit over the
+// Typed surface only: discover/compare/inspect/submit/overlay over the
 // sequenced broker envelope. No fs/process/network primitives.
 export interface CandidateInput { yaw_deg: number; height_m: number }
 export interface CompareArgs { candidates: CandidateInput[]; goals: string[]; limit: number; images: 0 }
@@ -1211,6 +1629,10 @@ export interface DiscoverView {
   goals: string[]; variants_limit: number; budget: BudgetView;
 }
 export interface InspectView { candidate: CandidateView; budget: BudgetView }
+export interface OverlayArgs { positions: string[]; images: 0 }
+export interface OverlayFactView { id: string; x: number; y: number; width: number; height: number; status: string; covered_subject_px: number; subject_px: number; ref: string }
+export interface OverlayPickView { id: string; ref: string; covered_subject_px: number }
+export interface OverlayView { schema: string; status: string; panel_ref: string; sample: number; positions: OverlayFactView[]; picks: OverlayPickView[]; variants_requested: number; images: 0; budget: BudgetView }
 export interface ProposalInput { summary: string; evidence_refs?: string[]; chosen?: string }
 export interface ProposalReceipt { accepted: boolean; proposal_digest: string; provenance: string; budget: BudgetView }
 
@@ -1259,6 +1681,9 @@ export const sai = {
   },
   async submit(proposal: ProposalInput): Promise<ProposalReceipt> {
     return call<ProposalReceipt>("submit", proposal);
+  },
+  async overlay(args: OverlayArgs): Promise<OverlayView> {
+    return call<OverlayView>("overlay", args);
   },
 };
 "#
