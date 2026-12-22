@@ -194,6 +194,7 @@ pub mod creative_proposal;
 pub mod diagnose;
 pub mod discovery;
 pub mod film;
+pub mod finish;
 pub mod geometry;
 #[allow(clippy::useless_conversion)]
 pub mod guide;

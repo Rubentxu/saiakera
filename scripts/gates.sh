@@ -435,10 +435,14 @@ assert_file() { # gate descripcion ruta
 # is pure CPU rasterization over resolved affines (no device, no media),
 # so its regression belongs to the pure subset like transforms, while
 # the rehearsal sweep it samples through stays in g2/g3.
+# SAI-171 adds finish::: the finish-visibility attribution unit tests
+# are pure validation/comparison over synthetic frames (no raster);
+# the real native fixture renders run in the release integration
+# suite (tests/sai171_finish_visibility.rs via g1/g2).
 G0_PURE_FILTERS=(scene:: film:: style:: sound:: render:: processing:: takes:: \
     motion::rig:: motion::ik:: motion::clip:: motion::contact:: \
     motion::bake:: motion::transition:: procedural:: geometry:: \
-    modules::transforms:: modules::meshview::)
+    modules::transforms:: modules::meshview:: finish::)
 
 # SAI-118 direct-contract subset (lane direct, release --lib): the unit
 # tests that directly cover lab (src/lab.rs), the modules assembly
