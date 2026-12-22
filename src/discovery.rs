@@ -4121,7 +4121,7 @@ mod tests {
                 "evade-and-fall",
                 "station-concept-sheet",
                 "pose-2d-character",
-                "hold-drawings"
+                "hold-drawings",
                 "orrery-animatic"
             ]
         );
