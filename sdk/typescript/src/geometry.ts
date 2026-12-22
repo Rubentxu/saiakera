@@ -381,8 +381,239 @@ export function sweep(input: SweepInput): Rail {
   return new Rail(id, profile, frozenPath, Object.freeze(points.map((p) => Object.freeze([...p] as [number, number, number]))), Object.freeze(lengths));
 }
 
-/** The geometry planning namespace: `geometry.sweep(...)`. */
-export const geometry = Object.freeze({ sweep });
+/** Default segments of a plate hole, mirrored planning choice (SAI-166). */
+export const DEFAULT_HOLE_SEGMENTS = 32;
+/** Smallest accepted hole-to-edge ligament in meters, mirrored from Rust. */
+export const MIN_HOLE_CLEARANCE_M = 1e-6;
+
+/** One hole-center point: `[x, z]` in meters (profile plane). */
+export type HoleCenter = readonly [Meter, Meter];
+
+/** Build one hole-center point from two meter lengths. */
+export function holeCenter(x: Meter, z: Meter): HoleCenter {
+  return Object.freeze([x, z] as const);
+}
+
+/** Input of a plate hole: center, radius and segment count. */
+export interface PlateHoleInput {
+  /** Hole center `[x, z]` in meters (profile plane). */
+  readonly center: HoleCenter;
+  /** Hole radius in meters (finite and positive). */
+  readonly radius: Meter;
+  /** Segments around the hole circle (3..=256, default 32). */
+  readonly segments?: number;
+}
+
+/** Input of `geometry.plate({ size, thickness, hole })`. */
+export interface PlateInput {
+  /** Profile spans `[x, z]` in meters, centered on the origin. */
+  readonly size: readonly [Meter, Meter];
+  /** Plate thickness along Y in meters (finite and positive). */
+  readonly thickness: Meter;
+  /** The circular through-hole. */
+  readonly hole: PlateHoleInput;
+  /** Stable plate id; defaults to `"plate"`. */
+  readonly id?: string;
+}
+
+/**
+ * An immutable planned mounting plate (SAI-166): a centered
+ * rectangular convex profile extruded by `thickness`, with one
+ * circular hole cut clean through both faces. Planning is
+ * pure and local — dimensions, radius and the tangency rule
+ * (strictly more than `MIN_HOLE_CLEARANCE_M` of ligament to
+ * every edge) are checked here, inputs are copied and frozen,
+ * and `toRecipeDocument()` compiles to the exact procedural
+ * document Rust's `RecipeOp::Plate` consumes, where the same
+ * rules are enforced authoritatively and the mesh is built.
+ * The hole anchor id (`<id>/hole_center`) is the stable id of
+ * the anchor Rust generates at the hole axis mid-thickness;
+ * blind holes have no planning form (Rust rejects them).
+ */
+export class Plate {
+  readonly #id: string;
+  readonly #size: readonly [Meter, Meter];
+  readonly #thickness: Meter;
+  readonly #center: HoleCenter;
+  readonly #radius: Meter;
+  readonly #segments: number;
+
+  constructor(
+    id: string,
+    size: readonly [Meter, Meter],
+    thickness: Meter,
+    center: HoleCenter,
+    radius: Meter,
+    segments: number,
+  ) {
+    this.#id = id;
+    this.#size = size;
+    this.#thickness = thickness;
+    this.#center = center;
+    this.#radius = radius;
+    this.#segments = segments;
+  }
+
+  /** Stable plate id (the recipe part name). */
+  get id(): string {
+    return this.#id;
+  }
+
+  /** Profile spans `[x, z]` in meters, centered on the origin. */
+  get size(): readonly [Meter, Meter] {
+    return this.#size;
+  }
+
+  /** Plate thickness along Y in meters. */
+  get thickness(): Meter {
+    return this.#thickness;
+  }
+
+  /** Hole center `[x, z]` in meters (profile plane). */
+  get holeCenter(): HoleCenter {
+    return this.#center;
+  }
+
+  /** Hole radius in meters. */
+  get holeRadius(): Meter {
+    return this.#radius;
+  }
+
+  /** Segments around the hole circle. */
+  get holeSegments(): number {
+    return this.#segments;
+  }
+
+  /** Stable id of the generated hole anchor, `<id>/hole_center`. */
+  get holeAnchorId(): string {
+    return `${this.#id}/hole_center`;
+  }
+
+  /** Smallest ligament between hole and profile edge, in meters. */
+  minClearance(): Meter {
+    const [cx, cz] = this.#center.map((v) => meterValue(v)) as [number, number];
+    const [w, d] = this.#size.map((v) => meterValue(v)) as [number, number];
+    return meters(Math.min(w / 2 - Math.abs(cx), d / 2 - Math.abs(cz)) - (meterValue(this.#radius) as number));
+  }
+
+  /**
+   * The exact procedural recipe document Rust's plate
+   * operation consumes (one `plate` part named by this
+   * plate's id). Pure planning: Rust validates and builds
+   * the mesh authoritatively when the document is resolved.
+   */
+  toRecipeDocument(): Record<string, unknown> {
+    const [w, d] = this.#size.map((v) => meterValue(v)) as [number, number];
+    const [cx, cz] = this.#center.map((v) => meterValue(v)) as [number, number];
+    const corner = (x: number, z: number) => [{ literal: x }, { literal: z }];
+    return deepFreeze({
+      version: 1,
+      description: `Mounting plate ${this.#id}`,
+      provenance: "SAI-166 SDK plan",
+      parameters: [],
+      parts: [
+        {
+          plate: {
+            part: this.#id,
+            template: {
+              profile: [
+                corner(-w / 2, -d / 2),
+                corner(w / 2, -d / 2),
+                corner(w / 2, d / 2),
+                corner(-w / 2, d / 2),
+              ],
+              depth: { literal: meterValue(this.#thickness) },
+              hole: {
+                through: {
+                  center: [{ literal: cx }, { literal: cz }],
+                  radius: { literal: meterValue(this.#radius) },
+                  segments: { literal: this.#segments },
+                },
+              },
+            },
+            placement: {
+              offset: [{ literal: 0 }, { literal: 0 }, { literal: 0 }],
+            },
+          },
+        },
+      ],
+      anchors: [],
+    });
+  }
+}
+
+function plainPair(value: readonly Meter[], name: string): [number, number] {
+  if (!Array.isArray(value) || value.length !== 2) {
+    throw new SaiakeraPlanError(`${name} must be an [x, z] pair in meters`);
+  }
+  const components = value.map((component) => meterValue(component));
+  for (let k = 0; k < 2; k += 1) {
+    if (typeof components[k] !== "number" || !Number.isFinite(components[k])) {
+      throw new SaiakeraPlanError(`${name}[${k}] must be finite, in meters`);
+    }
+  }
+  return components as [number, number];
+}
+
+function positiveMeter(value: Meter, name: string): number {
+  const number = meterValue(value);
+  if (typeof number !== "number" || !Number.isFinite(number) || number <= 0) {
+    throw new SaiakeraPlanError(`${name} must be finite and positive, in meters; got ${String(value)}`);
+  }
+  return number;
+}
+
+/**
+ * Plan a mounting plate:
+ * `geometry.plate({ size: [meters(0.6), meters(0.26)], thickness: meters(0.05), hole: { center: holeCenter(meters(0.12), meters(0)), radius: meters(0.035) } })`.
+ * The profile is the centered rectangle of `size`; inputs are
+ * copied and frozen, so later mutation of the caller's arrays
+ * cannot reach the plate. A hole that touches or crosses an
+ * edge (clearance at or below `MIN_HOLE_CLEARANCE_M`) is a
+ * located planning rejection naming the clearance.
+ */
+export function plate(input: PlateInput): Plate {
+  if (input === null || typeof input !== "object") {
+    throw new SaiakeraPlanError(
+      "plate expects an object like { size: [meters(0.6), meters(0.26)], thickness: meters(0.05), hole }",
+    );
+  }
+  const id = input.id ?? "plate";
+  if (typeof id !== "string" || id.length === 0 || /[\s/]/.test(id)) {
+    throw new SaiakeraPlanError(`a plate id must be a non-empty name without spaces or "/"; got ${String(id)}`);
+  }
+  const [w, d] = plainPair(input.size, "size");
+  if (w <= 0 || d <= 0) {
+    throw new SaiakeraPlanError(`plate size must be finite and positive, in meters; got [${w}, ${d}]`);
+  }
+  const thickness = positiveMeter(input.thickness, "thickness");
+  if (input.hole === null || typeof input.hole !== "object") {
+    throw new SaiakeraPlanError("plate expects a hole like { center: holeCenter(...), radius: meters(0.035) }");
+  }
+  const [cx, cz] = plainPair(input.hole.center, "hole.center");
+  const radius = positiveMeter(input.hole.radius, "hole radius");
+  const segments = input.hole.segments ?? DEFAULT_HOLE_SEGMENTS;
+  if (!Number.isSafeInteger(segments) || segments < 3 || segments > 256) {
+    throw new SaiakeraPlanError(`a plate hole needs between 3 and 256 segments; got ${String(segments)}`);
+  }
+  const clearance = Math.min(w / 2 - Math.abs(cx), d / 2 - Math.abs(cz)) - radius;
+  if (clearance <= MIN_HOLE_CLEARANCE_M) {
+    throw new SaiakeraPlanError(
+      `the hole touches or crosses the plate edge: clearance ${clearance} m must exceed ${MIN_HOLE_CLEARANCE_M} m; move the center or shrink the radius`,
+    );
+  }
+  return new Plate(
+    id,
+    Object.freeze([meters(w), meters(d)] as [Meter, Meter]),
+    meters(thickness),
+    holeCenter(meters(cx), meters(cz)),
+    meters(radius),
+    segments,
+  );
+}
+
+/** The geometry planning namespace: `geometry.sweep(...)`, `geometry.plate(...)`. */
+export const geometry = Object.freeze({ sweep, plate });
 
 /** One rail entry of a scene root. */
 export interface SceneRootRail {

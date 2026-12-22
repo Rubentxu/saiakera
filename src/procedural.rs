@@ -87,12 +87,12 @@ pub use resolve::{
 };
 pub use schema::{
     ANCHOR_LIMIT_EXCEEDED, AnchorDef, AngleExpr, CountExpr, DUPLICATE_ID, DUPLICATE_PART,
-    ExtrudeTemplate, GeometryTemplate, INVALID_PARAMETER, INVALID_RECIPE, Invocation, LengthExpr,
-    MAX_CHOICE_OPTIONS, MAX_COMPOSE_DEPTH, MAX_DECLARED_ANCHORS, MAX_PARAMETERS, MAX_PARTS,
-    MAX_RECIPE_OPS, MAX_RESOLVED_ANCHORS, PART_LIMIT_EXCEEDED, ParamAssignment, ParamDef,
-    ParamKind, ParamValue, ParameterValues, PlacementSpec, ProceduralError, RECIPE_CYCLE,
-    RECURSION_LIMIT_EXCEEDED, RecipeDef, RecipeOp, RodTemplate, ScalarExpr, ShapeTemplate,
-    UNKNOWN_RECIPE, UNSUPPORTED_RECIPE_KIND, UNSUPPORTED_VERSION,
+    ExtrudeTemplate, GeometryTemplate, HoleTemplate, INVALID_PARAMETER, INVALID_RECIPE, Invocation,
+    LengthExpr, MAX_CHOICE_OPTIONS, MAX_COMPOSE_DEPTH, MAX_DECLARED_ANCHORS, MAX_PARAMETERS,
+    MAX_PARTS, MAX_RECIPE_OPS, MAX_RESOLVED_ANCHORS, PART_LIMIT_EXCEEDED, ParamAssignment,
+    ParamDef, ParamKind, ParamValue, ParameterValues, PlacementSpec, PlateTemplate,
+    ProceduralError, RECIPE_CYCLE, RECURSION_LIMIT_EXCEEDED, RecipeDef, RecipeOp, RodTemplate,
+    ScalarExpr, ShapeTemplate, UNKNOWN_RECIPE, UNSUPPORTED_RECIPE_KIND, UNSUPPORTED_VERSION,
 };
 pub use world::{
     BENCH_ID, BOAT_ID, BenchParams, ROAD_ID, ROAD_VEHICLE_ID, RoadParams, RoadVehicleParams,

@@ -1019,9 +1019,117 @@ impl SweepTemplate {
     }
 }
 
+/// A hole cut template (SAI-166
+/// [`crate::geometry::meshgen::PlateHole`]) with expression
+/// fields: a through hole (supported) or a blind hole
+/// (declared so the rejection is located at its `depth`,
+/// never approximated).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HoleTemplate {
+    /// A circular hole cut clean through both plate faces.
+    Through {
+        /// Hole center `[x, z]` in meters (profile plane).
+        center: [LengthExpr; 2],
+        /// Hole radius in meters.
+        radius: LengthExpr,
+        /// Segments around the hole circle.
+        #[serde(default = "default_segments_expr")]
+        segments: CountExpr,
+    },
+    /// A blind hole stopping inside the plate (unsupported).
+    Blind {
+        /// Hole center `[x, z]` in meters (profile plane).
+        center: [LengthExpr; 2],
+        /// Hole radius in meters.
+        radius: LengthExpr,
+        /// Blind depth in meters (unsupported).
+        depth: LengthExpr,
+        /// Segments around the hole circle.
+        #[serde(default = "default_segments_expr")]
+        segments: CountExpr,
+    },
+}
+
+impl HoleTemplate {
+    /// Checks every parameter reference against the declarations.
+    pub fn check_refs(
+        &self,
+        decls: &BTreeMap<String, &ParamDef>,
+        path: &str,
+    ) -> Result<(), ProceduralError> {
+        let (center, radius, segments) = match self {
+            Self::Through {
+                center,
+                radius,
+                segments,
+            } => (center, radius, segments),
+            Self::Blind {
+                center,
+                radius,
+                depth,
+                segments,
+            } => {
+                depth.check_ref(decls, &format!("{path}.depth"))?;
+                (center, radius, segments)
+            }
+        };
+        for (k, component) in center.iter().enumerate() {
+            component.check_ref(decls, &format!("{path}.center[{k}]"))?;
+        }
+        radius.check_ref(decls, &format!("{path}.radius"))?;
+        segments.check_ref(decls, &format!("{path}.segments"))
+    }
+}
+
+/// A through-hole plate template (SAI-166
+/// [`crate::geometry::meshgen::PlateWithHole`]) with expression
+/// fields: a counter-clockwise convex profile, a thickness and
+/// one hole. Geometry validation judges the resolved values
+/// (tangency, clearance, blind cuts) before any mesh is built.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlateTemplate {
+    /// Profile points `[x, z]` in meters, in declared order.
+    pub profile: Vec<[LengthExpr; 2]>,
+    /// Plate thickness along +Y in meters.
+    pub depth: LengthExpr,
+    /// The hole cut: through (supported) or blind (rejected).
+    pub hole: HoleTemplate,
+}
+
+impl PlateTemplate {
+    /// Checks every parameter reference against the
+    /// declarations and the declared profile size against the
+    /// SAI-069/166 cap.
+    pub fn check_refs(
+        &self,
+        decls: &BTreeMap<String, &ParamDef>,
+        path: &str,
+    ) -> Result<(), ProceduralError> {
+        if self.profile.is_empty() || self.profile.len() > crate::geometry::MAX_PROFILE_POINTS {
+            return Err(invalid(
+                format!(
+                    "the profile declares {} points; the maximum is {}",
+                    self.profile.len(),
+                    crate::geometry::MAX_PROFILE_POINTS
+                ),
+                format!("{path}.profile"),
+            ));
+        }
+        for (i, point) in self.profile.iter().enumerate() {
+            for (k, component) in point.iter().enumerate() {
+                component.check_ref(decls, &format!("{path}.profile[{i}][{k}]"))?;
+            }
+        }
+        self.depth.check_ref(decls, &format!("{path}.depth"))?;
+        self.hole.check_refs(decls, &format!("{path}.hole"))
+    }
+}
+
 /// One geometry source usable by mirror: a shape, rod,
-/// extrusion or sweep template without placement (placement
-/// belongs to the emitting operation).
+/// extrusion, sweep or plate template without placement
+/// (placement belongs to the emitting operation).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GeometryTemplate {
@@ -1033,6 +1141,8 @@ pub enum GeometryTemplate {
     Extrude(ExtrudeTemplate),
     /// A path-sweep template (SAI-165).
     Sweep(SweepTemplate),
+    /// A through-hole plate template (SAI-166).
+    Plate(PlateTemplate),
 }
 
 impl GeometryTemplate {
@@ -1047,6 +1157,7 @@ impl GeometryTemplate {
             Self::Rod(template) => template.check_refs(decls, path),
             Self::Extrude(template) => template.check_refs(decls, path),
             Self::Sweep(template) => template.check_refs(decls, path),
+            Self::Plate(template) => template.check_refs(decls, path),
         }
     }
 }
@@ -1204,6 +1315,24 @@ pub enum RecipeOp {
         #[serde(default)]
         placement: PlacementSpec,
     },
+    /// One through-hole plate part (SAI-166): a convex plate
+    /// with one circular hole cut clean through both faces,
+    /// plus one generated `hole_center` anchor at the hole
+    /// axis mid-thickness, owned by this part and moved by the
+    /// same placement affine as the mesh. Editing the radius
+    /// or center parameters keeps the anchor id stable and
+    /// moves the opening with them; a blind cut is rejected
+    /// at resolution, located at the cut depth.
+    Plate {
+        /// Semantic part name within the recipe's actor.
+        part: String,
+        /// The plate template of the part.
+        template: PlateTemplate,
+        /// Placement in recipe space (applied to the mesh and
+        /// to the generated hole anchor alike).
+        #[serde(default)]
+        placement: PlacementSpec,
+    },
     /// `count` translated copies of one shape, named
     /// `<part>-0` … `<part>-(count-1)` (the SAI-069 repeat).
     Repeat {
@@ -1263,6 +1392,7 @@ impl RecipeOp {
             | Self::Rod { part, .. }
             | Self::Extrude { part, .. }
             | Self::Sweep { part, .. }
+            | Self::Plate { part, .. }
             | Self::Repeat { part, .. }
             | Self::Mirror { part, .. } => part,
             Self::Compose { as_name, .. } => as_name,
@@ -1327,6 +1457,14 @@ impl RecipeOp {
                 if let Some(spacing) = support_spacing {
                     spacing.check_ref(decls, &format!("{path}.support_spacing"))?;
                 }
+                placement.check_refs(decls, &format!("{path}.placement"))
+            }
+            Self::Plate {
+                template,
+                placement,
+                ..
+            } => {
+                template.check_refs(decls, &format!("{path}.template"))?;
                 placement.check_refs(decls, &format!("{path}.placement"))
             }
             Self::Repeat {

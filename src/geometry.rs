@@ -72,6 +72,16 @@
 //! support stations placed by travelled arc length
 //! ([`meshgen::support_layout`]) whose end remainder is exposed.
 //! The straight extrusion is unchanged.
+//!
+//! SAI-166 adds the through-hole mounting plate of [`meshgen`]
+//! ([`meshgen::PlateWithHole`]): one circular hole cut clean
+//! through a planar convex extrusion, with triangulated annular
+//! caps (earcutr, ISC — see the evaluation in `meshgen`). The
+//! scope is deliberately that single interior hole: general
+//! solid booleans stay out of scope, a blind hole is an explicit
+//! [`UNSUPPORTED_HOLE_CUT`] rejection, and tangency to the plate
+//! edge is rejected below [`MIN_HOLE_CLEARANCE_M`]. The plain
+//! convex extrusion path is unchanged.
 
 pub mod inspect;
 pub mod meshgen;
@@ -187,6 +197,9 @@ pub const INVALID_INDEX: &str = "invalid_index";
 pub const DEGENERATE_GEOMETRY: &str = "degenerate_geometry";
 /// An extrusion profile is not a counter-clockwise convex polygon.
 pub const INVALID_PROFILE: &str = "invalid_profile";
+/// A declared hole cut this module does not support (a blind,
+/// non-through hole): rejected, never approximated as through.
+pub const UNSUPPORTED_HOLE_CUT: &str = "unsupported_hole_cut";
 
 /// Geometry error with stable code, message and path of the datum.
 #[derive(Debug, Clone)]
@@ -293,6 +306,12 @@ pub const MAX_SUPPORTS: usize = 1024;
 /// `f32` points, so residuals stay far below it at meter
 /// scales).
 pub const SUPPORT_SPACING_TOLERANCE_M: f64 = 1e-4;
+/// Smallest accepted ligament, in meters, between a through
+/// hole and the plate profile edge (SAI-166): a hole whose
+/// clearance to any edge is at or below this bound is a
+/// tangency (or a crossing) and is rejected before building,
+/// never merged into a coincident or sliver solid.
+pub const MIN_HOLE_CLEARANCE_M: f64 = 1e-6;
 /// Default per-mesh triangle budget.
 pub const DEFAULT_MAX_TRIANGLES: u32 = 65_536;
 /// Default per-mesh vertex budget.

@@ -2123,6 +2123,102 @@ test("SAI-165 rail compiles to the Rust sweep recipe document (AC4 wire)", () =>
   assert.ok(Object.isFrozen(supported));
 });
 
+// SAI-166: through-hole mounting plate planning. Pure planning
+// (no binary): the first-check plate, located tangency and
+// radius rejections, input copying, and the exact recipe
+// document Rust's plate operation consumes.
+test("SAI-166 plate chain plans a through-hole immutably (AC1/AC3 planning half)", () => {
+  const { geometry, holeCenter, meters } = sdk;
+  const mutableCenter = holeCenter(meters(0.12), meters(0));
+  const plate = geometry.plate({
+    size: [meters(0.6), meters(0.26)],
+    thickness: meters(0.05),
+    hole: { center: mutableCenter, radius: meters(0.035) },
+  });
+  assert.equal(plate.id, "plate");
+  assert.deepEqual([...plate.size], [0.6, 0.26]);
+  assert.equal(plate.thickness, 0.05);
+  assert.deepEqual([...plate.holeCenter], [0.12, 0]);
+  assert.equal(plate.holeRadius, 0.035);
+  assert.equal(plate.holeSegments, 32);
+  assert.equal(plate.holeAnchorId, "plate/hole_center");
+  // Ligament to the near z edge: 0.13 - 0.035 = 0.095 m.
+  assert.ok(Math.abs(plate.minClearance() - 0.095) < 1e-12);
+  assert.ok(Object.isFrozen(plate.size));
+  assert.ok(Object.isFrozen(plate.holeCenter));
+});
+
+test("SAI-166 plate planning locates tangency and copies its inputs (AC2 planning half)", () => {
+  const { geometry, holeCenter, meters } = sdk;
+  // Tangency: radius reaches the z edge exactly (clearance 0).
+  assert.throws(
+    () =>
+      geometry.plate({
+        size: [meters(0.6), meters(0.26)],
+        thickness: meters(0.05),
+        hole: { center: holeCenter(meters(0), meters(0)), radius: meters(0.13) },
+      }),
+    /touches or crosses the plate edge: clearance/,
+  );
+  // Crossing the x edge, invalid radius and segment counts.
+  assert.throws(
+    () =>
+      geometry.plate({
+        size: [meters(0.6), meters(0.26)],
+        thickness: meters(0.05),
+        hole: { center: holeCenter(meters(0.25), meters(0)), radius: meters(0.06) },
+      }),
+    /touches or crosses/,
+  );
+  assert.throws(
+    () =>
+      geometry.plate({
+        size: [meters(0.6), meters(0.26)],
+        thickness: meters(0.05),
+        hole: { center: holeCenter(meters(0.12), meters(0)), radius: meters(0) },
+      }),
+    /hole radius must be finite and positive/,
+  );
+  assert.throws(
+    () =>
+      geometry.plate({
+        size: [meters(0.6), meters(0.26)],
+        thickness: meters(0.05),
+        hole: { center: holeCenter(meters(0.12), meters(0)), radius: meters(0.035), segments: 257 },
+      }),
+    /between 3 and 256 segments/,
+  );
+  // Caller mutation after planning cannot reach the plate.
+  const size = [meters(0.6), meters(0.26)];
+  const planned = geometry.plate({
+    size,
+    thickness: meters(0.05),
+    hole: { center: holeCenter(meters(0.12), meters(0)), radius: meters(0.035) },
+  });
+  size[0] = meters(9);
+  assert.deepEqual([...planned.size], [0.6, 0.26]);
+});
+
+test("SAI-166 plate compiles to the Rust plate recipe document (AC3 wire)", () => {
+  const { geometry, holeCenter, meters } = sdk;
+  const document = geometry
+    .plate({
+      size: [meters(0.6), meters(0.26)],
+      thickness: meters(0.05),
+      hole: { center: holeCenter(meters(0.12), meters(0)), radius: meters(0.035) },
+    })
+    .toRecipeDocument();
+  const plateOp = document.parts[0].plate;
+  assert.equal(plateOp.part, "plate");
+  assert.deepEqual(plateOp.template.depth, { literal: 0.05 });
+  assert.deepEqual(plateOp.template.hole.through.center, [{ literal: 0.12 }, { literal: 0 }]);
+  assert.deepEqual(plateOp.template.hole.through.radius, { literal: 0.035 });
+  assert.deepEqual(plateOp.template.hole.through.segments, { literal: 32 });
+  assert.equal(plateOp.template.profile.length, 4);
+  assert.deepEqual(plateOp.template.profile[0], [{ literal: -0.3 }, { literal: -0.13 }]);
+  assert.ok(Object.isFrozen(document));
+});
+
 // SAI-177: editable storyboard over review references.
 // Planning is pure (zero host calls); `sai.board` is
 // exactly one transport run; caption edits mirror Rust

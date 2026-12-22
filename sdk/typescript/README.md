@@ -369,6 +369,23 @@ inflections or vertical tangents), flat end caps, cusps
 and budgets are enforced authoritatively and the mesh is
 built. Runnable example: `node examples/rail.mjs`.
 
+### Mounting plates (`geometry.plate`)
+
+A plate with a clean through-hole starts here (SAI-166):
+`geometry.plate({ size: [meters(0.6), meters(0.26)], thickness: meters(0.05), hole: { center: holeCenter(meters(0.12), meters(0)), radius: meters(0.035) } })`
+plans a centered rectangular plate whose circular hole cuts
+through both faces; the plate is immutable, its inputs are
+copied, and `holeAnchorId` (`plate/hole_center`) names the
+stable anchor Rust generates at the hole axis mid-thickness.
+Planning rejects non-finite or non-positive dimensions and a
+hole that touches or crosses an edge (located by its
+clearance in meters) before any evaluation;
+`plate.toRecipeDocument()` compiles to the exact procedural
+document Rust's plate operation consumes — where tangency,
+invalid radii, blind cuts, budgets and the triangulated caps
+are enforced authoritatively and the closed solid is built.
+Runnable example: `node examples/plate.mjs`.
+
 ### Editable storyboard (`board`, `editCaption`, `undoCaption`)
 
 The same eight events arranged as a printable board

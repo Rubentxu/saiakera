@@ -73,6 +73,16 @@ serde = { version = "1", features = ["derive"] }
 # parser can be 1 ULP off and broke repair -> check-film measure equality.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 schemars = "1"
+# SAI-166: cap triangulation of the through-hole mounting plate
+# (meshgen::plate_with_hole_with_context). earcutr is the Rust port
+# of Mapbox's earcut (ISC license; deps itertools + num-traits,
+# both pure Rust), evaluated against geo/spade Delaunay (heavier
+# transitive tree for a bounded convex scope) and an in-crate
+# ear-clip (reinvention where collinear profile points are legal).
+# See the SAI-166 section of src/geometry/meshgen.rs: the portable
+# (musl) build compiles it like any other pure-Rust dependency;
+# no C, GPU or system library enters the default build.
+earcutr = "0.4.3"
 # SAI-026: carga local de un único GLB autocontenido (sin feature `import`:
 # nada de red, imagen ni data URIs; solo parseo y lectura de posiciones).
 gltf = { version = "1.4", default-features = false, features = ["utils"] }

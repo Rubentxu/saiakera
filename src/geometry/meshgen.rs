@@ -23,8 +23,8 @@
 
 use super::{
     Budget, DEFAULT_SEGMENTS, DEGENERATE_GEOMETRY, GeometryError, INVALID_DIMENSION,
-    INVALID_PROFILE, Mesh, MeshData, Meter, Radian, ShapeDescriptor, TOTAL_BUDGET_EXCEEDED, Vertex,
-    content_id,
+    INVALID_PROFILE, MIN_HOLE_CLEARANCE_M, Mesh, MeshData, Meter, Radian, ShapeDescriptor,
+    TOTAL_BUDGET_EXCEEDED, UNSUPPORTED_HOLE_CUT, Vertex, content_id,
 };
 use crate::operation::OperationContext;
 use glam::{Vec3, vec3};
@@ -882,73 +882,81 @@ impl ExtrudeProfile {
                 "twist",
             ));
         }
-        let profile: Vec<(f64, f64)> = self
-            .profile
-            .iter()
-            .map(|p| (f64::from(p[0].0), f64::from(p[1].0)))
-            .collect();
-        if profile.len() < 3 || profile.len() > super::MAX_PROFILE_POINTS {
-            return Err(GeometryError::at(
-                INVALID_PROFILE,
-                format!(
-                    "the profile needs between 3 and {} points",
-                    super::MAX_PROFILE_POINTS
-                ),
-                "profile",
-            ));
-        }
-        for (i, point) in self.profile.iter().enumerate() {
-            if !point[0].0.is_finite() || !point[1].0.is_finite() {
-                return Err(GeometryError::at(
-                    INVALID_PROFILE,
-                    format!("profile point {i} must be finite, in meters"),
-                    format!("profile[{i}]"),
-                ));
-            }
-        }
-        let n = profile.len();
-        let mut area2 = 0.0f64;
-        for i in 0..n {
-            let (x0, z0) = profile[i];
-            let (x1, z1) = profile[(i + 1) % n];
-            if x0 == x1 && z0 == z1 {
-                return Err(GeometryError::at(
-                    INVALID_PROFILE,
-                    format!("profile points {i} and {} coincide", (i + 1) % n),
-                    format!("profile[{i}]"),
-                ));
-            }
-            area2 += x0 * z1 - x1 * z0;
-        }
-        if !area2.is_finite() || area2 == 0.0 {
-            return Err(GeometryError::at(
-                INVALID_PROFILE,
-                "the profile has zero area",
-                "profile",
-            ));
-        }
-        if area2 < 0.0 {
-            return Err(GeometryError::at(
-                INVALID_PROFILE,
-                "the profile must be counter-clockwise in the (x, z) plane (positive shoelace area)",
-                "profile",
-            ));
-        }
-        for i in 0..n {
-            let (x0, z0) = profile[i];
-            let (x1, z1) = profile[(i + 1) % n];
-            let (x2, z2) = profile[(i + 2) % n];
-            let cross = (x1 - x0) * (z2 - z1) - (z1 - z0) * (x2 - x1);
-            if !cross.is_finite() || cross < 0.0 {
-                return Err(GeometryError::at(
-                    INVALID_PROFILE,
-                    format!("the profile is not convex at point {}", (i + 1) % n),
-                    format!("profile[{}]", (i + 1) % n),
-                ));
-            }
-        }
-        Ok(())
+        validate_convex_profile(&self.profile)
     }
+}
+
+/// Validates one counter-clockwise convex profile polygon in
+/// the `(x, z)` plane — the shared profile rules of the straight
+/// extrusion and the SAI-166 plate (bounded count, finite
+/// points, no coincident neighbours, positive area, convex), in
+/// `f64` so large coordinates do not overflow the area test.
+fn validate_convex_profile(profile: &[[Meter; 2]]) -> Result<(), GeometryError> {
+    let profile: Vec<(f64, f64)> = profile
+        .iter()
+        .map(|p| (f64::from(p[0].0), f64::from(p[1].0)))
+        .collect();
+    if profile.len() < 3 || profile.len() > super::MAX_PROFILE_POINTS {
+        return Err(GeometryError::at(
+            INVALID_PROFILE,
+            format!(
+                "the profile needs between 3 and {} points",
+                super::MAX_PROFILE_POINTS
+            ),
+            "profile",
+        ));
+    }
+    for (i, point) in profile.iter().enumerate() {
+        if !point.0.is_finite() || !point.1.is_finite() {
+            return Err(GeometryError::at(
+                INVALID_PROFILE,
+                format!("profile point {i} must be finite, in meters"),
+                format!("profile[{i}]"),
+            ));
+        }
+    }
+    let n = profile.len();
+    let mut area2 = 0.0f64;
+    for i in 0..n {
+        let (x0, z0) = profile[i];
+        let (x1, z1) = profile[(i + 1) % n];
+        if x0 == x1 && z0 == z1 {
+            return Err(GeometryError::at(
+                INVALID_PROFILE,
+                format!("profile points {i} and {} coincide", (i + 1) % n),
+                format!("profile[{i}]"),
+            ));
+        }
+        area2 += x0 * z1 - x1 * z0;
+    }
+    if !area2.is_finite() || area2 == 0.0 {
+        return Err(GeometryError::at(
+            INVALID_PROFILE,
+            "the profile has zero area",
+            "profile",
+        ));
+    }
+    if area2 < 0.0 {
+        return Err(GeometryError::at(
+            INVALID_PROFILE,
+            "the profile must be counter-clockwise in the (x, z) plane (positive shoelace area)",
+            "profile",
+        ));
+    }
+    for i in 0..n {
+        let (x0, z0) = profile[i];
+        let (x1, z1) = profile[(i + 1) % n];
+        let (x2, z2) = profile[(i + 2) % n];
+        let cross = (x1 - x0) * (z2 - z1) - (z1 - z0) * (x2 - x1);
+        if !cross.is_finite() || cross < 0.0 {
+            return Err(GeometryError::at(
+                INVALID_PROFILE,
+                format!("the profile is not convex at point {}", (i + 1) % n),
+                format!("profile[{}]", (i + 1) % n),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Generates the extrusion mesh under `budget` and `ctx`.
@@ -1649,6 +1657,493 @@ pub fn sweep_profile_with_context(
 /// Generates the sweep mesh under `budget`, unlimited context.
 pub fn sweep_profile(sweep: &SweepProfile, budget: &Budget) -> Result<Mesh, GeometryError> {
     sweep_profile_with_context(sweep, budget, &OperationContext::unlimited())
+}
+
+// ---------------------------------------------------------------------
+// Through-hole mounting plate (SAI-166): one circular hole cut
+// clean through a planar convex extrusion. General solid
+// booleans stay out of scope (see the module docs); this is the
+// single bounded cut — a regular-polygon hole strictly inside
+// the profile, opening through both caps.
+//
+// Cap triangulation — evaluation before choosing (SAI-166):
+//
+// * `earcutr` 0.4.3 — the Rust port of Mapbox's earcut
+//   triangulation, hole-aware, ISC license, pure Rust over
+//   itertools + num-traits (the maintained option downstream
+//   crates such as `geo` build their triangulation on). CHOSEN.
+// * `geo`/`spade` Delaunay triangulation (MIT/Apache-2.0) — a
+//   far heavier transitive tree whose unconstrained/Steiner
+//   capability this validated convex scope never uses; its
+//   tie-breaking would still need the same area proof below.
+// * An in-crate bridge + ear-clip — zero dependencies, but a
+//   reinvention whose fragile part is exactly what this scope
+//   allows: collinear consecutive profile points (legal in the
+//   extrusion rules) make hand-rolled ear/containment
+//   predicates easy to get silently wrong.
+//
+// License and portable build: earcutr ships under ISC
+// (permissive; its notice travels with the crate), this crate's
+// MIT OR Apache-2.0 terms are unchanged, and Cargo.lock gains
+// only earcutr + itertools (num-traits and either were already
+// locked). The crate is pure Rust with no build script and no
+// C/system dependency, so the default build and the portable
+// musl build compile it untouched; no feature gates it. The
+// builder additionally proves the triangulation before
+// publishing: the cap triangles' signed area must equal the
+// profile area minus the hole-polygon area, or generation
+// fails with `degenerate_geometry` — a wrong cap is an error,
+// never a silent skin.
+// ---------------------------------------------------------------------
+
+/// The hole cut of a [`PlateWithHole`] (SAI-166). Only the
+/// through cut is supported: a hole declared `Blind` is an
+/// explicit [`UNSUPPORTED_HOLE_CUT`] rejection at its `depth`,
+/// never approximated as through (and never as blind).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlateHole {
+    /// A circular hole cut clean through both plate faces:
+    /// center `[x, z]` in meters in the profile plane, radius
+    /// in meters and `segments` around the circle.
+    Through {
+        /// Hole center `[x, z]` in meters (profile plane).
+        center: [Meter; 2],
+        /// Hole radius in meters; finite and positive, and
+        /// strictly inside the profile with more than
+        /// [`MIN_HOLE_CLEARANCE_M`] of ligament to every edge.
+        radius: Meter,
+        /// Segments around the hole circle.
+        #[serde(default = "default_segments_local")]
+        segments: u32,
+    },
+    /// A blind hole stopping inside the plate. Declared so the
+    /// rejection is located at the datum; never generated.
+    Blind {
+        /// Hole center `[x, z]` in meters (profile plane).
+        center: [Meter; 2],
+        /// Hole radius in meters.
+        radius: Meter,
+        /// Blind depth in meters (unsupported).
+        depth: Meter,
+        /// Segments around the hole circle.
+        #[serde(default = "default_segments_local")]
+        segments: u32,
+    },
+}
+
+/// A planar convex plate with one circular through-hole
+/// (SAI-166): the straight [`ExtrudeProfile`] solid minus the
+/// declared through hole. The profile is the same
+/// counter-clockwise convex polygon in meters in the `(x, z)`
+/// plane, extruded from `y = 0` to `depth` (meters); the hole
+/// axis is parallel to Y segment by segment, so the opening
+/// traverses both faces and the solid stays one closed,
+/// orientable component of genus one. There is no twist: a
+/// twisted top ring would misalign the hole walls.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlateWithHole {
+    /// Profile points `[x, z]` in meters, in declared order:
+    /// counter-clockwise and convex (the extrusion rules).
+    pub profile: Vec<[Meter; 2]>,
+    /// Plate thickness along +Y in meters; finite and positive.
+    pub depth: Meter,
+    /// The hole cut: through (supported) or blind (rejected).
+    pub hole: PlateHole,
+}
+
+/// Area in square meters of the regular `segments`-gon of the
+/// given radius (SAI-166): `(segments / 2) · r² · sin(2π /
+/// segments)`, computed in `f64` from the declared values. This
+/// is the declared polygonal tolerance of the through hole: the
+/// generated plate volume equals `(profile area − this area) ·
+/// depth` to floating-point rounding, and against the circular
+/// `πr²` the polygon underestimates the hole by the factor
+/// `sin(2π / segments) / (2π / segments)` (about 0.64 % of the
+/// hole at 32 segments, vanishing as segments grow).
+pub fn hole_polygon_area(radius: Meter, segments: u32) -> f64 {
+    let m = f64::from(segments);
+    let r = f64::from(radius.0);
+    0.5 * m * r * r * (2.0 * core::f64::consts::PI / m).sin()
+}
+
+/// Distance in meters from point `p` to segment `ab`, in `f64`.
+fn point_segment_distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dz) = (b.0 - a.0, b.1 - a.1);
+    let length_sq = dx * dx + dz * dz;
+    let t = if length_sq > 0.0 {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dz) / length_sq).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (qx, qz) = (a.0 + t * dx, a.1 + t * dz);
+    (p.0 - qx).hypot(p.1 - qz)
+}
+
+impl PlateWithHole {
+    /// Validates depth, the convex profile and the hole before
+    /// any mesh is built: a blind cut is rejected at
+    /// `hole.depth`, a non-finite center or an invalid radius at
+    /// its datum, an out-of-range segment count at
+    /// `hole.segments`, a center outside the profile at
+    /// `hole.center`, and a hole that touches or crosses any
+    /// profile edge (clearance at or below
+    /// [`MIN_HOLE_CLEARANCE_M`]) at `hole.radius`, naming the
+    /// edge — no coincident face, sliver ligament or silent
+    /// skin is ever generated.
+    pub fn validate(&self) -> Result<(), GeometryError> {
+        if !(self.depth.0.is_finite() && self.depth.0 > 0.0) {
+            return Err(GeometryError::at(
+                INVALID_DIMENSION,
+                "depth must be finite and positive, in meters",
+                "depth",
+            ));
+        }
+        validate_convex_profile(&self.profile)?;
+        let (center, radius, segments) = match &self.hole {
+            PlateHole::Through {
+                center,
+                radius,
+                segments,
+            } => (*center, *radius, *segments),
+            PlateHole::Blind { depth, .. } => {
+                return Err(GeometryError::at(
+                    UNSUPPORTED_HOLE_CUT,
+                    format!(
+                        "a blind hole of depth {} m is not supported: plate holes cut \
+                         clean through both faces; declare a through hole",
+                        depth.0
+                    ),
+                    "hole.depth",
+                ));
+            }
+        };
+        for (k, component) in center.iter().enumerate() {
+            if !component.0.is_finite() {
+                return Err(GeometryError::at(
+                    INVALID_DIMENSION,
+                    format!("hole center component {k} must be finite, in meters"),
+                    format!("hole.center[{k}]"),
+                ));
+            }
+        }
+        if !(radius.0.is_finite() && radius.0 > 0.0) {
+            return Err(GeometryError::at(
+                INVALID_DIMENSION,
+                "hole radius must be finite and positive, in meters",
+                "hole.radius",
+            ));
+        }
+        if !(super::MIN_SEGMENTS..=super::MAX_SEGMENTS).contains(&segments) {
+            return Err(GeometryError::at(
+                super::INVALID_TESSELLATION,
+                format!(
+                    "hole segments must be between {} and {}",
+                    super::MIN_SEGMENTS,
+                    super::MAX_SEGMENTS
+                ),
+                "hole.segments",
+            ));
+        }
+        let points: Vec<(f64, f64)> = self
+            .profile
+            .iter()
+            .map(|p| (f64::from(p[0].0), f64::from(p[1].0)))
+            .collect();
+        let c = (f64::from(center[0].0), f64::from(center[1].0));
+        let n = points.len();
+        // Strictly inside a counter-clockwise convex polygon:
+        // left of every directed edge.
+        for i in 0..n {
+            let a = points[i];
+            let b = points[(i + 1) % n];
+            let cross = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+            if !cross.is_finite() || cross <= 0.0 {
+                return Err(GeometryError::at(
+                    INVALID_DIMENSION,
+                    format!(
+                        "the hole center is outside the plate profile (edge {i}: profile[{i}] -> profile[{}])",
+                        (i + 1) % n
+                    ),
+                    "hole.center",
+                ));
+            }
+        }
+        let r = f64::from(radius.0);
+        for i in 0..n {
+            let clearance = point_segment_distance(c, points[i], points[(i + 1) % n]) - r;
+            if !clearance.is_finite() || clearance <= MIN_HOLE_CLEARANCE_M {
+                return Err(GeometryError::at(
+                    INVALID_DIMENSION,
+                    format!(
+                        "the hole touches or crosses profile edge {i} (profile[{i}] -> profile[{}]): clearance {clearance:.6} m must exceed {MIN_HOLE_CLEARANCE_M} m; move the center or shrink the radius",
+                        (i + 1) % n
+                    ),
+                    "hole.radius",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Analytic `(vertices, triangles)` bound of a plate
+/// (saturating): four flat-wall vertices per profile and hole
+/// edge, one duplicated cap ring per face, and per cap at most
+/// `profile + hole + 2` triangles — a safe upper bound on the
+/// earcut triangulation (bridging a hole into the outer loop
+/// duplicates two endpoints), checked against the budget
+/// before anything is allocated.
+fn plate_estimate(profile_points: usize, hole_segments: u32) -> (u32, u32) {
+    let sat = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
+    let ring = u64::try_from(profile_points).unwrap_or(u64::MAX) + u64::from(hole_segments);
+    (sat(6 * ring), sat(2 * ring + 2 * (ring + 2)))
+}
+
+/// Signed area in the `(x, z)` plane of the hole polygon of a
+/// validated through hole, in `f64` (negative: the hole ring is
+/// generated clockwise, opposite the counter-clockwise profile).
+fn plate_hole_area2(center: (f64, f64), radius: f64, segments: u32) -> f64 {
+    let mut area2 = 0.0f64;
+    let point = |j: u32| -> (f64, f64) {
+        let phi = 2.0 * core::f64::consts::PI * f64::from(j) / f64::from(segments);
+        (center.0 + radius * phi.cos(), center.1 - radius * phi.sin())
+    };
+    for j in 0..segments {
+        let (x0, z0) = point(j);
+        let (x1, z1) = point((j + 1) % segments);
+        area2 += x0 * z1 - x1 * z0;
+    }
+    area2
+}
+
+/// Triangulates the annular caps of a validated plate with
+/// earcutr and proves the result: the signed triangle area
+/// must equal the profile area minus the hole-polygon area
+/// (relative tolerance `1e-6`). Zero-area triangles (a
+/// collinear profile point can produce one) are dropped; any
+/// other mismatch — a missing triangle, an overlap, an
+/// out-of-range index — is a `degenerate_geometry` error, so a
+/// wrong cap can never publish as a silent skin. Returns
+/// counter-clockwise triangles in the `(x, z)` plane over the
+/// concatenated rings (`profile` then hole indices).
+fn plate_cap_triangles(
+    outer: &[(f32, f32)],
+    center: (f64, f64),
+    radius: f64,
+    segments: u32,
+) -> Result<Vec<[u32; 3]>, GeometryError> {
+    let mut flat: Vec<f64> = Vec::with_capacity(2 * (outer.len() + segments as usize));
+    for &(x, z) in outer {
+        flat.push(f64::from(x));
+        flat.push(f64::from(z));
+    }
+    let hole_point = |j: u32| -> (f64, f64) {
+        let phi = 2.0 * core::f64::consts::PI * f64::from(j) / f64::from(segments);
+        (center.0 + radius * phi.cos(), center.1 - radius * phi.sin())
+    };
+    for j in 0..segments {
+        let (x, z) = hole_point(j);
+        flat.push(x);
+        flat.push(z);
+    }
+    let all: Vec<(f64, f64)> = flat
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| (pair[0], pair[1]))
+        .collect();
+    let raw = earcutr::earcut(&flat, &[outer.len()], 2).map_err(|error| {
+        GeometryError::at(
+            DEGENERATE_GEOMETRY,
+            format!("the cap triangulation failed ({error}); no plate is published"),
+            "hole",
+        )
+    })?;
+    let mut triangles: Vec<[u32; 3]> = Vec::with_capacity(raw.len() / 3);
+    let mut signed_area = 0.0f64;
+    for tri in raw.as_chunks::<3>().0 {
+        let mut corners = [0u32; 3];
+        for (slot, index) in corners.iter_mut().zip(tri.iter()) {
+            *slot = u32::try_from(*index).map_err(|_| {
+                GeometryError::at(
+                    DEGENERATE_GEOMETRY,
+                    "the cap triangulation returned an out-of-range index; no plate is published",
+                    "hole",
+                )
+            })?;
+            if usize::try_from(*slot).unwrap_or(usize::MAX) >= all.len() {
+                return Err(GeometryError::at(
+                    DEGENERATE_GEOMETRY,
+                    "the cap triangulation returned an out-of-range index; no plate is published",
+                    "hole",
+                ));
+            }
+        }
+        let (a, b, c) = (
+            all[corners[0] as usize],
+            all[corners[1] as usize],
+            all[corners[2] as usize],
+        );
+        let cross = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+        if cross == 0.0 {
+            continue;
+        }
+        signed_area += cross * 0.5;
+        triangles.push(corners);
+    }
+    // Orientation convention: counter-clockwise in (x, z) (the
+    // bottom cap faces -Y with these, the top cap reverses).
+    if signed_area < 0.0 {
+        for tri in &mut triangles {
+            tri.swap(1, 2);
+        }
+        signed_area = -signed_area;
+    }
+    let mut outer_area2 = 0.0f64;
+    for i in 0..outer.len() {
+        let (x0, z0) = all[i];
+        let (x1, z1) = all[(i + 1) % outer.len()];
+        outer_area2 += x0 * z1 - x1 * z0;
+    }
+    let expected = outer_area2 * 0.5 + plate_hole_area2(center, radius, segments) * 0.5;
+    let tolerance = expected.abs() * 1e-6 + 1e-12;
+    if !signed_area.is_finite() || (signed_area - expected).abs() > tolerance {
+        return Err(GeometryError::at(
+            DEGENERATE_GEOMETRY,
+            format!(
+                "the cap triangulation covers {signed_area} m^2 instead of the plate area {expected} m^2; no plate is published"
+            ),
+            "hole",
+        ));
+    }
+    Ok(triangles)
+}
+
+/// Builds the plate mesh of a validated descriptor: flat outer
+/// walls like the straight extrusion, flat hole walls from the
+/// clockwise hole ring (their normals point into the void,
+/// away from the solid), and both caps from the proven earcut
+/// triangulation — counter-clockwise in `(x, z)` on the bottom
+/// face (`-Y`), reversed on the top face (`+Y`). Cap vertices
+/// are duplicated per face with flat normals, like the
+/// extrusion caps.
+fn build_plate(
+    plate: &PlateWithHole,
+    verts: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) -> Result<(), GeometryError> {
+    let (center, radius, segments) = match &plate.hole {
+        PlateHole::Through {
+            center,
+            radius,
+            segments,
+        } => (*center, *radius, *segments),
+        PlateHole::Blind { .. } => unreachable!("validation rejects blind holes"),
+    };
+    let outer: Vec<(f32, f32)> = plate.profile.iter().map(|p| (p[0].0, p[1].0)).collect();
+    let hole: Vec<(f32, f32)> = (0..segments)
+        .map(|j| {
+            let theta = TAU * j as f32 / segments as f32;
+            let (sin, cos) = theta.sin_cos();
+            (center[0].0 + radius.0 * cos, center[1].0 - radius.0 * sin)
+        })
+        .collect();
+    let depth = plate.depth.0;
+    let wall = |ring: &[(f32, f32)],
+                verts: &mut Vec<Vertex>,
+                indices: &mut Vec<u32>|
+     -> Result<(), GeometryError> {
+        let count = ring.len();
+        for i in 0..count {
+            let (ax, az) = ring[i];
+            let (bx, bz) = ring[(i + 1) % count];
+            let (ba, bb) = (vec3(ax, 0.0, az), vec3(bx, 0.0, bz));
+            let (tta, ttb) = (vec3(ax, depth, az), vec3(bx, depth, bz));
+            let normal =
+                ((tta - ba).cross(bb - ba) + (tta - bb).cross(ttb - bb)).normalize_or_zero();
+            if normal.length_squared() == 0.0 || !normal.is_finite() {
+                return Err(GeometryError::at(
+                    DEGENERATE_GEOMETRY,
+                    format!("plate wall {i} is degenerate"),
+                    "profile",
+                ));
+            }
+            let base = idx(verts.len());
+            push(verts, ba, normal);
+            push(verts, tta, normal);
+            push(verts, bb, normal);
+            push(verts, ttb, normal);
+            tri(indices, base, base + 1, base + 2);
+            tri(indices, base + 2, base + 1, base + 3);
+        }
+        Ok(())
+    };
+    wall(&outer, verts, indices)?;
+    wall(&hole, verts, indices)?;
+    let triangles = plate_cap_triangles(
+        &outer,
+        (f64::from(center[0].0), f64::from(center[1].0)),
+        f64::from(radius.0),
+        segments,
+    )?;
+    let ring_points: Vec<(f32, f32)> = outer.iter().chain(hole.iter()).copied().collect();
+    let bottom = idx(verts.len());
+    for &(x, z) in &ring_points {
+        push(verts, vec3(x, 0.0, z), vec3(0.0, -1.0, 0.0));
+    }
+    for tri3 in &triangles {
+        tri(
+            indices,
+            bottom + tri3[0],
+            bottom + tri3[1],
+            bottom + tri3[2],
+        );
+    }
+    let top = idx(verts.len());
+    for &(x, z) in &ring_points {
+        push(verts, vec3(x, depth, z), vec3(0.0, 1.0, 0.0));
+    }
+    for tri3 in &triangles {
+        tri(indices, top + tri3[0], top + tri3[2], top + tri3[1]);
+    }
+    Ok(())
+}
+
+/// Generates the plate mesh under `budget` and `ctx` (one
+/// charge, checked before building — a cancelled or
+/// over-budget plate publishes nothing).
+pub fn plate_with_hole_with_context(
+    plate: &PlateWithHole,
+    budget: &Budget,
+    ctx: &OperationContext,
+) -> Result<Mesh, GeometryError> {
+    plate.validate()?;
+    let segments = match &plate.hole {
+        PlateHole::Through { segments, .. } => *segments,
+        PlateHole::Blind { .. } => unreachable!("validation rejects blind holes"),
+    };
+    let (vertices, triangles) = plate_estimate(plate.profile.len(), segments);
+    budget.check_estimate(vertices, triangles)?;
+    ctx.charge(1)?;
+    let mut verts: Vec<Vertex> = Vec::with_capacity(vertices as usize);
+    let mut indices: Vec<u32> = Vec::with_capacity(triangles as usize * 3);
+    build_plate(plate, &mut verts, &mut indices)?;
+    let bytes = serde_json::to_vec(plate).expect("plate serialization is infallible");
+    let mesh = Mesh {
+        id: content_id(&bytes),
+        source: "plate_with_hole",
+        vertices: verts,
+        indices,
+    };
+    mesh.validate(budget)?;
+    Ok(mesh)
+}
+
+/// Generates the plate mesh under `budget`, unlimited context.
+pub fn plate_with_hole(plate: &PlateWithHole, budget: &Budget) -> Result<Mesh, GeometryError> {
+    plate_with_hole_with_context(plate, budget, &OperationContext::unlimited())
 }
 
 /// Repeats a descriptor's mesh along a regular step: copy `i`

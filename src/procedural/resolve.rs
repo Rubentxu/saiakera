@@ -18,18 +18,19 @@ use super::schema::{
     UNKNOWN_RECIPE,
 };
 use super::schema::{
-    CountExpr, ExtrudeTemplate, GeometryTemplate, LengthExpr, ParamAssignment, ParamDef,
-    ParamValue, ParameterValues, PlacementSpec, ProceduralError, RecipeDef, RecipeOp, RodTemplate,
-    ShapeTemplate, SweepTemplate, invalid, invalid_param,
+    CountExpr, ExtrudeTemplate, GeometryTemplate, HoleTemplate, LengthExpr, ParamAssignment,
+    ParamDef, ParamValue, ParameterValues, PlacementSpec, PlateTemplate, ProceduralError,
+    RecipeDef, RecipeOp, RodTemplate, ShapeTemplate, SweepTemplate, invalid, invalid_param,
 };
 use crate::geometry::inspect::{
     Bounds, CompactPartInspection, Coverage, PairClearance, PartInspection, SurfaceExpectation,
     clearance_between, inspect_part,
 };
 use crate::geometry::meshgen::{
-    ExtrudeProfile, RodBetweenPoints, SweepProfile, extrude_profile_with_context,
-    generate_with_context, mirror, repeat_with_context, rod_between_points_with_context,
-    support_layout, sweep_profile_with_context,
+    ExtrudeProfile, PlateHole, PlateWithHole, RodBetweenPoints, SweepProfile,
+    extrude_profile_with_context, generate_with_context, mirror, plate_with_hole_with_context,
+    repeat_with_context, rod_between_points_with_context, support_layout,
+    sweep_profile_with_context,
 };
 use crate::geometry::{Budget, Mesh, ShapeDescriptor, TOTAL_BUDGET_EXCEEDED, Vertex};
 use crate::modules::transforms::{Affine3, LocalTransform};
@@ -102,7 +103,7 @@ pub struct ResolvedPart {
     /// Semantic part name within the actor.
     pub part: String,
     /// Operation kind that emitted the part (`shape`, `rod`,
-    /// `extrusion`, `sweep`, `repeat`, `mirror`).
+    /// `extrusion`, `sweep`, `plate`, `repeat`, `mirror`).
     pub kind: &'static str,
     /// Canonical generated mesh (see [`crate::geometry::Mesh`]).
     pub mesh: Mesh,
@@ -712,6 +713,69 @@ impl SweepTemplate {
     }
 }
 
+impl HoleTemplate {
+    /// The SAI-166 hole cut this template resolves to under
+    /// `params`; a blind cut resolves here and is rejected by
+    /// SAI-166 validation at generation, located at its depth.
+    pub fn resolve(
+        &self,
+        params: &ParameterValues,
+        path: &str,
+    ) -> Result<PlateHole, ProceduralError> {
+        let resolve_center = |values: &[LengthExpr; 2]| -> Result<[Meter; 2], ProceduralError> {
+            Ok([
+                values[0].resolve(params, &format!("{path}.center[0]"))?,
+                values[1].resolve(params, &format!("{path}.center[1]"))?,
+            ])
+        };
+        Ok(match self {
+            Self::Through {
+                center,
+                radius,
+                segments,
+            } => PlateHole::Through {
+                center: resolve_center(center)?,
+                radius: radius.resolve(params, &format!("{path}.radius"))?,
+                segments: segments.resolve(params, &format!("{path}.segments"))?,
+            },
+            Self::Blind {
+                center,
+                radius,
+                depth,
+                segments,
+            } => PlateHole::Blind {
+                center: resolve_center(center)?,
+                radius: radius.resolve(params, &format!("{path}.radius"))?,
+                depth: depth.resolve(params, &format!("{path}.depth"))?,
+                segments: segments.resolve(params, &format!("{path}.segments"))?,
+            },
+        })
+    }
+}
+
+impl PlateTemplate {
+    /// The SAI-166 plate this template resolves to under
+    /// `params`; SAI-166 validation judges it at generation.
+    pub fn resolve(
+        &self,
+        params: &ParameterValues,
+        path: &str,
+    ) -> Result<PlateWithHole, ProceduralError> {
+        let mut profile: Vec<[Meter; 2]> = Vec::with_capacity(self.profile.len());
+        for (i, point) in self.profile.iter().enumerate() {
+            profile.push([
+                point[0].resolve(params, &format!("{path}.profile[{i}][0]"))?,
+                point[1].resolve(params, &format!("{path}.profile[{i}][1]"))?,
+            ]);
+        }
+        Ok(PlateWithHole {
+            profile,
+            depth: self.depth.resolve(params, &format!("{path}.depth"))?,
+            hole: self.hole.resolve(params, &format!("{path}.hole"))?,
+        })
+    }
+}
+
 /// The SAI-070 affine of one placement spec under `params`:
 /// resolved offset translation composed with the declared
 /// pivot/rotation/scale, validated with the SAI-070 rules
@@ -791,6 +855,10 @@ fn generate_geometry(
         GeometryTemplate::Sweep(sweep) => {
             let resolved = sweep.resolve(params, path)?;
             (sweep_profile_with_context(&resolved, budget, ctx)?, None)
+        }
+        GeometryTemplate::Plate(plate) => {
+            let resolved = plate.resolve(params, path)?;
+            (plate_with_hole_with_context(&resolved, budget, ctx)?, None)
         }
     })
 }
@@ -1053,6 +1121,61 @@ fn expand_recipe(
                         });
                     }
                 }
+            }
+            RecipeOp::Plate {
+                part,
+                template,
+                placement,
+            } => {
+                let plate = template.resolve(params, &format!("{path}.template"))?;
+                let mesh = plate_with_hole_with_context(&plate, state.budget, state.ctx)?;
+                let local = placement_affine(placement, params, &path)?;
+                let affine = to_asset.compose(&local);
+                let part_id = qualify(segments, part);
+                state.emit(
+                    part_id.clone(),
+                    actor.clone(),
+                    part.clone(),
+                    "plate",
+                    mesh,
+                    None,
+                    &affine,
+                    &path,
+                )?;
+                // The hole axis anchor (SAI-166): stable id
+                // owned by the plate part, at the hole center
+                // mid-thickness, moved by the same placement
+                // affine as the mesh. A blind plate never
+                // reaches here (generation rejected it).
+                let (hole_center, hole_depth) = match &plate.hole {
+                    PlateHole::Through { center, .. } => (*center, plate.depth),
+                    PlateHole::Blind { .. } => {
+                        unreachable!("generation rejects blind holes")
+                    }
+                };
+                if state.anchors.len() >= MAX_RESOLVED_ANCHORS {
+                    return Err(ProceduralError::at(
+                        ANCHOR_LIMIT_EXCEEDED,
+                        format!("resolution exceeds {MAX_RESOLVED_ANCHORS} anchors"),
+                        &path,
+                    ));
+                }
+                let name = "hole_center".to_string();
+                let id = qualify(segments, &name);
+                if !state.seen_anchors.insert(id.clone()) {
+                    return Err(invalid(
+                        "the plate hole anchor `hole_center` is emitted twice (a declared anchor may already use the name)",
+                        &path,
+                    ));
+                }
+                let local_point = Vec3::new(hole_center[0].0, hole_depth.0 * 0.5, hole_center[1].0);
+                let position = affine.apply_point(local_point);
+                state.anchors.push(ResolvedAnchor {
+                    id,
+                    name,
+                    part_id: Some(part_id),
+                    position: [Meter(position.x), Meter(position.y), Meter(position.z)],
+                });
             }
             RecipeOp::Repeat {
                 part,
