@@ -26,6 +26,7 @@ summary{font-weight:600;margin-bottom:14px}strong{color:var(--ink)}footer{displa
 #samples{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:10px;margin-top:10px}#samples button{padding:6px;text-align:left}#samples button[aria-pressed=true]{outline:2px solid var(--pass)}#samples img{border-radius:3px;margin-bottom:6px}
 #sample-detail{border-left:3px solid var(--pass);padding:10px 12px;margin-top:14px;background:#16232a;white-space:pre-line;font-variant-numeric:tabular-nums}#reuse{margin-top:14px}
 #director h3{font-size:17px;margin:18px 0 6px}#director table{width:100%;border-collapse:collapse;font-size:14px;margin-top:6px}#director th,#director td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}#director .verdict-pass{color:var(--pass)}#director .verdict-fail{color:var(--base);font-weight:600}#director .verdict-unknown{color:#ffd166}#director .verdict-inapplicable{color:var(--muted)}.director-contact{display:grid;grid-template-columns:1fr;gap:18px;margin-top:10px}.director-contact figure{flex:none}.director-sync{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px}.director-sync figcaption{justify-content:center;color:var(--muted);font-size:12px}#director .occ{margin:4px 0}
+#alt-frames,#alt-events{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}#alt-frames button[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:700}#alt-events button[aria-pressed=true]{outline:2px solid var(--pass)}#alt-detail{border-left:3px solid var(--pass);padding:10px 12px;margin-top:14px;background:#16232a;font-variant-numeric:tabular-nums}#alt-detail p{margin:0 0 6px}#alt-detail .alt-missing{color:#ffd166}
 @media(max-width:670px){.pair{gap:10px}figcaption{flex-wrap:wrap;font-size:13px}figcaption b{font-size:18px}small{font-size:11px}.test{grid-template-columns:1fr;gap:12px}#time{margin-left:0}nav{gap:8px}button{font-size:13px;padding:8px}header{font-size:10px;letter-spacing:1px}footer{flex-wrap:wrap}#play{min-width:100px}}
 </style>
 <main>
@@ -293,6 +294,174 @@ function renderDirectorInto(container,d){
  const pre=el('pre',null,JSON.stringify(sc,null,2)+'\n\ndeclared = written in the film document · measured = counted on frames · evaluated = SAI-077 verdict over measurements · unknown and inapplicable are never passes.');
  scopeDetails.append(pre);container.append(scopeDetails);
 }
+// --- Shot alternatives (SAI-160): one selection names the same
+// review frame in both candidates. Pure reads over the loaded
+// payload: no network, no drawing, no publication route. Every
+// label is written with textContent, never as markup.
+const ALT={index:null,selectedMontage:null,detailEl:null,statusEl:null,frameButtons:[],eventButtons:[]};
+const ALT_STILL_PREFIX='sai-review-still/v1';
+const ALT_EVIDENCE_PREFIX='sai-review-evidence/v1';
+function altError(code,message){return {error:{code,message}};}
+function altFrameAt(montage){return ALT.index?ALT.index.frames.find(f=>f.montage_frame===montage):undefined;}
+function altEventAt(montage){return ALT.index&&ALT.index.events?ALT.index.events.find(e=>e.montage===montage):undefined;}
+function altShotOf(frame,event){return (frame&&((frame.before||frame.after)||{}).shot)||(event?event.shot:null);}
+function altDetailFor(montage,event){
+ const frame=altFrameAt(montage);
+ const cand=(ALT.index.candidates||[]).map(c=>{
+   const m=frame?frame[c.role]:undefined;
+   return {role:c.role,revision:c.revision,measured:!!m,measure:m||null,
+     verdict:{legacy_passed:c.legacy_passed!==undefined?c.legacy_passed:null,legacy_failed_frames:c.legacy_failed_frames!==undefined?c.legacy_failed_frames:null,first_failure:c.first_failure||null},
+     coverage:{measured_frames:c.measured_frames,total_frames:c.total_frames,contact_frames_included:c.contact_frames_included,contact_sheet_candidates:c.contact_sheet_candidates,contact_sheet_truncated:c.contact_sheet_truncated,subjects_unknown:c.subjects_unknown,subjects_measured:c.subjects_measured}};
+ });
+ return {schema:ALT.index.schema,montage_frame:montage,shot:altShotOf(frame,event),
+   local_frame:event?event.local:(frame&&((frame.before||frame.after)||{}).local_frame!==undefined?(frame.before||frame.after).local_frame:null),
+   world_frame:event?event.world:(frame&&((frame.before||frame.after)||{}).world_frame!==undefined?(frame.before||frame.after).world_frame:null),
+   reason:event?event.reason:((frame&&((frame.before||frame.after)||{}).reason)||null),
+   event:event?{event_id:event.event_id,shot:event.shot,subject:event.subject,montage:event.montage,local:event.local,world:event.world,reason:event.reason,evidence_ref:event.evidence_ref,still_ref:event.still_ref||null,pose_digest:event.pose_digest}:null,
+   candidates:cand,review_coverage:ALT.index.review_coverage||null};
+}
+function renderAltDetail(montage,event){
+ const box=ALT.detailEl;if(!box)return;
+ const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
+ const fmt=(n,d=1)=>Number(n).toFixed(d);
+ box.textContent='';
+ const frame=altFrameAt(montage);
+ const shot=altShotOf(frame,event);
+ box.append(el('p',null,'Montage F'+montage+(shot?' · shot '+shot:'')+(event?' · event '+event.event_id+' ('+event.reason+')':'')));
+ for(const c of (ALT.index.candidates||[])){
+   const m=frame?frame[c.role]:undefined;
+   const rev=String(c.revision).slice(0,12);
+   if(m){
+     box.append(el('p',null,c.role+' ('+rev+') — measured ('+m.source+', '+m.kind+(m.reason?', '+m.reason:'')+'): '+fmt(m.visible_pct)+' % visible ('+m.visible_px+'/'+m.isolated_px+' px) · still '+m.still_ref));
+   }else{
+     box.append(el('p','alt-missing',c.role+' ('+rev+') — not measured at F'+montage+' in this report: final visibility has not been measured (no retained still or sample).'));
+   }
+   const ff=c.first_failure;
+   box.append(el('p',null,'Native verdict '+c.role+': '+(c.legacy_passed===undefined||c.legacy_passed===null?'not assessed (no rules declared)':c.legacy_passed?'pass':'fail — '+c.legacy_failed_frames+' failed frame(s)')+(ff?' · first failure shot '+ff.shot+' montage F'+ff.montage_frame+' ('+ff.reason+')':'')+'.'));
+   box.append(el('p',null,'Coverage '+c.role+': measured '+c.measured_frames+' of '+c.total_frames+' frames · contact sheet '+c.contact_frames_included+' of '+c.contact_sheet_candidates+' candidate frames'+(c.contact_sheet_truncated?' (truncated to the cap)':'')+' · unknown subjects: '+((c.subjects_unknown&&c.subjects_unknown.length)?c.subjects_unknown.join(', '):'none')+'.'));
+ }
+ if(event){
+   box.append(el('p',null,'Event '+event.event_id+' · shot '+event.shot+' · montage F'+event.montage+' (local '+event.local+', world '+event.world+') · '+event.reason+' · evidence '+event.evidence_ref+(event.still_ref?' · still '+event.still_ref:'')+'.'));
+   const rc=ALT.index.review_coverage;
+   if(rc)box.append(el('p',null,'Review coverage ('+rc.kind+'): '+rc.checked_frames+' of '+rc.total_frames+' frames checked; covers_all_frames='+rc.covers_all_frames+' — missing coverage: named frames only, never a full-interval check.'));
+ }
+ if(ALT.index.omitted_events&&ALT.index.omitted_events.length)box.append(el('p',null,'Omitted events: '+ALT.index.omitted_events.length+' candidate(s) hidden by the review limit are disclosed in omitted_events.'));
+}
+function selectReviewFrame(montage,opts){
+ if(!ALT.index)return altError('foreign_review_reference','no alternatives index is loaded in this report');
+ if(!Number.isInteger(montage)||montage<0)return altError('invalid_frame','montage frame must be a non-negative integer');
+ const frame=altFrameAt(montage),event=altEventAt(montage);
+ if(!frame&&!event)return altError('unknown_frame','montage '+montage+' is not a retained review frame or event in the loaded report');
+ ALT.selectedMontage=montage;
+ const eventId=event?event.event_id:null;
+ ALT.frameButtons.forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.montageFrame)===montage)));
+ ALT.eventButtons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.eventId===eventId)));
+ renderAltDetail(montage,event);
+ return altDetailFor(montage,event);
+}
+function inspectReference(reference){
+ if(!ALT.index)return altError('foreign_review_reference','no alternatives index is loaded in this report');
+ if(typeof reference!=='string'||!reference)return altError('foreign_review_reference','reference must be a non-empty string');
+ const idx=ALT.index;
+ const events=idx.events||[];
+ for(const e of events){
+   if(reference===e.evidence_ref||(e.still_ref&&reference===e.still_ref)){
+     const d=selectReviewFrame(e.montage);
+     return Object.assign({kind:'evidence',reference},d);
+   }
+ }
+ for(const f of idx.frames){
+   for(const role of ['before','after']){
+     const m=f[role];
+     if(m&&reference===m.still_ref){
+       const d=selectReviewFrame(f.montage_frame);
+       return Object.assign({kind:'still',reference,candidate:role},d);
+     }
+   }
+ }
+ // Recognized shape bound to a moved-on revision: stale, like
+ // the SDK inspectors. Anything else was never minted here.
+ const recognised=reference.startsWith(ALT_STILL_PREFIX+':')||reference.startsWith(ALT_EVIDENCE_PREFIX+':');
+ if(recognised){
+   const rest=reference.slice(reference.indexOf(':')+1);
+   const cut=rest.lastIndexOf(':');
+   const revision=cut>=0?rest.slice(cut+1):'';
+   const known=[idx.before_revision,idx.after_revision,idx.review_revision].filter(Boolean);
+   if(!known.includes(revision))return altError('stale_review_reference','reference binds revision '+revision+', not a revision of the loaded report');
+   return altError('foreign_review_reference','reference was not returned by the loaded report');
+ }
+ return altError('foreign_review_reference','reference was not minted by this report');
+}
+function altKeyboard(ev){
+ if(!['ArrowRight','ArrowLeft','Home','End'].includes(ev.key))return;
+ const btns=[...ev.currentTarget.children];
+ const i=btns.indexOf(document.activeElement);
+ if(i<0)return;
+ ev.preventDefault();
+ const j=ev.key==='Home'?0:ev.key==='End'?btns.length-1:ev.key==='ArrowRight'?Math.min(btns.length-1,i+1):Math.max(0,i-1);
+ btns[j].focus();btns[j].click();
+}
+const ALT_WEBMCP_TOOLS=[
+ {name:'saiakera_inspect_alternative',
+  description:'Inspect one still or evidence reference from the loaded Director alternatives report. Returns the same shot, montage frame, reason, native verdict and coverage as the offline page; stale or foreign references return a typed error. Inspection only: it draws and renders nothing.',
+  inputSchema:{type:'object',properties:{reference:{type:'string',description:'Revision-bound still or evidence reference returned by the loaded report.'}},required:['reference'],additionalProperties:false},
+  execute:async(args)=>inspectReference(args?args.reference:undefined)},
+ {name:'saiakera_select_review_frame',
+  description:'Select the same montage review frame in both candidates of the loaded Director report, exactly as keyboard selection does. Returns both candidates with measured visibility or an explicit not-measured side. Selection only: it renders nothing.',
+  inputSchema:{type:'object',properties:{montage_frame:{type:'integer',minimum:0,description:'Montage frame retained in the loaded report (a contact frame, comparison sample or review event).'}},required:['montage_frame'],additionalProperties:false},
+  execute:async(args)=>selectReviewFrame(args?args.montage_frame:undefined)}
+];
+function altWebMCPStatus(text){if(ALT.statusEl)ALT.statusEl.textContent=text;}
+async function registerAltWebMCP(){
+ if(!ALT.index)return;
+ try{
+  const mc=navigator.modelContext;
+  if(!mc){altWebMCPStatus('WebMCP: unavailable in this browser — the local keyboard comparison above remains fully available offline.');return;}
+  if(typeof mc.registerTool==='function'){
+   for(const tool of ALT_WEBMCP_TOOLS)await mc.registerTool(tool);
+   altWebMCPStatus('WebMCP: saiakera_inspect_alternative and saiakera_select_review_frame registered for the loaded report (inspection and selection only).');
+  }else if(typeof mc.provideContext==='function'){
+   await mc.provideContext({tools:ALT_WEBMCP_TOOLS});
+   altWebMCPStatus('WebMCP: saiakera_inspect_alternative and saiakera_select_review_frame registered for the loaded report (inspection and selection only).');
+  }else{
+   altWebMCPStatus('WebMCP: modelContext present without tool registration — the local keyboard comparison remains fully available offline.');
+  }
+ }catch(err){
+  altWebMCPStatus('WebMCP: registration unavailable or denied ('+(err&&err.name?err.name:'error')+') — the local keyboard comparison remains fully available offline.');
+ }
+}
+function renderAlternatives(container,index){
+ ALT.index=index;ALT.frameButtons=[];ALT.eventButtons=[];
+ const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
+ container.append(el('h3',null,'Shot alternatives — same review frame'));
+ container.append(el('p',null,'Choose a montage frame once: both candidates answer at that same instant with their native verdict and measured visibility. A side with no retained measure at that frame says so — its final visibility there has not been measured in this report.'));
+ const group=el('div');group.id='alt-frames';group.setAttribute('role','group');group.setAttribute('aria-label','Review frame in both candidates');
+ for(const f of (index.frames||[])){
+   const b=el('button');b.dataset.montageFrame=String(f.montage_frame);b.setAttribute('aria-pressed','false');b.textContent='F'+f.montage_frame;
+   b.onclick=()=>selectReviewFrame(f.montage_frame);
+   ALT.frameButtons.push(b);group.append(b);
+ }
+ group.addEventListener('keydown',altKeyboard);
+ container.append(group);
+ if(index.events&&index.events.length){
+   container.append(el('h3',null,'Review events'));
+   const ev=el('div');ev.id='alt-events';ev.setAttribute('role','group');ev.setAttribute('aria-label','Review event');
+   for(const e of index.events){
+     const b=el('button');b.dataset.eventId=e.event_id;b.setAttribute('aria-pressed','false');b.textContent=e.event_id+' · F'+e.montage;
+     b.onclick=()=>selectReviewFrame(e.montage);
+     ALT.eventButtons.push(b);ev.append(b);
+   }
+   ev.addEventListener('keydown',altKeyboard);
+   container.append(ev);
+ }
+ if(!(index.frames||[]).length&&!(index.events||[]).length)container.append(el('p',null,'No retained review frames in this report.'));
+ const detail=el('div');detail.id='alt-detail';detail.setAttribute('aria-live','polite');ALT.detailEl=detail;container.append(detail);
+ const status=el('p','tiny');status.id='alt-webmcp-status';ALT.statusEl=status;container.append(status);
+ window.SaiakeraAlternatives={inspectReference,selectReviewFrame,selectedMontage:()=>ALT.selectedMontage,indexSchema:index.schema};
+ const first=(index.frames||[]).length?index.frames[0].montage_frame:(index.events&&index.events.length?index.events[0].montage:null);
+ if(first!==null)selectReviewFrame(first);
+ registerAltWebMCP();
+}
 function hideLegacyForDirector(){
  ['goal','verdict'].forEach(id=>$(id).style.display='none');
  document.querySelector('.pair').style.display='none';
@@ -318,6 +487,7 @@ if(data.director){
  const box=$('director');
  const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
  const chip=(texto,hit)=>{const s=document.createElement('span');s.className=hit?'chip hit':'chip';s.textContent=texto;return s;};
+ if(data.alternatives)renderAlternatives(box,data.alternatives);
  box.append(el('h3',null,'Affected shots'));
  const chips=el('div');chips.id='affected-shots';
  const afectados=c.shots.filter(s=>c.affected_shots.includes(s.id)), intactos=c.shots.filter(s=>!c.affected_shots.includes(s.id));
@@ -338,7 +508,7 @@ if(data.director){
  ct.append(cb);box.append(ct);
  const sDetails=el('details');sDetails.append(el('summary',null,'Comparison samples (measures; images stay in lab --compare)'));
  for(const s of c.samples){
-   sDetails.append(el('p','occ',s.kind+' · '+s.revision+' · '+s.shot+' · F'+s.montage_frame+' · '+s.visible_px+'/'+s.measurement.isolated_px+' px · delta '+(s.delta_visible_px>0?'+':'')+s.delta_visible_px+' px, '+(s.delta_visible_pct>0?'+':'')+Number(s.delta_visible_pct).toFixed(1)+' % — after minus before'));
+   sDetails.append(el('p','occ',s.kind+' · '+s.revision+' · '+s.shot+' · F'+s.montage_frame+' · '+s.measurement.visible_px+'/'+s.measurement.isolated_px+' px · delta '+(s.delta_visible_px>0?'+':'')+s.delta_visible_px+' px, '+(s.delta_visible_pct>0?'+':'')+Number(s.delta_visible_pct).toFixed(1)+' % — after minus before'));
  }
  box.append(sDetails);
  const beforeBox=el('div');renderDirectorInto(beforeBox,dc.before);box.append(beforeBox);

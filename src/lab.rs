@@ -3618,6 +3618,322 @@ pub fn director_compare_report(
     )
 }
 
+/// Schema identifier of the alternatives index embedded in a
+/// two-take Director View (SAI-160).
+pub const ALTERNATIVES_INDEX_SCHEMA: &str = "saiakera.director-alternatives.v1";
+/// Frame-measure source: the candidate's retained contact sheet.
+pub const ALTERNATIVE_SOURCE_CONTACT: &str = "contact_sheet";
+/// Frame-measure source: the candidate's comparison sample.
+pub const ALTERNATIVE_SOURCE_SAMPLE: &str = "compare_sample";
+
+/// One candidate (before or after take) of the alternatives
+/// index: its native verdict and measurement coverage copied
+/// verbatim from its [`DirectorReport`], so the offline page
+/// and any permitted browser inspection return the same IDs
+/// and coverage as the SDK surfaces that minted them.
+#[derive(Clone, Debug, Serialize)]
+pub struct AlternativeCandidate {
+    /// `before` or `after`.
+    pub role: &'static str,
+    /// Film revision of this candidate.
+    pub revision: String,
+    /// Legacy verdict over the declared rules; absent when no
+    /// rules were declared (nothing passes by default).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_passed: Option<bool>,
+    /// Failed frames of the legacy verdict, when assessed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_failed_frames: Option<u32>,
+    /// First legacy failure, lifted verbatim.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_failure: Option<film::FailurePoint>,
+    /// Frames swept for subject observations (`scope`).
+    pub measured_frames: u32,
+    /// Total montage frames of the candidate film.
+    pub total_frames: u32,
+    /// Contact-sheet candidates before the cap.
+    pub contact_sheet_candidates: u32,
+    /// Retained contact frames.
+    pub contact_frames_included: u32,
+    pub contact_sheet_truncated: bool,
+    /// Declared subjects this surface did not measure.
+    pub subjects_unknown: Vec<String>,
+    /// Declared subjects measured at least once.
+    pub subjects_measured: Vec<String>,
+}
+
+/// Measured visibility of one candidate at one montage frame,
+/// with the revision-bound still reference the SDK mints for
+/// the same frame and revision
+/// ([`crate::review::still_handle`]). Carries no image bytes:
+/// the still itself stays in the candidate's contact sheet or
+/// in the `lab --compare` sheet.
+#[derive(Clone, Debug, Serialize)]
+pub struct AlternativeFrameMeasure {
+    pub shot: String,
+    pub local_frame: u32,
+    pub world_frame: u32,
+    /// [`ALTERNATIVE_SOURCE_CONTACT`] or
+    /// [`ALTERNATIVE_SOURCE_SAMPLE`].
+    pub source: &'static str,
+    /// Contact kind (`first_failure`, `reveal_start`,
+    /// `shot_start`) or sample kind (`first_failure`,
+    /// `valid_neighbor`, `cut`).
+    pub kind: String,
+    /// Legacy failure reason at this frame, when it breaches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Visible share of the silhouette, in percent.
+    pub visible_pct: f64,
+    /// Subject pixels seen at this instant.
+    pub visible_px: u32,
+    /// Subject pixels inside the frame at this instant.
+    pub isolated_px: u32,
+    /// Revision-bound still reference for this frame.
+    pub still_ref: String,
+    /// Render fingerprint, present for comparison samples.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render_fingerprint: Option<String>,
+}
+
+/// One montage instant of the alternatives index: the same
+/// selection in both candidates. An absent side means this
+/// report retained no measure at that frame for that
+/// candidate — its final visibility there has not been
+/// measured in this report and is never shown as zero.
+#[derive(Clone, Debug, Serialize)]
+pub struct AlternativeFrame {
+    pub montage_frame: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<AlternativeFrameMeasure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<AlternativeFrameMeasure>,
+}
+
+/// One SAI-153 selected event carried into the page verbatim:
+/// stable event id, shot, montage/local/world frames, reason,
+/// revision-bound evidence reference and matched still
+/// reference, copied from the review report, never re-minted.
+#[derive(Clone, Debug, Serialize)]
+pub struct AlternativeEvent {
+    pub event_id: String,
+    pub shot: String,
+    pub subject: String,
+    pub montage: u32,
+    pub local: u32,
+    pub world: u32,
+    pub reason: String,
+    pub evidence_ref: String,
+    /// Still reference of the same montage in the review
+    /// report, when that report returned one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub still_ref: Option<String>,
+    pub pose_digest: String,
+}
+
+/// Bounded index of the two candidates of a Director compare,
+/// embedded in the offline HTML so one keyboard (or permitted
+/// WebMCP) selection names the same review frame in both
+/// takes. Pure derivation over the already computed reports:
+/// it measures and draws nothing, carries no image bytes, and
+/// adds no rule over the comparison semantics.
+#[derive(Clone, Debug, Serialize)]
+pub struct AlternativesIndex {
+    pub schema: &'static str,
+    pub film: String,
+    pub before_revision: String,
+    pub after_revision: String,
+    /// Exactly two candidates: before, then after.
+    pub candidates: Vec<AlternativeCandidate>,
+    /// Union of retained montage frames, ascending. A frame a
+    /// side lacks stays absent on that side (not measured).
+    pub frames: Vec<AlternativeFrame>,
+    /// SAI-153 events, present only when a review report was
+    /// supplied to the builder; empty (and omitted from the
+    /// payload) for the plain Director compare.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<AlternativeEvent>,
+    /// Candidates the review limit hid, disclosed verbatim.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub omitted_events: Vec<crate::review::OmittedEvent>,
+    /// Revision the event references bind to, when events are
+    /// present. Film candidate revisions above are a separate
+    /// namespace; each reference is judged only against its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_revision: Option<String>,
+    /// Exact review coverage claim, copied verbatim (named
+    /// frames only; never a full-interval check).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_coverage: Option<crate::review::ReviewCoverage>,
+}
+
+fn alternative_candidate(role: &'static str, report: &DirectorReport) -> AlternativeCandidate {
+    AlternativeCandidate {
+        role,
+        revision: report.revision.clone(),
+        legacy_passed: report.legacy_verdict.as_ref().map(|v| v.passed),
+        legacy_failed_frames: report.legacy_verdict.as_ref().map(|v| v.failed_frames),
+        first_failure: report.first_failure.clone(),
+        measured_frames: report.scope.measured_frames,
+        total_frames: report.frames,
+        contact_sheet_candidates: report.scope.contact_sheet_candidates,
+        contact_frames_included: report.scope.contact_frames_included,
+        contact_sheet_truncated: report.scope.contact_sheet_truncated,
+        subjects_unknown: report.scope.subjects_unknown.clone(),
+        subjects_measured: report.scope.subjects_measured.clone(),
+    }
+}
+
+fn alternative_measure_contact(frame: &ContactFrame, revision: &str) -> AlternativeFrameMeasure {
+    AlternativeFrameMeasure {
+        shot: frame.shot.clone(),
+        local_frame: frame.local_frame,
+        world_frame: frame.world_frame,
+        source: ALTERNATIVE_SOURCE_CONTACT,
+        kind: frame.kind.to_string(),
+        reason: frame.reason.map(str::to_string),
+        visible_pct: frame.visible_pct,
+        visible_px: frame.visible_px,
+        isolated_px: frame.isolated_px,
+        still_ref: crate::review::still_handle(frame.montage_frame, revision),
+        render_fingerprint: None,
+    }
+}
+
+fn alternative_measure_sample(sample: &SampleCompare, revision: &str) -> AlternativeFrameMeasure {
+    AlternativeFrameMeasure {
+        shot: sample.shot.clone(),
+        local_frame: sample.local_frame,
+        world_frame: sample.world_frame,
+        source: ALTERNATIVE_SOURCE_SAMPLE,
+        kind: sample.kind.to_string(),
+        reason: sample.reason.map(str::to_string),
+        visible_pct: sample.visible_pct,
+        visible_px: sample.measurement.visible_px,
+        isolated_px: sample.measurement.isolated_px,
+        still_ref: crate::review::still_handle(sample.montage_frame, revision),
+        render_fingerprint: Some(sample.render_fingerprint.clone()),
+    }
+}
+
+fn alternatives_index_impl(
+    compare: &DirectorCompareReport,
+    review: Option<&crate::review::ReviewReport>,
+) -> AlternativesIndex {
+    let mut frames: std::collections::BTreeMap<u32, AlternativeFrame> =
+        std::collections::BTreeMap::new();
+    for frame in &compare.before.contact_sheet {
+        frames
+            .entry(frame.montage_frame)
+            .or_insert(AlternativeFrame {
+                montage_frame: frame.montage_frame,
+                before: None,
+                after: None,
+            })
+            .before = Some(alternative_measure_contact(frame, &compare.before.revision));
+    }
+    for frame in &compare.after.contact_sheet {
+        frames
+            .entry(frame.montage_frame)
+            .or_insert(AlternativeFrame {
+                montage_frame: frame.montage_frame,
+                before: None,
+                after: None,
+            })
+            .after = Some(alternative_measure_contact(frame, &compare.after.revision));
+    }
+    // Samples fill only instants the contact sheet did not
+    // retain for that candidate; a retained still wins because
+    // the Director page already carries its synchronized views.
+    for sample in &compare.compare.samples {
+        let entry = frames
+            .entry(sample.montage_frame)
+            .or_insert(AlternativeFrame {
+                montage_frame: sample.montage_frame,
+                before: None,
+                after: None,
+            });
+        match sample.revision {
+            "before" if entry.before.is_none() => {
+                entry.before = Some(alternative_measure_sample(sample, &compare.before.revision));
+            }
+            "after" if entry.after.is_none() => {
+                entry.after = Some(alternative_measure_sample(sample, &compare.after.revision));
+            }
+            _ => {}
+        }
+    }
+    let (events, omitted_events, review_revision, review_coverage) = match review {
+        Some(review) => {
+            let events = review
+                .events
+                .iter()
+                .map(|event| AlternativeEvent {
+                    event_id: event.event_id.clone(),
+                    shot: event.shot.clone(),
+                    subject: event.subject.clone(),
+                    montage: event.montage,
+                    local: event.local,
+                    world: event.world,
+                    reason: event.reason.clone(),
+                    evidence_ref: event.evidence_ref.clone(),
+                    still_ref: review
+                        .stills
+                        .iter()
+                        .find(|still| still.montage == event.montage)
+                        .map(|still| still.reference.clone()),
+                    pose_digest: event.pose_digest.clone(),
+                })
+                .collect();
+            (
+                events,
+                review.omitted.clone(),
+                Some(review.revision.clone()),
+                Some(review.coverage.clone()),
+            )
+        }
+        None => (Vec::new(), Vec::new(), None, None),
+    };
+    AlternativesIndex {
+        schema: ALTERNATIVES_INDEX_SCHEMA,
+        film: compare.compare.film.clone(),
+        before_revision: compare.before.revision.clone(),
+        after_revision: compare.after.revision.clone(),
+        candidates: vec![
+            alternative_candidate("before", &compare.before),
+            alternative_candidate("after", &compare.after),
+        ],
+        frames: frames.into_values().collect(),
+        events,
+        omitted_events,
+        review_revision,
+        review_coverage,
+    }
+}
+
+/// Derives the alternatives index of a two-take Director
+/// compare (SAI-160): both candidates with their native
+/// verdicts and coverage, and the union of retained review
+/// frames with the measured side of each. Pure: it copies
+/// already computed measures and mints only the SDK still
+/// handles of those frames; it measures and draws nothing.
+pub fn alternatives_index(compare: &DirectorCompareReport) -> AlternativesIndex {
+    alternatives_index_impl(compare, None)
+}
+
+/// Derives the alternatives index plus the SAI-153 event
+/// references of a review report, copied verbatim (event ids,
+/// evidence references, matched still references and the
+/// exact coverage claim). References are never re-minted or
+/// repaired here: a reference bound to a moved-on revision
+/// travels stale and is denied at inspection time.
+pub fn alternatives_index_with_review(
+    compare: &DirectorCompareReport,
+    review: &crate::review::ReviewReport,
+) -> AlternativesIndex {
+    alternatives_index_impl(compare, Some(review))
+}
+
 fn check_director_payload_size(data: &serde_json::Value) -> Result<(), Box<dyn Error>> {
     let bytes = serde_json::to_vec(data)?.len();
     if bytes > MAX_DIRECTOR_REPORT_BYTES {
@@ -3712,7 +4028,8 @@ pub fn write_director_compare_with_motion_ctx(
         motion_after,
         ctx,
     )?;
-    let data = json!({"director_compare": report});
+    let index = alternatives_index(&report);
+    let data = json!({"director_compare": report, "alternatives": index});
     check_director_payload_size(&data)?;
     write_payload_html(&data, path)?;
     Ok(report)
@@ -3728,12 +4045,44 @@ pub fn write_director_compare_with_ctx(
     path: &str,
     ctx: &OperationContext,
 ) -> Result<DirectorCompareReport, Box<dyn Error>> {
+    write_director_compare_with_review_ctx(
+        before,
+        after,
+        supplied_before,
+        supplied_after,
+        None,
+        path,
+        ctx,
+    )
+}
+
+/// Writes a two-take Director View whose alternatives index
+/// also carries the event references of `review`, when one is
+/// supplied (SAI-160): the offline page then selects the same
+/// events by keyboard and by permitted browser inspection,
+/// with the review coverage copied verbatim. References travel
+/// exactly as the review minted them; nothing is drawn,
+/// measured or published beyond the sheet itself.
+#[allow(clippy::too_many_arguments)]
+pub fn write_director_compare_with_review_ctx(
+    before: &Film,
+    after: &Film,
+    supplied_before: &[FilmSubjectFrameObservation],
+    supplied_after: &[FilmSubjectFrameObservation],
+    review: Option<&crate::review::ReviewReport>,
+    path: &str,
+    ctx: &OperationContext,
+) -> Result<DirectorCompareReport, Box<dyn Error>> {
     if std::path::Path::new(path).exists() {
         return Err("The destination already exists".into());
     }
     let report =
         director_compare_report_with_ctx(before, after, supplied_before, supplied_after, ctx)?;
-    let data = json!({"director_compare": report});
+    let index = match review {
+        Some(review) => alternatives_index_with_review(&report, review),
+        None => alternatives_index(&report),
+    };
+    let data = json!({"director_compare": report, "alternatives": index});
     check_director_payload_size(&data)?;
     write_payload_html(&data, path)?;
     Ok(report)

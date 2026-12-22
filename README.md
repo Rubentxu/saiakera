@@ -88,6 +88,13 @@ failure, with its reason and the image reference, use
 `cargo run --release --locked -- diagnose examples/puerto.json examples/near.json`: the answer is one JSON line and does not
 bring the report's 120 samples.
 
+The two-take Director sheet (`lab --director --compare`) lets
+one keyboard selection name the same review frame in both
+candidates, with native verdicts and explicit not-measured
+sides, and registers bounded WebMCP inspect/select tools
+only when the browser really offers them (SAI-160). Detail
+in [docs/director-alternatives.md](docs/director-alternatives.md).
+
 ## Reading the proposal on the board
 
 The single board and its native documents live in the private
