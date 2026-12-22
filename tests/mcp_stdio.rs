@@ -595,7 +595,8 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
             "hold-drawings",
             "orrery-animatic",
             "parallax-landscape",
-            "orrery-comic-pages"
+            "orrery-comic-pages",
+            "finish-visibility"
         ])
     );
     assert!(
@@ -652,7 +653,8 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
             "hold-drawings",
             "orrery-animatic",
             "parallax-landscape",
-            "orrery-comic-pages"
+            "orrery-comic-pages",
+            "finish-visibility"
         ]
     );
 
@@ -1313,6 +1315,52 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
     assert!(is_error);
     assert_eq!(env["error"]["code"], "invalid_arguments");
     let imaged = recipe("parallax-landscape", json!({"images": 1}));
+    let (_, env) = envelope(&imaged);
+    assert_eq!(env["error"]["code"], "images_not_supported");
+
+    // SAI-192: the published finish-visibility door runs
+    // the same evaluation as the CLI/SDK surface. A front
+    // rail is a finish-only failure at index 0 with both
+    // evidence keys traveling; a rear rail passes. Domain
+    // refusals keep the finish module's stable codes.
+    let front = recipe("finish-visibility", json!({"finish_placements": ["front"]}));
+    let (is_error, env) = envelope(&front);
+    assert!(!is_error, "finish front ok: {env}");
+    assert_eq!(env["recipe_id"], "finish-visibility");
+    assert_eq!(env["internal"]["encodings"], 0);
+    assert_eq!(env["internal"]["images_encoded"], 0);
+    let result = env["result"].clone();
+    assert_eq!(result["schema"], "saiakera.finish-visibility.v1");
+    assert_eq!(result["baseline_verdict"], "pass");
+    assert_eq!(result["finish_verdict"], "fail");
+    assert_eq!(result["director_summary"]["finish_only_failure"], true);
+    assert_eq!(result["director_summary"]["first_divergent_index"], 0);
+    assert_eq!(result["baseline_keys"][0]["representation"], "baseline");
+    assert_eq!(result["finish_keys"][0]["representation"], "finish");
+    assert_eq!(
+        result["baseline_keys"][0]["asset_digest"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    let rear = recipe("finish-visibility", json!({"finish_placements": ["rear"]}));
+    let (is_error, env) = envelope(&rear);
+    assert!(!is_error, "finish rear ok: {env}");
+    assert_eq!(env["result"]["finish_verdict"], "pass");
+    assert_eq!(env["result"]["first_divergent_index"], Value::Null);
+    let unattributed = recipe(
+        "finish-visibility",
+        json!({"finish_placements": ["rear"], "revision": ""}),
+    );
+    let (is_error, env) = envelope(&unattributed);
+    assert!(is_error);
+    assert_eq!(env["error"]["code"], "incomplete_finish_attribution");
+    let empty_series = recipe("finish-visibility", json!({"finish_placements": []}));
+    let (is_error, env) = envelope(&empty_series);
+    assert!(is_error);
+    assert_eq!(env["error"]["code"], "incomplete_frame_coverage");
+    let imaged = recipe("finish-visibility", json!({"images": 1}));
     let (_, env) = envelope(&imaged);
     assert_eq!(env["error"]["code"], "images_not_supported");
 

@@ -454,6 +454,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         subcommands: &[],
     },
     CommandSpec {
+        name: "finish",
+        aliases: &[],
+        summary: "Measure whether the native finish changes subject visibility at the same shot samples (rail fixture placements as JSON file or stdin with -): verdicts, counts, full evidence keys and the Director summary in one bounded report",
+        subcommands: &[],
+    },
+    CommandSpec {
         name: "package",
         aliases: &[],
         summary: "Create or validate a sealed Film package (guide, key images, hashes); Film evidence only, it does not check a modules rehearsal",
@@ -939,6 +945,16 @@ pub fn limits_value() -> Value {
             "recipe_parallax_compact_max_bytes",
             json!(RECIPE_PARALLAX_COMPACT_MAX_BYTES),
         ),
+        // SAI-192 finish-visibility publication caps, from
+        // the constants that enforce them.
+        (
+            "recipe_finish_compact_max_bytes",
+            json!(RECIPE_FINISH_COMPACT_MAX_BYTES),
+        ),
+        (
+            "finish_max_samples",
+            json!(crate::finish_publication::MAX_FINISH_SAMPLES),
+        ),
         ("recipe_detail_max_bytes", json!(RECIPE_DETAIL_MAX_BYTES)),
         (
             "recipe_text_fallback_max_bytes",
@@ -1041,6 +1057,9 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
     schema!("storyboard_board_view", crate::storyboard::BoardView);
     // SAI-188: the bounded two-page comic layout result.
     schema!("comic_layout", crate::comic::ComicLayout);
+    // SAI-192: the attributed finish evidence key every
+    // published finish-visibility report carries verbatim.
+    schema!("finish_evidence_key", crate::finish::FinishEvidenceKey);
     schema!("vector_recipe", crate::vector::VectorRecipe);
     schema!("vector_reuse_report", crate::vector::ReuseReport);
     schema!("vector_cost_estimate", crate::vector::CostEstimate);
@@ -1241,6 +1260,14 @@ pub const RECIPE_CHARACTER2D_COMPACT_MAX_BYTES: usize = 8192;
 /// 20-entry run-length schedule and the work counters;
 /// no pixels travel and no host is launched per frame.
 pub const RECIPE_DRAWING_HOLDS_COMPACT_MAX_BYTES: usize = 8192;
+/// Maximum bytes of the compact domain JSON of one
+/// finish-visibility report over MCP (SAI-192): full
+/// evidence keys for both series (admitted at most
+/// [`crate::finish_publication::MAX_FINISH_SAMPLES`]
+/// samples a side), per-frame counts, divergences with
+/// both evidence references and the Director summary;
+/// nothing else travels and no image is encoded.
+pub const RECIPE_FINISH_COMPACT_MAX_BYTES: usize = 16384;
 /// Maximum bytes of the compact domain JSON of one
 /// parallax-landscape evaluation (SAI-185): one
 /// row per named layer (factor, exact shift,
@@ -2105,6 +2132,100 @@ pub const OPERATIONS: &[OperationSpec] = &[
         effects: "read-only; resolves defaults, writes nothing",
         errors: &["unknown_look"],
         example: "sai.film(intent).scene(...).look(\"wet-night\").plan()",
+    },
+    OperationSpec {
+        name: "finish-visibility",
+        aliases: &["sai.finishVisibility", "finish"],
+        summary: "Measure whether the native finish changes subject visibility at the same shot samples over the installed opaque rail fixture: judged verdicts, per-frame counts, full attributed evidence keys and the Director summary, with the finish module's stable rejection codes",
+        keywords: &[
+            "finish",
+            "visibility",
+            "rail",
+            "fixture",
+            "evidence",
+            "verdict",
+            "divergence",
+            "occluder",
+        ],
+        scope: "native finish fixture (typed placements as data)",
+        surface: "cli",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "finish_placements",
+                "array<string>",
+                None,
+                false,
+                Some("per-sample absent | rear | front; default [rear]; at most 8 samples"),
+            ),
+            input(
+                "revision",
+                "string",
+                None,
+                false,
+                Some("bound into every evidence key; default the SAI-171 fixture revision"),
+            ),
+            input(
+                "material",
+                "string",
+                None,
+                false,
+                Some("bound into every evidence key; default concrete"),
+            ),
+            input(
+                "tolerance_pct",
+                "number",
+                Some("percentage points"),
+                false,
+                Some("finite, non-negative; default 1.0"),
+            ),
+            input(
+                "required_samples",
+                "integer",
+                Some("frame"),
+                false,
+                Some("declared interval to cover; default the measured series length"),
+            ),
+            input(
+                "transparent",
+                "boolean",
+                None,
+                false,
+                Some("declared transparency stays explicitly unverified"),
+            ),
+            input(
+                "blur",
+                "boolean",
+                None,
+                false,
+                Some("declared blur stays explicitly unverified"),
+            ),
+            input(
+                "style_preference",
+                "string",
+                None,
+                false,
+                Some("carried in the report, never judged"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.finish-visibility.v1 (baseline/finish verdicts, divergences with both evidence references, per-frame counts, full baseline and finish evidence keys, Director summary)",
+        ],
+        effects: "read-only; measures the native opaque fixture over the shared baseline, encodes nothing, writes nothing",
+        errors: &[
+            "invalid_arguments",
+            "incomplete_finish_attribution",
+            "incomplete_frame_coverage",
+            "invalid_tolerance",
+            "incompatible_measurement_dimensions",
+            "invalid_resolution",
+            "identity_mismatch",
+            "revision_mismatch",
+            "camera_mismatch",
+        ],
+        example: "sai.finishVisibility({ finishPlacements: [\"rear\", \"front\"] })",
     },
 ];
 
@@ -3028,6 +3149,116 @@ pub const RECIPES: &[RecipeSpec] = &[
         ],
         example: "saiakera_run_recipe {\"recipe_id\": \"orrery-comic-pages\", \"arguments\": {\"intent\": {\"scene\": \"orrery\", \"seed\": \"7\"}}}",
     },
+    // SAI-192: the published finish-visibility evaluation
+    // over the installed native opaque rail fixture. The
+    // same typed request runs on the CLI (`finish`) and in
+    // the SDK, so verdicts, counts, evidence keys and
+    // rejection codes agree across transports by
+    // construction; no image travels on this transport.
+    RecipeSpec {
+        id: "finish-visibility",
+        aliases: &["finish_visibility", "finish"],
+        summary: "Finish visibility over the installed native opaque rail fixture: per-sample rear/front placements judged against the absent baseline with full attributed evidence keys and the Director summary, zero encoded images",
+        keywords: &[
+            "finish",
+            "visibility",
+            "rail",
+            "fixture",
+            "evidence",
+            "verdict",
+            "divergence",
+            "occluder",
+            "front",
+            "rear",
+        ],
+        operation: "finish-visibility",
+        descriptor: "finish",
+        inputs: &[
+            input(
+                "finish_placements",
+                "array<string>",
+                None,
+                false,
+                Some("per-sample absent | rear | front; default [rear]; at most 8 samples"),
+            ),
+            input(
+                "revision",
+                "string",
+                None,
+                false,
+                Some("bound into every evidence key; default the SAI-171 fixture revision"),
+            ),
+            input(
+                "material",
+                "string",
+                None,
+                false,
+                Some("bound into every evidence key; default concrete"),
+            ),
+            input(
+                "tolerance_pct",
+                "number",
+                Some("percentage points"),
+                false,
+                Some("finite, non-negative; default 1.0"),
+            ),
+            input(
+                "required_samples",
+                "integer",
+                Some("frame"),
+                false,
+                Some("declared interval to cover; default the measured series length"),
+            ),
+            input(
+                "transparent",
+                "boolean",
+                None,
+                false,
+                Some("declared transparency stays explicitly unverified"),
+            ),
+            input(
+                "blur",
+                "boolean",
+                None,
+                false,
+                Some("declared blur stays explicitly unverified"),
+            ),
+            input(
+                "style_preference",
+                "string",
+                None,
+                false,
+                Some("carried in the report, never judged"),
+            ),
+            input(
+                "images",
+                "integer",
+                None,
+                false,
+                Some("must be 0; this recipe encodes no image"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.recipe-result.v1 wrapping the compact saiakera.finish-visibility.v1 (baseline/finish verdicts, divergences with both evidence references, per-frame counts, full baseline and finish evidence keys, Director summary; no encoded image attached over this transport)",
+        ],
+        effects: "read-only; measures the native opaque fixture over the shared baseline, encodes nothing, writes nothing",
+        errors: &[
+            "unknown_recipe",
+            "program_text_not_allowed",
+            "result_too_large",
+            "images_not_supported",
+            "invalid_arguments",
+            "incomplete_finish_attribution",
+            "incomplete_frame_coverage",
+            "invalid_tolerance",
+            "incompatible_measurement_dimensions",
+            "invalid_resolution",
+            "identity_mismatch",
+            "revision_mismatch",
+            "camera_mismatch",
+        ],
+        example: "saiakera_run_recipe {\"recipe_id\": \"finish-visibility\", \"arguments\": {\"finish_placements\": [\"rear\", \"front\"]}}",
+    },
 ];
 
 /// Resolve a canonical recipe id or alias to one recipe.
@@ -3064,6 +3295,9 @@ fn recipe_scope(recipe: &RecipeSpec) -> &'static str {
         }
         "parallax" => {
             "installed parallax descriptor (four seeded layers at fixed depth factors, anchored subject, bounded framing and flat-plate cone as typed arguments)"
+        }
+        "finish" => {
+            "installed finish-visibility descriptor (native opaque rail fixture: per-sample placements, revision and material as typed arguments)"
         }
         _ => "installed orrery plan (intent or plan wire as data)",
     }
@@ -4366,7 +4600,8 @@ mod tests {
                 "hold-drawings",
                 "orrery-animatic",
                 "parallax-landscape",
-                "orrery-comic-pages"
+                "orrery-comic-pages",
+                "finish-visibility"
             ]
         );
         assert_eq!(
@@ -4426,6 +4661,14 @@ mod tests {
         assert_eq!(
             limits["recipe_concept_compact_max_bytes"],
             RECIPE_CONCEPT_COMPACT_MAX_BYTES
+        );
+        assert_eq!(
+            limits["recipe_finish_compact_max_bytes"],
+            RECIPE_FINISH_COMPACT_MAX_BYTES
+        );
+        assert_eq!(
+            limits["finish_max_samples"],
+            crate::finish_publication::MAX_FINISH_SAMPLES
         );
         assert_eq!(limits["unknown_recipe_code"], UNKNOWN_RECIPE);
         let capabilities = capabilities_value();

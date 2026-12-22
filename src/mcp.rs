@@ -2761,6 +2761,9 @@ impl Config {
             "orrery-comic-pages" => {
                 self.recipe_comic_pages(recipe.id, &args.arguments, ctx, request_bytes)
             }
+            "finish-visibility" => {
+                self.recipe_finish_visibility(recipe.id, &args.arguments, request_bytes)
+            }
             _ => recipe_error(
                 recipe.id,
                 crate::discovery::UNKNOWN_RECIPE,
@@ -4004,6 +4007,84 @@ impl Config {
             "generations": planned.generation_count(),
             "visits": 0, "thumbnails_rendered": 0, "encodings": 0,
             "encoded_bytes": 0, "bytes_attached": 0, "images_encoded": 0,
+        });
+        recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
+    }
+
+    /// `finish-visibility` (SAI-192): the published
+    /// finish-visibility evaluation over the installed
+    /// native opaque rail fixture, through the same
+    /// [`crate::finish_publication`] request the CLI
+    /// `finish` command and the SDK consume — so verdicts,
+    /// counts, evidence keys and rejection codes are the
+    /// Rust API's own on every transport. The transport
+    /// adds only its image guard: a nonzero `images`
+    /// refuses as `images_not_supported` before measuring,
+    /// and an over-cap compact report refuses as
+    /// `result_too_large` instead of truncating keys.
+    /// Zero images are encoded.
+    fn recipe_finish_visibility(
+        &self,
+        recipe_id: &str,
+        arguments: &Value,
+        request_bytes: usize,
+    ) -> ToolOutcome {
+        let mut wire = arguments.clone();
+        if let Value::Object(map) = &mut wire
+            && let Some(count) = map.get("images").and_then(Value::as_u64)
+        {
+            map.remove("images");
+            if count != 0 {
+                return recipe_error(
+                    recipe_id,
+                    "images_not_supported",
+                    "this recipe encodes no image; images must be 0",
+                    RECIPE_NEXT_ACTION,
+                    request_bytes,
+                );
+            }
+        }
+        let args: crate::finish_publication::FinishVisibilityRequest =
+            match parse_recipe_args(recipe_id, &wire, request_bytes) {
+                Ok(args) => args,
+                Err(outcome) => return outcome,
+            };
+        let outcome = match crate::finish_publication::run(&args) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let message = match &error.path {
+                    Some(path) => format!("{} ({path})", error.message),
+                    None => error.message.clone(),
+                };
+                return recipe_error(
+                    recipe_id,
+                    error.code,
+                    message,
+                    RECIPE_NEXT_ACTION,
+                    request_bytes,
+                );
+            }
+        };
+        let compact = crate::finish_publication::report_value(&outcome);
+        let compact_bytes = serde_json::to_string(&compact).map_or(usize::MAX, |s| s.len());
+        if compact_bytes > crate::discovery::RECIPE_FINISH_COMPACT_MAX_BYTES {
+            return recipe_error(
+                recipe_id,
+                crate::discovery::RESULT_TOO_LARGE,
+                format!(
+                    "the compact finish-visibility report is {compact_bytes} bytes over the {}-byte cap",
+                    crate::discovery::RECIPE_FINISH_COMPACT_MAX_BYTES
+                ),
+                "narrow the placement series and retry; evidence keys are never truncated",
+                request_bytes,
+            );
+        }
+        let internal = json!({
+            "calls": 1,
+            "samples": outcome.comparison.measured_samples * 2,
+            "preparations": 0, "worlds_resolved": 0, "projections": 0,
+            "encodings": 0, "encoded_bytes": 0, "bytes_attached": 0,
+            "images_encoded": 0,
         });
         recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
     }

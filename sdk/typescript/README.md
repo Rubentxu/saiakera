@@ -427,6 +427,28 @@ CLI (`storyboard REQUEST.json OUTPUT.html`); no payload
 travels through this client.
 Runnable example: `node examples/storyboard.mjs /path/to/saiakera`.
 
+### Finish visibility (`finishVisibility`)
+
+Whether the native finish changed subject visibility at
+the same shot samples (SAI-192), over the installed
+opaque rail fixture: `sai.finishVisibility(options)`
+carries one typed request (per-sample `finishPlacements`
+of `absent`/`rear`/`front`, `revision`, `material`,
+`tolerancePct`, `requiredSamples`, declared
+`transparent`/`blur` effects, `stylePreference`) in a
+single transport run (`finish -`, request on stdin) and
+Rust returns the judged report — baseline/finish
+verdicts, divergences with both evidence references,
+per-frame counts, the full attributed evidence keys and
+the Director summary. The same request runs through the
+CLI and the `finish-visibility` MCP recipe, so verdicts,
+counts, keys and rejection codes are identical on every
+transport; refusals keep Rust's stable code (for example
+`incomplete_finish_attribution` for an empty revision).
+Eight measured samples against a declared
+`requiredSamples: 84` stay uncovered and uncertified.
+Runnable example: `node examples/finish.mjs /path/to/saiakera`.
+
 ## Seeds
 
 Rust seeds are `u64`; a JavaScript number rounds everything

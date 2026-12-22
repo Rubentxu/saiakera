@@ -77,7 +77,50 @@ cargo test --release --locked --test sai171_finish_visibility
 ```
 
 The example prints the Director summary (`rear_rail`,
-`front_rail`, divergences) as JSON. Publishing this
-evidence through tool discovery is a separate step: the
-discovery surface is owned by a parallel task, so no
-discovery or MCP entry is added here.
+`front_rail`, divergences) as JSON.
+
+## Published surfaces (SAI-192)
+
+The same typed request runs on every transport, so
+verdicts, counts, evidence keys and rejection codes agree
+by construction — Rust measures and judges once, in
+`src/finish_publication.rs`, over the unchanged
+`src/finish.rs` API:
+
+- **Discovery**: the `finish` command, the
+  `finish-visibility` operation and the
+  `finish-visibility` recipe all come from the shared
+  registry (`src/discovery.rs`), with the published caps
+  `finish_max_samples` and
+  `recipe_finish_compact_max_bytes` in the one limits
+  vocabulary (mirrored in the SDK).
+- **CLI**: `finish REQUEST.json | finish -` prints one
+  bounded JSON line (`saiakera.finish-visibility.v1`).
+  A refusal exits 1 with the structured
+  `{code, message, path}` error on stderr, carrying the
+  finish module's own code.
+- **MCP**: the `finish-visibility` recipe through
+  `saiakera_run_recipe` returns the same report as its
+  compact result (over-cap reports refuse as
+  `result_too_large`; evidence keys are never truncated).
+- **SDK**: `sai.finishVisibility({ finishPlacements,
+  revision, material, tolerancePct, requiredSamples,
+  transparent, blur, stylePreference })` sends the
+  request in one transport run over `finish -` and
+  returns the typed report; refusals arrive as
+  `SaiakeraInputError` with Rust's code preserved.
+  Typed types come from the published schemas
+  (`finish_evidence_key`); see
+  `sdk/typescript/examples/finish.mjs`.
+- **Director report**: `lab::director_report_with_finish`
+  embeds the compact summary as the additive optional
+  `finish_summary` field (first divergent index,
+  `finish_only_failure`, coverage and certification).
+  Reports built without it serialize exactly as before,
+  and the certification rule is unchanged: eight
+  measured samples never certify an 84-frame interval.
+
+```bash
+echo '{"finish_placements":["rear","front"]}' | saiakera finish -
+node sdk/typescript/examples/finish.mjs /path/to/saiakera
+```

@@ -30,6 +30,7 @@ export * from "./storyboard.js";
 export * from "./animatic.js";
 export * from "./orrery.js";
 export * from "./evade-fall.js";
+export * from "./finish.js";
 export * from "./inspect.js";
 export * from "./brands.js";
 export * from "./client.js";

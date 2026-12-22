@@ -2546,3 +2546,227 @@ test("animatic: sai.animatic delegates once with exact coverage (AC1/AC2)", asyn
   assert.equal(manifest.heldSourceFrames, 76);
   assert.equal(manifest.approvesTake, false);
 });
+
+// SAI-192 finish-visibility publication: one typed request
+// over `finish -`, Rust verdicts/counts/keys verbatim, and
+// Rust rejection codes preserved through the typed error.
+// Golden key digests below are the values the Rust fixture
+// measurement publishes (baseline and rear share one frame
+// digest because the rear rail covers nothing; the front
+// rail's differs), captured from the engine, never derived
+// in TypeScript.
+const FINISH_BASELINE_DIGEST =
+  "4c7faf71398d0f2f6c832d35e000a4f157372ddb031ac5f987832ce410ca4ffc";
+const FINISH_CAMERA_DIGEST =
+  "e587a98f4061a07c904c8102d6c01a44b28ce233b24f68478e719f1c3fcae3bf";
+const FINISH_FRONT_DIGEST =
+  "0a1742d76c598b24784e9b371cf339327c0184338b347ef479a99688267f51ac";
+
+function cannedFinishRow(overrides = {}) {
+  return {
+    sample: 0,
+    isolated_px: 8836,
+    visible_px: 8836,
+    visible_pct: 100,
+    subject_depth_cm: 600,
+    clipped: false,
+    occluders: [],
+    ...overrides,
+  };
+}
+
+function cannedFinishKey(overrides = {}) {
+  return {
+    revision: "sai171-fixture-r1",
+    renderer: "cpu-meshview-native",
+    representation: "baseline",
+    pass: "geometry",
+    width: 576,
+    height: 324,
+    sample: 0,
+    material: "concrete",
+    asset_digest: FINISH_BASELINE_DIGEST,
+    camera: FINISH_CAMERA_DIGEST,
+    clock: "montage",
+    origin: "internal_generated",
+    ...overrides,
+  };
+}
+
+function cannedFinishReport() {
+  return {
+    schema: "saiakera.finish-visibility.v1",
+    revision: "sai171-fixture-r1",
+    material: "concrete",
+    finish_placements: ["front"],
+    baseline_verdict: "pass",
+    finish_verdict: "fail",
+    verdict: "fail",
+    divergent: true,
+    first_divergent_index: 0,
+    divergences: [
+      {
+        index: 0,
+        sample: 0,
+        subject: "subject",
+        baseline_isolated_px: 8836,
+        baseline_visible_px: 8836,
+        finish_isolated_px: 8836,
+        finish_visible_px: 3384,
+        baseline_pct: 100,
+        finish_pct: 38.29,
+        baseline_ref: "baseline/geometry/sai171-fixture-r1@cpu-meshview-native/576x324/s0/4c7faf71398d",
+        finish_ref: "finish/geometry/sai171-fixture-r1@cpu-meshview-native/576x324/s0/0a1742d76c59",
+      },
+    ],
+    measured_samples: 1,
+    required_samples: 1,
+    covers_all_frames: true,
+    certified: false,
+    unverified_effects: [],
+    measured_min_visible_pct: 90,
+    style_preference: null,
+    baseline_keys: [cannedFinishKey()],
+    finish_keys: [
+      cannedFinishKey({
+        representation: "finish",
+        asset_digest: FINISH_FRONT_DIGEST,
+      }),
+    ],
+    baseline_frames: [cannedFinishRow()],
+    finish_frames: [
+      cannedFinishRow({
+        visible_px: 3384,
+        visible_pct: 38.29,
+        occluders: [{ by: "rail-1", px: 5452, depth_cm: 400 }],
+      }),
+    ],
+    director_summary: {
+      schema: "saiakera.finish-visibility.v1",
+      baseline_verdict: "pass",
+      finish_verdict: "fail",
+      finish_only_failure: true,
+      first_divergent_index: 0,
+      measured_samples: 1,
+      required_samples: 1,
+      covers_all_frames: true,
+      certified: false,
+      unverified_effects: [],
+      measured_min_visible_pct: 90,
+      notes: ["finish_only_failure", "visibility_diverged_beyond_tolerance"],
+    },
+  };
+}
+
+test("finishVisibility: one transport run carries the wire and types the report (SAI-192)", async () => {
+  const runs = [];
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request);
+        return { exitCode: 0, stdout: JSON.stringify(cannedFinishReport()), stderr: "" };
+      },
+    },
+  });
+  const report = await client.finishVisibility({
+    finishPlacements: ["front"],
+    requiredSamples: 84,
+  });
+  assert.equal(runs.length, 1, "one domain call is one transport run");
+  assert.deepEqual(runs[0].args, ["finish", "-"]);
+  assert.deepEqual(JSON.parse(runs[0].stdin), {
+    finish_placements: ["front"],
+    required_samples: 84,
+  });
+  assert.equal(report.schema, "saiakera.finish-visibility.v1");
+  assert.equal(report.baselineVerdict, "pass");
+  assert.equal(report.finishVerdict, "fail");
+  assert.equal(report.firstDivergentIndex, 0);
+  assert.equal(report.directorSummary.finishOnlyFailure, true);
+  assert.equal(report.directorSummary.firstDivergentIndex, 0);
+  assert.equal(report.baselineKeys[0].assetDigest, FINISH_BASELINE_DIGEST);
+  assert.equal(report.finishKeys[0].assetDigest, FINISH_FRONT_DIGEST);
+  assert.equal(report.finishKeys[0].representation, "finish");
+  assert.equal(report.finishFrames[0].visiblePx, 3384);
+  assert.deepEqual(report.finishFrames[0].occluders, [
+    { by: "rail-1", px: 5452, depthCm: 400 },
+  ]);
+  assert.equal(report.certified, false);
+});
+
+test("finishVisibility: Rust rejection codes survive verbatim (SAI-192)", async () => {
+  const client = createSaiakeraClient({
+    transport: {
+      async run() {
+        return {
+          exitCode: 1,
+          stdout: "",
+          stderr: JSON.stringify({
+            error: {
+              code: "incomplete_finish_attribution",
+              message: "the finish evidence key names no revision",
+              path: "revision",
+            },
+          }),
+        };
+      },
+    },
+  });
+  await assert.rejects(
+    client.finishVisibility({ revision: "" }),
+    (error) =>
+      error instanceof SaiakeraInputError &&
+      error.code === "incomplete_finish_attribution" &&
+      error.path === "revision",
+  );
+});
+
+test("finishVisibility: real binary agrees with the Rust fixture for rear and front (SAI-192 AC1)", async () => {
+  if (!BINARY) {
+    return;
+  }
+  const client = createSaiakeraClient({ binaryPath: BINARY });
+
+  const rear = await client.finishVisibility({ finishPlacements: ["rear"] });
+  assert.equal(rear.baselineVerdict, "pass");
+  assert.equal(rear.finishVerdict, "pass");
+  assert.equal(rear.firstDivergentIndex, null);
+  assert.equal(rear.certified, true);
+  assert.equal(rear.baselineKeys[0].assetDigest, FINISH_BASELINE_DIGEST);
+  assert.equal(rear.finishKeys[0].assetDigest, FINISH_BASELINE_DIGEST);
+  assert.equal(rear.baselineKeys[0].camera, FINISH_CAMERA_DIGEST);
+  assert.equal(rear.finishFrames[0].isolatedPx, 8836);
+  assert.equal(rear.finishFrames[0].visiblePx, 8836);
+  assert.equal(rear.finishFrames[0].subjectDepthCm, 600);
+
+  const front = await client.finishVisibility({ finishPlacements: ["front"] });
+  assert.equal(front.baselineVerdict, "pass");
+  assert.equal(front.finishVerdict, "fail");
+  assert.equal(front.directorSummary.finishOnlyFailure, true);
+  assert.equal(front.directorSummary.firstDivergentIndex, 0);
+  assert.equal(front.finishKeys[0].assetDigest, FINISH_FRONT_DIGEST);
+  assert.equal(front.finishKeys[0].camera, FINISH_CAMERA_DIGEST);
+  assert.equal(front.finishFrames[0].visiblePx, 3384);
+  assert.deepEqual(front.finishFrames[0].occluders, [
+    { by: "rail-1", px: 5452, depthCm: 400 },
+  ]);
+
+  // The 84-sample rule travels: eight rear samples against
+  // a declared 84-frame interval certify nothing (SAI-192 AC2).
+  const eight = await client.finishVisibility({
+    finishPlacements: ["rear", "rear", "rear", "rear", "rear", "rear", "rear", "rear"],
+    requiredSamples: 84,
+  });
+  assert.equal(eight.coversAllFrames, false);
+  assert.equal(eight.certified, false);
+  assert.equal(eight.directorSummary.certified, false);
+  assert.ok(eight.unverifiedEffects.includes("incomplete_frame_coverage"));
+
+  // And the engine's own rejection code reaches the caller.
+  await assert.rejects(
+    client.finishVisibility({ revision: "" }),
+    (error) =>
+      error instanceof SaiakeraInputError &&
+      error.code === "incomplete_finish_attribution",
+  );
+});

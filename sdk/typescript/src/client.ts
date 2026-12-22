@@ -124,6 +124,12 @@ import {
   evadeFallRecipe,
   planEvadeFallDirect,
 } from "./evade-fall.js";
+import {
+  FinishVisibilityOptionsInput,
+  FinishVisibilityReport,
+  parseFinishVisibilityReport,
+  planFinishVisibility,
+} from "./finish.js";
 import { CliTransport, Transport, TransportResponse } from "./transport.js";
 
 /** Wire row of a clock-range reading, with the three clocks branded. */
@@ -816,6 +822,44 @@ export class SaiakeraClient {
     }
     throw new SaiakeraTransportError(
       `animatic encode failed with exit ${response.exitCode} and no structured error: ${excerpt(
+        response.stderr || response.stdout,
+      )}`,
+    );
+  }
+
+  /**
+   * Measure whether the native finish changes subject
+   * visibility at the same shot samples (SAI-192): the
+   * typed request travels in exactly one transport run
+   * (`finish -` on stdin) and Rust returns the judged
+   * report — verdicts, counts, full evidence keys and the
+   * Director summary. The same request runs through the
+   * `finish-visibility` MCP recipe, so every transport
+   * agrees; a refusal keeps Rust's stable code (for
+   * example `incomplete_finish_attribution` for an empty
+   * revision, `incomplete_frame_coverage` for an empty
+   * series, `invalid_tolerance` for a negative one).
+   */
+  async finishVisibility(
+    options: FinishVisibilityOptionsInput = {},
+    callOptions: CallOptions = {},
+  ): Promise<FinishVisibilityReport> {
+    const wire = planFinishVisibility(options);
+    const request = { args: ["finish", "-"], stdin: JSON.stringify(wire) };
+    const response = await this.#transport.run(
+      callOptions.signal === undefined ? request : { ...request, signal: callOptions.signal },
+    );
+    if (response.exitCode === 0) {
+      return parseFinishVisibilityReport(
+        parseJsonExact(response.stdout, "finish-visibility report"),
+      );
+    }
+    const inputError = inputErrorFrom(response);
+    if (inputError !== undefined) {
+      throw inputError;
+    }
+    throw new SaiakeraTransportError(
+      `finish-visibility report failed with exit ${response.exitCode} and no structured error: ${excerpt(
         response.stderr || response.stdout,
       )}`,
     );

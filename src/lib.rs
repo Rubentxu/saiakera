@@ -260,6 +260,13 @@
 //!   run-length schedule and per-reference work
 //!   estimates, replacement staleness accounting, and
 //!   zero host launches per frame.
+//! - [`finish_publication`] (SAI-192): the published
+//!   finish-visibility evaluation — one typed request over
+//!   the SAI-171 fixture (per-sample rail placements) shared
+//!   by the CLI `finish` command, the `finish-visibility`
+//!   MCP recipe and the TypeScript SDK, returning identical
+//!   verdicts, counts, evidence keys and rejection codes on
+//!   every transport.
 //! - [`vector`] (SAI-179): typed vector title cards — clipped
 //!   Bézier paths with gradient fill and stroke, ellipses and
 //!   tracked captions over the shared film clock, planned
@@ -287,6 +294,7 @@ pub mod drawing_holds;
 pub mod effects;
 pub mod film;
 pub mod finish;
+pub mod finish_publication;
 pub mod geometry;
 #[allow(clippy::useless_conversion)]
 pub mod guide;

@@ -1942,6 +1942,13 @@ pub struct DirectorReport {
     /// being absent, so the film-only sheet stays honest
     /// about the coverage it does not have.
     pub motion_diagnostics: MotionDiagnostics,
+    /// SAI-192 native-finish visibility summary, present
+    /// only when a finish comparison was measured for this
+    /// report (see [`director_report_with_finish`]). The
+    /// field is additive and optional: reports built
+    /// without it serialize exactly as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish_summary: Option<crate::finish::FinishDirectorSummary>,
     pub scope: DirectorScope,
     pub build: BuildProvenance,
 }
@@ -2928,7 +2935,13 @@ pub fn director_report_with_ctx(
     supplied: &[FilmSubjectFrameObservation],
     ctx: &OperationContext,
 ) -> Result<DirectorReport, Box<dyn Error>> {
-    director_report_impl(film, supplied, &MotionDiagnosticsInput::default(), ctx)
+    director_report_impl(
+        film,
+        supplied,
+        &MotionDiagnosticsInput::default(),
+        None,
+        ctx,
+    )
 }
 
 /// Builds the Director View with SAI-092 motion diagnostics
@@ -2940,7 +2953,45 @@ pub fn director_report_with_motion_ctx(
     motion: &MotionDiagnosticsInput<'_>,
     ctx: &OperationContext,
 ) -> Result<DirectorReport, Box<dyn Error>> {
-    director_report_impl(film, supplied, motion, ctx)
+    director_report_impl(film, supplied, motion, None, ctx)
+}
+
+/// Builds the Director View embedding a measured finish
+/// summary (SAI-192): the additive `finish_summary` field
+/// carries the first divergent index and the
+/// finish-only-failure flag of a
+/// [`crate::finish::compare_finish_series`] comparison,
+/// every pre-existing field unchanged. Certification
+/// stays the comparison's own rule — eight measured
+/// samples never certify an 84-frame interval.
+pub fn director_report_with_finish_ctx(
+    film: &Film,
+    supplied: &[FilmSubjectFrameObservation],
+    finish_summary: Option<crate::finish::FinishDirectorSummary>,
+    ctx: &OperationContext,
+) -> Result<DirectorReport, Box<dyn Error>> {
+    director_report_impl(
+        film,
+        supplied,
+        &MotionDiagnosticsInput::default(),
+        finish_summary,
+        ctx,
+    )
+}
+
+/// Builds the Director View with an embedded finish
+/// summary under an unlimited operation context.
+pub fn director_report_with_finish(
+    film: &Film,
+    supplied: &[FilmSubjectFrameObservation],
+    finish_summary: Option<crate::finish::FinishDirectorSummary>,
+) -> Result<DirectorReport, Box<dyn Error>> {
+    director_report_with_finish_ctx(
+        film,
+        supplied,
+        finish_summary,
+        &OperationContext::unlimited(),
+    )
 }
 
 /// Builds the Director View with motion diagnostics under an
@@ -2957,6 +3008,7 @@ fn director_report_impl(
     film: &Film,
     supplied: &[FilmSubjectFrameObservation],
     motion: &MotionDiagnosticsInput<'_>,
+    finish_summary: Option<crate::finish::FinishDirectorSummary>,
     ctx: &OperationContext,
 ) -> Result<DirectorReport, Box<dyn Error>> {
     film.validate()?;
@@ -3484,6 +3536,7 @@ fn director_report_impl(
         occlusions,
         contact_sheet,
         motion_diagnostics: motion_resolution.diagnostics,
+        finish_summary,
         scope: DirectorScope {
             measured_frames: total_frames,
             charged_frames: ctx.used().saturating_sub(charged_before),
@@ -3587,8 +3640,8 @@ fn director_compare_report_impl(
     motion_after: &MotionDiagnosticsInput<'_>,
     ctx: &OperationContext,
 ) -> Result<DirectorCompareReport, Box<dyn Error>> {
-    let before_report = director_report_impl(before, supplied_before, motion_before, ctx)?;
-    let after_report = director_report_impl(after, supplied_after, motion_after, ctx)?;
+    let before_report = director_report_impl(before, supplied_before, motion_before, None, ctx)?;
+    let after_report = director_report_impl(after, supplied_after, motion_after, None, ctx)?;
     let mut compare = compare_films(before, after)?;
     for sample in &mut compare.samples {
         sample.image.clear();
@@ -4863,6 +4916,72 @@ mod tests {
             .iter()
             .find(|e| e.shot == shot)
             .unwrap_or_else(|| panic!("evidence for shot {shot}"))
+    }
+
+    /// SAI-192 AC2: the finish summary embeds additively —
+    /// a report without it serializes byte-identically to
+    /// before, a report with it differs only by the new
+    /// field, and the 84-sample certification rule travels
+    /// with the summary instead of being softened by the
+    /// embedding.
+    #[test]
+    fn sai192_director_report_embeds_finish_summary_additively() {
+        let film = abc_film(400);
+        let plain = director_report(&film, &[]).unwrap();
+        assert!(plain.finish_summary.is_none());
+        let plain_json = serde_json::to_value(&plain).unwrap();
+        assert!(
+            plain_json.get("finish_summary").is_none(),
+            "absent summary stays absent: {plain_json}"
+        );
+
+        let summary = crate::finish::FinishDirectorSummary {
+            schema: crate::finish::FINISH_SCHEMA,
+            baseline_verdict: "pass",
+            finish_verdict: "fail",
+            finish_only_failure: true,
+            first_divergent_index: Some(2),
+            measured_samples: 8,
+            required_samples: Some(84),
+            covers_all_frames: false,
+            certified: false,
+            unverified_effects: vec![crate::finish::UNVERIFIED_COVERAGE],
+            measured_min_visible_pct: 90,
+            notes: vec!["finish_only_failure"],
+        };
+        let with_finish = director_report_with_finish(&film, &[], Some(summary)).unwrap();
+        assert_eq!(
+            with_finish
+                .finish_summary
+                .as_ref()
+                .unwrap()
+                .first_divergent_index,
+            Some(2)
+        );
+        assert!(
+            with_finish
+                .finish_summary
+                .as_ref()
+                .unwrap()
+                .finish_only_failure
+        );
+        assert!(!with_finish.finish_summary.as_ref().unwrap().certified);
+
+        let mut with_json = serde_json::to_value(&with_finish).unwrap();
+        let embedded = with_json
+            .as_object_mut()
+            .unwrap()
+            .remove("finish_summary")
+            .expect("embedded summary");
+        assert_eq!(embedded["first_divergent_index"], 2);
+        assert_eq!(embedded["finish_only_failure"], true);
+        assert_eq!(embedded["required_samples"], 84);
+        assert_eq!(embedded["certified"], false);
+        assert_eq!(
+            serde_json::Value::Object(with_json.as_object().unwrap().clone()),
+            plain_json,
+            "every pre-existing field is unchanged by the embedding"
+        );
     }
 
     #[test]
