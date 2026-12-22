@@ -1243,6 +1243,24 @@ struct CharacterRecipeArgs {
     expected_revision: Option<String>,
 }
 
+/// Typed arguments of `hold-drawings` (SAI-184): one
+/// output frame of the installed twos-and-threes
+/// schedule. There is deliberately no per-frame host,
+/// launch or drawing-replacement field: unknown keys
+/// refuse as `invalid_arguments`, and the schedule is
+/// read, never driven frame by frame. Program text has
+/// no field.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DrawingHoldsRecipeArgs {
+    /// Output frame to sample (default 0).
+    frame: Option<u32>,
+    /// Requested encoded images; only zero is admitted.
+    images: Option<u32>,
+    /// Descriptor revision the caller expects.
+    expected_revision: Option<String>,
+}
+
 impl EvadeRecipeArgs {
     /// Whether any explicit-form parameter travelled.
     fn has_explicit(&self) -> bool {
@@ -1811,6 +1829,61 @@ fn compact_character(report: &crate::character2d::CharacterReport) -> Value {
             "expressions": report.counters.expressions,
             "samples_read": report.counters.samples_read,
             "encodings": report.counters.encodings,
+        },
+    })
+}
+
+/// Compact drawing-holds projection (SAI-184): the
+/// sampled output frame (exposed drawing, slice
+/// rectangle, exposure window, camera and background
+/// positions, speed accent, squash affine), the
+/// run-length schedule and the work counters, under
+/// the published 8 KiB domain cap. No pixels travel,
+/// no image is encoded and no host is launched.
+fn compact_drawing_holds(
+    plan: &crate::drawing_holds::HoldPlan,
+    sample: &crate::drawing_holds::FrameSample,
+) -> Value {
+    let estimate = plan.estimate();
+    json!({
+        "schema": crate::drawing_holds::SCHEMA,
+        "recipe": crate::drawing_holds::RECIPE_ID,
+        "revision": crate::drawing_holds::source_revision(),
+        "frame": sample.output_frame,
+        "time": {"numerator": sample.time.numerator.to_string(), "denominator": sample.time.denominator},
+        "drawing_id": sample.drawing_id,
+        "drawing_index": sample.drawing_index,
+        "slice_id": sample.slice_id,
+        "slice_rect": sample.slice_rect,
+        "role": sample.role.as_str(),
+        "span_index": sample.span_index,
+        "exposure": {"start_frame": sample.exposure_start_frame, "hold_frames": sample.exposure_hold_frames},
+        "speed_accent": sample.speed_accent,
+        "camera_position_px": sample.camera_position_px,
+        "camera_speed_px_per_frame": sample.camera_speed_px_per_frame,
+        "background_offset_px": sample.background_offset_px,
+        "squash": {
+            "applied": sample.squash_applied,
+            "affine": [sample.squash.a, sample.squash.b, sample.squash.c, sample.squash.d, sample.squash.e, sample.squash.f],
+        },
+        "schedule": plan.schedule().iter().map(|entry| json!({
+            "drawing_id": entry.drawing_id,
+            "drawing_index": entry.drawing_index,
+            "start_frame": entry.start_frame,
+            "hold_frames": entry.hold_frames,
+        })).collect::<Vec<_>>(),
+        "counters": {
+            "outputs": estimate.outputs,
+            "spans": estimate.spans,
+            "unique_drawings": estimate.unique_drawings,
+            "unique_slices": estimate.unique_slices,
+            "drawing_decodes": estimate.drawing_decodes,
+            "decoded_bytes": estimate.decoded_bytes,
+            "composites": estimate.composites,
+            "reused_outputs": estimate.reused_outputs,
+            "host_launches": estimate.host_launches,
+            "encodings": estimate.encodings,
+            "remote_resources_opened": estimate.remote_resources_opened,
         },
     })
 }
@@ -2501,6 +2574,7 @@ impl Config {
             "pose-2d-character" => {
                 self.recipe_pose_character(recipe.id, &args.arguments, request_bytes)
             }
+            "hold-drawings" => self.recipe_hold_drawings(recipe.id, &args.arguments, request_bytes),
             _ => recipe_error(
                 recipe.id,
                 crate::discovery::UNKNOWN_RECIPE,
@@ -3186,6 +3260,103 @@ impl Config {
             "variants": 0, "cache_hits": 0, "generations": 0, "visits": 0,
             "thumbnails_rendered": 0, "encodings": 0, "encoded_bytes": 0,
             "bytes_attached": 0, "images_encoded": 0,
+        });
+        recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
+    }
+
+    /// `hold-drawings` (SAI-184): one output frame of
+    /// the installed twos-and-threes schedule — the
+    /// exposed drawing and slice, its declared exposure
+    /// window, the independent camera and background
+    /// positions, the speed accent and the pivot squash
+    /// in force — with the run-length schedule and the
+    /// work counters. There is no per-frame host or
+    /// launch argument: unknown keys refuse as
+    /// `invalid_arguments`. The installed recipe passes
+    /// the AC3 preflight by construction; a domain
+    /// refusal still returns its stable code. Zero
+    /// images are encoded and nothing remote is opened.
+    fn recipe_hold_drawings(
+        &self,
+        recipe_id: &str,
+        arguments: &Value,
+        request_bytes: usize,
+    ) -> ToolOutcome {
+        use crate::drawing_holds::{installed_recipe, plan, source_revision};
+        let args: DrawingHoldsRecipeArgs =
+            match parse_recipe_args(recipe_id, arguments, request_bytes) {
+                Ok(args) => args,
+                Err(outcome) => return outcome,
+            };
+        if args.images.is_some_and(|images| images != 0) {
+            return recipe_error(
+                recipe_id,
+                "images_not_supported",
+                "this recipe encodes no image and launches no host per frame; images must be 0",
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            );
+        }
+        let current = source_revision();
+        if let Some(expected) = &args.expected_revision
+            && expected != &current
+        {
+            return recipe_error(
+                recipe_id,
+                STALE_REVISION,
+                "the expected revision is not the current drawing-holds descriptor revision; ask saiakera_discover",
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            );
+        }
+        let planned = match plan(&installed_recipe()) {
+            Ok(planned) => planned,
+            Err(error) => {
+                return recipe_error(
+                    recipe_id,
+                    error.code,
+                    error.message,
+                    error.next_action.as_deref().unwrap_or(RECIPE_NEXT_ACTION),
+                    request_bytes,
+                );
+            }
+        };
+        let frame = args.frame.unwrap_or(0);
+        let sample = match planned.sample(frame) {
+            Ok(sample) => sample,
+            Err(error) => {
+                return recipe_error(
+                    recipe_id,
+                    error.code,
+                    error.message,
+                    error.next_action.as_deref().unwrap_or(RECIPE_NEXT_ACTION),
+                    request_bytes,
+                );
+            }
+        };
+        let compact = compact_drawing_holds(&planned, &sample);
+        let compact_bytes = serde_json::to_string(&compact).map_or(usize::MAX, |s| s.len());
+        if compact_bytes > crate::discovery::RECIPE_DRAWING_HOLDS_COMPACT_MAX_BYTES {
+            return recipe_error(
+                recipe_id,
+                crate::discovery::RESULT_TOO_LARGE,
+                format!(
+                    "the compact drawing-holds sample is {compact_bytes} bytes over the {}-byte cap",
+                    crate::discovery::RECIPE_DRAWING_HOLDS_COMPACT_MAX_BYTES
+                ),
+                "the schedule is bounded by the recipe; report the overflow instead of truncating entries",
+                request_bytes,
+            );
+        }
+        let estimate = planned.estimate();
+        let internal = json!({
+            "calls": 1, "samples": 1, "preparations": 0,
+            "worlds_resolved": 0, "projections": 0,
+            "variants": 0, "cache_hits": 0, "generations": 0, "visits": 0,
+            "thumbnails_rendered": 0, "encodings": 0, "encoded_bytes": 0,
+            "bytes_attached": 0, "images_encoded": 0,
+            "host_launches": estimate.host_launches,
+            "remote_resources_opened": estimate.remote_resources_opened,
         });
         recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
     }
@@ -5330,5 +5501,101 @@ mod tests {
             "arguments": {"images": 1},
         }));
         assert_eq!(code, "images_not_supported");
+    }
+
+    /// SAI-184 door: one typed call samples one output
+    /// frame of the installed twos-and-threes schedule
+    /// (F27 exposes drawing-13 on threes with the pivot
+    /// squash applied, camera and background advanced),
+    /// compact under the published cap with zero
+    /// encodings, host launches and remote opens; a
+    /// per-frame host argument, out-of-range frames,
+    /// stale revisions and nonzero images refuse with
+    /// stable codes.
+    #[test]
+    fn receta_drawing_holds_frame_y_rechazos_de_dominio() {
+        let config = test_config(temp_store("recipe-drawing-holds"));
+        let ctx = OperationContext::with_default_budget();
+        let call = |arguments: Value| {
+            config
+                .run_recipe(&arguments, &ctx)
+                .expect("recipe door answers as a result")
+        };
+        let outcome = call(json!({
+            "recipe_id": "hold-drawings",
+            "arguments": {"frame": 27},
+        }));
+        assert!(!outcome.is_error, "{:?}", outcome.structured);
+        assert!(outcome.image.is_none(), "zero encoded images");
+        assert_eq!(outcome.structured["recipe_id"], "hold-drawings");
+        assert_eq!(outcome.structured["internal"]["encodings"], 0);
+        assert_eq!(outcome.structured["internal"]["host_launches"], 0);
+        assert_eq!(outcome.structured["internal"]["remote_resources_opened"], 0);
+        assert_eq!(outcome.structured["internal"]["images_encoded"], 0);
+        let result = &outcome.structured["result"];
+        let compact_len = serde_json::to_string(result).expect("serializes").len();
+        assert!(
+            compact_len <= crate::discovery::RECIPE_DRAWING_HOLDS_COMPACT_MAX_BYTES,
+            "compact domain JSON {compact_len} bytes over cap"
+        );
+        assert_eq!(result["schema"], crate::drawing_holds::SCHEMA);
+        assert_eq!(result["frame"], 27);
+        assert_eq!(result["drawing_id"], "drawing-13");
+        assert_eq!(result["drawing_index"], 13);
+        assert_eq!(result["slice_id"], "slice-13");
+        assert_eq!(result["exposure"]["start_frame"], 27);
+        assert_eq!(result["exposure"]["hold_frames"], 3);
+        assert_eq!(result["squash"]["applied"], true);
+        assert_eq!(result["counters"]["unique_drawings"], 20);
+        assert_eq!(result["counters"]["outputs"], 48);
+        assert_eq!(result["counters"]["host_launches"], 0);
+        assert_eq!(result["counters"]["remote_resources_opened"], 0);
+        assert_eq!(result["schedule"].as_array().expect("schedule").len(), 20);
+        // The compact sample is the Rust sample at F27.
+        let planned = crate::drawing_holds::plan(&crate::drawing_holds::installed_recipe())
+            .expect("installed recipe plans");
+        let expected = planned.sample(27).unwrap();
+        assert_eq!(
+            result["camera_position_px"][0].as_f64().unwrap(),
+            expected.camera_position_px[0]
+        );
+
+        let refusal = |arguments: Value| {
+            let refused = call(arguments);
+            assert!(refused.is_error, "{:?}", refused.structured);
+            refused.structured["error"]["code"]
+                .as_str()
+                .expect("refusal code")
+                .to_string()
+        };
+        // No per-frame host launch argument exists.
+        assert_eq!(
+            refusal(json!({
+                "recipe_id": "hold-drawings",
+                "arguments": {"frame": 27, "host": "launch-per-frame"},
+            })),
+            INVALID_ARGUMENTS
+        );
+        assert_eq!(
+            refusal(json!({
+                "recipe_id": "hold-drawings",
+                "arguments": {"frame": 48},
+            })),
+            crate::drawing_holds::FRAME_OUT_OF_RANGE
+        );
+        assert_eq!(
+            refusal(json!({
+                "recipe_id": "hold-drawings",
+                "arguments": {"expected_revision": "stale-revision"},
+            })),
+            STALE_REVISION
+        );
+        assert_eq!(
+            refusal(json!({
+                "recipe_id": "hold-drawings",
+                "arguments": {"images": 1},
+            })),
+            "images_not_supported"
+        );
     }
 }

@@ -218,6 +218,14 @@
 //!   without touching limb keys; per-part failures with
 //!   exactly one corrected-still request, session undo,
 //!   and a hand-off to the SAI-179 vector pipeline.
+//! - [`drawing_holds`] (SAI-184): drawing holds on twos
+//!   and threes at the full output rate — an indexed
+//!   exposure track over a bounded local atlas with an
+//!   independent camera track, declared anticipation,
+//!   pivot squash-and-stretch and camera speed accent,
+//!   run-length schedule and per-reference work
+//!   estimates, replacement staleness accounting, and
+//!   zero host launches per frame.
 //! - [`vector`] (SAI-179): typed vector title cards — clipped
 //!   Bézier paths with gradient fill and stroke, ellipses and
 //!   tracked captions over the shared film clock, planned
@@ -239,6 +247,7 @@ pub mod concept_sheet;
 pub mod creative_proposal;
 pub mod diagnose;
 pub mod discovery;
+pub mod drawing_holds;
 pub mod effects;
 pub mod film;
 pub mod finish;

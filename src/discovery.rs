@@ -900,6 +900,10 @@ pub fn limits_value() -> Value {
             "recipe_character2d_compact_max_bytes",
             json!(RECIPE_CHARACTER2D_COMPACT_MAX_BYTES),
         ),
+        (
+            "recipe_drawing_holds_compact_max_bytes",
+            json!(RECIPE_DRAWING_HOLDS_COMPACT_MAX_BYTES),
+        ),
         ("recipe_detail_max_bytes", json!(RECIPE_DETAIL_MAX_BYTES)),
         (
             "recipe_text_fallback_max_bytes",
@@ -1193,6 +1197,13 @@ pub const RECIPE_CONCEPT_COMPACT_MAX_BYTES: usize = 8192;
 /// the typed recipe and no image travels. Seventeen part
 /// rows at two coordinates each need the 8 KiB cap.
 pub const RECIPE_CHARACTER2D_COMPACT_MAX_BYTES: usize = 8192;
+/// Maximum bytes of the compact domain JSON of one
+/// drawing-holds sample (SAI-184): one sampled output
+/// frame (exposed drawing, slice rectangle, camera and
+/// background positions, speed accent, squash), the
+/// 20-entry run-length schedule and the work counters;
+/// no pixels travel and no host is launched per frame.
+pub const RECIPE_DRAWING_HOLDS_COMPACT_MAX_BYTES: usize = 8192;
 /// Maximum bytes of one resolved recipe detail (SAI-156
 /// AC3/AC5): a detail fetch returns retained facts only,
 /// bounded before it travels.
@@ -2611,6 +2622,87 @@ pub const RECIPES: &[RecipeSpec] = &[
         ],
         example: "saiakera_run_recipe {\"recipe_id\": \"pose-2d-character\", \"arguments\": {\"beat\": \"evasive\", \"expression_id\": \"smile\"}}",
     },
+    // SAI-184: the twos-and-threes drawing holds join
+    // the same registry. The id is the descriptor's own
+    // (`hold-drawings`, RECIPE_ID in
+    // `crate::drawing_holds`); one typed call samples
+    // one output frame of the installed schedule — the
+    // exposed drawing, slice rectangle, camera and
+    // background positions, speed accent and squash —
+    // with the run-length schedule and work counters,
+    // zero encodings and zero host launches per frame.
+    RecipeSpec {
+        id: "hold-drawings",
+        aliases: &["drawing-holds", "hold-twos-threes"],
+        summary: "Drawing holds on twos and threes at the full output rate: twelve drawings on twos then eight on threes over a bounded local atlas, independent camera track, anticipation, pivot squash and speed accent as declared data, zero host launches per frame",
+        keywords: &[
+            "hold",
+            "twos",
+            "threes",
+            "exposure",
+            "drawing",
+            "sprite",
+            "atlas",
+            "camera",
+            "squash",
+            "anticipation",
+            "schedule",
+        ],
+        operation: "hold-drawings",
+        descriptor: "drawing-holds",
+        inputs: &[
+            input(
+                "frame",
+                "integer",
+                None,
+                false,
+                Some(
+                    "output frame to sample in 0..48 (default 0); drawings map F0..24 by floor(F/2) and F24..48 by 12+floor((F-24)/3)",
+                ),
+            ),
+            input(
+                "images",
+                "integer",
+                None,
+                false,
+                Some("must be 0; this recipe encodes no image and launches no host per frame"),
+            ),
+            input(
+                "expected_revision",
+                "string",
+                None,
+                false,
+                Some(
+                    "must equal the drawing-holds descriptor revision or the call is refused stale_revision",
+                ),
+            ),
+        ],
+        outputs: &[
+            "saiakera.recipe-result.v1 wrapping the compact saiakera.drawing-holds.v1 (sampled output frame with exposed drawing, slice rectangle, exposure window, camera and background positions, speed accent and squash, the run-length schedule, and counters with zero encodings, host launches and remote opens)",
+        ],
+        effects: "read-only; pure per-frame sampling of the installed twos-and-threes schedule over a bounded local atlas descriptor, encodes nothing, writes nothing, opens nothing remote and launches no host per frame",
+        errors: &[
+            "unknown_recipe",
+            "program_text_not_allowed",
+            "result_too_large",
+            "invalid_arguments",
+            "images_not_supported",
+            "stale_revision",
+            "invalid_drawing_holds_recipe",
+            "missing_atlas_slice",
+            "invalid_slice_dimensions",
+            "invalid_exposure_duration",
+            "exposure_overflow",
+            "exposure_underflow",
+            "decoded_bytes_exceeded",
+            "remote_reference_not_allowed",
+            "unknown_drawing",
+            "invalid_camera_track",
+            "invalid_squash",
+            "frame_out_of_range",
+        ],
+        example: "saiakera_run_recipe {\"recipe_id\": \"hold-drawings\", \"arguments\": {\"frame\": 27}}",
+    },
 ];
 
 /// Resolve a canonical recipe id or alias to one recipe.
@@ -2641,6 +2733,9 @@ fn recipe_scope(recipe: &RecipeSpec) -> &'static str {
         }
         "character2d" => {
             "installed character2d descriptor (layered biped pose, semantic hand anchors and expressions as typed arguments)"
+        }
+        "drawing-holds" => {
+            "installed drawing-holds descriptor (twos-and-threes exposition over a bounded local atlas, independent camera track, typed frame argument)"
         }
         _ => "installed orrery plan (intent or plan wire as data)",
     }
@@ -3939,7 +4034,8 @@ mod tests {
                 "orrery-inspect",
                 "evade-and-fall",
                 "station-concept-sheet",
-                "pose-2d-character"
+                "pose-2d-character",
+                "hold-drawings"
             ]
         );
         assert_eq!(
@@ -4194,6 +4290,68 @@ mod tests {
         assert_eq!(
             limits_value()["recipe_character2d_compact_max_bytes"],
             RECIPE_CHARACTER2D_COMPACT_MAX_BYTES
+        );
+    }
+
+    /// SAI-184 (discovery side): the drawing-holds
+    /// descriptor id resolves through topic and targeted
+    /// describe with its own scope, the published
+    /// compact cap is the enforced constant, and the
+    /// AC3 preflight codes travel in the error list.
+    #[test]
+    fn drawing_holds_recipe_binds_topic_describe_and_scope() {
+        let recipe = lookup_recipe("hold-drawings").expect("descriptor id resolves");
+        assert_eq!(recipe.id, crate::drawing_holds::RECIPE_ID);
+        assert_eq!(recipe.descriptor, "drawing-holds");
+        assert_eq!(
+            lookup_recipe("drawing-holds").expect("alias resolves").id,
+            "hold-drawings"
+        );
+        assert_eq!(
+            recipe_for_operation("hold-drawings")
+                .expect("holds door")
+                .id,
+            "hold-drawings"
+        );
+
+        let grant = DiscoveryGrant::cli();
+        let topic = topic_value("drawing holds twos threes exposure atlas camera", &grant);
+        let text = serde_json::to_string(&topic).expect("topic serializes");
+        assert!(text.len() <= TOPIC_MAX_BYTES, "{} bytes > cap", text.len());
+        let results = topic["results"].as_array().expect("results");
+        assert!(
+            results.iter().any(|entry| entry["name"] == "hold-drawings"
+                && entry["kind"] == "recipe"
+                && entry["descriptor"] == "drawing-holds"
+                && entry["scope"]
+                    == "installed drawing-holds descriptor (twos-and-threes exposition over a bounded local atlas, independent camera track, typed frame argument)"),
+            "topic names the holds door with its own scope: {results:?}"
+        );
+
+        let described = describe_operation("hold-drawings", &grant)
+            .expect("recipe describes through the operation door");
+        assert_eq!(described["kind"], "recipe");
+        assert_eq!(described["recipe_id"], "hold-drawings");
+        assert_eq!(described["operation"], "hold-drawings");
+        assert_eq!(described["descriptor"], "drawing-holds");
+        let errors = described["errors"].as_array().expect("errors");
+        for code in [
+            "missing_atlas_slice",
+            "invalid_slice_dimensions",
+            "invalid_exposure_duration",
+            "exposure_overflow",
+            "decoded_bytes_exceeded",
+            "remote_reference_not_allowed",
+            "frame_out_of_range",
+        ] {
+            assert!(
+                errors.iter().any(|c| c == code),
+                "preflight code {code} is published: {described:?}"
+            );
+        }
+        assert_eq!(
+            limits_value()["recipe_drawing_holds_compact_max_bytes"],
+            RECIPE_DRAWING_HOLDS_COMPACT_MAX_BYTES
         );
     }
 }

@@ -591,7 +591,8 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
             "orrery-inspect",
             "evade-and-fall",
             "station-concept-sheet",
-            "pose-2d-character"
+            "pose-2d-character",
+            "hold-drawings"
         ])
     );
     assert!(
@@ -644,7 +645,8 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
             "orrery-inspect",
             "evade-and-fall",
             "station-concept-sheet",
-            "pose-2d-character"
+            "pose-2d-character",
+            "hold-drawings"
         ]
     );
 
@@ -1141,6 +1143,51 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
     let (_, env) = envelope(&bad_beat);
     assert_eq!(env["error"]["code"], "unknown_beat");
     let imaged = recipe("pose-2d-character", json!({"images": 1}));
+    let (_, env) = envelope(&imaged);
+    assert_eq!(env["error"]["code"], "images_not_supported");
+
+    // SAI-184: the twos-and-threes drawing holds join
+    // the same door. One typed call samples F27 —
+    // drawing-13 on threes with the pivot squash
+    // applied — compact with zero encodings, host
+    // launches and remote opens; a per-frame host
+    // argument, out-of-range frames and nonzero images
+    // refuse in the domain channel.
+    let held = recipe("hold-drawings", json!({"frame": 27}));
+    let (is_error, env) = envelope(&held);
+    assert!(!is_error, "holds ok: {env}");
+    assert_eq!(env["recipe_id"], "hold-drawings");
+    assert_eq!(env["internal"]["encodings"], 0);
+    assert_eq!(env["internal"]["host_launches"], 0);
+    assert_eq!(env["internal"]["remote_resources_opened"], 0);
+    let result = &env["result"];
+    let compact_len = serde_json::to_string(result).expect("serializes").len();
+    assert!(
+        compact_len <= 8192,
+        "compact domain JSON {compact_len} bytes over cap"
+    );
+    assert_eq!(result["schema"], "saiakera.drawing-holds.v1");
+    assert_eq!(result["frame"], 27);
+    assert_eq!(result["drawing_id"], "drawing-13");
+    assert_eq!(result["drawing_index"], 13);
+    assert_eq!(result["exposure"]["hold_frames"], 3);
+    assert_eq!(result["squash"]["applied"], true);
+    assert_eq!(result["counters"]["unique_drawings"], 20);
+    assert_eq!(result["counters"]["outputs"], 48);
+    assert_eq!(result["counters"]["host_launches"], 0);
+    assert_eq!(result["schedule"].as_array().expect("schedule").len(), 20);
+
+    let hosted = recipe(
+        "hold-drawings",
+        json!({"frame": 27, "host": "launch-per-frame"}),
+    );
+    let (is_error, env) = envelope(&hosted);
+    assert!(is_error);
+    assert_eq!(env["error"]["code"], "invalid_arguments");
+    let out_of_range = recipe("hold-drawings", json!({"frame": 48}));
+    let (_, env) = envelope(&out_of_range);
+    assert_eq!(env["error"]["code"], "frame_out_of_range");
+    let imaged = recipe("hold-drawings", json!({"images": 1}));
     let (_, env) = envelope(&imaged);
     assert_eq!(env["error"]["code"], "images_not_supported");
 
