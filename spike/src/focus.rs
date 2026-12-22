@@ -71,6 +71,55 @@
 //! upstream depth binding itself (windowed parity or a
 //! Bevy fix), tracked as follow-up; no CPU optics are
 //! substituted in its place.
+//!
+//! SAI-194 (windowed parity attempt): the supervisor
+//! probe showed the manual SubApps pump never creates an
+//! OS window in Bevy 0.19 — windows are born in the winit
+//! runner (`app.run()`), which this spike never calls.
+//! This file therefore gains a real presentation path:
+//! a primary window (576x324, titled
+//! `saiakera-sai194-focus`) created by a custom winit
+//! runner (X11 backend forced so `xwininfo` on `:0` can
+//! observe it; the stock `WinitPlugin` stays disabled so
+//! no event loop is built for the other modes), plus a
+//! presentation camera that mirrors the RGB camera
+//! (pose and every post component) onto the window
+//! surface and is active during every measurement render.
+//! The synchronous readback protocol is unchanged — it
+//! runs inside the runner after `resumed` created the
+//! windows, so every measured frame is also presented to
+//! the surface in the same `SubApps::update`. Honest
+//! limits: winit events are drained only before/after
+//! that synchronous block (no resize/close handling
+//! during the run), and RGB pixels still come from the
+//! image target; whether surface presentation alone
+//! repairs the image-target depth binding is exactly
+//! what the retained focal sweep measures. Set
+//! `SAI194_WINDOWED=0` to force the previous headless
+//! pump (byte-comparison baseline); with no display the
+//! default falls back to headless.
+//!
+//! Measured verdict (SAI-194, RTX 4060 Ti, this host):
+//! presentation is real (`xwininfo`: 19 -> 20 children of
+//! `:0`, title `saiakera-sai194-focus`, 576x324) yet the
+//! image-target focal sweep is byte-identical to
+//! headless, and the presented surface view itself
+//! (Screenshot capture, `focus_probe_window` row,
+//! nearest-centre diagnostic resample from the host's
+//! 834x469 surface config to the ID grid) peaks
+//! compressed near 15.5 m with near >= far at every
+//! focal — no reversal on the surface either. Config
+//! probes (`SAI194_MSAA=4`, `SAI194_HDR=0`,
+//! `SAI194_FAR=1000`, one measured windowed sweep each)
+//! likewise leave the peaks at 13.7/15.5 m. The
+//! surface hypothesis is therefore discarded: the
+//! defect sits in the 0.19 depth reconstruction/binding
+//! shared by both target kinds (the 0.20.1 DOF shader's
+//! circle-of-confusion math is unchanged), so AC2 stays
+//! `focal_reversal_blocked: true` exit 2, now with
+//! windowed evidence. Bloom, motion retention, seek
+//! and coverage rows are unaffected (window camera
+//! does not perturb the measured pixels).
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -89,7 +138,7 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderAdapterInfo, RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
 use bevy::render::{RenderApp, RenderPlugin};
-use bevy::window::ExitCondition;
+use bevy::window::{ExitCondition, Window, WindowRef, WindowResolution};
 
 use bevy_post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
 use bevy_post_process::dof::{DepthOfField, DepthOfFieldMode};
@@ -97,9 +146,9 @@ use bevy_post_process::motion_blur::MotionBlur;
 use bevy_post_process::PostProcessPlugin;
 
 use saiakera::focus::{
-    FocusMeasureFrame, FocusSettings, FocusTargetIds, SampleMeasure, bevy_spike_capabilities,
-    compare_focus_evidence, face_focus_settings, far_focus_settings, measure_sample,
-    resolve_focus_job,
+    FocusMeasureFrame, FocusSettings, FocusTargetIds, ResolvedFocusJob, SampleMeasure,
+    bevy_spike_capabilities, compare_focus_evidence, face_focus_settings, far_focus_settings,
+    measure_sample, resolve_focus_job,
 };
 use saiakera::geometry::{Budget, ShapeDescriptor, meshgen};
 use saiakera::scene::Meter;
@@ -127,6 +176,9 @@ const FACE_POS: [f32; 3] = [0.0, 1.55, 0.0];
 const FAR_POS: [f32; 3] = [1.25, 1.5, -6.0];
 /// Camera look target for every recorded pose, metres.
 const POSE_TARGET: [f32; 3] = [0.0, 1.45, -0.9];
+/// Title of the SAI-194 presentation window (observable
+/// via `xwininfo` WM_NAME on `:0` during a windowed run).
+const WINDOW_TITLE: &str = "saiakera-sai194-focus";
 
 fn focus_targets() -> FocusTargetIds {
     FocusTargetIds {
@@ -296,6 +348,13 @@ struct FocusSpike {
     /// the ID/depth targets, activated per render class so
     /// the RGB camera's post components are never stripped.
     measure_camera: Entity,
+    /// SAI-194: presentation camera onto the primary
+    /// window surface (windowed runs only; always active
+    /// so the surface is presented every frame). Mirrors
+    /// the RGB camera's pose and post components.
+    window_camera: Option<Entity>,
+    /// Whether this session presents to a real window.
+    windowed: bool,
     renders: Vec<ItemRender>,
     depth_material: bevy::asset::Handle<ProbeMaterial>,
     buffer: Option<bevy::render::render_resource::Buffer>,
@@ -309,14 +368,30 @@ struct FocusSpike {
 }
 
 impl FocusSpike {
-    fn new(items: &[AdapterItem]) -> (Self, f64) {
+    fn new(items: &[AdapterItem], windowed: bool) -> (Self, f64) {
         let t0 = Instant::now();
         let render_plugin = RenderPlugin {
             synchronous_pipeline_compilation: true,
             ..default()
         };
+        // SAI-194: a windowed run declares a real primary
+        // window (576x324, observable title); the custom
+        // runner creates the OS window for it in
+        // `resumed`. Headless runs keep `None` exactly as
+        // before (byte-comparison baseline).
         let window_plugin = WindowPlugin {
-            primary_window: None,
+            primary_window: windowed.then(|| Window {
+                title: WINDOW_TITLE.to_string(),
+                // Scale override 1.0: the physical window
+                // must be exactly W x H so the presented
+                // view aligns pixel-for-pixel with the ID
+                // grid (host fractional scaling otherwise
+                // stretches it, measured 834x469).
+                resolution: WindowResolution::new(W, H).with_scale_factor_override(1.0),
+                visible: true,
+                resizable: false,
+                ..default()
+            }),
             exit_condition: ExitCondition::DontExit,
             ..default()
         };
@@ -330,6 +405,15 @@ impl FocusSpike {
             )
             .add_plugins(bevy::pbr::MaterialPlugin::<ProbeMaterial>::default())
             .add_plugins(PostProcessPlugin);
+        if windowed {
+            // Resources the stock `WinitPlugin` would init,
+            // needed by `bevy_winit::create_windows` in the
+            // custom runner. The plugin itself stays absent
+            // (facade feature off): no event loop is built
+            // here and no stock runner is installed.
+            app.init_resource::<bevy_winit::WinitMonitors>()
+                .init_resource::<bevy_winit::accessibility::WinitActionRequestHandlers>();
+        }
         app.finish();
         app.cleanup();
         let mut apps = std::mem::take(app.sub_apps_mut());
@@ -443,6 +527,15 @@ impl FocusSpike {
             });
         }
 
+        // SAI-194 config probes (env-gated, defaults are
+        // the protocol values): MSAA 4x, HDR off, and far
+        // plane each get one measured windowed sweep.
+        let probe_msaa = std::env::var("SAI194_MSAA").as_deref() == Ok("4");
+        let probe_hdr = std::env::var("SAI194_HDR").as_deref() != Ok("0");
+        let probe_far: f32 = std::env::var("SAI194_FAR")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(100.0);
         let (eye0, target0) = sample_pose(0);
         // Spawn-parity (iteration 2): the RGB camera is
         // created WITH its post components present — DOF,
@@ -496,7 +589,7 @@ impl FocusSpike {
                     fov: 16.0f32.to_radians(),
                     aspect_ratio: W as f32 / H as f32,
                     near: 0.1,
-                    far: 100.0,
+                    far: probe_far,
                     ..default()
                 }),
                 Transform::from_translation(Vec3::from_array(eye0))
@@ -512,7 +605,7 @@ impl FocusSpike {
                     ..default()
                 },
                 Tonemapping::TonyMcMapface,
-                Msaa::Off,
+                if probe_msaa { Msaa::Sample4 } else { Msaa::Off },
                 Hdr,
                 // Explicit depth prepass: the DOF pass binds
                 // the view depth texture; without a prepass
@@ -555,6 +648,9 @@ impl FocusSpike {
                 },
             ))
             .id();
+        if !probe_hdr {
+            world.entity_mut(camera).remove::<Hdr>();
+        }
         // Dedicated measurement camera: same pose/projection,
         // fixed no-tonemapping, ID target, inactive until a
         // measurement render activates it.
@@ -583,6 +679,89 @@ impl FocusSpike {
                 Msaa::Off,
             ))
             .id();
+        // SAI-194 presentation camera: same pose/projection
+        // and post stack as the RGB camera, but onto the
+        // primary window surface. Always active in windowed
+        // runs, so every measurement frame is presented.
+        // `apply_finish`/`set_pose` keep it mirrored.
+        let window_camera = if windowed {
+            Some(
+                world
+                    .spawn((
+                        Camera3d::default(),
+                        Camera {
+                            clear_color: Color::BLACK.into(),
+                            ..default()
+                        },
+                        RenderTarget::Window(WindowRef::Primary),
+                        Projection::Perspective(PerspectiveProjection {
+                            fov: 16.0f32.to_radians(),
+                            aspect_ratio: W as f32 / H as f32,
+                            near: 0.1,
+                            far: probe_far,
+                            ..default()
+                        }),
+                        Transform::from_translation(Vec3::from_array(eye0))
+                            .looking_at(Vec3::from_array(target0), Vec3::Y),
+                        AmbientLight {
+                            color: Color::Srgba(bevy::color::Srgba {
+                                red: 0.4,
+                                green: 0.45,
+                                blue: 0.6,
+                                alpha: 1.0,
+                            }),
+                            brightness: 30.0,
+                            ..default()
+                        },
+                        Tonemapping::TonyMcMapface,
+                        if probe_msaa { Msaa::Sample4 } else { Msaa::Off },
+                        Hdr,
+                        bevy::core_pipeline::prepass::DepthPrepass,
+                        DepthOfField {
+                            mode: DepthOfFieldMode::Gaussian,
+                            focal_distance: focal0,
+                            aperture_f_stops: preset0.aperture_f_stops,
+                            max_circle_of_confusion_diameter: preset0.max_coc_diameter_px,
+                            max_depth: 100.0,
+                            ..DepthOfField::default()
+                        },
+                        Bloom {
+                            intensity: preset0.bloom_intensity,
+                            prefilter: BloomPrefilter {
+                                threshold: preset0.bloom_threshold,
+                                threshold_softness: preset0.bloom_softness,
+                            },
+                            composite_mode: BloomCompositeMode::Additive,
+                            ..Bloom::NATURAL
+                        },
+                        MotionBlur {
+                            shutter_angle: preset0.motion_blur_shutter_angle,
+                            samples: preset0.motion_blur_samples,
+                        },
+                        bevy::render::view::ColorGrading {
+                            global: bevy::render::view::ColorGradingGlobal {
+                                exposure: preset0.exposure_ev,
+                                temperature: preset0.grade_temperature,
+                                post_saturation: preset0.grade_post_saturation,
+                                ..Default::default()
+                            },
+                            highlights: bevy::render::view::ColorGradingSection {
+                                gain: preset0.grade_highlight_gain,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        },
+                    ))
+                    .id(),
+            )
+        } else {
+            None
+        };
+        if !probe_hdr {
+            if let Some(window_camera) = window_camera {
+                world.entity_mut(window_camera).remove::<Hdr>();
+            }
+        }
         (
             FocusSpike {
                 apps,
@@ -590,6 +769,8 @@ impl FocusSpike {
                 rgb_target,
                 camera,
                 measure_camera,
+                window_camera,
+                windowed,
                 renders,
                 depth_material,
                 buffer: None,
@@ -649,6 +830,12 @@ impl FocusSpike {
             .expect("device poll");
     }
 
+    /// Main-world mutable access for the SAI-194 runner
+    /// (`bevy_winit::create_windows` in `resumed`).
+    fn main_world_mut(&mut self) -> &mut bevy::ecs::world::World {
+        self.apps.main.world_mut()
+    }
+
     /// Activates exactly one camera for the next renders.
     /// Inactive cameras are skipped at extract, so the
     /// inactive camera's target keeps its last bytes.
@@ -672,6 +859,11 @@ impl FocusSpike {
         *world
             .get_mut::<Transform>(self.measure_camera)
             .expect("measure transform") = transform;
+        if let Some(window_camera) = self.window_camera {
+            *world
+                .get_mut::<Transform>(window_camera)
+                .expect("window transform") = transform;
+        }
     }
 
     /// RGB finish configuration for one render (iteration 2
@@ -816,6 +1008,54 @@ impl FocusSpike {
                     },
                     ..Default::default()
                 });
+            }
+        }
+        // SAI-194: mirror the resulting finish onto the
+        // presentation camera so the presented surface
+        // shows the same measured grade/DOF/bloom/motion
+        // state (including the probe-only no-DOF removal).
+        if let Some(window_camera) = self.window_camera {
+            let (dof, bloom, motion, grading) = {
+                let world = self.apps.main.world();
+                (
+                    world.get::<DepthOfField>(self.camera).cloned(),
+                    world.get::<Bloom>(self.camera).cloned(),
+                    world.get::<MotionBlur>(self.camera).cloned(),
+                    world.get::<ColorGrading>(self.camera).cloned(),
+                )
+            };
+            let mut cam = self.apps.main.world_mut().entity_mut(window_camera);
+            match dof {
+                Some(v) => {
+                    cam.insert(v);
+                }
+                None => {
+                    cam.remove::<DepthOfField>();
+                }
+            }
+            match bloom {
+                Some(v) => {
+                    cam.insert(v);
+                }
+                None => {
+                    cam.remove::<Bloom>();
+                }
+            }
+            match motion {
+                Some(v) => {
+                    cam.insert(v);
+                }
+                None => {
+                    cam.remove::<MotionBlur>();
+                }
+            }
+            match grading {
+                Some(v) => {
+                    cam.insert(v);
+                }
+                None => {
+                    cam.remove::<ColorGrading>();
+                }
             }
         }
     }
@@ -1042,6 +1282,40 @@ impl FocusSpike {
     /// vector: settle history at `from_pose` (one render),
     /// move to `to_pose`, measure immediately — no
     /// same-pose settling, so the vector spans the move.
+    /// SAI-194: capture the presented window view via
+    /// Bevy's `Screenshot` path (primary window), pumping
+    /// updates until the observer delivers the image.
+    /// Returns packed texels plus (format, width, height);
+    /// texel order follows the surface format (BGRA needs
+    /// the caller's channel swap to compare as RGBA).
+    fn capture_window_screenshot(&mut self) -> Option<(Vec<u8>, String, u32, u32)> {
+        use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
+        let (tx, rx) = std::sync::mpsc::channel::<bevy::image::Image>();
+        self.apps
+            .main
+            .world_mut()
+            .spawn(Screenshot::primary_window())
+            .observe(move |event: bevy::ecs::observer::On<ScreenshotCaptured>| {
+                let _ = tx.send(event.image.clone());
+            });
+        for _ in 0..=120 {
+            self.apps.update();
+            self.poll_wait();
+            if let Ok(image) = rx.try_recv() {
+                let size = image.texture_descriptor.size;
+                return image.data.map(|data| {
+                    (
+                        data,
+                        format!("{:?}", image.texture_descriptor.format),
+                        size.width,
+                        size.height,
+                    )
+                });
+            }
+        }
+        None
+    }
+
     fn render_rgb_after_move(
         &mut self,
         from_pose: ([f32; 3], [f32; 3]),
@@ -1081,6 +1355,128 @@ fn rel_drift(a: f32, b: f32) -> f32 {
     (a - b).abs() / b.abs().max(1.0e-6)
 }
 
+/// Resolved SAI-187 job inputs shared by the headless
+/// pump and the SAI-194 windowed runner (SAI-194).
+struct FocusCtx {
+    settings: FocusSettings,
+    far_settings: FocusSettings,
+    job_near: ResolvedFocusJob,
+    far_distance_m: f32,
+    geometry_fp_before: String,
+    windowed: bool,
+}
+
+/// SAI-194 windowed runner: a minimal winit
+/// `ApplicationHandler` in the shape of Bevy's stock
+/// `winit_runner`, narrowed to this spike's needs.
+/// `resumed` creates the OS window(s) via
+/// `bevy_winit::create_windows` (the only path that
+/// births winit windows in 0.19); `about_to_wait` then
+/// runs the whole synchronous readback protocol — every
+/// frame it renders is also presented by the window
+/// camera in the same update — and exits the loop.
+/// Input events arriving during that block are not
+/// pumped (documented limit in the file header).
+fn run_windowed(
+    spike: FocusSpike,
+    ctx: FocusCtx,
+    items: &[AdapterItem],
+    construct_ms: f64,
+    total_start: Instant,
+) -> i32 {
+    use winit::application::ApplicationHandler;
+    use winit::event_loop::ActiveEventLoop;
+
+    struct Protocol<'a> {
+        spike: FocusSpike,
+        ctx: FocusCtx,
+        items: &'a [AdapterItem],
+        construct_ms: f64,
+        total_start: Instant,
+    }
+    struct Runner<'a> {
+        protocol: Option<Protocol<'a>>,
+        exit_code: i32,
+    }
+    impl ApplicationHandler<bevy_winit::WinitUserEvent> for Runner<'_> {
+        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+            if let Some(protocol) = &mut self.protocol {
+                let world = protocol.spike.main_world_mut();
+                let mut state =
+                    bevy::ecs::system::SystemState::<bevy_winit::CreateWindowParams>::from_world(
+                        world,
+                    );
+                bevy_winit::create_windows(event_loop, state.get_mut(world).unwrap());
+                state.apply(world);
+            }
+        }
+        fn window_event(
+            &mut self,
+            _event_loop: &ActiveEventLoop,
+            _window_id: winit::window::WindowId,
+            _event: winit::event::WindowEvent,
+        ) {
+            // Events are not pumped during the synchronous
+            // protocol block (see header limits); nothing
+            // to do with them here.
+        }
+        fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+            if let Some(protocol) = self.protocol.take() {
+                let Protocol {
+                    spike,
+                    ctx,
+                    items,
+                    construct_ms,
+                    total_start,
+                } = protocol;
+                self.exit_code = run_protocol(spike, &ctx, items, construct_ms, total_start);
+            }
+            event_loop.exit();
+        }
+        fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+            bevy_winit::WINIT_WINDOWS.with(|windows| windows.borrow_mut().windows.clear());
+        }
+    }
+
+    let mut builder =
+        winit::event_loop::EventLoop::<bevy_winit::WinitUserEvent>::with_user_event();
+    // Force X11 so the window is observable via `xwininfo`
+    // on `:0` (native Wayland windows never appear there).
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        builder.with_x11();
+    }
+    let event_loop = match builder.build() {
+        Ok(event_loop) => event_loop,
+        Err(err) => {
+            println!(
+                "{}",
+                limitation_row("windowed_unavailable", &format!("event loop build: {err}"))
+            );
+            return 2;
+        }
+    };
+    let mut runner = Runner {
+        protocol: Some(Protocol {
+            spike,
+            ctx,
+            items,
+            construct_ms,
+            total_start,
+        }),
+        exit_code: 2,
+    };
+    if let Err(err) = event_loop.run_app(&mut runner) {
+        println!(
+            "{}",
+            limitation_row("windowed_unavailable", &format!("event loop run: {err}"))
+        );
+        return 2;
+    }
+    runner.exit_code
+}
+
 /// Runs the bounded SAI-187 device protocol: pre-job
 /// resolution (AC1) before any device exists, then one
 /// persistent HDR session rendering the same recorded
@@ -1091,9 +1487,7 @@ fn rel_drift(a: f32, b: f32) -> f32 {
 /// reference (AC4). Returns the process exit code.
 #[allow(clippy::too_many_lines)]
 pub fn run_focus() -> i32 {
-    use saiakera::focus::{
-        MAX_SEEK_SHARPNESS_DRIFT, check_capability_request, edge_sharpness,
-    };
+    use saiakera::focus::check_capability_request;
     let anchors: Vec<(String, [f32; 3])> = vec![("face".to_string(), FACE_POS)];
     let capabilities = bevy_spike_capabilities();
     let settings = face_focus_settings();
@@ -1173,16 +1567,73 @@ pub fn run_focus() -> i32 {
     );
 
     let total_start = Instant::now();
-    let (mut spike, construct_ms) = FocusSpike::new(&items);
+    // SAI-194 path selection: windowed presentation when
+    // a display is reachable (default on this host),
+    // headless pump when forced off or no display exists
+    // (preserves CI/headless hosts and the A/B baseline).
+    let display_present = ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|name| std::env::var(name).map(|v| !v.is_empty()).unwrap_or(false));
+    let env_windowed = std::env::var("SAI194_WINDOWED").ok();
+    if env_windowed.as_deref() == Some("1") && !display_present {
+        println!(
+            "{}",
+            limitation_row(
+                "windowed_unavailable",
+                "SAI194_WINDOWED=1 but neither DISPLAY nor WAYLAND_DISPLAY is set; no verdict issued",
+            )
+        );
+        return 2;
+    }
+    let windowed = env_windowed.as_deref() != Some("0") && display_present;
+    let (spike, construct_ms) = FocusSpike::new(&items, windowed);
+    let ctx = FocusCtx {
+        settings,
+        far_settings,
+        job_near,
+        far_distance_m,
+        geometry_fp_before,
+        windowed,
+    };
+    if windowed {
+        run_windowed(spike, ctx, &items, construct_ms, total_start)
+    } else {
+        run_protocol(spike, &ctx, &items, construct_ms, total_start)
+    }
+}
+
+/// The synchronous SAI-187 measurement protocol (probes,
+/// 24 samples, motion/seek segments, evidence rows),
+/// shared by the headless pump and the SAI-194 runner.
+/// Returns the process exit code.
+#[allow(clippy::too_many_lines)]
+fn run_protocol(
+    mut spike: FocusSpike,
+    ctx: &FocusCtx,
+    items: &[AdapterItem],
+    construct_ms: f64,
+    total_start: Instant,
+) -> i32 {
+    // Pinned presentation-stack versions (AC3): keep in
+    // sync with spike/Cargo.toml (`bevy`/`bevy_winit`
+    // =0.19.0, `winit` =0.30.13).
     let first_ms = spike.init_device();
     println!(
-        "{{\"row\":\"startup\",\"mode\":\"focus\",\"construct_ms\":{:.3},\"first_update_ms\":{:.3},\"width\":{},\"height\":{},\"adapter\":{}}}",
+        "{{\"row\":\"startup\",\"mode\":\"focus\",\"construct_ms\":{:.3},\"first_update_ms\":{:.3},\"width\":{},\"height\":{},\"adapter\":{},\"presentation\":\"{}\",\"window_title\":\"{}\",\"bevy_version\":\"0.19.0\",\"bevy_winit_version\":\"0.19.0\",\"winit_version\":\"0.30.13\"}}",
         construct_ms,
         first_ms,
         W,
         H,
-        spike.adapter_json()
+        spike.adapter_json(),
+        if spike.windowed { "windowed" } else { "headless" },
+        if spike.windowed { WINDOW_TITLE } else { "" }
     );
+    let settings = &ctx.settings;
+    let far_settings = &ctx.far_settings;
+    let job_near = &ctx.job_near;
+    let far_distance_m = ctx.far_distance_m;
+    let geometry_fp_before = &ctx.geometry_fp_before;
+    use saiakera::focus::{MAX_SEEK_SHARPNESS_DRIFT, edge_sharpness};
 
     let targets = focus_targets();
     let warmup = settings.temporal_warmup_frames;
@@ -1360,6 +1811,89 @@ pub fn run_focus() -> i32 {
             fmt_opt(sharp_true_after_toggle),
             sweep_pairs.join(",")
         );
+        // SAI-194 diagnostic (windowed only): the same
+        // focal sweep measured on the presented window
+        // view (Screenshot capture of the primary window,
+        // BGRA-swapped to RGBA when the surface requires
+        // it) against the same ID grid. This isolates
+        // surface-view DOF from image-target DOF: if the
+        // window sweep reverses while the image sweep
+        // above does not, the binding bug is specific to
+        // image targets; if both agree, presentation is
+        // innocent and the block stands measured.
+        if ctx.windowed {
+            let mut window_pairs: Vec<String> = Vec::new();
+            let mut window_format = String::new();
+            let mut window_size = (0u32, 0u32);
+            for focal in sweep_focals {
+                let _ = spike.render_rgb_settled(&settings, focal, false, false, false, warmup);
+                match spike.capture_window_screenshot() {
+                    Some((mut rgba, fmt, cw, ch)) => {
+                        window_format = fmt.clone();
+                        window_size = (cw, ch);
+                        if fmt.contains("Bgra") {
+                            for px in rgba.as_chunks_mut::<4>().0 {
+                                px.swap(0, 2);
+                            }
+                        }
+                        // Diagnostic resample only: the host
+                        // surface configures at 834x469
+                        // (XWayland fractional scaling) while
+                        // the ID grid is 576x324. Nearest-
+                        // centre sampling aligns the grids
+                        // without adding blur; this row is a
+                        // hypothesis probe, not protocol
+                        // evidence.
+                        if (cw != W || ch != H) && rgba.len() == (cw * ch * 4) as usize {
+                            let mut down = vec![0u8; (W * H * 4) as usize];
+                            for dy in 0..H {
+                                let sy = (((dy as f32 + 0.5) * ch as f32 / H as f32) as u32)
+                                    .min(ch - 1);
+                                for dx in 0..W {
+                                    let sx =
+                                        (((dx as f32 + 0.5) * cw as f32 / W as f32) as u32)
+                                            .min(cw - 1);
+                                    let s = ((sy * cw + sx) * 4) as usize;
+                                    let d = ((dy * W + dx) * 4) as usize;
+                                    down[d..d + 4].copy_from_slice(&rgba[s..s + 4]);
+                                }
+                            }
+                            rgba = down;
+                        }
+                        if rgba.len() == (W * H * 4) as usize {
+                            let frame = frame_p(rgba);
+                            window_pairs.push(format!(
+                                "{{\"focal_m\":{:.3},\"near_sharpness\":{},\"far_sharpness\":{},\"face_sharpness\":{}}}",
+                                focal,
+                                fmt_opt(edge_sharpness(&frame, NEAR_ID)),
+                                fmt_opt(edge_sharpness(&frame, FAR_ID)),
+                                fmt_opt(edge_sharpness(&frame, FACE_ID))
+                            ));
+                        } else {
+                            window_pairs.push(format!(
+                                "{{\"focal_m\":{:.3},\"near_sharpness\":null,\"far_sharpness\":null,\"face_sharpness\":null}}",
+                                focal
+                            ));
+                        }
+                    }
+                    None => {
+                        window_pairs.push(format!(
+                            "{{\"focal_m\":{:.3},\"near_sharpness\":null,\"far_sharpness\":null,\"face_sharpness\":null}}",
+                            focal
+                        ));
+                    }
+                }
+            }
+            println!(
+                "{{\"row\":\"focus_probe_window\",\"mode\":\"focus\",\"capture_format\":\"{}\",\"capture_width\":{},\"capture_height\":{},\"anchor_focal_m\":{:.3},\"far_focal_m\":{:.3},\"focal_sweep\":[{}]}}",
+                window_format,
+                window_size.0,
+                window_size.1,
+                focal_true,
+                far_distance_m,
+                window_pairs.join(",")
+            );
+        }
     }
     let mut near_measures: Vec<SampleMeasure> = Vec::new();
     let mut far_measures: Vec<SampleMeasure> = Vec::new();
@@ -1568,7 +2102,7 @@ pub fn run_focus() -> i32 {
 
     let geometry_fp_after =
         crate::look::geometry_fingerprint_items(&items).unwrap_or_default();
-    let geometry_preserved = geometry_fp_after == geometry_fp_before;
+    let geometry_preserved = geometry_fp_after == *geometry_fp_before;
     let mean_measured_ms = measured_ms_near / SAMPLE_COUNT as f64;
     println!(
         "{{\"row\":\"focus_cost\",\"mode\":\"focus\",\"sample_count\":{},\"total_renders\":{},\"warmup_discards\":{},\"warmup_ms\":{:.3},\"warmup_frames_per_boundary\":{},\"mean_near_render_ms\":{:.3},\"main_sequence_ms\":{:.3},\"limitations\":[\"settled_protocol_motion_vectors_decay_within_warmup\",\"coverage_final_estimated_by_colour_assignment\",\"no_particle_emission_sai172\",\"transport_not_exposed\"]}}",
@@ -1588,8 +2122,16 @@ pub fn run_focus() -> i32 {
         && seek_ok
         && !comparison.requires_review
         && geometry_preserved;
+    // SAI-194: the headless-HDR depth-mapping limitation
+    // is listed only while it actually blocks (headless,
+    // or a windowed run that still fails to reverse).
+    let unsupported = if ctx.windowed && comparison.reversal {
+        "[\"transparent_actors\",\"textures\",\"custom_shaders_user_text\",\"msaa\",\"particle_emission_sai172\",\"transport_not_exposed\"]"
+    } else {
+        "[\"transparent_actors\",\"textures\",\"custom_shaders_user_text\",\"msaa\",\"particle_emission_sai172\",\"transport_not_exposed\",\"bevy_dof_depth_mapping_headless_hdr\"]"
+    };
     println!(
-        "{{\"row\":\"summary\",\"mode\":\"focus\",\"status\":\"{}\",\"preset_id\":\"{}\",\"sample_count\":{},\"first_affected_frame\":\"{}\",\"requires_review\":{},\"geometry_preserved\":{},\"motion_contribution_retained\":{},\"seek_no_stale_history\":{},\"focal_reversal_blocked\":{},\"passes\":[\"focus_plan_pre_job\",\"two_presets_24_samples_reversal\",\"bloom_on_off\",\"motion_static_subject\",\"cut_seek_no_stale\",\"pre_final_coverage_separate\"],\"unsupported\":[\"transparent_actors\",\"textures\",\"custom_shaders_user_text\",\"msaa\",\"particle_emission_sai172\",\"transport_not_exposed\",\"bevy_dof_depth_mapping_headless_hdr\"],\"user_shader_text\":false,\"total_ms\":{:.3}}}",
+        "{{\"row\":\"summary\",\"mode\":\"focus\",\"status\":\"{}\",\"preset_id\":\"{}\",\"sample_count\":{},\"first_affected_frame\":\"{}\",\"requires_review\":{},\"geometry_preserved\":{},\"motion_contribution_retained\":{},\"seek_no_stale_history\":{},\"focal_reversal_blocked\":{},\"passes\":[\"focus_plan_pre_job\",\"two_presets_24_samples_reversal\",\"bloom_on_off\",\"motion_static_subject\",\"cut_seek_no_stale\",\"pre_final_coverage_separate\"],\"unsupported\":{},\"user_shader_text\":false,\"total_ms\":{:.3}}}",
         if pass { "pass" } else { "fail" },
         settings.preset_id,
         SAMPLE_COUNT,
@@ -1599,6 +2141,7 @@ pub fn run_focus() -> i32 {
         motion_ok,
         seek_ok,
         !comparison.reversal,
+        unsupported,
         ms(total_start.elapsed())
     );
     if pass {

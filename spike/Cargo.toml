@@ -9,9 +9,13 @@ description = "SAI-072 optional Bevy renderer adapter: headless integer-ID/depth
 # workspace, so the default saiakera build/test/lockfile stay untouched.
 [workspace]
 
-# Trimmed Bevy feature set: only the headless 3D render chain. No winit
-# (no window/event loop), no audio/animation/gltf/UI. DefaultPlugins still
-# adapts: its winit/audio entries are feature-gated off.
+# Trimmed Bevy feature set: the headless 3D render chain for every mode,
+# plus (SAI-194, focus mode only) the winit window backend so the focus
+# protocol can present to a real OS window surface via its own runner
+# (see spike/src/focus.rs). The facade `bevy_winit` feature stays OFF, so
+# DefaultPlugins never installs WinitPlugin (no event loop is built at
+# plugin time for the other modes); focus windowed mode consumes
+# `bevy_winit`/`winit` directly. No audio/animation/gltf/UI.
 [dependencies]
 # SAI-072: the adapter consumes the product core directly (SAI-069
 # descriptors/meshes, SAI-070 resolved affines, CPU oracle) instead of
@@ -36,6 +40,15 @@ blake3 = "1"
 # the same Bevy 0.19 line as the pin below. Spike-only: the
 # default saiakera build gains no graphical dependency.
 bevy_post_process = "=0.19.0"
+# SAI-194: windowed presentation for the focus protocol only. Versions are
+# pinned to the Bevy 0.19 line (bevy_winit 0.19.0 is the backend the facade
+# would enable; winit 0.30.13 is its event-loop crate). X11 only: the runner
+# forces the X11 backend (observable via xwininfo on :0), and winit's
+# wayland feature currently drags in a yanked transitive crate
+# (owned_ttf_parser 0.25.1 via sctk-adwaita), so it cannot resolve.
+# Spike-only: the default saiakera build gains no graphical dependency.
+bevy_winit = { version = "=0.19.0", default-features = false, features = ["x11"] }
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11"] }
 bevy = { version = "=0.19.0", default-features = false, features = [
     "std",
     "bevy_asset",
