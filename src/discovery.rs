@@ -708,7 +708,7 @@ pub const MCP_TOOLS: &[McpToolSpec] = &[
     // [`RECIPES`] discovery data, never this list.
     McpToolSpec {
         name: "saiakera_run_recipe",
-        description: "Run one reviewed shot recipe by typed id over typed arguments, never program text: orrery-compare finds intent-aware camera takes with zero encoded images, orrery-review previews decisive still references, and orrery-inspect resolves one retained detail or still reference without redrawing. Current and plan travel as data, never as paths; commits and approves nothing. Read-only.",
+        description: "Run one reviewed shot recipe by typed id over typed arguments, never program text: orrery-compare finds intent-aware camera takes with zero encoded images, orrery-review previews decisive still references, orrery-inspect resolves one retained detail or still reference without redrawing, and evade-and-fall plans the installed rooftop evade, impact and settled fall with zero encoded images. Current and plan travel as data, never as paths; commits and approves nothing. Read-only.",
         mirrors: "compare / review recipes",
         read_only: true,
     },
@@ -887,6 +887,10 @@ pub fn limits_value() -> Value {
         (
             "recipe_review_compact_max_bytes",
             json!(RECIPE_REVIEW_COMPACT_MAX_BYTES),
+        ),
+        (
+            "recipe_evade_compact_max_bytes",
+            json!(RECIPE_EVADE_COMPACT_MAX_BYTES),
         ),
         ("recipe_detail_max_bytes", json!(RECIPE_DETAIL_MAX_BYTES)),
         (
@@ -1161,6 +1165,11 @@ pub const RECIPE_COMPARE_COMPACT_MAX_BYTES: usize = 2048;
 /// review preview (SAI-156 AC3): lean events and still
 /// references; frame facts stay behind still references.
 pub const RECIPE_REVIEW_COMPACT_MAX_BYTES: usize = 4096;
+/// Maximum bytes of the compact domain JSON of one recipe
+/// evade-and-fall plan (SAI-191): descriptor facts and the
+/// resolved brief intent as lean tuples/fields, with no
+/// encoded image and no frame-by-frame scene data.
+pub const RECIPE_EVADE_COMPACT_MAX_BYTES: usize = 2048;
 /// Maximum bytes of one resolved recipe detail (SAI-156
 /// AC3/AC5): a detail fetch returns retained facts only,
 /// bounded before it travels.
@@ -2264,6 +2273,132 @@ pub const RECIPES: &[RecipeSpec] = &[
         ],
         example: "saiakera_run_recipe {\"recipe_id\": \"orrery-inspect\", \"arguments\": {\"ref\": \"<reference from a compare pick or review still>\"}}",
     },
+    // SAI-191: the SAI-169 evade-and-fall descriptor joins
+    // the same registry. The id is the descriptor's own
+    // (`evade-and-fall`, RECIPE_ID in
+    // `crate::motion::evade_fall`); the brief intent mirrors
+    // the TypeScript SDK form (`sai.direct`/`sai.recipe`)
+    // and resolves through the Rust validator, so both
+    // surfaces name the same terms, settings and tolerances.
+    RecipeSpec {
+        id: "evade-and-fall",
+        aliases: &["evade_and_fall", "biped-evade-fall"],
+        summary: "Evade, frozen-hold orbit, impact and settled fall over the installed rooftop descriptor: compact typed plan facts and declared tolerances, zero encoded images",
+        keywords: &[
+            "evade",
+            "fall",
+            "dodge",
+            "rooftop",
+            "lur",
+            "biped",
+            "actor",
+            "impact",
+            "settle",
+            "hold",
+            "orbit",
+            "bullet-time",
+            "frozen",
+        ],
+        operation: "evade-and-fall",
+        descriptor: "rooftop",
+        inputs: &[
+            input(
+                "intent",
+                "object",
+                None,
+                false,
+                Some(
+                    "brief form: {scene: \"rooftop\", actor?, action?, camera?, look?, duration?, constraints?, actorHeightM?, outfit?, impactWorldFrame?, rooftopSizeM?, skyline?, antennas?, railings?}; omitted terms read the descriptor defaults",
+                ),
+            ),
+            input(
+                "actorHeightM",
+                "number",
+                Some("meter"),
+                false,
+                Some("1.2..=2.2 in the explicit form; default: the authored 1.82"),
+            ),
+            input(
+                "outfit",
+                "string",
+                None,
+                false,
+                Some("long-jacket | none; default long-jacket (explicit form)"),
+            ),
+            input(
+                "impactWorldFrame",
+                "integer",
+                Some("frame"),
+                false,
+                Some("44 | 48 | 52 in the explicit form; default 48"),
+            ),
+            input(
+                "rooftopSizeM",
+                "number",
+                Some("meter"),
+                false,
+                Some("30 (the authored rooftop) in the explicit form"),
+            ),
+            input(
+                "constraints",
+                "array<string>",
+                None,
+                false,
+                Some("subset of the five guide constraints (explicit form); default: all five"),
+            ),
+            input(
+                "skyline",
+                "boolean",
+                None,
+                false,
+                Some("default true (explicit form)"),
+            ),
+            input(
+                "antennas",
+                "boolean",
+                None,
+                false,
+                Some("default true (explicit form)"),
+            ),
+            input(
+                "railings",
+                "boolean",
+                None,
+                false,
+                Some("default true (explicit form)"),
+            ),
+            input(
+                "images",
+                "integer",
+                None,
+                false,
+                Some("must be 0; this recipe encodes no image"),
+            ),
+            input(
+                "expected_revision",
+                "string",
+                None,
+                false,
+                Some("must equal the describe revision or the call is refused stale_revision"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.recipe-result.v1 wrapping the compact saiakera.evade-fall.v1 (descriptor facts, resolved intent, beats [name, world] tuples, rig counts, hold, orbit, declared tolerances, capability absences and anchor support)",
+        ],
+        effects: "read-only; pure typed planning over the installed descriptor, starts no physics or bake, encodes nothing, writes nothing",
+        errors: &[
+            "unknown_recipe",
+            "program_text_not_allowed",
+            "result_too_large",
+            "invalid_arguments",
+            "stale_revision",
+            "images_not_supported",
+            "unsupported_evade_fall_term",
+            "unsupported_evade_fall_setting",
+            "invalid_evade_fall_intent",
+        ],
+        example: "saiakera_run_recipe {\"recipe_id\": \"evade-and-fall\", \"arguments\": {\"intent\": {\"scene\": \"rooftop\", \"actor\": \"Lur\", \"action\": \"evade-and-fall\", \"camera\": \"bullet-time\", \"look\": \"wet-night\", \"duration\": 6}}}",
+    },
 ];
 
 /// Resolve a canonical recipe id or alias to one recipe.
@@ -2277,6 +2412,20 @@ pub fn lookup_recipe(name: &str) -> Option<&'static RecipeSpec> {
 /// the operation has a reviewed recipe door.
 pub fn recipe_for_operation(operation: &str) -> Option<&'static RecipeSpec> {
     RECIPES.iter().find(|recipe| recipe.operation == operation)
+}
+
+/// Scope sentence of one published recipe, as topic and
+/// describe publish it. The orrery recipes keep their SAI-156
+/// wording verbatim; a recipe over another installed
+/// descriptor (SAI-191 evade-and-fall over `rooftop`) names
+/// its own, so no entry claims an orrery plan it never reads.
+fn recipe_scope(recipe: &RecipeSpec) -> &'static str {
+    match recipe.descriptor {
+        "rooftop" => {
+            "installed evade-and-fall descriptor (brief intent or explicit typed parameters as data)"
+        }
+        _ => "installed orrery plan (intent or plan wire as data)",
+    }
 }
 
 /// Canonical ids of every published recipe, in registry order.
@@ -2356,7 +2505,7 @@ pub fn describe_recipe(name: &str, grant: &DiscoveryGrant) -> Result<Value, Disc
         "recipe_id": recipe.id,
         "aliases": recipe.aliases,
         "summary": recipe.summary,
-        "scope": "installed orrery plan (intent or plan wire as data)",
+        "scope": recipe_scope(recipe),
         "operation": recipe.operation,
         "descriptor": recipe.descriptor,
         "surface": "mcp",
@@ -2604,7 +2753,7 @@ pub fn topic_value(query: &str, grant: &DiscoveryGrant) -> Value {
             "operation": recipe.operation,
             "descriptor": recipe.descriptor,
             "available": recipe_available,
-            "scope": "installed orrery plan (intent or plan wire as data)",
+            "scope": recipe_scope(recipe),
             "revision": BUILD_REVISION,
             "next_actions": if recipe_available { json!(["describe", "call"]) } else { json!(["describe"]) },
         });
@@ -2949,6 +3098,10 @@ const UNAVAILABLE_FINISH_PHRASES: &[&str] = &[
 /// lens to the review operation (a board or a selected
 /// render is review evidence, not a new camera search).
 const REVIEW_LINK_WORDS: &[&str] = &["board", "review", "stills", "still", "render", "selected"];
+/// Words that follow the capability link from the biped lens
+/// to the evade-and-fall recipe (SAI-191): an evade/dodge fall
+/// brief is that recipe's facts, not a generic walk rehearsal.
+const EVADE_LINK_WORDS: &[&str] = &["evade", "evades", "dodge", "dodges", "fall", "falls"];
 
 fn has_word(terms: &[String], words: &[&str]) -> bool {
     terms.iter().any(|term| {
@@ -3046,6 +3199,13 @@ pub fn route_value(brief: &str, grant: &DiscoveryGrant) -> Value {
     // to the fixed invocation the descriptor describes.
     if let Some(recipe) = recipe_for_operation(op.name) {
         out["recipe_id"] = json!(recipe.id);
+    } else if lens.name == "biped" && has_word(&terms, EVADE_LINK_WORDS) {
+        // SAI-191: an evade/fall brief under the biped lens
+        // names its reviewed recipe door even though the
+        // lens operation stays the generic rehearsal one.
+        if let Some(recipe) = lookup_recipe("evade-and-fall") {
+            out["recipe_id"] = json!(recipe.id);
+        }
     }
     out["available"] = json!(available);
     out["callable"] = json!(available);
@@ -3555,7 +3715,12 @@ mod tests {
 
         assert_eq!(
             recipe_ids(),
-            ["orrery-compare", "orrery-review", "orrery-inspect"]
+            [
+                "orrery-compare",
+                "orrery-review",
+                "orrery-inspect",
+                "evade-and-fall"
+            ]
         );
         assert_eq!(
             lookup_recipe("orrery_compare").expect("alias resolves").id,
@@ -3607,6 +3772,10 @@ mod tests {
             limits["recipe_compare_compact_max_bytes"],
             RECIPE_COMPARE_COMPACT_MAX_BYTES
         );
+        assert_eq!(
+            limits["recipe_evade_compact_max_bytes"],
+            RECIPE_EVADE_COMPACT_MAX_BYTES
+        );
         assert_eq!(limits["unknown_recipe_code"], UNKNOWN_RECIPE);
         let capabilities = capabilities_value();
         let recipes = capabilities["mcp"]["recipes"]
@@ -3614,5 +3783,74 @@ mod tests {
             .expect("recipes published");
         assert_eq!(recipes.len(), RECIPES.len());
         assert_eq!(recipes[0]["id"], "orrery-compare");
+    }
+
+    /// SAI-191 AC1/AC2 (discovery side): the evade-and-fall
+    /// descriptor id resolves through topic, targeted
+    /// describe and the biped lens route, with its own
+    /// rooftop scope, while the orrery entries keep their
+    /// SAI-156 scope and the generic walk route names no
+    /// evade door.
+    #[test]
+    fn evade_fall_recipe_binds_topic_describe_and_biped_route() {
+        let recipe = lookup_recipe("evade-and-fall").expect("descriptor id resolves");
+        assert_eq!(recipe.id, crate::motion::evade_fall::RECIPE_ID);
+        assert_eq!(recipe.descriptor, "rooftop");
+        assert_eq!(
+            lookup_recipe("biped-evade-fall")
+                .expect("alias resolves")
+                .id,
+            "evade-and-fall"
+        );
+        assert_eq!(
+            recipe_for_operation("evade-and-fall")
+                .expect("evade door")
+                .id,
+            "evade-and-fall"
+        );
+
+        let grant = DiscoveryGrant::cli();
+        let topic = topic_value("evade fall rooftop lur", &grant);
+        let text = serde_json::to_string(&topic).expect("topic serializes");
+        assert!(text.len() <= TOPIC_MAX_BYTES, "{} bytes > cap", text.len());
+        let results = topic["results"].as_array().expect("results");
+        assert!(
+            results.iter().any(|entry| entry["name"] == "evade-and-fall"
+                && entry["kind"] == "recipe"
+                && entry["descriptor"] == "rooftop"
+                && entry["scope"]
+                    == "installed evade-and-fall descriptor (brief intent or explicit typed parameters as data)"),
+            "topic names the evade door with its own scope: {results:?}"
+        );
+
+        let described = describe_operation("evade-and-fall", &grant)
+            .expect("recipe describes through the operation door");
+        assert_eq!(described["kind"], "recipe");
+        assert_eq!(described["recipe_id"], "evade-and-fall");
+        assert_eq!(described["operation"], "evade-and-fall");
+        assert_eq!(described["descriptor"], "rooftop");
+        assert!(
+            described["errors"]
+                .as_array()
+                .expect("errors")
+                .iter()
+                .any(|code| code == "unsupported_evade_fall_term"),
+            "descriptor errors are published: {described:?}"
+        );
+        let orrery = describe_operation("orrery-compare", &grant).expect("orrery describes");
+        assert_eq!(
+            orrery["scope"], "installed orrery plan (intent or plan wire as data)",
+            "SAI-156 scope wording is unchanged"
+        );
+
+        let routed = route_value("the actor evades and falls on the rooftop", &grant);
+        assert_eq!(routed["lens"], "biped");
+        assert_eq!(routed["recipe_id"], "evade-and-fall");
+        let walking = route_value("the actor walks across the yard", &grant);
+        assert_eq!(walking["lens"], "biped");
+        assert!(
+            walking.get("recipe_id").is_none(),
+            "a generic walk brief names no evade door: {walking:?}"
+        );
     }
 }

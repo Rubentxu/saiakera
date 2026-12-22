@@ -585,7 +585,12 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
     assert_eq!(door["annotations"]["readOnlyHint"], true);
     assert_eq!(
         door["inputSchema"]["properties"]["recipe_id"]["enum"],
-        json!(["orrery-compare", "orrery-review", "orrery-inspect"])
+        json!([
+            "orrery-compare",
+            "orrery-review",
+            "orrery-inspect",
+            "evade-and-fall"
+        ])
     );
     assert!(
         door["outputSchema"].is_object(),
@@ -631,8 +636,46 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
         .collect();
     assert_eq!(
         recipe_ids,
-        ["orrery-compare", "orrery-review", "orrery-inspect"]
+        [
+            "orrery-compare",
+            "orrery-review",
+            "orrery-inspect",
+            "evade-and-fall"
+        ]
     );
+
+    // SAI-191 discovery side (before the `recipe` closure
+    // borrows the client): topic and describe resolve the
+    // evade-and-fall id with its own rooftop scope.
+    let topic = client.call(
+        "saiakera_discover",
+        json!({"topic": "evade fall rooftop lur"}),
+    );
+    let topic = &topic["result"]["structuredContent"];
+    assert!(
+        serde_json::to_string(topic).expect("serializes").len() <= 2048,
+        "topic stays compact"
+    );
+    assert!(
+        topic["results"]
+            .as_array()
+            .expect("topic results")
+            .iter()
+            .any(|r| r["name"] == "evade-and-fall"
+                && r["kind"] == "recipe"
+                && r["descriptor"] == "rooftop"),
+        "topic names the evade door"
+    );
+    let described = client.call("saiakera_discover", json!({"describe": "evade-and-fall"}));
+    let described = &described["result"]["structuredContent"];
+    assert_eq!(described["kind"], "recipe");
+    assert_eq!(described["recipe_id"], "evade-and-fall");
+    assert_eq!(described["descriptor"], "rooftop");
+    assert_eq!(described["limits"]["recipe_evade_compact_max_bytes"], 2048);
+    let described_revision = described["revision"]
+        .as_str()
+        .expect("revision")
+        .to_string();
 
     let mut recipe = |id: &str, arguments: Value| {
         client.call(
@@ -885,6 +928,88 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
     let (is_error, env) = envelope(&oversized);
     assert!(is_error, "oversized preview denied: {env}");
     assert_eq!(env["error"]["code"], "result_too_large");
+
+    // SAI-191 AC1/AC2: the evade-and-fall descriptor joins
+    // the same door (topic/describe above). The brief
+    // invocation returns the descriptor facts and declared
+    // tolerances as compact domain JSON with zero encoded
+    // images, while program text, unexpected fields and a
+    // stale expected revision refuse in the domain channel.
+    // The SAI-156 recipes above stay unchanged.
+    let evaded = recipe(
+        "evade-and-fall",
+        json!({"intent": {
+            "scene": "rooftop", "actor": "Lur", "action": "evade-and-fall",
+            "camera": "bullet-time", "look": "wet-night", "duration": 6,
+            "constraints": [
+                "continuous-camera", "natural-body-motion", "visible-hands",
+                "grounded-feet", "remain-grounded",
+            ],
+        }}),
+    );
+    assert_eq!(
+        evaded["result"]["content"][0]["type"], "text",
+        "no image content"
+    );
+    let (is_error, env) = envelope(&evaded);
+    assert!(!is_error, "evade brief ok: {env}");
+    assert_eq!(env["recipe_id"], "evade-and-fall");
+    assert_eq!(env["internal"]["images_encoded"], 0);
+    assert_eq!(env["internal"]["encodings"], 0);
+    let result = &env["result"];
+    let compact_len = serde_json::to_string(result).expect("serializes").len();
+    assert!(
+        compact_len <= 2048,
+        "compact domain JSON {compact_len} bytes over cap"
+    );
+    assert_eq!(result["schema"], "saiakera.evade-fall.v1");
+    assert_eq!(result["recipe"], "evade-and-fall");
+    assert_eq!(result["environment"], "urban-rooftop");
+    assert_eq!(result["hold"], json!({"from": 36, "until": 84}));
+    assert_eq!(result["constraints"][0], "continuous-camera");
+    assert_eq!(result["tolerances"]["support_gap_m"], 0.02);
+    assert_eq!(result["tolerances"]["hand_visible_fraction_min"], 0.25);
+    assert_eq!(
+        result["capabilities"]["skin_deformation"],
+        "unsupported_rigid_part_pose_mapping_only"
+    );
+    assert_eq!(result["capabilities"]["planar_mapping"], "absent");
+    assert_eq!(result["intent"]["outfit"], "long-jacket");
+    assert_eq!(result["intent"]["impact_world_frame"], 48);
+
+    let scripted = recipe(
+        "evade-and-fall",
+        json!({"intent": {"scene": "rooftop"}, "script": "evil()"}),
+    );
+    let (is_error, env) = envelope(&scripted);
+    assert!(is_error);
+    assert_eq!(env["error"]["code"], "program_text_not_allowed");
+    let unexpected = recipe(
+        "evade-and-fall",
+        json!({"intent": {"scene": "rooftop"}, "bogus": 1}),
+    );
+    let (_, env) = envelope(&unexpected);
+    assert_eq!(env["error"]["code"], "invalid_arguments");
+    let stale = recipe(
+        "evade-and-fall",
+        json!({"intent": {"scene": "rooftop"}, "expected_revision": "stale-revision"}),
+    );
+    let (_, env) = envelope(&stale);
+    assert_eq!(env["error"]["code"], "stale_revision");
+    assert!(
+        !format!(
+            "{} {}",
+            env["error"]["message"], env["error"]["next_action"]
+        )
+        .contains(root),
+        "safe recovery without project paths"
+    );
+    let fresh = recipe(
+        "evade-and-fall",
+        json!({"intent": {"scene": "rooftop"}, "expected_revision": described_revision}),
+    );
+    let (is_error, env) = envelope(&fresh);
+    assert!(!is_error, "the describe revision is fresh: {env}");
 
     // AC4: no commit or approval through either door.
     let committing = recipe("accept", json!({}));

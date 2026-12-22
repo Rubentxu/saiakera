@@ -241,6 +241,24 @@ states the pure-reading anchor support without starting
 physics. Runnable offline example:
 `node examples/evade-fall.mjs`.
 
+The same recipe is registered in discovery and on the MCP
+surface (SAI-191): topic search and targeted describe
+resolve `evade-and-fall`, and the one `saiakera_run_recipe`
+tool runs it by typed id over the brief intent (or the
+explicit parameters above) — never program text. The
+result is the closed `saiakera.recipe-result.v1` envelope
+wrapping the compact `saiakera.evade-fall.v1` plan facts
+(descriptor, resolved intent, beats, hold, orbit, declared
+tolerances and capability absences) under the published
+`recipe_evade_compact_max_bytes` cap (2048) with zero
+encoded images; unknown terms, unsupported settings,
+unexpected fields and a stale `expected_revision` refuse
+with the same stable codes this SDK mirror raises:
+
+```json
+{"recipe_id": "evade-and-fall", "arguments": {"intent": {"scene": "rooftop", "actor": "Lur", "action": "evade-and-fall", "camera": "bullet-time", "look": "wet-night", "duration": 6}}}
+```
+
 ### Variant batches (`planBatch`, `batchFromAxes`)
 
 Twenty widths of one procedural object are one batch

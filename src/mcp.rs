@@ -87,7 +87,13 @@
 //! read over the session-retained report: it redraws and
 //! re-encodes nothing and advances no job. The server
 //! still writes nothing: no recipe commits, selects or
-//! approves a proposal.
+//! approves a proposal. SAI-191 registers the SAI-169
+//! `evade-and-fall` descriptor on the same door: the brief
+//! intent (or its explicit parameters) resolves through
+//! the Rust descriptor validator — the same terms, settings
+//! and tolerances the TypeScript mirror expands — and the
+//! compact plan facts travel under their own published cap
+//! with zero encoded images and no physics started.
 
 use crate::cinematic_composition::{self, Catalog, Composition};
 use crate::creative_proposal::{self, Proposal};
@@ -1107,6 +1113,98 @@ struct InspectRecipeArgs {
     reference: String,
 }
 
+/// Brief-form intent of `evade-and-fall` (SAI-191): the SDK
+/// `sai.direct` vocabulary over the installed descriptor.
+/// Every term but `scene` is optional and reads the
+/// descriptor default, exactly as the TypeScript mirror
+/// (`planEvadeFallDirect`) resolves it; the resolved intent
+/// is then validated by the Rust descriptor validator, so
+/// both surfaces refuse the same terms with the same codes.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvadeIntentArgs {
+    /// Installed scene descriptor (`rooftop`).
+    scene: String,
+    /// Actor identity; default: the descriptor actor.
+    actor: Option<String>,
+    /// Action identifier; default: the descriptor action.
+    action: Option<String>,
+    /// Camera preset; default: the descriptor camera.
+    camera: Option<String>,
+    /// Look preset; default: the descriptor look.
+    look: Option<String>,
+    /// Shot duration in seconds; default: the authored 6 s.
+    duration: Option<f32>,
+    /// Guide constraint names; default: all five.
+    constraints: Option<Vec<String>>,
+    /// Actor height in meters; default: the authored height.
+    #[serde(rename = "actorHeightM")]
+    actor_height_m: Option<f32>,
+    /// Outfit preset identifier; default: long-jacket.
+    outfit: Option<String>,
+    /// World frame of the second impact; default 48.
+    #[serde(rename = "impactWorldFrame")]
+    impact_world_frame: Option<u32>,
+    /// Rooftop size in meters; default: the authored 30 m.
+    #[serde(rename = "rooftopSizeM")]
+    rooftop_size_m: Option<f32>,
+    /// Author the skyline blocks; default true.
+    skyline: Option<bool>,
+    /// Author the antennae; default true.
+    antennas: Option<bool>,
+    /// Author the railings; default true.
+    railings: Option<bool>,
+}
+
+/// Typed arguments of `evade-and-fall` (SAI-191): exactly
+/// one form — the brief `intent`, or the explicit expanded
+/// parameters (the SDK `sai.recipe("evade-and-fall", …)`
+/// vocabulary) at the top level — plus the shared image and
+/// revision guards. Program text has no field to travel in.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvadeRecipeArgs {
+    /// Brief-form intent over the descriptor defaults.
+    intent: Option<EvadeIntentArgs>,
+    /// Actor height in meters (explicit form).
+    #[serde(rename = "actorHeightM")]
+    actor_height_m: Option<f32>,
+    /// Outfit preset identifier (explicit form).
+    outfit: Option<String>,
+    /// World frame of the second impact (explicit form).
+    #[serde(rename = "impactWorldFrame")]
+    impact_world_frame: Option<u32>,
+    /// Rooftop size in meters (explicit form).
+    #[serde(rename = "rooftopSizeM")]
+    rooftop_size_m: Option<f32>,
+    /// Author the skyline blocks (explicit form).
+    skyline: Option<bool>,
+    /// Author the antennae (explicit form).
+    antennas: Option<bool>,
+    /// Author the railings (explicit form).
+    railings: Option<bool>,
+    /// Guide constraint names (explicit form).
+    constraints: Option<Vec<String>>,
+    /// Requested encoded images; only zero is admitted.
+    images: Option<u32>,
+    /// Revision the caller expects the descriptor to bind to.
+    expected_revision: Option<String>,
+}
+
+impl EvadeRecipeArgs {
+    /// Whether any explicit-form parameter travelled.
+    fn has_explicit(&self) -> bool {
+        self.actor_height_m.is_some()
+            || self.outfit.is_some()
+            || self.impact_world_frame.is_some()
+            || self.rooftop_size_m.is_some()
+            || self.skyline.is_some()
+            || self.antennas.is_some()
+            || self.railings.is_some()
+            || self.constraints.is_some()
+    }
+}
+
 /// Safe recovery step shared by recipe domain refusals
 /// (SAI-156 AC3): it names no project path, because paths
 /// never travel on this surface.
@@ -1479,6 +1577,86 @@ fn compact_review(report: &crate::review::ReviewReport) -> Value {
         "next_step": report.next_step,
         "counters": report.counters,
         "reuse": report.reuse,
+    })
+}
+
+/// Compact evade-and-fall projection (SAI-191): the
+/// descriptor facts and the resolved brief intent of the
+/// validated plan, with beats as `[name, world]` tuples,
+/// rig sizes as counts, and intent terms the validator
+/// pins to the descriptor (scene/actor/action/camera/look)
+/// stated once at the top level instead of twice. The
+/// declared tolerances and capability absences travel
+/// verbatim, under the published 2 KiB domain cap. No
+/// frame data, no rig geometry and no encoded image
+/// travel: this is the planning fact set the SDK mirror
+/// expands from the same descriptor, counted here as
+/// data, never drawn.
+fn compact_evade(plan: &crate::motion::evade_fall::EvadeFallPlan) -> Value {
+    let descriptor = &plan.descriptor;
+    let intent = &plan.intent;
+    let capabilities = &descriptor.capabilities;
+    // Serialize the typed descriptor/intent once, as the
+    // SAI-169 fixture mirror does (string round-trip): f32
+    // fields then travel in their shortest round-trip form
+    // (0.02, not the exact f64 expansion a `json!` f32
+    // literal or a direct `to_value` would print), so the
+    // compact facts match the SDK mirror on every number.
+    let descriptor_json: Value = serde_json::to_string(descriptor)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null);
+    let mut intent_json: Value = serde_json::to_string(intent)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null);
+    if let Value::Object(map) = &mut intent_json {
+        // Validator-pinned terms already stated at the top
+        // level; the intent object keeps only its own facts.
+        for key in ["scene", "actor", "action", "camera", "look", "constraints"] {
+            map.remove(key);
+        }
+    }
+    json!({
+        "schema": "saiakera.evade-fall.v1",
+        "recipe": descriptor.recipe,
+        "descriptor_version": descriptor.version,
+        "revision": crate::discovery::BUILD_REVISION,
+        "root": descriptor.root,
+        "scene": descriptor.scene,
+        "environment": descriptor.environment,
+        "actor": descriptor.actor,
+        "action": descriptor.action,
+        "camera": descriptor.camera,
+        "look": descriptor.look,
+        "outfit_presets": descriptor.outfit_presets,
+        "fps": descriptor.fps,
+        "local_frames": descriptor.local_frames,
+        "world_frames": descriptor.world_frames,
+        "hold": {"from": descriptor.hold.from, "until": descriptor.hold.until},
+        "beats": descriptor.beats.iter().map(|beat| json!([beat.name, beat.world])).collect::<Vec<_>>(),
+        "orbit": descriptor_json["orbit"].clone(),
+        "constraints": intent.constraints,
+        "tolerances": descriptor_json["tolerances"].clone(),
+        "rig_bone_count": descriptor.rig_bones.len(),
+        "rig_joint_count": descriptor.rig_joints.len(),
+        "hand_anchors": descriptor.hand_anchors,
+        "authored_actor_height_m": descriptor_json["actor_height_m"].clone(),
+        "authored_rooftop_size_m": descriptor_json["rooftop_size_m"].clone(),
+        "capabilities": descriptor_json["capabilities"].clone(),
+        "intent": intent_json,
+        "time_mapping": {
+            "hold_local_frames": descriptor.hold.until - descriptor.hold.from,
+            "first_resumed_local": descriptor.hold.until,
+            "first_new_world_local": descriptor.hold.until + 1,
+            "consecutive_dodge_readings": descriptor.hold.until - descriptor.hold.from + 1,
+        },
+        "anchor_support": {
+            "anchors": "baked_track_pure_reading",
+            "planar_mapping": capabilities.planar_mapping,
+            "planar_cutout_rig": capabilities.planar_cutout_rig,
+            "skin_deformation": capabilities.skin_deformation,
+        },
     })
 }
 
@@ -2161,6 +2339,7 @@ impl Config {
             "orrery-compare" => self.recipe_compare(recipe.id, &args.arguments, ctx, request_bytes),
             "orrery-review" => self.recipe_review(recipe.id, &args.arguments, ctx, request_bytes),
             "orrery-inspect" => self.recipe_inspect(recipe.id, &args.arguments, request_bytes),
+            "evade-and-fall" => self.recipe_evade_fall(recipe.id, &args.arguments, request_bytes),
             _ => recipe_error(
                 recipe.id,
                 crate::discovery::UNKNOWN_RECIPE,
@@ -2450,6 +2629,145 @@ impl Config {
                 request_bytes,
             ),
         }
+    }
+
+    /// `evade-and-fall` (SAI-191): the typed brief (or the
+    /// explicit expanded parameters) over the installed
+    /// SAI-169 descriptor, resolved with the SDK defaults
+    /// and validated by the Rust descriptor validator, so
+    /// MCP and the TypeScript mirror refuse the same terms
+    /// with the same stable codes. Pure planning: no bake,
+    /// no physics, no drawing and no encoding run, and the
+    /// compact facts travel under the published cap with
+    /// every internal counter at zero.
+    fn recipe_evade_fall(
+        &self,
+        recipe_id: &str,
+        arguments: &Value,
+        request_bytes: usize,
+    ) -> ToolOutcome {
+        use crate::motion::evade_fall::{
+            EvadeFallIntent, direct_evade_fall, evade_fall_descriptor,
+        };
+        let args: EvadeRecipeArgs = match parse_recipe_args(recipe_id, arguments, request_bytes) {
+            Ok(args) => args,
+            Err(outcome) => return outcome,
+        };
+        if args.images.is_some_and(|images| images != 0) {
+            return recipe_error(
+                recipe_id,
+                "images_not_supported",
+                "this recipe encodes no image; images must be 0",
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            );
+        }
+        if let Some(expected) = &args.expected_revision
+            && expected != crate::discovery::BUILD_REVISION
+        {
+            return recipe_error(
+                recipe_id,
+                STALE_REVISION,
+                "the expected revision is not the current describe revision; ask saiakera_discover",
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            );
+        }
+        let descriptor = evade_fall_descriptor();
+        let defaults = EvadeFallIntent::brief();
+        let has_explicit = args.has_explicit();
+        let intent = match (args.intent, has_explicit) {
+            (Some(intent), false) => EvadeFallIntent {
+                scene: intent.scene,
+                actor: intent.actor.unwrap_or_else(|| defaults.actor.clone()),
+                action: intent.action.unwrap_or_else(|| defaults.action.clone()),
+                camera: intent.camera.unwrap_or_else(|| defaults.camera.clone()),
+                look: intent.look.unwrap_or_else(|| defaults.look.clone()),
+                duration_seconds: intent.duration.unwrap_or(defaults.duration_seconds),
+                constraints: intent
+                    .constraints
+                    .unwrap_or_else(|| defaults.constraints.clone()),
+                actor_height_m: intent.actor_height_m.unwrap_or(defaults.actor_height_m),
+                outfit: intent.outfit.unwrap_or_else(|| defaults.outfit.clone()),
+                impact_world_frame: intent
+                    .impact_world_frame
+                    .unwrap_or(defaults.impact_world_frame),
+                rooftop_size_m: intent.rooftop_size_m.unwrap_or(defaults.rooftop_size_m),
+                skyline: intent.skyline.unwrap_or(defaults.skyline),
+                antennas: intent.antennas.unwrap_or(defaults.antennas),
+                railings: intent.railings.unwrap_or(defaults.railings),
+            },
+            (None, true) => EvadeFallIntent {
+                actor_height_m: args.actor_height_m.unwrap_or(defaults.actor_height_m),
+                outfit: args.outfit.unwrap_or_else(|| defaults.outfit.clone()),
+                impact_world_frame: args
+                    .impact_world_frame
+                    .unwrap_or(defaults.impact_world_frame),
+                rooftop_size_m: args.rooftop_size_m.unwrap_or(defaults.rooftop_size_m),
+                skyline: args.skyline.unwrap_or(defaults.skyline),
+                antennas: args.antennas.unwrap_or(defaults.antennas),
+                railings: args.railings.unwrap_or(defaults.railings),
+                constraints: args
+                    .constraints
+                    .unwrap_or_else(|| defaults.constraints.clone()),
+                ..defaults.clone()
+            },
+            (Some(_), true) => {
+                return recipe_error(
+                    recipe_id,
+                    INVALID_ARGUMENTS,
+                    "a recipe names one form (intent or explicit typed parameters), not both",
+                    RECIPE_NEXT_ACTION,
+                    request_bytes,
+                );
+            }
+            (None, false) => {
+                return recipe_error(
+                    recipe_id,
+                    INVALID_ARGUMENTS,
+                    "a recipe names no form; send intent (brief form) or explicit typed parameters",
+                    RECIPE_NEXT_ACTION,
+                    request_bytes,
+                );
+            }
+        };
+        let plan = match direct_evade_fall(intent, crate::discovery::BUILD_REVISION) {
+            Ok(plan) => plan,
+            Err(error) => {
+                let message = match &error.path {
+                    Some(path) => format!("{} ({path})", error.message),
+                    None => error.message.clone(),
+                };
+                return recipe_error(
+                    recipe_id,
+                    error.code,
+                    message,
+                    RECIPE_NEXT_ACTION,
+                    request_bytes,
+                );
+            }
+        };
+        assert_eq!(plan.descriptor, descriptor);
+        let compact = compact_evade(&plan);
+        let compact_bytes = serde_json::to_string(&compact).map_or(usize::MAX, |s| s.len());
+        if compact_bytes > crate::discovery::RECIPE_EVADE_COMPACT_MAX_BYTES {
+            return recipe_error(
+                recipe_id,
+                crate::discovery::RESULT_TOO_LARGE,
+                format!(
+                    "the compact evade-and-fall plan is {compact_bytes} bytes over the {}-byte cap",
+                    crate::discovery::RECIPE_EVADE_COMPACT_MAX_BYTES
+                ),
+                "narrow the intent and retry; descriptor facts stay behind saiakera_discover describe",
+                request_bytes,
+            );
+        }
+        let internal = json!({
+            "calls": 1, "samples": 0, "preparations": 0, "worlds_resolved": 0,
+            "projections": 0, "encodings": 0, "encoded_bytes": 0,
+            "bytes_attached": 0, "images_encoded": 0,
+        });
+        recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
     }
 }
 
@@ -4291,5 +4609,180 @@ mod tests {
         );
         let protocol = config.run_recipe(&json!({"arguments": {}}), &ctx);
         assert!(protocol.is_err(), "malformed top level stays protocol");
+    }
+
+    /// SAI-191 AC1/AC2: the brief evade-and-fall invocation
+    /// returns the descriptor facts and declared tolerances
+    /// the SDK mirror expands (same descriptor, same
+    /// resolved defaults), compact under the published cap
+    /// with zero encoded images; program text, unexpected
+    /// fields, unknown terms/settings and a stale expected
+    /// revision refuse as domain results with stable codes
+    /// and no project path in the recovery text.
+    #[test]
+    fn receta_evade_fall_brief_o_explicito_y_rechazos_de_dominio() {
+        use crate::motion::evade_fall::{EvadeFallIntent, evade_fall_descriptor};
+        let config = test_config(temp_store("recipe-evade-fall"));
+        let ctx = OperationContext::with_default_budget();
+        let call = |arguments: Value| {
+            config
+                .run_recipe(&arguments, &ctx)
+                .expect("recipe door answers as a result")
+        };
+        let brief = json!({
+            "scene": "rooftop", "actor": "Lur", "action": "evade-and-fall",
+            "camera": "bullet-time", "look": "wet-night", "duration": 6,
+            "constraints": [
+                "continuous-camera", "natural-body-motion", "visible-hands",
+                "grounded-feet", "remain-grounded",
+            ],
+        });
+        let outcome =
+            call(json!({"recipe_id": "evade-and-fall", "arguments": {"intent": brief.clone()}}));
+        assert!(!outcome.is_error, "{:?}", outcome.structured);
+        assert!(outcome.image.is_none(), "zero encoded images");
+        assert_eq!(outcome.structured["schema"], "saiakera.recipe-result.v1");
+        assert_eq!(outcome.structured["recipe_id"], "evade-and-fall");
+        assert_eq!(outcome.structured["internal"]["images_encoded"], 0);
+        assert_eq!(outcome.structured["internal"]["encodings"], 0);
+        assert_eq!(outcome.structured["internal"]["samples"], 0);
+        let result = &outcome.structured["result"];
+        let compact_len = serde_json::to_string(result).expect("serializes").len();
+        assert!(
+            compact_len <= crate::discovery::RECIPE_EVADE_COMPACT_MAX_BYTES,
+            "compact domain JSON {compact_len} bytes over cap"
+        );
+        // The same facts the Rust descriptor declares and
+        // the SDK mirror mirrors (fixture-cross-checked).
+        let descriptor = evade_fall_descriptor();
+        // String round-trip, as the SAI-169 fixture mirror:
+        // f32 fields normalize to their shortest wire form.
+        let descriptor_json: Value = serde_json::from_str(
+            &serde_json::to_string(&descriptor).expect("descriptor text serializes"),
+        )
+        .expect("descriptor serializes");
+        assert_eq!(result["recipe"], descriptor.recipe);
+        assert_eq!(result["descriptor_version"], descriptor.version);
+        assert_eq!(result["root"], descriptor_json["root"]);
+        assert_eq!(result["environment"], descriptor_json["environment"]);
+        assert_eq!(result["fps"], descriptor_json["fps"]);
+        assert_eq!(result["local_frames"], descriptor_json["local_frames"]);
+        assert_eq!(result["world_frames"], descriptor_json["world_frames"]);
+        assert_eq!(result["hold"], descriptor_json["hold"]);
+        assert_eq!(result["orbit"], descriptor_json["orbit"]);
+        assert_eq!(result["tolerances"], descriptor_json["tolerances"]);
+        assert_eq!(result["capabilities"], descriptor_json["capabilities"]);
+        assert_eq!(
+            result["rig_bone_count"],
+            descriptor_json["rig_bones"]
+                .as_array()
+                .expect("bones")
+                .len()
+        );
+        assert_eq!(
+            result["rig_joint_count"],
+            descriptor_json["rig_joints"]
+                .as_array()
+                .expect("joints")
+                .len()
+        );
+        assert_eq!(result["hand_anchors"], descriptor_json["hand_anchors"]);
+        assert_eq!(
+            result["constraints"],
+            json!(EvadeFallIntent::brief().constraints)
+        );
+        let beats: Vec<Value> = descriptor
+            .beats
+            .iter()
+            .map(|beat| json!([beat.name, beat.world]))
+            .collect();
+        assert_eq!(result["beats"], json!(beats));
+        assert_eq!(
+            result["intent"]["actor_height_m"],
+            descriptor.actor_height_m
+        );
+        assert_eq!(result["intent"]["impact_world_frame"], 48);
+        assert_eq!(result["intent"]["outfit"], "long-jacket");
+        assert_eq!(result["time_mapping"]["hold_local_frames"], 48);
+        assert_eq!(result["time_mapping"]["consecutive_dodge_readings"], 49);
+        assert_eq!(result["anchor_support"]["planar_mapping"], "absent");
+        assert_eq!(
+            result["anchor_support"]["skin_deformation"],
+            "unsupported_rigid_part_pose_mapping_only"
+        );
+
+        // The explicit form resolves to the same compact facts.
+        let explicit = call(json!({
+            "recipe_id": "evade-and-fall",
+            "arguments": {"impactWorldFrame": 52, "expected_revision": crate::discovery::BUILD_REVISION},
+        }));
+        assert!(!explicit.is_error, "{:?}", explicit.structured);
+        assert_eq!(
+            explicit.structured["result"]["intent"]["impact_world_frame"],
+            52
+        );
+        assert_eq!(
+            explicit.structured["result"]["tolerances"],
+            outcome.structured["result"]["tolerances"]
+        );
+
+        // Domain refusals: stable codes, tool-result channel.
+        let refusal = |arguments: Value| {
+            let refused = call(arguments);
+            assert!(refused.is_error, "{:?}", refused.structured);
+            (
+                refused.structured["error"]["code"]
+                    .as_str()
+                    .expect("code")
+                    .to_string(),
+                refused.structured["error"]["next_action"]
+                    .as_str()
+                    .expect("next_action")
+                    .to_string(),
+            )
+        };
+        let (code, next_action) = refusal(json!({
+            "recipe_id": "evade-and-fall",
+            "arguments": {"intent": brief.clone(), "script": "evil()"},
+        }));
+        assert_eq!(code, crate::discovery::PROGRAM_TEXT_NOT_ALLOWED);
+        assert!(!next_action.contains('/'), "no project path: {next_action}");
+
+        let (code, _) = refusal(json!({
+            "recipe_id": "evade-and-fall",
+            "arguments": {"intent": brief.clone(), "bogus": 1},
+        }));
+        assert_eq!(code, INVALID_ARGUMENTS);
+
+        let mut unknown_term = brief.clone();
+        unknown_term["camera"] = json!("orbit-rise");
+        let (code, _) = refusal(json!({
+            "recipe_id": "evade-and-fall",
+            "arguments": {"intent": unknown_term},
+        }));
+        assert_eq!(code, "unsupported_evade_fall_term");
+
+        let mut bad_setting = brief.clone();
+        bad_setting["duration"] = json!(7);
+        let (code, _) = refusal(json!({
+            "recipe_id": "evade-and-fall",
+            "arguments": {"intent": bad_setting},
+        }));
+        assert_eq!(code, "unsupported_evade_fall_setting");
+
+        let (code, _) = refusal(json!({
+            "recipe_id": "evade-and-fall",
+            "arguments": {
+                "intent": {"scene": "rooftop"},
+                "expected_revision": "stale-revision",
+            },
+        }));
+        assert_eq!(code, STALE_REVISION);
+
+        let (code, _) = refusal(json!({
+            "recipe_id": "evade-and-fall",
+            "arguments": {"intent": {"scene": "rooftop"}, "images": 1},
+        }));
+        assert_eq!(code, "images_not_supported");
     }
 }
