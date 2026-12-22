@@ -195,6 +195,12 @@
 //!   invalidations, beat evidence that keeps translucent
 //!   effects unverified, and an honest NOT_RUN device-route
 //!   (Hanabi candidate) declaration.
+//! - [`quality_profile`] (SAI-173): native quality-profile
+//!   measurement — the portable CPU path vs the optional
+//!   Bevy GPU 3D path over one declared gallery workload,
+//!   with per-phase latency/memory facts, capacity-bounded
+//!   recommendation and a declared NOT_RUN registry; the
+//!   device half lives in the spike adapter (`spike/`).
 //! - [`headless_encode`] (SAI-178): bounded headless encode
 //!   job binding — typed profile (range, pixel format, clock,
 //!   encoder) digested into the existing job identity,
@@ -255,6 +261,7 @@ pub mod procedural;
 pub mod processing;
 pub mod project;
 pub mod publish;
+pub mod quality_profile;
 pub mod received;
 pub mod render;
 pub mod request;

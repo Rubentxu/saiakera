@@ -453,7 +453,7 @@ G0_PURE_FILTERS=(scene:: film:: style:: sound:: render:: processing:: takes:: \
     motion::rig:: motion::ik:: motion::clip:: motion::contact:: \
     motion::bake:: motion::transition:: procedural:: geometry:: \
     modules::transforms:: modules::meshview:: finish:: character2d:: \
-    headless_encode::)
+    headless_encode:: quality_profile::)
 
 # SAI-118 direct-contract subset (lane direct, release --lib): the unit
 # tests that directly cover lab (src/lab.rs), the modules assembly

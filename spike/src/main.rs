@@ -31,7 +31,7 @@
 //! W=576 H=324, vertical half-FOV 19 deg, smoothstep dolly, drone bob
 //! 0.12*sin(seconds*2.7) with seconds = frame/24.
 //!
-//! Usage: sai025-bevy-spike [sequential|reordered|sweep12|two-obstacles|limitations|procedural|capabilities|look|resolved|resolved-cpu|encode]
+//! Usage: sai025-bevy-spike [sequential|reordered|sweep12|two-obstacles|limitations|procedural|capabilities|look|resolved|resolved-cpu|encode|profile [cpu|bevy|both]]
 //! Output: one JSON object per line (startup row, then per-mode rows).
 //!
 //! SAI-072 adds two modes beside the Puerto probes: `procedural`
@@ -85,6 +85,7 @@ mod contract;
 mod encode;
 mod look;
 mod procedural;
+mod profile;
 mod resolved;
 
 pub(crate) const W: u32 = 576;
@@ -1076,6 +1077,31 @@ fn main() {
     // a limitation row before any device is created, and a
     // device panic is a device_unavailable row, never a
     // fallback image or movie.
+    // SAI-173 quality-profile measurement: `profile cpu`
+    // needs no device; `bevy`/`both` take the same
+    // explicit-device guards as `encode` (forced absence
+    // exits 2 with a limitation row, a device panic is a
+    // device_unavailable row — never a fallback verdict).
+    if mode == "profile" {
+        let sub = std::env::args().nth(2).unwrap_or_else(|| "both".to_string());
+        if sub == "cpu" {
+            std::process::exit(profile::run_profile(&sub));
+        }
+        let force_absent = std::env::var("SAI173_FORCE_NO_DEVICE").as_deref() == Ok("1")
+            || std::env::var("SAI072_FORCE_NO_DEVICE").as_deref() == Ok("1");
+        if let Err(l) = ensure_device(force_absent) {
+            println!("{}", limitation_json(&l));
+            std::process::exit(2);
+        }
+        match std::panic::catch_unwind(AssertUnwindSafe(|| profile::run_profile(&sub))) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                let l = Limitation::DeviceAbsentReal(panic_message(&e));
+                println!("{}", limitation_json(&l));
+                std::process::exit(2);
+            }
+        }
+    }
     if mode == "encode" {
         let force_absent = std::env::var("SAI178_FORCE_NO_DEVICE").as_deref() == Ok("1")
             || std::env::var("SAI072_FORCE_NO_DEVICE").as_deref() == Ok("1");
