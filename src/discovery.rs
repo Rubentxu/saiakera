@@ -4365,7 +4365,7 @@ mod tests {
                 "pose-2d-character",
                 "hold-drawings",
                 "orrery-animatic",
-                "parallax-landscape"
+                "parallax-landscape",
                 "orrery-comic-pages"
             ]
         );
