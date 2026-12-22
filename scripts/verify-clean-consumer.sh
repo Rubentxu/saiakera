@@ -496,7 +496,7 @@ tools = [t["name"] for t in report["mcp"]["tools"]]
 expected_tools = [
     "saiakera_discover", "saiakera_diagnose", "saiakera_film_report",
     "saiakera_repair", "saiakera_check_film", "saiakera_list_takes",
-    "saiakera_open_take", "saiakera_read_frame",
+    "saiakera_open_take", "saiakera_read_frame", "saiakera_read_clock_range",
     "saiakera_cinematic_context", "saiakera_cinematic_impact",
     "saiakera_cinematic_continuity", "saiakera_cinematic_compose_preview",
     "saiakera_cinematic_preview_proposal",
@@ -511,19 +511,26 @@ else
     record_fail capabilities_cinematic "capabilities --json missing cinematic ops / MCP registry or revision mismatch"
 fi
 
-# --- capability-discovery honesty (SAI-095) -----------------------
+# --- capability-discovery honesty (SAI-095; pins recertified SAI-155)
 # Real discovery from the extracted binary, recorded exactly:
 # `version --json` carries {name,version,build_revision} only (no
 # features), `capabilities --json` declares mcp availability +
-# the 13 tools, `doctor --json` declares mcp_feature_enabled —
-# and NONE of the three advertises a compiled-in physics/parry
-# backend in EITHER profile at this revision. That absence is
-# the honest state (physics presence is declared by the
-# packager in VERSION.json's physics_profile block, checked by
-# physics_profile_declaration below); this guarantee PASSes
-# precisely when the binary overclaims nothing — a future
-# engine change that advertises backends must update this
-# check deliberately, never drift into it.
+# the 14 tools (the clock-range MCP mirror joined the registry),
+# `doctor --json` declares mcp_feature_enabled — and NONE of the
+# three advertises a compiled-in physics/parry backend in EITHER
+# profile at this revision. That absence is the honest state
+# (physics presence is declared by the packager in VERSION.json's
+# physics_profile block, checked by physics_profile_declaration
+# below); this guarantee PASSes precisely when the binary
+# overclaims nothing — a future engine change that advertises
+# backends must update this check deliberately, never drift into
+# it. SAI-155 recertification (pins only, no product change):
+# capabilities also gained articulation/discovery/limits/
+# scope_by_artifact blocks, and the word rapier now appears
+# solely inside articulation NOT_RUN reasons that state the
+# feature is OFF — naming an absent backend honestly is not
+# advertising one, so the check below scopes the ban to every
+# other field and requires each such reason to say "off".
 HONESTY_DETAIL=$(python3 - "$WORK/version.json" "$WORK/capabilities.json" "$WORK/doctor.json" "$INSTALL/VERSION.json" <<'PYEOF' 2>"$WORK/discovery-honesty.err" || echo PARSE_ERROR
 import json, sys
 
@@ -533,16 +540,31 @@ doctor = json.load(open(sys.argv[3]))
 release = json.load(open(sys.argv[4]))
 assert set(version) == {"schema", "name", "version", "build_revision"}, sorted(version)
 assert set(caps) == {"schema", "name", "version", "build_revision",
-                     "commands", "cinematic", "limits", "mcp"}, sorted(caps)
-assert caps["mcp"]["available"] is True and len(caps["mcp"]["tools"]) == 13, caps["mcp"]
+                     "commands", "cinematic", "limits", "mcp",
+                     "articulation", "discovery", "scope_by_artifact"}, sorted(caps)
+assert caps["mcp"]["available"] is True and len(caps["mcp"]["tools"]) == 14, caps["mcp"]
 assert doctor["mcp_feature_enabled"] is True, doctor.get("mcp_feature_enabled")
-for label, doc in (("version", version), ("capabilities", caps), ("doctor", doctor)):
+for label, doc in (("version", version), ("doctor", doctor)):
     text = json.dumps(doc).lower()
     assert "rapier" not in text and "parry" not in text, f"{label} advertises a physics backend: overclaim"
+# Capabilities: the backend words may appear ONLY inside
+# articulation NOT_RUN reasons that state the feature is off.
+caps_scoped = dict(caps)
+artic = dict(caps.get("articulation") or {})
+artic["not_run"] = []
+caps_scoped["articulation"] = artic
+caps_rest = json.dumps(caps_scoped).lower()
+assert "rapier" not in caps_rest and "parry" not in caps_rest, "capabilities advertises a physics backend: overclaim"
+off_reasons = 0
+for entry in caps.get("articulation", {}).get("not_run", []):
+    reason = str(entry.get("reason", "")).lower()
+    if "rapier" in reason or "parry" in reason:
+        assert "off" in reason, f"articulation NOT_RUN names a backend without stating it off: {entry}"
+        off_reasons += 1
 profile = release.get("profile")
-print(f"profile={profile} version_keys=4(no features) capabilities.mcp.available=true tools=13 "
-      f"doctor.mcp_feature_enabled=true; no rapier/parry advertisement in any discovery document "
-      f"(VERSION.json physics_profile.included={release.get('physics_profile', {}).get('included')})")
+print(f"profile={profile} version_keys=4(no features) capabilities.mcp.available=true tools=14 "
+      f"doctor.mcp_feature_enabled=true; no rapier/parry advertisement outside articulation NOT_RUN "
+      f"off-reasons={off_reasons} (VERSION.json physics_profile.included={release.get('physics_profile', {}).get('included')})")
 PYEOF
 )
 if [ "$HONESTY_DETAIL" != "PARSE_ERROR" ]; then
@@ -581,7 +603,7 @@ assert exported == shipped, (
 # 32-file SAI-094 articulated-motion module; 111 at SAI-084).
 # A different count is a distribution change that needs its own
 # requalification, not a silent pass (same discipline as the
-# 13-tool MCP pin below).
+# 14-tool MCP pin below).
 assert len(shipped) == 143, f"academy export count {len(shipped)} != 143 pinned at SAI-095"
 print(f"academy export byte-identical to packaged copy ({len(shipped)} files)")
 PYEOF
@@ -1163,14 +1185,14 @@ assert by_id[1]["result"]["protocolVersion"] == "2024-11-05", by_id.get(1)
 tools = [t["name"] for t in by_id[2]["result"]["tools"]]
 expected = ["saiakera_discover", "saiakera_diagnose", "saiakera_film_report",
             "saiakera_repair", "saiakera_check_film", "saiakera_list_takes",
-            "saiakera_open_take", "saiakera_read_frame",
+            "saiakera_open_take", "saiakera_read_frame", "saiakera_read_clock_range",
             "saiakera_cinematic_context", "saiakera_cinematic_impact",
             "saiakera_cinematic_continuity", "saiakera_cinematic_compose_preview",
             "saiakera_cinematic_preview_proposal"]
 assert tools == expected, tools
 for msg_id in (3, 4, 5, 6, 7, 8):
     assert "structuredContent" in by_id[msg_id].get("result", {}), (msg_id, by_id.get(msg_id))
-print("protocol=2024-11-05 tools=13 discover+cinematic(5)=ok")
+print("protocol=2024-11-05 tools=14 discover+cinematic(5)=ok")
 PYEOF
 )
 if [ "$MCP_DETAIL" != "PARSE_ERROR" ]; then

@@ -40,6 +40,32 @@ Install into a clean consumer project from this folder
 (`npm install /path/to/sdk/typescript`); it needs no network
 because there are no dependencies to fetch.
 
+### Offline starter: first two takes from a clean install
+
+`examples/offline-starter.mjs` (SAI-155) is the smallest
+end-to-end consumer: from two locally prepared artifacts
+(the extracted release archive's binary and this SDK folder,
+installed offline with `npm install --offline`) it routes a
+short two-camera brief, expands the published orrery intent
+with `await sai.direct({ scene: "orrery", seed: 7n })`,
+evaluates both editable candidates with
+`await film.findBestTakes(2)`, and — only after checking the
+compare status is `review` — previews coverage and inspects
+one returned still reference. A mismatched catalog term
+fails planning locally with the permitted choices (zero host
+calls, nothing downloaded), and an absent optional finish
+returns its limitation plus the native wet-night route. The
+product quickstart carries the same flow for archive users
+(`docs/QUICKSTART.md`, section 6); the repository verifier
+`./scripts/verify-offline-starter.sh` runs the starter in a
+temporary consumer outside the checkout with the network off
+and records PASS/FAIL/NOT_RUN with durations per guarantee:
+
+```bash
+node examples/offline-starter.mjs /path/to/saiakera   # from this folder, after tsc
+./scripts/verify-offline-starter.sh                    # from the repo root, full proof
+```
+
 ## One authority per decision
 
 Rust owns the catalog, validation, units, clock arithmetic,

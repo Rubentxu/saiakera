@@ -204,6 +204,103 @@ explicitly (exit 2 with a limitation row); no CPU image is ever
 substituted for a GPU result. `VERSION.json`'s `gpu_companion`
 block carries these fields in every archive.
 
+## 6. Offline starter: first two takes (TypeScript SDK)
+
+Two locally prepared artifacts are enough — this release archive
+(binary, schemas, examples, this quickstart) and the TypeScript
+SDK folder (`sdk/typescript/` from the source repository, zero
+dependencies). There is no package registry and nothing is
+downloaded at install or run time; `npm install` below reads
+only the local folder (`--offline`). You need Node >= 18 and a
+TypeScript compiler only to build the SDK once; the consumer
+program itself needs no Rust checkout, GPU, sandbox, external
+service or secret.
+
+```sh
+# 1. Install the binary from the archive (section 2), then build
+#    the SDK once from its local folder:
+mkdir -p ~/projects/offline-starter && cd ~/projects/offline-starter
+npm install --offline --ignore-scripts --no-audit --no-fund /path/to/sdk/typescript
+```
+
+Save this as `starter.mjs` next to `package.json`. It routes a
+short two-camera brief, expands the published orrery intent,
+and evaluates both editable candidates in one run:
+
+```js
+import { createSaiakeraClient } from "@saiakera/sdk";
+
+const sai = createSaiakeraClient({ binaryPath: "/path/to/saiakera" });
+
+// Published orrery intent (pure local expansion, zero host calls):
+const film = await sai.direct({ scene: "orrery", seed: 7n });
+
+// Both editable candidates in exactly one transport run:
+const best = await film.findBestTakes(2);
+
+// Check the result state BEFORE inspecting any reference.
+// Only a `review` status certifies picks; `no_match` (complete
+// evaluation, zero eligible picks) and `incomplete` (coverage
+// gaps, zero certified picks) are values with disclosed gaps.
+if (best.status === "review") {
+  console.log(best.totals.viewChecks, best.totals.worldInstantsResolved);
+  console.log(best.picks.map((pick) => [pick.id, pick.goals]));
+
+  // Coverage + one selected still, still gated on `review`:
+  const review = await sai.preview(film);
+  console.log(review.coverage); // 84/84 checked; never a full-interval claim
+  const peak = review.stills.find((still) => still.montage === 19);
+  const detail = await sai.inspect(peak.ref);
+  console.log(detail.event.reason, detail.fact.occludedPx); // occlusion-peak 1068
+} else {
+  console.log("no certified picks:", best.status, best.deferredGoals, best.gaps);
+}
+```
+
+```sh
+node starter.mjs /path/to/saiakera   # OFFLINE STARTER PASS line + JSON summary
+```
+
+Expected on the current build: `status=review`, picks `yaw+0`
+(`show-transit`) and `yaw+135` (`clear-subject`), totals
+`viewChecks=1428` (17 views x 84 samples) with 48 resolved
+world instants, coverage 84/84 with
+`completeIntervalCheck=false`, and the inspected still at
+montage 19 (`occlusion-peak`, 1068 occluded px). No image is
+encoded by the compare; stills travel as references with zero
+attached bytes until a host session materializes them.
+
+Exercise the failure paths the same way — both refuse locally,
+without downloading a replacement catalog or schema:
+
+```js
+// Mismatched catalog term: planning fails offering the
+// permitted choices, before any host call runs.
+try {
+  sai.recipe("orrery", { seed: 7n }).param("jade_orbit", { value: 1, unit: "meter" }).plan();
+} catch (error) {
+  console.log(error.code, error.message); // permitted choices include jade_distance
+}
+
+// Absent optional feature: lens flare / rain cannot be certified
+// by this build; the route returns the limitation plus the
+// native wet-night next step instead of failing the run.
+const finish = await sai.route("add lens flare and rain reflections to the finish");
+console.log(finish.limitation);   // what is not available
+console.log(finish.native_route); // actionable next step (wet-night)
+```
+
+An incompatible document (for example a Puerto scene whose
+`schema` field names a bogus contract) is likewise refused by
+the binary with exit 1 and a stable code (`invalid_input`)
+— fix the document; do not retry unchanged and do not fetch a
+substitute schema. End-to-end proof with durations per check:
+`./scripts/verify-offline-starter.sh` in the source repository
+(packages the archive, runs the existing clean-consumer checks
+on the same build, then installs this starter into a temporary
+consumer outside the checkout with the network off). The
+runnable file is `sdk/typescript/examples/offline-starter.mjs`.
+
 ## Limits
 
 - `share/saiakera/sbom.json` is a generated inventory of the
