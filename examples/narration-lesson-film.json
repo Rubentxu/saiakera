@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "film": "narration-lesson",
+  "fps": 24,
+  "subject": "probe",
+  "shots": [
+    {
+      "id": "L01",
+      "start": 0,
+      "end": 360,
+      "world_origin": 0,
+      "camera_end_cm": 0,
+      "time_mapping": {
+        "interpolation": "hold",
+        "segments": [
+          { "local_start": 0, "local_end": 36, "rate": { "numerator": 1, "denominator": 1 }, "world_at_start": 0 },
+          { "local_start": 36, "local_end": 84, "rate": { "numerator": 0, "denominator": 1 }, "world_at_start": 36 },
+          { "local_start": 84, "local_end": 360, "rate": { "numerator": 1, "denominator": 1 }, "world_at_start": 36 }
+        ]
+      }
+    },
+    { "id": "L02", "start": 360, "end": 720, "world_origin": 360, "camera_end_cm": 0 },
+    { "id": "L03", "start": 720, "end": 1080, "world_origin": 720, "camera_end_cm": 0 },
+    { "id": "L04", "start": 1080, "end": 1440, "world_origin": 1080, "camera_end_cm": 0 }
+  ]
+}

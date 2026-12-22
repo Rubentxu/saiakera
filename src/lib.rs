@@ -124,6 +124,14 @@
 //!   located overflow, text intact), single-balloon edits
 //!   reflowing only their page at zero new renders, and an
 //!   ink/halftone treatment that certifies no source fact.
+//! - [`narration`] (SAI-190): local narration mix and
+//!   synchronized WebVTT over an existing cut — cues resolved
+//!   from absolute montage positions on the SAI-015 sample clock
+//!   (holds and cuts cannot shift them), declared-gain voice and
+//!   pulse mixing with counted saturation, a priming-accounted
+//!   AAC mux over the copied guide video checked within one
+//!   frame, and text-only subtitle correction that leaves the
+//!   muxed streams byte-identical.
 //! - [`creative_proposal`] (SAI-063): reversible,
 //!   revision-bound proposals over one declared document —
 //!   scoped diff preview (read-only) and acceptance behind the
@@ -290,6 +298,7 @@ pub mod look;
 pub mod mcp;
 pub mod modules;
 pub mod motion;
+pub mod narration;
 pub mod narrative_continuity;
 pub mod operation;
 pub mod package;

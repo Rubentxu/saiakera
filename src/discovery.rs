@@ -189,6 +189,19 @@ const PROCESSING_SUBCOMMANDS: &[SubcommandSpec] = &[
         aliases: &["estado"],
     },
 ];
+/// `narration` suboperations (SAI-190): the local narration mix
+/// over an existing cut (`mix`) and text-only subtitle correction
+/// (`correct`, legacy: corregir).
+const NARRATION_SUBCOMMANDS: &[SubcommandSpec] = &[
+    SubcommandSpec {
+        name: "mix",
+        aliases: &[],
+    },
+    SubcommandSpec {
+        name: "correct",
+        aliases: &["corregir"],
+    },
+];
 /// `job` suboperations (SAI-159): the local render-job controls
 /// over the persistent jobs store. `run` executes or resumes.
 const JOB_SUBCOMMANDS: &[SubcommandSpec] = &[
@@ -343,6 +356,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: &["sonido"],
         summary: "Publish a guide WAV track with exact mark onsets (legacy: sonido)",
         subcommands: &[],
+    },
+    CommandSpec {
+        name: "narration",
+        aliases: &[],
+        summary: "Mix local narration and pulses over an existing cut and export a synchronized WebVTT sidecar (mix, correct)",
+        subcommands: NARRATION_SUBCOMMANDS,
     },
     CommandSpec {
         name: "modules",

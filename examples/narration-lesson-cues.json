@@ -1,0 +1,11 @@
+{
+  "schema": "saiakera.narration-cues.v1",
+  "film": "narration-lesson",
+  "cues": [
+    { "id": "cue-001", "start": 0, "end": 36, "text": "Before the hold: the world still moves." },
+    { "id": "cue-002", "start": 36, "end": 96, "text": "Across the freeze, speech keeps the montage clock." },
+    { "id": "cue-003", "start": 96, "end": 180, "text": "After the hold, the action reads the frozen frame again." },
+    { "id": "cue-004", "start": 300, "end": 420, "text": "This cue crosses the cut at frame 360 without restarting." },
+    { "id": "cue-005", "start": 720, "end": 768, "text": "A later shot begins exactly on its first frame." }
+  ]
+}

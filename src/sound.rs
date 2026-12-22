@@ -300,7 +300,9 @@ pub fn parse_marks_file(path: &Path, frames: u32) -> Result<Vec<u32>, SoundError
 }
 
 /// Integer pulse value at its sample `index` (`0` at the onset).
-fn pulse_value(index: u64) -> i32 {
+/// Crate-visible since SAI-190 so the narration mix reuses the one
+/// pulse definition instead of re-deriving it.
+pub(crate) fn pulse_value(index: u64) -> i32 {
     let envelope = PULSE_LEN_SAMPLES - index;
     let magnitude = PULSE_AMPLITUDE * envelope as i32 / PULSE_LEN_SAMPLES as i32;
     if (index / PULSE_HALF_PERIOD).is_multiple_of(2) {

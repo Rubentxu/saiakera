@@ -11,6 +11,7 @@ use saiakera::lab;
 #[cfg(feature = "mcp")]
 use saiakera::mcp;
 use saiakera::modules;
+use saiakera::narration;
 use saiakera::operation::{OperationContext, OperationError};
 use saiakera::package;
 use saiakera::planner;
@@ -401,6 +402,84 @@ fn split_sound(args: &[String], allow_sonido: bool) -> Result<SoundSplit, Box<dy
         index += 1;
     }
     Ok((sonido_flag, marks, positional))
+}
+
+/// Flags of `narration mix` (SAI-190), already separated from its
+/// five positionals (FILM CUES VOICE GUIDE DEST.mp4). Gains are
+/// integer permille; the channel policy name is validated by the
+/// narration module so its error keeps the typed code.
+struct NarrationMixSplit {
+    guide_only: bool,
+    voice_gain: Option<u32>,
+    pulse_gain: Option<u32>,
+    channel_policy: Option<String>,
+    positional: Vec<String>,
+}
+
+fn split_narration_mix(args: &[String]) -> Result<NarrationMixSplit, Box<dyn Error>> {
+    let mut split = NarrationMixSplit {
+        guide_only: false,
+        voice_gain: None,
+        pulse_gain: None,
+        channel_policy: None,
+        positional: Vec::new(),
+    };
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        // Value of a `--flag=VALUE` / `--flag VALUE` pair, consuming
+        // the next argument in the separated form.
+        macro_rules! flag_value {
+            ($name:expr) => {{
+                if index + 1 >= args.len() && !arg.contains('=') {
+                    return Err(format!("Missing value for {}", $name).into());
+                }
+                match arg.strip_prefix(&format!("{}=", $name)) {
+                    Some(value) if !value.is_empty() => value.to_string(),
+                    Some(_) => return Err(format!("Missing value in {}=VALUE", $name).into()),
+                    None => {
+                        index += 1;
+                        args[index].clone()
+                    }
+                }
+            }};
+        }
+        if arg == "--guide-only" {
+            if split.guide_only {
+                return Err("Option --guide-only may only appear once".into());
+            }
+            split.guide_only = true;
+        } else if arg == "--voice-gain" || arg.starts_with("--voice-gain=") {
+            if split.voice_gain.is_some() {
+                return Err("Option --voice-gain may only appear once".into());
+            }
+            let raw = flag_value!("--voice-gain");
+            split.voice_gain = Some(
+                raw.parse::<u32>()
+                    .map_err(|_| format!("--voice-gain expects an integer permille, got {raw}"))?,
+            );
+        } else if arg == "--pulse-gain" || arg.starts_with("--pulse-gain=") {
+            if split.pulse_gain.is_some() {
+                return Err("Option --pulse-gain may only appear once".into());
+            }
+            let raw = flag_value!("--pulse-gain");
+            split.pulse_gain = Some(
+                raw.parse::<u32>()
+                    .map_err(|_| format!("--pulse-gain expects an integer permille, got {raw}"))?,
+            );
+        } else if arg == "--channel-policy" || arg.starts_with("--channel-policy=") {
+            if split.channel_policy.is_some() {
+                return Err("Option --channel-policy may only appear once".into());
+            }
+            split.channel_policy = Some(flag_value!("--channel-policy"));
+        } else if arg.starts_with("--") {
+            return Err(format!("Unrecognized option: {arg}").into());
+        } else {
+            split.positional.push(arg.clone());
+        }
+        index += 1;
+    }
+    Ok(split)
 }
 
 /// Declared intention of a director's note (SAI-020).
@@ -3610,12 +3689,13 @@ fn print_capabilities_plain() {
     }
 }
 
-const HELP_TEXT: &str = r#"saiakera version [--json] | --version | capabilities [--json] [--topic QUERY] [--describe NAME] [--route BRIEF] | doctor [--json] | init --template puerto [DIR] | demo [DIR] | cinematic --academy DIR | cinematic PROJECT COMPOSITION OUTPUT | cinematic --context PROJECT COMPOSITION | cinematic --impact PROJECT COMPOSITION TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N] | cinematic --catalog-folder DIR COMPOSITION OUTPUT | cinematic --continuity TIMELINE | cinematic --propose BEFORE AFTER INTENT | cinematic --preview-proposal CURRENT PROPOSAL | cinematic --reverse-proposal PROPOSAL | schema | mcp --root DIR [--scene REL] [--film REL] [--catalog REL [--composition REL]] [--timeline REL] [--store DIR] (only with --features mcp; local MCP surface over stdio with reviewed shot recipes via saiakera_run_recipe) | inspect SCENE [--cache[=DIR]] | plan SCENE [--cache[=DIR]] | check SCENE PATCH [--cache[=DIR]] | diagnose SCENE [PATCH] [F] | compare REQUEST.json | compare - | review REQUEST.json | review - | storyboard REQUEST.json [OUTPUT.html] | storyboard - [OUTPUT.html] | animatic REQUEST.json [OUTPUT.mp4] | animatic - [OUTPUT.mp4] | comic REQUEST.json [OUTPUT.html] | comic - [OUTPUT.html] | still SCENE F [PATCH] | rgb SCENE [PATCH] | lab SCENE REPORT.html | lab --compare BEFORE.json AFTER.json REPORT.html | lab --director FILM REPORT.html | lab --director --compare BEFORE.json AFTER.json REPORT.html | film SCENE | frame SCENE F | clock-range FILM START END | repair FILM SHOT ENDS | check-film FILM PATCH SHOT ENDS | accept FILM PATCH SHOT ENDS [--store[=DIR]] | takes FILM [--store[=DIR]] | open-take FILM TAKE [--store[=DIR]] | select FILM TAKE|--original [--store[=DIR]] | guide SCENE DEST.mp4 [PATCH] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | sound FILM DEST.wav [--marks=PATH|--marcas=RUTA] (legacy: sonido) | modules SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view=neutral|blue-night|--vista=neutra|noche-azul] [--fog=0..1|--niebla=0..1] [--amber=R,G,B|--ambar=R,G,B] [--seed=N|--semilla=N] [--instant=S|--instante=S] [--simple-water|--agua-simple] [--legibility|--legibilidad] [--frame=N|--fotograma=N] [--rehearsal DEST.mp4|--ensayo DESTINO.mp4] (legacy: modulos) | note FILM NOTE [--recorded=R] [--budget=N] | glb SUBJECT.json [--view=detailed|simplified|--vista=detallada|simplificada] [--at=SECONDS [--clip=N]] | blind build REHEARSAL.json DEST [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind rest REHEARSAL.json CUSTODY.mp4 [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind response PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic|--procedencia-kind=humano|sintetico] [--provenance-desc=TEXT|--procedencia-desc=TEXTO] | blind deliver PACKAGE CUSTODY.mp4 | blind compare PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic] [--provenance-desc=TEXT] | blind --validate PACKAGE (legacy: ciego; suboperations resto|rest, respuesta|response, entregar|deliver) | style preview REHEARSAL DECLARATION REPORT.html [--cut=N|--corte=N] | style attach REHEARSAL DECLARATION MANIFEST.json [--cut=N|--corte=N] | style compare BEFORE.json AFTER.json (legacy: estilo) | request CATALOG.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] (legacy: peticion) | received import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] | received compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE|--anotacion=FICHERO] [--guide-manifest=PATH] | received classify RECORD_DIR GUIDE.mp4 --class=CLASS|--clase=CLASE [--text=TEXT|--texto=TEXTO] [--guide-manifest=PATH] | received reject RECORD_DIR GUIDE.mp4 [--reason=TEXT|--motivo=TEXTO] [--guide-manifest=PATH] | received viewer RECORD_DIR GUIDE.mp4 REPORT.html [--guide-manifest=PATH] | received previous RECORD_DIR (legacy: recibida; suboperations importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous) | assembly build DECLARATION.json MANIFEST.json | assembly substitute MANIFEST.json SHOT SOURCE NEW.json [--kind=local|guide|received|--kind=local|guia|recibida [--identity=ID]] [--normalize=resample_rate,scale_crop_geometry,adjust_duration|--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=WHO --reason=TEXT|--motivo=TEXTO] | assembly revert MANIFEST.json NEW.json | assembly junctions MANIFEST.json EXPORTED.mp4 SHOT | assembly export MANIFEST.json DEST.mp4 (legacy: montaje; suboperations sustituir|substitute, revertir|revert, uniones|junctions, exportar|export) | budget OFFER.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | budget --simulated REQUEST.json|--simulada REQUEST.json [--date=YYYY-MM-DD] (legacy: presupuesto) | authorization open DIR --limit=AMOUNT:UNIT|--tope=CANT:UNIDAD | authorization authorize DIR INTENTION.json | authorization send DIR OPERATION [--provider=ok|timeout|rejected|--proveedor=ok|timeout|rechazo] | authorization reconcile DIR OPERATION [--result=confirmed|rejected|--resultado=confirmada|rechazada] [--response=ID|--respuesta=ID] | authorization cancel DIR OPERATION --reason=CODE|--motivo=CODIGO | authorization state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID|--cliente=ID] (legacy: autorizacion; suboperations abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state) | processing execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4|--resultado=RESULTADO.mp4 [--provider=ok|timeout|rejected|pending[:N]|--proveedor=ok|timeout|rechazo|pendiente[:N]] [--reconcile|--conciliar] [--limit=AMOUNT:UNIT|--tope=CANT:UNIDAD] [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | processing state PROCESSING_DIR (legacy: tramite; suboperations ejecutar|execute, estado|state) | environment compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] | environment export REPORT.json DEST.mp4 (legacy: entorno; suboperations componer|compose, exportar|export) | job submit DIR --backend=NAME --base-revision=R --idempotency-key=K --frame=N --count=N --fps=N --end-cm=N --quota=AMOUNT:UNIT --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--run] | job run DIR JOB [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | job status DIR JOB [--client=ID] [--cap=AMOUNT:UNIT] | job cancel DIR JOB --reason=CODE [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] (legacy: trabajo; suboperations enviar|submit, ejecutar|run, estado|status, cancelar|cancel)
+const HELP_TEXT: &str = r#"saiakera version [--json] | --version | capabilities [--json] [--topic QUERY] [--describe NAME] [--route BRIEF] | doctor [--json] | init --template puerto [DIR] | demo [DIR] | cinematic --academy DIR | cinematic PROJECT COMPOSITION OUTPUT | cinematic --context PROJECT COMPOSITION | cinematic --impact PROJECT COMPOSITION TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N] | cinematic --catalog-folder DIR COMPOSITION OUTPUT | cinematic --continuity TIMELINE | cinematic --propose BEFORE AFTER INTENT | cinematic --preview-proposal CURRENT PROPOSAL | cinematic --reverse-proposal PROPOSAL | schema | mcp --root DIR [--scene REL] [--film REL] [--catalog REL [--composition REL]] [--timeline REL] [--store DIR] (only with --features mcp; local MCP surface over stdio with reviewed shot recipes via saiakera_run_recipe) | inspect SCENE [--cache[=DIR]] | plan SCENE [--cache[=DIR]] | check SCENE PATCH [--cache[=DIR]] | diagnose SCENE [PATCH] [F] | compare REQUEST.json | compare - | review REQUEST.json | review - | storyboard REQUEST.json [OUTPUT.html] | storyboard - [OUTPUT.html] | animatic REQUEST.json [OUTPUT.mp4] | animatic - [OUTPUT.mp4] | comic REQUEST.json [OUTPUT.html] | comic - [OUTPUT.html] | still SCENE F [PATCH] | rgb SCENE [PATCH] | lab SCENE REPORT.html | lab --compare BEFORE.json AFTER.json REPORT.html | lab --director FILM REPORT.html | lab --director --compare BEFORE.json AFTER.json REPORT.html | film SCENE | frame SCENE F | clock-range FILM START END | repair FILM SHOT ENDS | check-film FILM PATCH SHOT ENDS | accept FILM PATCH SHOT ENDS [--store[=DIR]] | takes FILM [--store[=DIR]] | open-take FILM TAKE [--store[=DIR]] | select FILM TAKE|--original [--store[=DIR]] | guide SCENE DEST.mp4 [PATCH] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | sound FILM DEST.wav [--marks=PATH|--marcas=RUTA] (legacy: sonido) | narration mix FILM CUES.json VOICE.wav|- GUIDE.mp4 DEST.mp4 [--guide-only] [--voice-gain=N] [--pulse-gain=N] [--channel-policy=mono-duplicate|stereo-passthrough] | narration correct MUXED.mp4 OLD.vtt CORRECTIONS.json NEW.vtt (legacy: corregir) | modules SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view=neutral|blue-night|--vista=neutra|noche-azul] [--fog=0..1|--niebla=0..1] [--amber=R,G,B|--ambar=R,G,B] [--seed=N|--semilla=N] [--instant=S|--instante=S] [--simple-water|--agua-simple] [--legibility|--legibilidad] [--frame=N|--fotograma=N] [--rehearsal DEST.mp4|--ensayo DESTINO.mp4] (legacy: modulos) | note FILM NOTE [--recorded=R] [--budget=N] | glb SUBJECT.json [--view=detailed|simplified|--vista=detallada|simplificada] [--at=SECONDS [--clip=N]] | blind build REHEARSAL.json DEST [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind rest REHEARSAL.json CUSTODY.mp4 [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind response PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic|--procedencia-kind=humano|sintetico] [--provenance-desc=TEXT|--procedencia-desc=TEXTO] | blind deliver PACKAGE CUSTODY.mp4 | blind compare PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic] [--provenance-desc=TEXT] | blind --validate PACKAGE (legacy: ciego; suboperations resto|rest, respuesta|response, entregar|deliver) | style preview REHEARSAL DECLARATION REPORT.html [--cut=N|--corte=N] | style attach REHEARSAL DECLARATION MANIFEST.json [--cut=N|--corte=N] | style compare BEFORE.json AFTER.json (legacy: estilo) | request CATALOG.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] (legacy: peticion) | received import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] | received compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE|--anotacion=FICHERO] [--guide-manifest=PATH] | received classify RECORD_DIR GUIDE.mp4 --class=CLASS|--clase=CLASE [--text=TEXT|--texto=TEXTO] [--guide-manifest=PATH] | received reject RECORD_DIR GUIDE.mp4 [--reason=TEXT|--motivo=TEXTO] [--guide-manifest=PATH] | received viewer RECORD_DIR GUIDE.mp4 REPORT.html [--guide-manifest=PATH] | received previous RECORD_DIR (legacy: recibida; suboperations importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous) | assembly build DECLARATION.json MANIFEST.json | assembly substitute MANIFEST.json SHOT SOURCE NEW.json [--kind=local|guide|received|--kind=local|guia|recibida [--identity=ID]] [--normalize=resample_rate,scale_crop_geometry,adjust_duration|--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=WHO --reason=TEXT|--motivo=TEXTO] | assembly revert MANIFEST.json NEW.json | assembly junctions MANIFEST.json EXPORTED.mp4 SHOT | assembly export MANIFEST.json DEST.mp4 (legacy: montaje; suboperations sustituir|substitute, revertir|revert, uniones|junctions, exportar|export) | budget OFFER.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | budget --simulated REQUEST.json|--simulada REQUEST.json [--date=YYYY-MM-DD] (legacy: presupuesto) | authorization open DIR --limit=AMOUNT:UNIT|--tope=CANT:UNIDAD | authorization authorize DIR INTENTION.json | authorization send DIR OPERATION [--provider=ok|timeout|rejected|--proveedor=ok|timeout|rechazo] | authorization reconcile DIR OPERATION [--result=confirmed|rejected|--resultado=confirmada|rechazada] [--response=ID|--respuesta=ID] | authorization cancel DIR OPERATION --reason=CODE|--motivo=CODIGO | authorization state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID|--cliente=ID] (legacy: autorizacion; suboperations abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state) | processing execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4|--resultado=RESULTADO.mp4 [--provider=ok|timeout|rejected|pending[:N]|--proveedor=ok|timeout|rechazo|pendiente[:N]] [--reconcile|--conciliar] [--limit=AMOUNT:UNIT|--tope=CANT:UNIDAD] [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | processing state PROCESSING_DIR (legacy: tramite; suboperations ejecutar|execute, estado|state) | environment compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] | environment export REPORT.json DEST.mp4 (legacy: entorno; suboperations componer|compose, exportar|export) | job submit DIR --backend=NAME --base-revision=R --idempotency-key=K --frame=N --count=N --fps=N --end-cm=N --quota=AMOUNT:UNIT --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--run] | job run DIR JOB [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | job status DIR JOB [--client=ID] [--cap=AMOUNT:UNIT] | job cancel DIR JOB --reason=CODE [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] (legacy: trabajo; suboperations enviar|submit, ejecutar|run, estado|status, cancelar|cancel)
 clock-range FILM START END reads the clock of the montage range [START, END) of a Film document in one call and publishes saiakera.film.clock-range.v1 (0 success; 1 incorrect usage or invalid range —with its stable code in the error JSON—): ordered rows with montage, shot, local and world indices plus the declared pauses intersecting the range, under the film's revision. It only locates frames on the film clock: no view is built, measured or drawn, so no raster or encoder runs. The range must be non-empty, ordered, inside the assembly and span at most 256 frames (published as clock_range_max_frames in capabilities); repeated sampled frames under a nonzero rate are not pauses — only a declared zero-rate segment is. Its MCP mirror saiakera_read_clock_range resolves the effectively selected take (original or ruling take) once and requires that effective revision as base_revision; the legacy frame command and the read_frame image tool are unchanged.
 --cache enables the local measure cache in inspect, plan and check; with no value it uses .saiakera-cache in the current directory, and with no option there is no cache. diagnose and film do not admit it in this increment.
 --store fixes the local take store of accept, takes, open-take and select; with no value it uses .saiakera-takes in the current directory. accept makes an already check-film-verified proposal durable (0 if saved or already saved, 1 if rejected without touching the store); the original document is never written. open-take returns 0 only if the saved check reproduces, and 2 if it no longer does.
 note FILM NOTE [--recorded=R] [--budget=N] transforms a director's note into data and returns bounded options verified with check-film (0 if there are options or a recorded proposal passes, 2 if there are no options, if the note demands moving the locked instant —it asks for an editorial decision without emitting a patch— or if the loop stops by repetition or budget, 1 if the note or the responses do not meet the contract). --recorded replays recorded proposals from a local file, with no network nor agent; the film is never written.
 sound FILM DEST.wav [--marks=PATH] publishes a guide WAV track PCM s16le at 48 kHz stereo with a 20 ms pulse at each mark; without --marks the marks are the cuts (shot starts except the first) and with --marks the assembly-clock frames of a JSON [576, 720] or {"marks": [576, 720]} rule, validated against the duration. Each frame's onset is exact round-half-even (no floats nor accumulation) of frame*48000*inverse rate: at 24 fps, F576→1152000 and F720→1440000. guide admits [--sound] [--marks=PATH] and also publishes <guide>.sound.wav next to the MP4, never muxed inside (an AAC would shift the onset); without --sound the guide is the usual one, with no audio nor track, and --marks without --sound is rejected.
+narration mix FILM CUES.json VOICE GUIDE.mp4 DEST.mp4 mixes one authorized local PCM voice asset (48 kHz s16le WAV; `-` with --guide-only for the pulses-only guide mix) and the SAI-015 timing pulses at every cue start over the existing cut, publishes DEST.mp4 with the guide video stream copied and the mix as AAC plus the `<dest>.mixed.wav` and `<dest>.vtt` sidecars, and returns saiakera.narration.v1 with drift, coverage and bounded references: cues resolve from absolute montage frames with the sound round-half-even rule (at 24 fps F36/F84/F96 start at samples 72000/168000/192000), so a world hold or a cut cannot shift speech or subtitles; gains are declared permille, clipping saturates and is counted, and the muxed artifact is probed for its AAC priming and decoded back, every cue pulse checked within one video frame at the film rate (24 fps and 30000/1001 exercised). Zero-length, overlapping or out-of-range cues, and oversized or malformed voices, are rejected before anything is published; a cancelled operation retains the prior valid output. narration correct MUXED.mp4 OLD.vtt CORRECTIONS.json NEW.vtt rewrites only the named cue texts with identical timings (saiakera.narration-correct.v1): the subtitle stays external, so the muxed video and audio streams are reused byte-for-byte (equal digests in the report). No TTS provider, cloud upload or new player is involved.
 lab --compare BEFORE.json AFTER.json REPORT.html compares two revisions of the same assembly, writes the sheet to a new destination (never overwrites an existing one) and publishes the comparison's JSON report to stdout; it returns 0 if the sheet was generated, even if the compared revisions have failures, and 1 if usage is incorrect, an input is missing or the destination already exists. Without --compare, lab SCENE REPORT.html keeps its usual behavior.
 lab --director FILM REPORT.html writes the Director View (SAI-079) of one film revision to a new destination and publishes its JSON report to stdout; lab --director --compare BEFORE.json AFTER.json REPORT.html writes the two-take Director View with affected-shot impact. The sheet shows shots, declared subjects with their SAI-077 verdicts, the first failure, measured occlusions and a bounded contact sheet whose frames synchronize RGB, top-view and actor-mask images of the same montage frame with the frame/time overlay burned into each image; declared subjects this surface cannot measure stay unknown, never pass. Sampling charges the shared operation budget and embedded frames are capped. The two-take sheet also embeds a bounded alternatives index (saiakera.director-alternatives.v1): one keyboard selection names the same review frame in both candidates with their native verdicts, and a side without a retained measure is reported as not measured, never as zero; when the browser exposes WebMCP (navigator.modelContext) the page registers only saiakera_inspect_alternative and saiakera_select_review_frame against the loaded report, and without it the offline comparison is unchanged (SAI-160); it returns 0 if the sheet was generated, even when verdicts fail, and 1 on usage, input, budget or destination errors.
 package FILM SHOT DEST [--take ID|--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | package FILM SHOT DEST ENDS --patch PATCH [--expected-revision=R] | package --validate DIR [--expected-revision=R]
@@ -4236,6 +4316,79 @@ fn run() -> Result<bool, Box<dyn Error>> {
         let report = sound::run(&pos[0], &pos[1], marks.as_deref())?;
         emit(&report)?;
         return Ok(true);
+    }
+    if command == "narration" {
+        // SAI-190 family: `mix` over an existing cut and text-only
+        // subtitle `correct` (legacy: corregir). Both publish JSON
+        // reports and never overwrite a destination.
+        let sub = args.get(1).map(String::as_str).unwrap_or("");
+        match sub {
+            "mix" => {
+                let split = split_narration_mix(&args[2..])?;
+                if split.positional.len() != 5 {
+                    return Err("Incorrect command or argument count. Try saiakera help".into());
+                }
+                let voice_arg = &split.positional[2];
+                let voice_path = if voice_arg == "-" {
+                    None
+                } else {
+                    Some(PathBuf::from(voice_arg))
+                };
+                if split.guide_only && voice_path.is_some() {
+                    return Err(
+                        "--guide-only takes voice - (no voice asset); a voice file belongs to the full mix"
+                            .into(),
+                    );
+                }
+                let mut options = narration::MixOptions::default();
+                if let Some(gain) = split.voice_gain {
+                    options.voice_gain_permille = gain;
+                }
+                if let Some(gain) = split.pulse_gain {
+                    options.pulse_gain_permille = gain;
+                }
+                if let Some(policy) = &split.channel_policy {
+                    options.channel_policy = narration::ChannelPolicy::parse(policy)?;
+                }
+                let ctx = operation_ctx();
+                let report = narration::run(
+                    &split.positional[0],
+                    Path::new(&split.positional[1]),
+                    voice_path.as_deref(),
+                    Path::new(&split.positional[3]),
+                    Path::new(&split.positional[4]),
+                    &narration::RunParams {
+                        options: &options,
+                        ffmpeg: Path::new("ffmpeg"),
+                        ffprobe: Path::new("ffprobe"),
+                        ctx: &ctx,
+                    },
+                )?;
+                emit(&report)?;
+                return Ok(true);
+            }
+            "correct" | "corregir" => {
+                let pos: Vec<&String> = args[2..]
+                    .iter()
+                    .filter(|arg| !arg.starts_with("--"))
+                    .collect();
+                if pos.len() != args[2..].len() || pos.len() != 4 {
+                    return Err("Incorrect command or argument count. Try saiakera help".into());
+                }
+                let report = narration::correct_subtitles(
+                    Path::new(pos[0]),
+                    Path::new(pos[1]),
+                    Path::new(pos[2]),
+                    Path::new(pos[3]),
+                    &operation_ctx(),
+                )?;
+                emit(&report)?;
+                return Ok(true);
+            }
+            _ => {
+                return Err("Incorrect command or argument count. Try saiakera help".into());
+            }
+        }
     }
     if matches!(command, "modulos" | "modules") {
         let opts = modules::parse(&args[1..])?;
@@ -5686,6 +5839,11 @@ fn main() -> std::process::ExitCode {
             // shape ({"error": {"code", "message", "path"}}).
             if let Some(j) = e.downcast_ref::<saiakera::jobs::JobError>() {
                 eprintln!("{}", json!(j));
+                return std::process::ExitCode::FAILURE;
+            }
+            // SAI-190: narration errors carry the same structured shape.
+            if let Some(n) = e.downcast_ref::<narration::NarrationError>() {
+                eprintln!("{}", json!(n));
                 return std::process::ExitCode::FAILURE;
             }
             let value = match e.downcast_ref::<diagnose::DiagnoseError>() {
