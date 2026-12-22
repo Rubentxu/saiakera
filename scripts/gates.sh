@@ -466,11 +466,15 @@ assert_file() { # gate descripcion ruta
 # motion, seek and coverage measured PASS on GPU; the near/far
 # focal reversal is BLOCKED there with probe evidence, see the
 # SAI-187 close note and its follow-up).
+# SAI-157 adds sandbox::: the OpenSandbox adapter unit tests are
+# pure admission/config logic; the live sessions run in the
+# release suite (tests/sai157_opensandbox.rs via g1/g2 when
+# SAI157_OPENSANDBOX_ENDPOINT is configured, NOT_RUN otherwise).
 G0_PURE_FILTERS=(scene:: film:: style:: sound:: render:: processing:: takes:: \
     motion::rig:: motion::ik:: motion::clip:: motion::contact:: \
     motion::bake:: motion::transition:: procedural:: geometry:: \
     modules::transforms:: modules::meshview:: finish:: character2d:: parallax:: \
-    headless_encode:: quality_profile:: toon:: focus::)
+    headless_encode:: quality_profile:: toon:: focus:: sandbox::)
 
 # SAI-118 direct-contract subset (lane direct, release --lib): the unit
 # tests that directly cover lab (src/lab.rs), the modules assembly
