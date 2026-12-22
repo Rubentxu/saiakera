@@ -71,6 +71,7 @@ export interface Limits {
   no_retained_result_code: string;
   program_text_not_allowed_code: string;
   recipe_compare_compact_max_bytes: number;
+  recipe_concept_compact_max_bytes: number;
   recipe_evade_compact_max_bytes: number;
   recipe_detail_max_bytes: number;
   recipe_review_compact_max_bytes: number;

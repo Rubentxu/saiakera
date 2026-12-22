@@ -892,6 +892,10 @@ pub fn limits_value() -> Value {
             "recipe_evade_compact_max_bytes",
             json!(RECIPE_EVADE_COMPACT_MAX_BYTES),
         ),
+        (
+            "recipe_concept_compact_max_bytes",
+            json!(RECIPE_CONCEPT_COMPACT_MAX_BYTES),
+        ),
         ("recipe_detail_max_bytes", json!(RECIPE_DETAIL_MAX_BYTES)),
         (
             "recipe_text_fallback_max_bytes",
@@ -1170,6 +1174,14 @@ pub const RECIPE_REVIEW_COMPACT_MAX_BYTES: usize = 4096;
 /// resolved brief intent as lean tuples/fields, with no
 /// encoded image and no frame-by-frame scene data.
 pub const RECIPE_EVADE_COMPACT_MAX_BYTES: usize = 2048;
+/// Maximum bytes of the compact domain JSON of one recipe
+/// concept sheet (SAI-181): lean candidate rows (identity,
+/// fingerprints, bounds, framing verdict), picks, image-free
+/// thumbnail references and counters; full assets stay behind
+/// bounded detail references in the session. Six rows with
+/// two fingerprints and one bounded reference each need more
+/// than the review cap, so the published cap is 8 KiB.
+pub const RECIPE_CONCEPT_COMPACT_MAX_BYTES: usize = 8192;
 /// Maximum bytes of one resolved recipe detail (SAI-156
 /// AC3/AC5): a detail fetch returns retained facts only,
 /// bounded before it travels.
@@ -2399,6 +2411,93 @@ pub const RECIPES: &[RecipeSpec] = &[
         ],
         example: "saiakera_run_recipe {\"recipe_id\": \"evade-and-fall\", \"arguments\": {\"intent\": {\"scene\": \"rooftop\", \"actor\": \"Lur\", \"action\": \"evade-and-fall\", \"camera\": \"bullet-time\", \"look\": \"wet-night\", \"duration\": 6}}}",
     },
+    // SAI-181: the station concept sheet joins the same
+    // registry. The id is the descriptor's own
+    // (`station-concept-sheet`, RECIPE_ID in
+    // `crate::concept_sheet`); three palettes against two
+    // roof silhouettes evaluate as one SAI-151 batch with
+    // zero encoded images, and selection stays reversible
+    // in the Rust session (select/undo/reopen).
+    RecipeSpec {
+        id: "station-concept-sheet",
+        aliases: &["station_concept_sheet", "concept-sheet"],
+        summary: "Reproducible station concept sheet: three palettes against two roof silhouettes in one native batch, explicit framing rule, at most three picks and image-free thumbnails, zero encoded images",
+        keywords: &[
+            "station",
+            "concept",
+            "sheet",
+            "palette",
+            "silhouette",
+            "roof",
+            "canopy",
+            "variant",
+            "selection",
+            "thumbnail",
+        ],
+        operation: "concept-sheet",
+        descriptor: "station",
+        inputs: &[
+            input(
+                "seed",
+                "integer",
+                None,
+                false,
+                Some("base variation seed; default 0"),
+            ),
+            input(
+                "limit",
+                "integer",
+                None,
+                false,
+                Some("display rows 1..=6; default 6; never reduces charged variation work"),
+            ),
+            input(
+                "thumbnails",
+                "integer",
+                None,
+                false,
+                Some("image-free thumbnails requested 0..=3; default 0"),
+            ),
+            input(
+                "frame_max_size_m",
+                "array<number>",
+                Some("meter"),
+                false,
+                Some("framing envelope [x, y, z] extents in meters; default [30, 7, 8]"),
+            ),
+            input(
+                "images",
+                "integer",
+                None,
+                false,
+                Some("must be 0; this recipe encodes no image"),
+            ),
+            input(
+                "expected_revision",
+                "string",
+                None,
+                false,
+                Some("must equal the station source revision or the call is refused stale"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.recipe-result.v1 wrapping the compact saiakera.concept-sheet.v1 (status, lean candidates with fingerprints and measured bounds, picks with up to three reasons, image-free thumbnail references, omitted count, work counters, failed rule on no match)",
+        ],
+        effects: "read-only; evaluates six concepts in one shared-budget batch, palette copies reuse cached geometry, encodes nothing, writes nothing; selection and undo stay in the Rust session",
+        errors: &[
+            "unknown_recipe",
+            "program_text_not_allowed",
+            "result_too_large",
+            "invalid_arguments",
+            "invalid_display_limit",
+            "invalid_thumbnails",
+            "invalid_framing",
+            "stale_source",
+            "variant_product_overflow",
+            "images_not_supported",
+        ],
+        example: "saiakera_run_recipe {\"recipe_id\": \"station-concept-sheet\", \"arguments\": {\"seed\": 7, \"thumbnails\": 3}}",
+    },
 ];
 
 /// Resolve a canonical recipe id or alias to one recipe.
@@ -2423,6 +2522,9 @@ fn recipe_scope(recipe: &RecipeSpec) -> &'static str {
     match recipe.descriptor {
         "rooftop" => {
             "installed evade-and-fall descriptor (brief intent or explicit typed parameters as data)"
+        }
+        "station" => {
+            "installed station concept-sheet descriptor (three palettes against two roof silhouettes as typed arguments)"
         }
         _ => "installed orrery plan (intent or plan wire as data)",
     }
@@ -3719,7 +3821,8 @@ mod tests {
                 "orrery-compare",
                 "orrery-review",
                 "orrery-inspect",
-                "evade-and-fall"
+                "evade-and-fall",
+                "station-concept-sheet"
             ]
         );
         assert_eq!(
@@ -3775,6 +3878,10 @@ mod tests {
         assert_eq!(
             limits["recipe_evade_compact_max_bytes"],
             RECIPE_EVADE_COMPACT_MAX_BYTES
+        );
+        assert_eq!(
+            limits["recipe_concept_compact_max_bytes"],
+            RECIPE_CONCEPT_COMPACT_MAX_BYTES
         );
         assert_eq!(limits["unknown_recipe_code"], UNKNOWN_RECIPE);
         let capabilities = capabilities_value();
@@ -3851,6 +3958,61 @@ mod tests {
         assert!(
             walking.get("recipe_id").is_none(),
             "a generic walk brief names no evade door: {walking:?}"
+        );
+    }
+
+    /// SAI-181 (discovery side): the station concept-sheet
+    /// descriptor id resolves through topic and targeted
+    /// describe with its own station scope, the orrery and
+    /// rooftop scopes keep their wording, and the published
+    /// concept compact cap is the enforced constant.
+    #[test]
+    fn concept_sheet_recipe_binds_topic_describe_and_station_scope() {
+        let recipe = lookup_recipe("station-concept-sheet").expect("descriptor id resolves");
+        assert_eq!(recipe.id, crate::concept_sheet::RECIPE_ID);
+        assert_eq!(recipe.descriptor, "station");
+        assert_eq!(
+            lookup_recipe("concept-sheet").expect("alias resolves").id,
+            "station-concept-sheet"
+        );
+        assert_eq!(
+            recipe_for_operation("concept-sheet")
+                .expect("concept door")
+                .id,
+            "station-concept-sheet"
+        );
+
+        let grant = DiscoveryGrant::cli();
+        let topic = topic_value("station concept palette silhouette roof", &grant);
+        let text = serde_json::to_string(&topic).expect("topic serializes");
+        assert!(text.len() <= TOPIC_MAX_BYTES, "{} bytes > cap", text.len());
+        let results = topic["results"].as_array().expect("results");
+        assert!(
+            results.iter().any(|entry| entry["name"] == "station-concept-sheet"
+                && entry["kind"] == "recipe"
+                && entry["descriptor"] == "station"
+                && entry["scope"]
+                    == "installed station concept-sheet descriptor (three palettes against two roof silhouettes as typed arguments)"),
+            "topic names the concept door with its own scope: {results:?}"
+        );
+
+        let described = describe_operation("station-concept-sheet", &grant)
+            .expect("recipe describes through the operation door");
+        assert_eq!(described["kind"], "recipe");
+        assert_eq!(described["recipe_id"], "station-concept-sheet");
+        assert_eq!(described["operation"], "concept-sheet");
+        assert_eq!(described["descriptor"], "station");
+        assert!(
+            described["errors"]
+                .as_array()
+                .expect("errors")
+                .iter()
+                .any(|code| code == "variant_product_overflow"),
+            "descriptor errors are published: {described:?}"
+        );
+        assert_eq!(
+            limits_value()["recipe_concept_compact_max_bytes"],
+            RECIPE_CONCEPT_COMPACT_MAX_BYTES
         );
     }
 }

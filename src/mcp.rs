@@ -1191,6 +1191,27 @@ struct EvadeRecipeArgs {
     expected_revision: Option<String>,
 }
 
+/// Typed arguments of `station-concept-sheet` (SAI-181):
+/// the installed axes at one seed, with display, thumbnail,
+/// framing and shared image/revision guards. Program text
+/// has no field to travel in.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConceptRecipeArgs {
+    /// Base variation seed; default 0.
+    seed: Option<u64>,
+    /// Display rows 1..=6; default 6.
+    limit: Option<usize>,
+    /// Image-free thumbnails requested 0..=3; default 0.
+    thumbnails: Option<usize>,
+    /// Framing envelope extents `[x, y, z]` in meters.
+    frame_max_size_m: Option<[f32; 3]>,
+    /// Requested encoded images; only zero is admitted.
+    images: Option<u32>,
+    /// Station source revision the caller expects.
+    expected_revision: Option<String>,
+}
+
 impl EvadeRecipeArgs {
     /// Whether any explicit-form parameter travelled.
     fn has_explicit(&self) -> bool {
@@ -1656,6 +1677,67 @@ fn compact_evade(plan: &crate::motion::evade_fall::EvadeFallPlan) -> Value {
             "planar_mapping": capabilities.planar_mapping,
             "planar_cutout_rig": capabilities.planar_cutout_rig,
             "skin_deformation": capabilities.skin_deformation,
+        },
+    })
+}
+
+/// Compact concept-sheet projection (SAI-181): lean
+/// candidate rows (identity, fingerprints, bounds, framing
+/// verdict — display-bounded), picks with their reasons,
+/// image-free thumbnail references, omitted count and work
+/// counters, under the published 8 KiB domain cap. No
+/// geometry, material maps or encoded image travel: full
+/// facts stay behind bounded references in the session.
+fn compact_concept(report: &crate::concept_sheet::ConceptSheetReport) -> Value {
+    let displayed = report.candidates.iter().take(report.displayed_count);
+    json!({
+        "schema": report.schema,
+        "recipe": report.recipe_id,
+        "status": report.status,
+        "complete": report.complete,
+        "source_revision": report.source_revision,
+        "sheet_revision": report.sheet_revision,
+        "candidates": displayed.map(|candidate| json!({
+            "concept_id": candidate.concept_id,
+            "silhouette": candidate.silhouette,
+            "palette": candidate.palette,
+            "geometry_fingerprint": candidate.geometry_fingerprint,
+            "look_fingerprint": candidate.look_fingerprint,
+            "seed": candidate.seed,
+            "bounds": candidate.bounds.as_ref().map(|bounds| json!({
+                "min": bounds.min,
+                "max": bounds.max,
+            })),
+            "cache_hit": candidate.cache_hit,
+            "fits_frame": candidate.fits_frame,
+            "reference": candidate.reference,
+        })).collect::<Vec<_>>(),
+        "total_concepts": report.candidates.len(),
+        "displayed": report.displayed_count,
+        "omitted": report.omitted_count,
+        "picks": report.picks.iter().map(|pick| json!({
+            "concept_id": pick.concept_id,
+            "reasons": pick.reasons,
+            "reference": pick.reference,
+        })).collect::<Vec<_>>(),
+        "thumbnails": report.thumbnails.iter().map(|thumbnail| json!({
+            "concept_id": thumbnail.concept_id,
+            "bounds": {"min": thumbnail.bounds.min, "max": thumbnail.bounds.max},
+            "geometry_fingerprint": thumbnail.geometry_fingerprint,
+            "look_fingerprint": thumbnail.look_fingerprint,
+            "reference": thumbnail.reference,
+            "encoded": thumbnail.encoded,
+        })).collect::<Vec<_>>(),
+        "failed_rule": report.failed_rule,
+        "missing_capability": report.missing_capability,
+        "counters": {
+            "concepts": report.counters.concepts,
+            "charged_variants": report.counters.charged_variants,
+            "cache_hits": report.counters.cache_hits,
+            "generations": report.counters.generations,
+            "visits": report.counters.visits,
+            "thumbnails_rendered": report.counters.thumbnails_rendered,
+            "encodings": report.counters.encodings,
         },
     })
 }
@@ -2340,6 +2422,9 @@ impl Config {
             "orrery-review" => self.recipe_review(recipe.id, &args.arguments, ctx, request_bytes),
             "orrery-inspect" => self.recipe_inspect(recipe.id, &args.arguments, request_bytes),
             "evade-and-fall" => self.recipe_evade_fall(recipe.id, &args.arguments, request_bytes),
+            "station-concept-sheet" => {
+                self.recipe_concept_sheet(recipe.id, &args.arguments, ctx, request_bytes)
+            }
             _ => recipe_error(
                 recipe.id,
                 crate::discovery::UNKNOWN_RECIPE,
@@ -2765,6 +2850,127 @@ impl Config {
         let internal = json!({
             "calls": 1, "samples": 0, "preparations": 0, "worlds_resolved": 0,
             "projections": 0, "encodings": 0, "encoded_bytes": 0,
+            "bytes_attached": 0, "images_encoded": 0,
+        });
+        recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
+    }
+
+    /// `station-concept-sheet` (SAI-181): the installed
+    /// three-by-two axes at one seed, evaluated as one
+    /// shared-budget batch with zero encoded images.
+    /// Domain refusals (invalid limit/thumbnails/framing,
+    /// stale source, excessive product) return typed
+    /// recipe errors; a `no_match` sheet (no candidate fits
+    /// the envelope) is a successful envelope naming the
+    /// failed rule, never an invented winner. Selection,
+    /// reopen and undo stay in the Rust session.
+    fn recipe_concept_sheet(
+        &self,
+        recipe_id: &str,
+        arguments: &Value,
+        ctx: &crate::operation::OperationContext,
+        request_bytes: usize,
+    ) -> ToolOutcome {
+        use crate::concept_sheet::{
+            ConceptRequest, FramingRule, evaluate_concept_sheet, source_revision, station_catalog,
+        };
+        let args: ConceptRecipeArgs = match parse_recipe_args(recipe_id, arguments, request_bytes) {
+            Ok(args) => args,
+            Err(outcome) => return outcome,
+        };
+        if args.images.is_some_and(|images| images != 0) {
+            return recipe_error(
+                recipe_id,
+                "images_not_supported",
+                "this recipe encodes no image; images must be 0",
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            );
+        }
+        let catalog = station_catalog();
+        let current = match source_revision(&catalog) {
+            Ok(revision) => revision,
+            Err(error) => {
+                return recipe_error(
+                    recipe_id,
+                    error.code,
+                    error.message,
+                    RECIPE_NEXT_ACTION,
+                    request_bytes,
+                );
+            }
+        };
+        if let Some(expected) = &args.expected_revision
+            && expected != &current
+        {
+            return recipe_error(
+                recipe_id,
+                crate::concept_sheet::STALE_SOURCE,
+                "the expected revision is not the current station source revision; ask saiakera_discover",
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            );
+        }
+        let mut request = ConceptRequest::installed(args.seed.unwrap_or(0));
+        if let Some(limit) = args.limit {
+            request.display_limit = limit;
+        }
+        if let Some(thumbnails) = args.thumbnails {
+            request.thumbnails = thumbnails;
+        }
+        if let Some(max_size_m) = args.frame_max_size_m {
+            request.framing = FramingRule {
+                id: crate::concept_sheet::FRAMING_RULE_ID.to_string(),
+                max_size_m,
+            };
+        }
+        request.expected_source_revision = Some(current);
+        let mut cache = crate::procedural::resolve::ResolutionCache::new();
+        let report = match evaluate_concept_sheet(
+            &catalog,
+            &request,
+            &crate::geometry::Budget::default(),
+            ctx,
+            &mut cache,
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                let message = match &error.path {
+                    Some(path) => format!("{} ({path})", error.message),
+                    None => error.message.clone(),
+                };
+                return recipe_error(
+                    recipe_id,
+                    error.code,
+                    message,
+                    error.next_action.as_deref().unwrap_or(RECIPE_NEXT_ACTION),
+                    request_bytes,
+                );
+            }
+        };
+        let compact = compact_concept(&report);
+        let compact_bytes = serde_json::to_string(&compact).map_or(usize::MAX, |s| s.len());
+        if compact_bytes > crate::discovery::RECIPE_CONCEPT_COMPACT_MAX_BYTES {
+            return recipe_error(
+                recipe_id,
+                crate::discovery::RESULT_TOO_LARGE,
+                format!(
+                    "the compact concept sheet is {compact_bytes} bytes over the {}-byte cap",
+                    crate::discovery::RECIPE_CONCEPT_COMPACT_MAX_BYTES
+                ),
+                "narrow the display limit and retry; full facts stay behind bounded references",
+                request_bytes,
+            );
+        }
+        let internal = json!({
+            "calls": 1, "samples": 0, "preparations": 0, "worlds_resolved": 0,
+            "projections": 0,
+            "variants": report.counters.charged_variants,
+            "cache_hits": report.counters.cache_hits,
+            "generations": report.counters.generations,
+            "visits": report.counters.visits,
+            "thumbnails_rendered": report.counters.thumbnails_rendered,
+            "encodings": 0, "encoded_bytes": 0,
             "bytes_attached": 0, "images_encoded": 0,
         });
         recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)

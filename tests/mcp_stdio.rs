@@ -589,7 +589,8 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
             "orrery-compare",
             "orrery-review",
             "orrery-inspect",
-            "evade-and-fall"
+            "evade-and-fall",
+            "station-concept-sheet"
         ])
     );
     assert!(
@@ -640,7 +641,8 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
             "orrery-compare",
             "orrery-review",
             "orrery-inspect",
-            "evade-and-fall"
+            "evade-and-fall",
+            "station-concept-sheet"
         ]
     );
 
@@ -1010,6 +1012,75 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
     );
     let (is_error, env) = envelope(&fresh);
     assert!(!is_error, "the describe revision is fresh: {env}");
+
+    // SAI-181: the station concept sheet joins the same
+    // door. Six concepts, three picks, image-free
+    // thumbnails, zero encodings; a tiny envelope is an
+    // honest no_match envelope (failed rule, no winner),
+    // while stale source and excess thumbnails refuse in
+    // the domain channel with typed codes.
+    let sheet = recipe("station-concept-sheet", json!({"seed": 7, "thumbnails": 3}));
+    let (is_error, env) = envelope(&sheet);
+    assert!(!is_error, "concept sheet ok: {env}");
+    assert_eq!(env["recipe_id"], "station-concept-sheet");
+    assert_eq!(env["internal"]["encodings"], 0);
+    assert_eq!(env["internal"]["variants"], 6);
+    let result = &env["result"];
+    let compact_len = serde_json::to_string(result).expect("serializes").len();
+    assert!(
+        compact_len <= 8192,
+        "compact domain JSON {compact_len} bytes over cap"
+    );
+    assert_eq!(result["schema"], "saiakera.concept-sheet.v1");
+    assert_eq!(result["status"], "selected");
+    assert_eq!(result["total_concepts"], 6);
+    assert_eq!(
+        result["candidates"].as_array().expect("candidates").len(),
+        6
+    );
+    assert_eq!(result["picks"].as_array().expect("picks").len(), 3);
+    assert!(
+        result["picks"][0]["reasons"]
+            .as_array()
+            .expect("reasons")
+            .len()
+            <= 3
+    );
+    assert_eq!(result["thumbnails"].as_array().expect("thumbs").len(), 3);
+    assert_eq!(result["thumbnails"][0]["encoded"], false);
+    assert_eq!(result["counters"]["charged_variants"], 6);
+    assert_eq!(result["counters"]["encodings"], 0);
+
+    let no_match = recipe(
+        "station-concept-sheet",
+        json!({"seed": 7, "thumbnails": 3, "frame_max_size_m": [10.0, 2.0, 2.0]}),
+    );
+    let (is_error, env) = envelope(&no_match);
+    assert!(!is_error, "no_match is an envelope, not an error: {env}");
+    assert_eq!(env["result"]["status"], "no_match");
+    assert_eq!(env["result"]["failed_rule"], "fits-frame-envelope");
+    assert_eq!(env["result"]["picks"].as_array().expect("picks").len(), 0);
+    assert_eq!(
+        env["result"]["thumbnails"]
+            .as_array()
+            .expect("thumbs")
+            .len(),
+        0
+    );
+
+    let stale_sheet = recipe(
+        "station-concept-sheet",
+        json!({"expected_revision": "stale-revision"}),
+    );
+    let (is_error, env) = envelope(&stale_sheet);
+    assert!(is_error);
+    assert_eq!(env["error"]["code"], "stale_source");
+    let many_thumbs = recipe("station-concept-sheet", json!({"thumbnails": 4}));
+    let (_, env) = envelope(&many_thumbs);
+    assert_eq!(env["error"]["code"], "invalid_thumbnails");
+    let imaged = recipe("station-concept-sheet", json!({"images": 1}));
+    let (_, env) = envelope(&imaged);
+    assert_eq!(env["error"]["code"], "images_not_supported");
 
     // AC4: no commit or approval through either door.
     let committing = recipe("accept", json!({}));

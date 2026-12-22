@@ -85,6 +85,11 @@
 //!   spatial continuity diagnostics over a timeline, with
 //!   intentional cuts kept distinct from conflicts and
 //!   undeclared state reported `unknown`, never verified.
+//! - [`concept_sheet`] (SAI-181): reproducible station
+//!   concept sheet — three palettes against two roof
+//!   silhouettes over the SAI-151 batch and SAI-170 looks,
+//!   explicit framing rule, at most three picks and
+//!   image-free thumbnails, one reversible selection.
 //! - [`compare`] (SAI-152): intent-aware camera comparison —
 //!   one request over discrete yaw candidates reusing shared
 //!   resolved worlds, director-goal policies judging retained
@@ -206,6 +211,7 @@ pub mod cinematic_composition;
 pub mod cinematic_context;
 pub mod cinematic_project;
 pub mod compare;
+pub mod concept_sheet;
 pub mod creative_proposal;
 pub mod diagnose;
 pub mod discovery;
