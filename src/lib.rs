@@ -62,6 +62,12 @@
 //!   token and cumulative frame budget threaded through the long
 //!   operations; the plain entry points delegate with an unlimited
 //!   context.
+//! - the `sandbox` module (SAI-157, feature `opensandbox`):
+//!   optional OpenSandbox adapter — one pinned, immutable recipe in
+//!   a real disposable session with verified digest, non-root
+//!   guest, read-back network denial, finite limits and confirmed
+//!   cleanup; absent infrastructure reports `NOT_RUN` and offline
+//!   recipes stay available. See `docs/opensandbox-local-setup.md`.
 //! - [`procedural::gallery`] (SAI-167): shared-prototype
 //!   galleries — up to 256 identifiable instances (linear
 //!   bays or radial ticks) over one resident prototype,
@@ -347,6 +353,8 @@ pub mod render;
 pub mod request;
 pub mod review;
 pub mod scene;
+#[cfg(feature = "opensandbox")]
+pub mod sandbox;
 pub mod sound;
 pub mod storyboard;
 pub mod style;

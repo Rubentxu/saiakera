@@ -1,0 +1,20 @@
+   Compiling saiakera v0.1.0 (/var/mnt/DiscoAgentic/Proyectos/10-rust/Saiakera/.worktrees/sai-157)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.61s
+     Running tests/sai157_opensandbox.rs (/var/mnt/DiscoChino2-fast/cargo-targets/debug/deps/sai157_opensandbox-47e6ba2877b2b3b2)
+
+running 6 tests
+test sai157_expiry_cleanup_confirmed ... SAI157_EVIDENCE {"cleanup":"confirmed_via_expiry_404","cold_start_ms":2374,"expiry_observed_after_ms":60106,"phase":"ac4_expiry","session_id":"017a9b98-081b-4031-a2fb-89e4a3814aa2","sessions_after":0,"sessions_before":0,"verdict":"PASS"}
+ok
+test sai157_mutated_digest_never_runs ... SAI157_EVIDENCE {"code":"opensandbox_recipe_mutated","phase":"ac5_mutation","sessions_after":0,"sessions_before":0,"verdict":"PASS"}
+ok
+test sai157_network_denial_and_cancel ... SAI157_EVIDENCE {"cancel_elapsed_ms":256,"cancelled_execution_id":"8c04a0d0483e47e186c9dccc58a69bd0","cleanup":"confirmed","cold_start_ms":2294,"direct_ip":"172.66.147.243","enforcement_mode":"dns+nft","guest_stdout":"PROBE external_https_dns BLOCKED URLError: <urlopen error [Errno -2] Name or service not known> 0.07s\nPROBE direct_ip_tcp BLOCKED TimeoutError: timed out 6.01s\nPROBE metadata_http BLOCKED TimeoutError: timed out 6.01s\ngateway=10.88.0.1\nPROBE internal_host_tcp BLOCKED TimeoutError: timed out 6.01s\nSAI157_NET_DONE\n","internal_listener_hits":0,"internal_port":45027,"phase":"ac2_network_and_cancel","policy_mode":"deny_all","session_id":"b1429701-efc2-4687-8d4a-85085f12fcc1","sessions_after":0,"sessions_before":0,"verdict":"PASS"}
+ok
+test sai157_offline_admission_and_not_run ... SAI157_EVIDENCE {"phase":"not_run","verdict":"CONFIGURED"}
+ok
+test sai157_real_pinned_run_and_cleanup ... SAI157_EVIDENCE {"backend":"docker","cleanup":"confirmed","cold_start_ms":2422,"container_id":"f974369c39e21b3010f12383573d928fc2987d535185da769ae6eba7fcc6d7e5","enforcement_mode":"dns+nft","exec_time_ms":287,"exit_code":0,"guest_stdout":"uid=10001 gid=10001\nhostname=f974369c39e2\n/sys/fs/cgroup/memory.max=536870912\n/sys/fs/cgroup/cpu.max=50000 100000\n/sys/fs/cgroup/pids.max=4096\ndocker_sock=False\nnvidia=False\nsecret_env=\nSAI157_IDENTITY_DONE\n","image_by_digest":"docker.io/library/python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd","phase":"ac1_pinned_run","policy_mode":"deny_all","recipe_digest":"c8ceb085a9431be957edfeec386c4cf3f5e433fe1f25295d236f620cecab956c","run_duration_ms":490,"server_version":"1.3.1","session_id":"9d063bf5-7c4c-4c0a-b52b-1f39428de00a","sessions_after":0,"sessions_before":0,"stdout_digest":"blake3:4fdbde8ef9dca99b5c78246a842be52e1a692ca5365ac48a58ccb3ca7dc00b93:len=207","transport":"http-loopback","verdict":"PASS"}
+ok
+test sai157_storage_quota_outcome_is_clean ... SAI157_EVIDENCE {"code":"opensandbox_server_rejected","message":"POST /v1/sandboxes returned 400: {\"code\":\"SANDBOX::INVALID_PARAMETER\",\"message\":\"The Docker daemon rejected resourceLimits.disk: 500 Server Error for http+docker://localhost/v1.44/containers/create?name=sandbox-bdb0952c-e2b8-4ec4-9fb1-ade2517c623d: Internal Server Error (\\\"container create: creating container storage: creating read-write layer with ID \\\"8dce4a8aa278fc0146b0d695ab424a0d790161c7e7f43d44fc36447317a55273\\\": --storage-opt is supported only for overlay over xfs with 'pquota' mount option\\\"). The node's Docker storage driver must support writable-layer quotas (for example overlay2 on XFS with pquota, devicemapper, or zfs).\"}","note":"node storage driver cannot enforce writable-layer quotas; adapter surfaces, never claims","phase":"ac1_storage","verdict":"REJECTED_BY_NODE"}
+ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 113.49s
+

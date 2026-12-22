@@ -26,6 +26,11 @@ exclude = [
 # sobre serde_json (ya presente), sin crate nuevo; optativa para que el
 # binario por defecto no cambie. Se activa con --features mcp.
 mcp = []
+# SAI-157: optional OpenSandbox adapter (src/sandbox.rs) against the
+# server lifecycle REST API + execd, over a std-only HTTP/1.1 client.
+# No new dependency; off by default so offline builds compile none of
+# it. Absent endpoint degrades to a precise NOT_RUN diagnosis.
+opensandbox = []
 # SAI-081: optional GLB interop (canonical import, deterministic export,
 # asset-pack provenance). Off by default; adds no dependency (the
 # existing `gltf` crate and hand-rolled GLB writing are reused), so
@@ -105,4 +110,4 @@ skrifa = { version = "0.44", optional = true }
 # en la biblioteca cuando se compilan los tests del paquete (los del
 # binario usan los escritores GLB de prueba a través de la frontera de
 # crate); no afecta a builds normales ni al contrato publicado.
-saiakera = { path = ".", features = ["glb-interop", "test-support", "vector-render"] }
+saiakera = { path = ".", features = ["glb-interop", "test-support", "vector-render", "opensandbox"] }
