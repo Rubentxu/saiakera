@@ -837,6 +837,70 @@ lanes PASS, and `g0` FAIL on the fmt prong only (declared
 owner drift). Nothing is published by SAI-102; candidates
 stay local under `dist/`.
 
+## Native composition certification, SAI-176 (local, unpublished)
+
+SAI-176 composes the already-delivered pieces in the
+installed product and certifies the selected native output
+from local artifacts only — no release, upload, registry,
+automatic install or paid operation, and no dependency on
+private home files. The composition suite is
+`tests/sai176_native_composition.rs` (plus the runnable SDK
+consumer `sdk/typescript/examples/sai176-composition.mjs`);
+run it in the release profile so the two encoded-movie
+stages stay bounded:
+
+```bash
+cargo test --release --locked --test sai176_native_composition
+```
+
+What it certifies, per criterion: (AC1/AC6) the editable
+84-frame Orbe rehearsal and the settled 144-frame
+evade-and-fall action encode through the binary and decode
+independently (ffprobe counts/rates plus per-frame RGB
+review at [0, 24, 36, 60, 84, 96, 132, 143] for the action),
+with the explicit `libx264` codec named in each manifest,
+the `wet-night` look identity in the action descriptor,
+the hold/settle interval attribution measured pre-codec,
+and the rehearsal scope ("technical evidence only … not
+director approval") asserted on the artifacts themselves —
+no implicit approval or upload exists on this route.
+(AC2) The hollow dial keeps its opening and stable
+part/anchor identities across edits, repeated sweep
+supports keep their station identities under resampling,
+and the finish subject is re-measured after decoration
+(front rail: fewer visible pixels, named occluders,
+finish-only failure) instead of reusing the undecorated
+verdict. (AC3) Camera-variant and palette changes reuse
+the one resolved track (identical pose digest and world
+transforms), the original take ruling recovers through
+`select --original`, a pending encode job cancels with no
+artifact and retries as the next generation, and unknown
+encoder/finish requests refuse precisely with the
+requested profile unchanged. (AC4) Packaged
+artifacts/hashes, the Puerto regression and the actor
+journey are re-proven by `scripts/package-release.sh` +
+`scripts/verify-clean-consumer.sh` on the same revision
+(the in-suite slice pins deliberate-failure codes and
+feature-exact capability claims only). (AC5) From a clean
+offline consumer, the exact Lur `sai.direct` intent, the
+orrery `film.findBestTakes(2)` compare and the shared-guide
+starter run with identical normalized plan/action digest,
+candidates, constraints, coverage and cost counters across
+two equivalent cold processes (`verify-offline-starter.sh`
+for the starter; `sai176-composition.mjs` twice in fresh
+consumer installs for the Lur intent, reversible edit and
+deliberate miss) — no agent and no sandbox are involved.
+(AC7) The selected encode profile, backend name and
+discovered encoder print as explicit facts; when the Bevy
+route is exercised from the source tree, the spike
+`encode` mode submits through the same job API and
+verifies decoded frame order plus the device receipt
+(RTX 4060 Ti / Vulkan on the measuring host), while a
+removed adapter (forced absence) exits 2 with a precise
+`device_absent` row and the offline CPU route still runs.
+The Bevy companion remains declared, never bundled: the
+clean archive's single binary is unchanged by this task.
+
 ## Platform state (never claim without proof)
 
 | Target | State | Evidence |
