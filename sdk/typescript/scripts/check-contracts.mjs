@@ -90,6 +90,7 @@ const EXPECTED_LIMIT_KEYS = [
   "recipe_parallax_compact_max_bytes",
   "recipe_review_compact_max_bytes",
   "recipe_text_fallback_max_bytes",
+  "recipe_toon_compact_max_bytes",
   "result_too_large_code",
   "stale_context_code",
   "stale_proposal_code",

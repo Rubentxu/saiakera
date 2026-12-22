@@ -983,6 +983,10 @@ pub fn limits_value() -> Value {
             "recipe_lesson_compact_max_bytes",
             json!(RECIPE_LESSON_COMPACT_MAX_BYTES),
         ),
+        (
+            "recipe_toon_compact_max_bytes",
+            json!(RECIPE_TOON_COMPACT_MAX_BYTES),
+        ),
         ("recipe_detail_max_bytes", json!(RECIPE_DETAIL_MAX_BYTES)),
         (
             "recipe_text_fallback_max_bytes",
@@ -1311,6 +1315,15 @@ pub const RECIPE_PARALLAX_COMPACT_MAX_BYTES: usize = 8192;
 /// rows; the full report, the video encode and the cue
 /// manifest export stay on the local CLI/library surface.
 pub const RECIPE_LESSON_COMPACT_MAX_BYTES: usize = 8192;
+/// Maximum bytes of the compact domain JSON of one
+/// cartoon-ink toon evaluation (SAI-193): the style
+/// delta, capability requirements, effective settings
+/// and fingerprint, pass plan and device-run account of
+/// the portable pass over the canonical gradient
+/// fixture, plus one still reference by digest;
+/// measuring a real frame and any device run stay on
+/// the library/adapter surface.
+pub const RECIPE_TOON_COMPACT_MAX_BYTES: usize = 8192;
 /// Maximum bytes of one resolved recipe detail (SAI-156
 /// AC3/AC5): a detail fetch returns retained facts only,
 /// bounded before it travels.
@@ -3372,6 +3385,90 @@ pub const RECIPES: &[RecipeSpec] = &[
         ],
         example: "saiakera_run_recipe {\"recipe_id\": \"k8s-service-lesson\", \"arguments\": {\"brief\": {\"client_label\": \"client\", \"service_label\": \"Service\", \"pods\": [{\"label\": \"pod-1\", \"eligible\": true}, {\"label\": \"pod-2\", \"eligible\": true}, {\"label\": \"pod-3\", \"eligible\": true}], \"chosen_pod\": 1, \"code_lines\": [\"kind: Service\"], \"highlight_line\": 0, \"width_px\": 640, \"height_px\": 360}}}",
     },
+    // SAI-193: the cartoon-ink toon look (SAI-186) joins
+    // the same registry. The canonical id is the toon
+    // core's own (`toon-ink`, RECIPE_ID in `crate::toon`,
+    // the id its recipe result carries) and `cartoon-ink`
+    // is its published alias (the one named look and the
+    // descriptor id). Bounded typed settings as data
+    // evaluate through the same `evaluate_toon_recipe`
+    // the library publishes, over the canonical gradient
+    // fixture at the reference size; no image byte and
+    // no user shader text travels, and measuring a real
+    // frame or running the GPU adapter stays on the
+    // library/adapter surface only.
+    RecipeSpec {
+        id: "toon-ink",
+        aliases: &["cartoon-ink", "cartoon_ink", "toon_ink"],
+        summary: "Cartoon-ink toon look from typed settings: three ordered light bands and ink contours over the canonical gradient fixture at the 576x324 reference size, style delta and capability requirements with zero new simulation steps and zero encoded images; user shader text refuses typed, measured-frame and GPU runs are library/adapter surfaces only",
+        keywords: &[
+            "toon",
+            "cartoon",
+            "ink",
+            "bands",
+            "silhouette",
+            "outline",
+            "cel",
+            "shading",
+            "contour",
+        ],
+        operation: "toon-ink",
+        descriptor: "cartoon-ink",
+        inputs: &[
+            input(
+                "settings",
+                "object",
+                None,
+                false,
+                Some(
+                    "typed ToonSettings wire as data, never program text: {look_id (cartoon-ink), ink_width_ref_px 0..=8, ink_srgb[3], palette_srgb[3][3] strictly luminance-ordered, band_thresholds[2] 0<=t1<t2<=1, light_dir[3] finite non-zero, crease_seams_enabled, part_seams_enabled, crease_cos_threshold -1..=1}; default the cartoon-ink settings; unknown fields refuse invalid_arguments",
+                ),
+            ),
+            input(
+                "capabilities",
+                "array<string>",
+                None,
+                false,
+                Some(
+                    "requested passes among ink | bands | seams (ink_silhouette and toon_bands/toon_seams spellings admitted); halftone or shader names refuse unsupported_toon_setting",
+                ),
+            ),
+            input(
+                "images",
+                "integer",
+                None,
+                false,
+                Some("must be 0; this recipe encodes no image"),
+            ),
+            input(
+                "expected_revision",
+                "string",
+                None,
+                false,
+                Some("must equal the describe revision or the call is refused stale_revision"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.recipe-result.v1 wrapping the compact saiakera.toon.v1 (style delta ink_px/band_counts/subject_px/changed_px/palette_ordered/passes/buffers, capability_requirements, effective settings with fingerprint, pass plan, device_run not_run account, one gradient-fixture still reference by digest and zero simulation-step delta; no encoded image attached over this transport)",
+        ],
+        effects: "read-only; pure typed evaluation over the canonical gradient fixture at the reference size, encodes nothing, writes nothing, advances no solver; measuring real frames and device runs stay on the library/adapter surface only",
+        errors: &[
+            "unknown_recipe",
+            "program_text_not_allowed",
+            "result_too_large",
+            "invalid_arguments",
+            "images_not_supported",
+            "stale_revision",
+            "unknown_toon_look",
+            "unsupported_toon_setting",
+            "invalid_ink_width",
+            "invalid_band_thresholds",
+            "palette_not_ordered",
+            "invalid_light_dir",
+            "invalid_crease_threshold",
+        ],
+        example: "saiakera_run_recipe {\"recipe_id\": \"toon-ink\", \"arguments\": {\"capabilities\": [\"ink\", \"bands\"]}}",
+    },
 ];
 
 /// Resolve a canonical recipe id or alias to one recipe.
@@ -3414,6 +3511,9 @@ fn recipe_scope(recipe: &RecipeSpec) -> &'static str {
         }
         "k8s-service-lesson" => {
             "installed k8s-service-lesson descriptor (typed lesson brief as data: diagram labels, three eligible Pods, traced Pod, inert excerpt, canvas and node offsets)"
+        }
+        "cartoon-ink" => {
+            "installed cartoon-ink descriptor (bounded typed toon settings as data: three ordered bands, ink width at the reference size, seam switches; evaluated over the canonical gradient fixture)"
         }
         _ => "installed orrery plan (intent or plan wire as data)",
     }
@@ -4718,7 +4818,8 @@ mod tests {
                 "parallax-landscape",
                 "orrery-comic-pages",
                 "finish-visibility",
-                "k8s-service-lesson"
+                "k8s-service-lesson",
+                "toon-ink"
             ]
         );
         assert_eq!(
@@ -4790,6 +4891,10 @@ mod tests {
         assert_eq!(
             limits["recipe_lesson_compact_max_bytes"],
             RECIPE_LESSON_COMPACT_MAX_BYTES
+        );
+        assert_eq!(
+            limits["recipe_toon_compact_max_bytes"],
+            RECIPE_TOON_COMPACT_MAX_BYTES
         );
         assert_eq!(limits["unknown_recipe_code"], UNKNOWN_RECIPE);
         let capabilities = capabilities_value();

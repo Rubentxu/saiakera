@@ -1176,6 +1176,30 @@ struct LessonRecipeArgs {
     expected_revision: Option<String>,
 }
 
+/// Typed arguments of `toon-ink` (SAI-193): bounded
+/// toon settings and capability names as data, never
+/// program text and never image bytes. Omitted
+/// settings read the installed `cartoon-ink` look; the
+/// settings wire itself refuses unknown fields (user
+/// shader text) at parse time.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToonRecipeArgs {
+    /// Typed ToonSettings wire; default: cartoon-ink.
+    #[serde(default)]
+    settings: Option<crate::toon::ToonSettings>,
+    /// Requested passes by name; halftone and shader
+    /// names refuse typed in the toon core.
+    #[serde(default)]
+    capabilities: Vec<String>,
+    /// Must be 0; this recipe encodes no image.
+    #[serde(default)]
+    images: Option<i64>,
+    /// Must equal the current describe revision.
+    #[serde(default)]
+    expected_revision: Option<String>,
+}
+
 /// Typed arguments of `orrery-inspect` (SAI-156): one
 /// opaque reference minted by a compare pick or a review
 /// still in this session.
@@ -2118,6 +2142,43 @@ fn compact_lesson(report: &crate::lesson::LessonReport) -> Value {
     })
 }
 
+/// Compact cartoon-ink projection (SAI-193): the
+/// style delta, capability requirements, effective
+/// settings and fingerprint, pass plan and device-run
+/// account of the portable evaluation, plus the one
+/// fixture still reference by digest, under the
+/// published 8 KiB domain cap. No pixel and no shader
+/// text travels.
+fn compact_toon(
+    result: &crate::toon::ToonRecipeResult,
+    still: &crate::toon::ToonStillReference,
+) -> Value {
+    json!({
+        "schema": crate::toon::SCHEMA,
+        "recipe": crate::toon::RECIPE_ID,
+        "look_id": result.look_id,
+        "revision": crate::discovery::BUILD_REVISION,
+        "descriptor_version": crate::toon::TOON_SEMANTICS_VERSION,
+        "settings_fingerprint": result.settings_fingerprint,
+        "settings": result.settings,
+        "style_delta": result.style_delta,
+        "capability_requirements": result.capability_requirements,
+        "plan": result.plan,
+        "device_run": result.device_run,
+        "fixture": {
+            "kind": "gradient-fixture",
+            "width_px": crate::toon::REFERENCE_WIDTH,
+            "height_px": crate::toon::REFERENCE_HEIGHT,
+        },
+        "still_references": [serde_json::to_value(still).unwrap_or(Value::Null)],
+        "simulation_steps": {
+            "before": result.simulation_steps_before,
+            "after": result.simulation_steps_after,
+            "delta": result.simulation_steps_delta,
+        },
+    })
+}
+
 /// Parses a tool's arguments rejecting foreign fields, so an invented key does not become a different operation.
 fn args_of<T: serde::de::DeserializeOwned>(arguments: &Value) -> Result<T, DomainError> {
     serde_json::from_value(arguments.clone()).map_err(|e| {
@@ -2811,6 +2872,7 @@ impl Config {
             "k8s-service-lesson" => {
                 self.recipe_k8s_lesson(recipe.id, &args.arguments, request_bytes)
             }
+            "toon-ink" => self.recipe_toon_ink(recipe.id, &args.arguments, request_bytes),
             "orrery-animatic" => {
                 self.recipe_animatic(recipe.id, &args.arguments, ctx, request_bytes)
             }
@@ -4216,6 +4278,122 @@ impl Config {
         }
         let internal = json!({
             "calls": 1, "samples": report.counters.frames_sampled, "preparations": 0,
+            "worlds_resolved": 0, "projections": 0, "variants": 0, "cache_hits": 0,
+            "generations": 0, "visits": 0, "thumbnails_rendered": 0, "encodings": 0,
+            "encoded_bytes": 0, "bytes_attached": 0, "images_encoded": 0,
+        });
+        recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
+    }
+
+    /// `toon-ink` (SAI-193): the installed cartoon-ink
+    /// evaluation over the canonical gradient fixture at
+    /// the reference size, through the same
+    /// [`crate::toon::evaluate_toon_recipe`] the library
+    /// publishes — so the style delta, capability
+    /// requirements and settings fingerprint are the
+    /// Rust API's own. No image byte and no user shader
+    /// text travels: settings are bounded typed data, a
+    /// nonzero `images` refuses as `images_not_supported`
+    /// before measuring, and unavailable capability names
+    /// (halftone, shader) refuse with the toon core's
+    /// typed code. Measuring a real frame and any device
+    /// run stay on the library/adapter surface; this
+    /// read-only transport never claims them.
+    fn recipe_toon_ink(
+        &self,
+        recipe_id: &str,
+        arguments: &Value,
+        request_bytes: usize,
+    ) -> ToolOutcome {
+        let args: ToonRecipeArgs = match parse_recipe_args(recipe_id, arguments, request_bytes) {
+            Ok(args) => args,
+            Err(outcome) => return outcome,
+        };
+        if args.images.is_some_and(|images| images != 0) {
+            return recipe_error(
+                recipe_id,
+                "images_not_supported",
+                "this recipe encodes no image; images must be 0",
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            );
+        }
+        if let Some(expected) = &args.expected_revision
+            && expected != crate::discovery::BUILD_REVISION
+        {
+            return recipe_error(
+                recipe_id,
+                STALE_REVISION,
+                "the expected revision is not the current describe revision; ask saiakera_discover",
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            );
+        }
+        let settings = args
+            .settings
+            .unwrap_or_else(crate::toon::cartoon_ink_settings);
+        if let Err(error) = crate::toon::named_toon_settings(&settings.look_id) {
+            let message = match &error.path {
+                Some(path) => format!("{} ({path})", error.message),
+                None => error.message.clone(),
+            };
+            return recipe_error(
+                recipe_id,
+                error.code,
+                message,
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            );
+        }
+        let capabilities: Vec<&str> = args.capabilities.iter().map(String::as_str).collect();
+        let fixture = crate::toon::gradient_fixture(
+            crate::toon::REFERENCE_WIDTH,
+            crate::toon::REFERENCE_HEIGHT,
+        );
+        let (result, frame) = match crate::toon::evaluate_toon_recipe(
+            &fixture,
+            &settings,
+            &capabilities,
+            Vec::new(),
+            0,
+        ) {
+            Ok(pair) => pair,
+            Err(error) => {
+                let message = match &error.path {
+                    Some(path) => format!("{} ({path})", error.message),
+                    None => error.message.clone(),
+                };
+                return recipe_error(
+                    recipe_id,
+                    error.code,
+                    message,
+                    RECIPE_NEXT_ACTION,
+                    request_bytes,
+                );
+            }
+        };
+        let still = crate::toon::ToonStillReference {
+            label: "gradient-fixture".to_string(),
+            pose_digest: None,
+            frame_digest: frame.frame_digest(),
+            representation: crate::toon::RECIPE_ID.to_string(),
+        };
+        let compact = compact_toon(&result, &still);
+        let compact_bytes = serde_json::to_string(&compact).map_or(usize::MAX, |s| s.len());
+        if compact_bytes > crate::discovery::RECIPE_TOON_COMPACT_MAX_BYTES {
+            return recipe_error(
+                recipe_id,
+                crate::discovery::RESULT_TOO_LARGE,
+                format!(
+                    "the compact cartoon-ink evaluation is {compact_bytes} bytes over the {}-byte cap",
+                    crate::discovery::RECIPE_TOON_COMPACT_MAX_BYTES
+                ),
+                "settings are bounded by the toon core; report the overflow instead of truncating the delta",
+                request_bytes,
+            );
+        }
+        let internal = json!({
+            "calls": 1, "samples": 1, "preparations": 0,
             "worlds_resolved": 0, "projections": 0, "variants": 0, "cache_hits": 0,
             "generations": 0, "visits": 0, "thumbnails_rendered": 0, "encodings": 0,
             "encoded_bytes": 0, "bytes_attached": 0, "images_encoded": 0,
@@ -6086,6 +6264,173 @@ mod tests {
             .expect("images refusal is a result");
         assert!(images.is_error);
         assert_eq!(images.structured["error"]["code"], "images_not_supported");
+    }
+
+    /// SAI-193: the cartoon-ink recipe evaluates the
+    /// bounded typed settings over the canonical
+    /// gradient fixture through the same
+    /// `evaluate_toon_recipe` the library publishes — the
+    /// envelope style delta is that oracle's, verbatim —
+    /// and refuses typed (unknown recipe/look, shader or
+    /// halftone capability, shader-text field, unbounded
+    /// settings, images, stale revision) with no image
+    /// attached.
+    #[test]
+    fn receta_toon_ink_delta_y_rechazos() {
+        let config = test_config(temp_store("recipe-toon"));
+        let ctx = OperationContext::with_default_budget();
+        let call = |arguments: Value| {
+            config
+                .run_recipe(&arguments, &ctx)
+                .expect("toon door answers as a result")
+        };
+        let fixture = crate::toon::gradient_fixture(
+            crate::toon::REFERENCE_WIDTH,
+            crate::toon::REFERENCE_HEIGHT,
+        );
+        let (oracle, oracle_frame) = crate::toon::evaluate_toon_recipe(
+            &fixture,
+            &crate::toon::cartoon_ink_settings(),
+            &["ink", "bands"],
+            Vec::new(),
+            0,
+        )
+        .expect("oracle evaluation");
+        let ok = call(json!({
+            "recipe_id": "toon-ink",
+            "arguments": {"capabilities": ["ink", "bands"]},
+        }));
+        assert!(!ok.is_error, "{}", ok.structured);
+        assert!(ok.image.is_none(), "no image travels on the transport");
+        assert_eq!(ok.structured["ok"], true);
+        assert_eq!(ok.structured["recipe_id"], "toon-ink");
+        let result = &ok.structured["result"];
+        assert_eq!(result["schema"], crate::toon::SCHEMA);
+        assert_eq!(result["recipe"], crate::toon::RECIPE_ID);
+        assert_eq!(result["look_id"], crate::toon::CARTOON_INK);
+        assert_eq!(
+            result["style_delta"],
+            serde_json::to_value(&oracle.style_delta).expect("delta serializes"),
+            "the envelope delta is evaluate_toon_recipe's own"
+        );
+        assert_eq!(
+            result["capability_requirements"],
+            serde_json::to_value(&oracle.capability_requirements).expect("capabilities serialize")
+        );
+        assert_eq!(result["settings_fingerprint"], oracle.settings_fingerprint);
+        assert_eq!(result["simulation_steps"]["delta"], 0);
+        assert_eq!(result["device_run"]["user_shader_text"], false);
+        assert_eq!(result["device_run"]["status"], "not_run");
+        assert_eq!(
+            result["still_references"][0]["frame_digest"],
+            oracle_frame.frame_digest()
+        );
+        assert_eq!(
+            result["still_references"][0]["representation"],
+            crate::toon::RECIPE_ID
+        );
+        assert_eq!(ok.structured["internal"]["encodings"], 0);
+        assert_eq!(ok.structured["internal"]["images_encoded"], 0);
+        assert!(
+            !serde_json::to_string(&ok.structured)
+                .expect("envelope serializes")
+                .contains("data:image"),
+            "no image bytes in the envelope"
+        );
+
+        // The cartoon-ink alias resolves to the same door
+        // with the descriptor defaults.
+        let aliased = call(json!({"recipe_id": "cartoon-ink", "arguments": {}}));
+        assert!(!aliased.is_error, "{}", aliased.structured);
+        assert_eq!(aliased.structured["recipe_id"], "toon-ink");
+        assert_eq!(
+            aliased.structured["result"]["settings_fingerprint"],
+            oracle.settings_fingerprint
+        );
+
+        // Typed settings edits rotate the fingerprint and
+        // the measured delta, still with zero new steps.
+        let mut edited = crate::toon::cartoon_ink_settings();
+        edited.ink_width_ref_px = 5;
+        let edited_value = serde_json::to_value(&edited).expect("settings serialize");
+        let edited_call = call(json!({
+            "recipe_id": "toon-ink",
+            "arguments": {"settings": edited_value, "capabilities": ["ink", "bands"]},
+        }));
+        assert!(!edited_call.is_error, "{}", edited_call.structured);
+        let edited_result = &edited_call.structured["result"];
+        assert_ne!(
+            edited_result["settings_fingerprint"], oracle.settings_fingerprint,
+            "a wider ink rotates the settings fingerprint"
+        );
+        assert!(
+            edited_result["style_delta"]["ink_px"]
+                .as_u64()
+                .expect("ink_px")
+                > result["style_delta"]["ink_px"].as_u64().expect("ink_px"),
+            "a wider declared ink paints more ink pixels: {}",
+            edited_result["style_delta"]
+        );
+        assert_eq!(edited_result["simulation_steps"]["delta"], 0);
+
+        let denied = |arguments: Value| {
+            let outcome = call(arguments);
+            assert!(outcome.is_error, "{}", outcome.structured);
+            outcome.structured["error"]["code"].clone()
+        };
+        assert_eq!(
+            denied(json!({"recipe_id": "toon-bogus", "arguments": {}})),
+            crate::discovery::UNKNOWN_RECIPE
+        );
+        let mut foreign_look = crate::toon::cartoon_ink_settings();
+        foreign_look.look_id = "halftone-pop".to_string();
+        assert_eq!(
+            denied(json!({
+                "recipe_id": "toon-ink",
+                "arguments": {"settings": serde_json::to_value(foreign_look).expect("settings")},
+            })),
+            crate::toon::UNKNOWN_TOON_LOOK
+        );
+        assert_eq!(
+            denied(json!({
+                "recipe_id": "toon-ink",
+                "arguments": {"capabilities": ["halftone"]},
+            })),
+            crate::toon::UNSUPPORTED_SETTING
+        );
+        let mut shader_settings =
+            serde_json::to_value(crate::toon::cartoon_ink_settings()).expect("settings");
+        shader_settings["shader_text"] = json!("void main() {}");
+        assert_eq!(
+            denied(json!({
+                "recipe_id": "toon-ink",
+                "arguments": {"settings": shader_settings},
+            })),
+            INVALID_ARGUMENTS
+        );
+        let mut unbounded = crate::toon::cartoon_ink_settings();
+        unbounded.ink_width_ref_px = 99;
+        assert_eq!(
+            denied(json!({
+                "recipe_id": "toon-ink",
+                "arguments": {"settings": serde_json::to_value(unbounded).expect("settings")},
+            })),
+            crate::toon::INVALID_INK_WIDTH
+        );
+        assert_eq!(
+            denied(json!({
+                "recipe_id": "toon-ink",
+                "arguments": {"images": 1},
+            })),
+            "images_not_supported"
+        );
+        assert_eq!(
+            denied(json!({
+                "recipe_id": "toon-ink",
+                "arguments": {"expected_revision": "stale"},
+            })),
+            STALE_REVISION
+        );
     }
 
     /// SAI-156 AC3/AC5: an inspect before any recipe ran is
