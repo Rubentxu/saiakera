@@ -590,7 +590,8 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
             "orrery-review",
             "orrery-inspect",
             "evade-and-fall",
-            "station-concept-sheet"
+            "station-concept-sheet",
+            "pose-2d-character"
         ])
     );
     assert!(
@@ -642,7 +643,8 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
             "orrery-review",
             "orrery-inspect",
             "evade-and-fall",
-            "station-concept-sheet"
+            "station-concept-sheet",
+            "pose-2d-character"
         ]
     );
 
@@ -1079,6 +1081,66 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
     let (_, env) = envelope(&many_thumbs);
     assert_eq!(env["error"]["code"], "invalid_thumbnails");
     let imaged = recipe("station-concept-sheet", json!({"images": 1}));
+    let (_, env) = envelope(&imaged);
+    assert_eq!(env["error"]["code"], "images_not_supported");
+
+    // SAI-183: the 2D character pose joins the same door.
+    // One whole-character call poses the evasive beat and
+    // swaps the expression as data; the projected
+    // semantic hand anchors travel compact with zero
+    // encodings and do not move when the face changes.
+    // Per-joint arguments, unknown beats and nonzero
+    // images refuse in the domain channel.
+    let posed = recipe(
+        "pose-2d-character",
+        json!({"beat": "evasive", "expression_id": "smile"}),
+    );
+    let (is_error, env) = envelope(&posed);
+    assert!(!is_error, "pose ok: {env}");
+    assert_eq!(env["recipe_id"], "pose-2d-character");
+    assert_eq!(env["internal"]["encodings"], 0);
+    assert_eq!(env["internal"]["images_encoded"], 0);
+    let result = &env["result"];
+    let compact_len = serde_json::to_string(result).expect("serializes").len();
+    assert!(
+        compact_len <= 8192,
+        "compact domain JSON {compact_len} bytes over cap"
+    );
+    assert_eq!(result["schema"], "saiakera.character2d.v1");
+    assert_eq!(result["actor_id"], "Mira");
+    assert_eq!(result["beat"], "evasive");
+    assert_eq!(result["expression"], "smile");
+    assert_eq!(result["contact"], "not_inferred_3d");
+    assert_eq!(result["counters"]["encodings"], 0);
+    assert_eq!(result["counters"]["parts"], 17);
+    let anchors = result["hand_anchors"].clone();
+    let anchor_rows = anchors.as_array().expect("anchors travel");
+    assert_eq!(anchor_rows.len(), 2);
+    assert_eq!(anchor_rows[0]["anchor_id"], "leftHand");
+    assert_eq!(anchor_rows[0]["part_id"], "hand-l");
+    assert_eq!(anchor_rows[1]["anchor_id"], "rightHand");
+    assert_eq!(anchor_rows[1]["part_id"], "hand-r");
+
+    let swapped = recipe(
+        "pose-2d-character",
+        json!({"beat": "evasive", "expression_id": "neutral"}),
+    );
+    let (is_error, env) = envelope(&swapped);
+    assert!(!is_error, "swap ok: {env}");
+    assert_eq!(env["result"]["hand_anchors"], anchors);
+    assert_eq!(env["result"]["parts"], result["parts"]);
+
+    let jointed = recipe(
+        "pose-2d-character",
+        json!({"joint": "elbow-l", "angle_deg": 40}),
+    );
+    let (is_error, env) = envelope(&jointed);
+    assert!(is_error);
+    assert_eq!(env["error"]["code"], "invalid_arguments");
+    let bad_beat = recipe("pose-2d-character", json!({"beat": "somersault"}));
+    let (_, env) = envelope(&bad_beat);
+    assert_eq!(env["error"]["code"], "unknown_beat");
+    let imaged = recipe("pose-2d-character", json!({"images": 1}));
     let (_, env) = envelope(&imaged);
     assert_eq!(env["error"]["code"], "images_not_supported");
 

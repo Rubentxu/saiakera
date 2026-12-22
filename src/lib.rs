@@ -203,6 +203,15 @@
 //!   bounded readback slots, padded-row stripping and
 //!   in-order reassembly, with the device session itself in
 //!   the optional Bevy adapter (`spike/`).
+//! - [`character2d`] (SAI-183): reusable 2D character
+//!   pose — one original layered biped with local pivots,
+//!   bounded beat tracks (neutral/anticipated/evasive),
+//!   SAI-169 semantic hand anchors (`leftHand`/`rightHand`)
+//!   stable by identity across shots and scales, and
+//!   expression data swapped into the eye/mouth slots
+//!   without touching limb keys; per-part failures with
+//!   exactly one corrected-still request, session undo,
+//!   and a hand-off to the SAI-179 vector pipeline.
 //! - [`vector`] (SAI-179): typed vector title cards — clipped
 //!   Bézier paths with gradient fill and stroke, ellipses and
 //!   tracked captions over the shared film clock, planned
@@ -214,6 +223,7 @@ pub mod academy;
 pub mod authorization;
 pub mod budget;
 pub(crate) mod calendar;
+pub mod character2d;
 pub mod cinematic_catalog;
 pub mod cinematic_composition;
 pub mod cinematic_context;

@@ -444,10 +444,15 @@ assert_file() { # gate descripcion ruta
 # buffers (no device, no encoder process); the live Bevy session
 # evidence is the spike `encode` mode, reported separately and
 # never claimed by this subset.
+# SAI-183 adds character2d::: the 2D character pose unit tests are
+# pure planar forward kinematics and validation over typed data
+# (no raster, no device); the vector-pipeline render smoke runs in
+# the release integration suite (tests/sai183_character2d.rs via
+# g1/g2) and the headless lane vector stays on vector::.
 G0_PURE_FILTERS=(scene:: film:: style:: sound:: render:: processing:: takes:: \
     motion::rig:: motion::ik:: motion::clip:: motion::contact:: \
     motion::bake:: motion::transition:: procedural:: geometry:: \
-    modules::transforms:: modules::meshview:: finish:: \
+    modules::transforms:: modules::meshview:: finish:: character2d:: \
     headless_encode::)
 
 # SAI-118 direct-contract subset (lane direct, release --lib): the unit

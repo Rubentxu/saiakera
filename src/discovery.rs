@@ -896,6 +896,10 @@ pub fn limits_value() -> Value {
             "recipe_concept_compact_max_bytes",
             json!(RECIPE_CONCEPT_COMPACT_MAX_BYTES),
         ),
+        (
+            "recipe_character2d_compact_max_bytes",
+            json!(RECIPE_CHARACTER2D_COMPACT_MAX_BYTES),
+        ),
         ("recipe_detail_max_bytes", json!(RECIPE_DETAIL_MAX_BYTES)),
         (
             "recipe_text_fallback_max_bytes",
@@ -1182,6 +1186,13 @@ pub const RECIPE_EVADE_COMPACT_MAX_BYTES: usize = 2048;
 /// two fingerprints and one bounded reference each need more
 /// than the review cap, so the published cap is 8 KiB.
 pub const RECIPE_CONCEPT_COMPACT_MAX_BYTES: usize = 8192;
+/// Maximum bytes of the compact domain JSON of one 2D
+/// character pose (SAI-183): lean per-part rows (pivot,
+/// angle, draw order), projected hand anchors, beat and
+/// expression resolution and counters; geometry stays in
+/// the typed recipe and no image travels. Seventeen part
+/// rows at two coordinates each need the 8 KiB cap.
+pub const RECIPE_CHARACTER2D_COMPACT_MAX_BYTES: usize = 8192;
 /// Maximum bytes of one resolved recipe detail (SAI-156
 /// AC3/AC5): a detail fetch returns retained facts only,
 /// bounded before it travels.
@@ -2498,6 +2509,108 @@ pub const RECIPES: &[RecipeSpec] = &[
         ],
         example: "saiakera_run_recipe {\"recipe_id\": \"station-concept-sheet\", \"arguments\": {\"seed\": 7, \"thumbnails\": 3}}",
     },
+    // SAI-183: the reusable 2D character joins the same
+    // registry. The id is the descriptor's own
+    // (`pose-2d-character`, RECIPE_ID in
+    // `crate::character2d`); one whole-character call
+    // poses a beat and optionally swaps the expression
+    // as data, with semantic hand anchors projected and
+    // zero encoded images. There is no per-joint field.
+    RecipeSpec {
+        id: "pose-2d-character",
+        aliases: &["character2d", "pose-character"],
+        summary: "Reusable 2D character pose: one layered biped with local pivots, bounded beats (neutral, anticipated, evasive), semantic hand anchors and replaceable expressions as data, zero encoded images",
+        keywords: &[
+            "character",
+            "pose",
+            "2d",
+            "expression",
+            "hand",
+            "anchor",
+            "biped",
+            "cutout",
+            "limb",
+            "joint",
+            "mouth",
+            "eye",
+        ],
+        operation: "pose-character",
+        descriptor: "character2d",
+        inputs: &[
+            input(
+                "beat",
+                "string",
+                None,
+                false,
+                Some("beat name (neutral, anticipated, evasive); default neutral at its key frame"),
+            ),
+            input(
+                "expression_id",
+                "string",
+                None,
+                false,
+                Some(
+                    "expression id selected for the whole pose (neutral, smile, surprised); default the beat expression",
+                ),
+            ),
+            input(
+                "frame",
+                "integer",
+                None,
+                false,
+                Some(
+                    "clock frame to sample INSTEAD of the beat key; beats interpolate between keys",
+                ),
+            ),
+            input(
+                "scale",
+                "number",
+                None,
+                false,
+                Some(
+                    "uniform actor shot scale, positive; default 1; actor and anchor ids do not change with scale",
+                ),
+            ),
+            input(
+                "images",
+                "integer",
+                None,
+                false,
+                Some("must be 0; this recipe encodes no image"),
+            ),
+            input(
+                "expected_revision",
+                "string",
+                None,
+                false,
+                Some(
+                    "must equal the character2d descriptor revision or the call is refused stale_revision",
+                ),
+            ),
+        ],
+        outputs: &[
+            "saiakera.recipe-result.v1 wrapping the compact saiakera.character2d.v1 (actor, resolved beat and expression, per-part pivots and angles in draw order, projected leftHand/rightHand anchors, contact not_inferred_3d, counters with zero encodings)",
+        ],
+        effects: "read-only; pure planar forward kinematics over the installed character, encodes nothing, writes nothing; one whole-character call per pose (no per-joint arguments), per-part failures stay in the Rust result",
+        errors: &[
+            "unknown_recipe",
+            "program_text_not_allowed",
+            "result_too_large",
+            "invalid_arguments",
+            "images_not_supported",
+            "stale_revision",
+            "invalid_character_recipe",
+            "cyclic_parent",
+            "unmapped_joint",
+            "angle_out_of_range",
+            "unsupported_viewpoint",
+            "unknown_part",
+            "unknown_expression",
+            "unknown_beat",
+            "frame_out_of_range",
+        ],
+        example: "saiakera_run_recipe {\"recipe_id\": \"pose-2d-character\", \"arguments\": {\"beat\": \"evasive\", \"expression_id\": \"smile\"}}",
+    },
 ];
 
 /// Resolve a canonical recipe id or alias to one recipe.
@@ -2525,6 +2638,9 @@ fn recipe_scope(recipe: &RecipeSpec) -> &'static str {
         }
         "station" => {
             "installed station concept-sheet descriptor (three palettes against two roof silhouettes as typed arguments)"
+        }
+        "character2d" => {
+            "installed character2d descriptor (layered biped pose, semantic hand anchors and expressions as typed arguments)"
         }
         _ => "installed orrery plan (intent or plan wire as data)",
     }
@@ -3822,7 +3938,8 @@ mod tests {
                 "orrery-review",
                 "orrery-inspect",
                 "evade-and-fall",
-                "station-concept-sheet"
+                "station-concept-sheet",
+                "pose-2d-character"
             ]
         );
         assert_eq!(
@@ -4013,6 +4130,70 @@ mod tests {
         assert_eq!(
             limits_value()["recipe_concept_compact_max_bytes"],
             RECIPE_CONCEPT_COMPACT_MAX_BYTES
+        );
+    }
+
+    /// SAI-183 (discovery side): the character2d
+    /// descriptor id resolves through topic and targeted
+    /// describe with its own scope, the station and
+    /// orrery scopes keep their wording, no per-joint
+    /// input is published, and the published character
+    /// compact cap is the enforced constant.
+    #[test]
+    fn character2d_recipe_binds_topic_describe_and_scope() {
+        let recipe = lookup_recipe("pose-2d-character").expect("descriptor id resolves");
+        assert_eq!(recipe.id, crate::character2d::RECIPE_ID);
+        assert_eq!(recipe.descriptor, "character2d");
+        assert_eq!(
+            lookup_recipe("character2d").expect("alias resolves").id,
+            "pose-2d-character"
+        );
+        assert_eq!(
+            recipe_for_operation("pose-character")
+                .expect("pose door")
+                .id,
+            "pose-2d-character"
+        );
+        assert!(
+            recipe
+                .inputs
+                .iter()
+                .all(|input| !input.name.to_lowercase().contains("joint")),
+            "no per-joint input is published: {:?}",
+            recipe.inputs.iter().map(|i| i.name).collect::<Vec<_>>()
+        );
+
+        let grant = DiscoveryGrant::cli();
+        let topic = topic_value("2d character pose expression hand anchor", &grant);
+        let text = serde_json::to_string(&topic).expect("topic serializes");
+        assert!(text.len() <= TOPIC_MAX_BYTES, "{} bytes > cap", text.len());
+        let results = topic["results"].as_array().expect("results");
+        assert!(
+            results.iter().any(|entry| entry["name"] == "pose-2d-character"
+                && entry["kind"] == "recipe"
+                && entry["descriptor"] == "character2d"
+                && entry["scope"]
+                    == "installed character2d descriptor (layered biped pose, semantic hand anchors and expressions as typed arguments)"),
+            "topic names the character door with its own scope: {results:?}"
+        );
+
+        let described = describe_operation("pose-2d-character", &grant)
+            .expect("recipe describes through the operation door");
+        assert_eq!(described["kind"], "recipe");
+        assert_eq!(described["recipe_id"], "pose-2d-character");
+        assert_eq!(described["operation"], "pose-character");
+        assert_eq!(described["descriptor"], "character2d");
+        assert!(
+            described["errors"]
+                .as_array()
+                .expect("errors")
+                .iter()
+                .any(|code| code == "unsupported_viewpoint"),
+            "descriptor errors are published: {described:?}"
+        );
+        assert_eq!(
+            limits_value()["recipe_character2d_compact_max_bytes"],
+            RECIPE_CHARACTER2D_COMPACT_MAX_BYTES
         );
     }
 }

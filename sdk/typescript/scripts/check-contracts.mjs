@@ -80,6 +80,7 @@ const EXPECTED_LIMIT_KEYS = [
   "proposal_max_diff_paths",
   "recipe_compare_compact_max_bytes",
   "recipe_concept_compact_max_bytes",
+  "recipe_character2d_compact_max_bytes",
   "recipe_detail_max_bytes",
   "recipe_evade_compact_max_bytes",
   "recipe_review_compact_max_bytes",

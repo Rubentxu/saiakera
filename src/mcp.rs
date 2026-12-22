@@ -93,7 +93,12 @@
 //! the Rust descriptor validator — the same terms, settings
 //! and tolerances the TypeScript mirror expands — and the
 //! compact plan facts travel under their own published cap
-//! with zero encoded images and no physics started.
+//! with zero encoded images and no physics started. SAI-183
+//! registers the reusable 2D character on the same door:
+//! one whole-character call poses a beat and may swap the
+//! expression as data — there is no per-joint argument —
+//! and the projected semantic hand anchors travel under
+//! their own published cap with zero encoded images.
 
 use crate::cinematic_composition::{self, Catalog, Composition};
 use crate::creative_proposal::{self, Proposal};
@@ -1212,6 +1217,32 @@ struct ConceptRecipeArgs {
     expected_revision: Option<String>,
 }
 
+/// Typed arguments of `pose-2d-character` (SAI-183): one
+/// whole-character pose — a beat (or an explicit frame),
+/// an optional whole-face expression selection and an
+/// optional shot scale. There is deliberately no joint
+/// or angle field: unknown keys (per-joint calls) refuse
+/// as `invalid_arguments`. Program text has no field.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CharacterRecipeArgs {
+    /// Beat name to pose at its key frame.
+    beat: Option<String>,
+    /// Expression selected for the whole pose. Named
+    /// `expression_id`, not `expression`: the recipe
+    /// door's program-text guard refuses a bare
+    /// `expression` key as supplied code.
+    expression_id: Option<String>,
+    /// Clock frame to sample instead of the beat key.
+    frame: Option<u32>,
+    /// Uniform actor shot scale; positive when present.
+    scale: Option<f64>,
+    /// Requested encoded images; only zero is admitted.
+    images: Option<u32>,
+    /// Descriptor revision the caller expects.
+    expected_revision: Option<String>,
+}
+
 impl EvadeRecipeArgs {
     /// Whether any explicit-form parameter travelled.
     fn has_explicit(&self) -> bool {
@@ -1737,6 +1768,48 @@ fn compact_concept(report: &crate::concept_sheet::ConceptSheetReport) -> Value {
             "generations": report.counters.generations,
             "visits": report.counters.visits,
             "thumbnails_rendered": report.counters.thumbnails_rendered,
+            "encodings": report.counters.encodings,
+        },
+    })
+}
+
+/// Compact character-pose projection (SAI-183): lean
+/// per-part rows (pivot, angle, draw order), the resolved
+/// draw order, projected semantic hand anchors and
+/// counters, under the published 8 KiB domain cap. No
+/// geometry or encoded image travels: part geometry
+/// stays in the typed recipe, pixels stay behind the
+/// SAI-179 vector pipeline in the Rust consumer.
+fn compact_character(report: &crate::character2d::CharacterReport) -> Value {
+    json!({
+        "schema": report.schema,
+        "recipe": crate::character2d::RECIPE_ID,
+        "actor_id": report.actor_id,
+        "viewpoint": report.viewpoint,
+        "frame": report.frame,
+        "beat": report.beat,
+        "expression": report.expression,
+        "canvas": {"width_px": report.canvas.width_px, "height_px": report.canvas.height_px},
+        "actor_scale": report.actor_scale,
+        "parts": report.parts.iter().map(|part| json!({
+            "part_id": part.part_id,
+            "pivot": part.pivot_world,
+            "angle_deg": part.angle_deg,
+            "draw_order": part.draw_order,
+        })).collect::<Vec<_>>(),
+        "draw_order": report.draw_order,
+        "hand_anchors": report.hand_anchors.iter().map(|anchor| json!({
+            "anchor_id": anchor.anchor_id,
+            "part_id": anchor.part_id,
+            "at": anchor.world,
+        })).collect::<Vec<_>>(),
+        "contact": report.contact,
+        "counters": {
+            "parts": report.counters.parts,
+            "joints": report.counters.joints,
+            "beats": report.counters.beats,
+            "expressions": report.counters.expressions,
+            "samples_read": report.counters.samples_read,
             "encodings": report.counters.encodings,
         },
     })
@@ -2425,6 +2498,9 @@ impl Config {
             "station-concept-sheet" => {
                 self.recipe_concept_sheet(recipe.id, &args.arguments, ctx, request_bytes)
             }
+            "pose-2d-character" => {
+                self.recipe_pose_character(recipe.id, &args.arguments, request_bytes)
+            }
             _ => recipe_error(
                 recipe.id,
                 crate::discovery::UNKNOWN_RECIPE,
@@ -2971,6 +3047,144 @@ impl Config {
             "visits": report.counters.visits,
             "thumbnails_rendered": report.counters.thumbnails_rendered,
             "encodings": 0, "encoded_bytes": 0,
+            "bytes_attached": 0, "images_encoded": 0,
+        });
+        recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
+    }
+
+    /// `pose-2d-character` (SAI-183): one whole-character
+    /// pose of the installed biped — a beat at its key
+    /// frame (or an explicit frame), an optional
+    /// expression selected for the whole face, and an
+    /// optional shot scale. There is no per-joint
+    /// argument: unknown keys refuse as
+    /// `invalid_arguments`. Domain refusals return the
+    /// first per-part failure code with its bounded
+    /// repair and name the failed parts; the full
+    /// per-part list and its one corrected-still request
+    /// stay in the Rust [`crate::character2d::PoseFailure`].
+    /// Zero images are encoded either way.
+    fn recipe_pose_character(
+        &self,
+        recipe_id: &str,
+        arguments: &Value,
+        request_bytes: usize,
+    ) -> ToolOutcome {
+        use crate::character2d::{
+            INSTALLED_CANVAS, INSTALLED_POSITION, evaluate_character, installed_recipe,
+            source_revision,
+        };
+        let args: CharacterRecipeArgs = match parse_recipe_args(recipe_id, arguments, request_bytes)
+        {
+            Ok(args) => args,
+            Err(outcome) => return outcome,
+        };
+        if args.images.is_some_and(|images| images != 0) {
+            return recipe_error(
+                recipe_id,
+                "images_not_supported",
+                "this recipe encodes no image; images must be 0",
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            );
+        }
+        let current = source_revision();
+        if let Some(expected) = &args.expected_revision
+            && expected != &current
+        {
+            return recipe_error(
+                recipe_id,
+                STALE_REVISION,
+                "the expected revision is not the current character2d descriptor revision; ask saiakera_discover",
+                RECIPE_NEXT_ACTION,
+                request_bytes,
+            );
+        }
+        let recipe = installed_recipe(
+            args.scale.unwrap_or(1.0),
+            INSTALLED_POSITION,
+            INSTALLED_CANVAS,
+        );
+        let frame = match args.frame {
+            Some(frame) => frame,
+            None => {
+                let beat_name = args.beat.as_deref().unwrap_or("neutral");
+                match recipe.beats.iter().find(|b| b.name == beat_name) {
+                    Some(beat) => beat.frame,
+                    None => {
+                        return recipe_error(
+                            recipe_id,
+                            crate::character2d::UNKNOWN_BEAT,
+                            format!("beat '{beat_name}' is not declared"),
+                            format!(
+                                "name a declared beat ({})",
+                                recipe
+                                    .beats
+                                    .iter()
+                                    .map(|b| b.name.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
+                            request_bytes,
+                        );
+                    }
+                }
+            }
+        };
+        let report = match evaluate_character(&recipe, frame, args.expression_id.as_deref()) {
+            Ok(report) => report,
+            Err(failure) => {
+                let first = failure.failures.first();
+                let code = first
+                    .map(|f| f.code)
+                    .unwrap_or(crate::character2d::INVALID_CHARACTER_RECIPE);
+                let named = failure
+                    .failures
+                    .iter()
+                    .take(4)
+                    .map(|f| match &f.part_id {
+                        Some(part) => format!("{}@{part}", f.code),
+                        None => f.code.to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let still = failure
+                    .corrected_still_requests
+                    .first()
+                    .map(|r| r.reference.as_str())
+                    .unwrap_or_default();
+                return recipe_error(
+                    recipe_id,
+                    code,
+                    format!(
+                        "{named}; exactly one corrected still is requested by reference ({still}); no image is encoded"
+                    ),
+                    first
+                        .and_then(|f| f.next_action.as_deref())
+                        .unwrap_or(RECIPE_NEXT_ACTION),
+                    request_bytes,
+                );
+            }
+        };
+        let compact = compact_character(&report);
+        let compact_bytes = serde_json::to_string(&compact).map_or(usize::MAX, |s| s.len());
+        if compact_bytes > crate::discovery::RECIPE_CHARACTER2D_COMPACT_MAX_BYTES {
+            return recipe_error(
+                recipe_id,
+                crate::discovery::RESULT_TOO_LARGE,
+                format!(
+                    "the compact character pose is {compact_bytes} bytes over the {}-byte cap",
+                    crate::discovery::RECIPE_CHARACTER2D_COMPACT_MAX_BYTES
+                ),
+                "the part table is bounded by the recipe; report the overflow instead of truncating pivots",
+                request_bytes,
+            );
+        }
+        let internal = json!({
+            "calls": 1, "samples": report.counters.samples_read, "preparations": 0,
+            "worlds_resolved": 0, "projections": report.counters.parts as u64,
+            "variants": 0, "cache_hits": 0, "generations": 0, "visits": 0,
+            "thumbnails_rendered": 0, "encodings": 0, "encoded_bytes": 0,
             "bytes_attached": 0, "images_encoded": 0,
         });
         recipe_envelope(recipe_id, Some(compact), None, internal, request_bytes)
@@ -4988,6 +5202,132 @@ mod tests {
         let (code, _) = refusal(json!({
             "recipe_id": "evade-and-fall",
             "arguments": {"intent": {"scene": "rooftop"}, "images": 1},
+        }));
+        assert_eq!(code, "images_not_supported");
+    }
+
+    /// SAI-183: one whole-character call poses a beat and
+    /// swaps the expression as data — hand anchors match
+    /// the Rust evaluation exactly and do not move with
+    /// the expression — compact under the published cap
+    /// with zero encodings; per-joint arguments, unknown
+    /// beats/expressions, out-of-range frames, stale
+    /// revisions and nonzero images refuse with stable
+    /// codes and no project path in the recovery text.
+    #[test]
+    fn receta_character2d_pose_swap_y_rechazos_de_dominio() {
+        let config = test_config(temp_store("recipe-character2d"));
+        let ctx = OperationContext::with_default_budget();
+        let call = |arguments: Value| {
+            config
+                .run_recipe(&arguments, &ctx)
+                .expect("recipe door answers as a result")
+        };
+        let outcome = call(json!({
+            "recipe_id": "pose-2d-character",
+            "arguments": {"beat": "evasive", "expression_id": "smile"},
+        }));
+        assert!(!outcome.is_error, "{:?}", outcome.structured);
+        assert!(outcome.image.is_none(), "zero encoded images");
+        assert_eq!(outcome.structured["recipe_id"], "pose-2d-character");
+        assert_eq!(outcome.structured["internal"]["encodings"], 0);
+        assert_eq!(outcome.structured["internal"]["images_encoded"], 0);
+        let result = &outcome.structured["result"];
+        let compact_len = serde_json::to_string(result).expect("serializes").len();
+        assert!(
+            compact_len <= crate::discovery::RECIPE_CHARACTER2D_COMPACT_MAX_BYTES,
+            "compact domain JSON {compact_len} bytes over cap"
+        );
+        assert_eq!(result["schema"], crate::character2d::SCHEMA);
+        assert_eq!(result["actor_id"], "Mira");
+        assert_eq!(result["beat"], "evasive");
+        assert_eq!(result["expression"], "smile");
+        assert_eq!(result["contact"], crate::character2d::CONTACT_CLAIM);
+        assert_eq!(result["counters"]["encodings"], 0);
+        // The compact anchors are the Rust evaluation's
+        // anchors at the same beat and expression.
+        let recipe = crate::character2d::installed_recipe(
+            1.0,
+            crate::character2d::INSTALLED_POSITION,
+            crate::character2d::INSTALLED_CANVAS,
+        );
+        let expected = recipe.evaluate(32, Some("smile")).unwrap();
+        let anchors = result["hand_anchors"].as_array().expect("anchors travel");
+        assert_eq!(anchors.len(), 2);
+        for (got, want) in anchors.iter().zip(&expected.hand_anchors) {
+            assert_eq!(got["anchor_id"], want.anchor_id);
+            assert_eq!(got["part_id"], want.part_id);
+            assert!((got["at"][0].as_f64().unwrap() - want.world[0]).abs() < 1e-9);
+            assert!((got["at"][1].as_f64().unwrap() - want.world[1]).abs() < 1e-9);
+        }
+        // Expression swap through the door: anchors equal.
+        let swapped = call(json!({
+            "recipe_id": "pose-2d-character",
+            "arguments": {"beat": "evasive", "expression_id": "neutral"},
+        }));
+        assert_eq!(
+            swapped.structured["result"]["hand_anchors"], result["hand_anchors"],
+            "hand anchors do not move when the expression changes"
+        );
+        assert_eq!(swapped.structured["result"]["parts"], result["parts"]);
+
+        let refusal = |arguments: Value| {
+            let refused = call(arguments);
+            assert!(refused.is_error, "{:?}", refused.structured);
+            (
+                refused.structured["error"]["code"]
+                    .as_str()
+                    .expect("refusal code")
+                    .to_string(),
+                refused.structured["error"]["next_action"]
+                    .as_str()
+                    .expect("refusal repair")
+                    .to_string(),
+            )
+        };
+        // No per-joint calls from the model: a joint
+        // argument is not in the typed contract.
+        let (code, _) = refusal(json!({
+            "recipe_id": "pose-2d-character",
+            "arguments": {"joint": "elbow-l", "angle_deg": 40},
+        }));
+        assert_eq!(code, INVALID_ARGUMENTS);
+        // The bare `expression` key stays reserved by the
+        // program-text guard (hence `expression_id` above).
+        let (code, _) = refusal(json!({
+            "recipe_id": "pose-2d-character",
+            "arguments": {"expression": "smile"},
+        }));
+        assert_eq!(code, crate::discovery::PROGRAM_TEXT_NOT_ALLOWED);
+        let (code, next) = refusal(json!({
+            "recipe_id": "pose-2d-character",
+            "arguments": {"beat": "somersault"},
+        }));
+        assert_eq!(code, crate::character2d::UNKNOWN_BEAT);
+        assert!(next.contains("evasive"), "repair names the beats: {next}");
+        let (code, _) = refusal(json!({
+            "recipe_id": "pose-2d-character",
+            "arguments": {"expression_id": "grumpy"},
+        }));
+        assert_eq!(code, crate::character2d::UNKNOWN_EXPRESSION);
+        let (code, _) = refusal(json!({
+            "recipe_id": "pose-2d-character",
+            "arguments": {"frame": 48},
+        }));
+        assert_eq!(code, crate::character2d::FRAME_OUT_OF_RANGE);
+        let (code, _) = refusal(json!({
+            "recipe_id": "pose-2d-character",
+            "arguments": {"scale": 0},
+        }));
+        assert_eq!(code, crate::character2d::INVALID_CHARACTER_RECIPE);
+        let (code, _) = refusal(json!({
+            "recipe_id": "pose-2d-character",
+            "arguments": {"expected_revision": "stale-revision"},
+        }));
+        assert_eq!(code, STALE_REVISION);
+        let (code, _) = refusal(json!({
+            "recipe_id": "pose-2d-character",
+            "arguments": {"images": 1},
         }));
         assert_eq!(code, "images_not_supported");
     }
