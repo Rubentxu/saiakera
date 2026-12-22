@@ -647,7 +647,8 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
             "evade-and-fall",
             "station-concept-sheet",
             "pose-2d-character",
-            "hold-drawings"
+            "hold-drawings",
+            "orrery-animatic"
         ]
     );
 
