@@ -1,0 +1,1609 @@
+//! Device-backed focus/grade adapter (SAI-187): the
+//! optional Bevy consumer of the shared
+//! `saiakera::focus` preset, in one persistent headless
+//! session (the proven `ProceduralSpike` pattern: SubApps
+//! pumped by hand, synchronous pipeline compilation,
+//! `Msaa::Off`, bounded texture-to-buffer readback).
+//!
+//! What runs on the device, honestly scoped:
+//!
+//! - Real Bevy 0.19 post passes from `bevy_post_process`:
+//!   Gaussian depth of field (`DepthOfField`), HDR bloom
+//!   (`Bloom`, additive composite over the declared
+//!   prefilter threshold) and motion-vector motion blur
+//!   (`MotionBlur`), plus `ColorGrading` exposure/grade
+//!   ahead of TonyMcMapface tonemapping into the sRGB
+//!   readback target. No user shader text exists anywhere:
+//!   the only shaders are Bevy's own and the proven probe.
+//! - One recorded motion: 24 deterministic camera poses
+//!   (pure function of the sample index, world hold — the
+//!   scene never moves), rendered settled under the near
+//!   (anchor-following) and far (fixed-distance) presets,
+//!   a bloom-disabled control and a baseline slice, all
+//!   measured by the portable `saiakera::focus` functions
+//!   over the device RGB + ID readbacks.
+//! - Temporal segments (AC3): a moving-camera segment
+//!   around samples 8-10 (motion on vs off at the same
+//!   pose, plus a static-camera control) and a cut +
+//!   random-seek segment re-rendering settled poses and
+//!   comparing sharpness/id-counts against the main
+//!   sequence. Settling renders (the declared warm-up)
+//!   are discarded after every pose/preset change and
+//!   counted in the cost row; history is never reused
+//!   across a cut or seek because the measured render's
+//!   predecessors are same-pose settling renders.
+//!
+//! Failure is explicit: settings/anchor/capability
+//! refusals print a limitation row and exit 2 BEFORE any
+//! device is created (AC1), and a device panic is caught
+//! by `main` and reported as `device_unavailable`. There
+//! is no CPU-image fallback: if the post stack does not
+//! render, the run reports failure, never a simulation.
+//!
+//! Measured blocker (AC2 focal reversal, retained probe
+//! evidence in every run): Bevy's Gaussian DOF responds
+//! to `focal_distance`, but in this headless HDR
+//! image-target wiring its sharpness peaks do NOT sit at
+//! the GPU-measured euclidean depths (kind=1 depth pass:
+//! near 7.30 m, far 13.59 m at pose 0) — both targets peak
+//! near a device focal of ~13.7-15 m (`focus_probe`
+//! focal sweep), the far target never reads sharper than
+//! the near at ANY focal, so no focal separates them by
+//! the declared 1.25 ratio in the far direction and the
+//! reversal is reported `focal_reversal_blocked: true`
+//! with exit 2.
+//!
+//! Iteration 2 (supervisor retry) retested the wiring
+//! itself: post components present from camera spawn and
+//! never removed (values mutate; bloom/motion disable by
+//! intensity/shutter zero), plus a dedicated measurement
+//! camera so ID/depth renders never touch the RGB camera.
+//! The focal sweep came back byte-identical (spawn
+//! presence and finish toggling are both innocent; depth
+//! prepass presence likewise). Bokeh mode was also run:
+//! peaks stayed compressed (~15.5 m), two sweep points
+//! duplicated exactly, and the motion gate failed —
+//! reverted to Gaussian, which keeps bloom, motion blur,
+//! seek stability and coverage measuring as declared.
+//! A units/range rescale is not justified by the probes:
+//! peaks are positions, not slopes, and every focal in
+//! the sweep keeps near >= far. Closing this needs the
+//! upstream depth binding itself (windowed parity or a
+//! Bevy fix), tracked as follow-up; no CPU optics are
+//! substituted in its place.
+
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use bevy::app::{AppLabel, SubApps};
+use bevy::camera::{Hdr, ImageRenderTarget, PerspectiveProjection, Projection, RenderTarget};
+use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::light::{AmbientLight, DirectionalLight};
+use bevy::pbr::StandardMaterial;
+use bevy::prelude::*;
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::{
+    BufferUsages, CommandEncoderDescriptor, Extent3d, MapMode, PollType, TexelCopyBufferInfo,
+    TexelCopyBufferLayout, TextureFormat, TextureUsages,
+};
+use bevy::render::renderer::{RenderAdapterInfo, RenderDevice, RenderQueue};
+use bevy::render::texture::GpuImage;
+use bevy::render::{RenderApp, RenderPlugin};
+use bevy::window::ExitCondition;
+
+use bevy_post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
+use bevy_post_process::dof::{DepthOfField, DepthOfFieldMode};
+use bevy_post_process::motion_blur::MotionBlur;
+use bevy_post_process::PostProcessPlugin;
+
+use saiakera::focus::{
+    FocusMeasureFrame, FocusSettings, FocusTargetIds, SampleMeasure, bevy_spike_capabilities,
+    compare_focus_evidence, face_focus_settings, far_focus_settings, measure_sample,
+    resolve_focus_job,
+};
+use saiakera::geometry::{Budget, ShapeDescriptor, meshgen};
+use saiakera::scene::Meter;
+
+use crate::contract::{AdapterError, AdapterItem, AffineSpec, bake, validate_items};
+use crate::{H, PROBE_SHADER, PROBE_WGSL, ProbeMaterial, Times, W, decode24};
+
+/// Samples of the recorded motion (AC2 protocol size).
+pub const SAMPLE_COUNT: u32 = 24;
+/// Render id of the face (the named anchor's part).
+const FACE_ID: u32 = 1;
+/// Render id of the near sharpness target.
+const NEAR_ID: u32 = 2;
+/// Render id of the far sharpness target.
+const FAR_ID: u32 = 3;
+/// Render id of the bright HDR reference lamp.
+const BRIGHT_ID: u32 = 4;
+/// Render id of the backdrop wall.
+const BACKDROP_ID: u32 = 5;
+/// Render id of the ground slab.
+const GROUND_ID: u32 = 6;
+/// World position of the named `face` anchor, metres.
+const FACE_POS: [f32; 3] = [0.0, 1.55, 0.0];
+/// World centre of the far target, metres.
+const FAR_POS: [f32; 3] = [1.25, 1.5, -6.0];
+/// Camera look target for every recorded pose, metres.
+const POSE_TARGET: [f32; 3] = [0.0, 1.45, -0.9];
+
+fn focus_targets() -> FocusTargetIds {
+    FocusTargetIds {
+        near_id: NEAR_ID,
+        far_id: FAR_ID,
+        face_id: FACE_ID,
+        bright_id: BRIGHT_ID,
+    }
+}
+
+/// One recorded-motion camera pose (pure function of the
+/// sample index): a slow pan + dolly-in during a world
+/// hold. The scene is static; only the camera moves.
+fn sample_pose(index: u32) -> ([f32; 3], [f32; 3]) {
+    // Portrait-telephoto hold (16 deg vertical FOV): the
+    // long focal length is what turns the preset's f/1.2
+    // aperture into multi-pixel circles of confusion at
+    // the 576x324 surface — at 38 deg the same lens blurs
+    // by under a pixel (measured in the first device run).
+    let u = index as f32 / (SAMPLE_COUNT - 1) as f32;
+    let s = u * u * (3.0 - 2.0 * u);
+    let eye = [
+        -0.6 + 1.2 * s,
+        1.78 + 0.10 * (u * std::f32::consts::PI).sin(),
+        7.6 - 1.0 * u,
+    ];
+    (eye, POSE_TARGET)
+}
+
+fn generate(descriptor: &ShapeDescriptor) -> saiakera::geometry::Mesh {
+    meshgen::generate(descriptor, &Budget::default()).expect("focus descriptors are in budget")
+}
+
+fn item(
+    actor_id: u32,
+    name: &str,
+    mesh: saiakera::geometry::Mesh,
+    position: [f32; 3],
+    base_color_srgb: [f32; 4],
+) -> AdapterItem {
+    AdapterItem {
+        actor_id,
+        name: name.to_string(),
+        mesh,
+        world: AffineSpec::from_translation(position),
+        base_color_srgb,
+        transparent: false,
+    }
+}
+
+/// The bounded focus scene: face at the anchor, a near
+/// and a far sharpness bar, one HDR-bright lamp, backdrop
+/// and ground. World hold: nothing here moves.
+fn build_focus_items() -> Result<Vec<AdapterItem>, AdapterError> {
+    let items = vec![
+        item(
+            FACE_ID,
+            "face",
+            generate(&ShapeDescriptor::Sphere {
+                radius: Meter(0.35),
+                segments: 48,
+                rings: 32,
+            }),
+            FACE_POS,
+            [0.92, 0.58, 0.38, 1.0],
+        ),
+        item(
+            NEAR_ID,
+            "near-target",
+            generate(&ShapeDescriptor::Box {
+                size: [Meter(0.55), Meter(1.3), Meter(0.25)],
+            }),
+            [-1.02, 1.45, 0.2],
+            [0.92, 0.92, 0.92, 1.0],
+        ),
+        item(
+            FAR_ID,
+            "far-target",
+            generate(&ShapeDescriptor::Box {
+                size: [Meter(0.7), Meter(1.6), Meter(0.3)],
+            }),
+            FAR_POS,
+            [0.92, 0.92, 0.92, 1.0],
+        ),
+        item(
+            BRIGHT_ID,
+            "bright-lamp",
+            generate(&ShapeDescriptor::Box {
+                size: [Meter(0.55), Meter(0.55), Meter(0.3)],
+            }),
+            [0.0, 2.85, -8.0],
+            [0.95, 0.9, 0.8, 1.0],
+        ),
+        item(
+            BACKDROP_ID,
+            "backdrop",
+            generate(&ShapeDescriptor::Box {
+                size: [Meter(20.0), Meter(8.0), Meter(0.3)],
+            }),
+            [0.0, 2.2, -10.5],
+            [0.06, 0.08, 0.16, 1.0],
+        ),
+        item(
+            GROUND_ID,
+            "ground",
+            generate(&ShapeDescriptor::Box {
+                size: [Meter(20.0), Meter(0.1), Meter(22.0)],
+            }),
+            [0.0, -0.05, -1.0],
+            [0.11, 0.11, 0.13, 1.0],
+        ),
+    ];
+    validate_items(&items)?;
+    Ok(items)
+}
+
+fn ms(d: std::time::Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+fn fmt_opt(value: Option<f32>) -> String {
+    match value {
+        Some(v) => format!("{v:.6}"),
+        None => "null".to_string(),
+    }
+}
+
+fn fmt_vec3(v: [f32; 3]) -> String {
+    format!("[{:.3},{:.3},{:.3}]", v[0], v[1], v[2])
+}
+
+/// One rendered item: the two typed entity sets share the
+/// baked mesh handle; only the material component differs.
+#[allow(dead_code)]
+struct ItemRender {
+    actor_id: u32,
+    name: String,
+    id_entity: Entity,
+    rgb_entity: Entity,
+    id_material: bevy::asset::Handle<ProbeMaterial>,
+    rgb_material: bevy::asset::Handle<StandardMaterial>,
+}
+
+fn bevy_mesh(baked: &crate::contract::BakedMesh) -> Mesh {
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        bevy::asset::RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, baked.positions.clone())
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, baked.normals.clone())
+    .with_inserted_indices(Indices::U32(baked.indices.clone()))
+}
+
+/// The persistent HDR focus session: one device, both
+/// render targets, and the full 24-sample protocol over
+/// one recorded motion. Colour grading + post components
+/// are inserted/removed on the single camera between
+/// renders; pipelines compile synchronously on first use.
+struct FocusSpike {
+    apps: SubApps,
+    id_target: bevy::asset::Handle<bevy::image::Image>,
+    rgb_target: bevy::asset::Handle<bevy::image::Image>,
+    camera: Entity,
+    /// Dedicated measurement camera (spawn-parity, SAI-187
+    /// iteration 2): fixed `Tonemapping::None`, renders only
+    /// the ID/depth targets, activated per render class so
+    /// the RGB camera's post components are never stripped.
+    measure_camera: Entity,
+    renders: Vec<ItemRender>,
+    depth_material: bevy::asset::Handle<ProbeMaterial>,
+    buffer: Option<bevy::render::render_resource::Buffer>,
+    padded_row: usize,
+    /// Settling renders discarded after history boundaries.
+    discard_renders: u32,
+    /// Wall time spent in discarded settling renders, ms.
+    discard_ms: f64,
+    /// Every render submitted in this session.
+    total_renders: u32,
+}
+
+impl FocusSpike {
+    fn new(items: &[AdapterItem]) -> (Self, f64) {
+        let t0 = Instant::now();
+        let render_plugin = RenderPlugin {
+            synchronous_pipeline_compilation: true,
+            ..default()
+        };
+        let window_plugin = WindowPlugin {
+            primary_window: None,
+            exit_condition: ExitCondition::DontExit,
+            ..default()
+        };
+        let mut app = App::new();
+        app.insert_resource(ClearColor(Color::BLACK))
+            .add_plugins(
+                DefaultPlugins
+                    .set(bevy::image::ImagePlugin::default_nearest())
+                    .set(window_plugin)
+                    .set(render_plugin),
+            )
+            .add_plugins(bevy::pbr::MaterialPlugin::<ProbeMaterial>::default())
+            .add_plugins(PostProcessPlugin);
+        app.finish();
+        app.cleanup();
+        let mut apps = std::mem::take(app.sub_apps_mut());
+        let construct_ms = ms(t0.elapsed());
+
+        let shader_handle = {
+            apps.main
+                .world_mut()
+                .resource_mut::<Assets<bevy::shader::Shader>>()
+                .add(bevy::shader::Shader::from_wgsl(PROBE_WGSL, "sai025_probe.wgsl"))
+        };
+        let _ = PROBE_SHADER.set(shader_handle);
+
+        let mut make_target = |format: TextureFormat| {
+            let mut image = bevy::image::Image::new_target_texture(W, H, format, None);
+            image.texture_descriptor.usage |= TextureUsages::COPY_SRC | TextureUsages::COPY_DST;
+            apps.main
+                .world_mut()
+                .resource_mut::<Assets<bevy::image::Image>>()
+                .add(image)
+        };
+        let id_target = make_target(TextureFormat::Rgba8Unorm);
+        let rgb_target = make_target(TextureFormat::Rgba8UnormSrgb);
+        let depth_material = {
+            apps.main
+                .world_mut()
+                .resource_mut::<Assets<ProbeMaterial>>()
+                .add(ProbeMaterial { id: 0, kind: 1 })
+        };
+
+        let mut renders: Vec<ItemRender> = Vec::with_capacity(items.len());
+        for item in items {
+            let baked = bake(item).expect("focus items validated before construction");
+            let mesh_handle = {
+                apps.main
+                    .world_mut()
+                    .resource_mut::<Assets<Mesh>>()
+                    .add(bevy_mesh(&baked))
+            };
+            let id_material = {
+                apps.main
+                    .world_mut()
+                    .resource_mut::<Assets<ProbeMaterial>>()
+                    .add(ProbeMaterial {
+                        id: item.actor_id,
+                        kind: 0,
+                    })
+            };
+            let rgb_material = {
+                let mut material = StandardMaterial {
+                    base_color: Color::Srgba(bevy::color::Srgba {
+                        red: item.base_color_srgb[0],
+                        green: item.base_color_srgb[1],
+                        blue: item.base_color_srgb[2],
+                        alpha: item.base_color_srgb[3],
+                    }),
+                    perceptual_roughness: 0.55,
+                    metallic: 0.0,
+                    ..default()
+                };
+                if item.actor_id == BRIGHT_ID {
+                    // HDR-bright reference: linear emissive
+                    // far above the declared bloom threshold
+                    // (1.0) while the lit diffuse scene stays
+                    // below it — the standard bloom setup.
+                    // (At 8x the lamp sat under the threshold
+                    // in the first device run: zero halo.)
+                    material.emissive = bevy::color::LinearRgba {
+                        red: 3.0,
+                        green: 2.55,
+                        blue: 1.8,
+                        alpha: 1.0,
+                    };
+                    // Weight 0.0 (the default): emissive is
+                    // NOT scaled by camera exposure. At 1.0
+                    // the physical exposure (~2^-15) divided
+                    // the 80x emissive to invisibility and
+                    // the lamp sat under the bloom threshold
+                    // (measured: zero halo, threshold sweep).
+                    material.emissive_exposure_weight = 0.0;
+                }
+                apps.main
+                    .world_mut()
+                    .resource_mut::<Assets<StandardMaterial>>()
+                    .add(material)
+            };
+            let world = apps.main.world_mut();
+            let id_entity = world
+                .spawn((
+                    Mesh3d(mesh_handle.clone()),
+                    MeshMaterial3d::<ProbeMaterial>(id_material.clone()),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                ))
+                .id();
+            let rgb_entity = world
+                .spawn((
+                    Mesh3d(mesh_handle),
+                    MeshMaterial3d::<StandardMaterial>(rgb_material.clone()),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                ))
+                .id();
+            renders.push(ItemRender {
+                actor_id: item.actor_id,
+                name: item.name.clone(),
+                id_entity,
+                rgb_entity,
+                id_material,
+                rgb_material,
+            });
+        }
+
+        let (eye0, target0) = sample_pose(0);
+        // Spawn-parity (iteration 2): the RGB camera is
+        // created WITH its post components present — DOF,
+        // bloom, motion blur and grading — exactly like the
+        // upstream windowed examples, and they are never
+        // removed afterwards (values mutate per slice;
+        // bloom/motion disable by intensity/shutter zero,
+        // both early-out in Bevy). Measurement renders use
+        // the dedicated measure camera below instead of
+        // stripping this camera.
+        let preset0 = face_focus_settings();
+        let focal0 = Vec3::from_array(eye0).distance(Vec3::from_array(FACE_POS));
+        let world = apps.main.world_mut();
+        let _light = world
+            .spawn((
+                DirectionalLight {
+                    // Warm key against the cool backdrop:
+                    // the face/surround colour separation
+                    // the AC4 coverage gate measures starts
+                    // here (a blue key on a warm albedo
+                    // collapsed it below the declared gate).
+                    color: Color::Srgba(bevy::color::Srgba {
+                        red: 1.0,
+                        green: 0.88,
+                        blue: 0.72,
+                        alpha: 1.0,
+                    }),
+                    illuminance: 6000.0,
+                    shadow_maps_enabled: true,
+                    ..default()
+                },
+                Transform::from_translation(Vec3::new(4.0, 8.0, 3.0))
+                    .looking_at(Vec3::new(0.0, 1.2, -1.0), Vec3::Y),
+            ))
+            .id();
+        let camera = world
+            .spawn((
+                Camera3d::default(),
+                Camera {
+                    clear_color: Color::BLACK.into(),
+                    ..default()
+                },
+                RenderTarget::Image(ImageRenderTarget {
+                    handle: rgb_target.clone(),
+                    scale_factor: 1.0,
+                }),
+                Projection::Perspective(PerspectiveProjection {
+                    // Portrait telephoto (see sample_pose):
+                    // the physical DOF blur scales with the
+                    // focal length this FOV implies.
+                    fov: 16.0f32.to_radians(),
+                    aspect_ratio: W as f32 / H as f32,
+                    near: 0.1,
+                    far: 100.0,
+                    ..default()
+                }),
+                Transform::from_translation(Vec3::from_array(eye0))
+                    .looking_at(Vec3::from_array(target0), Vec3::Y),
+                AmbientLight {
+                    color: Color::Srgba(bevy::color::Srgba {
+                        red: 0.4,
+                        green: 0.45,
+                        blue: 0.6,
+                        alpha: 1.0,
+                    }),
+                    brightness: 30.0,
+                    ..default()
+                },
+                Tonemapping::TonyMcMapface,
+                Msaa::Off,
+                Hdr,
+                // Explicit depth prepass: the DOF pass binds
+                // the view depth texture; without a prepass
+                // the measured focal response did not peak at
+                // the GPU-measured depths (see probe rows).
+                bevy::core_pipeline::prepass::DepthPrepass,
+                DepthOfField {
+                    mode: DepthOfFieldMode::Gaussian,
+                    focal_distance: focal0,
+                    aperture_f_stops: preset0.aperture_f_stops,
+                    max_circle_of_confusion_diameter: preset0.max_coc_diameter_px,
+                    max_depth: 100.0,
+                    ..DepthOfField::default()
+                },
+                Bloom {
+                    intensity: preset0.bloom_intensity,
+                    prefilter: BloomPrefilter {
+                        threshold: preset0.bloom_threshold,
+                        threshold_softness: preset0.bloom_softness,
+                    },
+                    composite_mode: BloomCompositeMode::Additive,
+                    ..Bloom::NATURAL
+                },
+                MotionBlur {
+                    shutter_angle: preset0.motion_blur_shutter_angle,
+                    samples: preset0.motion_blur_samples,
+                },
+                bevy::render::view::ColorGrading {
+                    global: bevy::render::view::ColorGradingGlobal {
+                        exposure: preset0.exposure_ev,
+                        temperature: preset0.grade_temperature,
+                        post_saturation: preset0.grade_post_saturation,
+                        ..Default::default()
+                    },
+                    highlights: bevy::render::view::ColorGradingSection {
+                        gain: preset0.grade_highlight_gain,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ))
+            .id();
+        // Dedicated measurement camera: same pose/projection,
+        // fixed no-tonemapping, ID target, inactive until a
+        // measurement render activates it.
+        let measure_camera = world
+            .spawn((
+                Camera3d::default(),
+                Camera {
+                    clear_color: Color::BLACK.into(),
+                    is_active: false,
+                    ..default()
+                },
+                RenderTarget::Image(ImageRenderTarget {
+                    handle: id_target.clone(),
+                    scale_factor: 1.0,
+                }),
+                Projection::Perspective(PerspectiveProjection {
+                    fov: 16.0f32.to_radians(),
+                    aspect_ratio: W as f32 / H as f32,
+                    near: 0.1,
+                    far: 100.0,
+                    ..default()
+                }),
+                Transform::from_translation(Vec3::from_array(eye0))
+                    .looking_at(Vec3::from_array(target0), Vec3::Y),
+                Tonemapping::None,
+                Msaa::Off,
+            ))
+            .id();
+        (
+            FocusSpike {
+                apps,
+                id_target,
+                rgb_target,
+                camera,
+                measure_camera,
+                renders,
+                depth_material,
+                buffer: None,
+                padded_row: 0,
+                discard_renders: 0,
+                discard_ms: 0.0,
+                total_renders: 0,
+            },
+            construct_ms,
+        )
+    }
+
+    fn init_device(&mut self) -> f64 {
+        let t0 = Instant::now();
+        self.apps.update();
+        let first_ms = ms(t0.elapsed());
+        let padded_row = RenderDevice::align_copy_bytes_per_row(W as usize * 4);
+        let buffer = {
+            let device = self.apps.main.world().resource::<RenderDevice>();
+            device.create_buffer(&bevy::render::render_resource::BufferDescriptor {
+                label: Some("sai187-readback"),
+                size: (padded_row * H as usize) as u64,
+                usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        self.buffer = Some(buffer);
+        self.padded_row = padded_row;
+        self.poll_wait();
+        first_ms
+    }
+
+    fn adapter_json(&self) -> String {
+        let info = self.apps.main.world().resource::<RenderAdapterInfo>();
+        let info = &info.0;
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        format!(
+            "{{\"name\":\"{}\",\"driver\":\"{}\",\"driver_info\":\"{}\",\"backend\":\"{:?}\",\"device_type\":\"{:?}\",\"vendor\":{},\"device\":{}}}",
+            esc(&info.name),
+            esc(&info.driver),
+            esc(&info.driver_info),
+            info.backend,
+            info.device_type,
+            info.vendor,
+            info.device
+        )
+    }
+
+    fn poll_wait(&self) {
+        let device = self.apps.main.world().resource::<RenderDevice>();
+        device
+            .wgpu_device()
+            .poll(PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .expect("device poll");
+    }
+
+    /// Activates exactly one camera for the next renders.
+    /// Inactive cameras are skipped at extract, so the
+    /// inactive camera's target keeps its last bytes.
+    fn set_active_camera(&mut self, rgb_active: bool) {
+        let world = self.apps.main.world_mut();
+        world
+            .get_mut::<Camera>(self.camera)
+            .expect("rgb camera")
+            .is_active = rgb_active;
+        world
+            .get_mut::<Camera>(self.measure_camera)
+            .expect("measure camera")
+            .is_active = !rgb_active;
+    }
+
+    fn set_pose(&mut self, eye: [f32; 3], target: [f32; 3]) {
+        let transform = Transform::from_translation(Vec3::from_array(eye))
+            .looking_at(Vec3::from_array(target), Vec3::Y);
+        let world = self.apps.main.world_mut();
+        *world.get_mut::<Transform>(self.camera).expect("camera transform") = transform;
+        *world
+            .get_mut::<Transform>(self.measure_camera)
+            .expect("measure transform") = transform;
+    }
+
+    /// RGB finish configuration for one render (iteration 2
+    /// spawn-parity): the post components have been present
+    /// since camera creation and are NEVER removed on the
+    /// main protocol path — only their values mutate.
+    /// Bloom disables by intensity 0 and motion blur by
+    /// shutter 0 (both early-out inside Bevy); the focal
+    /// distance/aperture/grade fields track the typed
+    /// settings. The single exception is the probe-only
+    /// no-DOF reference (`dof_on == false`), which removes
+    /// the component for one render and re-inserts it on
+    /// the next `apply_finish` call.
+    fn apply_finish(
+        &mut self,
+        settings: &FocusSettings,
+        focal_distance_m: f32,
+        dof_on: bool,
+        bloom_on: bool,
+        motion_on: bool,
+        bloom_max: bool,
+    ) {
+        use bevy::render::view::ColorGrading;
+        if dof_on {
+            match self
+                .apps
+                .main
+                .world_mut()
+                .get_mut::<DepthOfField>(self.camera)
+            {
+                Some(mut dof) => {
+                    dof.mode = DepthOfFieldMode::Gaussian;
+                    dof.focal_distance = focal_distance_m;
+                    dof.aperture_f_stops = settings.aperture_f_stops;
+                    dof.max_circle_of_confusion_diameter = settings.max_coc_diameter_px;
+                    dof.max_depth = 100.0;
+                }
+                None => {
+                    let mut cam = self.apps.main.world_mut().entity_mut(self.camera);
+                    cam.insert(DepthOfField {
+                        mode: DepthOfFieldMode::Gaussian,
+                        focal_distance: focal_distance_m,
+                        aperture_f_stops: settings.aperture_f_stops,
+                        max_circle_of_confusion_diameter: settings.max_coc_diameter_px,
+                        max_depth: 100.0,
+                        ..DepthOfField::default()
+                    });
+                }
+            }
+        } else {
+            self.apps
+                .main
+                .world_mut()
+                .entity_mut(self.camera)
+                .remove::<DepthOfField>();
+        }
+        // `bloom_max` is the permanent wiring probe: the
+        // strongest admissible prefilter (threshold 0,
+        // intensity 2) — if even that leaves the frame
+        // byte-identical, the pass itself is inactive.
+        let (threshold, intensity, softness) = if bloom_max {
+            (0.0, 2.0, 0.0)
+        } else if bloom_on {
+            (
+                settings.bloom_threshold,
+                settings.bloom_intensity,
+                settings.bloom_softness,
+            )
+        } else {
+            (settings.bloom_threshold, 0.0, settings.bloom_softness)
+        };
+        match self.apps.main.world_mut().get_mut::<Bloom>(self.camera) {
+            Some(mut bloom) => {
+                bloom.intensity = intensity;
+                bloom.prefilter.threshold = threshold;
+                bloom.prefilter.threshold_softness = softness;
+                bloom.composite_mode = BloomCompositeMode::Additive;
+            }
+            None => {
+                let mut cam = self.apps.main.world_mut().entity_mut(self.camera);
+                cam.insert(Bloom {
+                    intensity,
+                    prefilter: BloomPrefilter {
+                        threshold,
+                        threshold_softness: softness,
+                    },
+                    composite_mode: BloomCompositeMode::Additive,
+                    ..Bloom::NATURAL
+                });
+            }
+        }
+        match self
+            .apps
+            .main
+            .world_mut()
+            .get_mut::<MotionBlur>(self.camera)
+        {
+            Some(mut motion) => {
+                motion.shutter_angle = if motion_on {
+                    settings.motion_blur_shutter_angle
+                } else {
+                    0.0
+                };
+                motion.samples = settings.motion_blur_samples;
+            }
+            None => {
+                let mut cam = self.apps.main.world_mut().entity_mut(self.camera);
+                cam.insert(MotionBlur {
+                    shutter_angle: if motion_on {
+                        settings.motion_blur_shutter_angle
+                    } else {
+                        0.0
+                    },
+                    samples: settings.motion_blur_samples,
+                });
+            }
+        }
+        match self
+            .apps
+            .main
+            .world_mut()
+            .get_mut::<ColorGrading>(self.camera)
+        {
+            Some(mut grading) => {
+                grading.global.exposure = settings.exposure_ev;
+                grading.global.temperature = settings.grade_temperature;
+                grading.global.post_saturation = settings.grade_post_saturation;
+                grading.highlights.gain = settings.grade_highlight_gain;
+            }
+            None => {
+                let mut cam = self.apps.main.world_mut().entity_mut(self.camera);
+                cam.insert(ColorGrading {
+                    global: bevy::render::view::ColorGradingGlobal {
+                        exposure: settings.exposure_ev,
+                        temperature: settings.grade_temperature,
+                        post_saturation: settings.grade_post_saturation,
+                        ..Default::default()
+                    },
+                    highlights: bevy::render::view::ColorGradingSection {
+                        gain: settings.grade_highlight_gain,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    /// Measurement renders run on the dedicated measure
+    /// camera (fixed `Tonemapping::None`, ID target): the
+    /// RGB camera keeps its spawn-time post components
+    /// untouched, so ID bytes stay exact (SAI-025 contract)
+    /// without stripping the finish.
+    fn apply_measurement(&mut self) {
+        self.set_active_camera(false);
+    }
+
+    fn show_rgb(&mut self) {
+        self.set_active_camera(true);
+        let world = self.apps.main.world_mut();
+        for item in &self.renders {
+            *world
+                .get_mut::<Visibility>(item.rgb_entity)
+                .expect("rgb visibility") = Visibility::Visible;
+            *world
+                .get_mut::<Visibility>(item.id_entity)
+                .expect("id visibility") = Visibility::Hidden;
+        }
+    }
+
+    fn show_id(&mut self) {
+        self.set_active_camera(false);
+        let world = self.apps.main.world_mut();
+        for item in &self.renders {
+            *world
+                .get_mut::<Visibility>(item.rgb_entity)
+                .expect("rgb visibility") = Visibility::Hidden;
+            *world
+                .get_mut::<Visibility>(item.id_entity)
+                .expect("id visibility") = Visibility::Visible;
+            *world
+                .get_mut::<MeshMaterial3d<ProbeMaterial>>(item.id_entity)
+                .expect("id material") = MeshMaterial3d(item.id_material.clone());
+        }
+    }
+
+    fn readback(&mut self, target: &bevy::asset::Handle<bevy::image::Image>) -> Vec<u8> {
+        let padded_row = self.padded_row;
+        {
+            let render_world = self
+                .apps
+                .sub_apps
+                .get(&RenderApp.intern())
+                .expect("render sub-app")
+                .world();
+            let gpu_images = render_world.resource::<RenderAssets<GpuImage>>();
+            let gpu = gpu_images.get(target).expect("gpu target image");
+            let device = self.apps.main.world().resource::<RenderDevice>();
+            let buffer = self.buffer.as_ref().expect("readback buffer");
+            let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
+            encoder.copy_texture_to_buffer(
+                gpu.texture.as_image_copy(),
+                TexelCopyBufferInfo {
+                    buffer,
+                    layout: TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded_row as u32),
+                        rows_per_image: None,
+                    },
+                },
+                Extent3d {
+                    width: W,
+                    height: H,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let queue = render_world.resource::<RenderQueue>();
+            queue.submit(std::iter::once(encoder.finish()));
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.buffer
+            .as_ref()
+            .expect("readback buffer")
+            .slice(..)
+            .map_async(MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+        self.poll_wait();
+        rx.recv().expect("map_async callback").expect("buffer map");
+        let row_bytes = W as usize * 4;
+        let mut out = Vec::with_capacity(row_bytes * H as usize);
+        {
+            let mapped = self
+                .buffer
+                .as_ref()
+                .expect("readback buffer")
+                .slice(..)
+                .get_mapped_range();
+            for row in mapped.chunks(padded_row).take(H as usize) {
+                out.extend_from_slice(&row[..row_bytes]);
+            }
+        }
+        self.buffer.as_ref().expect("readback buffer").unmap();
+        out
+    }
+
+    fn render(&mut self, target: &bevy::asset::Handle<bevy::image::Image>) -> (Vec<u8>, Times) {
+        self.total_renders += 1;
+        let t0 = Instant::now();
+        self.apps.update();
+        let submit_ms = ms(t0.elapsed());
+        let t1 = Instant::now();
+        self.poll_wait();
+        let gpu_wait_ms = ms(t1.elapsed());
+        let t2 = Instant::now();
+        let data = self.readback(target);
+        let read_ms = ms(t2.elapsed());
+        (
+            data,
+            Times {
+                submit_ms,
+                gpu_wait_ms,
+                read_ms,
+            },
+        )
+    }
+
+    /// One measured RGB render at the current pose after
+    /// `warmup` discarded settling renders at the same
+    /// pose (the AC3 history policy: the measured frame's
+    /// temporal predecessors are same-pose settling
+    /// renders, so no stale history crosses a boundary).
+    fn render_rgb_settled(
+        &mut self,
+        settings: &FocusSettings,
+        focal_distance_m: f32,
+        bloom_on: bool,
+        motion_on: bool,
+        bloom_max: bool,
+        warmup: u32,
+    ) -> (Vec<u8>, Times) {
+        self.render_rgb_settled_dof(
+            settings,
+            focal_distance_m,
+            true,
+            bloom_on,
+            motion_on,
+            bloom_max,
+            warmup,
+        )
+    }
+
+    fn render_rgb_settled_dof(
+        &mut self,
+        settings: &FocusSettings,
+        focal_distance_m: f32,
+        dof_on: bool,
+        bloom_on: bool,
+        motion_on: bool,
+        bloom_max: bool,
+        warmup: u32,
+    ) -> (Vec<u8>, Times) {
+        self.apply_finish(settings, focal_distance_m, dof_on, bloom_on, motion_on, bloom_max);
+        self.show_rgb();
+        let target = self.rgb_target.clone();
+        for _ in 0..warmup {
+            let (_, t) = self.render(&target);
+            self.discard_renders += 1;
+            self.discard_ms += t.submit_ms + t.gpu_wait_ms + t.read_ms;
+        }
+        self.render(&target)
+    }
+
+    fn show_depth(&mut self) {
+        self.set_active_camera(false);
+        let world = self.apps.main.world_mut();
+        for item in &self.renders {
+            *world
+                .get_mut::<Visibility>(item.rgb_entity)
+                .expect("rgb visibility") = Visibility::Hidden;
+            *world
+                .get_mut::<Visibility>(item.id_entity)
+                .expect("id visibility") = Visibility::Visible;
+            *world
+                .get_mut::<MeshMaterial3d<ProbeMaterial>>(item.id_entity)
+                .expect("id material") = MeshMaterial3d(self.depth_material.clone());
+        }
+    }
+
+    /// One measured linear-depth render (kind=1 probe:
+    /// euclidean camera distance in millimetres) after one
+    /// discarded settling render. Wiring/diagnostic probe.
+    fn render_depth_settled(&mut self) -> Vec<u32> {
+        self.apply_measurement();
+        self.show_depth();
+        let target = self.id_target.clone();
+        let (_, t) = self.render(&target);
+        self.discard_renders += 1;
+        self.discard_ms += t.submit_ms + t.gpu_wait_ms + t.read_ms;
+        let (bytes, _) = self.render(&target);
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|px| decode24(px))
+            .collect()
+    }
+
+    /// One measured ID render at the current pose/entity
+    /// configuration after one discarded settling render.
+    fn render_id_settled(&mut self) -> Vec<u32> {
+        self.apply_measurement();
+        self.show_id();
+        let target = self.id_target.clone();
+        let (_, t) = self.render(&target);
+        self.discard_renders += 1;
+        self.discard_ms += t.submit_ms + t.gpu_wait_ms + t.read_ms;
+        let (bytes, _) = self.render(&target);
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|px| decode24(px))
+            .collect()
+    }
+
+    /// One motion-blur measurement with a live motion
+    /// vector: settle history at `from_pose` (one render),
+    /// move to `to_pose`, measure immediately — no
+    /// same-pose settling, so the vector spans the move.
+    fn render_rgb_after_move(
+        &mut self,
+        from_pose: ([f32; 3], [f32; 3]),
+        to_pose: ([f32; 3], [f32; 3]),
+        settings: &FocusSettings,
+        focal_distance_m: f32,
+    ) -> (Vec<u8>, Times) {
+        self.apply_finish(settings, focal_distance_m, true, true, true, false);
+        self.show_rgb();
+        let target = self.rgb_target.clone();
+        self.set_pose(from_pose.0, from_pose.1);
+        let _ = self.render(&target);
+        self.set_pose(to_pose.0, to_pose.1);
+        self.render(&target)
+    }
+}
+
+fn limitation_row(code: &str, detail: &str) -> String {
+    let escaped = detail
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', " ");
+    format!(
+        "{{\"row\":\"limitation\",\"kind\":\"{code}\",\"status\":\"unsupported\",\"detail\":\"{escaped}\"}}"
+    )
+}
+
+fn count_ids(ids: &[u32]) -> BTreeMap<u32, u32> {
+    let mut counts = BTreeMap::new();
+    for id in ids {
+        *counts.entry(*id).or_insert(0u32) += 1;
+    }
+    counts
+}
+
+fn rel_drift(a: f32, b: f32) -> f32 {
+    (a - b).abs() / b.abs().max(1.0e-6)
+}
+
+/// Runs the bounded SAI-187 device protocol: pre-job
+/// resolution (AC1) before any device exists, then one
+/// persistent HDR session rendering the same recorded
+/// 24-sample motion under both presets plus bloom-off and
+/// baseline controls (AC2), a motion-blur segment and a
+/// cut/random-seek segment (AC3), with pre-effect vs
+/// final face coverage and the first affected frame by
+/// reference (AC4). Returns the process exit code.
+#[allow(clippy::too_many_lines)]
+pub fn run_focus() -> i32 {
+    use saiakera::focus::{
+        MAX_SEEK_SHARPNESS_DRIFT, check_capability_request, edge_sharpness,
+    };
+    let anchors: Vec<(String, [f32; 3])> = vec![("face".to_string(), FACE_POS)];
+    let capabilities = bevy_spike_capabilities();
+    let settings = face_focus_settings();
+    // AC1 negative controls (env-forced, before any device):
+    // an unsupported capability request and a missing anchor
+    // both reject typed here, never reaching the device.
+    if std::env::var("SAI187_FORCE_UNSUPPORTED").as_deref() == Ok("1") {
+        if let Err(e) = check_capability_request(&["particle_emission"]) {
+            println!("{}", limitation_row(e.code, &e.message));
+            return 2;
+        }
+    }
+    if std::env::var("SAI187_FORCE_MISSING_ANCHOR").as_deref() == Ok("1") {
+        if let Err(e) = resolve_focus_job(&settings, &[], &capabilities) {
+            println!("{}", limitation_row(e.code, &e.message));
+            return 2;
+        }
+    }
+    let job_near = match resolve_focus_job(&settings, &anchors, &capabilities) {
+        Ok(job) => job,
+        Err(e) => {
+            println!("{}", limitation_row(e.code, &e.message));
+            return 2;
+        }
+    };
+    let items = match build_focus_items() {
+        Ok(items) => items,
+        Err(e) => {
+            println!("{}", e.to_json_row());
+            return 2;
+        }
+    };
+    let (eye0, _) = sample_pose(0);
+    let far_distance_m = glam::Vec3::from_array(eye0)
+        .distance(glam::Vec3::from_array(FAR_POS));
+    let far_settings = far_focus_settings(&settings, far_distance_m);
+    let job_far = match resolve_focus_job(&far_settings, &anchors, &capabilities) {
+        Ok(job) => job,
+        Err(e) => {
+            println!("{}", limitation_row(e.code, &e.message));
+            return 2;
+        }
+    };
+    let geometry_fp_before = match crate::look::geometry_fingerprint_items(&items) {
+        Ok(fp) => fp,
+        Err(e) => {
+            println!("{}", e.to_json_row());
+            return 2;
+        }
+    };
+    // AC1 evidence: the fully resolved preset, printed
+    // before the device session starts.
+    println!(
+        "{{\"row\":\"focus_plan\",\"mode\":\"focus\",\"preset_id\":\"{}\",\"anchor_id\":\"{}\",\"anchor_world_m\":{},\"world_units\":\"{}\",\"colour_space\":\"{}\",\"aperture_f_stops\":{},\"max_coc_diameter_px\":{},\"exposure_ev\":{},\"bloom_threshold\":{},\"bloom_intensity\":{},\"bloom_softness\":{},\"motion_blur_shutter_angle\":{},\"motion_blur_samples\":{},\"grade_temperature\":{},\"grade_post_saturation\":{},\"grade_highlight_gain\":{},\"temporal_warmup_frames\":{},\"near_settings_fingerprint\":\"{}\",\"far_settings_fingerprint\":\"{}\",\"far_distance_m\":{:.3},\"sample_count\":{},\"geometry_fingerprint\":\"{}\",\"user_shader_text\":false,\"transport_exposed\":false}}",
+        settings.preset_id,
+        job_near.anchor_id.as_deref().unwrap_or(""),
+        fmt_vec3(FACE_POS),
+        settings.world_units,
+        settings.colour_space,
+        settings.aperture_f_stops,
+        settings.max_coc_diameter_px,
+        settings.exposure_ev,
+        settings.bloom_threshold,
+        settings.bloom_intensity,
+        settings.bloom_softness,
+        settings.motion_blur_shutter_angle,
+        settings.motion_blur_samples,
+        settings.grade_temperature,
+        settings.grade_post_saturation,
+        settings.grade_highlight_gain,
+        settings.temporal_warmup_frames,
+        job_near.settings_fingerprint,
+        job_far.settings_fingerprint,
+        far_distance_m,
+        SAMPLE_COUNT,
+        geometry_fp_before
+    );
+
+    let total_start = Instant::now();
+    let (mut spike, construct_ms) = FocusSpike::new(&items);
+    let first_ms = spike.init_device();
+    println!(
+        "{{\"row\":\"startup\",\"mode\":\"focus\",\"construct_ms\":{:.3},\"first_update_ms\":{:.3},\"width\":{},\"height\":{},\"adapter\":{}}}",
+        construct_ms,
+        first_ms,
+        W,
+        H,
+        spike.adapter_json()
+    );
+
+    let targets = focus_targets();
+    let warmup = settings.temporal_warmup_frames;
+    let motion_on = settings.motion_blur_enabled();
+    // Permanent wiring probes at pose 0: bloom at the
+    // strongest admissible settings must move pixels vs
+    // bloom off, and a focal sweep must peak each target's
+    // sharpness at its own depth. A zero/peakless result
+    // here means the pass itself is inactive or mis-mapped
+    // — distinct from a merely weak preset — and is
+    // reported, never hidden behind the preset rows.
+    {
+        let (eye_p, tgt_p) = sample_pose(0);
+        spike.set_pose(eye_p, tgt_p);
+        let ids_p = spike.render_id_settled();
+        let focal_true = job_near.focal_distance_m(eye_p).expect("anchor focal distance");
+        let (probe_off, _) =
+            spike.render_rgb_settled(&settings, focal_true, false, false, false, warmup);
+        let (probe_max, _) =
+            spike.render_rgb_settled(&settings, focal_true, true, false, true, warmup);
+        // Isolation: preset bloom with motion off vs on
+        // (settled, so motion vectors are ~zero either way).
+        let (probe_preset_off, _) =
+            spike.render_rgb_settled(&settings, focal_true, true, false, false, warmup);
+        let (probe_preset_on, _) =
+            spike.render_rgb_settled(&settings, focal_true, true, true, false, warmup);
+        let diff_vs_off = |other: &[u8]| {
+            probe_off
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(other.as_chunks::<4>().0.iter())
+                .filter(|(a, b)| a[..3] != b[..3])
+                .count()
+        };
+        let bloom_preset_motion_off_diff_px = diff_vs_off(&probe_preset_off);
+        let bloom_preset_motion_on_diff_px = diff_vs_off(&probe_preset_on);
+        let bloom_max_diff_px = probe_off
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(probe_max.as_chunks::<4>().0.iter())
+            .filter(|(a, b)| a[..3] != b[..3])
+            .count();
+        let frame_p = |rgba: Vec<u8>| FocusMeasureFrame {
+            width: W,
+            height: H,
+            rgba,
+            ids: ids_p.clone(),
+        };
+        // Ground truth: median euclidean depth per target
+        // from the kind=1 GPU depth pass at this pose.
+        let depths_mm = spike.render_depth_settled();
+        let median_depth_m = |id: u32| -> Option<f32> {
+            let mut values: Vec<u32> = ids_p
+                .iter()
+                .zip(depths_mm.iter())
+                .filter(|(v, _)| **v == id)
+                .map(|(_, d)| *d)
+                .collect();
+            values.sort_unstable();
+            values
+                .get(values.len() / 2)
+                .map(|mm| *mm as f32 / 1000.0)
+        };
+        let (depth_near_m, depth_far_m, depth_face_m) = (
+            median_depth_m(NEAR_ID),
+            median_depth_m(FAR_ID),
+            median_depth_m(FACE_ID),
+        );
+        // No-DOF reference (same grade/tonemap, component
+        // removed): the natural sharpness ceiling.
+        let (rgb_none, _) =
+            spike.render_rgb_settled_dof(&settings, focal_true, false, false, false, false, warmup);
+        let frame_none = frame_p(rgb_none);
+        let (sharp_near_none, sharp_far_none) = (
+            edge_sharpness(&frame_none, NEAR_ID),
+            edge_sharpness(&frame_none, FAR_ID),
+        );
+        // Bloom isolation via cloned settings: preset
+        // threshold at max intensity, and zero threshold at
+        // preset intensity (motion off, focal true).
+        let mut probe_thr = settings.clone();
+        probe_thr.bloom_intensity = 2.0;
+        let (rgb_thr, _) =
+            spike.render_rgb_settled(&probe_thr, focal_true, true, false, false, warmup);
+        let mut probe_int = settings.clone();
+        probe_int.bloom_threshold = 0.0;
+        probe_int.bloom_softness = 0.0;
+        let (rgb_int, _) =
+            spike.render_rgb_settled(&probe_int, focal_true, true, false, false, warmup);
+        let bloom_thr_only_diff_px = diff_vs_off(&rgb_thr);
+        let bloom_int_only_diff_px = diff_vs_off(&rgb_int);
+        // Lamp core (tonemapped) on the bloom-off probe:
+        // brackets whether emissive reaches the HDR buffer.
+        let lamp_core_off = saiakera::focus::bright_region(
+            &FocusMeasureFrame {
+                width: W,
+                height: H,
+                rgba: probe_off.clone(),
+                ids: ids_p.clone(),
+            },
+            BRIGHT_ID,
+            3,
+        )
+        .map(|b| b.core_mean_luminance);
+        // Bloom threshold sweep (preset intensity): where
+        // the lamp's HDR brightness actually sits.
+        let mut threshold_pairs: Vec<String> = Vec::new();
+        for threshold in [0.05f32, 0.15, 0.3, 0.5, 0.8] {
+            let mut probe_s = settings.clone();
+            probe_s.bloom_threshold = threshold;
+            let (rgb_s, _) =
+                spike.render_rgb_settled(&probe_s, focal_true, true, false, false, warmup);
+            let diff = diff_vs_off(&rgb_s);
+            let halo = saiakera::focus::bright_region(
+                &FocusMeasureFrame {
+                    width: W,
+                    height: H,
+                    rgba: rgb_s,
+                    ids: ids_p.clone(),
+                },
+                BRIGHT_ID,
+                3,
+            )
+            .map(|b| b.halo_mean_luminance);
+            threshold_pairs.push(format!(
+                "{{\"threshold\":{threshold},\"diff_px\":{diff},\"halo_mean\":{}}}",
+                fmt_opt(halo)
+            ));
+        }
+        let sweep_focals = [0.5f32, 2.0, 5.0, focal_true, 10.0, 12.5, far_distance_m, 15.5, 18.0, 25.0, 40.0];
+        let mut sweep_pairs: Vec<String> = Vec::new();
+        let mut sharp_true_before_toggle: Option<f32> = None;
+        for focal in sweep_focals {
+            let (rgb, _) = spike.render_rgb_settled(&settings, focal, false, false, false, warmup);
+            let frame = frame_p(rgb);
+            let near_sharp = edge_sharpness(&frame, NEAR_ID);
+            if focal == focal_true {
+                sharp_true_before_toggle = near_sharp;
+            }
+            sweep_pairs.push(format!(
+                "{{\"focal_m\":{:.3},\"near_sharpness\":{},\"far_sharpness\":{},\"face_sharpness\":{}}}",
+                focal,
+                fmt_opt(near_sharp),
+                fmt_opt(edge_sharpness(&frame, FAR_ID)),
+                fmt_opt(edge_sharpness(&frame, FACE_ID))
+            ));
+        }
+        // Toggle-toxicity check: a measurement (depth)
+        // render strips and restores the finish; re-render
+        // at the true focal and compare against the sweep.
+        let _ = spike.render_depth_settled();
+        let (rgb_true_after, _) =
+            spike.render_rgb_settled(&settings, focal_true, false, false, false, warmup);
+        let sharp_true_after_toggle =
+            edge_sharpness(&frame_p(rgb_true_after), NEAR_ID);
+        println!(
+            "{{\"row\":\"focus_probe\",\"mode\":\"focus\",\"bloom_max_diff_px\":{},\"bloom_preset_motion_off_diff_px\":{},\"bloom_preset_motion_on_diff_px\":{},\"bloom_threshold_only_diff_px\":{},\"bloom_intensity_only_diff_px\":{},\"lamp_core_mean_bloom_off\":{},\"bloom_threshold_sweep\":[{}],\"anchor_focal_m\":{:.3},\"far_focal_m\":{:.3},\"gpu_depth_median_near\":{},\"gpu_depth_median_far\":{},\"gpu_depth_median_face\":{},\"sharpness_no_dof_near\":{},\"sharpness_no_dof_far\":{},\"sharpness_near_true_focal_before_toggle\":{},\"sharpness_near_true_focal_after_toggle\":{},\"focal_sweep\":[{}]}}",
+            bloom_max_diff_px,
+            bloom_preset_motion_off_diff_px,
+            bloom_preset_motion_on_diff_px,
+            bloom_thr_only_diff_px,
+            bloom_int_only_diff_px,
+            fmt_opt(lamp_core_off),
+            threshold_pairs.join(","),
+            focal_true,
+            far_distance_m,
+            fmt_opt(depth_near_m),
+            fmt_opt(depth_far_m),
+            fmt_opt(depth_face_m),
+            fmt_opt(sharp_near_none),
+            fmt_opt(sharp_far_none),
+            fmt_opt(sharp_true_before_toggle),
+            fmt_opt(sharp_true_after_toggle),
+            sweep_pairs.join(",")
+        );
+    }
+    let mut near_measures: Vec<SampleMeasure> = Vec::new();
+    let mut far_measures: Vec<SampleMeasure> = Vec::new();
+    let mut bloom_off_measures: Vec<SampleMeasure> = Vec::new();
+    let mut baseline_measures: Vec<SampleMeasure> = Vec::new();
+    let mut id_counts_by_sample: Vec<BTreeMap<u32, u32>> = Vec::new();
+    let mut measured_ms_near = 0.0f64;
+
+    for index in 0..SAMPLE_COUNT {
+        let (eye, target) = sample_pose(index);
+        spike.set_pose(eye, target);
+        let ids = spike.render_id_settled();
+        id_counts_by_sample.push(count_ids(&ids));
+        let focal_near = job_near.focal_distance_m(eye).expect("anchor focal distance");
+        let label = format!("sample-{index}");
+        // Baseline slice first (bloom disabled), then the
+        // bloom-enabled near preset, the far preset, and
+        // the bloom-disabled control again: preservation
+        // compares the two bloom-disabled renderings.
+        let (base_rgb, _) = spike.render_rgb_settled(&settings, focal_near, false, motion_on, false, warmup);
+        let (near_rgb, t_near) =
+            spike.render_rgb_settled(&settings, focal_near, true, motion_on, false, warmup);
+        measured_ms_near += t_near.submit_ms + t_near.gpu_wait_ms + t_near.read_ms;
+        let (far_rgb, _) = spike.render_rgb_settled(&far_settings, far_distance_m, true, motion_on, false, warmup);
+        let (off_rgb, _) = spike.render_rgb_settled(&settings, focal_near, false, motion_on, false, warmup);
+        let bloom_diff_px = near_rgb
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(off_rgb.as_chunks::<4>().0.iter())
+            .filter(|(a, b)| a[..3] != b[..3])
+            .count();
+        let frame_of = |rgba: Vec<u8>| FocusMeasureFrame {
+            width: W,
+            height: H,
+            rgba,
+            ids: ids.clone(),
+        };
+        let m_base = measure_sample(&label, &frame_of(base_rgb), targets).expect("baseline measures");
+        let m_near = measure_sample(&label, &frame_of(near_rgb), targets).expect("near measures");
+        let m_far = measure_sample(&label, &frame_of(far_rgb), targets).expect("far measures");
+        let m_off = measure_sample(&label, &frame_of(off_rgb), targets).expect("bloom-off measures");
+        println!(
+            "{{\"row\":\"focus_sample\",\"mode\":\"focus\",\"index\":{},\"label\":\"{}\",\"eye_m\":{},\"focal_near_m\":{:.3},\"near_preset_near_sharpness\":{},\"near_preset_far_sharpness\":{},\"far_preset_near_sharpness\":{},\"far_preset_far_sharpness\":{},\"face_pre_px\":{},\"face_final_px\":{},\"face_measurable\":{},\"face_colour_separation\":{:.1},\"bloom_diff_px\":{},\"halo_on\":{},\"halo_off\":{},\"frame_digest_prefix\":\"{}\"}}",
+            index,
+            label,
+            fmt_vec3(eye),
+            focal_near,
+            fmt_opt(m_near.near_sharpness),
+            fmt_opt(m_near.far_sharpness),
+            fmt_opt(m_far.near_sharpness),
+            fmt_opt(m_far.far_sharpness),
+            m_near.face.pre_px,
+            m_near
+                .face
+                .final_px
+                .map_or_else(|| "null".to_string(), |v| v.to_string()),
+            m_near.face.measurable,
+            m_near.face.colour_separation,
+            bloom_diff_px,
+            fmt_opt(m_near.bright.map(|b| b.halo_mean_luminance)),
+            fmt_opt(m_off.bright.map(|b| b.halo_mean_luminance)),
+            &m_near.frame_digest[..12]
+        );
+        baseline_measures.push(m_base);
+        near_measures.push(m_near);
+        far_measures.push(m_far);
+        bloom_off_measures.push(m_off);
+    }
+
+    let comparison = match compare_focus_evidence(
+        &near_measures,
+        &far_measures,
+        &bloom_off_measures,
+        &baseline_measures,
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            println!("{}", limitation_row(e.code, &e.message));
+            return 2;
+        }
+    };
+    println!(
+        "{{\"row\":\"focus_evidence\",\"mode\":\"focus\",\"sample_count\":{},\"reversal\":{},\"declared_min_ratio\":{},\"near_preset_near_sharpness\":{},\"near_preset_far_sharpness\":{},\"far_preset_near_sharpness\":{},\"far_preset_far_sharpness\":{},\"bloom_changes_bright_region\":{},\"bloom_disabled_preserves_baseline\":{},\"bloom_on_halo_mean\":{},\"bloom_off_halo_mean\":{},\"baseline_halo_mean\":{},\"first_affected_frame\":\"{}\",\"face_pre_px_mean\":{:.1},\"face_final_px_mean\":{},\"face_unmeasurable_samples\":{},\"requires_review\":{},\"certification\":\"{}\",\"decline_reason\":\"{}\",\"neutral_verdict_copied\":false}}",
+        comparison.sample_count,
+        comparison.reversal,
+        comparison.declared_min_ratio,
+        fmt_opt(comparison.near_preset_near_sharpness),
+        fmt_opt(comparison.near_preset_far_sharpness),
+        fmt_opt(comparison.far_preset_near_sharpness),
+        fmt_opt(comparison.far_preset_far_sharpness),
+        comparison.bloom_changes_bright_region,
+        comparison.bloom_disabled_preserves_baseline,
+        fmt_opt(comparison.bloom_on_halo_mean),
+        fmt_opt(comparison.bloom_off_halo_mean),
+        fmt_opt(comparison.baseline_halo_mean),
+        comparison.first_affected_frame.as_deref().unwrap_or(""),
+        comparison.face_pre_px_mean,
+        comparison
+            .face_final_px_mean
+            .map_or_else(|| "null".to_string(), |v| format!("{v:.1}")),
+        comparison.face_unmeasurable_samples,
+        comparison.requires_review,
+        comparison.certification,
+        comparison.decline_reason
+    );
+
+    // AC3 motion segment: static face, moving camera.
+    // Off vs on at the same pose with the same incoming
+    // motion vector, plus a static-camera control where
+    // the documented contribution must vanish.
+    let (pose8_eye, pose8_tgt) = sample_pose(8);
+    let (pose9_eye, pose9_tgt) = sample_pose(9);
+    let focal9 = job_near
+        .focal_distance_m(pose9_eye)
+        .expect("anchor focal distance");
+    let ids9 = {
+        spike.set_pose(pose9_eye, pose9_tgt);
+        spike.render_id_settled()
+    };
+    let frame9 = |rgba: Vec<u8>| FocusMeasureFrame {
+        width: W,
+        height: H,
+        rgba,
+        ids: ids9.clone(),
+    };
+    spike.set_pose(pose9_eye, pose9_tgt);
+    let (off9_rgb, _) = spike.render_rgb_settled(&settings, focal9, true, false, false, warmup);
+    let (on9_rgb, _) = spike.render_rgb_after_move(
+        (pose8_eye, pose8_tgt),
+        (pose9_eye, pose9_tgt),
+        &settings,
+        focal9,
+    );
+    // Static control: same pose three times with motion
+    // on; the third frame has no incoming vector.
+    spike.set_pose(pose9_eye, pose9_tgt);
+    spike.apply_finish(&settings, focal9, true, true, true, false);
+    spike.show_rgb();
+    let rgb_target = spike.rgb_target.clone();
+    let _ = spike.render(&rgb_target);
+    let _ = spike.render(&rgb_target);
+    let (static9_rgb, _) = spike.render(&rgb_target);
+    let sharp_off9 = edge_sharpness(&frame9(off9_rgb), FACE_ID);
+    let sharp_on9 = edge_sharpness(&frame9(on9_rgb), FACE_ID);
+    let sharp_static9 = edge_sharpness(&frame9(static9_rgb), FACE_ID);
+    let motion_ok = match (sharp_off9, sharp_on9, sharp_static9) {
+        (Some(off), Some(on), Some(stat)) => {
+            on < off * 0.98 && rel_drift(stat, off) <= 0.10
+        }
+        _ => false,
+    };
+    println!(
+        "{{\"row\":\"focus_motion\",\"mode\":\"focus\",\"subject\":\"static_face\",\"camera\":\"moving_8_to_9_then_static\",\"face_sharpness_motion_off\":{},\"face_sharpness_motion_on_moving\":{},\"face_sharpness_motion_on_static\":{},\"documented_contribution_retained\":{},\"shutter_angle\":{},\"samples\":{}}}",
+        fmt_opt(sharp_off9),
+        fmt_opt(sharp_on9),
+        fmt_opt(sharp_static9),
+        motion_ok,
+        settings.motion_blur_shutter_angle,
+        settings.motion_blur_samples
+    );
+
+    // AC3 cut + random seek: jump (23 -> 2 is the cut),
+    // settle with the declared warm-up at each target,
+    // re-measure, and compare against the main sequence.
+    let seek_order = [2u32, 17, 3, 21, 0, 9, 14];
+    let mut max_drift = 0.0f32;
+    let mut seek_id_match = true;
+    let mut seek_rows: Vec<String> = Vec::new();
+    for target_index in seek_order {
+        let (eye, tgt) = sample_pose(target_index);
+        spike.set_pose(eye, tgt);
+        let ids = spike.render_id_settled();
+        if count_ids(&ids) != id_counts_by_sample[target_index as usize] {
+            seek_id_match = false;
+        }
+        let focal = job_near.focal_distance_m(eye).expect("anchor focal distance");
+        let (rgb, _) = spike.render_rgb_settled(&settings, focal, true, motion_on, false, warmup);
+        let frame = FocusMeasureFrame {
+            width: W,
+            height: H,
+            rgba: rgb,
+            ids,
+        };
+        let sharp_seek = edge_sharpness(&frame, NEAR_ID);
+        let sharp_main = near_measures[target_index as usize].near_sharpness;
+        let drift = match (sharp_seek, sharp_main) {
+            (Some(a), Some(b)) => rel_drift(a, b),
+            _ => f32::INFINITY,
+        };
+        max_drift = max_drift.max(drift);
+        seek_rows.push(format!(
+            "{{\"target\":{},\"drift\":{:.4}}}",
+            target_index, drift
+        ));
+    }
+    let seek_ok = max_drift <= MAX_SEEK_SHARPNESS_DRIFT && seek_id_match;
+    println!(
+        "{{\"row\":\"focus_seek\",\"mode\":\"focus\",\"cut_from\":23,\"order\":[2,17,3,21,0,9,14],\"per_seek\":[{}],\"max_sharpness_drift\":{:.4},\"max_allowed_drift\":{},\"id_counts_match_main\":{},\"no_stale_history\":{}}}",
+        seek_rows.join(","),
+        max_drift,
+        MAX_SEEK_SHARPNESS_DRIFT,
+        seek_id_match,
+        seek_ok
+    );
+
+    let geometry_fp_after =
+        crate::look::geometry_fingerprint_items(&items).unwrap_or_default();
+    let geometry_preserved = geometry_fp_after == geometry_fp_before;
+    let mean_measured_ms = measured_ms_near / SAMPLE_COUNT as f64;
+    println!(
+        "{{\"row\":\"focus_cost\",\"mode\":\"focus\",\"sample_count\":{},\"total_renders\":{},\"warmup_discards\":{},\"warmup_ms\":{:.3},\"warmup_frames_per_boundary\":{},\"mean_near_render_ms\":{:.3},\"main_sequence_ms\":{:.3},\"limitations\":[\"settled_protocol_motion_vectors_decay_within_warmup\",\"coverage_final_estimated_by_colour_assignment\",\"no_particle_emission_sai172\",\"transport_not_exposed\"]}}",
+        SAMPLE_COUNT,
+        spike.total_renders,
+        spike.discard_renders,
+        spike.discard_ms,
+        warmup,
+        mean_measured_ms,
+        ms(total_start.elapsed())
+    );
+
+    let pass = comparison.reversal
+        && comparison.bloom_changes_bright_region
+        && comparison.bloom_disabled_preserves_baseline
+        && motion_ok
+        && seek_ok
+        && !comparison.requires_review
+        && geometry_preserved;
+    println!(
+        "{{\"row\":\"summary\",\"mode\":\"focus\",\"status\":\"{}\",\"preset_id\":\"{}\",\"sample_count\":{},\"first_affected_frame\":\"{}\",\"requires_review\":{},\"geometry_preserved\":{},\"motion_contribution_retained\":{},\"seek_no_stale_history\":{},\"focal_reversal_blocked\":{},\"passes\":[\"focus_plan_pre_job\",\"two_presets_24_samples_reversal\",\"bloom_on_off\",\"motion_static_subject\",\"cut_seek_no_stale\",\"pre_final_coverage_separate\"],\"unsupported\":[\"transparent_actors\",\"textures\",\"custom_shaders_user_text\",\"msaa\",\"particle_emission_sai172\",\"transport_not_exposed\",\"bevy_dof_depth_mapping_headless_hdr\"],\"user_shader_text\":false,\"total_ms\":{:.3}}}",
+        if pass { "pass" } else { "fail" },
+        settings.preset_id,
+        SAMPLE_COUNT,
+        comparison.first_affected_frame.as_deref().unwrap_or(""),
+        comparison.requires_review,
+        geometry_preserved,
+        motion_ok,
+        seek_ok,
+        !comparison.reversal,
+        ms(total_start.elapsed())
+    );
+    if pass {
+        0
+    } else {
+        2
+    }
+}

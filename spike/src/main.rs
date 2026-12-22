@@ -38,7 +38,7 @@
 //! Band quantization stays with the portable consumer and
 //! is reported unsupported here; no user shader text.
 //!
-//! Usage: sai025-bevy-spike [sequential|reordered|sweep12|two-obstacles|limitations|procedural|capabilities|look|toon|resolved|resolved-cpu|encode|profile [cpu|bevy|both]]
+//! Usage: sai025-bevy-spike [sequential|reordered|sweep12|two-obstacles|limitations|procedural|capabilities|look|toon|focus|resolved|resolved-cpu|encode|profile [cpu|bevy|both]]
 //! Output: one JSON object per line (startup row, then per-mode rows).
 //!
 //! SAI-072 adds two modes beside the Puerto probes: `procedural`
@@ -90,6 +90,7 @@ use bevy::window::ExitCondition;
 // share ProbeMaterial, the u24 decode and the readback sizing.
 mod contract;
 mod encode;
+mod focus;
 mod look;
 mod procedural;
 mod toon;
@@ -1195,6 +1196,27 @@ fn main() {
             std::process::exit(2);
         }
         match std::panic::catch_unwind(AssertUnwindSafe(procedural::run_toon)) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                let l = Limitation::DeviceAbsentReal(panic_message(&e));
+                println!("{}", limitation_json(&l));
+                std::process::exit(2);
+            }
+        }
+    }
+    // SAI-187 face-focus device run: same explicit-device
+    // guards as `toon`; settings/anchor/capability refusals
+    // print their own limitation row inside run_focus before
+    // any device is created, and no CPU optics fallback
+    // exists.
+    if mode == "focus" {
+        let force_absent = std::env::var("SAI187_FORCE_NO_DEVICE").as_deref() == Ok("1")
+            || std::env::var("SAI072_FORCE_NO_DEVICE").as_deref() == Ok("1");
+        if let Err(l) = ensure_device(force_absent) {
+            println!("{}", limitation_json(&l));
+            std::process::exit(2);
+        }
+        match std::panic::catch_unwind(AssertUnwindSafe(focus::run_focus)) {
             Ok(code) => std::process::exit(code),
             Err(e) => {
                 let l = Limitation::DeviceAbsentReal(panic_message(&e));

@@ -460,11 +460,17 @@ assert_file() { # gate descripcion ruta
 # bake/meshview integration runs in the release suite
 # (tests/sai186_toon.rs via g1/g2) and the GPU evidence is
 # the spike `toon` mode, reported separately.
+# SAI-187 adds focus::: the face-focus preset unit tests are pure
+# validation and sharpness/coverage measurement over synthetic
+# frames; the device evidence is the spike `focus` mode (bloom,
+# motion, seek and coverage measured PASS on GPU; the near/far
+# focal reversal is BLOCKED there with probe evidence, see the
+# SAI-187 close note and its follow-up).
 G0_PURE_FILTERS=(scene:: film:: style:: sound:: render:: processing:: takes:: \
     motion::rig:: motion::ik:: motion::clip:: motion::contact:: \
     motion::bake:: motion::transition:: procedural:: geometry:: \
     modules::transforms:: modules::meshview:: finish:: character2d:: parallax:: \
-    headless_encode:: quality_profile:: toon::)
+    headless_encode:: quality_profile:: toon:: focus::)
 
 # SAI-118 direct-contract subset (lane direct, release --lib): the unit
 # tests that directly cover lab (src/lab.rs), the modules assembly

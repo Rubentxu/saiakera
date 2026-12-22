@@ -267,6 +267,14 @@
 //!   hand re-measurement that declines certification
 //!   instead of copying a neutral verdict; the GPU half
 //!   lives in the spike adapter (`spike/`).
+//! - [`focus`] (SAI-187): typed face-focus night preset —
+//!   named face anchor in explicit metres, bounded
+//!   aperture, sRGB declaration, EV exposure, HDR bloom
+//!   and wet-night grade resolved before any job, with
+//!   portable sharpness/halo/coverage measurement over
+//!   measured frames; the device half (persistent Bevy
+//!   session over 24 recorded samples) lives in the spike
+//!   adapter (`spike/`), and no transport is exposed.
 //! - [`drawing_holds`] (SAI-184): drawing holds on twos
 //!   and threes at the full output rate — an indexed
 //!   exposure track over a bounded local atlas with an
@@ -310,6 +318,7 @@ pub mod effects;
 pub mod film;
 pub mod finish;
 pub mod finish_publication;
+pub mod focus;
 pub mod geometry;
 #[allow(clippy::useless_conversion)]
 pub mod guide;
