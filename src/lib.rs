@@ -354,6 +354,17 @@
 //!   history) with crash recovery, real SAI-225 probe of
 //!   the staged tree, declared download/disk budgets,
 //!   and the SAI-226 adapter over retained manifests.
+//! - [`media_models`] (SAI-233): the shared verified
+//!   model store — one immutable digest-pinned blob
+//!   under the ComfyUI cache reused by compatible
+//!   runtime profiles through a generated
+//!   `extra_model_paths.yaml`, user-owned external
+//!   models registered read-only in place, bounded
+//!   resumable downloads verified before atomic
+//!   publication with declared license acceptance,
+//!   and a fail-closed GC dry-run/apply respecting
+//!   profile bindings, project pins, live job leases
+//!   and external ownership.
 //! - [`provider_lifecycle`] (SAI-226): the shared provider
 //!   lifecycle contract (discover, read-only plan, verify,
 //!   activate, rollback) naming the concrete SAI-214/215/216
@@ -396,6 +407,7 @@ pub mod mcp;
 pub mod media_comfy;
 pub mod media_deps;
 pub mod media_install;
+pub mod media_models;
 pub mod media_recipe;
 pub mod modules;
 pub mod motion;

@@ -270,6 +270,10 @@ const MEDIA_SUBCOMMANDS: &[SubcommandSpec] = &[
         name: "recipe",
         aliases: &[],
     },
+    SubcommandSpec {
+        name: "models",
+        aliases: &[],
+    },
 ];
 const RECEIVED_SUBCOMMANDS: &[SubcommandSpec] = &[
     SubcommandSpec {
@@ -577,7 +581,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "media",
         aliases: &[],
-        summary: "Adopt a local ComfyUI endpoint read-only, discover its node and model catalog in bounded pages, validate composed prompt graphs against the catalog revision without executing, import API/visual blueprints with preserved sources and expanded subgraphs, compose two fragments through explicit ports, resolve workflow dependencies by delegating node mapping to comfy-cli and Python resolution to uv into a native-lock-referenced aggregate lock, run versioned media recipes (typed descriptor and readiness, declarative digest-bound plan, gated execution) over that capability, and render headless images through the existing job contract (doctor, image, catalog search, catalog describe, prompt validate, blueprint import, blueprint compose, deps plan, deps lock, recipe describe, recipe plan, recipe run)",
+        summary: "Adopt a local ComfyUI endpoint read-only, discover its node and model catalog in bounded pages, validate composed prompt graphs against the catalog revision without executing, import API/visual blueprints with preserved sources and expanded subgraphs, compose two fragments through explicit ports, resolve workflow dependencies by delegating node mapping to comfy-cli and Python resolution to uv into a native-lock-referenced aggregate lock, run versioned media recipes (typed descriptor and readiness, declarative digest-bound plan, gated execution) over that capability, and render headless images through the existing job contract (doctor, image, catalog search, catalog describe, prompt validate, blueprint import, blueprint compose, deps plan, deps lock, recipe describe, recipe plan, recipe run, models plan, models download, models register-external, models bind, models unbind, models map, models status, models gc)",
         subcommands: MEDIA_SUBCOMMANDS,
     },
     CommandSpec {
@@ -1237,6 +1241,19 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
         crate::media_install::ComfyInstallReceipt
     );
     schema!("comfy_install_status", crate::media_install::ComfyInstallStatus);
+    schema!(
+        "comfy_model_download_plan",
+        crate::media_models::ModelDownloadPlan
+    );
+    schema!(
+        "comfy_model_download_receipt",
+        crate::media_models::ModelDownloadReceipt
+    );
+    schema!(
+        "comfy_model_status",
+        crate::media_models::ModelStoreStatus
+    );
+    schema!("comfy_model_gc_plan", crate::media_models::ModelGcPlan);
     schema!("cinematic_catalog", crate::cinematic_composition::Catalog);
     schema!(
         "cinematic_composition",
@@ -3204,6 +3221,139 @@ pub const OPERATIONS: &[OperationSpec] = &[
             "comfy_install_provision_failed",
         ],
         example: "saiakera media install status --cache=DIR",
+    },
+    OperationSpec {
+        name: "media-models-plan",
+        aliases: &["media models plan"],
+        summary: "Plan one bounded model download read-only: digest the pinned descriptor (Blake3, filename, role, optional size, declared license with acceptance, single local-file or loopback-HTTP source), the download budget and the target store, and report required space, bytes already present (published blob or resumable partial) and the license position without fetching anything; apply re-derives the digest, resumes retained partials, verifies size+digest and publishes atomically",
+        keywords: &[
+            "comfyui",
+            "media",
+            "models",
+            "download",
+            "resume",
+            "shared",
+            "digest",
+            "license",
+            "plan",
+            "budget",
+        ],
+        scope: "the private model store under the ComfyUI cache only; local fixture files and loopback HTTP sources (real HTTPS is NOT_RUN)",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "cache",
+                "string path",
+                None,
+                false,
+                Some("private store root the plan binds; default SAIAKERA_COMFY_CACHE or the per-user comfy cache"),
+            ),
+            input(
+                "file",
+                "string",
+                None,
+                true,
+                Some("single-component model filename inside the role tree"),
+            ),
+            input(
+                "role",
+                "string",
+                None,
+                true,
+                Some("compatible ComfyUI role: checkpoints|loras|vae|clip|unet|controlnet|embeddings"),
+            ),
+            input(
+                "blake3",
+                "64 lowercase hex",
+                None,
+                true,
+                Some("pinned Blake3 of the exact artifact bytes; always re-verified before publication"),
+            ),
+            input(
+                "size",
+                "u64 bytes",
+                None,
+                false,
+                Some("pinned exact size when known; re-verified before publication"),
+            ),
+            input(
+                "license",
+                "string",
+                None,
+                true,
+                Some("license declared for this model (for example CreativeML OpenRAIL-M for SD1.5); recorded without secrets"),
+            ),
+            input(
+                "license_accepted",
+                "boolean flag",
+                None,
+                false,
+                Some("explicit license acceptance; without it planning reports license_not_accepted and download refuses before any fetch"),
+            ),
+            input(
+                "source_file_or_source",
+                "string path or loopback URL",
+                None,
+                true,
+                Some("exactly one approved source: --source-file=PATH (local fixture) or --source=URL (loopback HTTP with Range resume); credential authorities are refused"),
+            ),
+            input(
+                "download_budget",
+                "u64 bytes",
+                None,
+                false,
+                Some("grant-bound download budget in bytes; default derives from a pinned --size"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.model-download-plan.v1 (ready/already_present/license_not_accepted/degraded status, required/present/additional bytes, license position, source, budgets, plan digest, counters)",
+        ],
+        effects: "metadata/stat reads only; writes nothing, fetches nothing, connects nowhere",
+        errors: &[
+            "comfy_model_invalid_request",
+            "comfy_model_source_not_approved",
+        ],
+        example: "saiakera media models plan --cache=DIR --file=v1-5-pruned-emaonly.safetensors --role=checkpoints --blake3=HEX --size=N --license=TEXT --license-accepted --source-file=PATH",
+    },
+    OperationSpec {
+        name: "media-models-status",
+        aliases: &["media models status"],
+        summary: "Report the shared model store read-only: registered models by digest with role, size, license position, managed-vs-external origin and profile references, resumable partials, and honest unknowns (corrupt profiles, orphan blobs); external host paths stay in the private index and generated YAML, and an empty store is a report, not an error",
+        keywords: &[
+            "comfyui",
+            "media",
+            "models",
+            "status",
+            "shared",
+            "external",
+            "profiles",
+            "partials",
+        ],
+        scope: "the private model store under the ComfyUI cache only; no hashing, no server launch",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "cache",
+                "string path",
+                None,
+                false,
+                Some("private store root to inspect; default SAIAKERA_COMFY_CACHE or the per-user comfy cache"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.model-status.v1 (path-free model entries with origin/license/references/presence, profile ids, partials, unknowns)",
+        ],
+        effects: "reads store documents only; launches nothing, writes nothing, hashes nothing",
+        errors: &[
+            "comfy_model_store_invalid",
+        ],
+        example: "saiakera media models status --cache=DIR",
     },
     OperationSpec {
         name: "media-recipe-describe",
