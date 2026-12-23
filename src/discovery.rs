@@ -34,6 +34,7 @@
 //! its binary-local note types) and the MCP surface serialize.
 //! No parallel catalog is maintained anywhere else.
 
+use crate::headless_encode::CapabilityEvidence;
 use serde_json::{Value, json};
 
 /// Package (binary) name, as published by Cargo.
@@ -4431,6 +4432,612 @@ pub fn topic_value(query: &str, grant: &DiscoveryGrant) -> Value {
     out
 }
 
+/// How an operation depends on one external capability
+/// (SAI-212): `required` (the operation cannot run without
+/// it), `alternative` (a qualified way to run that profile;
+/// a working fallback stays named) or `optional` (the
+/// operation runs without it, at a loudly reported weaker
+/// promise).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapabilityEdgeKind {
+    /// The operation cannot run without the capability.
+    Required,
+    /// One qualified way to run; absence degrades to the
+    /// named fallback instead of blocking silently.
+    Alternative,
+    /// The operation runs without it, degraded.
+    Optional,
+}
+
+impl CapabilityEdgeKind {
+    /// Stable wire name of the edge kind.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Required => "required",
+            Self::Alternative => "alternative",
+            Self::Optional => "optional",
+        }
+    }
+}
+
+/// One capability edge of the single registry (SAI-212):
+/// `capability` stands in the named relation (`kind`) to
+/// `operation` under `profile` (`None` = every profile, the
+/// request key `default` when the caller names none), with
+/// `fallback` the one viable alternative operation when
+/// this edge blocks or degrades the request. The registry
+/// is deliberately bounded to the media-production edges:
+/// it is an explanation surface, never a machine inventory.
+#[derive(Debug, Clone, Copy)]
+pub struct CapabilityEdgeSpec {
+    /// Capability name (`ffmpeg.libx264`, ...).
+    pub capability: &'static str,
+    /// Operation key the edge constrains. Guide-family keys
+    /// name CLI commands; `rehearsal` is the OPERATIONS name.
+    pub operation: &'static str,
+    /// Request profile the edge applies to, when scoped.
+    pub profile: Option<&'static str>,
+    /// Required, alternative or optional relation.
+    pub kind: CapabilityEdgeKind,
+    /// Viable alternative operation offered when this edge
+    /// is absent, when any.
+    pub fallback: Option<&'static str>,
+    /// Why the edge holds, in one line.
+    pub note: &'static str,
+}
+
+/// Capability name: the ordinary H.264 guide encoder.
+pub const CAPABILITY_LIBX264: &str = "ffmpeg.libx264";
+/// Capability name: the lossless RGB master encoder.
+pub const CAPABILITY_LIBX264RGB: &str = "ffmpeg.libx264rgb";
+/// Capability name: the native AAC audio encoder.
+pub const CAPABILITY_AAC: &str = "ffmpeg.aac";
+/// Capability name: the independent ffprobe verifier.
+pub const CAPABILITY_FFPROBE: &str = "verifier.ffprobe";
+/// Capability name: a qualified Bevy GPU 3D pass.
+pub const CAPABILITY_BEVY: &str = "bevy.gpu3d.qualified";
+
+/// The one capability registry (SAI-212): every
+/// required/alternative/optional edge between an external
+/// capability and a media operation, in this one list.
+/// `narration-correct` deliberately has no edge: the native
+/// sidecar correction is pure Rust, so no missing encoder
+/// can affect it — the reverse view proves that instead of
+/// assuming it.
+pub const CAPABILITY_EDGES: &[CapabilityEdgeSpec] = &[
+    CapabilityEdgeSpec {
+        capability: CAPABILITY_LIBX264,
+        operation: "guide",
+        profile: Some("default"),
+        kind: CapabilityEdgeKind::Required,
+        fallback: None,
+        note: "the ordinary H.264 guide encodes through the exact libx264 name",
+    },
+    CapabilityEdgeSpec {
+        capability: CAPABILITY_LIBX264RGB,
+        operation: "guide",
+        profile: Some("rgb-master"),
+        kind: CapabilityEdgeKind::Required,
+        fallback: Some("guide"),
+        note: "a lossless RGB master needs the exact libx264rgb name; the ordinary H.264 guide does not, and the ordinary guide stays available without it",
+    },
+    CapabilityEdgeSpec {
+        capability: CAPABILITY_AAC,
+        operation: "narration-mix",
+        profile: None,
+        kind: CapabilityEdgeKind::Required,
+        fallback: Some("guide"),
+        note: "the narration mux encodes the mixed voice as AAC; a silent guide needs no audio encoder",
+    },
+    CapabilityEdgeSpec {
+        capability: CAPABILITY_FFPROBE,
+        operation: "guide",
+        profile: None,
+        kind: CapabilityEdgeKind::Optional,
+        fallback: None,
+        note: "independent verification prefers ffprobe; without it the ffmpeg decoder fallback is reported, never hidden",
+    },
+    CapabilityEdgeSpec {
+        capability: CAPABILITY_FFPROBE,
+        operation: "narration-mix",
+        profile: None,
+        kind: CapabilityEdgeKind::Required,
+        fallback: None,
+        note: "the mux alignment gate reads AAC priming through ffprobe",
+    },
+    CapabilityEdgeSpec {
+        capability: CAPABILITY_LIBX264,
+        operation: "rehearsal",
+        profile: None,
+        kind: CapabilityEdgeKind::Required,
+        fallback: None,
+        note: "the rehearsal MP4 encodes through the exact libx264 name on every render profile",
+    },
+    CapabilityEdgeSpec {
+        capability: CAPABILITY_BEVY,
+        operation: "rehearsal",
+        profile: Some("bevy-gpu-3d"),
+        kind: CapabilityEdgeKind::Alternative,
+        fallback: Some("rehearsal"),
+        note: "an unqualified Bevy pass leaves the portable rehearsal route available; requesting the Bevy profile without qualification degrades loudly to it",
+    },
+];
+
+/// Schema of the bounded capability-impact view (SAI-212).
+pub const CAPABILITY_IMPACT_SCHEMA: &str = "saiakera.capability-impact.v1";
+/// How long capability evidence stays current in a view
+/// (SAI-212): past this age the evidence is stale, the
+/// operation reads `unknown`, and nothing authorizes
+/// production from it.
+pub const CAPABILITY_EVIDENCE_TTL_SECS: u64 = 60 * 60;
+/// Stable reason: an optional capability is missing, so the
+/// operation runs degraded (SAI-212).
+pub const REASON_OPTIONAL_CAPABILITY_MISSING: &str = "optional_capability_missing";
+/// Stable reason: the requested alternative is unavailable,
+/// so the operation degrades to its named fallback (SAI-212).
+pub const REASON_ALTERNATIVE_UNAVAILABLE: &str = "alternative_unavailable";
+/// Stable reason: no evidence was supplied for a required
+/// capability, so the operation is unknown (SAI-212).
+pub const REASON_EVIDENCE_UNAVAILABLE: &str = "evidence_unavailable";
+/// Stable reason: the supplied evidence is stale (SAI-212).
+pub const REASON_EVIDENCE_STALE: &str = "evidence_stale";
+
+/// Distinct capability names of the registry, in registry
+/// order (SAI-212).
+pub fn capability_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = Vec::new();
+    for edge in CAPABILITY_EDGES {
+        if !names.contains(&edge.capability) {
+            names.push(edge.capability);
+        }
+    }
+    names
+}
+
+/// Distinct operation keys the capability view knows
+/// (SAI-212): every operation named by an edge, plus
+/// `narration-correct`, whose absence of edges is itself
+/// the published fact. In registry order.
+pub fn capability_operations() -> Vec<&'static str> {
+    let mut operations: Vec<&'static str> = Vec::new();
+    for edge in CAPABILITY_EDGES {
+        if !operations.contains(&edge.operation) {
+            operations.push(edge.operation);
+        }
+    }
+    if !operations.contains(&"narration-correct") {
+        operations.push("narration-correct");
+    }
+    operations
+}
+
+/// `(operation, profile key)` pairs of the bounded view
+/// universe (SAI-212), in registry order: one pair per
+/// scoped profile plus the unscoped default of each
+/// operation, then the edgeless `narration-correct`.
+fn capability_operation_pairs() -> Vec<(&'static str, &'static str)> {
+    let mut pairs: Vec<(&'static str, &'static str)> = Vec::new();
+    let push = |pairs: &mut Vec<(&'static str, &'static str)>, pair| {
+        if !pairs.contains(&pair) {
+            pairs.push(pair);
+        }
+    };
+    for edge in CAPABILITY_EDGES {
+        push(
+            &mut pairs,
+            (edge.operation, edge.profile.unwrap_or("default")),
+        );
+    }
+    push(&mut pairs, ("narration-correct", "default"));
+    pairs
+}
+
+/// Per-edge verdict inside one assessment (SAI-212).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EdgeVerdict {
+    Present,
+    AbsentConclusive,
+    UnknownStale,
+    UnknownMissing,
+    UnknownReplaced,
+}
+
+impl EdgeVerdict {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Present => "present",
+            Self::AbsentConclusive => "absent",
+            _ => "unknown",
+        }
+    }
+}
+
+/// Evidence matching one edge: same capability, profile key
+/// equal to the edge's scoped profile or `default` for an
+/// unscoped edge (SAI-212). First match wins.
+fn edge_evidence<'a>(
+    evidence: &'a [CapabilityEvidence],
+    edge: &CapabilityEdgeSpec,
+) -> Option<&'a CapabilityEvidence> {
+    let key = edge.profile.unwrap_or("default");
+    evidence
+        .iter()
+        .find(|item| item.capability == edge.capability && item.profile == key)
+}
+
+fn verdict_of(evidence: Option<&CapabilityEvidence>, now_unix_secs: u64) -> EdgeVerdict {
+    let Some(evidence) = evidence else {
+        return EdgeVerdict::UnknownMissing;
+    };
+    if !evidence.conclusive {
+        return EdgeVerdict::UnknownMissing;
+    }
+    if evidence.is_stale(now_unix_secs, CAPABILITY_EVIDENCE_TTL_SECS) {
+        return EdgeVerdict::UnknownStale;
+    }
+    if evidence.recheck().is_err() {
+        return EdgeVerdict::UnknownReplaced;
+    }
+    if evidence.present {
+        EdgeVerdict::Present
+    } else {
+        EdgeVerdict::AbsentConclusive
+    }
+}
+
+fn verdict_reason(verdict: EdgeVerdict, evidence: Option<&CapabilityEvidence>) -> String {
+    match verdict {
+        EdgeVerdict::Present => String::new(),
+        EdgeVerdict::AbsentConclusive => evidence
+            .and_then(|item| item.reason)
+            .unwrap_or("capability_missing")
+            .to_string(),
+        EdgeVerdict::UnknownStale => REASON_EVIDENCE_STALE.to_string(),
+        EdgeVerdict::UnknownMissing => REASON_EVIDENCE_UNAVAILABLE.to_string(),
+        EdgeVerdict::UnknownReplaced => crate::headless_encode::PROVIDER_REPLACED.to_string(),
+    }
+}
+
+fn state_rank(state: &str) -> u8 {
+    match state {
+        "ready" => 0,
+        "degraded" => 1,
+        "unknown" => 2,
+        _ => 3,
+    }
+}
+
+/// Assessment of one operation under supplied evidence
+/// (SAI-212): state, stable reasons, per-edge verdicts and
+/// the fallback/probe pointers the view publishes.
+struct OperationAssessment {
+    state: &'static str,
+    reasons: Vec<String>,
+    edges: Vec<(
+        &'static CapabilityEdgeSpec,
+        EdgeVerdict,
+        Option<CapabilityEvidence>,
+    )>,
+    fallback: Option<&'static str>,
+    first_missing_capability: Option<&'static str>,
+}
+
+fn assess_operation(
+    operation: &str,
+    profile_key: &str,
+    evidence: &[CapabilityEvidence],
+    now_unix_secs: u64,
+) -> OperationAssessment {
+    let mut state = "ready";
+    let mut reasons: Vec<String> = Vec::new();
+    let mut edges = Vec::new();
+    let mut fallback: Option<&'static str> = None;
+    let mut first_missing_capability: Option<&'static str> = None;
+    for edge in CAPABILITY_EDGES.iter().filter(|edge| {
+        edge.operation == operation && (edge.profile.is_none() || edge.profile == Some(profile_key))
+    }) {
+        let matched = edge_evidence(evidence, edge);
+        let verdict = verdict_of(matched, now_unix_secs);
+        if verdict != EdgeVerdict::Present
+            && first_missing_capability.is_none()
+            && edge.kind == CapabilityEdgeKind::Required
+        {
+            first_missing_capability = Some(edge.capability);
+        }
+        let edge_state: &str = match edge.kind {
+            CapabilityEdgeKind::Required => match verdict {
+                EdgeVerdict::Present => "ready",
+                EdgeVerdict::AbsentConclusive => "blocked",
+                _ => "unknown",
+            },
+            CapabilityEdgeKind::Alternative => {
+                if verdict == EdgeVerdict::Present {
+                    "ready"
+                } else {
+                    fallback = fallback.or(edge.fallback);
+                    "degraded"
+                }
+            }
+            CapabilityEdgeKind::Optional => {
+                if verdict == EdgeVerdict::Present {
+                    "ready"
+                } else {
+                    "degraded"
+                }
+            }
+        };
+        if verdict != EdgeVerdict::Present {
+            if fallback.is_none()
+                && matches!(edge.kind, CapabilityEdgeKind::Required)
+                && let Some(edge_fallback) = edge.fallback
+            {
+                fallback = Some(edge_fallback);
+            }
+            let reason = match edge.kind {
+                CapabilityEdgeKind::Required => verdict_reason(verdict, matched),
+                CapabilityEdgeKind::Alternative => REASON_ALTERNATIVE_UNAVAILABLE.to_string(),
+                CapabilityEdgeKind::Optional => REASON_OPTIONAL_CAPABILITY_MISSING.to_string(),
+            };
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
+        }
+        if state_rank(edge_state) > state_rank(state) {
+            state = edge_state;
+        }
+        edges.push((edge, verdict, matched.cloned()));
+    }
+    OperationAssessment {
+        state,
+        reasons,
+        edges,
+        fallback,
+        first_missing_capability,
+    }
+}
+
+/// Whether `operation` is dispatchable under the grant for
+/// the capability view (SAI-212): operations of the shared
+/// catalog gate exactly as `describe` reports them;
+/// guide-family keys are CLI commands the catalog does not
+/// carry, so the grant gate does not apply to them here.
+fn capability_grant_available(operation: &str, grant: &DiscoveryGrant) -> bool {
+    match lookup_operation(operation) {
+        Some(op) => operation_availability(op, grant).0,
+        None => true,
+    }
+}
+
+fn capability_next_action(
+    operation: &str,
+    profile_key: &str,
+    grant_available: bool,
+    assessment: &OperationAssessment,
+    evidence: &[CapabilityEvidence],
+    now_unix_secs: u64,
+) -> String {
+    if !grant_available {
+        return format!("describe {operation}");
+    }
+    match assessment.state {
+        "ready" => format!("call {operation}"),
+        "degraded" => format!("call {}", assessment.fallback.unwrap_or(operation)),
+        "blocked" => match assessment.fallback {
+            // A fallback naming the same operation is the
+            // default profile of it (the RGB master falling
+            // back to the ordinary guide); a different
+            // operation entirely is its own fallback.
+            Some(fallback_op)
+                if (fallback_op != operation || profile_key != "default")
+                    && matches!(
+                        assess_operation(fallback_op, "default", evidence, now_unix_secs).state,
+                        "ready" | "degraded"
+                    ) =>
+            {
+                format!("call {fallback_op}")
+            }
+            _ => format!("describe {operation}"),
+        },
+        _ => match assessment.first_missing_capability {
+            Some(capability) => format!("probe {capability}"),
+            None => format!("describe {operation}"),
+        },
+    }
+}
+
+/// Bounded remaining-operations list (SAI-212): universe
+/// pairs outside `exclude`, each with its assessed state.
+/// The universe is the registry's own operation/profile
+/// pairs, never a machine inventory.
+fn remaining_operations(
+    exclude_operation: &str,
+    exclude_profile_key: &str,
+    evidence: &[CapabilityEvidence],
+    now_unix_secs: u64,
+) -> Vec<Value> {
+    capability_operation_pairs()
+        .into_iter()
+        .filter(|(operation, key)| *operation != exclude_operation || *key != exclude_profile_key)
+        .map(|(operation, key)| {
+            let assessment = assess_operation(operation, key, evidence, now_unix_secs);
+            json!({
+                "operation": operation,
+                "profile": key,
+                "state": assessment.state,
+            })
+        })
+        .collect()
+}
+
+/// Operation-side capability view (SAI-212): whether
+/// `operation` under `profile` is `ready`, `degraded`,
+/// `blocked` or `unknown` given the supplied probe
+/// evidence, with stable reasons, the evidence scope and
+/// fingerprint per edge, the operations that remain, and
+/// exactly one permitted next action. The grant gates the
+/// action first: an operation the grant does not offer is
+/// never answered `call`. Unknown (no evidence, stale
+/// evidence, or a replaced provider at recheck) never
+/// authorizes production; a missing required capability is
+/// `blocked`, never a silent degradation. The answer
+/// publishes no host path and no credential: only stable
+/// reasons, scopes and fingerprints.
+pub fn operation_capability_value(
+    operation: &str,
+    profile: Option<&str>,
+    grant: &DiscoveryGrant,
+    evidence: &[CapabilityEvidence],
+    now_unix_secs: u64,
+) -> Value {
+    let profile_key = profile.unwrap_or("default");
+    let known = capability_operations().contains(&operation)
+        || lookup_operation(operation).is_some()
+        || lookup_recipe(operation).is_some();
+    let assessment = assess_operation(operation, profile_key, evidence, now_unix_secs);
+    let grant_available = capability_grant_available(operation, grant);
+    let (state, reasons) = if known {
+        (assessment.state, assessment.reasons.clone())
+    } else {
+        ("unknown", vec![REASON_EVIDENCE_UNAVAILABLE.to_string()])
+    };
+    let production_authorized = grant_available && known && matches!(state, "ready" | "degraded");
+    let view_assessment = OperationAssessment {
+        state,
+        reasons: reasons.clone(),
+        edges: assessment.edges.clone(),
+        fallback: assessment.fallback,
+        first_missing_capability: assessment.first_missing_capability,
+    };
+    let next_action = if known {
+        capability_next_action(
+            operation,
+            profile_key,
+            grant_available,
+            &view_assessment,
+            evidence,
+            now_unix_secs,
+        )
+    } else {
+        format!("describe {operation}")
+    };
+    let edges: Vec<Value> = view_assessment
+        .edges
+        .iter()
+        .map(|(edge, verdict, matched)| {
+            let mut entry = json!({
+                "capability": edge.capability,
+                "kind": edge.kind.as_str(),
+                "profile": edge.profile,
+                "verdict": verdict.as_str(),
+                "evidence_scope": matched
+                    .as_ref()
+                    .map_or(crate::headless_encode::EVIDENCE_SCOPE_NONE, |item| item.scope),
+            });
+            if let Some(item) = matched {
+                entry["fingerprint"] = json!(item.fingerprint);
+                entry["stale"] = json!(item.is_stale(now_unix_secs, CAPABILITY_EVIDENCE_TTL_SECS));
+            }
+            entry
+        })
+        .collect();
+    json!({
+        "schema": CAPABILITY_IMPACT_SCHEMA,
+        "operation": operation,
+        "profile": profile_key,
+        "state": state,
+        "callable": production_authorized,
+        "production_authorized": production_authorized,
+        "grant_available": grant_available,
+        "reasons": reasons,
+        "edges": edges,
+        "fallback": view_assessment.fallback,
+        "remaining_operations": remaining_operations(
+            operation,
+            profile_key,
+            evidence,
+            now_unix_secs,
+        ),
+        "next_action": next_action,
+        "cache_key": discovery_cache_key(grant),
+    })
+}
+
+/// Capability-side impact view (SAI-212): every operation
+/// the registry says `capability` touches, in registry
+/// order, each with its own assessed state, stable reasons
+/// and one permitted next action — plus the operations the
+/// capability cannot affect, which remain available. Same
+/// evidence, grant and registry as
+/// [`operation_capability_value`], read in the other
+/// direction, so both answers always agree.
+pub fn capability_impact_value(
+    capability: &str,
+    grant: &DiscoveryGrant,
+    evidence: &[CapabilityEvidence],
+    now_unix_secs: u64,
+) -> Value {
+    let mut affected: Vec<Value> = Vec::new();
+    let mut worst = "ready";
+    for edge in CAPABILITY_EDGES
+        .iter()
+        .filter(|edge| edge.capability == capability)
+    {
+        let profile_key = edge.profile.unwrap_or("default");
+        let view = operation_capability_value(
+            edge.operation,
+            Some(profile_key),
+            grant,
+            evidence,
+            now_unix_secs,
+        );
+        let state: &'static str = match view["state"].as_str() {
+            Some("ready") => "ready",
+            Some("degraded") => "degraded",
+            Some("blocked") => "blocked",
+            _ => "unknown",
+        };
+        if state_rank(state) > state_rank(worst) {
+            worst = state;
+        }
+        affected.push(json!({
+            "operation": edge.operation,
+            "profile": profile_key,
+            "kind": edge.kind.as_str(),
+            "state": state,
+            "reasons": view["reasons"].clone(),
+            "fallback": view["fallback"].clone(),
+            "next_action": view["next_action"].clone(),
+            "production_authorized": view["production_authorized"].clone(),
+        }));
+    }
+    let remaining: Vec<Value> = capability_operation_pairs()
+        .into_iter()
+        .filter(|(operation, key)| {
+            !CAPABILITY_EDGES.iter().any(|edge| {
+                edge.capability == capability
+                    && edge.operation == *operation
+                    && (edge.profile.is_none() || edge.profile == Some(*key))
+            })
+        })
+        .map(|(operation, key)| {
+            let assessment = assess_operation(operation, key, evidence, now_unix_secs);
+            json!({
+                "operation": operation,
+                "profile": key,
+                "state": assessment.state,
+            })
+        })
+        .collect();
+    json!({
+        "schema": CAPABILITY_IMPACT_SCHEMA,
+        "capability": capability,
+        "state": worst,
+        "affected_operations": affected,
+        "remaining_operations": remaining,
+        "cache_key": discovery_cache_key(grant),
+    })
+}
+
 /// Discovery failure with a stable code and, for unknown
 /// terms, a repair hint over published names only.
 #[derive(Debug, Clone)]
@@ -4521,6 +5128,19 @@ pub fn describe_operation(name: &str, grant: &DiscoveryGrant) -> Result<Value, D
     // descriptor, so CLI and MCP describe answers distinguish
     // compiled/configured/authorized/verified identically.
     out["isolated_route"] = isolated_route_projection(grant);
+    // SAI-212: the bounded capability-impact block rides
+    // every descriptor too. Describe is a pure offline read,
+    // so it carries no probe evidence: an operation with
+    // registered edges reads `unknown` here with the one
+    // permitted probe action, never a production promise,
+    // until a probing consumer (MCP `why`) supplies
+    // evidence. The block is identical from CLI, MCP and
+    // the TypeScript SDK because all three read this value.
+    let now_unix_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    out["capability_impact"] = operation_capability_value(op.name, None, grant, &[], now_unix_secs);
     // SAI-156: an operation with a reviewed recipe door
     // names the typed id that runs it.
     if let Some(recipe) = recipe_for_operation(op.name) {
@@ -6355,5 +6975,296 @@ mod tests {
                 "road route over budget: {brief:?}"
             );
         }
+    }
+
+    // SAI-212: the bounded capability-impact view.
+    const CAP_NOW: u64 = 1_800_000_000;
+
+    fn cap_evidence(
+        capability: &str,
+        profile: &str,
+        present: bool,
+        reason: Option<&'static str>,
+    ) -> CapabilityEvidence {
+        let mut evidence = CapabilityEvidence::attested(
+            capability,
+            profile,
+            present,
+            reason,
+            format!("fp-{capability}-{profile}"),
+        );
+        evidence.probed_unix_secs = CAP_NOW;
+        evidence
+    }
+
+    fn cap_state(view: &Value) -> &str {
+        view["state"].as_str().expect("state published")
+    }
+
+    #[test]
+    fn capability_first_check_rgb_missing_leaves_ordinary_guide_ready() {
+        // FIRST CHECK (SAI-212): only `libx264rgb` was
+        // removed from the provider. The RGB master is
+        // blocked with the stable reason; the ordinary
+        // H.264 guide stays ready and is the one viable
+        // next action.
+        use crate::headless_encode::ENCODER_NOT_LISTED;
+        let grant = DiscoveryGrant::cli();
+        let evidence = vec![
+            cap_evidence(CAPABILITY_LIBX264, "default", true, None),
+            cap_evidence(
+                CAPABILITY_LIBX264RGB,
+                "rgb-master",
+                false,
+                Some(ENCODER_NOT_LISTED),
+            ),
+            cap_evidence(CAPABILITY_FFPROBE, "default", true, None),
+        ];
+        let ordinary = operation_capability_value("guide", None, &grant, &evidence, CAP_NOW);
+        assert_eq!(cap_state(&ordinary), "ready", "{ordinary}");
+        assert_eq!(ordinary["production_authorized"], json!(true));
+        assert_eq!(ordinary["next_action"], json!("call guide"));
+        assert_eq!(ordinary["reasons"], json!([]));
+        let rgb =
+            operation_capability_value("guide", Some("rgb-master"), &grant, &evidence, CAP_NOW);
+        assert_eq!(cap_state(&rgb), "blocked", "{rgb}");
+        assert_eq!(rgb["reasons"], json!([ENCODER_NOT_LISTED]));
+        assert_eq!(rgb["production_authorized"], json!(false));
+        assert_eq!(rgb["next_action"], json!("call guide"));
+        // Both directions over the one registry agree.
+        let impact = capability_impact_value(CAPABILITY_LIBX264RGB, &grant, &evidence, CAP_NOW);
+        assert_eq!(cap_state(&impact), "blocked", "{impact}");
+        let affected = impact["affected_operations"]
+            .as_array()
+            .expect("affected list");
+        assert_eq!(affected.len(), 1, "{impact}");
+        assert_eq!(affected[0]["operation"], json!("guide"));
+        assert_eq!(affected[0]["profile"], json!("rgb-master"));
+        assert_eq!(affected[0]["next_action"], json!("call guide"));
+        let remaining = impact["remaining_operations"]
+            .as_array()
+            .expect("remaining list");
+        assert!(
+            remaining.iter().any(|entry| {
+                entry["operation"] == json!("guide")
+                    && entry["profile"] == json!("default")
+                    && entry["state"] == json!("ready")
+            }),
+            "ordinary guide remains: {impact}"
+        );
+        assert!(
+            remaining.iter().any(|entry| {
+                entry["operation"] == json!("narration-correct") && entry["state"] == json!("ready")
+            }),
+            "edgeless correction remains: {impact}"
+        );
+        // No host path, no credential, no resolution detail
+        // ever rides the bounded view.
+        for view in [&ordinary, &rgb, &impact] {
+            let text = serde_json::to_string(view).expect("view serializes");
+            assert!(!text.contains("/home"), "host path leaked: {text}");
+            assert!(!text.contains("resolved_path"), "path leaked: {text}");
+            assert!(!text.contains("\"detail\""), "detail leaked: {text}");
+        }
+    }
+
+    #[test]
+    fn capability_aac_missing_blocks_voice_mix_but_not_silent_guide() {
+        use crate::headless_encode::ENCODER_NOT_LISTED;
+        let grant = DiscoveryGrant::cli();
+        let evidence = vec![
+            cap_evidence(CAPABILITY_LIBX264, "default", true, None),
+            cap_evidence(CAPABILITY_AAC, "default", false, Some(ENCODER_NOT_LISTED)),
+            cap_evidence(CAPABILITY_FFPROBE, "default", true, None),
+        ];
+        let mix = operation_capability_value("narration-mix", None, &grant, &evidence, CAP_NOW);
+        assert_eq!(cap_state(&mix), "blocked", "{mix}");
+        assert_eq!(mix["reasons"], json!([ENCODER_NOT_LISTED]));
+        assert_eq!(mix["next_action"], json!("call guide"));
+        let silent = operation_capability_value("guide", None, &grant, &evidence, CAP_NOW);
+        assert_eq!(cap_state(&silent), "ready", "{silent}");
+        assert_eq!(silent["next_action"], json!("call guide"));
+    }
+
+    #[test]
+    fn capability_sidecar_correction_needs_no_encoders() {
+        let grant = DiscoveryGrant::cli();
+        for evidence in [
+            Vec::new(),
+            vec![
+                cap_evidence(
+                    CAPABILITY_LIBX264,
+                    "default",
+                    false,
+                    Some(crate::headless_encode::PROVIDER_NOT_FOUND),
+                ),
+                cap_evidence(
+                    CAPABILITY_AAC,
+                    "default",
+                    false,
+                    Some(crate::headless_encode::ENCODER_NOT_LISTED),
+                ),
+            ],
+        ] {
+            let correct =
+                operation_capability_value("narration-correct", None, &grant, &evidence, CAP_NOW);
+            assert_eq!(cap_state(&correct), "ready", "{correct}");
+            assert_eq!(correct["production_authorized"], json!(true));
+            assert_eq!(correct["next_action"], json!("call narration-correct"));
+            assert_eq!(correct["edges"], json!([]));
+        }
+    }
+
+    #[test]
+    fn capability_missing_verifier_degrades_guide_and_blocks_mix() {
+        use crate::headless_encode::VERIFIER_UNAVAILABLE;
+        let grant = DiscoveryGrant::cli();
+        let evidence = vec![
+            cap_evidence(CAPABILITY_LIBX264, "default", true, None),
+            cap_evidence(CAPABILITY_AAC, "default", true, None),
+            cap_evidence(
+                CAPABILITY_FFPROBE,
+                "default",
+                false,
+                Some(VERIFIER_UNAVAILABLE),
+            ),
+        ];
+        let guide = operation_capability_value("guide", None, &grant, &evidence, CAP_NOW);
+        assert_eq!(cap_state(&guide), "degraded", "{guide}");
+        assert_eq!(
+            guide["reasons"],
+            json!([REASON_OPTIONAL_CAPABILITY_MISSING])
+        );
+        assert_eq!(guide["production_authorized"], json!(true));
+        assert_eq!(guide["next_action"], json!("call guide"));
+        let mix = operation_capability_value("narration-mix", None, &grant, &evidence, CAP_NOW);
+        assert_eq!(cap_state(&mix), "blocked", "{mix}");
+        assert_eq!(mix["reasons"], json!([VERIFIER_UNAVAILABLE]));
+        assert_eq!(mix["production_authorized"], json!(false));
+        let impact = capability_impact_value(CAPABILITY_FFPROBE, &grant, &evidence, CAP_NOW);
+        assert_eq!(cap_state(&impact), "blocked", "{impact}");
+        let affected = impact["affected_operations"]
+            .as_array()
+            .expect("affected list");
+        assert_eq!(affected.len(), 2, "{impact}");
+        assert_eq!(affected[0]["state"], json!("degraded"));
+        assert_eq!(affected[1]["state"], json!("blocked"));
+    }
+
+    #[test]
+    fn capability_unqualified_bevy_pass_keeps_portable_rehearsal() {
+        let grant = DiscoveryGrant::cli();
+        let unqualified = vec![
+            cap_evidence(CAPABILITY_LIBX264, "default", true, None),
+            cap_evidence(
+                CAPABILITY_BEVY,
+                "bevy-gpu-3d",
+                false,
+                Some("bevy_not_qualified"),
+            ),
+        ];
+        let portable = operation_capability_value("rehearsal", None, &grant, &unqualified, CAP_NOW);
+        assert_eq!(cap_state(&portable), "ready", "{portable}");
+        let bevy = operation_capability_value(
+            "rehearsal",
+            Some("bevy-gpu-3d"),
+            &grant,
+            &unqualified,
+            CAP_NOW,
+        );
+        assert_eq!(cap_state(&bevy), "degraded", "{bevy}");
+        assert_eq!(bevy["reasons"], json!([REASON_ALTERNATIVE_UNAVAILABLE]));
+        assert_eq!(bevy["fallback"], json!("rehearsal"));
+        assert_eq!(bevy["next_action"], json!("call rehearsal"));
+        let qualified = vec![
+            cap_evidence(CAPABILITY_LIBX264, "default", true, None),
+            cap_evidence(CAPABILITY_BEVY, "bevy-gpu-3d", true, None),
+        ];
+        let bevy = operation_capability_value(
+            "rehearsal",
+            Some("bevy-gpu-3d"),
+            &grant,
+            &qualified,
+            CAP_NOW,
+        );
+        assert_eq!(cap_state(&bevy), "ready", "{bevy}");
+        assert_eq!(bevy["reasons"], json!([]));
+    }
+
+    #[test]
+    fn capability_unknown_and_stale_never_authorize_production() {
+        let grant = DiscoveryGrant::cli();
+        let bare = operation_capability_value("guide", None, &grant, &[], CAP_NOW);
+        assert_eq!(cap_state(&bare), "unknown", "{bare}");
+        assert_eq!(
+            bare["reasons"],
+            json!([
+                REASON_EVIDENCE_UNAVAILABLE,
+                REASON_OPTIONAL_CAPABILITY_MISSING
+            ])
+        );
+        assert_eq!(bare["production_authorized"], json!(false));
+        assert_eq!(bare["next_action"], json!("probe ffmpeg.libx264"));
+        let mut stale = cap_evidence(CAPABILITY_LIBX264, "default", true, None);
+        stale.probed_unix_secs = CAP_NOW - CAPABILITY_EVIDENCE_TTL_SECS - 1;
+        let view = operation_capability_value("guide", None, &grant, &[stale], CAP_NOW);
+        assert_eq!(cap_state(&view), "unknown", "{view}");
+        assert!(
+            view["reasons"]
+                .as_array()
+                .expect("reasons")
+                .contains(&json!(REASON_EVIDENCE_STALE)),
+            "stale reason named: {view}"
+        );
+        assert_eq!(view["production_authorized"], json!(false));
+        let inconclusive = operation_capability_value(
+            "guide",
+            None,
+            &grant,
+            &[CapabilityEvidence::absent(
+                CAPABILITY_LIBX264,
+                "default",
+                "fp-absent".to_string(),
+            )],
+            CAP_NOW,
+        );
+        assert_eq!(cap_state(&inconclusive), "unknown", "{inconclusive}");
+        assert_eq!(inconclusive["production_authorized"], json!(false));
+    }
+
+    #[test]
+    fn capability_view_grant_filters_the_next_action() {
+        let mut grant = DiscoveryGrant::cli();
+        grant.scene_fields.retain(|field| field != "rig");
+        let evidence = vec![cap_evidence(CAPABILITY_LIBX264, "default", true, None)];
+        let view = operation_capability_value("rehearsal", None, &grant, &evidence, CAP_NOW);
+        assert_eq!(cap_state(&view), "ready", "{view}");
+        assert_eq!(view["grant_available"], json!(false));
+        assert_eq!(view["callable"], json!(false));
+        assert_eq!(view["production_authorized"], json!(false));
+        assert_eq!(view["next_action"], json!("describe rehearsal"));
+    }
+
+    #[test]
+    fn capability_describe_block_matches_the_builder() {
+        // SAI-212 AC3 (library identity): the block every
+        // describe answer carries is exactly the builder's
+        // answer without evidence — same operation, reasons
+        // and grant-filtered next step on every surface that
+        // reads describe.
+        let grant = DiscoveryGrant::cli();
+        let described = describe_operation("rehearsal", &grant).expect("rehearsal describes");
+        let block = &described["capability_impact"];
+        let built = operation_capability_value("rehearsal", None, &grant, &[], CAP_NOW);
+        assert_eq!(block["operation"], built["operation"]);
+        assert_eq!(block["state"], built["state"]);
+        assert_eq!(block["reasons"], built["reasons"]);
+        assert_eq!(block["next_action"], built["next_action"]);
+        assert_eq!(block["cache_key"], built["cache_key"]);
+        assert_eq!(cap_state(block), "unknown");
+        assert_eq!(block["next_action"], json!("probe ffmpeg.libx264"));
+        let unknown = operation_capability_value("no-such-operation", None, &grant, &[], CAP_NOW);
+        assert_eq!(cap_state(&unknown), "unknown");
+        assert_eq!(unknown["next_action"], json!("describe no-such-operation"));
     }
 }

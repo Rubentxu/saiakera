@@ -441,6 +441,14 @@ pub fn assess_hardware_device(device: &DeviceInfo) -> Result<(), EncodeError> {
 /// description, or as part of a longer name, is not this
 /// encoder.
 pub const GUIDE_ENCODER: &str = "libx264";
+/// Lossless RGB master encoder (SAI-212): the exact name a
+/// `rgb-master` guide request needs; `libx264` never counts
+/// for it and it never counts for the ordinary guide.
+pub const RGB_ENCODER: &str = "libx264rgb";
+/// Native AAC audio encoder (SAI-212): the exact name the
+/// narration mux (`-c:a aac`) needs; a silent guide never
+/// needs it.
+pub const AUDIO_ENCODER: &str = "aac";
 /// Trusted ffmpeg program name (SAI-211): the only encoder
 /// provider name a probe may resolve and launch.
 pub const FFMPEG_PROGRAM: &str = "ffmpeg";
@@ -499,6 +507,24 @@ pub const SYNTHETIC_GUIDE_HEIGHT: u32 = 64;
 pub const SYNTHETIC_GUIDE_FRAMES: u64 = 12;
 /// Frame rate of the tiny synthetic guide.
 pub const SYNTHETIC_GUIDE_FPS: u32 = 24;
+/// Probe policy bound into every capability fingerprint
+/// (SAI-212): changing the bounded-probe policy (trusted
+/// programs, bounds, deadlines) must invalidate cached
+/// capability evidence, so the policy name is part of the
+/// cache key beside provider identity, build, device and
+/// requested profile.
+pub const CAPABILITY_PROBE_POLICY: &str = "bounded-provider-probe-v1";
+/// Evidence scope: the exact encoder name was listed under
+/// one verified provider identity (SAI-212).
+pub const EVIDENCE_SCOPE_LISTED: &str = "listed";
+/// Evidence scope: the provider itself verified, with no
+/// encoder listing claimed (SAI-212).
+pub const EVIDENCE_SCOPE_PROVIDER: &str = "provider_verified";
+/// Evidence scope: no conclusive probe evidence (SAI-212).
+pub const EVIDENCE_SCOPE_NONE: &str = "none";
+/// Evidence scope: attested by a qualified caller, never by
+/// a process probe of this build (SAI-212).
+pub const EVIDENCE_SCOPE_ATTESTED: &str = "attested";
 
 /// Why a bounded provider probe was rejected, with a stable
 /// `reason` (one of the `PROVIDER_*` / `ENCODER_*`
@@ -537,6 +563,35 @@ impl fmt::Display for ProviderRejection {
     }
 }
 impl Error for ProviderRejection {}
+
+/// Counters of the bounded probe runs one counted probe
+/// completed (SAI-212): how many provider processes ran to
+/// completion and how many output bytes they produced in
+/// total. A run that fails before producing bounded output
+/// (spawn failure, timeout kill) is not counted as a
+/// completed run; the counters are evidence of work done,
+/// never a claim about work attempted.
+#[derive(Default)]
+pub struct ProbeCounters {
+    runs: std::cell::Cell<u32>,
+    output_bytes: std::cell::Cell<usize>,
+}
+
+impl ProbeCounters {
+    /// Fresh zeroed counters for one counted probe.
+    pub fn new() -> Self {
+        Self::default()
+    }
+    fn record(&self, out: &BoundedOutput) {
+        self.runs.set(self.runs.get() + 1);
+        self.output_bytes
+            .set(self.output_bytes.get() + out.stdout.len() + out.stderr.len());
+    }
+    /// `(completed_runs, output_bytes)` recorded so far.
+    pub fn snapshot(&self) -> (u32, usize) {
+        (self.runs.get(), self.output_bytes.get())
+    }
+}
 
 /// Encoder facts discovered from the external ffmpeg: the
 /// declared encoder name and the ffmpeg version line. The
@@ -950,9 +1005,13 @@ fn probe_provider_with_limits(
     candidate: &Path,
     max_bytes: usize,
     timeout: std::time::Duration,
+    counters: Option<&ProbeCounters>,
 ) -> Result<ResolvedProvider, ProviderRejection> {
     let (path, identity) = resolve_provider_candidate(program, candidate)?;
     let out = run_bounded_output(&path, &["-version"], max_bytes, timeout)?;
+    if let Some(counters) = counters {
+        counters.record(&out);
+    }
     if !out.status.success() {
         return Err(ProviderRejection::new(
             PROVIDER_EXIT_FAILED,
@@ -986,6 +1045,7 @@ pub fn probe_provider(program: &str) -> Result<ResolvedProvider, ProviderRejecti
         Path::new(program),
         PROBE_MAX_OUTPUT_BYTES,
         PROBE_TIMEOUT,
+        None,
     )
 }
 
@@ -997,7 +1057,13 @@ pub fn probe_provider_at(
     program: &str,
     candidate: &Path,
 ) -> Result<ResolvedProvider, ProviderRejection> {
-    probe_provider_with_limits(program, candidate, PROBE_MAX_OUTPUT_BYTES, PROBE_TIMEOUT)
+    probe_provider_with_limits(
+        program,
+        candidate,
+        PROBE_MAX_OUTPUT_BYTES,
+        PROBE_TIMEOUT,
+        None,
+    )
 }
 
 /// Facts of one provider probe, kept on rejection so
@@ -1019,8 +1085,18 @@ pub struct ProviderFacts {
     pub resolved: Option<ResolvedProvider>,
 }
 
-fn provider_facts_from(program: &str, candidate: &Path) -> ProviderFacts {
-    match probe_provider_at(program, candidate) {
+fn provider_facts_from_counted(
+    program: &str,
+    candidate: &Path,
+    counters: Option<&ProbeCounters>,
+) -> ProviderFacts {
+    match probe_provider_with_limits(
+        program,
+        candidate,
+        PROBE_MAX_OUTPUT_BYTES,
+        PROBE_TIMEOUT,
+        counters,
+    ) {
         Ok(provider) => ProviderFacts {
             program: program.to_string(),
             resolved_path: Some(provider.path().to_path_buf()),
@@ -1044,6 +1120,10 @@ fn provider_facts_from(program: &str, candidate: &Path) -> ProviderFacts {
     }
 }
 
+fn provider_facts_from(program: &str, candidate: &Path) -> ProviderFacts {
+    provider_facts_from_counted(program, candidate, None)
+}
+
 /// Probes the provider named `program` on `PATH`, keeping
 /// the facts on rejection instead of failing.
 pub fn probe_provider_facts(program: &str) -> ProviderFacts {
@@ -1054,6 +1134,18 @@ pub fn probe_provider_facts(program: &str) -> ProviderFacts {
 /// path (a bare program name still resolves on `PATH`).
 pub fn probe_provider_facts_at(program: &str, candidate: &Path) -> ProviderFacts {
     provider_facts_from(program, candidate)
+}
+
+/// Like [`probe_provider_facts_at`], also returning the
+/// `(completed_runs, output_bytes)` counters of the probe
+/// (SAI-212): one completed `-version` run on a pass.
+pub fn probe_provider_facts_counted_at(
+    program: &str,
+    candidate: &Path,
+) -> (ProviderFacts, (u32, usize)) {
+    let counters = ProbeCounters::new();
+    let facts = provider_facts_from_counted(program, candidate, Some(&counters));
+    (facts, counters.snapshot())
 }
 
 /// Whether a `-encoders` flags field looks like ffmpeg's
@@ -1106,6 +1198,7 @@ fn probe_listing_with_limits(
     encoder: &str,
     max_bytes: usize,
     timeout: std::time::Duration,
+    counters: Option<&ProbeCounters>,
 ) -> Result<(), ProviderRejection> {
     provider.check_unchanged()?;
     let out = run_bounded_output(
@@ -1114,6 +1207,9 @@ fn probe_listing_with_limits(
         max_bytes,
         timeout,
     )?;
+    if let Some(counters) = counters {
+        counters.record(&out);
+    }
     if !out.status.success() {
         return Err(ProviderRejection::new(
             PROVIDER_EXIT_FAILED,
@@ -1183,7 +1279,29 @@ pub fn probe_encoder_listing(
     provider: &ResolvedProvider,
     encoder: &str,
 ) -> Result<(), ProviderRejection> {
-    probe_listing_with_limits(provider, encoder, PROBE_MAX_OUTPUT_BYTES, PROBE_TIMEOUT)
+    probe_listing_with_limits(
+        provider,
+        encoder,
+        PROBE_MAX_OUTPUT_BYTES,
+        PROBE_TIMEOUT,
+        None,
+    )
+}
+
+/// Like [`probe_encoder_listing`], recording the completed
+/// `-encoders` run into `counters` (SAI-212).
+pub fn probe_encoder_listing_counted(
+    provider: &ResolvedProvider,
+    encoder: &str,
+    counters: &ProbeCounters,
+) -> Result<(), ProviderRejection> {
+    probe_listing_with_limits(
+        provider,
+        encoder,
+        PROBE_MAX_OUTPUT_BYTES,
+        PROBE_TIMEOUT,
+        Some(counters),
+    )
 }
 
 /// Facts of one encoder probe, kept on rejection so callers
@@ -1208,7 +1326,11 @@ pub struct EncoderProbeFacts {
     pub resolved: Option<ResolvedProvider>,
 }
 
-fn encoder_facts_from(provider_facts: &ProviderFacts, encoder: &str) -> EncoderProbeFacts {
+fn encoder_facts_from_counted(
+    provider_facts: &ProviderFacts,
+    encoder: &str,
+    counters: Option<&ProbeCounters>,
+) -> EncoderProbeFacts {
     let Some(provider) = &provider_facts.resolved else {
         return EncoderProbeFacts {
             encoder: encoder.to_string(),
@@ -1220,7 +1342,11 @@ fn encoder_facts_from(provider_facts: &ProviderFacts, encoder: &str) -> EncoderP
             resolved: None,
         };
     };
-    match probe_encoder_listing(provider, encoder) {
+    let listing = match counters {
+        Some(counters) => probe_encoder_listing_counted(provider, encoder, counters),
+        None => probe_encoder_listing(provider, encoder),
+    };
+    match listing {
         Ok(()) => EncoderProbeFacts {
             encoder: encoder.to_string(),
             resolved_path: Some(provider.path().to_path_buf()),
@@ -1250,6 +1376,10 @@ fn encoder_facts_from(provider_facts: &ProviderFacts, encoder: &str) -> EncoderP
 /// `-version` with a matching identity, then requires the
 /// exact encoder name in the parseable `-encoders` listing
 /// under that same identity. Facts are kept on rejection.
+fn encoder_facts_from(provider_facts: &ProviderFacts, encoder: &str) -> EncoderProbeFacts {
+    encoder_facts_from_counted(provider_facts, encoder, None)
+}
+
 pub fn probe_encoder_facts(encoder: &str) -> EncoderProbeFacts {
     let provider_facts = probe_provider_facts(FFMPEG_PROGRAM);
     encoder_facts_from(&provider_facts, encoder)
@@ -1260,6 +1390,20 @@ pub fn probe_encoder_facts(encoder: &str) -> EncoderProbeFacts {
 pub fn probe_encoder_facts_at(encoder: &str, candidate: &Path) -> EncoderProbeFacts {
     let provider_facts = probe_provider_facts_at(FFMPEG_PROGRAM, candidate);
     encoder_facts_from(&provider_facts, encoder)
+}
+
+/// Like [`probe_encoder_facts_at`], also returning the
+/// `(completed_runs, output_bytes)` counters of the probe
+/// (SAI-212): two completed runs on a full pass (`-version`
+/// plus `-encoders`), one when the provider itself fails.
+pub fn probe_encoder_facts_counted_at(
+    encoder: &str,
+    candidate: &Path,
+) -> (EncoderProbeFacts, (u32, usize)) {
+    let counters = ProbeCounters::new();
+    let provider_facts = provider_facts_from_counted(FFMPEG_PROGRAM, candidate, Some(&counters));
+    let facts = encoder_facts_from_counted(&provider_facts, encoder, Some(&counters));
+    (facts, counters.snapshot())
 }
 
 /// Discovers `encoder` in the external ffmpeg, if ffmpeg is
@@ -2814,6 +2958,391 @@ where
     }
 }
 
+/// Seconds since the Unix epoch, or 0 before it (SAI-212).
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+/// Fingerprint of the trusted provider file behind
+/// `candidate` for `program` (SAI-212): the canonical path
+/// and file identity captured without launching anything, or
+/// `None` when the candidate does not resolve today. The
+/// path enters only the hash; publishing the fingerprint
+/// never publishes a host path.
+pub fn provider_identity_fingerprint(program: &str, candidate: &Path) -> Option<String> {
+    let (canonical, identity) = resolve_provider_candidate(program, candidate).ok()?;
+    #[cfg(unix)]
+    let device_inode = (identity.device, identity.inode);
+    #[cfg(not(unix))]
+    let device_inode = (0u64, 0u64);
+    let basis = serde_json::json!([
+        program,
+        canonical.to_string_lossy(),
+        identity.len,
+        identity
+            .modified
+            .and_then(|when| when.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| (d.as_secs(), d.subsec_nanos())),
+        device_inode,
+    ]);
+    Some(
+        blake3::hash(basis.to_string().as_bytes())
+            .to_hex()
+            .to_string(),
+    )
+}
+
+/// Cache key of one capability probe (SAI-212): capability
+/// name, provider identity fingerprint, probe policy, build
+/// revision, device identity and requested profile.
+/// Changing any one
+/// component yields a different key, so only the affected
+/// capability is re-probed; every other cached entry stays a
+/// warm hit. A `None` provider identity fingerprints the
+/// absence itself, so a provider that appears later (or
+/// disappears) invalidates exactly its own entries.
+pub fn capability_fingerprint(
+    capability: &str,
+    provider_identity: Option<&str>,
+    policy: &str,
+    build_revision: &str,
+    device: Option<&str>,
+    profile: &str,
+) -> String {
+    let basis = serde_json::json!([
+        "saiakera.capability-probe.v1",
+        capability,
+        provider_identity,
+        policy,
+        build_revision,
+        device,
+        profile,
+    ]);
+    blake3::hash(basis.to_string().as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+/// Evidence of one capability probe (SAI-212), reusable
+/// across consumers of one process through
+/// [`CapabilityProbeCache`]. `resolved` keeps the verified
+/// provider identity for the recheck on execution; it is
+/// never serialized by the discovery view, which publishes
+/// only the stable reason, scope and fingerprint — never a
+/// host path or a credential. A failed probe is conclusive
+/// evidence of absence (`present: false` with the stable
+/// probe `reason`); `conclusive: false` means no probe ran
+/// and the capability is unknown, which can never authorize
+/// production.
+#[derive(Clone, Debug)]
+pub struct CapabilityEvidence {
+    /// Registry capability name (`ffmpeg.libx264`, ...).
+    pub capability: String,
+    /// Requested profile the probe ran for (`default`, ...).
+    pub profile: String,
+    /// Whether the capability conclusively passed.
+    pub present: bool,
+    /// Whether a probe (or attestation) actually ran.
+    pub conclusive: bool,
+    /// Stable rejection reason when conclusively absent.
+    pub reason: Option<&'static str>,
+    /// Evidence scope (one of the `EVIDENCE_SCOPE_*` codes).
+    pub scope: &'static str,
+    /// Fingerprint binding provider, policy, build, device
+    /// and profile for this evidence.
+    pub fingerprint: String,
+    /// Probe time, seconds since the Unix epoch.
+    pub probed_unix_secs: u64,
+    /// Completed bounded runs of the producing probe.
+    pub runs: u32,
+    /// Output bytes of the producing probe.
+    pub output_bytes: usize,
+    /// Verified provider identity for the on-execution
+    /// recheck; never serialized.
+    pub resolved: Option<ResolvedProvider>,
+    program: String,
+    candidate: PathBuf,
+}
+
+impl CapabilityEvidence {
+    /// No evidence: nothing probed, capability unknown.
+    pub fn absent(capability: &str, profile: &str, fingerprint: String) -> Self {
+        Self {
+            capability: capability.to_string(),
+            profile: profile.to_string(),
+            present: false,
+            conclusive: false,
+            reason: None,
+            scope: EVIDENCE_SCOPE_NONE,
+            fingerprint,
+            probed_unix_secs: now_unix_secs(),
+            runs: 0,
+            output_bytes: 0,
+            resolved: None,
+            program: String::new(),
+            candidate: PathBuf::new(),
+        }
+    }
+
+    /// Caller-attested evidence (SAI-212), for capabilities
+    /// no process probe of this build can settle — the
+    /// qualified Bevy pass is the registry's example. The
+    /// attestation is conclusive only as far as its caller:
+    /// it still goes stale by time like probe evidence.
+    pub fn attested(
+        capability: &str,
+        profile: &str,
+        present: bool,
+        reason: Option<&'static str>,
+        fingerprint: String,
+    ) -> Self {
+        Self {
+            capability: capability.to_string(),
+            profile: profile.to_string(),
+            present,
+            conclusive: true,
+            reason,
+            scope: EVIDENCE_SCOPE_ATTESTED,
+            fingerprint,
+            probed_unix_secs: now_unix_secs(),
+            runs: 0,
+            output_bytes: 0,
+            resolved: None,
+            program: String::new(),
+            candidate: PathBuf::new(),
+        }
+    }
+
+    /// Whether this evidence is stale at `now_unix_secs`
+    /// under `ttl_secs` (or timestamped in the future).
+    pub fn is_stale(&self, now_unix_secs: u64, ttl_secs: u64) -> bool {
+        self.probed_unix_secs > now_unix_secs.saturating_add(300)
+            || now_unix_secs.saturating_sub(self.probed_unix_secs) > ttl_secs
+    }
+
+    /// Recheck on execution (SAI-212): a probed provider
+    /// must still be the same file captured at probe time.
+    /// Attested or absent evidence has no provider to
+    /// recheck and passes; staleness is judged separately
+    /// with [`Self::is_stale`].
+    pub fn recheck(&self) -> Result<(), ProviderRejection> {
+        match &self.resolved {
+            Some(provider) => provider.check_unchanged(),
+            None => Ok(()),
+        }
+    }
+
+    /// Trusted program this evidence probed, when any.
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+
+    /// Candidate path this evidence probed from, when any.
+    /// Internal to the recheck and fingerprint paths; the
+    /// discovery view never publishes it.
+    pub fn candidate(&self) -> &Path {
+        &self.candidate
+    }
+}
+
+/// Cumulative counters of one [`CapabilityProbeCache`]
+/// (SAI-212): cache hits served without launching anything,
+/// misses that probed, and the completed runs and output
+/// bytes those misses spent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProbeTotals {
+    /// Answers served from a matching cached entry.
+    pub hits: u64,
+    /// Probes executed for a missing or mismatched entry.
+    pub misses: u64,
+    /// Completed bounded runs across the misses.
+    pub runs: u32,
+    /// Output bytes across the misses.
+    pub output_bytes: usize,
+}
+
+#[derive(Default)]
+struct CapabilityCacheState {
+    entries: std::collections::HashMap<String, CapabilityEvidence>,
+    totals: ProbeTotals,
+}
+
+/// Process-local reuse of capability probe results
+/// (SAI-212): the first consumer to ask for a capability
+/// pays the bounded probe; every later consumer in the same
+/// process with a matching fingerprint reuses the evidence
+/// and launches nothing. The fingerprint binds provider
+/// identity, [`CAPABILITY_PROBE_POLICY`], build revision,
+/// device and requested profile, so a change in any of them
+/// re-probes exactly the affected capability. Nothing is
+/// installed implicitly and no process runs per frame: the
+/// probe runs once per fingerprint per process.
+#[derive(Default)]
+pub struct CapabilityProbeCache {
+    state: std::sync::Mutex<CapabilityCacheState>,
+}
+
+impl CapabilityProbeCache {
+    /// An empty cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Cumulative cold/warm counters of this cache.
+    pub fn totals(&self) -> ProbeTotals {
+        self.state.lock().expect("capability cache lock").totals
+    }
+
+    /// Cached evidence for `fingerprint`, when present.
+    pub fn get(&self, fingerprint: &str) -> Option<CapabilityEvidence> {
+        self.state
+            .lock()
+            .expect("capability cache lock")
+            .entries
+            .get(fingerprint)
+            .cloned()
+    }
+
+    /// Store caller-attested evidence under its own
+    /// fingerprint (SAI-212); does not touch the probe
+    /// counters, because no process ran.
+    pub fn put(&self, evidence: CapabilityEvidence) {
+        let key = evidence.fingerprint.clone();
+        self.state
+            .lock()
+            .expect("capability cache lock")
+            .entries
+            .insert(key, evidence);
+    }
+
+    fn claim(&self, fingerprint: &str) -> Option<CapabilityEvidence> {
+        let mut state = self.state.lock().expect("capability cache lock");
+        let hit = state.entries.get(fingerprint).cloned();
+        if let Some(hit) = hit {
+            state.totals.hits += 1;
+            return Some(hit);
+        }
+        state.totals.misses += 1;
+        None
+    }
+
+    fn store(&self, evidence: CapabilityEvidence, runs: u32, output_bytes: usize) {
+        let key = evidence.fingerprint.clone();
+        let mut state = self.state.lock().expect("capability cache lock");
+        state.totals.runs += runs;
+        state.totals.output_bytes += output_bytes;
+        state.entries.insert(key, evidence);
+    }
+
+    /// Evidence for the exact `encoder` listing on the
+    /// ffmpeg at `candidate`, probing cold on a fingerprint
+    /// miss and reusing the matching entry warm. The boolean
+    /// is the hit flag; the evidence carries the producing
+    /// probe's own run and byte counts either way.
+    pub fn encoder_evidence(
+        &self,
+        capability: &str,
+        encoder: &str,
+        candidate: &Path,
+        profile: &str,
+    ) -> (CapabilityEvidence, bool) {
+        let identity = provider_identity_fingerprint(FFMPEG_PROGRAM, candidate);
+        let fingerprint = capability_fingerprint(
+            capability,
+            identity.as_deref(),
+            CAPABILITY_PROBE_POLICY,
+            crate::discovery::BUILD_REVISION,
+            None,
+            profile,
+        );
+        if let Some(hit) = self.claim(&fingerprint) {
+            return (hit, true);
+        }
+        let (facts, (runs, output_bytes)) = probe_encoder_facts_counted_at(encoder, candidate);
+        let present = facts.listed && facts.resolved.is_some();
+        let evidence = CapabilityEvidence {
+            capability: capability.to_string(),
+            profile: profile.to_string(),
+            present,
+            conclusive: true,
+            reason: facts.reason,
+            scope: if present {
+                EVIDENCE_SCOPE_LISTED
+            } else {
+                EVIDENCE_SCOPE_NONE
+            },
+            fingerprint: fingerprint.clone(),
+            probed_unix_secs: now_unix_secs(),
+            runs,
+            output_bytes,
+            resolved: facts.resolved,
+            program: FFMPEG_PROGRAM.to_string(),
+            candidate: candidate.to_path_buf(),
+        };
+        self.store(evidence.clone(), runs, output_bytes);
+        (evidence, false)
+    }
+
+    /// Evidence for the trusted verifier `program` itself
+    /// (SAI-212), probing cold on a fingerprint miss with
+    /// the same reuse contract as [`Self::encoder_evidence`].
+    pub fn provider_evidence(
+        &self,
+        capability: &str,
+        program: &str,
+        candidate: &Path,
+        profile: &str,
+    ) -> (CapabilityEvidence, bool) {
+        let identity = provider_identity_fingerprint(program, candidate);
+        let fingerprint = capability_fingerprint(
+            capability,
+            identity.as_deref(),
+            CAPABILITY_PROBE_POLICY,
+            crate::discovery::BUILD_REVISION,
+            None,
+            profile,
+        );
+        if let Some(hit) = self.claim(&fingerprint) {
+            return (hit, true);
+        }
+        let (facts, (runs, output_bytes)) = probe_provider_facts_counted_at(program, candidate);
+        let present = facts.resolved.is_some();
+        let evidence = CapabilityEvidence {
+            capability: capability.to_string(),
+            profile: profile.to_string(),
+            present,
+            conclusive: true,
+            reason: facts.reason,
+            scope: if present {
+                EVIDENCE_SCOPE_PROVIDER
+            } else {
+                EVIDENCE_SCOPE_NONE
+            },
+            fingerprint: fingerprint.clone(),
+            probed_unix_secs: now_unix_secs(),
+            runs,
+            output_bytes,
+            resolved: facts.resolved,
+            program: program.to_string(),
+            candidate: candidate.to_path_buf(),
+        };
+        self.store(evidence.clone(), runs, output_bytes);
+        (evidence, false)
+    }
+}
+
+/// The process-shared capability cache (SAI-212): every
+/// consumer of one process — CLI library calls, the MCP
+/// stdio session, an embedding host — reuses the same
+/// matching probe evidence instead of re-launching providers.
+pub fn shared_capability_cache() -> &'static CapabilityProbeCache {
+    static CACHE: std::sync::OnceLock<CapabilityProbeCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(CapabilityProbeCache::new)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2941,7 +3470,7 @@ mod tests {
         let stub = dir.join("ffmpeg");
         let probe = |max_bytes: usize, timeout: std::time::Duration| {
             let rejection =
-                probe_provider_with_limits("ffmpeg", &stub, max_bytes, timeout).unwrap_err();
+                probe_provider_with_limits("ffmpeg", &stub, max_bytes, timeout, None).unwrap_err();
             assert!(
                 rejection.reason != PROVIDER_UNUSABLE,
                 "unexpectedly unusable: {}",
@@ -3123,6 +3652,189 @@ mod tests {
         );
         assert!(dir.join("guide.mp4").exists(), "caller owns removal");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn counting_stub(dir: &Path, marker: &Path, listing: &str) -> PathBuf {
+        let bump = format!(
+            "c=$(cat \"{}\" 2>/dev/null || echo 0); echo $((c+1)) > \"{}\"; ",
+            marker.display(),
+            marker.display()
+        );
+        write_provider(
+            dir,
+            "ffmpeg",
+            &format!(
+                "#!/bin/sh\n\
+                 for a in \"$@\"; do case \"$a\" in \\\n                 -version) {bump} echo \"ffmpeg version 9.9.9-stub Copyright\"; exit 0;; \\\n                 -encoders) {bump} printf \"{listing}\"; exit 0;; \\\n                 esac; done\n\
+                 exit 3\n"
+            ),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capability_cache_counts_cold_and_warm_and_invalidates_targeted() {
+        // SAI-212 FIRST CHECK at the probe layer: the stub
+        // lists only the ordinary `libx264`; the RGB master
+        // encoder name is absent under its exact name.
+        let dir = stub_dir("capability-cache");
+        let marker = dir.join("launched");
+        let stub = counting_stub(
+            &dir,
+            &marker,
+            "Encoders:\\n V....D libx264 libx264 H.264\\n",
+        );
+        let cache = CapabilityProbeCache::new();
+        let launched = |marker: &Path| {
+            std::fs::read_to_string(marker)
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok())
+                .unwrap_or(0)
+        };
+        // Cold: one miss, two completed runs, marker = 2.
+        let (ordinary, hit) = cache.encoder_evidence("ffmpeg.libx264", "libx264", &stub, "default");
+        assert!(!hit, "first ask probes cold");
+        assert!(ordinary.present && ordinary.conclusive, "{ordinary:?}");
+        assert_eq!(ordinary.reason, None);
+        assert_eq!(ordinary.runs, 2, "version plus encoders: {ordinary:?}");
+        assert!(ordinary.output_bytes > 0);
+        assert_eq!(launched(&marker), 2);
+        let totals = cache.totals();
+        assert_eq!(
+            (totals.hits, totals.misses, totals.runs),
+            (0, 1, 2),
+            "{totals:?}"
+        );
+        assert_eq!(totals.output_bytes, ordinary.output_bytes);
+        // Warm: same fingerprint reuses, launching nothing.
+        let (again, hit) = cache.encoder_evidence("ffmpeg.libx264", "libx264", &stub, "default");
+        assert!(hit, "matching fingerprint reuses across consumers");
+        assert_eq!(again.fingerprint, ordinary.fingerprint);
+        assert_eq!(launched(&marker), 2, "warm hit launches no process");
+        assert_eq!(cache.totals().hits, 1);
+        assert_eq!(cache.totals().runs, 2, "warm hit spends no runs");
+        // Targeted invalidation: the rgb-master profile is a
+        // different fingerprint and probes cold, conclusively
+        // absent with the stable reason; the ordinary entry
+        // stays warm afterwards.
+        let (rgb, hit) =
+            cache.encoder_evidence("ffmpeg.libx264rgb", "libx264rgb", &stub, "rgb-master");
+        assert!(!hit, "changed profile invalidates its own entry");
+        assert!(!rgb.present && rgb.conclusive, "{rgb:?}");
+        assert_eq!(rgb.reason, Some(ENCODER_NOT_LISTED));
+        assert_eq!(launched(&marker), 4);
+        let (_, hit) = cache.encoder_evidence("ffmpeg.libx264", "libx264", &stub, "default");
+        assert!(hit, "unrelated entry survives targeted invalidation");
+        assert_eq!(launched(&marker), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capability_evidence_recheck_detects_provider_replacement() {
+        let dir = stub_dir("capability-recheck");
+        let marker = dir.join("launched");
+        let stub = counting_stub(
+            &dir,
+            &marker,
+            "Encoders:\\n V....D libx264 libx264 H.264\\n",
+        );
+        let cache = CapabilityProbeCache::new();
+        let (evidence, _) = cache.encoder_evidence("ffmpeg.libx264", "libx264", &stub, "default");
+        assert!(evidence.present, "{evidence:?}");
+        evidence.recheck().expect("fresh evidence rechecks clean");
+        let before = provider_identity_fingerprint(FFMPEG_PROGRAM, &stub).expect("stub resolves");
+        std::fs::write(&stub, "#!/bin/sh\nexit 9 # replaced, different length\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&stub).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&stub, perms).unwrap();
+        }
+        assert_eq!(
+            evidence.recheck().unwrap_err().reason,
+            PROVIDER_REPLACED,
+            "replaced provider fails the on-execution recheck closed"
+        );
+        let after =
+            provider_identity_fingerprint(FFMPEG_PROGRAM, &stub).expect("stub still resolves");
+        assert_ne!(before, after, "identity fingerprint tracks the replacement");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn capability_fingerprint_binds_provider_policy_build_device_profile() {
+        let base = capability_fingerprint(
+            "ffmpeg.libx264",
+            Some("provider-1"),
+            CAPABILITY_PROBE_POLICY,
+            "rev-1",
+            None,
+            "default",
+        );
+        assert_eq!(base.len(), 64);
+        for changed in [
+            capability_fingerprint(
+                "ffmpeg.libx264",
+                Some("provider-2"),
+                CAPABILITY_PROBE_POLICY,
+                "rev-1",
+                None,
+                "default",
+            ),
+            capability_fingerprint(
+                "ffmpeg.libx264",
+                None,
+                CAPABILITY_PROBE_POLICY,
+                "rev-1",
+                None,
+                "default",
+            ),
+            capability_fingerprint(
+                "ffmpeg.aac",
+                Some("provider-1"),
+                CAPABILITY_PROBE_POLICY,
+                "rev-1",
+                None,
+                "default",
+            ),
+            capability_fingerprint(
+                "ffmpeg.libx264",
+                Some("provider-1"),
+                "other-policy",
+                "rev-1",
+                None,
+                "default",
+            ),
+            capability_fingerprint(
+                "ffmpeg.libx264",
+                Some("provider-1"),
+                CAPABILITY_PROBE_POLICY,
+                "rev-2",
+                None,
+                "default",
+            ),
+            capability_fingerprint(
+                "ffmpeg.libx264",
+                Some("provider-1"),
+                CAPABILITY_PROBE_POLICY,
+                "rev-1",
+                Some("gpu-device-1"),
+                "default",
+            ),
+            capability_fingerprint(
+                "ffmpeg.libx264",
+                Some("provider-1"),
+                CAPABILITY_PROBE_POLICY,
+                "rev-1",
+                None,
+                "rgb-master",
+            ),
+        ] {
+            assert_ne!(changed, base, "every component enters the fingerprint");
+        }
     }
 
     #[test]

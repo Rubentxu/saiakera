@@ -386,7 +386,7 @@ mod mcp_stdio {
         };
         assert_eq!(
             schema_props("saiakera_discover"),
-            ["describe", "expected_cache_key", "projection", "topic"]
+            ["describe", "expected_cache_key", "profile", "projection", "topic", "why"]
         );
         assert_eq!(schema_props("saiakera_film_report"), Vec::<String>::new());
         assert_eq!(

@@ -8,6 +8,7 @@
 // - `capabilities()`   -> `capabilities --json`
 // - `topic(query)`     -> `capabilities --topic QUERY`
 // - `describe(name)`   -> `capabilities --describe NAME`
+// - `why(operation)`   -> the describe card's capability-impact block (SAI-212)
 // - `route(brief)`     -> `capabilities --route BRIEF` (SAI-154)
 // - `schemas()`        -> `schema`
 // - `clockRange(...)`  -> `clock-range FILM START END` (one call
@@ -254,6 +255,54 @@ export interface ModulesReport {
 /** The exact seed a modules report was rendered with, if present. */
 export function reportSeed(report: ModulesReport): Seed | undefined {
   return seedFromField(report.appearance?.semilla);
+}
+
+/** State of one operation under capability evidence (SAI-212). */
+export type CapabilityState = "ready" | "degraded" | "blocked" | "unknown";
+
+/** One registry edge inside a capability view (SAI-212). */
+export interface CapabilityEdgeView {
+  capability: string;
+  kind: "required" | "alternative" | "optional";
+  profile: string | null;
+  verdict: "present" | "absent" | "unknown";
+  evidence_scope: string;
+  fingerprint?: string;
+  stale?: boolean;
+}
+
+/** One operation/profile pair that remains available (SAI-212). */
+export interface CapabilityRemainingOperation {
+  operation: string;
+  profile: string;
+  state: CapabilityState;
+}
+
+/**
+ * The bounded capability-impact block of a describe card
+ * (SAI-212, `saiakera.capability-impact.v1`): whether the
+ * operation is ready, degraded, blocked or unknown under
+ * the evidence the answering surface holds, with stable
+ * reasons and exactly one permitted next action. A missing
+ * required capability is never a silent degradation, and an
+ * unavailable or stale result never authorizes production
+ * (`production_authorized: false`). No host path or
+ * credential ever rides this view.
+ */
+export interface CapabilityImpact {
+  schema: "saiakera.capability-impact.v1";
+  operation: string;
+  profile: string;
+  state: CapabilityState;
+  callable: boolean;
+  production_authorized: boolean;
+  grant_available: boolean;
+  reasons: string[];
+  edges: CapabilityEdgeView[];
+  fallback: string | null;
+  remaining_operations: CapabilityRemainingOperation[];
+  next_action: string;
+  cache_key: string;
 }
 
 /** Options shared by every client call. */
@@ -564,6 +613,34 @@ export class SaiakeraClient {
   /** Load one operation descriptor (its describe card) for planning. */
   async descriptor(name: string, options: CallOptions = {}): Promise<DescribeCard> {
     return this.describe(name, options);
+  }
+
+  /**
+   * The bounded capability-impact view of one operation
+   * (SAI-212): the `capability_impact` block of its describe
+   * card — the same operation, stable reasons and
+   * grant-filtered next action the installed CLI and the MCP
+   * `saiakera_discover` describe answer publish. One
+   * transport run (`capabilities --describe NAME`); nothing
+   * is probed, rendered or installed here. Describe carries
+   * no probe evidence, so an operation with registered
+   * edges reads `unknown` with a `probe ...` next action
+   * until a probing consumer (the MCP `why` door, or
+   * `doctor --for`) supplies evidence; that answer can
+   * never authorize production by itself. Throws
+   * `SaiakeraTransportError` when the installed engine
+   * predates the block instead of inventing one.
+   */
+  async why(operation: string, options: CallOptions = {}): Promise<CapabilityImpact> {
+    const card = (await this.describe(operation, options)) as DescribeCard & {
+      capability_impact?: CapabilityImpact;
+    };
+    if (!card.capability_impact || card.capability_impact.schema !== "saiakera.capability-impact.v1") {
+      throw new SaiakeraTransportError(
+        "the installed engine's describe card carries no saiakera.capability-impact.v1 block; upgrade the engine",
+      );
+    }
+    return card.capability_impact;
   }
 
   /**

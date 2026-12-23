@@ -930,6 +930,13 @@ struct ReadFrameArgs {
 /// most 2048 compact bytes) carrying the effective film
 /// revision and selected take a clock-range call needs, so a
 /// cold clock client never pays the full discovery sweep.
+/// SAI-212 adds `why`: a capability name asks which
+/// operations it affects, an operation key asks whether it
+/// is ready/degraded/blocked/unknown under probed evidence;
+/// `profile` scopes the operation question (for example
+/// `rgb-master`). The `why` answer probes the shared
+/// bounded probe once per fingerprint per session and
+/// reuses the matching evidence warm on later calls.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiscoverArgs {
@@ -941,6 +948,10 @@ struct DiscoverArgs {
     projection: Option<String>,
     /// Cache key captured from an earlier discovery answer.
     expected_cache_key: Option<String>,
+    /// Capability name or operation key to explain (SAI-212).
+    why: Option<String>,
+    /// Request profile for an operation `why` (SAI-212).
+    profile: Option<String>,
 }
 
 /// Rejects any argument for a tool whose published schema
@@ -2416,6 +2427,100 @@ impl Config {
     /// SAI-144: with `topic` or `describe` arguments the answer
     /// is the compact card instead; a stale
     /// `expected_cache_key` is rejected before either form.
+    /// Bounded probe evidence for every process-probed
+    /// capability of the registry (SAI-212): at most four
+    /// cached probes per fingerprint per session — cold on
+    /// the first `why`, warm (zero launches) afterwards.
+    /// The Bevy qualification has no probe of this build and
+    /// reads unknown until a qualified caller attests it.
+    fn probe_capability_evidence(
+        cache: &crate::headless_encode::CapabilityProbeCache,
+    ) -> Vec<crate::headless_encode::CapabilityEvidence> {
+        use crate::headless_encode::{AUDIO_ENCODER, GUIDE_ENCODER, RGB_ENCODER};
+        let ffmpeg = std::path::Path::new(crate::headless_encode::FFMPEG_PROGRAM);
+        let ffprobe = std::path::Path::new(crate::headless_encode::FFPROBE_PROGRAM);
+        let mut evidence = Vec::new();
+        for (capability, encoder, profile) in [
+            (
+                crate::discovery::CAPABILITY_LIBX264,
+                GUIDE_ENCODER,
+                "default",
+            ),
+            (
+                crate::discovery::CAPABILITY_LIBX264RGB,
+                RGB_ENCODER,
+                "rgb-master",
+            ),
+            (crate::discovery::CAPABILITY_AAC, AUDIO_ENCODER, "default"),
+        ] {
+            let (item, _) = cache.encoder_evidence(capability, encoder, ffmpeg, profile);
+            evidence.push(item);
+        }
+        let (item, _) = cache.provider_evidence(
+            crate::discovery::CAPABILITY_FFPROBE,
+            crate::headless_encode::FFPROBE_PROGRAM,
+            ffprobe,
+            "default",
+        );
+        evidence.push(item);
+        evidence
+    }
+
+    /// The `why` door (SAI-212): one bounded capability
+    /// view over probed evidence, from the one registry the
+    /// CLI describe block and the TypeScript SDK read. A
+    /// capability name answers in the impact direction, an
+    /// operation key in the assessment direction; both
+    /// carry the same operation, reasons and grant-filtered
+    /// next action. The whole dependency graph is never
+    /// sent: only the asked capability's affected
+    /// operations, or the asked operation's edges, plus the
+    /// bounded remaining list.
+    fn why_view(
+        &self,
+        why: &str,
+        profile: Option<&str>,
+        grant: &crate::discovery::DiscoveryGrant,
+        cache: &crate::headless_encode::CapabilityProbeCache,
+    ) -> Result<Value, DomainError> {
+        let is_capability = crate::discovery::capability_names().contains(&why);
+        let is_operation = crate::discovery::capability_operations().contains(&why);
+        if !is_capability && !is_operation {
+            return Err(DomainError::new(
+                "unknown_capability",
+                format!(
+                    "No capability or operation named '{why}'; try one of the capabilities ({}) or operations ({})",
+                    crate::discovery::capability_names().join(", "),
+                    crate::discovery::capability_operations().join(", ")
+                ),
+            ));
+        }
+        let now_unix_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0);
+        let evidence = Self::probe_capability_evidence(cache);
+        let mut out = if is_capability {
+            crate::discovery::capability_impact_value(why, grant, &evidence, now_unix_secs)
+        } else {
+            crate::discovery::operation_capability_value(
+                why,
+                profile,
+                grant,
+                &evidence,
+                now_unix_secs,
+            )
+        };
+        let totals = cache.totals();
+        out["probe_totals"] = json!({
+            "hits": totals.hits,
+            "misses": totals.misses,
+            "runs": totals.runs,
+            "output_bytes": totals.output_bytes,
+        });
+        Ok(out)
+    }
+
     fn discover(&self, arguments: &Value) -> Result<Value, DomainError> {
         let args: DiscoverArgs = args_of(arguments)?;
         let grant = self.discovery_grant();
@@ -2438,6 +2543,14 @@ impl Config {
                 };
                 DomainError::new(error.code, message)
             });
+        }
+        if let Some(why) = &args.why {
+            return self.why_view(
+                why,
+                args.profile.as_deref(),
+                &grant,
+                crate::headless_encode::shared_capability_cache(),
+            );
         }
         if let Some(projection) = &args.projection {
             return self.film_projection(projection, &grant);
@@ -4638,6 +4751,8 @@ fn tools_list(jobs: Option<JobActions>) -> Value {
                         "describe": {"type": "string"},
                         "projection": {"type": "string"},
                         "expected_cache_key": {"type": "string"},
+                        "why": {"type": "string"},
+                        "profile": {"type": "string"},
                     }),
                     &[],
                 ),
@@ -5374,6 +5489,106 @@ mod tests {
         json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
                "params": {"name": tool, "arguments": arguments,
                           "operation_id": identity}})
+    }
+
+    /// SAI-212: the `why` door explains the FIRST CHECK from
+    /// the one registry in both directions, over evidence
+    /// seeded into a session cache: removing only
+    /// `libx264rgb` blocks the RGB master with the stable
+    /// reason while the ordinary H.264 guide stays ready,
+    /// and warm repeats launch nothing (every lookup hits).
+    #[test]
+    fn discover_why_explains_capability_impact_with_warm_reuse() {
+        use crate::discovery::{
+            CAPABILITY_AAC, CAPABILITY_FFPROBE, CAPABILITY_LIBX264, CAPABILITY_LIBX264RGB,
+        };
+        use crate::headless_encode::{
+            CAPABILITY_PROBE_POLICY, CapabilityEvidence, CapabilityProbeCache, ENCODER_NOT_LISTED,
+            capability_fingerprint, provider_identity_fingerprint,
+        };
+        let store = temp_store("capability-why");
+        let config = test_config(store.clone());
+        let cache = CapabilityProbeCache::new();
+        let seed = |capability: &str,
+                    program: &str,
+                    profile: &str,
+                    present: bool,
+                    reason: Option<&'static str>| {
+            let identity = provider_identity_fingerprint(program, std::path::Path::new(program));
+            let fingerprint = capability_fingerprint(
+                capability,
+                identity.as_deref(),
+                CAPABILITY_PROBE_POLICY,
+                crate::discovery::BUILD_REVISION,
+                None,
+                profile,
+            );
+            cache.put(CapabilityEvidence::attested(
+                capability,
+                profile,
+                present,
+                reason,
+                fingerprint,
+            ));
+        };
+        seed(CAPABILITY_LIBX264, "ffmpeg", "default", true, None);
+        seed(
+            CAPABILITY_LIBX264RGB,
+            "ffmpeg",
+            "rgb-master",
+            false,
+            Some(ENCODER_NOT_LISTED),
+        );
+        seed(
+            CAPABILITY_AAC,
+            "ffmpeg",
+            "default",
+            false,
+            Some(ENCODER_NOT_LISTED),
+        );
+        seed(CAPABILITY_FFPROBE, "ffprobe", "default", true, None);
+        let grant = config.discovery_grant();
+        let impact = config
+            .why_view(CAPABILITY_LIBX264RGB, None, &grant, &cache)
+            .expect("capability why answers");
+        assert_eq!(impact["schema"], json!("saiakera.capability-impact.v1"));
+        assert_eq!(
+            impact["affected_operations"][0]["operation"],
+            json!("guide")
+        );
+        assert_eq!(impact["affected_operations"][0]["state"], json!("blocked"));
+        assert_eq!(
+            impact["affected_operations"][0]["reasons"],
+            json!([ENCODER_NOT_LISTED])
+        );
+        assert_eq!(
+            impact["affected_operations"][0]["next_action"],
+            json!("call guide")
+        );
+        let rgb = config
+            .why_view("guide", Some("rgb-master"), &grant, &cache)
+            .expect("operation why answers");
+        assert_eq!(rgb["state"], json!("blocked"), "{rgb}");
+        assert_eq!(rgb["reasons"], json!([ENCODER_NOT_LISTED]));
+        assert_eq!(rgb["next_action"], json!("call guide"));
+        assert_eq!(rgb["production_authorized"], json!(false));
+        let ordinary = config
+            .why_view("guide", None, &grant, &cache)
+            .expect("ordinary guide answers");
+        assert_eq!(ordinary["state"], json!("ready"), "{ordinary}");
+        assert_eq!(ordinary["next_action"], json!("call guide"));
+        let totals = cache.totals();
+        assert_eq!(
+            totals.misses, 0,
+            "seeded evidence is never re-probed: {totals:?}"
+        );
+        assert!(totals.hits >= 4, "warm reuse across calls: {totals:?}");
+        assert_eq!(impact["probe_totals"]["misses"], json!(0));
+        let error = config
+            .why_view("ffmpeg.libx265", None, &grant, &cache)
+            .expect_err("unknown capability is rejected");
+        assert_eq!(error.code, "unknown_capability");
+        let _ = fs::remove_dir_all(&store);
     }
 
     /// SAI-203: the MCP discover answer carries the one

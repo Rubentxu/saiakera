@@ -2270,6 +2270,26 @@ pub fn run(
             ),
         ));
     }
+    // SAI-212: recheck the mux encoder on execution through
+    // the shared bounded probe (SAI-211) before promising
+    // the mix. A provider that no longer lists the exact
+    // `aac` name under one verified identity fails closed
+    // here with its stable reason, instead of deep inside
+    // the mux; the native sidecar correction (`correct`)
+    // needs no encoder and is untouched by this gate.
+    let aac_facts = crate::headless_encode::probe_encoder_facts_at(
+        crate::headless_encode::AUDIO_ENCODER,
+        ffmpeg,
+    );
+    if aac_facts.resolved.is_none() {
+        let reason = aac_facts
+            .reason
+            .unwrap_or(crate::headless_encode::ENCODER_NOT_LISTED);
+        return Err(NarrationError::new(
+            ENCODER_UNAVAILABLE,
+            format!("[{reason}] {}", aac_facts.detail),
+        ));
+    }
     let prepared = prepare(film_path, cues_path, voice_path, options, ctx)?;
     let wav_temp = reserve_temp(&wav_dest, ".mixed.wav.part")?;
     let cleanup = |temps: &[&Path]| {
@@ -2321,7 +2341,7 @@ pub fn run(
                 "-c:v".into(),
                 "copy".into(),
                 "-c:a".into(),
-                "aac".into(),
+                crate::headless_encode::AUDIO_ENCODER.into(),
                 "-b:a".into(),
                 "192k".into(),
                 "-movflags".into(),
