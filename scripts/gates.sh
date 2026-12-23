@@ -1872,6 +1872,26 @@ print(frames)
         fi
     fi
     if [ "$gate_fallo" -eq 0 ]; then
+        # SAI-211: doctor --for/--verify through the same
+        # media selector: the exact encoder listing plus a
+        # real synthetic encode inspected by ffprobe, with
+        # the synthetic file removed from TMPDIR afterwards.
+        run_case "$gate" doctor-guide-verify 0 "$TMP/doctor-guide.json" \
+            doctor --for guide.mp4 --json --verify
+        assert_json "$gate" doctor-guide "assert d['schema'] == 'saiakera.doctor.v1', d.get('schema')" "doctor v1 schema preserved"
+        assert_json "$gate" doctor-guide "c = {x['code']: x for x in d['checks']}; assert c['guide_encoder']['status'] == 'pass', c['guide_encoder']" "guide_encoder pass"
+        assert_json "$gate" doctor-guide "c = {x['code']: x for x in d['checks']}; assert c['guide_verification']['status'] == 'pass', c['guide_verification']" "guide_verification pass"
+        assert_json "$gate" doctor-guide "c = {x['code']: x for x in d['checks']}; assert c['guide_verification']['frames_decoded'] == 12 and c['guide_verification']['pixel_format'] == 'yuv420p' and c['guide_verification']['independent'] is True, c['guide_verification']" "synthetic inspected by ffprobe: 12 frames, yuv420p, independent"
+        assert_json "$gate" doctor-guide "assert d['guide']['muxed_track'] is False and d['guide']['sibling_wav']['muxed'] is False, d['guide']" "sibling WAV not muxed"
+        if [ -z "$(find "$TMPDIR" -maxdepth 1 -name 'saiakera-doctor-verify-*' -print -quit 2>/dev/null)" ]; then
+            echo "OK    doctor --verify removed its synthetic guide from TMPDIR"
+        else
+            echo "FALLO doctor --verify left synthetic storage in TMPDIR" >&2
+            fallos=$((fallos + 1))
+            gate_fallo=1
+        fi
+    fi
+    if [ "$gate_fallo" -eq 0 ]; then
         return 0
     fi
     return 1

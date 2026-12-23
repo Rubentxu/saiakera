@@ -435,11 +435,328 @@ pub fn assess_hardware_device(device: &DeviceInfo) -> Result<(), EncodeError> {
     Ok(())
 }
 
+/// Encoder the guide movie promises (SAI-211): the exact
+/// encoder name the guide path requires from the external
+/// ffmpeg. A listing that only mentions this name in a
+/// description, or as part of a longer name, is not this
+/// encoder.
+pub const GUIDE_ENCODER: &str = "libx264";
+/// Trusted ffmpeg program name (SAI-211): the only encoder
+/// provider name a probe may resolve and launch.
+pub const FFMPEG_PROGRAM: &str = "ffmpeg";
+/// Trusted ffprobe program name (SAI-211): the independent
+/// verifier provider name a probe may resolve and launch.
+pub const FFPROBE_PROGRAM: &str = "ffprobe";
+/// Stable probe rejection reasons (SAI-211). A rejection
+/// always names exactly one of these so an operator (and
+/// `doctor`) can tell a failed process from a lying listing.
+pub const PROVIDER_NOT_FOUND: &str = "provider_not_found";
+/// The requested executable name is not an allowed provider.
+pub const PROVIDER_NOT_ALLOWED: &str = "provider_not_allowed";
+/// The provider could not be run for an OS reason.
+pub const PROVIDER_UNUSABLE: &str = "provider_unusable";
+/// The provider exited non-zero; its printed output, however
+/// plausible, is not trusted.
+pub const PROVIDER_EXIT_FAILED: &str = "provider_exit_failed";
+/// The provider's first line is not its own version line.
+pub const PROVIDER_IDENTITY_MISMATCH: &str = "provider_identity_mismatch";
+/// The provider produced no usable output at all.
+pub const PROVIDER_OUTPUT_MISSING: &str = "provider_output_missing";
+/// The provider output is not parseable as claimed.
+pub const PROVIDER_OUTPUT_MALFORMED: &str = "provider_output_malformed";
+/// The provider output ended mid-line without completing.
+pub const PROVIDER_OUTPUT_TRUNCATED: &str = "provider_output_truncated";
+/// The provider produced more output than the probe bound.
+pub const PROVIDER_OUTPUT_EXCESSIVE: &str = "provider_output_excessive";
+/// The provider exceeded the probe deadline and was killed.
+pub const PROVIDER_TIMEOUT: &str = "provider_timeout";
+/// The trusted executable changed after it was resolved.
+pub const PROVIDER_REPLACED: &str = "provider_replaced";
+/// The exact encoder name is absent from the listing.
+pub const ENCODER_NOT_LISTED: &str = "encoder_not_listed";
+/// The encoder listing has no parseable encoder lines.
+pub const ENCODER_LISTING_MALFORMED: &str = "encoder_listing_malformed";
+/// Encoding with the verified provider failed.
+pub const PROVIDER_ENCODE_FAILED: &str = "encoder_failed";
+/// The encoded synthetic guide did not inspect as promised.
+pub const VERIFICATION_FAILED: &str = "verification_failed";
+/// No independent verifier (ffprobe) was available.
+pub const VERIFIER_UNAVAILABLE: &str = "verifier_unavailable";
+/// Maximum bytes taken from each probe output stream: past
+/// this bound the output is excessive and rejected whole.
+pub const PROBE_MAX_OUTPUT_BYTES: usize = 256 * 1024;
+/// Deadline of one bounded probe run, killed and reaped on
+/// expiry.
+pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Deadline of the synthetic verification encode.
+pub const SYNTHETIC_ENCODE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Width of the tiny synthetic guide `doctor --verify`
+/// encodes in private temporary storage.
+pub const SYNTHETIC_GUIDE_WIDTH: u32 = 64;
+/// Height of the tiny synthetic guide.
+pub const SYNTHETIC_GUIDE_HEIGHT: u32 = 64;
+/// Frame count of the tiny synthetic guide.
+pub const SYNTHETIC_GUIDE_FRAMES: u64 = 12;
+/// Frame rate of the tiny synthetic guide.
+pub const SYNTHETIC_GUIDE_FPS: u32 = 24;
+
+/// Why a bounded provider probe was rejected, with a stable
+/// `reason` (one of the `PROVIDER_*` / `ENCODER_*`
+/// constants) and a human-readable detail. A failed process
+/// that prints a convincing version is rejected with
+/// [`PROVIDER_EXIT_FAILED`]: success requires both a
+/// successful exit and a matching provider identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderRejection {
+    /// Stable rejection reason, readable without
+    /// interpreting the human-readable detail.
+    pub reason: &'static str,
+    /// Explanation for the person reading the rejection.
+    pub detail: String,
+}
+impl ProviderRejection {
+    fn new(reason: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            reason,
+            detail: detail.into(),
+        }
+    }
+    /// The same rejection in the encode error shape every
+    /// encoder caller already surfaces (`encoder_unavailable`
+    /// with the stable reason inside the message).
+    pub fn to_encode_error(&self) -> EncodeError {
+        EncodeError::plain(
+            ENCODER_UNAVAILABLE,
+            format!("[{}] {}", self.reason, self.detail),
+        )
+    }
+}
+impl fmt::Display for ProviderRejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{}] {}", self.reason, self.detail)
+    }
+}
+impl Error for ProviderRejection {}
+
 /// Encoder facts discovered from the external ffmpeg: the
 /// declared encoder name and the ffmpeg version line. The
 /// encoder is an external executable found on `PATH`, never
 /// a linked crate, so the portable build carries no codec
 /// dependency and no library license enters the binary.
+/// File identity of the trusted executable captured at
+/// resolution time: a replacement on disk (new length or
+/// modification time, or a new inode/device where the
+/// platform reports them) is detected before the next launch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProviderFileIdentity {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+fn provider_file_identity(path: &Path) -> Result<ProviderFileIdentity, ProviderRejection> {
+    let metadata = std::fs::metadata(path).map_err(|e| {
+        let reason = if e.kind() == std::io::ErrorKind::NotFound {
+            PROVIDER_NOT_FOUND
+        } else {
+            PROVIDER_UNUSABLE
+        };
+        ProviderRejection::new(reason, format!("trusted provider {}: {e}", path.display()))
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(ProviderFileIdentity {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(ProviderFileIdentity {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn allowed_program(program: &str) -> bool {
+    matches!(program, FFMPEG_PROGRAM | FFPROBE_PROGRAM)
+}
+
+fn program_name_matches(program: &str, file_name: &str) -> bool {
+    file_name == program || file_name.strip_suffix(".exe") == Some(program)
+}
+
+/// Finds the first executable named `program` on `PATH`.
+/// Only called for allowed program names.
+pub fn find_provider_on_path(program: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(program);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+        let exe_candidate = dir.join(format!("{program}.exe"));
+        if is_executable_file(&exe_candidate) {
+            return Some(exe_candidate);
+        }
+    }
+    None
+}
+
+/// Resolves the trusted executable for `program` without
+/// launching anything: the name must be an allowed provider,
+/// the file name must be exactly that program, and the file
+/// must be an executable regular file. A bare program name
+/// is looked up on `PATH`; any other candidate is taken as
+/// an explicit path. Returns the canonical path and the
+/// file identity captured now.
+fn resolve_provider_candidate(
+    program: &str,
+    candidate: &Path,
+) -> Result<(PathBuf, ProviderFileIdentity), ProviderRejection> {
+    if !allowed_program(program) {
+        return Err(ProviderRejection::new(
+            PROVIDER_NOT_ALLOWED,
+            format!(
+                "provider program `{program}` is not allowed; only {FFMPEG_PROGRAM} and {FFPROBE_PROGRAM} may be launched"
+            ),
+        ));
+    }
+    let found = if candidate == Path::new(program) {
+        find_provider_on_path(program).ok_or_else(|| {
+            ProviderRejection::new(
+                PROVIDER_NOT_FOUND,
+                format!("{program} was not found on PATH"),
+            )
+        })?
+    } else {
+        candidate.to_path_buf()
+    };
+    let file_name = found
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !program_name_matches(program, &file_name) {
+        return Err(ProviderRejection::new(
+            PROVIDER_NOT_ALLOWED,
+            format!(
+                "provider executable {} is not the trusted `{program}` program; refusing to launch it",
+                found.display()
+            ),
+        ));
+    }
+    if !is_executable_file(&found) {
+        let reason = if found.exists() {
+            PROVIDER_UNUSABLE
+        } else {
+            PROVIDER_NOT_FOUND
+        };
+        return Err(ProviderRejection::new(
+            reason,
+            format!(
+                "trusted provider {} is not an executable file",
+                found.display()
+            ),
+        ));
+    }
+    let canonical = found.canonicalize().map_err(|e| {
+        ProviderRejection::new(
+            PROVIDER_UNUSABLE,
+            format!(
+                "trusted provider {} could not be resolved: {e}",
+                found.display()
+            ),
+        )
+    })?;
+    let identity = provider_file_identity(&canonical)?;
+    Ok((canonical, identity))
+}
+
+/// A media provider resolved once and verified by a bounded
+/// `-version` probe (SAI-211): the canonical executable
+/// path, its identity at resolution time and the version
+/// line its successful run printed. Callers pass this
+/// identity to every launch of the operation and call
+/// [`Self::check_unchanged`] before launching, so a
+/// replacement of the executable on disk fails closed
+/// instead of running the replacement.
+#[derive(Clone, Debug)]
+pub struct ResolvedProvider {
+    program: String,
+    path: PathBuf,
+    version_line: String,
+    identity: ProviderFileIdentity,
+}
+impl ResolvedProvider {
+    /// Trusted program name (`ffmpeg` or `ffprobe`).
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+    /// Canonical path of the trusted executable.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    /// Version line printed by the verified `-version` run.
+    pub fn version_line(&self) -> &str {
+        &self.version_line
+    }
+    /// Fails closed with [`PROVIDER_REPLACED`] when the
+    /// trusted executable no longer resolves to the same
+    /// file captured at resolution time.
+    pub fn check_unchanged(&self) -> Result<(), ProviderRejection> {
+        let replaced = |detail: String| ProviderRejection::new(PROVIDER_REPLACED, detail);
+        let canonical = self.path.canonicalize().map_err(|e| {
+            replaced(format!(
+                "trusted provider {} disappeared or changed since it was resolved: {e}; refusing to launch a replacement",
+                self.path.display()
+            ))
+        })?;
+        if canonical != self.path {
+            return Err(replaced(format!(
+                "trusted provider {} now resolves to {}; refusing to launch the replacement",
+                self.path.display(),
+                canonical.display()
+            )));
+        }
+        let now = provider_file_identity(&self.path).map_err(|r| {
+            replaced(format!(
+                "trusted provider {} changed since it was resolved: {}; refusing to launch a replacement",
+                self.path.display(),
+                r.detail
+            ))
+        })?;
+        if now != self.identity {
+            return Err(replaced(format!(
+                "trusted provider {} changed since it was resolved (length or modification time differ); refusing to launch the replacement",
+                self.path.display()
+            )));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EncoderInfo {
@@ -449,39 +766,1033 @@ pub struct EncoderInfo {
     pub ffmpeg_version: String,
 }
 
-/// Discovers `encoder` in the external ffmpeg, if ffmpeg is
-/// on `PATH` and lists it. `None` is an explicit absence the
-/// caller must surface (`encoder_unavailable`), never a
-/// reason to substitute a different encoder silently.
-pub fn discover_encoder(encoder: &str) -> Option<EncoderInfo> {
-    let listing = Command::new("ffmpeg")
-        .args(["-hide_banner", "-encoders"])
-        .output()
-        .ok()?;
-    let listing = String::from_utf8_lossy(&listing.stdout);
-    let found = listing
-        .lines()
-        .any(|line| line.split_whitespace().any(|token| token == encoder));
-    if !found {
-        return None;
-    }
-    let version = Command::new("ffmpeg")
-        .arg("-version")
-        .output()
-        .ok()
-        .map(|out| {
-            String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_string()
+/// Output of one bounded provider run: the exit status and
+/// at most the bounded bytes taken from each stream.
+struct BoundedOutput {
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// Runs `program_path` with `args` (argv, never a shell),
+/// stdin closed, both output streams drained by reader
+/// threads that each keep at most `max_bytes + 1` bytes, and
+/// a wall-clock `timeout` after which the child is killed
+/// and reaped. More than `max_bytes` on either stream is
+/// [`PROVIDER_OUTPUT_EXCESSIVE`]; expiry is
+/// [`PROVIDER_TIMEOUT`]. The child never outlives this call.
+fn run_bounded_output(
+    program_path: &Path,
+    args: &[&str],
+    max_bytes: usize,
+    timeout: std::time::Duration,
+) -> Result<BoundedOutput, ProviderRejection> {
+    let mut child = Command::new(program_path)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            let reason = if e.kind() == std::io::ErrorKind::NotFound {
+                PROVIDER_NOT_FOUND
+            } else {
+                PROVIDER_UNUSABLE
+            };
+            ProviderRejection::new(
+                reason,
+                format!("could not start {}: {e}", program_path.display()),
+            )
+        })?;
+    let Some(stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(ProviderRejection::new(
+            PROVIDER_UNUSABLE,
+            format!("the stdout of {} is unavailable", program_path.display()),
+        ));
+    };
+    let Some(stderr_pipe) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(ProviderRejection::new(
+            PROVIDER_UNUSABLE,
+            format!("the stderr of {} is unavailable", program_path.display()),
+        ));
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    std::thread::scope(|scope| -> Result<BoundedOutput, ProviderRejection> {
+        let stdout_reader = scope.spawn(move || {
+            let mut buf = Vec::new();
+            let mut limited = stdout_pipe.take((max_bytes + 1) as u64);
+            let _ = limited.read_to_end(&mut buf);
+            buf
+        });
+        let stderr_reader = scope.spawn(move || {
+            let mut buf = Vec::new();
+            let mut limited = stderr_pipe.take((max_bytes + 1) as u64);
+            let _ = limited.read_to_end(&mut buf);
+            buf
+        });
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(ProviderRejection::new(
+                            PROVIDER_TIMEOUT,
+                            format!(
+                                "{} exceeded the probe deadline of {} ms and was killed; its output is not trusted",
+                                program_path.display(),
+                                timeout.as_millis()
+                            ),
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(ProviderRejection::new(
+                        PROVIDER_UNUSABLE,
+                        format!("waiting for {} failed: {e}", program_path.display()),
+                    ));
+                }
+            }
+        };
+        let stdout = stdout_reader.join().map_err(|_| {
+            ProviderRejection::new(
+                PROVIDER_UNUSABLE,
+                format!("reading the stdout of {} failed", program_path.display()),
+            )
+        })?;
+        let stderr = stderr_reader.join().map_err(|_| {
+            ProviderRejection::new(
+                PROVIDER_UNUSABLE,
+                format!("reading the stderr of {} failed", program_path.display()),
+            )
+        })?;
+        if stdout.len() > max_bytes || stderr.len() > max_bytes {
+            return Err(ProviderRejection::new(
+                PROVIDER_OUTPUT_EXCESSIVE,
+                format!(
+                    "{} produced more than {max_bytes} bytes of probe output; the excess is rejected, not read",
+                    program_path.display()
+                ),
+            ));
+        }
+        Ok(BoundedOutput {
+            status,
+            stdout,
+            stderr,
         })
-        .unwrap_or_default();
-    Some(EncoderInfo {
-        name: encoder.to_string(),
-        ffmpeg_version: version,
     })
+}
+
+fn parse_version_line(
+    program: &str,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<String, ProviderRejection> {
+    for stream in [stdout, stderr] {
+        if stream.is_empty() {
+            continue;
+        }
+        let text = std::str::from_utf8(stream).map_err(|_| {
+            ProviderRejection::new(
+                PROVIDER_OUTPUT_MALFORMED,
+                format!("provider `{program}` produced output that is not valid UTF-8"),
+            )
+        })?;
+        if text.trim().is_empty() {
+            continue;
+        }
+        if !text.contains('\n') {
+            return Err(ProviderRejection::new(
+                PROVIDER_OUTPUT_TRUNCATED,
+                format!("provider `{program}` output ended without a complete version line"),
+            ));
+        }
+        if let Some(line) = text.lines().map(str::trim).find(|line| !line.is_empty()) {
+            let prefix = format!("{program} version ");
+            return match line.strip_prefix(&prefix) {
+                Some(rest) if !rest.trim().is_empty() => Ok(line.to_string()),
+                _ => Err(ProviderRejection::new(
+                    PROVIDER_IDENTITY_MISMATCH,
+                    format!(
+                        "provider `{program}` printed `{line}`, which is not a `{program} version ...` line"
+                    ),
+                )),
+            };
+        }
+    }
+    Err(ProviderRejection::new(
+        PROVIDER_OUTPUT_MISSING,
+        format!("provider `{program}` produced no version output"),
+    ))
+}
+
+/// Reads the provider identity from bounded `-version`
+/// output: the first complete non-empty line must start
+/// with `{program} version `. `None` covers missing,
+/// malformed, truncated and mismatched output alike; the
+/// probing entry points name the exact stable reason. Exit
+/// success is judged by the caller, never here: printed
+/// plausibility alone never passes a probe.
+pub fn parse_provider_version_line(program: &str, stdout: &[u8], stderr: &[u8]) -> Option<String> {
+    parse_version_line(program, stdout, stderr).ok()
+}
+
+fn probe_provider_with_limits(
+    program: &str,
+    candidate: &Path,
+    max_bytes: usize,
+    timeout: std::time::Duration,
+) -> Result<ResolvedProvider, ProviderRejection> {
+    let (path, identity) = resolve_provider_candidate(program, candidate)?;
+    let out = run_bounded_output(&path, &["-version"], max_bytes, timeout)?;
+    if !out.status.success() {
+        return Err(ProviderRejection::new(
+            PROVIDER_EXIT_FAILED,
+            format!(
+                "provider `{program}` at {} exited with {} on -version; a printed version from a failed process is not trusted",
+                path.display(),
+                out.status
+            ),
+        ));
+    }
+    let version_line = parse_version_line(program, &out.stdout, &out.stderr)?;
+    let provider = ResolvedProvider {
+        program: program.to_string(),
+        path,
+        version_line,
+        identity,
+    };
+    provider.check_unchanged()?;
+    Ok(provider)
+}
+
+/// Resolves and verifies the provider named `program`
+/// (`ffmpeg` or `ffprobe`) on `PATH` with the bounded
+/// probe defaults: the trusted executable is resolved
+/// once, `-version` must exit successfully within the
+/// deadline and bounded output, and its first complete
+/// line must be that program's own version line.
+pub fn probe_provider(program: &str) -> Result<ResolvedProvider, ProviderRejection> {
+    probe_provider_with_limits(
+        program,
+        Path::new(program),
+        PROBE_MAX_OUTPUT_BYTES,
+        PROBE_TIMEOUT,
+    )
+}
+
+/// Like [`probe_provider`], taking the candidate from an
+/// explicit path instead of `PATH` (a bare program name
+/// still resolves on `PATH`). Disallowed executable names
+/// are rejected before anything is launched.
+pub fn probe_provider_at(
+    program: &str,
+    candidate: &Path,
+) -> Result<ResolvedProvider, ProviderRejection> {
+    probe_provider_with_limits(program, candidate, PROBE_MAX_OUTPUT_BYTES, PROBE_TIMEOUT)
+}
+
+/// Facts of one provider probe, kept on rejection so
+/// `doctor` can publish the stable reason as data.
+#[derive(Clone, Debug)]
+pub struct ProviderFacts {
+    /// Trusted program name.
+    pub program: String,
+    /// Canonical path when the provider verified.
+    pub resolved_path: Option<PathBuf>,
+    /// Verified version line, when the provider passed.
+    pub version_line: Option<String>,
+    /// Stable rejection reason; `None` only on a pass.
+    pub reason: Option<&'static str>,
+    /// Explanation, also on a pass.
+    pub detail: String,
+    /// The verified provider, when the probe passed: the
+    /// identity every later launch of the operation reuses.
+    pub resolved: Option<ResolvedProvider>,
+}
+
+fn provider_facts_from(program: &str, candidate: &Path) -> ProviderFacts {
+    match probe_provider_at(program, candidate) {
+        Ok(provider) => ProviderFacts {
+            program: program.to_string(),
+            resolved_path: Some(provider.path().to_path_buf()),
+            version_line: Some(provider.version_line().to_string()),
+            reason: None,
+            detail: format!(
+                "{program} verified at {} ({})",
+                provider.path().display(),
+                provider.version_line()
+            ),
+            resolved: Some(provider),
+        },
+        Err(rejection) => ProviderFacts {
+            program: program.to_string(),
+            resolved_path: None,
+            version_line: None,
+            reason: Some(rejection.reason),
+            detail: rejection.detail.clone(),
+            resolved: None,
+        },
+    }
+}
+
+/// Probes the provider named `program` on `PATH`, keeping
+/// the facts on rejection instead of failing.
+pub fn probe_provider_facts(program: &str) -> ProviderFacts {
+    provider_facts_from(program, Path::new(program))
+}
+
+/// Like [`probe_provider_facts`], from an explicit candidate
+/// path (a bare program name still resolves on `PATH`).
+pub fn probe_provider_facts_at(program: &str, candidate: &Path) -> ProviderFacts {
+    provider_facts_from(program, candidate)
+}
+
+/// Whether a `-encoders` flags field looks like ffmpeg's
+/// six-character code (`V....D`, `.F....`, `......` and kin):
+/// three stream letters in the first position family and
+/// flag letters or dots elsewhere.
+fn is_encoder_flags_token(token: &str) -> bool {
+    token.len() == 6
+        && token
+            .chars()
+            .next()
+            .is_some_and(|c| matches!(c, 'V' | 'A' | 'S' | '.'))
+        && token.chars().all(|c| c.is_ascii_alphabetic() || c == '.')
+}
+
+/// Encoder names in an `ffmpeg -encoders` listing, in order:
+/// only the second whitespace-separated field of a line
+/// whose first field is an encoder flags code counts as a
+/// name. Header explanations (`V..... = Video`), the
+/// separator, and every descriptive token after the name
+/// never count, so a description that merely mentions an
+/// encoder does not list it.
+pub fn parse_encoder_listing(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let mut tokens = line.split_whitespace();
+            let flags = tokens.next()?;
+            let name = tokens.next()?;
+            if is_encoder_flags_token(flags) && name != "=" && !name.starts_with('=') {
+                Some(name.to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Whether `encoder` appears as an exact encoder name in
+/// the listing: token equality on the name field only, so
+/// `libx264rgb` never counts as `libx264` and a mention in
+/// the descriptive tail of a line never counts either.
+pub fn encoder_listed_exact(listing: &str, encoder: &str) -> bool {
+    parse_encoder_listing(listing)
+        .iter()
+        .any(|name| name == encoder)
+}
+
+fn probe_listing_with_limits(
+    provider: &ResolvedProvider,
+    encoder: &str,
+    max_bytes: usize,
+    timeout: std::time::Duration,
+) -> Result<(), ProviderRejection> {
+    provider.check_unchanged()?;
+    let out = run_bounded_output(
+        provider.path(),
+        &["-hide_banner", "-encoders"],
+        max_bytes,
+        timeout,
+    )?;
+    if !out.status.success() {
+        return Err(ProviderRejection::new(
+            PROVIDER_EXIT_FAILED,
+            format!(
+                "provider `{}` at {} exited with {} on -encoders; a printed listing from a failed process is not trusted",
+                provider.program(),
+                provider.path().display(),
+                out.status
+            ),
+        ));
+    }
+    if out.stdout.is_empty() && out.stderr.is_empty() {
+        return Err(ProviderRejection::new(
+            PROVIDER_OUTPUT_MISSING,
+            format!(
+                "provider `{}` produced no -encoders listing",
+                provider.program()
+            ),
+        ));
+    }
+    let text = std::str::from_utf8(&out.stdout).map_err(|_| {
+        ProviderRejection::new(
+            ENCODER_LISTING_MALFORMED,
+            format!(
+                "provider `{}` -encoders output is not valid UTF-8",
+                provider.program()
+            ),
+        )
+    })?;
+    if !text.ends_with('\n') {
+        return Err(ProviderRejection::new(
+            PROVIDER_OUTPUT_TRUNCATED,
+            format!(
+                "provider `{}` encoder listing ended without a complete final line",
+                provider.program()
+            ),
+        ));
+    }
+    let names = parse_encoder_listing(text);
+    if names.is_empty() {
+        return Err(ProviderRejection::new(
+            ENCODER_LISTING_MALFORMED,
+            format!(
+                "provider `{}` -encoders output has no encoder lines the probe can parse",
+                provider.program()
+            ),
+        ));
+    }
+    if !names.iter().any(|name| name == encoder) {
+        return Err(ProviderRejection::new(
+            ENCODER_NOT_LISTED,
+            format!(
+                "encoder `{encoder}` is not listed under its exact name in ffmpeg -encoders; descriptions and longer names do not count"
+            ),
+        ));
+    }
+    provider.check_unchanged()?;
+    Ok(())
+}
+
+/// Verifies that the already-resolved `provider` (an
+/// ffmpeg) lists `encoder` under its exact name, with the
+/// bounded probe defaults. The provider identity is
+/// re-checked before and after the listing run, so a
+/// replacement between resolution and listing fails closed.
+pub fn probe_encoder_listing(
+    provider: &ResolvedProvider,
+    encoder: &str,
+) -> Result<(), ProviderRejection> {
+    probe_listing_with_limits(provider, encoder, PROBE_MAX_OUTPUT_BYTES, PROBE_TIMEOUT)
+}
+
+/// Facts of one encoder probe, kept on rejection so callers
+/// can publish the stable reason as data. `resolved` is
+/// present only when the provider verified AND the exact
+/// encoder is listed under that same identity.
+#[derive(Clone, Debug)]
+pub struct EncoderProbeFacts {
+    /// Requested exact encoder name.
+    pub encoder: String,
+    /// Canonical ffmpeg path when it verified.
+    pub resolved_path: Option<PathBuf>,
+    /// Verified ffmpeg version line, when it passed.
+    pub version_line: Option<String>,
+    /// Whether the exact encoder name is listed.
+    pub listed: bool,
+    /// Stable rejection reason; `None` only on a pass.
+    pub reason: Option<&'static str>,
+    /// Explanation, also on a pass.
+    pub detail: String,
+    /// The verified provider identity, only on a full pass.
+    pub resolved: Option<ResolvedProvider>,
+}
+
+fn encoder_facts_from(provider_facts: &ProviderFacts, encoder: &str) -> EncoderProbeFacts {
+    let Some(provider) = &provider_facts.resolved else {
+        return EncoderProbeFacts {
+            encoder: encoder.to_string(),
+            resolved_path: None,
+            version_line: None,
+            listed: false,
+            reason: provider_facts.reason.or(Some(PROVIDER_NOT_FOUND)),
+            detail: provider_facts.detail.clone(),
+            resolved: None,
+        };
+    };
+    match probe_encoder_listing(provider, encoder) {
+        Ok(()) => EncoderProbeFacts {
+            encoder: encoder.to_string(),
+            resolved_path: Some(provider.path().to_path_buf()),
+            version_line: Some(provider.version_line().to_string()),
+            listed: true,
+            reason: None,
+            detail: format!(
+                "ffmpeg at {} provides the exact encoder `{encoder}`",
+                provider.path().display()
+            ),
+            resolved: Some(provider.clone()),
+        },
+        Err(rejection) => EncoderProbeFacts {
+            encoder: encoder.to_string(),
+            resolved_path: None,
+            version_line: Some(provider.version_line().to_string()),
+            listed: false,
+            reason: Some(rejection.reason),
+            detail: rejection.detail.clone(),
+            resolved: None,
+        },
+    }
+}
+
+/// Probes `encoder` on the ffmpeg found on `PATH`: resolves
+/// the trusted executable once, requires a successful
+/// `-version` with a matching identity, then requires the
+/// exact encoder name in the parseable `-encoders` listing
+/// under that same identity. Facts are kept on rejection.
+pub fn probe_encoder_facts(encoder: &str) -> EncoderProbeFacts {
+    let provider_facts = probe_provider_facts(FFMPEG_PROGRAM);
+    encoder_facts_from(&provider_facts, encoder)
+}
+
+/// Like [`probe_encoder_facts`], from an explicit candidate
+/// path (a bare program name still resolves on `PATH`).
+pub fn probe_encoder_facts_at(encoder: &str, candidate: &Path) -> EncoderProbeFacts {
+    let provider_facts = probe_provider_facts_at(FFMPEG_PROGRAM, candidate);
+    encoder_facts_from(&provider_facts, encoder)
+}
+
+/// Discovers `encoder` in the external ffmpeg, if ffmpeg is
+/// on `PATH` and lists it under its exact name. The probe
+/// is bounded and requires a successful exit with a
+/// matching provider identity on both runs (SAI-211): a
+/// failed process printing a plausible version, or a
+/// listing mentioning the encoder only in descriptive
+/// text, discovers nothing. `None` is an explicit absence
+/// the caller must surface (`encoder_unavailable`), never
+/// a reason to substitute a different encoder silently.
+pub fn discover_encoder(encoder: &str) -> Option<EncoderInfo> {
+    let facts = probe_encoder_facts(encoder);
+    facts.resolved.map(|provider| EncoderInfo {
+        name: encoder.to_string(),
+        ffmpeg_version: provider.version_line().to_string(),
+    })
+}
+
+/// Container facts inspected from an encoded movie by one
+/// selected verifier (SAI-211): the format name, codec and
+/// pixel format the verifier declares, the coded geometry
+/// and the decoded frame count it observed.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct MovieInspectFacts {
+    /// Container format name as declared (for example the
+    /// `mov,mp4,...` family of an MP4 file).
+    pub format_name: Option<String>,
+    /// Video codec name as declared (`h264` for libx264).
+    pub codec_name: Option<String>,
+    /// Pixel format as declared (`yuv420p` for the guide).
+    pub pixel_format: Option<String>,
+    /// Coded width in pixels.
+    pub width: Option<u32>,
+    /// Coded height in pixels.
+    pub height: Option<u32>,
+    /// Frames the verifier actually decoded (or counted by
+    /// decoding), never a container claim alone.
+    pub frames_decoded: Option<u64>,
+}
+
+/// Outcome of [`verify_synthetic_guide`]: a listing alone
+/// can never produce a pass here, because the pass requires
+/// a real encode through the verified provider and a real
+/// decode inspection by the selected verifier.
+#[derive(Clone, Debug)]
+pub struct SyntheticVerification {
+    /// Whether encode plus inspection matched the promise.
+    pub passed: bool,
+    /// Stable rejection reason; `None` only on a pass.
+    pub reason: Option<&'static str>,
+    /// Explanation, also on a pass.
+    pub detail: String,
+    /// Selected verifier program (`ffprobe` or `ffmpeg`).
+    pub verifier: Option<String>,
+    /// Whether the verifier is a different executable than
+    /// the encoder (an independent verification).
+    pub independent: bool,
+    /// Inspected container format name, when inspected.
+    pub format_name: Option<String>,
+    /// Inspected codec name, when inspected.
+    pub codec_name: Option<String>,
+    /// Inspected pixel format, when inspected.
+    pub pixel_format: Option<String>,
+    /// Inspected coded width, when inspected.
+    pub width: Option<u32>,
+    /// Inspected coded height, when inspected.
+    pub height: Option<u32>,
+    /// Frames the synthetic guide was encoded with.
+    pub expected_frames: u64,
+    /// Frames the verifier decoded, when inspected.
+    pub frames_decoded: Option<u64>,
+}
+
+fn encode_tiny_synthetic_guide(
+    provider: &ResolvedProvider,
+    dest: &Path,
+) -> Result<(), ProviderRejection> {
+    provider.check_unchanged()?;
+    let size = format!("{SYNTHETIC_GUIDE_WIDTH}x{SYNTHETIC_GUIDE_HEIGHT}");
+    let args: Vec<String> = [
+        "-v".into(),
+        "error".into(),
+        "-y".into(),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pixel_format".into(),
+        "rgb24".into(),
+        "-video_size".into(),
+        size,
+        "-framerate".into(),
+        SYNTHETIC_GUIDE_FPS.to_string(),
+        "-i".into(),
+        "pipe:0".into(),
+        "-an".into(),
+        "-c:v".into(),
+        GUIDE_ENCODER.into(),
+        "-preset".into(),
+        "fast".into(),
+        "-crf".into(),
+        "17".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        "-f".into(),
+        "mp4".into(),
+        dest.to_string_lossy().into_owned(),
+    ]
+    .into_iter()
+    .collect();
+    let mut child = Command::new(provider.path())
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            ProviderRejection::new(
+                PROVIDER_UNUSABLE,
+                format!("could not start {}: {e}", provider.path().display()),
+            )
+        })?;
+    let mut stdin = child.stdin.take().ok_or_else(|| {
+        ProviderRejection::new(
+            PROVIDER_UNUSABLE,
+            format!("the stdin of {} is unavailable", provider.path().display()),
+        )
+    })?;
+    let frame_bytes = (SYNTHETIC_GUIDE_WIDTH * SYNTHETIC_GUIDE_HEIGHT * 3) as usize;
+    let mut failed: Option<ProviderRejection> = None;
+    for frame in 0..SYNTHETIC_GUIDE_FRAMES {
+        let shade = (16 + frame * 16).min(255) as u8;
+        let pixels = vec![shade; frame_bytes];
+        if let Err(e) = stdin.write_all(&pixels) {
+            failed = Some(ProviderRejection::new(
+                PROVIDER_ENCODE_FAILED,
+                format!("the synthetic guide encoder closed while receiving frame {frame}: {e}"),
+            ));
+            break;
+        }
+    }
+    drop(stdin);
+    if let Some(rejection) = failed {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(rejection);
+    }
+    let deadline = std::time::Instant::now() + SYNTHETIC_ENCODE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(ProviderRejection::new(
+                        PROVIDER_TIMEOUT,
+                        format!(
+                            "the synthetic guide encode exceeded {} ms and was killed",
+                            SYNTHETIC_ENCODE_TIMEOUT.as_millis()
+                        ),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ProviderRejection::new(
+                    PROVIDER_UNUSABLE,
+                    format!("waiting for the synthetic guide encoder failed: {e}"),
+                ));
+            }
+        }
+    };
+    if !status.success() {
+        return Err(ProviderRejection::new(
+            PROVIDER_ENCODE_FAILED,
+            format!(
+                "the synthetic guide encode with {} exited with {status}; no verified movie exists",
+                provider.path().display()
+            ),
+        ));
+    }
+    provider.check_unchanged()?;
+    Ok(())
+}
+
+/// Parses one ffprobe JSON inspection report into
+/// [`MovieInspectFacts`]; `None` when the report lacks the
+/// declared stream or its identifying fields.
+pub fn parse_movie_inspect_json(text: &str) -> Option<MovieInspectFacts> {
+    let doc: serde_json::Value = serde_json::from_str(text).ok()?;
+    let stream = doc
+        .get("streams")
+        .and_then(|streams| streams.as_array())
+        .and_then(|streams| streams.first())?;
+    let string_field = |key: &str| -> Option<String> {
+        match stream.get(key) {
+            Some(serde_json::Value::String(s)) => Some(s.clone()),
+            Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+            _ => None,
+        }
+    };
+    let format_name = doc
+        .get("format")
+        .and_then(|format| format.get("format_name"))
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+    Some(MovieInspectFacts {
+        format_name,
+        codec_name: string_field("codec_name"),
+        pixel_format: string_field("pix_fmt"),
+        width: string_field("width").and_then(|s| s.parse().ok()),
+        height: string_field("height").and_then(|s| s.parse().ok()),
+        frames_decoded: string_field("nb_read_frames").and_then(|s| s.parse().ok()),
+    })
+}
+
+fn inspect_movie_ffprobe(
+    provider: &ResolvedProvider,
+    movie: &Path,
+) -> Result<MovieInspectFacts, ProviderRejection> {
+    provider.check_unchanged()?;
+    let movie_arg = movie.to_string_lossy().into_owned();
+    let out = run_bounded_output(
+        provider.path(),
+        &[
+            "-v",
+            "error",
+            "-count_frames",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name,width,height,pix_fmt,nb_read_frames:format=format_name",
+            "-of",
+            "json",
+            &movie_arg,
+        ],
+        PROBE_MAX_OUTPUT_BYTES,
+        PROBE_TIMEOUT,
+    )?;
+    if !out.status.success() {
+        return Err(ProviderRejection::new(
+            PROVIDER_EXIT_FAILED,
+            format!(
+                "the verifier {} exited with {} while inspecting {}; its report is not trusted",
+                provider.path().display(),
+                out.status,
+                movie.display()
+            ),
+        ));
+    }
+    let text = std::str::from_utf8(&out.stdout).map_err(|_| {
+        ProviderRejection::new(
+            PROVIDER_OUTPUT_MALFORMED,
+            format!(
+                "the ffprobe report for {} is not valid UTF-8",
+                movie.display()
+            ),
+        )
+    })?;
+    parse_movie_inspect_json(text).ok_or_else(|| {
+        ProviderRejection::new(
+            PROVIDER_OUTPUT_MALFORMED,
+            format!(
+                "the ffprobe report for {} declares no readable video stream",
+                movie.display()
+            ),
+        )
+    })
+}
+
+fn parse_ffmpeg_banner(text: &str) -> Option<MovieInspectFacts> {
+    let mut facts = MovieInspectFacts::default();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Input #0,") {
+            facts.format_name = rest
+                .split_whitespace()
+                .next()
+                .map(|token| token.trim_end_matches(',').to_string());
+        }
+        if let Some(video) = trimmed.split("Video: ").nth(1) {
+            let mut parts = video.split(", ");
+            let codec_part = parts.next()?;
+            facts.codec_name = codec_part
+                .split_whitespace()
+                .next()
+                .map(|token| token.to_string());
+            for part in parts.by_ref() {
+                let part = part.trim();
+                if facts.pixel_format.is_none()
+                    && part.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                    && part.contains(|c: char| c.is_ascii_digit() || c == '(' || c == ',')
+                    && !part.chars().next().unwrap().is_ascii_digit()
+                {
+                    // The first comma segment after the codec
+                    // segment names the pixel format, possibly
+                    // followed by a parenthesised range note.
+                    let candidate = part.split('(').next().unwrap_or(part).trim();
+                    if !candidate.is_empty()
+                        && candidate
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && candidate.chars().any(|c| c.is_ascii_digit())
+                    {
+                        facts.pixel_format = Some(candidate.to_string());
+                        continue;
+                    }
+                }
+                if facts.width.is_none()
+                    && let Some((w, h)) = part
+                        .split_whitespace()
+                        .next()
+                        .and_then(|token| token.split_once('x'))
+                    && let (Ok(width), Ok(height)) = (
+                        w.parse::<u32>(),
+                        h.trim_matches(|c: char| !c.is_ascii_digit()).parse::<u32>(),
+                    )
+                {
+                    facts.width = Some(width);
+                    facts.height = Some(height);
+                }
+            }
+        }
+    }
+    if facts.format_name.is_some()
+        && facts.codec_name.is_some()
+        && facts.pixel_format.is_some()
+        && facts.width.is_some()
+    {
+        Some(facts)
+    } else {
+        None
+    }
+}
+
+fn inspect_movie_ffmpeg(
+    provider: &ResolvedProvider,
+    movie: &Path,
+) -> Result<MovieInspectFacts, ProviderRejection> {
+    provider.check_unchanged()?;
+    let movie_arg = movie.to_string_lossy().into_owned();
+    // `ffmpeg -i` with no output prints the banner and exits
+    // non-zero by design; only the parsed banner counts, so
+    // the exit status is deliberately not judged here. The
+    // decode below judges its own exit strictly.
+    let banner = run_bounded_output(
+        provider.path(),
+        &["-hide_banner", "-i", &movie_arg],
+        PROBE_MAX_OUTPUT_BYTES,
+        PROBE_TIMEOUT,
+    )?;
+    let banner_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&banner.stdout),
+        String::from_utf8_lossy(&banner.stderr)
+    );
+    let mut facts = parse_ffmpeg_banner(&banner_text).ok_or_else(|| {
+        ProviderRejection::new(
+            PROVIDER_OUTPUT_MALFORMED,
+            format!(
+                "the ffmpeg banner for {} declares no readable format, codec, pixel format and size",
+                movie.display()
+            ),
+        )
+    })?;
+    let width = facts.width.unwrap_or_default();
+    let height = facts.height.unwrap_or_default();
+    let frame_bytes = (width * height * 3) as usize;
+    if frame_bytes == 0 {
+        return Err(ProviderRejection::new(
+            PROVIDER_OUTPUT_MALFORMED,
+            format!(
+                "the ffmpeg banner for {} declares empty geometry",
+                movie.display()
+            ),
+        ));
+    }
+    let expected_bytes = frame_bytes * SYNTHETIC_GUIDE_FRAMES as usize;
+    let decoded = run_bounded_output(
+        provider.path(),
+        &[
+            "-v", "error", "-i", &movie_arg, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+        ],
+        expected_bytes,
+        SYNTHETIC_ENCODE_TIMEOUT,
+    )?;
+    if !decoded.status.success() {
+        return Err(ProviderRejection::new(
+            VERIFICATION_FAILED,
+            format!(
+                "decoding {} with {} exited with {}; no frame count is trusted",
+                movie.display(),
+                provider.path().display(),
+                decoded.status
+            ),
+        ));
+    }
+    if decoded.stdout.len() % frame_bytes != 0 {
+        return Err(ProviderRejection::new(
+            PROVIDER_OUTPUT_TRUNCATED,
+            format!(
+                "decoding {} ended mid-frame ({} bytes is not a whole number of {}-byte frames)",
+                movie.display(),
+                decoded.stdout.len(),
+                frame_bytes
+            ),
+        ));
+    }
+    facts.frames_decoded = Some((decoded.stdout.len() / frame_bytes) as u64);
+    Ok(facts)
+}
+
+/// Encodes the tiny synthetic guide (64x64, 12 frames,
+/// libx264, `yuv420p`, MP4) through the verified `encoder`
+/// into `movie` and inspects format, codec, pixel profile,
+/// geometry and decoded frame count with the selected
+/// verifier: `verifier` when given (ffprobe is independent
+/// of the encoder), otherwise the encoder provider itself
+/// decoding. The caller owns `movie` storage and removes it
+/// on every exit. A listing alone never passes: the pass
+/// requires the encode to succeed and the inspection to
+/// match `mp4` / `h264` / `yuv420p` / 64x64 / 12 frames.
+pub fn verify_synthetic_guide(
+    encoder: &ResolvedProvider,
+    verifier: Option<&ResolvedProvider>,
+    movie: &Path,
+) -> SyntheticVerification {
+    let mut outcome = SyntheticVerification {
+        passed: false,
+        reason: Some(VERIFICATION_FAILED),
+        detail: String::new(),
+        verifier: None,
+        independent: false,
+        format_name: None,
+        codec_name: None,
+        pixel_format: None,
+        width: None,
+        height: None,
+        expected_frames: SYNTHETIC_GUIDE_FRAMES,
+        frames_decoded: None,
+    };
+    if let Err(rejection) = encode_tiny_synthetic_guide(encoder, movie) {
+        outcome.reason = Some(rejection.reason);
+        outcome.detail = rejection.detail;
+        return outcome;
+    }
+    let (facts, verifier_name, independent) = match verifier {
+        Some(v) if v.program() == FFPROBE_PROGRAM => match inspect_movie_ffprobe(v, movie) {
+            Ok(facts) => (facts, FFPROBE_PROGRAM, true),
+            Err(rejection) => {
+                outcome.verifier = Some(FFPROBE_PROGRAM.to_string());
+                outcome.independent = true;
+                outcome.reason = Some(rejection.reason);
+                outcome.detail = rejection.detail;
+                return outcome;
+            }
+        },
+        _ => match inspect_movie_ffmpeg(encoder, movie) {
+            Ok(facts) => (facts, FFMPEG_PROGRAM, false),
+            Err(rejection) => {
+                outcome.verifier = Some(FFMPEG_PROGRAM.to_string());
+                outcome.reason = Some(rejection.reason);
+                outcome.detail = rejection.detail;
+                return outcome;
+            }
+        },
+    };
+    outcome.verifier = Some(verifier_name.to_string());
+    outcome.independent = independent;
+    outcome.format_name = facts.format_name.clone();
+    outcome.codec_name = facts.codec_name.clone();
+    outcome.pixel_format = facts.pixel_format.clone();
+    outcome.width = facts.width;
+    outcome.height = facts.height;
+    outcome.frames_decoded = facts.frames_decoded;
+    let mismatches: Vec<String> = [
+        (
+            facts
+                .format_name
+                .as_deref()
+                .is_some_and(|f| f.contains("mp4")),
+            format!("format {:?} is not an MP4 container", facts.format_name),
+        ),
+        (
+            facts.codec_name.as_deref() == Some("h264"),
+            format!("codec {:?} is not h264 (libx264)", facts.codec_name),
+        ),
+        (
+            facts.pixel_format.as_deref() == Some("yuv420p"),
+            format!("pixel format {:?} is not yuv420p", facts.pixel_format),
+        ),
+        (
+            facts.width == Some(SYNTHETIC_GUIDE_WIDTH)
+                && facts.height == Some(SYNTHETIC_GUIDE_HEIGHT),
+            format!(
+                "geometry {}x{} is not {}x{}",
+                facts.width.unwrap_or_default(),
+                facts.height.unwrap_or_default(),
+                SYNTHETIC_GUIDE_WIDTH,
+                SYNTHETIC_GUIDE_HEIGHT
+            ),
+        ),
+        (
+            facts.frames_decoded == Some(SYNTHETIC_GUIDE_FRAMES),
+            format!(
+                "decoded frame count {:?} is not {SYNTHETIC_GUIDE_FRAMES}",
+                facts.frames_decoded
+            ),
+        ),
+    ]
+    .into_iter()
+    .filter(|(ok, _)| !ok)
+    .map(|(_, detail)| detail)
+    .collect();
+    if mismatches.is_empty() {
+        outcome.passed = true;
+        outcome.reason = None;
+        outcome.detail = format!(
+            "synthetic guide encoded with exact encoder {GUIDE_ENCODER} and inspected by {verifier_name}: mp4/h264/yuv420p, {}x{}, {} decoded frames",
+            SYNTHETIC_GUIDE_WIDTH, SYNTHETIC_GUIDE_HEIGHT, SYNTHETIC_GUIDE_FRAMES
+        );
+    } else {
+        outcome.reason = Some(VERIFICATION_FAILED);
+        outcome.detail = format!(
+            "synthetic guide inspected by {verifier_name} did not match the guide promise: {}",
+            mismatches.join("; ")
+        );
+    }
+    outcome
 }
 
 /// Padded copy bytes per row for RGBA8 texture readback: the
@@ -858,16 +2169,26 @@ impl FfmpegEncoder {
     /// substitution.
     pub fn start(profile: &EncodeProfile) -> Result<Self, EncodeError> {
         profile.validate()?;
-        if discover_encoder(&profile.encoder).is_none() {
+        // SAI-211: resolve the trusted ffmpeg once and pass
+        // that identity to the spawn below; a provider that
+        // fails its bounded probe, or one replaced after
+        // resolution, never launches an encode.
+        let facts = probe_encoder_facts(&profile.encoder);
+        let Some(provider) = facts.resolved else {
             return Err(EncodeError::at(
                 ENCODER_UNAVAILABLE,
                 format!(
-                    "encoder `{}` was not discovered in the external ffmpeg",
-                    profile.encoder
+                    "encoder `{}` was not discovered in the external ffmpeg: [{}] {}",
+                    profile.encoder,
+                    facts.reason.unwrap_or(ENCODER_NOT_LISTED),
+                    facts.detail
                 ),
                 "profile.encoder",
             ));
-        }
+        };
+        provider
+            .check_unchanged()
+            .map_err(|r| r.to_encode_error())?;
         let output_path = temp_movie_path("headless-encode");
         let size = format!("{}x{}", profile.width, profile.height);
         let framerate = profile.fps.to_string();
@@ -900,7 +2221,7 @@ impl FfmpegEncoder {
             ]);
         }
         args.push(output_path.to_string_lossy().into_owned());
-        let mut child = Command::new("ffmpeg")
+        let mut child = Command::new(provider.path())
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -1026,14 +2347,13 @@ pub fn decode_all_frames(
     width: u32,
     height: u32,
 ) -> Result<Vec<Vec<u8>>, EncodeError> {
-    if discover_encoder("libx264").is_none()
-        && Command::new("ffmpeg").arg("-version").output().is_err()
-    {
-        return Err(EncodeError::plain(
-            ENCODER_UNAVAILABLE,
-            "the external ffmpeg needed to decode was not discovered",
-        ));
-    }
+    // SAI-211: decode through the one verified provider
+    // identity (successful -version, matching identity);
+    // decoding needs no encoder listing, only that provider.
+    let provider = probe_provider(FFMPEG_PROGRAM).map_err(|r| r.to_encode_error())?;
+    provider
+        .check_unchanged()
+        .map_err(|r| r.to_encode_error())?;
     let input_path = temp_movie_path("headless-decode-input");
     std::fs::write(&input_path, movie).map_err(|e| {
         EncodeError::plain(
@@ -1041,7 +2361,7 @@ pub fn decode_all_frames(
             format!("could not stage the movie for decoding: {e}"),
         )
     })?;
-    let output = Command::new("ffmpeg")
+    let output = Command::new(provider.path())
         .args([
             "-v",
             "error",
@@ -1136,8 +2456,25 @@ fn parse_rate(text: &str) -> Option<(u32, u32)> {
 /// substitute); an unreadable or video-less file is
 /// `encoder_failed` naming the probe outcome.
 pub fn probe_movie(movie: &Path) -> Result<MovieProbe, EncodeError> {
-    let output = Command::new("ffprobe")
-        .args([
+    // SAI-211: one verified ffprobe identity for the whole
+    // operation, bounded output and a deadline; a missing or
+    // disallowed ffprobe stays `encoder_unavailable`, every
+    // other probe rejection stays `encoder_failed` naming
+    // its stable reason.
+    let probe_failure = |r: ProviderRejection| {
+        let code = if matches!(r.reason, PROVIDER_NOT_FOUND | PROVIDER_NOT_ALLOWED) {
+            ENCODER_UNAVAILABLE
+        } else {
+            ENCODER_FAILED
+        };
+        EncodeError::plain(code, format!("[{}] {}", r.reason, r.detail))
+    };
+    let provider = probe_provider(FFPROBE_PROGRAM).map_err(probe_failure)?;
+    provider.check_unchanged().map_err(probe_failure)?;
+    let movie_arg = movie.to_string_lossy().into_owned();
+    let output = run_bounded_output(
+        provider.path(),
+        &[
             "-v",
             "error",
             "-select_streams",
@@ -1146,15 +2483,12 @@ pub fn probe_movie(movie: &Path) -> Result<MovieProbe, EncodeError> {
             "stream=width,height,avg_frame_rate,r_frame_rate,nb_frames,duration",
             "-of",
             "json",
-        ])
-        .arg(movie)
-        .output();
-    let output = output.map_err(|e| {
-        EncodeError::plain(
-            ENCODER_UNAVAILABLE,
-            format!("could not start the external ffprobe: {e}"),
-        )
-    })?;
+            &movie_arg,
+        ],
+        PROBE_MAX_OUTPUT_BYTES,
+        PROBE_TIMEOUT,
+    )
+    .map_err(probe_failure)?;
     if !output.status.success() {
         return Err(EncodeError::plain(
             ENCODER_FAILED,
@@ -1340,7 +2674,20 @@ where
             ),
         );
     }
-    let spawned = Command::new("ffmpeg")
+    // SAI-211: the decoder launches from the one verified
+    // provider identity for this operation, never a fresh
+    // PATH lookup; a failed or replaced provider is
+    // `encoder_unavailable` before any frame is read.
+    let provider = match probe_provider(FFMPEG_PROGRAM) {
+        Ok(provider) => provider,
+        Err(rejection) => {
+            return fail(&mut stats, rejection.to_encode_error());
+        }
+    };
+    if let Err(rejection) = provider.check_unchanged() {
+        return fail(&mut stats, rejection.to_encode_error());
+    }
+    let spawned = Command::new(provider.path())
         .args([
             "-v",
             "error",
@@ -1470,6 +2817,313 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static STUB_SEQ: AtomicU32 = AtomicU32::new(0);
+
+    fn stub_dir(name: &str) -> PathBuf {
+        let n = STUB_SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir =
+            std::env::temp_dir().join(format!("sai211-probe-{name}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    fn write_provider(dir: &Path, program: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(program);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn version_identity_requires_the_providers_own_complete_line() {
+        assert_eq!(
+            parse_provider_version_line(
+                "ffmpeg",
+                b"ffmpeg version 9.9.9-stub Copyright\nbuilt with gcc\n",
+                b""
+            )
+            .as_deref(),
+            Some("ffmpeg version 9.9.9-stub Copyright")
+        );
+        assert!(
+            parse_provider_version_line("ffmpeg", b"", b"ffprobe version 9.9.9\n").is_none(),
+            "another program identity never counts"
+        );
+        assert!(
+            parse_provider_version_line("ffmpeg", b"ffmpeg 9.9.9\n", b"").is_none(),
+            "the version word is part of the identity"
+        );
+        assert!(
+            parse_provider_version_line("ffmpeg", b"ffmpeg version 9.9.9", b"").is_none(),
+            "an unterminated line is truncated, not an identity"
+        );
+        assert!(parse_provider_version_line("ffmpeg", b"", b"").is_none());
+        let stderr_line =
+            parse_provider_version_line("ffprobe", b"", b"ffprobe version 9.9.9-stub Copyright\n");
+        assert_eq!(
+            stderr_line.as_deref(),
+            Some("ffprobe version 9.9.9-stub Copyright")
+        );
+    }
+
+    #[test]
+    fn encoder_listing_counts_only_the_exact_name_field() {
+        let listing = "Encoders:\n \
+                       V..... = Video (the libx264 encoder family)\n \
+                       V....D libx264rgb RGB variant of libx264\n \
+                       A..... description mentioning libx264 here\n \
+                       ------\n";
+        assert!(
+            !encoder_listed_exact(listing, "libx264"),
+            "descriptions and longer names never list the encoder"
+        );
+        assert!(encoder_listed_exact(listing, "libx264rgb"));
+        let exact = format!("{listing} V....D libx264 libx264 H.264 / AVC\n");
+        assert!(encoder_listed_exact(&exact, "libx264"));
+        assert_eq!(
+            parse_encoder_listing(&exact),
+            vec![
+                "libx264rgb".to_string(),
+                "description".to_string(),
+                "libx264".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn movie_inspect_parsers_read_declared_facts() {
+        let json = r#"{"streams":[{"codec_name":"h264","width":64,"height":64,"pix_fmt":"yuv420p","nb_read_frames":"12"}],"format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2"}}"#;
+        let facts = parse_movie_inspect_json(json).expect("ffprobe facts parse");
+        assert_eq!(facts.codec_name.as_deref(), Some("h264"));
+        assert_eq!(facts.pixel_format.as_deref(), Some("yuv420p"));
+        assert_eq!(facts.width, Some(64));
+        assert_eq!(facts.frames_decoded, Some(12));
+        assert!(facts.format_name.unwrap().contains("mp4"));
+
+        let banner = "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'guide.mp4':\n\
+                      Stream #0:0(und): Video: h264 (High) (dcb), yuv420p(tv, progressive), 64x64 [SAR 1:1 DAR 1:1], 24 fps, 24 tbr, 12k tbn\n";
+        let facts = parse_ffmpeg_banner(banner).expect("banner facts parse");
+        assert!(facts.format_name.unwrap().contains("mp4"));
+        assert_eq!(facts.codec_name.as_deref(), Some("h264"));
+        assert_eq!(facts.pixel_format.as_deref(), Some("yuv420p"));
+        assert_eq!((facts.width, facts.height), (Some(64), Some(64)));
+    }
+
+    /// SAI-211 first check: a plausible version with exit 7
+    /// is rejected with the stable exit reason.
+    #[cfg(unix)]
+    #[test]
+    fn probe_rejects_failed_exit_despite_plausible_version() {
+        let dir = stub_dir("exit7");
+        let stub = write_provider(
+            &dir,
+            "ffmpeg",
+            "#!/bin/sh\necho \"ffmpeg version 9.9.9-stub Copyright (c) test\"; exit 7\n",
+        );
+        let rejection = probe_provider_at("ffmpeg", &stub).unwrap_err();
+        assert_eq!(rejection.reason, PROVIDER_EXIT_FAILED, "{rejection}");
+        let facts = probe_provider_facts_at("ffmpeg", &stub);
+        assert_eq!(facts.reason, Some(PROVIDER_EXIT_FAILED));
+        assert!(facts.version_line.is_none());
+        assert!(facts.resolved.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_rejects_missing_malformed_truncated_excessive_and_timeout() {
+        let dir = stub_dir("reasons");
+        let stub = dir.join("ffmpeg");
+        let probe = |max_bytes: usize, timeout: std::time::Duration| {
+            let rejection =
+                probe_provider_with_limits("ffmpeg", &stub, max_bytes, timeout).unwrap_err();
+            assert!(
+                rejection.reason != PROVIDER_UNUSABLE,
+                "unexpectedly unusable: {}",
+                rejection.detail
+            );
+            rejection.reason
+        };
+        // Missing output.
+        write_provider(&dir, "ffmpeg", "#!/bin/sh\nexit 0\n");
+        assert_eq!(
+            probe(PROBE_MAX_OUTPUT_BYTES, PROBE_TIMEOUT),
+            PROVIDER_OUTPUT_MISSING
+        );
+        // Malformed (not UTF-8).
+        write_provider(&dir, "ffmpeg", "#!/bin/sh\nprintf '\\377\\376\\n'\n");
+        assert_eq!(
+            probe(PROBE_MAX_OUTPUT_BYTES, PROBE_TIMEOUT),
+            PROVIDER_OUTPUT_MALFORMED
+        );
+        // Identity mismatch on a complete line.
+        write_provider(&dir, "ffmpeg", "#!/bin/sh\necho \"hello version 1\"\n");
+        assert_eq!(
+            probe(PROBE_MAX_OUTPUT_BYTES, PROBE_TIMEOUT),
+            PROVIDER_IDENTITY_MISMATCH
+        );
+        // Truncated: no newline terminates the line.
+        write_provider(
+            &dir,
+            "ffmpeg",
+            "#!/bin/sh\nprintf \"ffmpeg version 9.9.9-stub\"",
+        );
+        assert_eq!(
+            probe(PROBE_MAX_OUTPUT_BYTES, PROBE_TIMEOUT),
+            PROVIDER_OUTPUT_TRUNCATED
+        );
+        // Excessive under a small injected bound.
+        write_provider(
+            &dir,
+            "ffmpeg",
+            "#!/bin/sh\ni=0; while [ $i -lt 200 ]; do printf x; i=$((i+1)); done; echo\n",
+        );
+        assert_eq!(probe(64, PROBE_TIMEOUT), PROVIDER_OUTPUT_EXCESSIVE);
+        // Timeout under a short injected deadline (the child
+        // is killed and reaped by the probe).
+        write_provider(&dir, "ffmpeg", "#!/bin/sh\nsleep 1\n");
+        assert_eq!(
+            probe(
+                PROBE_MAX_OUTPUT_BYTES,
+                std::time::Duration::from_millis(100)
+            ),
+            PROVIDER_TIMEOUT
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_rejects_disallowed_name_before_launch_and_detects_replacement() {
+        let dir = stub_dir("allowed");
+        let marker = dir.join("launched");
+        let stub = write_provider(
+            &dir,
+            "notffmpeg",
+            &format!("#!/bin/sh\ntouch \"{}\"\nexit 0\n", marker.display()),
+        );
+        let rejection = probe_provider_at("ffmpeg", &stub).unwrap_err();
+        assert_eq!(rejection.reason, PROVIDER_NOT_ALLOWED, "{rejection}");
+        assert!(!marker.exists(), "disallowed provider was launched");
+        assert_eq!(
+            probe_provider("evil-provider").unwrap_err().reason,
+            PROVIDER_NOT_ALLOWED
+        );
+        // A verified provider replaced on disk fails closed.
+        let good = write_provider(
+            &dir,
+            "ffmpeg",
+            "#!/bin/sh\necho \"ffmpeg version 9.9.9-stub Copyright\"\n",
+        );
+        let provider = probe_provider_at("ffmpeg", &good).expect("provider verifies");
+        provider.check_unchanged().expect("unchanged so far");
+        std::fs::write(
+            &good,
+            "#!/bin/sh\nexit 9 # replaced with different length\n",
+        )
+        .unwrap();
+        assert_eq!(
+            provider.check_unchanged().unwrap_err().reason,
+            PROVIDER_REPLACED
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn encoder_probe_distinguishes_descriptive_and_longer_names() {
+        let dir = stub_dir("listing");
+        let stub = write_provider(
+            &dir,
+            "ffmpeg",
+            "#!/bin/sh\n\
+             for a in \"$@\"; do case \"$a\" in \
+             -version) echo \"ffmpeg version 9.9.9-stub Copyright\"; exit 0;; \
+             -encoders) printf \"Encoders:\\n V..... = Video (the libx264 encoder family)\\n V....D libx264rgb RGB variant\\n\"; exit 0;; \
+             esac; done\n\
+             exit 3\n",
+        );
+        let facts = probe_encoder_facts_at("libx264", &stub);
+        assert!(!facts.listed);
+        assert_eq!(facts.reason, Some(ENCODER_NOT_LISTED), "{facts:?}");
+        assert!(facts.resolved.is_none());
+        // The exact name under the same identity passes.
+        write_provider(
+            &dir,
+            "ffmpeg",
+            "#!/bin/sh\n\
+             for a in \"$@\"; do case \"$a\" in \
+             -version) echo \"ffmpeg version 9.9.9-stub Copyright\"; exit 0;; \
+             -encoders) printf \"Encoders:\\n V....D libx264 libx264 H.264\\n\"; exit 0;; \
+             esac; done\n\
+             exit 3\n",
+        );
+        let facts = probe_encoder_facts_at("libx264", &stub);
+        assert!(facts.listed, "{facts:?}");
+        assert_eq!(facts.reason, None);
+        assert!(facts.resolved.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn synthetic_verification_needs_a_real_encode_and_decode() {
+        // Listing passes, encode fails: no pass.
+        let dir = stub_dir("synthetic-fake");
+        let stub = write_provider(
+            &dir,
+            "ffmpeg",
+            "#!/bin/sh\n\
+             for a in \"$@\"; do case \"$a\" in \
+             -version) echo \"ffmpeg version 9.9.9-stub Copyright\"; exit 0;; \
+             -encoders) printf \"Encoders:\\n V....D libx264 libx264 H.264\\n\"; exit 0;; \
+             esac; done\n\
+             cat >/dev/null; exit 3\n",
+        );
+        let provider = probe_encoder_facts_at("libx264", &stub)
+            .resolved
+            .expect("listing passes");
+        let outcome = verify_synthetic_guide(&provider, None, &dir.join("guide.mp4"));
+        assert!(!outcome.passed, "{outcome:?}");
+        assert_eq!(outcome.reason, Some(PROVIDER_ENCODE_FAILED));
+        assert!(outcome.frames_decoded.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+        // Real provider, when present: the tiny synthetic
+        // guide verifies end to end.
+        let real = probe_encoder_facts("libx264");
+        let Some(real_provider) = real.resolved else {
+            eprintln!(
+                "NOT_RUN synthetic_verification: ffmpeg/libx264 unavailable ({})",
+                real.detail
+            );
+            return;
+        };
+        let ffprobe = probe_provider("ffprobe").ok();
+        let dir = stub_dir("synthetic-real");
+        let outcome =
+            verify_synthetic_guide(&real_provider, ffprobe.as_ref(), &dir.join("guide.mp4"));
+        assert!(outcome.passed, "{outcome:?}: {}", outcome.detail);
+        assert_eq!(outcome.frames_decoded, Some(SYNTHETIC_GUIDE_FRAMES));
+        assert_eq!(outcome.pixel_format.as_deref(), Some("yuv420p"));
+        assert_eq!(outcome.codec_name.as_deref(), Some("h264"));
+        assert!(outcome.format_name.unwrap_or_default().contains("mp4"));
+        assert_eq!(outcome.independent, ffprobe.is_some());
+        assert_eq!(
+            outcome.verifier.as_deref(),
+            Some(if ffprobe.is_some() {
+                "ffprobe"
+            } else {
+                "ffmpeg"
+            })
+        );
+        assert!(dir.join("guide.mp4").exists(), "caller owns removal");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn profile_digest_binds_range_profile_and_encoder() {

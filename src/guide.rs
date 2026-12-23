@@ -7,6 +7,7 @@
 //! destination nor manifest). Manifest measures (cuts) come from pre-codec geometry
 //! (`film::query`); never from decoded video, which only serves to compare pixels with tolerance.
 use crate::film::{Film, FrameRate, Placement};
+use crate::headless_encode::{GUIDE_ENCODER, ResolvedProvider};
 use crate::operation::{OperationContext, OperationError};
 use crate::planner::{Brief, Patch};
 use crate::render;
@@ -676,10 +677,17 @@ fn encoder_args(rate: FrameRate, temp: &Path) -> Vec<String> {
 fn encode(
     source: &Source,
     temp: &Path,
-    program: &Path,
+    provider: &ResolvedProvider,
     ctx: &OperationContext,
 ) -> Result<Vec<FrameAttribution>, GuideError> {
-    let mut child = Command::new(program)
+    // SAI-211: launch only from the trusted identity
+    // resolved and verified once for this operation; a
+    // replacement on disk since resolution fails closed
+    // before anything is spawned.
+    provider.check_unchanged().map_err(|r| {
+        GuideError::new(ENCODER_UNAVAILABLE, format!("[{}] {}", r.reason, r.detail))
+    })?;
+    let mut child = Command::new(provider.path())
         .args(encoder_args(source.rate(), temp))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -690,7 +698,7 @@ fn encode(
                 format!(
                     "Cannot launch encoder {}: {e}. Install FFmpeg \
                      (libx264) or adjust PATH; RGB output stays available with `rgb`",
-                    program.display()
+                    provider.path().display()
                 ),
             )
         })?;
@@ -727,12 +735,29 @@ fn encode(
         attribution.push(planned.attribution);
     }
     drop(stdin);
-    let status = child.wait().map_err(|e| {
-        GuideError::new(
-            ENCODER_FAILED,
-            format!("No se pudo esperar al codificador: {e}"),
-        )
-    })?;
+    // Wait with cleanup under the shared operation
+    // deadline (SAI-211): polling keeps an expired deadline
+    // from leaving the encoder running behind a finished
+    // caller; on expiry the child is killed and reaped.
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if let Err(op) = ctx.check() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(op.into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(e) => {
+                return Err(GuideError::new(
+                    ENCODER_FAILED,
+                    format!("No se pudo esperar al codificador: {e}"),
+                ));
+            }
+        }
+    };
     if !status.success() {
         return Err(GuideError::new(
             ENCODER_FAILED,
@@ -910,6 +935,27 @@ fn run_impl(
     // SAI-048: a cancelled operation stops before reserving any
     // temporary or writing the sister track.
     ctx.check()?;
+    // SAI-211: verify the selected encoder before promising
+    // (or spending) the encode. The trusted ffmpeg is
+    // resolved once here; disallowed, failed, mismatched or
+    // replacement-suspect providers are rejected before any
+    // encode launch, with their stable probe reason. The
+    // sister WAV track below still needs no encoder at all:
+    // it is written natively once this gate passes.
+    let encoder_facts = crate::headless_encode::probe_encoder_facts_at(GUIDE_ENCODER, program);
+    let Some(provider) = encoder_facts.resolved else {
+        return Err(GuideError::new(
+            ENCODER_UNAVAILABLE,
+            format!(
+                "[{}] {}. Install FFmpeg ({GUIDE_ENCODER}) or adjust PATH; \
+                 RGB output stays available with `rgb`",
+                encoder_facts
+                    .reason
+                    .unwrap_or(crate::headless_encode::ENCODER_NOT_LISTED),
+                encoder_facts.detail
+            ),
+        ));
+    };
     // The sister track is written and validated before encoding: an out-of-range mark
     // aborts without spending the encoding nor publishing anything.
     let mut temp_sound: Option<PathBuf> = None;
@@ -977,7 +1023,7 @@ fn run_impl(
             return Err(e);
         }
     };
-    let attribution = match encode(&source, &temp_video, program, ctx) {
+    let attribution = match encode(&source, &temp_video, &provider, ctx) {
         Ok(a) => a,
         Err(e) => {
             remove_quiet(&temp_video);
@@ -1523,8 +1569,23 @@ mod tests {
     fn premature_encoder_close_publishes_no_partial() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tmpdir("cierre");
-        let stub = dir.join("ffmpeg-stub");
-        fs::write(&stub, "#!/bin/sh\nexit 3\n").unwrap();
+        // SAI-211: the stub must first pass the bounded probe
+        // (trusted name `ffmpeg`, successful -version with
+        // matching identity, exact libx264 listing) and only
+        // then close early on the encode launch itself.
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let stub = bin.join("ffmpeg");
+        fs::write(
+            &stub,
+            "#!/bin/sh\n\
+             for a in \"$@\"; do case \"$a\" in \
+             -version) echo \"ffmpeg version 9.9.9-stub Copyright\"; exit 0;; \
+             -encoders) printf \"Encoders:\\n V....D libx264 stub listing\\n\"; exit 0;; \
+             esac; done\n\
+             exit 3\n",
+        )
+        .unwrap();
         fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
         let dest = dir.join("guia.mp4");
         let err = run_with_program(
@@ -1536,11 +1597,132 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, ENCODER_CLOSED_EARLY, "{err}");
         assert!(!dest.exists());
-        let rest: Vec<String> = leftovers(&dir)
-            .into_iter()
-            .filter(|n| n != "ffmpeg-stub")
-            .collect();
+        let rest: Vec<String> = leftovers(&dir).into_iter().filter(|n| n != "bin").collect();
         assert!(rest.is_empty(), "{rest:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn write_stub(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let stub = bin.join("ffmpeg");
+        fs::write(&stub, body).unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        stub
+    }
+
+    /// SAI-211 first check through the guide path: a
+    /// provider printing a plausible version and exiting 7
+    /// is rejected at the probe, publishing nothing.
+    #[cfg(unix)]
+    #[test]
+    fn failed_provider_version_publishes_nothing() {
+        let dir = tmpdir("sai211-exit7");
+        let stub = write_stub(
+            &dir,
+            "#!/bin/sh\necho \"ffmpeg version 9.9.9-stub Copyright (c) test\"; exit 7\n",
+        );
+        let dest = dir.join("guia.mp4");
+        let err = run_with_program(
+            "examples/two-views.json",
+            dest.to_str().unwrap(),
+            None,
+            &stub,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ENCODER_UNAVAILABLE, "{err}");
+        assert!(err.message.contains("provider_exit_failed"), "{err}");
+        assert!(!dest.exists());
+        let rest: Vec<String> = leftovers(&dir).into_iter().filter(|n| n != "bin").collect();
+        assert!(rest.is_empty(), "{rest:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-211: libx264 mentioned only in descriptive text,
+    /// beside the longer libx264rgb name, is not the exact
+    /// encoder; the guide publishes nothing.
+    #[cfg(unix)]
+    #[test]
+    fn descriptive_listing_publishes_nothing() {
+        let dir = tmpdir("sai211-descripcion");
+        let stub = write_stub(
+            &dir,
+            "#!/bin/sh\n\
+             for a in \"$@\"; do case \"$a\" in \
+             -version) echo \"ffmpeg version 9.9.9-stub Copyright\"; exit 0;; \
+             -encoders) printf \"Encoders:\\n V..... = Video (the libx264 encoder family)\\n V....D libx264rgb RGB variant of libx264\\n A..... description mentioning libx264 here\\n\"; exit 0;; \
+             esac; done\n\
+             cat >/dev/null; exit 0\n",
+        );
+        let dest = dir.join("guia.mp4");
+        let err = run_with_program(
+            "examples/two-views.json",
+            dest.to_str().unwrap(),
+            None,
+            &stub,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ENCODER_UNAVAILABLE, "{err}");
+        assert!(err.message.contains("encoder_not_listed"), "{err}");
+        assert!(!dest.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-211: a disallowed provider name is rejected
+    /// before launch (the marker proves nothing ran).
+    #[cfg(unix)]
+    #[test]
+    fn disallowed_provider_rejected_before_launch() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmpdir("sai211-no-permitido");
+        let marker = dir.join("launched-marker");
+        let stub = dir.join("notffmpeg");
+        fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\ntouch \"{}\"\ncat >/dev/null\nexit 0\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let dest = dir.join("guia.mp4");
+        let err = run_with_program(
+            "examples/two-views.json",
+            dest.to_str().unwrap(),
+            None,
+            &stub,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ENCODER_UNAVAILABLE, "{err}");
+        assert!(err.message.contains("provider_not_allowed"), "{err}");
+        assert!(!marker.exists(), "disallowed provider was launched");
+        assert!(!dest.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-211: replacing the trusted executable after
+    /// resolution fails the encode closed before spawning.
+    #[cfg(unix)]
+    #[test]
+    fn replaced_provider_fails_closed_at_encode() {
+        let dir = tmpdir("sai211-reemplazo");
+        let stub = write_stub(
+            &dir,
+            "#!/bin/sh\necho \"ffmpeg version 9.9.9-stub Copyright\"; exit 0\n",
+        );
+        let provider =
+            crate::headless_encode::probe_provider_at("ffmpeg", &stub).expect("provider verifies");
+        // Replacement with a different length after resolution.
+        fs::write(&stub, "#!/bin/sh\nexit 9 # replacement\n").unwrap();
+        let source = two_views();
+        let temp = dir.join("temp.mp4.part");
+        let err = encode(&source, &temp, &provider, &OperationContext::unlimited()).unwrap_err();
+        assert_eq!(err.code, ENCODER_UNAVAILABLE, "{err}");
+        assert!(err.message.contains("provider_replaced"), "{err}");
+        assert!(!temp.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1647,15 +1829,23 @@ mod tests {
 
     /// SAI-015: with no request there is no track nor sound field; with `SoundRequest` the sibling WAV is
     /// published; an out-of-range mark aborts publishing nothing. Stub encoder swallowing the input and exiting well,
-    /// so as not to depend on FFmpeg here.
+    /// so as not to depend on FFmpeg here. SAI-211: the stub
+    /// first passes the bounded probe under the trusted
+    /// `ffmpeg` name, and the published WAV stays a sibling
+    /// file, never a track muxed into the MP4.
     #[cfg(unix)]
     #[test]
     fn sound_optional_only_on_request() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tmpdir("sonido");
-        let stub = dir.join("ffmpeg-stub");
-        fs::write(&stub, "#!/bin/sh\ncat >/dev/null\nexit 0\n").unwrap();
-        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let stub = write_stub(
+            &dir,
+            "#!/bin/sh\n\
+             for a in \"$@\"; do case \"$a\" in \
+             -version) echo \"ffmpeg version 9.9.9-stub Copyright\"; exit 0;; \
+             -encoders) printf \"Encoders:\\n V....D libx264 stub listing\\n\"; exit 0;; \
+             esac; done\n\
+             cat >/dev/null; exit 0\n",
+        );
 
         let dest = dir.join("sin.mp4");
         let report = run_impl(
@@ -1712,6 +1902,11 @@ mod tests {
         assert_eq!(manifest["sound"]["samples_per_channel"], 240_000);
         assert_eq!(manifest["sound"]["events"][0]["frame"], 60);
         assert_eq!(manifest["sound"]["events"][0]["sample"], 120_000);
+        // SAI-211: the WAV is a sibling file named in the
+        // manifest sound section, never a muxed MP4 track.
+        assert_eq!(manifest["sound"]["track"], "con.sound.wav");
+        assert!(manifest.get("muxed_track").is_none(), "{manifest}");
+        assert_ne!(report.guide, report.sound.clone().unwrap());
         let _ = fs::remove_dir_all(&dir);
     }
 

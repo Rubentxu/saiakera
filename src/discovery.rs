@@ -318,7 +318,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "doctor",
         aliases: &[],
-        summary: "Report read-only environment checks (binary, ffmpeg/ffprobe, MCP configuration, disk space) with no side effects",
+        summary: "Report read-only environment checks (binary, ffmpeg/ffprobe, MCP configuration, disk space) with no side effects; --for GUIDE.mp4 [--verify] also verifies the exact guide encoder (and, with --verify, a tiny synthetic encode in private temporary storage, removed on exit)",
         subcommands: &[],
     },
     CommandSpec {
@@ -4098,9 +4098,7 @@ fn verification_denial(
                 return deny("recorded policy mode is not the recognized deny_all mode");
             }
             if !tokens.is_some_and(|tokens| tokens.iter().any(|token| token == "nft")) {
-                return deny(
-                    "recorded enforcement mode has no recognized nft packet enforcement",
-                );
+                return deny("recorded enforcement mode has no recognized nft packet enforcement");
             }
         }
         "broker_only" => {
@@ -4172,9 +4170,7 @@ pub fn isolated_route_projection_at(grant: &DiscoveryGrant, now_unix_secs: u64) 
     let authorized = configured && grant.cinematic_pair_fixed;
     let mut reason: Option<String> = None;
     let mut verified = false;
-    if authorized
-        && let Some(verification) = &grant.isolated_verification
-    {
+    if authorized && let Some(verification) = &grant.isolated_verification {
         match verification_denial(grant, verification, now_unix_secs) {
             None => verified = true,
             Some(denial) => reason = Some(denial),
@@ -6094,17 +6090,21 @@ mod tests {
         let configured = isolated_route_projection_at(&grant, now);
         assert_eq!(configured["state"], "configured", "{configured}");
         assert_eq!(configured["callable"], false);
-        assert!(configured["alternative"]
-            .as_str()
-            .is_some_and(|text| text.contains("portable direct")));
+        assert!(
+            configured["alternative"]
+                .as_str()
+                .is_some_and(|text| text.contains("portable direct"))
+        );
 
         grant.cinematic_pair_fixed = true;
         let authorized = isolated_route_projection_at(&grant, now);
         assert_eq!(authorized["state"], "authorized", "{authorized}");
         assert_eq!(authorized["callable"], false);
-        assert!(authorized["reason"]
-            .as_str()
-            .is_some_and(|text| text.contains("NOT_RUN")));
+        assert!(
+            authorized["reason"]
+                .as_str()
+                .is_some_and(|text| text.contains("NOT_RUN"))
+        );
 
         // Route with the same brief at authorized: direct path,
         // limitation named, projection embedded, no isolated run.
@@ -6113,9 +6113,11 @@ mod tests {
         assert_eq!(routed["path"], "direct", "{routed}");
         assert_eq!(routed["isolated_route"]["state"], "authorized");
         assert_eq!(routed["isolated_route"]["callable"], false);
-        assert!(routed["composition_limitation"]
-            .as_str()
-            .is_some_and(|text| text.contains("not callable at state authorized")));
+        assert!(
+            routed["composition_limitation"]
+                .as_str()
+                .is_some_and(|text| text.contains("not callable at state authorized"))
+        );
 
         // Verified: the same brief now routes isolated.
         grant.isolated_verification = Some(verification("http://127.0.0.1:18099"));
@@ -6138,27 +6140,33 @@ mod tests {
         let denied = isolated_route_projection_at(&grant, now);
         assert_eq!(denied["state"], "authorized", "{denied}");
         assert_eq!(denied["callable"], false);
-        assert!(denied["reason"]
-            .as_str()
-            .is_some_and(|text| text.contains("stale")));
+        assert!(
+            denied["reason"]
+                .as_str()
+                .is_some_and(|text| text.contains("stale"))
+        );
 
         let mut fake = verification("http://127.0.0.1:18099");
         fake.enforcement_mode = "foonft".to_string();
         grant.isolated_verification = Some(fake);
         let denied = isolated_route_projection_at(&grant, now);
         assert_eq!(denied["state"], "authorized", "{denied}");
-        assert!(denied["reason"]
-            .as_str()
-            .is_some_and(|text| text.contains("not recognized")));
+        assert!(
+            denied["reason"]
+                .as_str()
+                .is_some_and(|text| text.contains("not recognized"))
+        );
 
         let mut bad_port = verification("http://127.0.0.1:18099");
         bad_port.port = 0;
         grant.isolated_verification = Some(bad_port);
         let denied = isolated_route_projection_at(&grant, now);
         assert_eq!(denied["state"], "authorized", "{denied}");
-        assert!(denied["reason"]
-            .as_str()
-            .is_some_and(|text| text.contains("port")));
+        assert!(
+            denied["reason"]
+                .as_str()
+                .is_some_and(|text| text.contains("port"))
+        );
 
         let mut unpinned = verification("http://127.0.0.1:18099");
         unpinned.image_by_digest = "node:latest".to_string();
@@ -6169,9 +6177,11 @@ mod tests {
         grant.isolated_verification = Some(verification("http://127.0.0.1:9999"));
         let denied = isolated_route_projection_at(&grant, now);
         assert_eq!(denied["state"], "authorized", "{denied}");
-        assert!(denied["reason"]
-            .as_str()
-            .is_some_and(|text| text.contains("endpoint")));
+        assert!(
+            denied["reason"]
+                .as_str()
+                .is_some_and(|text| text.contains("endpoint"))
+        );
     }
 
     fn campaign_briefs_route_inner() {
