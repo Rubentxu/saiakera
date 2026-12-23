@@ -160,6 +160,70 @@ fn sai174_clock_brief_over_stdio_full_discovery_then_read() {
     let _ = std::fs::remove_dir_all(&store);
 }
 
+/// SAI-209: the CLI route reads the same film clock as MCP
+/// direct (`clock-range` publishes the same
+/// `saiakera.film.clock-range.v1` body: identical worlds and
+/// pause for [41,56)) and the equivalence costs zero frames —
+/// the CLI clock door locates placements, it draws and
+/// encodes nothing, so its stdout carries no image bytes.
+/// Negative control: a reversed range is refused nonzero.
+#[test]
+fn sai209_cli_clock_range_matches_mcp_worlds_with_zero_frames() {
+    let root = scratch("cli-clock-root");
+    let rehearsal: Value = serde_json::from_reader(
+        std::fs::File::open(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/one-actor/walk-two-shot-rehearsal.json"
+        ))
+        .expect("walk rehearsal reads"),
+    )
+    .expect("walk rehearsal parses");
+    let film = root.join("film.json");
+    std::fs::write(
+        &film,
+        serde_json::to_string(&rehearsal["film"]).expect("film serializes"),
+    )
+    .expect("temp film writes");
+    let bin = env!("CARGO_BIN_EXE_saiakera");
+    let ok = Command::new(bin)
+        .args(["clock-range", film.to_str().unwrap(), "41", "56"])
+        .output()
+        .expect("clock-range runs");
+    assert!(ok.status.success(), "clock-range: {}", String::from_utf8_lossy(&ok.stderr));
+    let out = String::from_utf8_lossy(&ok.stdout);
+    let body: Value = serde_json::from_str(&out).expect("stdout is one JSON body");
+    assert_eq!(body["schema"], "saiakera.film.clock-range.v1", "{body}");
+    let worlds: Vec<u32> = body["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|r| r["world"].as_u64().expect("world") as u32)
+        .collect();
+    assert_eq!(
+        worlds,
+        vec![41, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 43],
+        "CLI worlds equal the MCP-direct oracle worlds: {body}"
+    );
+    assert_eq!(body["pauses"][0]["start"], 42);
+    assert_eq!(body["pauses"][0]["end"], 54);
+    assert_eq!(body["pauses"][0]["world"], 42);
+    assert_eq!(body["pauses"][0]["shot"], "B");
+    assert!(
+        !out.contains("data:image"),
+        "CLI clock equivalence costs zero frames (no image bytes): {out}"
+    );
+    let bad = Command::new(bin)
+        .args(["clock-range", film.to_str().unwrap(), "56", "41"])
+        .output()
+        .expect("clock-range runs");
+    assert!(
+        !bad.status.success(),
+        "reversed range must be refused: {}",
+        String::from_utf8_lossy(&bad.stdout)
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn sai174_orbe_brief_recipe_outcome_and_counters() {
     let store = scratch("orbe-store");

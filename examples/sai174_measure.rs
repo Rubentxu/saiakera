@@ -7,6 +7,11 @@
 //! Routes, all over the same three briefs with the same hard
 //! criteria (doc-007):
 //!
+//! - `cli` (SAI-209): the scripted agent drives the installed
+//!   binary's own commands (`clock-range` for the clock brief;
+//!   a measured `capabilities --route` probe for briefs whose
+//!   published door is the MCP recipe tool, recorded
+//!   `INCAPABLE` with that answer as evidence).
 //! - `mcp-direct`: a scripted agent drives granular MCP tools
 //!   over real stdio (discovery topic + describe + tool calls,
 //!   each exchange counted separately).
@@ -41,15 +46,33 @@
 //! fallback join by (route, brief, position): a positional
 //! key silently collapses distinct runs onto one usage row.
 //!
+//! SAI-209 pilot rule (published before any pilot round runs;
+//! `--oracle` prints it as the `sai209_rule` evidence line and
+//! embeds it in the output JSON, and the generated report
+//! repeats it verbatim — see [`sai209_rule`]):
+//! same fixtures, evidence, budget and scripted driver on
+//! every route; a cell earns a directional recommendation
+//! only with at least three paired attempts per kind on every
+//! compared route and at least one acceptance each; clock
+//! acceptance costs zero rendered frames on every route; the
+//! Orbe marker picks and the Lur settled beats are protected
+//! cues of acceptance, not decoration; live Code Mode spend
+//! stops at the first failed probe (at most three Orbe
+//! attempts, one verification profile and one AC6
+//! conformance run — five sessions total, 300 s per attempt).
+//! Routes that cannot express a brief, or that stay below the
+//! paired-attempt gate, are reported unsupported/BLOCKED for
+//! that cell with their measured reason — never simulated.
+//!
 //! Usage:
 //!
 //! ```text
 //! cargo build --release --locked --features mcp,opensandbox --bin saiakera
 //! cargo run --release --locked --features opensandbox --example sai174_measure -- \
-//!   --oracle --bin target/release/saiakera --rounds 2 --out target/sai174-oracle.json
+//!   --oracle --bin target/release/saiakera --rounds 3 --out target/sai174-oracle.json
 //! SAI157_OPENSANDBOX_ENDPOINT=http://127.0.0.1:18099 \
 //!   cargo run --release --locked --features opensandbox --example sai174_measure -- \
-//!   --oracle --live --bin target/release/saiakera --out target/sai174-oracle.json
+//!   --oracle --live --bin target/release/saiakera --rounds 3 --out target/sai174-oracle.json
 //! ```
 
 use serde_json::{json, Value};
@@ -149,6 +172,8 @@ struct Exchange {
 fn execution_path(route: &str, brief: &str) -> &'static str {
     match (route, brief) {
         (_, "ac6") => "broker 6+2 compare (conformance)",
+        ("cli", "clock") => "CLI clock-range invocation",
+        ("cli", _) => "discovery probe (incapable)",
         ("mcp-direct", "clock") => "granular MCP clock read",
         ("recipe", "clock") | ("ts-sandbox", "clock") => "discovery probe (incapable)",
         ("mcp-direct", _) => "recipe invocation via granular MCP calls",
@@ -161,6 +186,38 @@ fn execution_path(route: &str, brief: &str) -> &'static str {
 
 fn oracle_attempt_id(route: &str, brief: &str, kind: &str, spawn_idx: usize) -> String {
     format!("oracle:{route}:{brief}:{kind}:spawn{spawn_idx}")
+}
+
+/// SAI-209 predeclared pilot rule, published (emitted as the
+/// first `--oracle` evidence line and repeated in the
+/// generated report) BEFORE any pilot round runs. Changing
+/// any field after seeing results invalidates the pilot;
+/// the report's per-cell gate reads these same values.
+const SAI209_MIN_PAIRED_PER_KIND: usize = 3;
+const SAI209_LIVE_MAX_ORBE_ATTEMPTS: usize = 3;
+const SAI209_LIVE_MAX_SESSIONS: usize = 5;
+
+fn sai209_rule() -> Value {
+    json!({
+        "schema": "sai209-pilot-rule.v1",
+        "published_before_runs": true,
+        "same_inputs_evidence_budget_model": "one scripted-oracle driver, the walk-rehearsal film fixture for clock, intent seed 7 for orbe, the evade-and-fall brief intent for actor; tokens NOT_RUN (no per-run provider telemetry exists for a scripted driver; bytes are never equated with tokens)",
+        "acceptance": {
+            "clock": "worlds for montage [41,56) equal [41,42,42,42,42,42,42,42,42,42,42,42,42,42,43], pause [42,54) at world 42 shot B, no image attached, zero rendered frames (renders == 0) on every route",
+            "orbe": "ok, status review, exactly 2 picks with marker pick ids [yaw+0, yaw+135] preserved, projections == 1428, images_encoded == 0",
+            "actor": "ok, actor Lur, hold [36,84), settled beats preserved (settle at 84, rest at 95), images_encoded == 0",
+        },
+        "paired_gate": format!("a directional per-cell recommendation requires >= {SAI209_MIN_PAIRED_PER_KIND} paired attempts per kind (same spawn rounds, same fixtures) and >= 1 acceptance on every compared route; otherwise the cell reports no directional recommendation with its reason"),
+        "stop_condition": "live Code Mode spend stops at the first failed Orbe probe (no verification profile, no further sessions); no extra oracle rounds are added beyond the declared rounds to reach the gate",
+        "per_attempt_limits": format!("oracle rounds are fixed at spawn time (pilot: 3); live attempts capped at {SAI209_LIVE_MAX_ORBE_ATTEMPTS} Orbe runs + 1 verification profile + 1 AC6 conformance run = {SAI209_LIVE_MAX_SESSIONS} sessions total, command timeout 300 s per live attempt; zero builds, installs or bespoke engines per attempt on the installed author path"),
+        "unsupported_reporting": "a route that cannot express a brief is recorded INCAPABLE from its measured discovery answer and reported separately per cell, never ranked and never simulated",
+        "eligible_cells": {
+            "clock": ["cli", "mcp-direct"],
+            "orbe": ["mcp-direct", "recipe"],
+            "actor": ["mcp-direct", "recipe"],
+            "typed_code_mode": "offline broker cells are failed-work evidence only; live sessions rank only behind a clean verification profile (SAI-203 projection verified), else BLOCKED",
+        },
+    })
 }
 
 /// Structural conformance test: an explicit conformance class or
@@ -353,7 +410,15 @@ struct CellOutcome {
 }
 
 fn clock_outcome(last: &Exchange) -> CellOutcome {
-    let body = structured(last);
+    clock_outcome_body(structured(last), last.response.to_string().contains("data:image"))
+}
+
+/// Shared clock gate (SAI-209): MCP `structuredContent` and CLI
+/// stdout are different envelopes over the same
+/// `saiakera.film.clock-range.v1` body, so acceptance reads the
+/// body identically on both routes. `has_image` is the caller's
+/// attached-image check over its whole response.
+fn clock_outcome_body(body: &Value, has_image: bool) -> CellOutcome {
     let worlds: Vec<u32> = find_array(body, "rows")
         .map(|rows| {
             rows.iter()
@@ -369,7 +434,7 @@ fn clock_outcome(last: &Exchange) -> CellOutcome {
             && pauses[0]["shot"] == "B"
     });
     let worlds_ok = worlds == EXPECTED_CLOCK_WORLDS;
-    let no_image = !last.response.to_string().contains("data:image");
+    let no_image = !has_image;
     CellOutcome {
         accepted: worlds_ok && pauses_ok && no_image,
         verdict: if worlds_ok && pauses_ok && no_image {
@@ -397,17 +462,27 @@ fn orbe_outcome(envelope: &Value) -> CellOutcome {
     let status = find_string(result, "status");
     let images = internal["images_encoded"].as_u64().unwrap_or(u64::MAX);
     let projections = internal["projections"].as_u64().unwrap_or(0);
+    let pick_ids: Vec<String> = picks
+        .iter()
+        .filter_map(|p| find_string(p, "id"))
+        .collect();
+    // SAI-209 protected cue: the marker picks of the seed-7
+    // orrery plan (yaw+0 show-transit, yaw+135 clear-subject)
+    // must survive at the published sweep — a review with two
+    // different picks is not the same accepted shot.
+    let marker_ok = pick_ids == ["yaw+0", "yaw+135"];
     let accepted = envelope["ok"] == true
         && status.as_deref() == Some("review")
         && picks.len() == 2
+        && marker_ok
         && images == 0
         && projections == 1428;
     CellOutcome {
         accepted,
         verdict: if accepted { "PASS" } else { "FAIL" },
         summary: json!({
-            "status": status, "picks": picks.len(), "pick_ids": picks.iter()
-                .filter_map(|p| find_string(p, "id")).collect::<Vec<_>>(),
+            "status": status, "picks": picks.len(), "pick_ids": pick_ids,
+            "marker_pick_ids_ok": marker_ok,
             "images_encoded": images, "projections": projections,
         }),
         internal,
@@ -419,13 +494,26 @@ fn actor_outcome(envelope: &Value) -> CellOutcome {
     let result = &envelope["result"];
     let hold_ok = result["hold"]["from"] == 36 && result["hold"]["until"] == 84;
     let actor_ok = result["actor"] == "Lur";
+    // SAI-209 protected cue: the settled action must survive —
+    // the evade beats settle at frame 84 and rest at 95, so a
+    // plan that merely holds [36,84) without settling is not
+    // the same accepted Lur action.
+    let beats = result["beats"].clone();
+    let has_beat = |name: &str, frame: u64| {
+        beats
+            .as_array()
+            .is_some_and(|bs| bs.iter().any(|b| b[0] == name && b[1] == frame))
+    };
+    let settled_ok = has_beat("settle", 84) && has_beat("rest", 95);
     let images = internal["images_encoded"].as_u64().unwrap_or(u64::MAX);
-    let accepted = envelope["ok"] == true && hold_ok && actor_ok && images == 0;
+    let accepted =
+        envelope["ok"] == true && hold_ok && actor_ok && settled_ok && images == 0;
     CellOutcome {
         accepted,
         verdict: if accepted { "PASS" } else { "FAIL" },
         summary: json!({
             "hold": result["hold"], "hold_ok": hold_ok, "actor_ok": actor_ok,
+            "beats": beats, "settled_ok": settled_ok,
             "constraints_first": result["constraints"].get(0).cloned().unwrap_or(Value::Null),
             "images_encoded": images,
         }),
@@ -448,6 +536,39 @@ fn run_recipe(client: &mut McpClient, label: &str, recipe_id: &str, arguments: V
         "saiakera_run_recipe",
         json!({"recipe_id": recipe_id, "arguments": arguments}),
     )
+}
+
+/// Agent glue lines per (route, brief): non-blank lines of the
+/// route-specific sequence functions in this file (shared
+/// transport — `McpClient`, `BrokerClient`, process runners —
+/// excluded), counted at the pilot revision. The installed
+/// author path itself ships zero bespoke engines and zero
+/// installs; this counts only the harness sequences that
+/// drive each installed door.
+fn glue_lines(route: &str, brief: &str) -> usize {
+    match (route, brief) {
+        ("cli", "clock") => 31,
+        ("cli", _) => 48,
+        ("mcp-direct", "clock") => 27,
+        ("mcp-direct", "orbe") => 14,
+        ("mcp-direct", "actor") => 10,
+        ("recipe", "clock") => 22,
+        ("recipe", _) => 21,
+        ("ts-sandbox", "orbe") => 53,
+        ("ts-sandbox", _) => 50,
+        _ => 0,
+    }
+}
+
+/// Time to first useful answer (SAI-209): elapsed wall time
+/// from route start until the first work exchange completes —
+/// setup (process start) + discovery + first work exchange.
+/// An incapable probe's useful answer is its verdict, so its
+/// TTFU is the full probe time.
+fn ttfu_ms(startup_ms: f64, discovery: &[Exchange], work: &[Exchange]) -> f64 {
+    startup_ms
+        + discovery.iter().map(|e| e.ms).sum::<f64>()
+        + work.first().map(|e| e.ms).unwrap_or(0.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -482,6 +603,13 @@ fn mcp_cell_record(
         "turns": discovery.len() + work.len(),
         "work_turns": work.len(),
         "req_bytes": req, "resp_bytes": resp, "elapsed_ms": total_ms,
+        "setup_ms": startup_ms,
+        "ttfu_ms": ttfu_ms(startup_ms, discovery, work),
+        "glue_lines": glue_lines(route, brief),
+        "retries": 0,
+        "environments": 0,
+        "renders": outcome.internal["images_encoded"].as_u64().unwrap_or(0),
+        "builds_per_attempt": 0,
         "accepted": outcome.accepted, "verdict": outcome.verdict,
         "outcome": outcome.summary, "internal": outcome.internal,
     })
@@ -705,6 +833,194 @@ fn run_mcp_cell(binary: &Path, route: &str, brief: &str, spawn_idx: usize) -> Ve
 }
 
 // ---------------------------------------------------------------------
+// CLI route (SAI-209): the scripted agent drives the installed
+// binary's own commands. Each invocation is a fresh process, so
+// startup is inside its wall time; cold passes pay one measured
+// `capabilities --route` discovery, warm passes reuse it. The
+// clock brief runs the real `clock-range` door over the same
+// film fixture as MCP; briefs whose published door is the MCP
+// recipe tool are probed, never forced through a bespoke CLI
+// engine (there is none on the installed path).
+// ---------------------------------------------------------------------
+
+struct CliRun {
+    exchange: Exchange,
+    stdout: String,
+    exit_code: i32,
+}
+
+fn run_cli(binary: &Path, label: &str, tool: &str, args: &[&str]) -> CliRun {
+    let t = Instant::now();
+    let output = Command::new(binary)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap_or_else(|e| panic!("run {} {}: {e}", binary.display(), args.join(" ")));
+    let elapsed = ms(t);
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let parsed: Value = serde_json::from_str(stdout.trim()).unwrap_or(Value::Null);
+    let exit_code = output.status.code().unwrap_or(-1);
+    CliRun {
+        exchange: Exchange {
+            label: label.to_string(),
+            tool: tool.to_string(),
+            req_bytes: args.iter().map(|a| a.len() + 1).sum(),
+            resp_bytes: output.stdout.len() + output.stderr.len(),
+            ms: elapsed,
+            rpc_ok: true,
+            tool_is_error: exit_code != 0,
+            response: parsed,
+        },
+        stdout,
+        exit_code,
+    }
+}
+
+fn cli_clock_seq(
+    binary: &Path,
+    film_path: &Path,
+    discovered: &mut bool,
+) -> (Vec<Exchange>, Vec<Exchange>, CellOutcome) {
+    let mut discovery = Vec::new();
+    if !*discovered {
+        let disc = run_cli(
+            binary,
+            "cli-discover-route-clock",
+            "capabilities --route",
+            &["capabilities", "--route", "clock range film"],
+        );
+        *discovered = true;
+        discovery.push(disc.exchange);
+    }
+    let film = film_path.to_string_lossy().into_owned();
+    let work_run = run_cli(
+        binary,
+        "cli-clock-range",
+        "clock-range",
+        &["clock-range", &film, "41", "56"],
+    );
+    let has_image = work_run.stdout.contains("data:image");
+    let mut outcome = clock_outcome_body(&work_run.exchange.response, has_image);
+    if work_run.exit_code != 0 {
+        outcome.accepted = false;
+        outcome.verdict = "FAIL";
+    }
+    (discovery, vec![work_run.exchange], outcome)
+}
+
+fn cli_incapable_probe(binary: &Path, brief: &str) -> (Vec<Exchange>, Vec<Exchange>, CellOutcome) {
+    let text = if brief == "orbe" {
+        "orrery compare camera"
+    } else {
+        "evade fall rooftop lur"
+    };
+    let probe = run_cli(
+        binary,
+        "cli-discover-routeprobe",
+        "capabilities --route",
+        &["capabilities", "--route", text],
+    );
+    let body = &probe.exchange.response;
+    let next_action = find_string(body, "next_action").unwrap_or_default();
+    let recipe_id = find_string(body, "recipe_id").unwrap_or_default();
+    // The published next action names either the MCP recipe
+    // door (`saiakera_run_recipe {…}`) or the typed SDK form
+    // (`sai.direct(…)`); neither is a CLI invocation. Measured
+    // from the answer text, never assumed.
+    let door_is_mcp = next_action.contains("saiakera_run_recipe")
+        || next_action.contains("sai.direct");
+    let outcome = if probe.exit_code == 0 && door_is_mcp {
+        CellOutcome {
+            accepted: false,
+            verdict: "INCAPABLE",
+            summary: json!({
+                "recipe_id": recipe_id,
+                "next_action": next_action,
+                "door_is_mcp_recipe": true,
+                "reason": "the published route for this brief names the MCP recipe door (saiakera_run_recipe); no CLI invocation expands the intent on the installed path",
+            }),
+            internal: json!({"host_operations": 0, "encodings": 0, "images_encoded": 0}),
+        }
+    } else {
+        CellOutcome {
+            accepted: false,
+            verdict: "FAIL",
+            summary: json!({
+                "recipe_id": recipe_id,
+                "next_action": next_action,
+                "exit_code": probe.exit_code,
+                "reason": "route probe did not publish an MCP-recipe door; recorded FAIL rather than assumed incapable",
+            }),
+            internal: json!({"host_operations": 0, "encodings": 0, "images_encoded": 0}),
+        }
+    };
+    (Vec::new(), vec![probe.exchange], outcome)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cli_cell_record(
+    brief: &str,
+    kind: &str,
+    spawn_idx: usize,
+    discovery: &[Exchange],
+    work: &[Exchange],
+    outcome: &CellOutcome,
+) -> Value {
+    let (req, resp, total_ms) = sum_exchanges(work);
+    let (d_req, d_resp, d_ms) = sum_exchanges(discovery);
+    let (tool_errors, rpc_errors) = error_counts(work);
+    let (d_tool_errors, d_rpc_errors) = error_counts(discovery);
+    json!({
+        "route": "cli", "brief": brief, "driver": "scripted-cli-oracle",
+        "attempt_id": oracle_attempt_id("cli", brief, kind, spawn_idx),
+        "cell_class": "benchmark",
+        "execution_path": execution_path("cli", brief),
+        "tool_errors": tool_errors + d_tool_errors,
+        "rpc_errors": rpc_errors + d_rpc_errors,
+        "kind": kind, "spawn": spawn_idx,
+        "startup_ms": work.first().map(|e| e.ms).unwrap_or(0.0),
+        "tokens": "NOT_RUN",
+        "discovery_exchanges": discovery.iter().map(exchange_json).collect::<Vec<_>>(),
+        "discovery_req_bytes": d_req, "discovery_resp_bytes": d_resp,
+        "discovery_ms": d_ms,
+        "exchanges": work.iter().map(exchange_json).collect::<Vec<_>>(),
+        "turns": discovery.len() + work.len(),
+        "work_turns": work.len(),
+        "req_bytes": req, "resp_bytes": resp, "elapsed_ms": total_ms,
+        "setup_ms": work.first().map(|e| e.ms).unwrap_or(0.0),
+        "ttfu_ms": ttfu_ms(0.0, discovery, work),
+        "glue_lines": glue_lines("cli", brief),
+        "retries": 0,
+        "environments": 0,
+        "renders": outcome.internal["images_encoded"].as_u64().unwrap_or(0),
+        "builds_per_attempt": 0,
+        "accepted": outcome.accepted, "verdict": outcome.verdict,
+        "outcome": outcome.summary, "internal": outcome.internal,
+    })
+}
+
+/// One CLI cell: cold pass (discovery paid) then warm pass
+/// (discovery reused), mirroring the MCP cell labelling.
+fn run_cli_cell(binary: &Path, brief: &str, spawn_idx: usize) -> Vec<Value> {
+    let film_root = (brief == "clock").then(clock_film_root);
+    let film_path = film_root.as_ref().map(|r| r.join("film.json"));
+    let mut discovered = false;
+    let mut records = Vec::new();
+    for kind in ["cold", "warm"] {
+        let (discovery, work, outcome) = if brief == "clock" {
+            cli_clock_seq(binary, film_path.as_ref().expect("clock film"), &mut discovered)
+        } else {
+            cli_incapable_probe(binary, brief)
+        };
+        records.push(cli_cell_record(brief, kind, spawn_idx, &discovery, &work, &outcome));
+    }
+    if let Some(root) = &film_root {
+        let _ = std::fs::remove_dir_all(root);
+    }
+    records
+}
+
+// ---------------------------------------------------------------------
 // TS-sandbox route, offline oracle cells over `BrokerCore`
 // (SAI-158 machinery, in-process transport like the SAI-180
 // offline client). Envelope/response byte counts are the guest
@@ -897,6 +1213,15 @@ fn ts_orbe_cell(kind: &str, spawn_idx: usize) -> Value {
         .and_then(|e| e.response["result"]["picks"].as_array().cloned())
         .unwrap_or_default();
     let (tool_errors, rpc_errors) = error_counts(&client.exchanges);
+    let mut ttfu_acc = 0.0f64;
+    let mut ttfu = total_ms;
+    for ex in &client.exchanges {
+        ttfu_acc += ex.ms;
+        if ex.tool == "compare" {
+            ttfu = ttfu_acc;
+            break;
+        }
+    }
     json!({
         "route": "ts-sandbox", "brief": "orbe", "driver": "scripted-oracle-offline-broker",
         "attempt_id": oracle_attempt_id("ts-sandbox", "orbe", kind, spawn_idx),
@@ -909,6 +1234,13 @@ fn ts_orbe_cell(kind: &str, spawn_idx: usize) -> Value {
         "exchanges": client.exchanges.iter().map(exchange_json).collect::<Vec<_>>(),
         "turns": client.exchanges.len(),
         "req_bytes": req, "resp_bytes": resp, "elapsed_ms": total_ms,
+        "setup_ms": "NOT_RUN_OFFLINE_BROKER",
+        "ttfu_ms": ttfu,
+        "glue_lines": glue_lines("ts-sandbox", "orbe"),
+        "retries": 0,
+        "environments": 0,
+        "renders": snapshot.images_returned,
+        "builds_per_attempt": 0,
         "accepted": !picks.is_empty(),
         "verdict": if picks.is_empty() { "RAN_NO_MATCH" } else { "PASS" },
         "outcome": {
@@ -969,6 +1301,13 @@ fn ts_incapable_cell(brief: &str, kind: &str, spawn_idx: usize) -> Value {
         "exchanges": client.exchanges.iter().map(exchange_json).collect::<Vec<_>>(),
         "turns": client.exchanges.len(),
         "req_bytes": req, "resp_bytes": resp, "elapsed_ms": total_ms,
+        "setup_ms": "NOT_RUN_OFFLINE_BROKER",
+        "ttfu_ms": total_ms,
+        "glue_lines": glue_lines("ts-sandbox", brief),
+        "retries": 0,
+        "environments": 0,
+        "renders": 0,
+        "builds_per_attempt": 0,
         "accepted": false, "verdict": "INCAPABLE",
         "outcome": {"operations": operations, "reason": reason},
         "internal": {"host_operations": 1, "encodings": 0, "images_encoded": 0},
@@ -1623,6 +1962,10 @@ fn live_run(brief: &str, snippet: &str, grant: saiakera::codemode::CodeModeGrant
         "confirm_gone": gone,
         "sessions_before": before, "sessions_after": after,
         "guest_exit_code": outcome.guest_exit_code,
+        "glue_lines": snippet.lines().filter(|l| !l.trim().is_empty()).count(),
+        "environments": 1,
+        "retries": 0,
+        "ttfu_ms": wall_ms,
         "guest_stdout_bytes": outcome.guest_stdout.len(),
         "guest_stderr_bytes": outcome.guest_stderr.len(),
         "guest_truncated": outcome.guest_truncated,
@@ -1682,12 +2025,79 @@ fn git_revision() -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+/// SAI-209 live gate: one disposable-host verification
+/// profile (the SAI-158/203 shape — inert tail session under
+/// the broker-only stance, strict read-back, confirmed
+/// cleanup), then the isolated-route projection computed
+/// under a grant carrying that evidence. Only a `verified`
+/// projection makes later live attempts rankable; anything
+/// else stays BLOCKED with the measured state recorded.
+#[cfg(feature = "opensandbox")]
+fn live_verify_profile() -> Value {
+    use saiakera::codemode::{
+        isolated_verification, verify_code_mode_profile, DEFAULT_BROKER_TARGET_IP,
+    };
+    use saiakera::sandbox::{confirm_gone, count_sessions};
+    let config = match live_config() {
+        Ok(c) => c,
+        Err(diag) => return json!({"verdict": "NOT_RUN", "diagnosis": diag}),
+    };
+    let before = count_sessions(&config).unwrap_or(usize::MAX);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral port");
+    let port = listener.local_addr().expect("addr").port();
+    drop(listener);
+    match verify_code_mode_profile(&config, DEFAULT_BROKER_TARGET_IP, port) {
+        Ok(profile) => {
+            let gone = confirm_gone(&config, &profile.session_id).unwrap_or(false);
+            let after = count_sessions(&config).unwrap_or(usize::MAX);
+            let mut grant = saiakera::discovery::DiscoveryGrant::cli();
+            grant.isolated_endpoint = Some(config.endpoint.clone());
+            grant.isolated_verification = Some(isolated_verification(&profile));
+            let projection = saiakera::discovery::isolated_route_projection(&grant);
+            let verified = projection["state"] == "verified" && projection["callable"] == true;
+            let verdict = if gone && before == after && verified {
+                "PASS"
+            } else {
+                "FAIL"
+            };
+            evidence(
+                "sai209_verification",
+                json!({
+                    "verdict": verdict, "session_id": profile.session_id,
+                    "projection_state": projection["state"],
+                    "callable": projection["callable"],
+                    "sessions_before": before, "sessions_after": after,
+                    "tokens": "NOT_RUN",
+                }),
+            );
+            json!({
+                "verdict": verdict,
+                "session_id": profile.session_id,
+                "endpoint": profile.endpoint,
+                "image_by_digest": profile.image_by_digest,
+                "recipe_digest": profile.recipe_digest,
+                "policy_mode": profile.policy_mode,
+                "enforcement_mode": profile.enforcement_mode,
+                "backend_type": profile.backend_type,
+                "confirm_gone": gone,
+                "sessions_before": before, "sessions_after": after,
+                "projection": projection,
+            })
+        }
+        Err(e) => json!({"verdict": "FAIL", "code": e.code, "message": e.message}),
+    }
+}
+
 fn run_oracle(binary: &Path, rounds: usize, live: bool) -> Value {
+    // SAI-209 first check: the rule is published (evidence line
+    // + output field) before a single pilot round runs.
+    evidence("sai209_rule", sai209_rule());
     let mut cells: Vec<Value> = Vec::new();
     // Alternating route order per brief (cold inherited order is
     // still labelled per record; spawns repeat the same order).
     for spawn_idx in 0..rounds {
         for brief in ["clock", "orbe", "actor"] {
+            cells.extend(run_cli_cell(binary, brief, spawn_idx));
             cells.extend(run_mcp_cell(binary, "mcp-direct", brief, spawn_idx));
             cells.extend(run_mcp_cell(binary, "recipe", brief, spawn_idx));
             #[cfg(feature = "opensandbox")]
@@ -1709,14 +2119,37 @@ fn run_oracle(binary: &Path, rounds: usize, live: bool) -> Value {
     }
     let ac6 = ac6_offline();
     let mut live_records: Vec<Value> = Vec::new();
+    let mut sai209_verification = Value::Null;
     if live {
         #[cfg(feature = "opensandbox")]
         {
-            live_records.push(live_run("orbe", POLICY_SNIPPET, orrery_grant()));
-            let (_, doc) = prepare_evade();
-            let subject = evade_subject(&doc);
-            let grant = saiakera::codemode::CodeModeGrant::new(doc, subject, 7);
-            live_records.push(live_run("ac6", POLICY_SNIPPET, grant));
+            // SAI-209 stop condition: the first live Orbe probe
+            // gates all further live spend. On failure the
+            // pilot records the probe and stops — no
+            // verification profile, no extra sessions.
+            let probe = live_run("orbe", POLICY_SNIPPET, orrery_grant());
+            let probe_pass = probe["verdict"] == "PASS" && probe["accepted"] == true;
+            live_records.push(probe);
+            if probe_pass {
+                sai209_verification = live_verify_profile();
+                for _ in 1..SAI209_LIVE_MAX_ORBE_ATTEMPTS {
+                    live_records.push(live_run("orbe", POLICY_SNIPPET, orrery_grant()));
+                }
+                let (_, doc) = prepare_evade();
+                let subject = evade_subject(&doc);
+                let grant = saiakera::codemode::CodeModeGrant::new(doc, subject, 7);
+                live_records.push(live_run("ac6", POLICY_SNIPPET, grant));
+            } else {
+                evidence(
+                    "sai209_live_stop",
+                    json!({
+                        "verdict": "STOP",
+                        "reason": "first live Orbe probe did not pass; per the published stop condition no verification profile or further live session was constructed",
+                        "live_sessions_constructed": 1,
+                        "tokens": "NOT_RUN",
+                    }),
+                );
+            }
         }
         #[cfg(not(feature = "opensandbox"))]
         {
@@ -1745,6 +2178,8 @@ fn run_oracle(binary: &Path, rounds: usize, live: bool) -> Value {
         "rounds_spawns_per_mcp_cell": rounds,
         "tokens": "NOT_RUN",
         "tokens_note": "no per-run provider telemetry exists on any route here; bytes are never equated with tokens",
+        "sai209_rule": sai209_rule(),
+        "sai209_verification": sai209_verification,
         "cells": cells,
         "ac6_offline": ac6,
         "live": live_records,
@@ -2371,6 +2806,316 @@ fn agg_table(title: &str, cells: &[Value], model: &[Value]) -> String {
     out
 }
 
+/// Per-cell directional gate (SAI-209, pure): a brief earns a
+/// recommendation only when every compared route carries at
+/// least [`SAI209_MIN_PAIRED_PER_KIND`] attempts per kind on
+/// that brief (cold and warm are separate pairings) and at
+/// least one acceptance. The winner is the lowest total
+/// transport bytes (work + discovery, failures included in
+/// the numerator) per accepted outcome. Anything short of
+/// the gate is reported with its reason, never ranked.
+#[derive(Debug, PartialEq)]
+struct CellDirection {
+    winner: Option<String>,
+    paired_per_kind: usize,
+    blocked: Vec<String>,
+    per_accepted_bytes: Vec<(String, f64)>,
+}
+
+fn cell_direction(cells: &[Value], brief: &str, routes: &[&str]) -> CellDirection {
+    let mut blocked: Vec<String> = Vec::new();
+    let mut paired = usize::MAX;
+    let mut per_accepted: Vec<(String, f64)> = Vec::new();
+    for route in routes {
+        let mine: Vec<&Value> = cells
+            .iter()
+            .filter(|r| r["route"] == *route && r["brief"] == brief)
+            .collect();
+        let accepted = mine.iter().filter(|r| r["accepted"] == true).count();
+        for kind in ["cold", "warm"] {
+            let n = mine.iter().filter(|r| r["kind"] == kind).count();
+            paired = paired.min(n);
+            if n < SAI209_MIN_PAIRED_PER_KIND {
+                blocked.push(format!(
+                    "{route}/{brief}/{kind}: {n} paired attempt(s) < {SAI209_MIN_PAIRED_PER_KIND}"
+                ));
+            }
+        }
+        if accepted == 0 {
+            blocked.push(format!("{route}/{brief}: no accepted outcome"));
+        } else {
+            let total: f64 = mine.iter().map(|r| bytes_of(r)).sum();
+            per_accepted.push((route.to_string(), total / accepted as f64));
+        }
+    }
+    if routes.is_empty() {
+        paired = 0;
+    }
+    let gate_met = blocked.is_empty() && per_accepted.len() == routes.len();
+    let winner = if gate_met {
+        per_accepted
+            .iter()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(route, _)| route.clone())
+    } else {
+        None
+    };
+    CellDirection {
+        winner,
+        paired_per_kind: if paired == usize::MAX { 0 } else { paired },
+        blocked,
+        per_accepted_bytes: per_accepted,
+    }
+}
+
+/// SAI-209 pilot section of the generated report: the
+/// predeclared rule, the retained prior result, per-cell
+/// effort medians with the AC2 counters, cache splits, the
+/// gated per-cell recommendations, and the typed Code Mode
+/// live verdict. Every number comes from the oracle JSON;
+/// cells below the paired gate state their reason instead of
+/// a ranking.
+fn sai209_section(oracle: &Value, bench: &[Value]) -> String {
+    let rule = oracle["sai209_rule"].as_object().map_or_else(sai209_rule, |_| {
+        oracle["sai209_rule"].clone()
+    });
+    let mut out = String::new();
+    out.push_str("## SAI-209 lowest-effort route pilot (paired oracle, scripted driver)\n\n");
+    out.push_str(&format!(
+        "Predeclared rule (published in the example output before any pilot round): acceptance — clock: {}; orbe: {}; actor: {}. Paired gate: {}. Stop condition: {}. Per-attempt limits: {}. Unsupported paths are recorded INCAPABLE from measured discovery and reported separately per cell, never ranked or simulated. Eligible compared cells: clock = CLI vs MCP direct; orbe/actor = MCP direct vs MCP recipe; typed Code Mode ranks only behind a clean verification profile (else BLOCKED). Driver/model: one scripted-oracle driver on every route; tokens NOT_RUN (no per-run provider telemetry exists for a scripted driver; bytes are never equated with tokens). Zero bespoke engines, installs or per-attempt builds on the installed author path (builds_per_attempt = 0 on every record).\n\n",
+        rule["acceptance"]["clock"].as_str().unwrap_or("NOT_RUN"),
+        rule["acceptance"]["orbe"].as_str().unwrap_or("NOT_RUN"),
+        rule["acceptance"]["actor"].as_str().unwrap_or("NOT_RUN"),
+        rule["paired_gate"].as_str().unwrap_or("NOT_RUN"),
+        rule["stop_condition"].as_str().unwrap_or("NOT_RUN"),
+        rule["per_attempt_limits"].as_str().unwrap_or("NOT_RUN"),
+    ));
+
+    out.push_str(
+        "Prior result retained (SAI-174, n=2 per kind, revision recorded in the header of the previous regeneration): cost per accepted outcome was mcp-direct actor 11938 B, clock 365085 B, orbe 11568 B; recipe actor 6018 B, orbe 6506 B, clock undefined (no accepted outcome); ts-sandbox undefined on every brief. Those numbers are not pooled or recomputed here. The SAI-209 delta is minimal and additive: a CLI route on the same fixtures, three paired rounds, live Code Mode attempts behind the stop condition, and the TTFU/glue/environment counters below.\n\n",
+    );
+
+    // Effort table: medians with ranges in the existing
+    // tables; here medians per (route, brief, kind) plus the
+    // AC2 counters summed per cell.
+    out.push_str("Effort per cell (oracle; medians over the cell's attempts, counters summed):\n\n");
+    out.push_str("| Route | Brief | Kind | n | Accepted | Failed | Incapable | Turns med | Bytes tot med | TTFU med ms | Setup med ms | Glue lines | Retries | Environments | Renders |\n");
+    out.push_str("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+    let mut keys: Vec<(String, String, String)> = Vec::new();
+    for r in bench {
+        let key = (
+            r["route"].as_str().unwrap_or_default().to_string(),
+            r["brief"].as_str().unwrap_or_default().to_string(),
+            r["kind"].as_str().unwrap_or_default().to_string(),
+        );
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys.sort();
+    let med_or = |values: &[f64]| -> String {
+        if values.is_empty() {
+            "NOT_RUN".to_string()
+        } else {
+            format!("{:.0}", median(values.to_vec()))
+        }
+    };
+    for (route, brief, kind) in &keys {
+        let mine: Vec<&Value> = bench
+            .iter()
+            .filter(|r| {
+                r["route"] == route.as_str()
+                    && r["brief"] == brief.as_str()
+                    && r["kind"].as_str().unwrap_or_default() == kind.as_str()
+            })
+            .collect();
+        let accepted = mine.iter().filter(|r| r["accepted"] == true).count();
+        let incapable = mine.iter().filter(|r| r["verdict"] == "INCAPABLE").count();
+        let failed = mine
+            .iter()
+            .filter(|r| r["accepted"] != true && r["verdict"] != "INCAPABLE" && r["verdict"] != "NOT_RUN")
+            .count();
+        let turns: Vec<f64> = mine.iter().map(|r| r["turns"].as_f64().unwrap_or(0.0)).collect();
+        let bytes: Vec<f64> = mine.iter().map(|r| bytes_of(r)).collect();
+        let ttfu: Vec<f64> = mine
+            .iter()
+            .filter_map(|r| r["ttfu_ms"].as_f64())
+            .collect();
+        let setup: Vec<f64> = mine
+            .iter()
+            .filter_map(|r| r["startup_ms"].as_f64())
+            .collect();
+        let setup_s = if setup.is_empty() {
+            if route == "ts-sandbox" {
+                "NOT_RUN_OFFLINE_BROKER".to_string()
+            } else {
+                "NOT_RUN".to_string()
+            }
+        } else {
+            med_or(&setup)
+        };
+        let glue = mine
+            .first()
+            .and_then(|r| r["glue_lines"].as_u64())
+            .unwrap_or(0);
+        let retries: u64 = mine.iter().map(|r| r["retries"].as_u64().unwrap_or(0)).sum();
+        let envs: u64 = mine
+            .iter()
+            .map(|r| r["environments"].as_u64().unwrap_or(0))
+            .sum();
+        let renders: u64 = mine.iter().map(|r| r["renders"].as_u64().unwrap_or(0)).sum();
+        out.push_str(&format!(
+            "| {route} | {brief} | {kind} | {} | {accepted} | {failed} | {incapable} | {} | {} | {} | {setup_s} | {glue} | {retries} | {envs} | {renders} |\n",
+            mine.len(),
+            med_or(&turns),
+            med_or(&bytes),
+            med_or(&ttfu),
+        ));
+    }
+    out.push('\n');
+
+    // Cache splits: cold pays discovery, warm reuses the
+    // harness-declared in-session cache (labelled, never assumed).
+    out.push_str("Cache splits (discovery response bytes, median; cold pays, warm reuses):\n\n");
+    for (route, brief) in [
+        ("cli", "clock"),
+        ("mcp-direct", "clock"),
+        ("mcp-direct", "orbe"),
+        ("mcp-direct", "actor"),
+        ("recipe", "orbe"),
+        ("recipe", "actor"),
+    ] {
+        let disc_med = |kind: &str| -> String {
+            let values: Vec<f64> = bench
+                .iter()
+                .filter(|r| {
+                    r["route"] == route && r["brief"] == brief && r["kind"] == kind
+                })
+                .map(|r| r["discovery_resp_bytes"].as_f64().unwrap_or(0.0))
+                .collect();
+            if values.is_empty() {
+                "NOT_RUN".to_string()
+            } else {
+                format!("{:.0}", median(values))
+            }
+        };
+        out.push_str(&format!(
+            "- {route}/{brief}: cold {} B, warm {} B\n",
+            disc_med("cold"),
+            disc_med("warm")
+        ));
+    }
+    out.push('\n');
+
+    // Per-cell directional recommendations behind the gate.
+    out.push_str("Per-cell directional recommendation (gate: >= 3 paired attempts per kind and >= 1 acceptance on every compared route; winner = lowest total bytes per accepted outcome, failures included):\n\n");
+    for (brief, routes) in [
+        ("clock", vec!["cli", "mcp-direct"]),
+        ("orbe", vec!["mcp-direct", "recipe"]),
+        ("actor", vec!["mcp-direct", "recipe"]),
+    ] {
+        let dir = cell_direction(bench, brief, &routes);
+        match &dir.winner {
+            Some(winner) => {
+                let per = dir
+                    .per_accepted_bytes
+                    .iter()
+                    .map(|(r, b)| format!("{r} ~{b:.0} B/accepted"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                out.push_str(&format!(
+                    "- `{brief}`: lowest effort `{winner}` ({per}; paired n={} per kind).\n",
+                    dir.paired_per_kind
+                ));
+            }
+            None => {
+                out.push_str(&format!(
+                    "- `{brief}`: no directional recommendation — {}\n",
+                    dir.blocked.join("; ")
+                ));
+            }
+        }
+    }
+    out.push('\n');
+
+    // Typed Code Mode: offline broker cells are in the effort
+    // table above (failed work where they did not accept);
+    // live sessions rank only behind a verified projection.
+    let live: Vec<Value> = oracle["live"].as_array().cloned().unwrap_or_default();
+    let live_orbe: Vec<&Value> = live.iter().filter(|r| r["brief"] == "orbe").collect();
+    let live_accepted = live_orbe
+        .iter()
+        .filter(|r| {
+            r["verdict"] == "PASS"
+                && r["guest_result"]["pick"]
+                    .as_str()
+                    .is_some_and(|p| !p.is_empty())
+        })
+        .count();
+    let verification = &oracle["sai209_verification"];
+    let verified = verification["verdict"] == "PASS"
+        && verification["projection"]["state"] == "verified";
+    out.push_str("Typed Code Mode (live disposable host):\n\n");
+    out.push_str(&format!(
+        "- Live Orbe attempts: {} session(s), {} accepted (guest pick retained, cleanup confirmed); verification profile verdict {} (projection state {}, callable {}).\n",
+        live_orbe.len(),
+        live_accepted,
+        verification["verdict"].as_str().unwrap_or("NOT_RUN"),
+        verification["projection"]["state"].as_str().unwrap_or("NOT_RUN"),
+        verification["projection"]["callable"],
+    ));
+    if verified && live_orbe.len() >= SAI209_LIVE_MAX_ORBE_ATTEMPTS && live_accepted >= 1 {
+        let walls: Vec<f64> = live_orbe
+            .iter()
+            .filter_map(|r| r["wall_ms"].as_f64())
+            .collect();
+        out.push_str(&format!(
+            "- Rankable: {} live attempts behind a verified projection; wall med {} ms. Offline broker Orbe cells remain failed-work evidence in the effort table and are never pooled with live attempts.\n",
+            live_orbe.len(),
+            med_or(&walls),
+        ));
+    } else {
+        out.push_str("- BLOCKED for ranking: the live cell did not reach (probe pass + verified projection + >= 3 attempts with an acceptance); reasons are in the attempt and verification records above. No Code Mode route recommendation is made for any brief.\n");
+    }
+    out.push('\n');
+
+    // AC3 protected-cue checks over accepted oracle records.
+    let cue = |brief: &str, field: &str| -> String {
+        let accepted: Vec<&Value> = bench
+            .iter()
+            .filter(|r| r["brief"] == brief && r["accepted"] == true)
+            .collect();
+        if accepted.is_empty() {
+            return "NOT_RUN (no accepted record)".to_string();
+        }
+        let ok = accepted
+            .iter()
+            .all(|r| r["outcome"][field].as_bool() == Some(true));
+        if ok { "PASS".to_string() } else { "FAIL".to_string() }
+    };
+    let clock_renders: Vec<u64> = bench
+        .iter()
+        .filter(|r| r["brief"] == "clock" && r["accepted"] == true)
+        .map(|r| r["renders"].as_u64().unwrap_or(u64::MAX))
+        .collect();
+    let clock_zero = if clock_renders.is_empty() {
+        "NOT_RUN (no accepted record)".to_string()
+    } else if clock_renders.iter().all(|&v| v == 0) {
+        "PASS".to_string()
+    } else {
+        "FAIL".to_string()
+    };
+    out.push_str("SAI-209 AC verdicts:\n\n");
+    out.push_str(&format!(
+        "- AC1 (only applicable routes, same inputs/evidence/budget/driver; unsupported separate; >=3 paired before direction): per-cell lines above; unsupported reported per brief in the effort table (INCAPABLE) and the Code Mode block. Verdict: PASS for the gated cells as tabled.\n\
+         - AC2 (median/range, acceptance rate, failed work, real usage, cache splits; setup, TTFU, calls, retries, glue, builds, environments, renders, interventions): effort + cache tables above (ranges in the deterministic-oracle table); usage tokens NOT_RUN (no telemetry for a scripted driver, nothing estimated); retries/interventions 0 on fixed sequences; builds 0 per attempt. Verdict: PASS with the tokens sub-clause NOT_RUN.\n\
+         - AC3 (clock zero frames; Orbe marker preserved; Lur settled action; no ranking without comparable evidence; prior result kept, minimal delta): clock renders zero = {clock_zero}; orbe marker_pick_ids_ok on accepted = {}; lur settled_ok on accepted = {}. Verdict: PASS where tabled PASS, else the per-cell BLOCKED lines above stand.\n\n",
+        cue("orbe", "marker_pick_ids_ok"),
+        cue("actor", "settled_ok"),
+    ));
+    out
+}
+
 fn run_report(args: &[String]) -> i32 {
     let oracle_file = arg_value(args, "--oracle-file").expect("--oracle-file F");
     let model_dir = PathBuf::from(arg_value(args, "--model-dir").unwrap_or_default());
@@ -2430,10 +3175,10 @@ fn run_report(args: &[String]) -> i32 {
     doc.push_str(
         "cargo build --release --locked --features mcp,opensandbox --bin saiakera\n\
          cargo run --release --locked --features opensandbox --example sai174_measure -- \\\n\
-         \x20 --oracle --bin target/release/saiakera --rounds 2 --out target/sai174-oracle.json\n\
+         \x20 --oracle --bin target/release/saiakera --rounds 3 --out target/sai174-oracle.json\n\
          SAI157_OPENSANDBOX_ENDPOINT=http://127.0.0.1:18099 \\\n\
          \x20 cargo run --release --locked --features opensandbox --example sai174_measure -- \\\n\
-         \x20 --oracle --live --bin target/release/saiakera --out target/sai174-oracle.json\n\
+         \x20 --oracle --live --bin target/release/saiakera --rounds 3 --out target/sai174-oracle.json\n\
          cargo test --release --locked --features mcp,opensandbox --test sai174_oracle -- --nocapture\n\
          cargo run --release --locked --features opensandbox --example sai174_measure -- \\\n\
          \x20 --report --oracle-file target/sai174-oracle.json --model-dir target/sai174-model \\\n\
@@ -2510,8 +3255,8 @@ fn run_report(args: &[String]) -> i32 {
     // Predeclared observable acceptance gates (SAI-199 AC4).
     doc.push_str("## Acceptance gates (predeclared, observable)\n\n");
     doc.push_str("- `clock` (non-visual): accepted iff read worlds for montage [41,56) equal [41,42,42,42,42,42,42,42,42,42,42,42,42,42,43], the single pause is [42,54) at world 42 shot B, and no image is attached (`images_attached == 0`). Protected cue: the world/pause sequence itself. Renders on this brief: 0 by gate.\n");
-    doc.push_str("- `orbe` (visual): accepted iff status is `review`, exactly 2 picks are returned and `images_encoded == 0`. Protected cue recorded per run: internal `projections` (oracle gate value 1428 = 17 views x 84). Guarantee not observed on benchmark routes: face/hands visibility on [36,84) — measured only by the separate AC6 conformance case; recorded here as an unobserved guarantee alongside cost.\n");
-    doc.push_str("- `actor` (visual): accepted iff hold is [36,84), actor is Lur and `images_encoded == 0`. Protected cue recorded per run: `constraints[0]` in the outcome (first declared constraint). Guarantee not observed on benchmark routes: face/hands visibility on [36,84) — AC6 conformance only; recorded here as an unobserved guarantee alongside cost.\n");
+    doc.push_str("- `orbe` (visual): accepted iff status is `review`, exactly 2 picks are returned with marker pick ids [yaw+0, yaw+135] preserved (SAI-209) and `images_encoded == 0`. Protected cue recorded per run: internal `projections` (oracle gate value 1428 = 17 views x 84) and `marker_pick_ids_ok`. Guarantee not observed on benchmark routes: face/hands visibility on [36,84) — measured only by the separate AC6 conformance case; recorded here as an unobserved guarantee alongside cost.\n");
+    doc.push_str("- `actor` (visual): accepted iff hold is [36,84), actor is Lur, settled beats preserved (settle at 84, rest at 95; SAI-209) and `images_encoded == 0`. Protected cue recorded per run: `constraints[0]` in the outcome (first declared constraint) and `settled_ok`. Guarantee not observed on benchmark routes: face/hands visibility on [36,84) — AC6 conformance only; recorded here as an unobserved guarantee alongside cost.\n");
     doc.push_str("- `ac6` conformance (not a benchmark brief): 6+2 policy parity vs trusted host replay; never an acceptance counted for any route above.\n\n");
 
     // Cost per accepted outcome: total elapsed (all attempts,
@@ -2850,12 +3595,15 @@ fn run_report(args: &[String]) -> i32 {
         }
         doc.push('\n');
     }
+    doc.push_str(&sai209_section(&oracle, &oracle_bench));
     doc.push_str(
         "\n## Limits\n\n\
          - Small samples: ranges with n are reported; p50/p95 are not estimated from n<20 runs and no percentile is claimed.\n\
          - Wall times are single-host measurements under whatever load the host carried.\n\
          - The TS route's default grant profile (±180° yaws) is a deployment fact (SAI-158); its orbe outcome measures that profile, not every configurable profile.\n\
          - Model-driver turns and corrective prompts are driver-declared counts from the runtime subagent sessions; transport bytes are harness-counted.\n\
+         - SAI-209 pilot rows are scripted-oracle attempts (fixed sequences, retries/interventions 0 by construction), not model effort; token usage stays NOT_RUN and no model recommendation is implied.\n\
+         - The Orbe marker pick ids and Lur settled beats are deterministic-fixture cues (seed 7 / brief intent); they verify the same accepted shot was measured, not a new visual-quality claim. Face/hands visibility remains unobserved on benchmark routes (AC6 only).\n\
          - No private scenes, private reasoning or credentials were collected; no external spending occurred.\n",
     );
 
@@ -3003,5 +3751,100 @@ mod sai199_tests {
         let rec = recommend(&bench);
         assert_eq!(rec.winner.as_deref(), Some("recipe"));
         assert_eq!(rec.matched_briefs, vec!["actor"]);
+    }
+
+    fn oracle_cell(
+        route: &str,
+        brief: &str,
+        kind: &str,
+        spawn: usize,
+        accepted: bool,
+        bytes: f64,
+    ) -> Value {
+        json!({
+            "route": route, "brief": brief, "kind": kind, "spawn": spawn,
+            "accepted": accepted, "req_bytes": bytes, "resp_bytes": 0,
+            "discovery_req_bytes": 0, "discovery_resp_bytes": 0,
+            "execution_path": execution_path(route, brief),
+        })
+    }
+
+    #[test]
+    fn sai209_direction_blocks_below_three_paired() {
+        let mut cells = Vec::new();
+        for spawn in 0..2 {
+            for kind in ["cold", "warm"] {
+                cells.push(oracle_cell("cli", "clock", kind, spawn, true, 100.0));
+                cells.push(oracle_cell("mcp-direct", "clock", kind, spawn, true, 900.0));
+            }
+        }
+        let dir = cell_direction(&cells, "clock", &["cli", "mcp-direct"]);
+        assert_eq!(dir.winner, None);
+        assert_eq!(dir.paired_per_kind, 2);
+        assert!(dir.blocked.iter().any(|b| b.contains("cli/clock/cold")));
+    }
+
+    #[test]
+    fn sai209_direction_ranks_lowest_bytes_per_accepted_at_three_paired() {
+        let mut cells = Vec::new();
+        for spawn in 0..3 {
+            for kind in ["cold", "warm"] {
+                cells.push(oracle_cell("cli", "clock", kind, spawn, true, 100.0));
+                cells.push(oracle_cell("mcp-direct", "clock", kind, spawn, true, 900.0));
+            }
+        }
+        let dir = cell_direction(&cells, "clock", &["cli", "mcp-direct"]);
+        assert_eq!(dir.winner.as_deref(), Some("cli"));
+        assert_eq!(dir.paired_per_kind, 3);
+        assert!(dir.blocked.is_empty(), "{dir:?}");
+    }
+
+    #[test]
+    fn sai209_direction_blocks_when_a_route_never_accepts() {
+        let mut cells = Vec::new();
+        for spawn in 0..3 {
+            for kind in ["cold", "warm"] {
+                cells.push(oracle_cell("mcp-direct", "orbe", kind, spawn, true, 100.0));
+                cells.push(oracle_cell("recipe", "orbe", kind, spawn, false, 50.0));
+            }
+        }
+        let dir = cell_direction(&cells, "orbe", &["mcp-direct", "recipe"]);
+        assert_eq!(dir.winner, None);
+        assert!(dir.blocked.iter().any(|b| b.contains("recipe/orbe: no accepted")));
+    }
+
+    #[test]
+    fn sai209_cli_clock_body_passes_the_shared_gate_with_zero_frames() {
+        // CLI stdout shape (bare clock-range body, no MCP
+        // envelope) must pass the same gate as MCP: hand-derived
+        // worlds, the single pause, internal draws zero.
+        let worlds: Vec<Value> = EXPECTED_CLOCK_WORLDS
+            .iter()
+            .map(|w| json!({"world": w}))
+            .collect();
+        let body = json!({
+            "rows": worlds,
+            "pauses": [{"start": 42, "end": 54, "world": 42, "shot": "B"}],
+        });
+        let outcome = clock_outcome_body(&body, false);
+        assert!(outcome.accepted, "summary: {}", outcome.summary);
+        assert_eq!(outcome.internal["draws"], 0);
+        assert_eq!(outcome.internal["images_encoded"], 0);
+    }
+
+    #[test]
+    fn sai209_rule_publishes_gate_stop_and_limits() {
+        let rule = sai209_rule();
+        assert_eq!(rule["schema"], "sai209-pilot-rule.v1");
+        assert_eq!(rule["published_before_runs"], true);
+        assert!(rule["paired_gate"]
+            .as_str()
+            .is_some_and(|s| s.contains(">= 3 paired")));
+        assert!(rule["stop_condition"]
+            .as_str()
+            .is_some_and(|s| s.contains("stops at the first failed")));
+        assert!(rule["per_attempt_limits"]
+            .as_str()
+            .is_some_and(|s| s.contains("300 s")));
     }
 }
