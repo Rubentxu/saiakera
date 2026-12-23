@@ -3,7 +3,9 @@
 // authority. There is deliberately NO GitHub Actions workflow in
 // this repository; this file is the only release automation.
 //
-// Flow: preflight (committed revision) -> proportional gates (g2) ->
+// Flow: preflight (committed revision) -> impact -> gate-regressions
+// (SAI-195, fast shell suites before heavy compilation) ->
+// proportional gates (g2) ->
 // package once -> bytes manifest -> verify candidate from its extracted
 // bytes -> CERTIFIED -> (gated) publish. No second pipeline was created
 // for the cinematic requalification: the verify-candidate stage runs
@@ -136,7 +138,9 @@
 // for impact-derived requests — same features/profile/target,
 // superset execution — and runs only when explicitly requested. The
 // gate-regressions stage runs the three fast shell suites together
-// (scripts/gates.sh regressions) right after gates, failure-loud.
+// (scripts/gates.sh regressions) right after impact, before gates
+// (SAI-195): failure-loud, and a routing failure stops the pipeline
+// before G2 starts.
 // Every mandatory release step is kept: preflight, impact, gates
 // (g2), packaging, manifest, verify-candidate and certified are
 // untouched, and plan-has keeps the required device lanes
@@ -271,17 +275,21 @@ pipeline {
                 sh("./scripts/gates.sh impact-check \"$impactClass\" $baseArg")
             }
         }
-        stage("gates") {
-            steps {
-                timeout(time = 45, unit = "MINUTES") {
-                    sh("./scripts/gates.sh g2")
-                }
-            }
-        }
+        // SAI-195: fast shell suites before the heavy G2 build, so a
+        // broken gate selection (e.g. a stale MCP stdio name in
+        // lane_mcp) fails here instead of after the full build.
+        // Runs exactly once, failure-loud.
         stage("gate-regressions") {
             steps {
                 timeout(time = 5, unit = "MINUTES") {
                     sh("./scripts/gates.sh regressions")
+                }
+            }
+        }
+        stage("gates") {
+            steps {
+                timeout(time = 45, unit = "MINUTES") {
+                    sh("./scripts/gates.sh g2")
                 }
             }
         }

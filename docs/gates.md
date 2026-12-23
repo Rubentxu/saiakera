@@ -682,8 +682,10 @@ dominates `NOT_RUN`).
 `routed` runs it first for the `certification`/`unknown`
 classes — the gate-definition change path — unless
 `SAIAKERA_GATE_REGRESSIONS=0`, and both PipelineK pipelines
-run it as a `gate-regressions` stage (certification after
-`g0-dev`, release after `gates`), failure-loud.
+run it as a `gate-regressions` stage right after `impact`
+and before academy/`g2` in both pipelines (SAI-195), so a
+broken gate selection fails before heavy compilation starts,
+failure-loud.
 
 Bash/PipelineK agreement: declared `mixed` still plans every
 lane stage in both pipelines (the conservative plan-time

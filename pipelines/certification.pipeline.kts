@@ -102,7 +102,9 @@
 // same features/profile/target, superset execution — and runs only
 // when explicitly requested. The gate-regressions stage runs the
 // three fast shell suites together (scripts/gates.sh regressions)
-// after g0-dev, so its verdict stays separate and failure-loud.
+// right after impact, before academy and full-regression (SAI-195):
+// its verdict stays separate and failure-loud, and a routing
+// failure stops the pipeline before G2 (or any heavy stage) runs.
 // Mandatory stages (academy, full-regression g2, g0-dev) and the
 // required device lanes under unknown/certification are untouched:
 // plan-has keeps gpu-capability/gpu-render-parity in those plans.
@@ -122,9 +124,11 @@
 //   required-certification failure), mirroring the g3 contract.
 //   Operators may still run g3 separately when multimedia changes.
 //
-// Stage order is evidence-driven, not a ranking: academy first (the
-// required certification, with its retained bundle), then the full
-// regression, then g0 last. At the SAI-066 base, g0's `cargo fmt
+// Stage order is evidence-driven, not a ranking: gate-regressions
+// first (SAI-195 — a broken gate selection fails before any heavy
+// compilation is spent), then academy (the required certification,
+// with its retained bundle), then the full regression, then g0
+// last. At the SAI-066 base, g0's `cargo fmt
 // --check` step fails on pre-existing drift in src/cinematic_project.rs
 // and src/main.rs (owner files untouched by this change). Placing g0
 // last means that declared FAIL is recorded after the academy and
@@ -261,6 +265,17 @@ pipeline {
                 sh("./scripts/gates.sh impact-check \"$impactClass\" $baseArg")
             }
         }
+        // SAI-195: fast shell suites before any heavy compilation, so
+        // a broken gate selection (e.g. a stale MCP stdio name in
+        // lane_mcp) fails here instead of after the full build.
+        // Runs exactly once, failure-loud.
+        stage("gate-regressions") {
+            steps {
+                timeout(time = 5, unit = "MINUTES") {
+                    sh("./scripts/gates.sh regressions")
+                }
+            }
+        }
         stage("academy") {
             steps {
                 timeout(time = 30, unit = "MINUTES") {
@@ -279,13 +294,6 @@ pipeline {
             steps {
                 timeout(time = 15, unit = "MINUTES") {
                     sh("./scripts/gates.sh g0")
-                }
-            }
-        }
-        stage("gate-regressions") {
-            steps {
-                timeout(time = 5, unit = "MINUTES") {
-                    sh("./scripts/gates.sh regressions")
                 }
             }
         }

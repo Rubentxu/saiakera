@@ -16,7 +16,12 @@
 #      at all FAILs with evidence=absent, and the mandatory-target
 #      lanes (mcp lib + mcp_stdio, combined-backend, direct) FAIL
 #      when their target is absent or ignored-only, without storing
-#      a reuse PASS.
+#      a reuse PASS. SAI-195 adds: the mock list names all four
+#      explicitly selected stdio clients (cases 1.8-1.10 sum over
+#      four executed steps, not two), a missing required name and
+#      an empty list FAIL even behind green targets (1.10b/1.10c),
+#      and a real failing stdio test blocks with failures retained
+#      per test (1.10d).
 #   2. Impact routing composes the union of known classes once, inert
 #      docs-only/packaging companions never escalate a known change,
 #      direct contracts route (academy-manual, mcp-contract,
@@ -109,6 +114,7 @@ run_g1() { # filters... ; uses $MOCK_LIST / $MOCK_RUN files, echoes output
     (cd "$workdir" && MOCK_LIST="$workdir/target/mock-list.txt" \
         MOCK_RUN="$workdir/target/mock-run.txt" \
         MOCK_RUN_STDIO="$workdir/target/mock-run-stdio.txt" \
+        MOCK_STDIO_RC=${MOCK_STDIO_RC:-0} \
         MOCK_LANE=${MOCK_LANE:-g1} bash -c '
 source scripts/testlib.sh
 cargo() {
@@ -116,7 +122,7 @@ cargo() {
         *tree*) printf "%s\n" "serde_json v1" "parry3d v1" "rapier3d v1" ;;
         --version) echo mock-cargo ;;
         *--list*) cat "$MOCK_LIST" ;;
-        *"--test mcp_stdio"*) cat "$MOCK_RUN_STDIO" ;;
+        *"--test mcp_stdio"*) cat "$MOCK_RUN_STDIO"; return "$MOCK_STDIO_RC" ;;
         *) cat "$MOCK_RUN" ;;
     esac
 }
@@ -195,7 +201,16 @@ expect_rc "1.7 valid selection with unrelated summary-less target passes" "$(g1_
 expect_contains "1.7 aggregate evidence from lib" "$out" \
     "EXECUTED-RESULT gate=g1 passed=1 failed=0 executed=1 targets=1 evidence=present"
 
-printf '%s\n' 'mcp::tests::sample: test' 'cliente_real_negocia_diagnostica_y_cancela: test' 'cliente_real_lee_el_rango_de_reloj_sin_dibujar: test' \
+# SAI-195: the mock list must name every stdio client gates.sh lane_mcp
+# selects explicitly — all four real tests in tests/mcp_stdio.rs.
+# Listing only two made assert_selected fail the other two filters, so
+# the passing case (1.10) could never pass and a renamed/removed test
+# would hide behind a green fixture.
+printf '%s\n' 'mcp::tests::sample: test' \
+    'cliente_real_negocia_diagnostica_y_cancela: test' \
+    'cliente_real_lee_el_rango_de_reloj_sin_dibujar: test' \
+    'cliente_real_usa_el_endpoint_opt_in_de_trabajos: test' \
+    'cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar: test' \
     >"$workdir/target/mock-list.txt"
 cat >"$workdir/target/mock-run.txt" <<'EOF'
      Running unittests src/lib.rs (target/debug/deps/saiakera-123)
@@ -210,7 +225,7 @@ expect_rc "1.8 passing lib cannot mask ignored mcp_stdio" "$(g1_rc "$out")" 1
 expect_contains "1.8 lib executed" "$out" \
     "TARGET-EXECUTED-RESULT gate=lane-mcp target=lib passed=1 failed=0 ignored=0 executed=1 evidence=present result=PASS"
 expect_contains "1.8 mcp_stdio zero-execution named" "$out" \
-    "TARGET-EXECUTED-RESULT gate=lane-mcp target=mcp_stdio passed=0 failed=0 ignored=2 executed=0 evidence=present result=FAIL"
+    "TARGET-EXECUTED-RESULT gate=lane-mcp target=mcp_stdio passed=0 failed=0 ignored=4 executed=0 evidence=present result=FAIL"
 expect_contains "1.8 gate result FAIL" "$out" "GATE-RESULT gate=lane-mcp"
 
 cat >"$workdir/target/mock-run-stdio.txt" <<'EOF'
@@ -230,7 +245,52 @@ EOF
 MOCK_LANE=lane_mcp out=$(run_g1)
 expect_rc "1.10 both mcp targets executed passes" "$(g1_rc "$out")" 0
 expect_contains "1.10 mcp_stdio executed" "$out" \
-    "target=mcp_stdio passed=2 failed=0 ignored=0 executed=2 evidence=present result=PASS"
+    "target=mcp_stdio passed=4 failed=0 ignored=0 executed=4 evidence=present result=PASS"
+expect_contains "1.10 fourth stdio selector counted" "$out" \
+    "SELECTED gate=lane-mcp filter=cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar count=1"
+
+# SAI-195: every blocking shape for the four named stdio contracts.
+# Missing one required name fails even when the executed targets are
+# green; an empty list fails every selector; a real failing test
+# (cargo exits nonzero, summary carries failed>0) blocks the gate
+# while the per-test failure stays retained in the target line.
+printf '%s\n' 'mcp::tests::sample: test' \
+    'cliente_real_negocia_diagnostica_y_cancela: test' \
+    'cliente_real_lee_el_rango_de_reloj_sin_dibujar: test' \
+    'cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar: test' \
+    >"$workdir/target/mock-list.txt"
+MOCK_LANE=lane_mcp out=$(run_g1)
+expect_rc "1.10b missing required stdio name fails" "$(g1_rc "$out")" 1
+expect_contains "1.10b missing selector named" "$out" \
+    "SELECTED gate=lane-mcp filter=cliente_real_usa_el_endpoint_opt_in_de_trabajos count=0"
+expect_contains "1.10b green targets cannot mask missing name" "$out" \
+    "target=mcp_stdio passed=3 failed=0 ignored=0 executed=3 evidence=present result=PASS"
+
+: >"$workdir/target/mock-list.txt"
+MOCK_LANE=lane_mcp out=$(run_g1)
+expect_rc "1.10c empty selection list fails" "$(g1_rc "$out")" 1
+expect_contains "1.10c empty list names missing selector" "$out" \
+    "SELECTED gate=lane-mcp filter=cliente_real_negocia_diagnostica_y_cancela count=0"
+expect_contains "1.10c mcp_stdio evidence absent" "$out" \
+    "target=mcp_stdio passed=0 failed=0 ignored=0 executed=0 evidence=absent result=FAIL"
+
+printf '%s\n' 'mcp::tests::sample: test' \
+    'cliente_real_negocia_diagnostica_y_cancela: test' \
+    'cliente_real_lee_el_rango_de_reloj_sin_dibujar: test' \
+    'cliente_real_usa_el_endpoint_opt_in_de_trabajos: test' \
+    'cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar: test' \
+    >"$workdir/target/mock-list.txt"
+cat >"$workdir/target/mock-run-stdio.txt" <<'EOF'
+     Running tests/mcp_stdio.rs (target/debug/deps/mcp_stdio-123)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+EOF
+MOCK_STDIO_RC=101 MOCK_LANE=lane_mcp out=$(run_g1)
+expect_rc "1.10d real failing stdio test blocks" "$(g1_rc "$out")" 1
+expect_contains "1.10d failing step retained" "$out" "result=FAIL cmd=cargo"
+expect_contains "1.10d per-test failures retained" "$out" \
+    "target=mcp_stdio passed=0 failed=4 ignored=0 executed=4 evidence=present result=PASS"
+expect_contains "1.10d gate result FAIL" "$out" "GATE-RESULT gate=lane-mcp"
+MOCK_STDIO_RC=0
 
 printf '%s\n' 'motion::physics::tests::sim::parry_backend_agrees_on_resting_contact: test' \
     >"$workdir/target/mock-list.txt"
