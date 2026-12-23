@@ -1381,3 +1381,443 @@ fn cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar() {
     assert!(output.status.success(), "el servidor sale limpio al EOF");
     let _ = std::fs::remove_dir_all(&store);
 }
+
+/// SAI-201 AC1 over real stdio, starting with no revision: one
+/// bounded film projection (compact domain JSON within the
+/// 2048-byte topic cap, no full discovery sweep) binds the
+/// effective revision and selected take, and one clock-range
+/// call then returns the same 15 rows and pauses as the CLI
+/// `clock-range` over the same film file. Stale cache keys,
+/// unknown projections and stale revisions keep their stable
+/// codes; nothing is framed or drawn.
+#[test]
+fn cliente_real_lee_el_reloj_desde_la_proyeccion_acotada() {
+    use std::io::{BufRead, BufReader, Write as _};
+
+    let root = std::env::temp_dir().join(format!("saiakera-mcp-proj-{}", std::process::id()));
+    let store =
+        std::env::temp_dir().join(format!("saiakera-mcp-proj-store-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&store);
+    std::fs::create_dir_all(&root).expect("temp root creates");
+    let rehearsal: Value = serde_json::from_reader(
+        std::fs::File::open(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/one-actor/walk-two-shot-rehearsal.json"
+        ))
+        .expect("walk rehearsal reads"),
+    )
+    .expect("walk rehearsal parses");
+    std::fs::write(
+        root.join("film.json"),
+        serde_json::to_string(&rehearsal["film"]).expect("film serializes"),
+    )
+    .expect("temp film writes");
+    let film: saiakera::film::Film =
+        serde_json::from_value(rehearsal["film"].clone()).expect("film field parses");
+    let library_revision = film.revision();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_saiakera"))
+        .args(["mcp", "--root"])
+        .arg(&root)
+        .args(["--film", "film.json", "--store"])
+        .arg(&store)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("arrancar el servidor MCP");
+    struct Client {
+        stdin: std::process::ChildStdin,
+        stdout: BufReader<std::process::ChildStdout>,
+        next_id: i64,
+    }
+    impl Client {
+        /// Returns (wire bytes of the JSON-RPC line, parsed response).
+        fn request(&mut self, method: &str, params: Value) -> (usize, Value) {
+            self.next_id += 1;
+            let message =
+                json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params});
+            writeln!(self.stdin, "{message}").expect("escribir el mensaje");
+            self.stdin.flush().expect("flush");
+            let mut line = String::new();
+            self.stdout.read_line(&mut line).expect("leer la respuesta");
+            let value: Value = serde_json::from_str(&line)
+                .unwrap_or_else(|_| panic!("respuesta no JSON-RPC: {line}"));
+            (line.trim_end().len(), value)
+        }
+        fn call(&mut self, name: &str, arguments: Value) -> (usize, Value) {
+            self.request("tools/call", json!({"name": name, "arguments": arguments}))
+        }
+        fn notify(&mut self, method: &str) {
+            writeln!(
+                self.stdin,
+                "{}",
+                json!({"jsonrpc": "2.0", "method": method})
+            )
+            .unwrap();
+            self.stdin.flush().unwrap();
+        }
+    }
+    let mut client = Client {
+        stdin: child.stdin.take().expect("stdin del servidor"),
+        stdout: BufReader::new(child.stdout.take().expect("stdout del servidor")),
+        next_id: 0,
+    };
+    let hello = client.request(
+        "initialize",
+        json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "it", "version": "0"}}),
+    );
+    assert_eq!(hello.1["result"]["protocolVersion"], "2024-11-05");
+    client.notify("notifications/initialized");
+
+    // Business call 1: the bounded film projection. Compact
+    // and wire lengths are measured separately (AC1).
+    let (wire, projection) = client.call("saiakera_discover", json!({"projection": "film"}));
+    let projection = &projection["result"]["structuredContent"];
+    let compact = serde_json::to_string(projection).expect("serializes").len();
+    assert!(
+        compact <= 2048,
+        "projection compact {compact} over the topic cap: {projection}"
+    );
+    assert!(
+        wire < 8192,
+        "projection wire {wire} must stay far below the full sweep"
+    );
+    assert_eq!(projection["schema"], "saiakera.discovery.projection.v1");
+    assert_eq!(projection["projection"], "film");
+    assert_eq!(projection["film"], "walk-two-shot");
+    let revision = projection["revision"]
+        .as_str()
+        .expect("revision")
+        .to_string();
+    assert_eq!(revision, library_revision);
+    assert_eq!(projection["base_revision"], library_revision);
+    assert_eq!(projection["selected_take_id"], Value::Null);
+    assert_eq!(projection["jobs"]["enabled"], false);
+    // Stale references keep their stable codes (AC2):
+    // a foreign cache key and an unknown projection are
+    // refused before any projection is served.
+    let (_, stale) = client.call(
+        "saiakera_discover",
+        json!({"projection": "film", "expected_cache_key": "0".repeat(64)}),
+    );
+    assert_eq!(stale["error"]["data"]["code"], "stale_discovery");
+    let (_, unknown) = client.call("saiakera_discover", json!({"projection": "scene"}));
+    assert_eq!(unknown["error"]["data"]["code"], "invalid_arguments");
+
+    // The compact topic binds the same revision on its
+    // clock-range entry (AC1, topic surface of the grant).
+    let (_, topic) = client.call("saiakera_discover", json!({"topic": "clock range montage"}));
+    let topic = &topic["result"]["structuredContent"];
+    assert!(
+        serde_json::to_string(topic).expect("serializes").len() <= 2048,
+        "topic stays compact"
+    );
+    let clock_entry = topic["results"]
+        .as_array()
+        .expect("topic results")
+        .iter()
+        .find(|entry| entry["name"] == "clock-range")
+        .expect("clock-range shortlisted");
+    assert_eq!(clock_entry["film_revision"], revision);
+    assert_eq!(clock_entry["selected_take_id"], Value::Null);
+
+    // Business call 2: the clock range bound by the
+    // projection revision -- no frame, no rasterization.
+    let (_, clock) = client.call(
+        "saiakera_read_clock_range",
+        json!({"start": 41, "end": 56, "base_revision": revision}),
+    );
+    let clock = &clock["result"];
+    assert_eq!(
+        clock["content"][0]["type"], "text",
+        "no image drawn: {clock}"
+    );
+    let structured = &clock["structuredContent"];
+    assert_eq!(structured["revision"], revision);
+    let rows = structured["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 15);
+    let worlds: Vec<u64> = rows
+        .iter()
+        .map(|row| row["world"].as_u64().expect("world index"))
+        .collect();
+    assert_eq!(
+        worlds,
+        vec![41, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 43]
+    );
+    assert_eq!(
+        structured["pauses"],
+        json!([{"shot": "B", "start": 42, "end": 54, "world": 42}])
+    );
+    assert!(
+        serde_json::to_string(structured).expect("serializes").len() <= 2048,
+        "clock compact within the topic cap"
+    );
+
+    // Same 15 rows as the CLI over the same film file.
+    let cli = Command::new(env!("CARGO_BIN_EXE_saiakera"))
+        .args(["clock-range"])
+        .arg(root.join("film.json"))
+        .args(["41", "56"])
+        .output()
+        .expect("CLI clock-range runs");
+    assert!(cli.status.success(), "CLI clock-range succeeds");
+    let cli_value: Value = serde_json::from_slice(&cli.stdout).expect("CLI clock-range parses");
+    assert_eq!(cli_value["rows"], structured["rows"]);
+    assert_eq!(cli_value["pauses"], structured["pauses"]);
+    assert_eq!(cli_value["revision"], structured["revision"]);
+
+    // A stale revision is still refused with its stable code.
+    let (_, stale_clock) = client.call(
+        "saiakera_read_clock_range",
+        json!({"start": 41, "end": 56, "base_revision": "0".repeat(64)}),
+    );
+    assert_eq!(stale_clock["error"]["data"]["code"], "stale_revision");
+
+    drop(client);
+    let output = child.wait_with_output().expect("esperar al servidor");
+    assert!(output.status.success(), "el servidor sale limpio al EOF");
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// SAI-201 AC2 over real stdio in three grant configurations
+/// (no jobs endpoint, status-only, full grant): `tools/list`,
+/// the full discovery `tools` inventory, the published
+/// `jobs` block and describe/topic availability all reconcile
+/// with the grant. Denied actions are named explicitly and
+/// still refused at dispatch with their existing codes.
+#[test]
+fn cliente_real_reconcilia_trabajos_con_el_grant() {
+    fn session_cfg(
+        input: &str,
+        tag: &str,
+        jobs: Option<&std::path::Path>,
+        extra: &[&str],
+    ) -> Vec<Value> {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/examples");
+        let store =
+            std::env::temp_dir().join(format!("saiakera-mcp-jobs201-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&store);
+        let mut argv: Vec<std::ffi::OsString> = vec![
+            "mcp".into(),
+            "--root".into(),
+            root.into(),
+            "--scene".into(),
+            "puerto.json".into(),
+            "--film".into(),
+            "film-repara-libre.json".into(),
+            "--store".into(),
+            store.as_os_str().into(),
+        ];
+        if let Some(dir) = jobs {
+            argv.push("--jobs".into());
+            argv.push(dir.as_os_str().into());
+        }
+        argv.extend(extra.iter().map(std::ffi::OsString::from));
+        let mut child = Command::new(env!("CARGO_BIN_EXE_saiakera"))
+            .args(&argv)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("arrancar el servidor MCP");
+        child
+            .stdin
+            .take()
+            .expect("stdin del servidor")
+            .write_all(input.as_bytes())
+            .expect("escribir la sesión");
+        let output = child.wait_with_output().expect("esperar al servidor");
+        assert!(output.status.success(), "el servidor sale limpio al EOF");
+        let stdout = String::from_utf8(output.stdout).expect("stdout utf8");
+        let responses: Vec<Value> = stdout
+            .lines()
+            .map(|line| {
+                serde_json::from_str(line).unwrap_or_else(|_| panic!("stdout contaminado: {line}"))
+            })
+            .collect();
+        let _ = std::fs::remove_dir_all(&store);
+        responses
+    }
+    fn listed(responses: &[Value], id: i64) -> Vec<String> {
+        by_id(responses, id)["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect()
+    }
+    fn discovered_tools(responses: &[Value], id: i64) -> Vec<String> {
+        by_id(responses, id)["result"]["structuredContent"]["tools"]
+            .as_array()
+            .expect("discovered tools")
+            .iter()
+            .filter_map(|t| t.as_str().map(str::to_string))
+            .collect()
+    }
+    let handshake = |id: i64| json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "it", "version": "0"}}});
+    let list_and_discover = |next: &[Value]| -> String {
+        let mut messages = vec![
+            handshake(1),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "saiakera_discover", "arguments": {}}}),
+        ];
+        messages.extend(next.iter().cloned());
+        messages
+            .iter()
+            .map(|m| m.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    };
+    let submit = json!({
+        "idempotency_key": "stdio-201-k1",
+        "base_revision": "revision-puerto-v1",
+        "backend": "fake-render-v1",
+        "frame": 72, "count": 960, "fps": 24, "end_cm": 550,
+        "quota_amount": 120, "quota_unit": "frames",
+        "expires_on": "2026-12-31", "date": "2026-12-21"
+    });
+    let describe = |id: i64, name: &str| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "saiakera_discover", "arguments": {"describe": name}}});
+    // Without jobs: no job tool anywhere, every denial named.
+    let input = list_and_discover(&[
+        describe(4, "job-submit"),
+        json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "saiakera_job_submit", "arguments": submit}}),
+    ]);
+    let responses = session_cfg(&input, "readonly", None, &[]);
+    let names = listed(&responses, 2);
+    assert!(
+        !names.iter().any(|n| n.contains("job")),
+        "readonly lists no jobs: {names:?}"
+    );
+    assert_eq!(discovered_tools(&responses, 3), names);
+    let jobs = &by_id(&responses, 3)["result"]["structuredContent"]["jobs"];
+    assert_eq!(jobs["enabled"], false);
+    assert_eq!(jobs["callable_tools"], json!([]));
+    assert_eq!(
+        jobs["denied_tools"],
+        json!([
+            "saiakera_job_submit",
+            "saiakera_job_status",
+            "saiakera_job_cancel"
+        ])
+    );
+    let described = &by_id(&responses, 4)["result"]["structuredContent"];
+    assert_eq!(described["callable"], false);
+    assert!(
+        described["unavailable_reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("--jobs")),
+        "endpoint named: {described}"
+    );
+    assert_eq!(
+        by_id(&responses, 5)["error"]["data"]["code"],
+        "operation_not_allowed"
+    );
+
+    // Full grant: all three advertised in both inventories,
+    // nothing denied, and a job submitted for the next leg.
+    let jobs_dir =
+        std::env::temp_dir().join(format!("saiakera-mcp-jobs201-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&jobs_dir);
+    let input = list_and_discover(&[
+        describe(4, "job-submit"),
+        json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "saiakera_job_submit", "arguments": submit}}),
+    ]);
+    let responses = session_cfg(&input, "full", Some(&jobs_dir), &[]);
+    let names = listed(&responses, 2);
+    for tool in [
+        "saiakera_job_submit",
+        "saiakera_job_status",
+        "saiakera_job_cancel",
+    ] {
+        assert!(names.iter().any(|n| n == tool), "{tool} listed: {names:?}");
+    }
+    assert_eq!(discovered_tools(&responses, 3), names);
+    let jobs = &by_id(&responses, 3)["result"]["structuredContent"]["jobs"];
+    assert_eq!(jobs["enabled"], true);
+    assert_eq!(jobs["denied_tools"], json!([]));
+    assert_eq!(
+        by_id(&responses, 4)["result"]["structuredContent"]["callable"],
+        true
+    );
+    let job_id = by_id(&responses, 5)["result"]["structuredContent"]["job"]["job_id"]
+        .as_str()
+        .expect("job id")
+        .to_string();
+
+    // Status-only over the same store: status alone is
+    // listed and callable; submit and cancel are omitted
+    // from both inventories, named denied in discovery,
+    // reported unavailable in describe/topic, and still
+    // refused at dispatch (existing denial checks).
+    let input = list_and_discover(&[
+        describe(4, "job-status"),
+        describe(5, "job-cancel"),
+        json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "saiakera_discover", "arguments": {"topic": "job cancel stop"}}}),
+        json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "saiakera_job_status", "arguments": {"job_id": job_id}}}),
+        json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "saiakera_job_submit", "arguments": submit}}),
+        json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "saiakera_job_cancel", "arguments": {"job_id": job_id, "reason": "nope", "date": "2026-12-21"}}}),
+    ]);
+    let responses = session_cfg(&input, "status", Some(&jobs_dir), &["--job-actions=status"]);
+    let names = listed(&responses, 2);
+    let job_names: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|n| n.contains("job"))
+        .collect();
+    assert_eq!(
+        job_names,
+        ["saiakera_job_status"],
+        "only status listed: {names:?}"
+    );
+    assert_eq!(discovered_tools(&responses, 3), names);
+    let jobs = &by_id(&responses, 3)["result"]["structuredContent"]["jobs"];
+    assert_eq!(jobs["enabled"], true);
+    assert_eq!(jobs["submit"], false);
+    assert_eq!(jobs["status"], true);
+    assert_eq!(jobs["cancel"], false);
+    assert_eq!(jobs["callable_tools"], json!(["saiakera_job_status"]));
+    assert_eq!(
+        jobs["denied_tools"],
+        json!(["saiakera_job_submit", "saiakera_job_cancel"])
+    );
+    assert_eq!(
+        by_id(&responses, 4)["result"]["structuredContent"]["callable"],
+        true
+    );
+    let cancelled = &by_id(&responses, 5)["result"]["structuredContent"];
+    assert_eq!(cancelled["callable"], false);
+    assert!(
+        cancelled["unavailable_reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("denies")),
+        "denied action named: {cancelled}"
+    );
+    let topic = &by_id(&responses, 6)["result"]["structuredContent"];
+    let cancel_entry = topic["results"]
+        .as_array()
+        .expect("topic results")
+        .iter()
+        .find(|entry| entry["name"] == "job-cancel")
+        .expect("job-cancel shortlisted");
+    assert_eq!(
+        cancel_entry["available"], false,
+        "topic agrees: {cancel_entry}"
+    );
+    assert_eq!(
+        by_id(&responses, 7)["result"]["structuredContent"]["state"],
+        "complete"
+    );
+    for id in [8, 9] {
+        assert_eq!(
+            by_id(&responses, id)["error"]["data"]["code"],
+            "permiso_denegado",
+            "denied actions stay refused at dispatch"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&jobs_dir);
+}

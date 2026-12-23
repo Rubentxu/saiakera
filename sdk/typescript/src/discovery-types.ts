@@ -167,6 +167,16 @@ export interface TopicResult {
   operation?: string;
   /** Installed descriptor a recipe entry binds to, when published. */
   descriptor?: string;
+  /**
+   * Effective selected film revision this session's film
+   * operations bind to (SAI-201): published on film entries
+   * when the serving session fixed a film, so one compact
+   * topic answer hands a clock-range call its `base_revision`
+   * without the full discovery sweep. Absent on CLI answers.
+   */
+  film_revision?: string;
+  /** Take ruling in the fixed store, or `null` when the original rules. */
+  selected_take_id?: string | null;
 }
 
 /** `capabilities --topic QUERY` (`saiakera.discovery.topic.v1`). */
@@ -211,6 +221,15 @@ export interface DescribeCard {
   missing_capabilities?: string[];
   missing_capability_code?: string;
   requires_feature?: string | null;
+  /**
+   * Effective selected film revision when this card's
+   * operation reads the session film (SAI-201), with the
+   * ruling take: the exact binding a clock-range call must
+   * present. Absent on CLI cards and non-film operations.
+   */
+  film_revision?: string;
+  /** Take ruling in the fixed store, or `null` when the original rules. */
+  selected_take_id?: string | null;
 }
 
 /**

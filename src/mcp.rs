@@ -919,7 +919,11 @@ struct ReadFrameArgs {
 /// `topic` asks for the compact shortlist, `describe` for one
 /// operation's machine-readable card, and
 /// `expected_cache_key` guards a cached answer against a
-/// changed build, schema, grant or feature set.
+/// changed build, schema, grant or feature set. SAI-201 adds
+/// `projection`: `film` asks for the bounded projection (at
+/// most 2048 compact bytes) carrying the effective film
+/// revision and selected take a clock-range call needs, so a
+/// cold clock client never pays the full discovery sweep.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiscoverArgs {
@@ -927,6 +931,8 @@ struct DiscoverArgs {
     topic: Option<String>,
     /// Canonical or legacy operation name to describe.
     describe: Option<String>,
+    /// Bounded projection name (`film`).
+    projection: Option<String>,
     /// Cache key captured from an earlier discovery answer.
     expected_cache_key: Option<String>,
 }
@@ -2258,12 +2264,16 @@ impl Config {
     fn discovery_grant(&self) -> crate::discovery::DiscoveryGrant {
         let ctx = OperationContext::with_default_budget();
         let mut revisions = Vec::new();
+        let mut film_revision = None;
+        let mut selected_take_id = None;
         if let Ok(brief) = self.load_scene() {
             revisions.push(brief.revision());
         }
         if let Ok(film) = self.load_film()
-            && let Ok((effective, _)) = self.effective_film(&film)
+            && let Ok((effective, selected)) = self.effective_film(&film)
         {
+            film_revision = Some(effective.revision());
+            selected_take_id = selected;
             revisions.push(effective.revision());
         }
         if let Ok(catalog) = self.load_catalog(&ctx) {
@@ -2272,6 +2282,12 @@ impl Config {
         if let Ok(composition) = self.load_composition(&ctx) {
             revisions.push(crate::cinematic_context::composition_revision(&composition));
         }
+        // SAI-201: the session grant carries the jobs
+        // endpoint state and granted actions beside the
+        // fixed documents, so discovery (cache key, topic and
+        // describe availability, the published tool inventory)
+        // reconciles with what dispatch actually allows.
+        let jobs_enabled = self.jobs.is_some();
         crate::discovery::DiscoveryGrant {
             mcp_feature: true,
             scene_fixed: self.scene.is_some(),
@@ -2281,7 +2297,97 @@ impl Config {
             features: crate::discovery::enabled_features(),
             scene_fields: Vec::new(),
             document_revisions: revisions,
+            jobs_enabled,
+            job_submit: jobs_enabled && self.job_actions.submit,
+            job_status: jobs_enabled && self.job_actions.status,
+            job_cancel: jobs_enabled && self.job_actions.cancel,
+            film_revision,
+            selected_take_id,
         }
+    }
+
+    /// Jobs inventory of this session (SAI-159/SAI-201): the
+    /// endpoint state, each granted action and the job tools
+    /// callable versus explicitly denied under the grant, in
+    /// registry order. Published by the full discovery and
+    /// the bounded film projection so a client reconciles
+    /// `tools/list` with the grant before calling.
+    fn jobs_block(&self) -> Value {
+        let enabled = self.jobs.is_some();
+        let actions = self.job_actions;
+        let (mut callable, mut denied) = (Vec::new(), Vec::new());
+        for tool in crate::discovery::JOB_MCP_TOOLS {
+            if enabled && job_tool_granted(tool.name, actions) {
+                callable.push(tool.name);
+            } else {
+                denied.push(tool.name);
+            }
+        }
+        json!({
+            "enabled": enabled,
+            "submit": enabled && actions.submit,
+            "status": enabled && actions.status,
+            "cancel": enabled && actions.cancel,
+            "callable_tools": callable,
+            "denied_tools": denied,
+        })
+    }
+
+    /// Tool names this session actually advertises: the
+    /// read-only registry plus the job tools its grant
+    /// allows, in `tools/list` order (SAI-201).
+    fn session_tool_names(&self) -> Vec<&'static str> {
+        let mut names = tool_names();
+        if self.jobs.is_some() {
+            names.extend(
+                crate::discovery::JOB_MCP_TOOLS
+                    .iter()
+                    .filter(|tool| job_tool_granted(tool.name, self.job_actions))
+                    .map(|tool| tool.name),
+            );
+        }
+        names
+    }
+
+    /// Bounded film projection (SAI-201): the effective
+    /// selected revision, base revision and ruling take for
+    /// a following `saiakera_read_clock_range`, plus the
+    /// jobs inventory -- serialized within the existing
+    /// 2048-byte compact topic cap, with none of the full
+    /// discovery schema sweep and no frame drawn.
+    fn film_projection(
+        &self,
+        projection: &str,
+        grant: &crate::discovery::DiscoveryGrant,
+    ) -> Result<Value, DomainError> {
+        if projection != "film" {
+            return Err(DomainError::invalid_arguments(format!(
+                "unknown discovery projection \"{projection}\"; published projections: film"
+            )));
+        }
+        let film = self.load_film()?;
+        let (effective, selected) = self.effective_film(&film)?;
+        let out = json!({
+            "schema": "saiakera.discovery.projection.v1",
+            "projection": "film",
+            "film": effective.film,
+            "revision": effective.revision(),
+            "base_revision": film.revision(),
+            "selected_take_id": selected,
+            "cache_key": crate::discovery::discovery_cache_key(grant),
+            "jobs": self.jobs_block(),
+        });
+        let bytes = serde_json::to_string(&out).map_or(0, |text| text.len());
+        if bytes > crate::discovery::TOPIC_MAX_BYTES {
+            return Err(DomainError::new(
+                INTERNAL_ERROR,
+                format!(
+                    "film projection is {bytes} bytes, over the {}-byte compact cap",
+                    crate::discovery::TOPIC_MAX_BYTES
+                ),
+            ));
+        }
+        Ok(out)
     }
 
     /// Discovery: fixed project, revisions and schemas, with no host paths beyond the relative names it fixed itself.
@@ -2311,6 +2417,9 @@ impl Config {
                 DomainError::new(error.code, message)
             });
         }
+        if let Some(projection) = &args.projection {
+            return self.film_projection(projection, &grant);
+        }
         let mut out = json!({
             "schema": "saiakera.mcp.discover.v1",
             "server": {"name": "saiakera", "version": env!("CARGO_PKG_VERSION")},
@@ -2318,7 +2427,13 @@ impl Config {
                 "supported": SUPPORTED_VERSIONS,
                 "default": PROTOCOL_VERSION,
             },
-            "tools": tool_names(),
+            // SAI-201: the advertised inventory reconciles
+            // with tools/list and the jobs grant -- granted
+            // job tools included, denied ones named in the
+            // jobs block below instead of silently omitted
+            // or falsely advertised.
+            "tools": self.session_tool_names(),
+            "jobs": self.jobs_block(),
             // SAI-156: the reviewed recipe registry this
             // session can run, from the same discovery data
             // topic and describe read.
@@ -4446,6 +4561,19 @@ pub fn tool_names() -> Vec<&'static str> {
     crate::discovery::mcp_tool_names()
 }
 
+/// Whether the host grant allows one job tool (SAI-201): the
+/// single mapping every inventory surface (tools/list, the
+/// discovery `tools` and `jobs` blocks) filters through, so
+/// an advertised job tool is always a callable one.
+fn job_tool_granted(name: &str, actions: JobActions) -> bool {
+    match name {
+        "saiakera_job_submit" => actions.submit,
+        "saiakera_job_status" => actions.status,
+        "saiakera_job_cancel" => actions.cancel,
+        _ => false,
+    }
+}
+
 fn tool_def(name: &str, description: &str, read_only: bool, input_schema: Value) -> Value {
     json!({
         "name": name,
@@ -4461,9 +4589,11 @@ fn tool_def(name: &str, description: &str, read_only: bool, input_schema: Value)
 /// tool name, so `tools/list`, `tool_names` and the CLI
 /// `capabilities` report cannot drift apart. SAI-159: the opt-in
 /// job tools append only when the host enabled the jobs
-/// endpoint (`jobs_enabled`); the read-only server therefore
-/// advertises exactly the registry's read-only tools.
-fn tools_list(jobs_enabled: bool) -> Value {
+/// endpoint; SAI-201 narrows them further to the actions the
+/// host grant allows (`jobs` carries them), so a status-only
+/// server advertises status alone. The read-only server
+/// therefore advertises exactly the registry's read-only tools.
+fn tools_list(jobs: Option<JobActions>) -> Value {
     let object = |properties: Value, required: &[&str]| {
         json!({
             "type": "object",
@@ -4481,6 +4611,7 @@ fn tools_list(jobs_enabled: bool) -> Value {
                     json!({
                         "topic": {"type": "string"},
                         "describe": {"type": "string"},
+                        "projection": {"type": "string"},
                         "expected_cache_key": {"type": "string"},
                     }),
                     &[],
@@ -4593,8 +4724,11 @@ fn tools_list(jobs_enabled: bool) -> Value {
         })
         .collect();
     let mut tools = tools;
-    if jobs_enabled {
-        for tool in crate::discovery::JOB_MCP_TOOLS {
+    if let Some(actions) = jobs {
+        for tool in crate::discovery::JOB_MCP_TOOLS
+            .iter()
+            .filter(|tool| job_tool_granted(tool.name, actions))
+        {
             let schema = match tool.name {
                 "saiakera_job_submit" => object(
                     json!({
@@ -4949,7 +5083,15 @@ fn process_line(config: &Config, line: &str, cancelled: &mut HashSet<String>) ->
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": tools_list(config.jobs.is_some())})),
+        "tools/list" => Ok(json!({
+            "tools": tools_list(
+                if config.jobs.is_some() {
+                    Some(config.job_actions)
+                } else {
+                    None
+                },
+            )
+        })),
         "tools/call" => {
             let name = params
                 .get("name")
@@ -5263,7 +5405,7 @@ mod tests {
         // SAI-052: tools/list, tool_names and the shared registry
         // are one surface — same names, same order, descriptions
         // from the registry.
-        let listed = tools_list(false);
+        let listed = tools_list(None);
         let names: Vec<&str> = listed
             .as_array()
             .expect("tools array")
@@ -5272,6 +5414,32 @@ mod tests {
             .collect();
         assert_eq!(names, crate::discovery::mcp_tool_names());
         assert_eq!(names, tool_names());
+        // SAI-201: a status-only grant advertises status
+        // alone; the full grant appends all three job tools.
+        let names_of = |value: &Value| -> Vec<String> {
+            value
+                .as_array()
+                .expect("tools array")
+                .iter()
+                .filter_map(|t| t["name"].as_str().map(str::to_string))
+                .filter(|name| name.contains("job"))
+                .collect()
+        };
+        assert_eq!(
+            names_of(&tools_list(Some(JobActions {
+                submit: false,
+                status: true,
+                cancel: false,
+            }))),
+            ["saiakera_job_status"]
+        );
+        assert_eq!(
+            names_of(&tools_list(Some(JobActions::default()))),
+            crate::discovery::job_mcp_tool_names()
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        );
         for (entry, spec) in listed
             .as_array()
             .unwrap()

@@ -43,6 +43,7 @@ const {
   shotId,
   createSaiakeraClient,
   encodeSeedJsonNumber,
+  filmClockBinding,
   local,
   localFrame,
   degrees,
@@ -314,6 +315,34 @@ test("real binary: discovery, reference clock range and authoritative rejections
   );
   assert.ok(card.errors.includes("stale_revision"));
   assert.equal(card.limits.clock_range_max_frames, 256);
+
+  // SAI-201: CLI discovery names no session film, so the
+  // bounded clock binding is absent instead of invented; an
+  // MCP-shaped report (film_revision beside the build
+  // revision) binds in one pure extraction.
+  assert.equal(filmClockBinding(topic), undefined);
+  assert.equal(filmClockBinding(card), undefined);
+  const bound = filmClockBinding({
+    results: [
+      {
+        name: "clock-range",
+        available: true,
+        scope: "Film document",
+        revision: "buildrev",
+        next_actions: ["describe", "call"],
+        film_revision: "a".repeat(64),
+        selected_take_id: null,
+      },
+    ],
+  });
+  assert.equal(bound.effectiveRevision, "a".repeat(64));
+  assert.equal(bound.selectedTakeId, null);
+  const boundTake = filmClockBinding({
+    film_revision: "b".repeat(64),
+    selected_take_id: "take-9",
+  });
+  assert.equal(boundTake.effectiveRevision, "b".repeat(64));
+  assert.equal(boundTake.selectedTakeId, "take-9");
 
   // Legacy alias resolves to the same canonical card.
   const aliasCard = await client.describe("modulos");

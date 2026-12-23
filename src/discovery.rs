@@ -679,7 +679,7 @@ pub const CINEMATIC_OPERATIONS: &[CinematicOpSpec] = &[
 pub const MCP_TOOLS: &[McpToolSpec] = &[
     McpToolSpec {
         name: "saiakera_discover",
-        description: "Discover the project fixed by the host: scene and film, their revisions, the selected take and the saiakera schema schemas; with topic, a compact shortlist of at most five operations, and with describe, one operation's inputs, outputs, units, limits, effects and errors. Read-only.",
+        description: "Discover the project fixed by the host: scene and film, their revisions, the selected take and the saiakera schema schemas; with topic, a compact shortlist of at most five operations, with describe, one operation's inputs, outputs, units, limits, effects and errors, and with projection film, the bounded (2048-byte) current film revision and selected take a clock-range call needs, without the full schema sweep. Read-only.",
         mirrors: "capabilities + schema",
         read_only: true,
     },
@@ -1354,6 +1354,16 @@ pub const NO_RETAINED_RESULT: &str = "no_retained_result";
 /// the revisions of the fixed documents. Two answers computed
 /// under different grants are different answers; the cache key
 /// below makes that detectable instead of silently stale.
+///
+/// SAI-201 extends the grant with the two facts a bounded
+/// clock client needs and the job inventory must agree with:
+/// the effective selected film revision and selected take
+/// (when a film is fixed), and whether this grant offers the
+/// opt-in local jobs surface with each granted action. The
+/// CLI grant ([`DiscoveryGrant::cli`]) offers local jobs (the
+/// CLI dispatches them over an explicit store directory) and
+/// names no session film, so CLI-published answers are
+/// unchanged; an MCP session grant carries its endpoint state.
 #[derive(Debug, Clone, Default)]
 pub struct DiscoveryGrant {
     /// This build serves the MCP surface (`--features mcp`).
@@ -1375,13 +1385,37 @@ pub struct DiscoveryGrant {
     pub scene_fields: Vec<String>,
     /// Revisions of the host-fixed documents, when known.
     pub document_revisions: Vec<String>,
+    /// Whether this grant offers the opt-in local jobs
+    /// surface at all (SAI-201): the host-enabled MCP jobs
+    /// endpoint, or the CLI/library jobs dispatch under the
+    /// CLI grant. Closed, every job operation is reported
+    /// unavailable instead of callable.
+    pub jobs_enabled: bool,
+    /// The host grant allows submitting (and running) jobs.
+    pub job_submit: bool,
+    /// The host grant allows reading job status.
+    pub job_status: bool,
+    /// The host grant allows cancelling jobs.
+    pub job_cancel: bool,
+    /// Effective selected-assembly film revision when the
+    /// host fixed a film and its selection resolved
+    /// (SAI-201): the exact `base_revision` a clock-range
+    /// call must present, published by the bounded topic,
+    /// describe and film-projection answers.
+    pub film_revision: Option<String>,
+    /// Take ruling in the fixed store, or `None` when the
+    /// original assembly rules (SAI-201). Scopes the cache
+    /// key beside the revision it produces.
+    pub selected_take_id: Option<String>,
 }
 
 impl DiscoveryGrant {
     /// The CLI grant: every CLI operation is dispatchable by
     /// the binary that compiled this library, MCP mirrors only
     /// when the feature is on, and the published scene schema
-    /// offers the articulation fields.
+    /// offers the articulation fields. Local jobs dispatch
+    /// over an explicit store directory, so they are offered
+    /// with every action; no session film is named.
     pub fn cli() -> Self {
         Self {
             mcp_feature: MCP_FEATURE_ENABLED,
@@ -1395,6 +1429,12 @@ impl DiscoveryGrant {
                 .map(|field| field.to_string())
                 .collect(),
             document_revisions: Vec::new(),
+            jobs_enabled: true,
+            job_submit: true,
+            job_status: true,
+            job_cancel: true,
+            film_revision: None,
+            selected_take_id: None,
         }
     }
 }
@@ -1519,6 +1559,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
                 Some("one canonical or legacy operation name"),
             ),
             input(
+                "projection",
+                "string",
+                None,
+                false,
+                Some("bounded projection name (film)"),
+            ),
+            input(
                 "expected_cache_key",
                 "string",
                 None,
@@ -1530,6 +1577,7 @@ pub const OPERATIONS: &[OperationSpec] = &[
             "saiakera.mcp.discover.v1 (full)",
             "saiakera.discovery.topic.v1 (compact)",
             "saiakera.discovery.describe.v1 (one operation)",
+            "saiakera.discovery.projection.v1 (bounded film projection)",
         ],
         effects: "read-only",
         errors: &["invalid_arguments", "stale_discovery", "unknown_operation"],
@@ -3753,6 +3801,13 @@ pub fn schema_has_rig(schema: &Value) -> bool {
 /// feature gate, a host-fixed document gate and the schema
 /// capability gate, each named in the reason when closed.
 /// Operations outside the grant are reported, never callable.
+///
+/// SAI-201: the local job operations additionally gate on the
+/// jobs surface the grant offers. A session without the
+/// host-enabled endpoint (or a grant denying the action a
+/// status-only grant withholds) reports them unavailable
+/// with the reason named, matching what dispatch refuses --
+/// never callable while the call would be denied.
 pub fn operation_availability(
     op: &OperationSpec,
     grant: &DiscoveryGrant,
@@ -3766,6 +3821,31 @@ pub fn operation_availability(
                 "requires the {feature} feature, not compiled in this build"
             )),
         );
+    }
+    let job_action = match op.name {
+        "job-submit" => Some(("submit", grant.job_submit)),
+        "job-status" => Some(("status", grant.job_status)),
+        "job-cancel" => Some(("cancel", grant.job_cancel)),
+        _ => None,
+    };
+    if let Some((action, granted)) = job_action {
+        if !grant.jobs_enabled {
+            return (
+                false,
+                Some(
+                    "requires the host-enabled jobs endpoint (mcp --jobs DIR); this session does not offer local jobs"
+                        .to_string(),
+                ),
+            );
+        }
+        if !granted {
+            return (
+                false,
+                Some(format!(
+                    "the host grant denies the {action} job action (--job-actions); only the granted actions are callable"
+                )),
+            );
+        }
     }
     let fixed = match op.requires_grant {
         "scene" => grant.scene_fixed,
@@ -3808,7 +3888,12 @@ pub fn schema_fingerprint() -> String {
 /// enabled features, fixed-document set, offered capabilities
 /// and fixed-document revisions. Changing any of them yields
 /// a different key, so a cached answer can be checked for
-/// staleness instead of trusted blindly.
+/// staleness instead of trusted blindly. SAI-201 scopes the
+/// key additionally to the jobs grant (endpoint offered and
+/// each granted action) and to the film selection (effective
+/// revision and ruling take), so a cached projection captured
+/// under another configuration, take or grant is stale
+/// instead of silently answering for the wrong session.
 pub fn discovery_cache_key(grant: &DiscoveryGrant) -> String {
     let mut features = grant.features.clone();
     features.sort();
@@ -3826,6 +3911,12 @@ pub fn discovery_cache_key(grant: &DiscoveryGrant) -> String {
         "timeline_fixed": grant.timeline_fixed,
         "scene_fields": fields,
         "document_revisions": grant.document_revisions,
+        "jobs_enabled": grant.jobs_enabled,
+        "job_submit": grant.job_submit,
+        "job_status": grant.job_status,
+        "job_cancel": grant.job_cancel,
+        "film_revision": grant.film_revision,
+        "selected_take_id": grant.selected_take_id,
     });
     blake3::hash(basis.to_string().as_bytes())
         .to_hex()
@@ -3936,6 +4027,18 @@ pub fn topic_value(query: &str, grant: &DiscoveryGrant) -> Value {
         });
         if let Some(recipe) = recipe_for_operation(op.name) {
             entry["recipe_id"] = json!(recipe.id);
+        }
+        // SAI-201: a film operation in a session that fixed a
+        // film names the effective selected revision and the
+        // ruling take beside the build revision, so one
+        // compact topic answer binds a following clock-range
+        // call without the full discovery sweep. The byte
+        // trimmer below still enforces TOPIC_MAX_BYTES.
+        if op.requires_grant == "film"
+            && let Some(film_revision) = &grant.film_revision
+        {
+            entry["film_revision"] = json!(film_revision);
+            entry["selected_take_id"] = json!(&grant.selected_take_id);
         }
         if let Some(reason) = reason {
             entry["unavailable_reason"] = json!(reason);
@@ -4114,6 +4217,15 @@ pub fn describe_operation(name: &str, grant: &DiscoveryGrant) -> Result<Value, D
     // names the typed id that runs it.
     if let Some(recipe) = recipe_for_operation(op.name) {
         out["recipe_id"] = json!(recipe.id);
+    }
+    // SAI-201: a film operation under a film-fixing grant
+    // names the effective selected revision and ruling take,
+    // the exact binding its calls must present.
+    if op.requires_grant == "film"
+        && let Some(film_revision) = &grant.film_revision
+    {
+        out["film_revision"] = json!(film_revision);
+        out["selected_take_id"] = json!(&grant.selected_take_id);
     }
     Ok(out)
 }
@@ -5027,6 +5139,115 @@ mod tests {
         assert_ne!(discovery_cache_key(&grant), base_key);
         assert!(discovery_is_stale(&base_key, &grant));
         assert!(!discovery_is_stale(&discovery_cache_key(&grant), &grant));
+    }
+
+    #[test]
+    fn cache_key_scopes_jobs_grant_take_and_film_revision() {
+        // SAI-201 AC2: a cached projection is scoped to its
+        // configuration, take, revision and grant -- flipping
+        // only the jobs endpoint, one granted action, the
+        // ruling take or the film revision each stale it.
+        let mut grant = DiscoveryGrant::cli();
+        grant.film_revision = Some("a".repeat(64));
+        let base_key = discovery_cache_key(&grant);
+        for mutate in [
+            |g: &mut DiscoveryGrant| {
+                g.jobs_enabled = false;
+            },
+            |g: &mut DiscoveryGrant| {
+                g.job_cancel = false;
+            },
+            |g: &mut DiscoveryGrant| {
+                g.selected_take_id = Some("take-1".to_string());
+            },
+            |g: &mut DiscoveryGrant| {
+                g.film_revision = Some("b".repeat(64));
+            },
+        ] {
+            let mut changed = grant.clone();
+            mutate(&mut changed);
+            assert_ne!(discovery_cache_key(&changed), base_key);
+            assert!(discovery_is_stale(&base_key, &changed));
+        }
+    }
+
+    #[test]
+    fn job_operations_report_the_grant_they_would_be_denied_by() {
+        // SAI-201 AC2: without the jobs endpoint every job
+        // operation is unavailable with the endpoint named;
+        // a status-only grant leaves status callable and
+        // names the denied action for submit and cancel --
+        // matching dispatch instead of claiming callable.
+        let mut grant = DiscoveryGrant::cli();
+        grant.mcp_feature = true;
+        grant.features = vec!["mcp".to_string()];
+        grant.jobs_enabled = false;
+        grant.job_submit = false;
+        grant.job_status = false;
+        grant.job_cancel = false;
+        for name in ["job-submit", "job-status", "job-cancel"] {
+            let described = describe_operation(name, &grant).expect("describes");
+            assert_eq!(described["callable"], false, "{name}: {described:?}");
+            assert!(
+                described["unavailable_reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("--jobs")),
+                "{name} names the endpoint: {described:?}"
+            );
+        }
+        grant.jobs_enabled = true;
+        grant.job_status = true;
+        let status = describe_operation("job-status", &grant).expect("describes");
+        assert_eq!(status["callable"], true, "{status:?}");
+        for name in ["job-submit", "job-cancel"] {
+            let described = describe_operation(name, &grant).expect("describes");
+            assert_eq!(described["callable"], false, "{name}: {described:?}");
+            assert!(
+                described["unavailable_reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("denies")),
+                "{name} names the denied action: {described:?}"
+            );
+        }
+        // The CLI grant still offers local jobs over an
+        // explicit store directory, unchanged.
+        let cli = describe_operation("job-submit", &DiscoveryGrant::cli()).expect("describes");
+        assert_eq!(cli["callable"], true, "{cli:?}");
+    }
+
+    #[test]
+    fn film_grant_publishes_revision_and_take_in_topic_and_describe() {
+        // SAI-201 AC1: under a film-fixing grant the bounded
+        // topic and describe answers name the effective film
+        // revision and ruling take beside the build revision,
+        // inside the topic byte budget; the CLI grant (no
+        // session film) publishes neither field.
+        let mut grant = DiscoveryGrant::cli();
+        grant.film_revision = Some("c".repeat(64));
+        grant.selected_take_id = Some("take-7".to_string());
+        let described = describe_operation("clock-range", &grant).expect("describes");
+        assert_eq!(described["film_revision"], "c".repeat(64));
+        assert_eq!(described["selected_take_id"], "take-7");
+        let topic = topic_value("clock range montage frames pauses indices", &grant);
+        let text = serde_json::to_string(&topic).expect("serializes");
+        assert!(text.len() <= TOPIC_MAX_BYTES, "{} bytes > cap", text.len());
+        let clock = topic["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .find(|entry| entry["name"] == "clock-range")
+            .expect("clock-range shortlisted");
+        assert_eq!(clock["film_revision"], "c".repeat(64));
+        assert_eq!(clock["selected_take_id"], "take-7");
+        let cli_topic = topic_value("clock range montage", &DiscoveryGrant::cli());
+        assert!(
+            cli_topic["results"]
+                .as_array()
+                .expect("results")
+                .iter()
+                .all(|entry| entry.get("film_revision").is_none()),
+            "CLI topic names no session film: {cli_topic:?}"
+        );
     }
 
     #[test]

@@ -171,6 +171,48 @@ export interface ClockRangeResult {
   pauses: ClockPauseView[];
 }
 
+/**
+ * The binding one bounded discovery answer hands a following
+ * MCP clock-range call (SAI-201): the effective selected film
+ * revision to present as `base_revision`, and the take ruling
+ * in the fixed store (`null` when the original assembly does).
+ */
+export interface FilmClockBinding {
+  effectiveRevision: EffectiveRevision;
+  selectedTakeId: TakeId | null;
+}
+
+/**
+ * Extract the clock binding from a bounded discovery report
+ * (SAI-201): the `clock-range` entry of a topic shortlist, or
+ * a describe card, when the serving session fixed a film and
+ * published `film_revision`/`selected_take_id` on it. Returns
+ * `undefined` when the report names no session film (CLI
+ * answers never do) instead of inventing a revision. Pure:
+ * the report already travelled; no transport run happens here.
+ */
+export function filmClockBinding(
+  report: TopicReport | DescribeCard,
+): FilmClockBinding | undefined {
+  const entry =
+    "results" in report
+      ? report.results.find((result) => result.name === "clock-range")
+      : report;
+  if (
+    entry === undefined ||
+    typeof entry.film_revision !== "string" ||
+    entry.film_revision === "" ||
+    !("selected_take_id" in entry)
+  ) {
+    return undefined;
+  }
+  const selected = entry.selected_take_id;
+  return {
+    effectiveRevision: effectiveRevision(entry.film_revision),
+    selectedTakeId: selected === null || selected === undefined ? null : takeId(selected),
+  };
+}
+
 /** Per-frame measurement inside a modules report (measured evidence). */
 export interface ModulesMeasurement {
   subject: string;
@@ -986,6 +1028,15 @@ export class SaiakeraClient {
    * call: ordered montage/local/world rows plus declared pauses,
    * drawing nothing. Bounds and emptiness are Rust's call; an
    * invalid range throws SaiakeraInputError with Rust's code.
+   *
+   * Over MCP the same reading is two business calls (SAI-201):
+   * first a bounded discovery answer -- the film projection,
+   * or a topic/describe report naming `film_revision` and
+   * `selected_take_id`, at most 2048 compact bytes -- binds
+   * the effective revision (see `filmClockBinding`), then
+   * `saiakera_read_clock_range` presents it as `base_revision`.
+   * No full discovery sweep and no frame is needed. This CLI
+   * method resolves the film file itself, so it needs neither.
    */
   async clockRange(
     range: { start: MontageFrame; end: MontageFrame },
