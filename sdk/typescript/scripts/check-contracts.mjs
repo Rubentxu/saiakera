@@ -60,6 +60,7 @@ const EXPECTED_LIMIT_KEYS = [
   "invalid_scope_code",
   "invalid_timeline_code",
   "invalid_vector_recipe_code",
+  "lesson_encode_operation",
   "max_document_bytes",
   "max_input_bytes",
   "max_message_bytes",
@@ -102,6 +103,7 @@ const EXPECTED_LIMIT_KEYS = [
   "vector_max_layers",
   "vector_max_path_commands",
   "vector_max_text_chars",
+  "vector_render_feature_enabled",
   "vector_schema",
 
 ];

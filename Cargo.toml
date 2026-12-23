@@ -67,6 +67,11 @@ rapier-backend = ["dep:rapier3d"]
 # Vello) plus kurbo/peniko/skrifa through the same recipe
 # boundary; `cargo tree` without the feature proves the default
 # build untouched. See src/vector/render.rs.
+# SAI-213: the optional lesson CPU release profile
+# (scripts/package-release.sh --profile lesson) ships
+# mcp,vector-render as its own archive; baseline builds keep
+# compiling none of this and discovery reports the gate from
+# the actual compilation (discovery::VECTOR_RENDER_FEATURE_ENABLED).
 vector-render = ["dep:vello_cpu", "dep:kurbo", "dep:peniko", "dep:skrifa"]
 
 [dependencies]

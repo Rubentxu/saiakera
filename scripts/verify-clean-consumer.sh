@@ -37,7 +37,8 @@
 #   cinematic_academy_export,
 #   cinematic_smoke, cinematic_catalog_folder,
 #   procedural_standard_catalog, gpu_companion_declaration,
-#   physics_profile_declaration, director_view_lab,
+#   physics_profile_declaration, lesson_profile_declaration,
+#   lesson_cpu_encode, lesson_legibility, director_view_lab,
 #   articulated_fixture_smoke, determinism_rerun, mcp_handshake,
 #   update_reinstall_preserves_projects, uninstall_preserves_projects,
 #   rollback_restores_bytes
@@ -57,8 +58,21 @@
 # the product guarantees (bake SamePlatformBitIdentical replay
 # is builder-test evidence; cross-platform bit-identity is
 # never claimed).
-# The exact allowlist is the 12 SAI-054 base files plus every path
-# VERSION.json declares under cinematic_academy_files and
+# SAI-213 adds the lesson CPU profile: lesson_profile_declaration
+# pins VERSION.json's lesson_profile block (lesson features
+# [mcp, vector-render], font never bundled/downloaded, guide path);
+# on a lesson archive, lesson_cpu_encode runs the packaged binary
+# in the clean env with only an operator-supplied local font and
+# the PATH media tools — encode, decode exactly 1,440 frames,
+# broken-font and missing-encoder negative controls — and
+# lesson_legibility reports the planning code-font size at the
+# declared canvas separately from the frame checks. On
+# baseline/physics archives both lesson runtime guarantees are
+# NOT_RUN (portable plan/cues and the device_unavailable refusal
+# are covered by the library tests and the doctor leg below).
+# The exact allowlist is the 12 SAI-054 base files (13 in the
+# lesson archive, which also ships docs/LESSON-CPU.md) plus every
+# path VERSION.json declares under cinematic_academy_files and
 # standard_files; any other extracted file fails the layout check.
 # Procedural recipe *resolution to geometry* and motion
 # rig/clip/IK/contact evaluation are library SDK surfaces with no
@@ -224,6 +238,9 @@ base = [
     "share/saiakera/examples/two-views.json",
     "share/saiakera/sbom.json", "share/saiakera/schema.json",
 ]
+# SAI-213: the lesson archive alone ships its CPU guide.
+if release.get("profile") == "lesson":
+    base.append("docs/LESSON-CPU.md")
 expected = sorted(
     base
     + checked_files("cinematic_academy_files", "share/saiakera/academy")
@@ -280,10 +297,10 @@ for key in ("name", "version", "build_revision"):
 # [mcp, rapier-backend]. Anything else (including a baseline
 # silently carrying rapier) fails here.
 profile = release.get("profile")
-expected_features = {"baseline": ["mcp"], "physics": ["mcp", "rapier-backend"]}.get(profile)
+expected_features = {"baseline": ["mcp"], "physics": ["mcp", "rapier-backend"], "lesson": ["mcp", "vector-render"]}.get(profile)
 assert expected_features is not None, f"unknown profile {profile!r}"
 assert release["features"] == expected_features, (profile, release["features"])
-assert release.get("optional_profile") is (profile == "physics"), release.get("optional_profile")
+assert release.get("optional_profile") is (profile in ("physics", "lesson")), release.get("optional_profile")
 assert release["binary_size_bytes"] == os.path.getsize(sys.argv[5]), (
     release["binary_size_bytes"], os.path.getsize(sys.argv[5]))
 assert release["schema"] == "saiakera.release.v1", release["schema"]
@@ -970,7 +987,7 @@ import json, pathlib, sys
 release = json.load(open(sys.argv[1]))
 profile = release.get("profile")
 phys = release.get("physics_profile") or {}
-expected = {"baseline": ["mcp"], "physics": ["mcp", "rapier-backend"]}.get(profile)
+expected = {"baseline": ["mcp"], "physics": ["mcp", "rapier-backend"], "lesson": ["mcp", "vector-render"]}.get(profile)
 assert expected is not None, f"unknown profile {profile!r}"
 assert release.get("features") == expected, (profile, release.get("features"))
 assert phys.get("shipped_features") == expected, phys
@@ -987,7 +1004,11 @@ assert scope.get("physics_cross_platform_tolerance_m") == 0.001, scope
 assert scope.get("directed_cross_platform_tolerance_m") == 0.0001, scope
 assert "never claimed" in (scope.get("cross_platform_bit_identity") or ""), scope
 assert release["rapier_size_delta_vs_mcp_bytes"] == (
-    release["binary_size_bytes"] - release["size_mcp_only_bytes"])
+    (release["binary_size_bytes"] - release["size_mcp_only_bytes"])
+    if profile == "physics" else 0)
+assert release["vector_size_delta_vs_mcp_bytes"] == (
+    (release["binary_size_bytes"] - release["size_mcp_only_bytes"])
+    if profile == "lesson" else 0)
 if profile == "baseline":
     assert release["rapier_size_delta_vs_mcp_bytes"] == 0, release["rapier_size_delta_vs_mcp_bytes"]
 print(f"profile={profile} features={expected} physics.included={phys['included']} "
@@ -1000,6 +1021,126 @@ if [ "$PHYSICS_DETAIL" != "PARSE_ERROR" ]; then
     record physics_profile_declaration PASS "$PHYSICS_DETAIL"
 else
     record_fail physics_profile_declaration "VERSION.json physics profile declaration missing/overstated: $(tail -n 1 "$WORK/physics-profile.err" 2>/dev/null)"
+fi
+
+# --- lesson profile declaration (SAI-213) -------------------------
+# VERSION.json must distinguish the lesson CPU profile exactly:
+# lesson ships [mcp, vector-render] with lesson_profile
+# included=true and its guide shipped; baseline/physics ship
+# included=false, guide null, no guide file. The font is never
+# bundled and never auto-downloaded in any profile.
+RELEASE_PROFILE=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("profile", ""))' "$INSTALL/VERSION.json" 2>/dev/null || echo "")
+LESSON_PROFILE_DETAIL=$(python3 - "$INSTALL/VERSION.json" "$INSTALL" <<'PYEOF' 2>"$WORK/lesson-profile.err" || echo PARSE_ERROR
+import json, pathlib, sys
+
+release = json.load(open(sys.argv[1]))
+install = pathlib.Path(sys.argv[2])
+profile = release.get("profile")
+lesson = release.get("lesson_profile") or {}
+expected = {"baseline": ["mcp"], "physics": ["mcp", "rapier-backend"], "lesson": ["mcp", "vector-render"]}.get(profile)
+assert expected is not None, f"unknown profile {profile!r}"
+assert lesson.get("included") is (profile == "lesson"), lesson
+assert lesson.get("optional") is (profile == "lesson"), lesson
+assert lesson.get("required_by_baseline") is False, lesson
+assert lesson.get("shipped_features") == expected, lesson
+assert "vello_cpu" in (lesson.get("backend") or ""), lesson.get("backend")
+font = lesson.get("font") or {}
+assert font.get("bundled") is False and font.get("automatic_download") is False, font
+assert "never downloads" in (font.get("provisioning") or ""), font
+assert "OFL" in (font.get("license") or ""), font
+guide = install / "docs/LESSON-CPU.md"
+if profile == "lesson":
+    assert lesson.get("guide") == "docs/LESSON-CPU.md", lesson
+    assert guide.is_file(), "lesson archive must ship docs/LESSON-CPU.md"
+else:
+    assert lesson.get("guide") is None, lesson
+    assert not guide.exists(), "baseline/physics must not ship the lesson guide"
+print(f"profile={profile} lesson.included={lesson.get('included')} font.bundled=false automatic_download=false guide={'docs/LESSON-CPU.md' if profile == 'lesson' else 'none'} vector_delta={release.get('vector_size_delta_vs_mcp_bytes')}B")
+PYEOF
+)
+if [ "$LESSON_PROFILE_DETAIL" != "PARSE_ERROR" ]; then
+    record lesson_profile_declaration PASS "$LESSON_PROFILE_DETAIL"
+else
+    record_fail lesson_profile_declaration "VERSION.json lesson profile declaration missing/overstated: $(tail -n 1 "$WORK/lesson-profile.err" 2>/dev/null)"
+fi
+
+# --- lesson CPU encode + legibility (SAI-213) ---------------------
+# Only the lesson archive carries a rasterizer, so the runtime
+# legs run there; other profiles record NOT_RUN here (their
+# portable plan/cues and device_unavailable refusal are library
+# evidence). The clean env holds only the extracted bundle, an
+# operator-supplied local OFL font staged into the sim workdir,
+# the brief inputs below and the PATH media tools. Legibility
+# (code_font_px at the declared 1280x720 canvas, planning only)
+# is recorded apart from the 640x360 encode/decode counters.
+if [ "$RELEASE_PROFILE" != "lesson" ]; then
+    record lesson_cpu_encode NOT_RUN "profile=$RELEASE_PROFILE has no vector-render build; lesson encode remains device_unavailable by design"
+    record lesson_legibility NOT_RUN "profile=$RELEASE_PROFILE has no vector-render build; no font-file planning leg measured"
+elif [ "$HAS_FFMPEG" != "1" ]; then
+    record lesson_cpu_encode NOT_RUN "ffmpeg/ffprobe absent from the sim PATH; selected media tools unavailable, nothing faked"
+    record lesson_legibility NOT_RUN "ffmpeg/ffprobe absent from the sim PATH"
+else
+    LESSON_DIR="$WORK/lesson"
+    mkdir -p "$LESSON_DIR/nobin"
+    cp "$REPO/fixtures/fonts/LiberationSans-Regular.ttf" "$LESSON_DIR/font.ttf"
+    printf 'broken font bytes, not an sfnt face\n' >"$LESSON_DIR/broken.ttf"
+    cat >"$LESSON_DIR/brief640.json" <<'JEOF'
+{"client_label":"client","service_label":"Service · web-svc","pods":[{"label":"pod-1","eligible":true},{"label":"pod-2","eligible":true},{"label":"pod-3","eligible":true}],"chosen_pod":1,"code_lines":["apiVersion: v1","kind: Service","metadata:","  name: web-svc","spec:","  selector:","    app: web","  ports:"],"highlight_line":6,"width_px":640,"height_px":360}
+JEOF
+    cat >"$LESSON_DIR/brief1280.json" <<'JEOF'
+{"client_label":"client","service_label":"Service · web-svc","pods":[{"label":"pod-1","eligible":true},{"label":"pod-2","eligible":true},{"label":"pod-3","eligible":true}],"chosen_pod":1,"code_lines":["apiVersion: v1","kind: Service","metadata:","  name: web-svc","spec:","  selector:","    app: web","  ports:"],"highlight_line":6,"width_px":1280,"height_px":720}
+JEOF
+    sim "$LESSON_DIR" lesson plan brief1280.json --font=font.ttf >"$LESSON_DIR/plan1280.json" 2>"$LESSON_DIR/plan.err"
+    rc_plan=$?
+    LEGIBILITY_DETAIL=$(python3 - "$LESSON_DIR/plan1280.json" "$rc_plan" <<'PYEOF' 2>/dev/null || echo PARSE_ERROR
+import json, sys
+plan = json.load(open(sys.argv[1]))
+assert sys.argv[2] == "0", sys.argv[2]
+assert plan["canvas"] == [1280, 720], plan["canvas"]
+px = plan["code_font_px"]
+assert px >= 11.0, px
+print(f"canvas=1280x720 code_font_px={px} floor=11.0 frames={plan['frames']} encodes={plan['counters']}")
+PYEOF
+)
+    if [ "$LEGIBILITY_DETAIL" != "PARSE_ERROR" ]; then
+        record lesson_legibility PASS "planning legibility at declared size (separate from frame decode): $LEGIBILITY_DETAIL"
+    else
+        record_fail lesson_legibility "lesson plan at 1280x720 did not report a code font at/above the 11px floor (exit=$rc_plan): $(tail -n 1 "$LESSON_DIR/plan.err" 2>/dev/null)"
+    fi
+    LESSON_T0=$(date +%s)
+    sim "$LESSON_DIR" lesson encode brief640.json lesson.mp4 --font=font.ttf --store=store --expires=2027-06-22 --date=2026-12-22 >"$LESSON_DIR/encode.json" 2>"$LESSON_DIR/encode.err"
+    rc_enc=$?
+    LESSON_DUR=$(( $(date +%s) - LESSON_T0 ))
+    sim "$LESSON_DIR" lesson verify brief640.json lesson.mp4 >"$LESSON_DIR/verify.json" 2>"$LESSON_DIR/verify.err"
+    rc_ver=$?
+    PROBE_COUNT=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$LESSON_DIR/lesson.mp4" 2>/dev/null || echo unavailable)
+    sim "$LESSON_DIR" lesson encode brief640.json broken-dest.mp4 --font=broken.ttf --store=store-broken --expires=2027-06-22 --date=2026-12-22 >"$LESSON_DIR/broken.out" 2>"$LESSON_DIR/broken.err"
+    rc_broken=$?
+    (cd "$LESSON_DIR" && env -i PATH="$LESSON_DIR/nobin" HOME="$SIM_HOME" LANG=C.UTF-8 TMPDIR="$TMPDIR" "$BIN" lesson encode brief640.json noenc-dest.mp4 --font=font.ttf --store=store-noenc --expires=2027-06-22 --date=2026-12-22 >"$LESSON_DIR/noenc.out" 2>"$LESSON_DIR/noenc.err")
+    rc_noenc=$?
+    LESSON_CPU_DETAIL=$(python3 - "$LESSON_DIR/encode.json" "$LESSON_DIR/verify.json" "$rc_enc" "$rc_ver" "$LESSON_DUR" "$PROBE_COUNT" "$rc_broken" "$rc_noenc" <<'PYEOF' 2>"$WORK/lesson-cpu.err" || echo PARSE_ERROR
+import json, pathlib, sys
+enc = json.load(open(sys.argv[1]))
+ver = json.load(open(sys.argv[2]))
+assert sys.argv[3] == "0", (sys.argv[3], enc)
+assert sys.argv[4] == "0", (sys.argv[4], ver)
+assert enc["frames_rasterized"] == 1440 and enc["frames_encoded"] == 1440, enc
+assert ver["passed"] is True, ver
+assert ver["frames_decoded"] == 1440, ver["frames_decoded"]
+probe = sys.argv[6].strip()
+assert probe in ("1440", "unavailable"), probe
+print(f"encoded+verified frames=1440 ffprobe_count={probe} duration_s={sys.argv[5]}")
+PYEOF
+)
+    BROKEN_OK=0
+    { [ "$rc_broken" != "0" ] && [ ! -f "$LESSON_DIR/broken-dest.mp4" ] && grep -q "missing_font" "$LESSON_DIR/broken.err" "$LESSON_DIR/broken.out" 2>/dev/null; } && BROKEN_OK=1
+    NOENC_OK=0
+    { [ "$rc_noenc" != "0" ] && [ ! -f "$LESSON_DIR/noenc-dest.mp4" ] && grep -q "encoder_unavailable" "$LESSON_DIR/noenc.err" "$LESSON_DIR/noenc.out" 2>/dev/null; } && NOENC_OK=1
+    if [ "$LESSON_CPU_DETAIL" != "PARSE_ERROR" ] && [ "$BROKEN_OK" = "1" ] && [ "$NOENC_OK" = "1" ]; then
+        record lesson_cpu_encode PASS "$LESSON_CPU_DETAIL broken_font=missing_font/no_artifact missing_encoder=encoder_unavailable/no_artifact font=local OFL staged, media=PATH ffmpeg/ffprobe"
+    else
+        record_fail lesson_cpu_encode "clean-env lesson leg failed: detail=$LESSON_CPU_DETAIL rc_enc=$rc_enc rc_ver=$rc_ver rc_broken=$rc_broken broken_ok=$BROKEN_OK rc_noenc=$rc_noenc noenc_ok=$NOENC_OK err=$(tail -n 1 "$WORK/lesson-cpu.err" "$LESSON_DIR/encode.err" "$LESSON_DIR/broken.err" "$LESSON_DIR/noenc.err" 2>/dev/null | head -n 4)"
+    fi
 fi
 
 # --- Director View (lab) over a packaged academy scene ------------

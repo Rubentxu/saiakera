@@ -79,6 +79,15 @@
 //! ever executed. Without the `vector-render` feature the pure
 //! plan, cues, bounds and correction still work and the render
 //! entry points refuse with `device_unavailable`.
+//!
+//! **Encode readiness (SAI-213).** [`encode_preflight`] states
+//! the ordered build → font → encoder contract an encode
+//! enforces before its first frame, and shared discovery
+//! ([`crate::discovery::lesson_encode_doctor_value`]) reports
+//! the same order with an exact local recovery command per
+//! missing component. The font is always an operator-supplied
+//! local file (the OFL-licensed fixture font is the approved
+//! example): Saiakera never downloads fonts.
 use crate::film::{ActorId, Film, FilmId, FrameRate, Shot, ShotId};
 use crate::narration::{CueDecl, CueManifest, ResolvedCue};
 use crate::vector::{
@@ -2126,6 +2135,78 @@ fn device_error() -> LessonError {
         DEVICE_UNAVAILABLE,
         "the headless vector rasterizer is not compiled in (feature vector-render off); planning, cues and bounds still work",
     )
+}
+
+/// The compiled feature that rasterizes the lesson (SAI-213):
+/// the name discovery publishes and the lesson CPU bundle
+/// ships, so the build a consumer installs and the build
+/// discovery reports are one fact.
+pub const VECTOR_RENDER_FEATURE: &str = "vector-render";
+/// A font file is present but its bytes do not parse as a
+/// usable TrueType/OpenType face (SAI-213). Kept apart from
+/// [`crate::vector::MISSING_FONT`]: absent bytes and broken
+/// bytes are different operator actions.
+pub const FONT_UNUSABLE: &str = "font_unusable";
+
+/// Classifies a caller's font set for the encode doctor
+/// (SAI-213): `Missing` when no face backs [`FONT_ID`],
+/// `Unusable` when bytes are registered but do not parse or
+/// measure (a broken or truncated font file), `Usable` only
+/// after a real parse plus metrics and one glyph probe.
+#[cfg(feature = "vector-render")]
+pub fn font_state(
+    fonts: &crate::vector::render::FontSet,
+) -> crate::discovery::LessonFontState {
+    use crate::discovery::LessonFontState;
+    if fonts.get(FONT_ID).is_none() {
+        return LessonFontState::Missing;
+    }
+    let usable = fonts.font_ref(FONT_ID).is_some()
+        && fonts.font_metrics(FONT_ID, 16.0).is_some()
+        && fonts.glyph(FONT_ID, 'x', 16.0).is_some();
+    if usable {
+        LessonFontState::Usable
+    } else {
+        LessonFontState::Unusable
+    }
+}
+
+/// Ordered encode preflight (SAI-213): compiled build support
+/// first (`device_unavailable`, the preserved refusal), then
+/// the font (`missing_font` when absent, [`FONT_UNUSABLE`]
+/// when broken), then the exact encoder
+/// (`encoder_unavailable`). Pure over the caller's probe
+/// results: it renders nothing, encodes nothing and probes
+/// nothing itself, so the same order discovery reports is
+/// the order an encode enforces before its first frame.
+pub fn encode_preflight(
+    font: crate::discovery::LessonFontState,
+    encoder_listed: bool,
+) -> Result<(), LessonError> {
+    use crate::discovery::LessonFontState;
+    require_device()?;
+    match font {
+        LessonFontState::Usable => {}
+        LessonFontState::Missing => {
+            return Err(LessonError::plain(
+                crate::vector::MISSING_FONT,
+                "no local font file backs the lesson encode; supply an approved TrueType/OpenType font explicitly (e.g. --font=PATH to a local LiberationSans-Regular.ttf, SIL OFL 1.1); Saiakera never downloads fonts; planning and cue export still work",
+            ));
+        }
+        LessonFontState::Unusable => {
+            return Err(LessonError::plain(
+                FONT_UNUSABLE,
+                "the supplied font file is present but broken or unusable (not a parseable TrueType/OpenType face); replace it with a valid local font file and retry; Saiakera never repairs or downloads font bytes",
+            ));
+        }
+    }
+    if !encoder_listed {
+        return Err(LessonError::plain(
+            crate::headless_encode::ENCODER_UNAVAILABLE,
+            "the selected ffmpeg does not list the exact libx264 encoder the lesson profile requires; install ffmpeg with libx264 on PATH and retry; no frame was rasterized",
+        ));
+    }
+    Ok(())
 }
 
 /// The encode profile of one brief: its canvas at 24 fps over

@@ -839,6 +839,63 @@ pub fn mcp_tool_names() -> Vec<&'static str> {
 /// Whether this build serves the MCP surface.
 pub const MCP_FEATURE_ENABLED: bool = cfg!(feature = "mcp");
 
+/// Whether this build compiled the headless vector rasterizer
+/// (SAI-213): the `vector-render` feature gate, read from the
+/// actual compilation. A binary built without it still plans
+/// lessons and exports cues, but every lesson encode refuses
+/// with the shared `device_unavailable` code; this constant is
+/// how shared discovery says so before any font or encoder is
+/// probed.
+pub const VECTOR_RENDER_FEATURE_ENABLED: bool = cfg!(feature = "vector-render");
+
+/// Operation key of the lesson encode readiness assessment
+/// (SAI-213): the `doctor --for lesson.encode` question —
+/// can this installed build rasterize and encode the lesson?
+pub const LESSON_ENCODE_OPERATION: &str = "lesson.encode";
+
+/// Schema of the lesson encode doctor assessment (SAI-213).
+pub const LESSON_DOCTOR_SCHEMA: &str = "saiakera.lesson-doctor.v1";
+/// Doctor check code: the compiled `vector-render` build support.
+pub const LESSON_BUILD_CHECK: &str = "lesson_build_support";
+/// Doctor check code: the local font the encode rasterizes with.
+pub const LESSON_FONT_CHECK: &str = "lesson_font";
+/// Doctor check code: the exact libx264 encoder the encode needs.
+pub const LESSON_ENCODER_CHECK: &str = "lesson_encoder";
+/// Doctor reason: no font file was supplied or found (SAI-213).
+/// The value is the shared vector `missing_font` code the
+/// encode itself refuses with, so doctor and encode agree.
+pub const LESSON_FONT_MISSING: &str = "missing_font";
+/// Doctor reason: a font file is present but its bytes do not
+/// parse as a usable TrueType/OpenType face (SAI-213).
+pub const LESSON_FONT_UNUSABLE: &str = "font_unusable";
+
+/// What the caller learned about the lesson font (SAI-213):
+/// `Missing` when no file backs the declared font id,
+/// `Unusable` when bytes are present but do not parse or carry
+/// no usable glyphs, `Usable` only after a real parse. The
+/// doctor assessment keeps the three apart so an absent font
+/// stays its own actionable failure instead of being folded
+/// into the build or encoder verdicts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LessonFontState {
+    /// A local font parsed and measured successfully.
+    Usable,
+    /// No font file is present for the encode.
+    Missing,
+    /// A font file is present but broken or unusable.
+    Unusable,
+}
+
+impl LessonFontState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Usable => "usable",
+            Self::Missing => "missing",
+            Self::Unusable => "unusable",
+        }
+    }
+}
+
 /// Stable `version --json` report (`saiakera.version.v1`).
 pub fn version_value() -> Value {
     json!({
@@ -1001,6 +1058,14 @@ pub fn limits_value() -> Value {
         ("result_too_large_code", json!(RESULT_TOO_LARGE)),
         ("foreign_reference_code", json!(FOREIGN_REFERENCE)),
         ("no_retained_result_code", json!(NO_RETAINED_RESULT)),
+        // SAI-213: whether this compilation can rasterize a
+        // lesson at all, and the doctor operation key that
+        // asks the ordered build/font/encoder question.
+        (
+            "vector_render_feature_enabled",
+            json!(VECTOR_RENDER_FEATURE_ENABLED),
+        ),
+        ("lesson_encode_operation", json!(LESSON_ENCODE_OPERATION)),
     ] {
         obj.insert(key.to_string(), v);
     }
@@ -1563,7 +1628,168 @@ pub fn enabled_features() -> Vec<String> {
     if cfg!(feature = "rapier-backend") {
         features.push("rapier-backend".to_string());
     }
+    // SAI-213: the vector rasterizer is part of the same
+    // compiled-feature surface, so a lesson-capable build is
+    // visible in discovery exactly as mcp/rapier builds are.
+    if cfg!(feature = "vector-render") {
+        features.push("vector-render".to_string());
+    }
     features
+}
+
+/// Lesson encode readiness assessment (SAI-213): the ordered
+/// build → font → encoder verdict behind
+/// `doctor --for lesson.encode`.
+///
+/// The order is the contract. Build support is read from the
+/// actual compilation (`vector_render_compiled`; production
+/// callers pass [`VECTOR_RENDER_FEATURE_ENABLED`]) and is
+/// identified *before* the font or the encoder is checked: when
+/// it fails, both later checks report `not_checked` — never a
+/// pass, never a guessed failure — with the shared
+/// `device_unavailable` reason the lesson encode itself
+/// refuses with. Only a rasterizer-capable build reaches the
+/// font leg, where an absent font (`font_missing`) and broken
+/// font bytes (`font_unusable`) stay separate actionable
+/// failures, and only a usable font reaches the encoder leg
+/// (the exact `libx264` name in the selected ffmpeg).
+///
+/// Every failed check carries the exact local recovery command
+/// for its own component; `next_action` repeats the first
+/// failure's remedy so a consumer executes one command, fixes
+/// one component, and re-asks. The portable plan and cue
+/// export need none of the three legs and stay available in
+/// every build (`portable`), which the assessment states
+/// instead of implying the whole lesson surface is down.
+/// Pure: probes nothing, writes nothing, needs no feature.
+pub fn lesson_encode_doctor_value(
+    vector_render_compiled: bool,
+    font: LessonFontState,
+    encoder_listed: bool,
+) -> Value {
+    let build_remedy = format!(
+        "install the lesson CPU bundle (tar -xzf saiakera-{VERSION}-x86_64-unknown-linux-gnu-lesson.tar.gz) or rebuild it with: cargo build --release --locked --features mcp,vector-render"
+    );
+    let font_remedy = "supply a local TrueType/OpenType font file and pass it explicitly, e.g. install -m 0644 /path/to/LiberationSans-Regular.ttf ./LiberationSans-Regular.ttf (SIL OFL 1.1; Saiakera never downloads fonts) and retry with --font=./LiberationSans-Regular.ttf";
+    let font_unusable_remedy = "replace the font file with a valid TrueType/OpenType font (confirm with: file <font> reports TrueType/OpenType data), then retry; Saiakera never repairs or downloads font bytes";
+    let encoder_remedy = "install ffmpeg providing the exact libx264 encoder on PATH (e.g. dnf install ffmpeg or apt-get install ffmpeg), then confirm with: ffmpeg -hide_banner -encoders | grep libx264";
+    let mut checks: Vec<Value> = Vec::with_capacity(3);
+    let mut first_failure: Option<&'static str> = None;
+    let mut next_action: Option<String> = None;
+    // Leg 1: compiled build support, always assessed first.
+    if vector_render_compiled {
+        checks.push(json!({
+            "code": LESSON_BUILD_CHECK,
+            "status": "pass",
+            "required": true,
+            "reason": Value::Null,
+            "message": "this build compiled the vector-render rasterizer (vello_cpu CPU backend)",
+            "remedy": Value::Null,
+        }));
+    } else {
+        checks.push(json!({
+            "code": LESSON_BUILD_CHECK,
+            "status": "fail",
+            "required": true,
+            "reason": crate::vector::DEVICE_UNAVAILABLE,
+            "message": "this build did not compile the vector-render rasterizer; lesson planning and cue export still work, lesson encode refuses with device_unavailable",
+            "remedy": build_remedy,
+        }));
+        first_failure = Some(LESSON_BUILD_CHECK);
+        next_action = Some(build_remedy.clone());
+    }
+    // Leg 2: the local font, reached only on a capable build.
+    if first_failure.is_some() {
+        checks.push(json!({
+            "code": LESSON_FONT_CHECK,
+            "status": "not_checked",
+            "required": true,
+            "reason": Value::Null,
+            "message": "not checked: build support failed first",
+            "state": font.as_str(),
+            "remedy": Value::Null,
+        }));
+    } else {
+        match font {
+            LessonFontState::Usable => checks.push(json!({
+                "code": LESSON_FONT_CHECK,
+                "status": "pass",
+                "required": true,
+                "reason": Value::Null,
+                "message": "the supplied local font parsed and measured usable",
+                "state": "usable",
+                "remedy": Value::Null,
+            })),
+            LessonFontState::Missing => {
+                checks.push(json!({
+                    "code": LESSON_FONT_CHECK,
+                    "status": "fail",
+                    "required": true,
+                    "reason": LESSON_FONT_MISSING,
+                    "message": "no local font file backs the lesson encode; the font is operator-supplied and never downloaded",
+                    "state": "missing",
+                    "remedy": font_remedy,
+                }));
+                first_failure = Some(LESSON_FONT_CHECK);
+                next_action = Some(font_remedy.to_string());
+            }
+            LessonFontState::Unusable => {
+                checks.push(json!({
+                    "code": LESSON_FONT_CHECK,
+                    "status": "fail",
+                    "required": true,
+                    "reason": LESSON_FONT_UNUSABLE,
+                    "message": "a font file is present but its bytes do not parse as a usable TrueType/OpenType face",
+                    "state": "unusable",
+                    "remedy": font_unusable_remedy,
+                }));
+                first_failure = Some(LESSON_FONT_CHECK);
+                next_action = Some(font_unusable_remedy.to_string());
+            }
+        }
+    }
+    // Leg 3: the exact encoder, reached only past build + font.
+    if first_failure.is_some() {
+        checks.push(json!({
+            "code": LESSON_ENCODER_CHECK,
+            "status": "not_checked",
+            "required": true,
+            "reason": Value::Null,
+            "message": "not checked: an earlier leg failed first",
+            "remedy": Value::Null,
+        }));
+    } else if encoder_listed {
+        checks.push(json!({
+            "code": LESSON_ENCODER_CHECK,
+            "status": "pass",
+            "required": true,
+            "reason": Value::Null,
+            "message": "the selected ffmpeg lists the exact libx264 encoder",
+            "remedy": Value::Null,
+        }));
+    } else {
+        checks.push(json!({
+            "code": LESSON_ENCODER_CHECK,
+            "status": "fail",
+            "required": true,
+            "reason": crate::headless_encode::ENCODER_UNAVAILABLE,
+            "message": "the selected ffmpeg does not list the exact libx264 encoder the lesson profile requires",
+            "remedy": encoder_remedy,
+        }));
+        first_failure = Some(LESSON_ENCODER_CHECK);
+        next_action = Some(encoder_remedy.to_string());
+    }
+    json!({
+        "schema": LESSON_DOCTOR_SCHEMA,
+        "operation": LESSON_ENCODE_OPERATION,
+        "vector_render_compiled": vector_render_compiled,
+        "overall": if first_failure.is_none() { "ready" } else { "blocked" },
+        "ready": first_failure.is_none(),
+        "checks": checks,
+        "first_failure": first_failure,
+        "next_action": next_action,
+        "portable": { "plan": true, "cues": true },
+    })
 }
 
 /// One named input of a discoverable operation (SAI-144).
@@ -7266,5 +7492,103 @@ mod tests {
         let unknown = operation_capability_value("no-such-operation", None, &grant, &[], CAP_NOW);
         assert_eq!(cap_state(&unknown), "unknown");
         assert_eq!(unknown["next_action"], json!("describe no-such-operation"));
+    }
+
+    #[test]
+    fn lesson_doctor_reports_build_before_font_and_encoder() {
+        // SAI-213 AC1 (FIRST CHECK): build support is
+        // identified before the font and encoder are checked.
+        // A baseline build with no usable font and no encoder
+        // still names the build first, and the later legs are
+        // not_checked — never passes, never guessed failures.
+        let value =
+            lesson_encode_doctor_value(false, LessonFontState::Missing, false);
+        assert_eq!(value["operation"], LESSON_ENCODE_OPERATION);
+        assert_eq!(value["overall"], "blocked");
+        assert_eq!(value["ready"], json!(false));
+        assert_eq!(value["first_failure"], LESSON_BUILD_CHECK);
+        let checks = value["checks"].as_array().expect("checks");
+        assert_eq!(checks.len(), 3);
+        assert_eq!(checks[0]["code"], LESSON_BUILD_CHECK);
+        assert_eq!(checks[0]["status"], "fail");
+        assert_eq!(checks[0]["reason"], crate::vector::DEVICE_UNAVAILABLE);
+        assert!(checks[0]["remedy"].as_str().is_some_and(|r| r.contains("vector-render")));
+        assert_eq!(checks[1]["code"], LESSON_FONT_CHECK);
+        assert_eq!(checks[1]["status"], "not_checked");
+        assert_eq!(checks[2]["code"], LESSON_ENCODER_CHECK);
+        assert_eq!(checks[2]["status"], "not_checked");
+        // Portable plan/cues survive a build without the feature.
+        assert_eq!(value["portable"]["plan"], json!(true));
+        assert_eq!(value["portable"]["cues"], json!(true));
+        assert_eq!(value["next_action"], checks[0]["remedy"]);
+    }
+
+    #[test]
+    fn lesson_doctor_separates_missing_and_unusable_fonts() {
+        // SAI-213 AC1/AC4: on a capable build an absent font
+        // and broken font bytes are separate actionable
+        // failures, each with its own recovery command, and
+        // the encoder leg stays unreached behind either.
+        let missing =
+            lesson_encode_doctor_value(true, LessonFontState::Missing, true);
+        assert_eq!(missing["first_failure"], LESSON_FONT_CHECK);
+        let checks = missing["checks"].as_array().expect("checks");
+        assert_eq!(checks[0]["status"], "pass");
+        assert_eq!(checks[1]["status"], "fail");
+        assert_eq!(checks[1]["reason"], LESSON_FONT_MISSING);
+        assert!(checks[1]["remedy"].as_str().is_some_and(|r| r.contains("--font=")));
+        assert!(checks[1]["remedy"].as_str().is_some_and(|r| r.contains("never downloads")));
+        assert_eq!(checks[2]["status"], "not_checked");
+        let unusable =
+            lesson_encode_doctor_value(true, LessonFontState::Unusable, true);
+        let checks = unusable["checks"].as_array().expect("checks");
+        assert_eq!(unusable["first_failure"], LESSON_FONT_CHECK);
+        assert_eq!(checks[1]["reason"], LESSON_FONT_UNUSABLE);
+        assert!(checks[1]["remedy"].as_str().is_some_and(|r| r.contains("file <font>")));
+        assert_eq!(checks[2]["status"], "not_checked");
+    }
+
+    #[test]
+    fn lesson_doctor_names_missing_encoder_and_ready_path() {
+        // SAI-213 AC1: with build and font satisfied, a missing
+        // exact encoder is the named failure; all three legs
+        // present reads ready with no next action.
+        let no_encoder =
+            lesson_encode_doctor_value(true, LessonFontState::Usable, false);
+        assert_eq!(no_encoder["overall"], "blocked");
+        assert_eq!(no_encoder["first_failure"], LESSON_ENCODER_CHECK);
+        let checks = no_encoder["checks"].as_array().expect("checks");
+        assert_eq!(checks[2]["reason"], crate::headless_encode::ENCODER_UNAVAILABLE);
+        assert!(checks[2]["remedy"].as_str().is_some_and(|r| r.contains("libx264")));
+        let ready =
+            lesson_encode_doctor_value(true, LessonFontState::Usable, true);
+        assert_eq!(ready["overall"], "ready");
+        assert_eq!(ready["ready"], json!(true));
+        assert_eq!(ready["first_failure"], Value::Null);
+        assert_eq!(ready["next_action"], Value::Null);
+        for check in ready["checks"].as_array().expect("checks") {
+            assert_eq!(check["status"], "pass", "{check}");
+        }
+    }
+
+    #[test]
+    fn vector_render_compilation_is_exposed_in_shared_discovery() {
+        // SAI-213 AC1: the feature is read from the actual
+        // compilation in every shared surface — the constant,
+        // the enabled-feature list and the limits vocabulary
+        // agree by construction in either build flavour.
+        assert_eq!(
+            enabled_features().iter().any(|f| f == "vector-render"),
+            VECTOR_RENDER_FEATURE_ENABLED
+        );
+        let limits = limits_value();
+        assert_eq!(
+            limits["vector_render_feature_enabled"],
+            json!(VECTOR_RENDER_FEATURE_ENABLED)
+        );
+        assert_eq!(limits["lesson_encode_operation"], LESSON_ENCODE_OPERATION);
+        if VECTOR_RENDER_FEATURE_ENABLED {
+            assert!(DiscoveryGrant::cli().features.iter().any(|f| f == "vector-render"));
+        }
     }
 }

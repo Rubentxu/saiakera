@@ -7,7 +7,7 @@
 #
 # Usage:
 #   ./scripts/package-release.sh [--target TRIPLE] [--out DIR] \
-#       [--profile baseline|physics]
+#       [--profile baseline|physics|lesson]
 #
 # Baseline profile (default): builds the locked release binary
 # twice (default features and --features mcp) to measure the MCP
@@ -25,6 +25,18 @@
 # stacks on parry3d 0.31.1 internally, and the crate's
 # parry-backend wrapper is a cross-check the packaged CLI never
 # calls (see the `physics_profile` block in VERSION.json).
+# Lesson profile (--profile lesson, SAI-213): builds
+# --features mcp,vector-render and packages THAT binary as
+# saiakera-<version>-<target>-lesson.tar.gz — the native CPU
+# bundle whose vello_cpu rasterizer makes `lesson encode`
+# reproducible without GPU setup. The font is an
+# operator-supplied local file passed with --font=PATH at
+# encode time: never bundled, never downloaded (see the
+# `lesson_profile` block in VERSION.json and
+# docs/LESSON-CPU.md, shipped only in this archive). The
+# baseline and physics archives stay usable without it:
+# portable lesson planning/cues work in every build and
+# encode refuses with device_unavailable.
 #
 # Archive allowlist (exact, nothing else is added):
 #   bin/saiakera
@@ -141,8 +153,9 @@ done
 case "$PROFILE" in
     baseline) FEATURES_SHIPPED="mcp" ;;
     physics) FEATURES_SHIPPED="mcp,rapier-backend" ;;
+    lesson) FEATURES_SHIPPED="mcp,vector-render" ;;
     *)
-        echo "unknown profile: $PROFILE (want baseline|physics)" >&2
+        echo "unknown profile: $PROFILE (want baseline|physics|lesson)" >&2
         exit 2
         ;;
 esac
@@ -212,6 +225,10 @@ if [ "$PROFILE" = physics ]; then
     echo "== build with --features mcp,rapier-backend (the shipped physics binary)"
     cargo build --release --locked --features mcp,rapier-backend "${CARGO_TARGET_FLAGS[@]}"
     SIZE_SHIPPED=$(stat -c %s "$CARGO_TARGET_DIR/$BIN_REL")
+elif [ "$PROFILE" = lesson ]; then
+    echo "== build with --features mcp,vector-render (the shipped lesson CPU binary)"
+    cargo build --release --locked --features mcp,vector-render "${CARGO_TARGET_FLAGS[@]}"
+    SIZE_SHIPPED=$(stat -c %s "$CARGO_TARGET_DIR/$BIN_REL")
 else
     echo "== shipped binary is the mcp build (baseline profile)"
     SIZE_SHIPPED=$SIZE_MCP
@@ -227,7 +244,7 @@ if command -v strip >/dev/null 2>&1; then
     strip "$WORK/saiakera-stripped" 2>/dev/null || true
     SIZE_STRIPPED=$(stat -c %s "$WORK/saiakera-stripped")
 fi
-echo "sizes: default=$SIZE_DEFAULT mcp=$SIZE_MCP shipped=$SIZE_SHIPPED rapier_delta_vs_mcp=$((SIZE_SHIPPED - SIZE_MCP)) shipped_stripped_copy=$SIZE_STRIPPED"
+echo "sizes: default=$SIZE_DEFAULT mcp=$SIZE_MCP shipped=$SIZE_SHIPPED profile_delta_vs_mcp=$((SIZE_SHIPPED - SIZE_MCP)) shipped_stripped_copy=$SIZE_STRIPPED"
 
 # Linkage measured from the candidate bytes (SAI-084): a musl
 # candidate must be static (no libc to match on the consumer
@@ -268,6 +285,9 @@ ROOT_NAME="saiakera-$PKG_VERSION-$TARGET"
 if [ "$PROFILE" = physics ]; then
     ROOT_NAME="$ROOT_NAME-physics"
 fi
+if [ "$PROFILE" = lesson ]; then
+    ROOT_NAME="$ROOT_NAME-lesson"
+fi
 STAGE="$WORK/stage/$ROOT_NAME"
 mkdir -p "$STAGE/bin" "$STAGE/share/saiakera/examples" "$STAGE/docs"
 install -m 0755 "$CANDIDATE" "$STAGE/bin/saiakera"
@@ -281,6 +301,13 @@ python3 -c 'import json, sys; json.load(open(sys.argv[1]))' \
 }
 cp docs/MANUAL.es.md docs/QUICKSTART.md "$STAGE/docs/"
 cp LICENSE-MIT LICENSE-APACHE "$STAGE/"
+# SAI-213: the lesson CPU installation/recovery guide ships
+# only in the lesson archive; baseline/physics layouts are
+# byte-identical to their existing allowlists.
+if [ "$PROFILE" = lesson ]; then
+    [ -f docs/LESSON-CPU.md ] || { echo "missing packaging input: docs/LESSON-CPU.md" >&2; exit 1; }
+    cp docs/LESSON-CPU.md "$STAGE/docs/"
+fi
 
 # Cinematic academy (SAI-068): packaged from the candidate binary's
 # own `cinematic --academy` export, so the shipped copy is provably
@@ -378,8 +405,8 @@ size_default, size_mcp, size_stripped = (int(sys.argv[i]) for i in (6, 7, 8))
 size_shipped = int(sys.argv[13])
 profile = sys.argv[14]
 features = sys.argv[15].split(",")
-assert profile in ("baseline", "physics"), profile
-assert features == (["mcp"] if profile == "baseline" else ["mcp", "rapier-backend"]), features
+assert profile in ("baseline", "physics", "lesson"), profile
+assert features == {"baseline": ["mcp"], "physics": ["mcp", "rapier-backend"], "lesson": ["mcp", "vector-render"]}[profile], features
 
 
 def relative_files(root: pathlib.Path):
@@ -398,14 +425,15 @@ payload = {
     "build_revision": revision,
     "target": target,
     "profile": profile,
-    "optional_profile": profile == "physics",
+    "optional_profile": profile in ("physics", "lesson"),
     "features": features,
     "binary": "bin/saiakera",
     "binary_size_bytes": size_shipped,
     "size_without_mcp_bytes": size_default,
     "size_mcp_only_bytes": size_mcp,
     "mcp_size_delta_bytes": size_mcp - size_default,
-    "rapier_size_delta_vs_mcp_bytes": size_shipped - size_mcp,
+    "rapier_size_delta_vs_mcp_bytes": (size_shipped - size_mcp) if profile == "physics" else 0,
+    "vector_size_delta_vs_mcp_bytes": (size_shipped - size_mcp) if profile == "lesson" else 0,
     "stripped_by_packaging": False,
     "strip_measured_saving_bytes": size_shipped - size_stripped,
     "cinematic_academy": "share/saiakera/academy",
@@ -458,6 +486,28 @@ payload = {
             "cross_platform_bit_identity": "never claimed; re-resolving elsewhere is compared within the recorded tolerances, reading stored samples is exact",
         },
     },
+    # Optional lesson CPU profile (SAI-213): declared in every
+    # archive so no profile can be mistaken for the CPU lesson
+    # build. The verifier fails on any drift from these values.
+    "lesson_profile": {
+        "included": profile == "lesson",
+        "optional": profile == "lesson",
+        "required_by_baseline": False,
+        "shipped_features": features,
+        "backend": "vello_cpu 0.2 headless CPU rasterizer via the crate vector-render feature (kurbo/peniko/skrifa companions; no GPU, no window, no FFI)",
+        "guide": "docs/LESSON-CPU.md" if profile == "lesson" else None,
+        "font": {
+            "bundled": False,
+            "input": "one operator-supplied local TrueType/OpenType font file, bound at encode time with --font=PATH as the lesson-sans face",
+            "approved_example": "LiberationSans-Regular.ttf (SIL Open Font License 1.1; fixtures/fonts/OFL.txt in a checkout)",
+            "license": "the font license stays with the font file: redistributing the font requires shipping the OFL text with it; Saiakera code licensing is unchanged",
+            "provisioning": "the operator copies an already-licensed local font file into place (see docs/LESSON-CPU.md section 2); Saiakera never downloads fonts automatically and refuses a missing font with missing_font before encoding",
+            "automatic_download": False,
+        },
+        "without_feature_behavior": "without vector-render the library/CLI lesson seams keep the portable plan, bounds, correction and cue export working in every build; lesson encode and font-file planning refuse with device_unavailable. The baseline and physics archives therefore need no lesson archive to run any command except lesson encode",
+        "cli_reachability": "the packaged lesson binary reaches its rasterizer through lesson encode (explicit local job: 1,440 rasterized frames into the discovered external ffmpeg libx264, no artifact on encoder_unavailable) and lesson verify (bounded streaming decode); capabilities/limits publish vector_render_feature_enabled from the actual compilation and the discovery doctor assessment orders build, font, then encoder",
+        "recovery_commands": "docs/LESSON-CPU.md section 5 names the exact local install command for each missing component (bundle/build, font file, ffmpeg/libx264, ffprobe)",
+    },
 }
 open(path, "w").write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
 PYEOF
@@ -477,14 +527,16 @@ tar --sort=name --numeric-owner --owner=0 --group=0 --mtime="@$MTIME" \
     -cf - -C "$WORK/stage" "$ROOT_NAME" | gzip -n >"$ARCHIVE.tmp"
 mv "$ARCHIVE.tmp" "$ARCHIVE"
 # External SHA256SUMS covers whichever of this version/target's
-# two profile archives are present in --out (SAI-095: packaging
+# profile archives are present in --out (SAI-095: packaging
 # baseline then physics into one directory yields both hashes;
+# SAI-213 adds the lesson archive the same way;
 # stale archives of other versions are never swept in).
 (
     cd "$OUT_ABS" || exit 1
     : >SHA256SUMS
     for candidate in "saiakera-$PKG_VERSION-$TARGET.tar.gz" \
-        "saiakera-$PKG_VERSION-$TARGET-physics.tar.gz"; do
+        "saiakera-$PKG_VERSION-$TARGET-physics.tar.gz" \
+        "saiakera-$PKG_VERSION-$TARGET-lesson.tar.gz"; do
         if [ -f "$candidate" ]; then
             sha256sum "$candidate" >>SHA256SUMS
         fi

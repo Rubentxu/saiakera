@@ -85,6 +85,11 @@ export interface Limits {
   recipe_text_fallback_max_bytes: number;
   result_too_large_code: string;
   unknown_recipe_code: string;
+  // SAI-213: whether this compilation can rasterize a lesson
+  // (vector-render feature), and the doctor operation key that
+  // asks the ordered build/font/encoder readiness question.
+  vector_render_feature_enabled: boolean;
+  lesson_encode_operation: string;
 }
 
 /** One dispatchable CLI command in the capabilities report. */
