@@ -17,6 +17,17 @@
 //! listener, named by the single egress rule of
 //! [`crate::sandbox::NetworkStance::BrokerOnly`].
 //!
+//! A grant may also bind host media work (SAI-237): the guest
+//! then composes `media_discover` → `media_prepare` →
+//! `media_submit` → `inspect` against the mediated media
+//! facade — bounded catalog discovery and digest-bound plan
+//! compilation host-side, execution through the bound
+//! [`MediaExecutor`] over the existing job contract. No
+//! broker function provisions or activates an environment,
+//! and the guest receives no endpoint, credential, workflow
+//! or artifact bytes: only compact digests and evidence
+//! references cross.
+//!
 //! Trust boundary, concretely:
 //!
 //! - Guest → host: a versioned JSON envelope
@@ -48,6 +59,15 @@ use crate::compare::{
     CompareRequest, CompareStatus, Goal, YawCandidate, DETAIL_PREFIX,
 };
 use crate::discovery::{describe_operation, DiscoveryGrant};
+use crate::jobs::JobError;
+use crate::media_comfy::{
+    ComfyCatalogOptions, ComfyCatalogSearchRequest, ComfyCatalogSearchReport,
+    ComfyCatalogSnapshot,
+};
+use crate::media_recipe::{
+    compile_recipe_plan, describe_recipe, recipe_by_id, ComfyRecipeOutcome, ComfyRecipePlan,
+    ComfyRecipeRequest, PORTRAIT_RECIPE_ID, COMFY_RECIPE_INVALID_REQUEST, COMFY_RECIPE_UNKNOWN,
+};
 use crate::finish::CaptionRect;
 use crate::modules::rehearsal::Rehearsal;
 use crate::operation::{
@@ -90,6 +110,36 @@ pub const CODEMODE_COMPARE_SCHEMA: &str = "saiakera.codemode-compare.v1";
 /// (SAI-180): label-position measurements against the protected
 /// subject of one host-held base frame.
 pub const CODEMODE_OVERLAY_SCHEMA: &str = "saiakera.codemode-overlay.v1";
+/// Schema of one compact media discovery result crossing to the
+/// guest (SAI-237): one bounded catalog page plus, when named,
+/// one recipe readiness summary. Presence axes stay separate;
+/// discovery never installs, provisions or activates anything.
+pub const CODEMODE_MEDIA_DISCOVER_SCHEMA: &str = "saiakera.codemode-media-discover.v1";
+/// Schema of one compact media prepare result (SAI-237): the
+/// digest-bound plan identity and requirements summary of a
+/// plan compiled host-side. The bound workflow itself never
+/// crosses to the guest, and preparing submits nothing.
+pub const CODEMODE_MEDIA_PREPARE_SCHEMA: &str = "saiakera.codemode-media-prepare.v1";
+/// Schema of one compact media submit result (SAI-237): the
+/// job and render evidence identity of one executed plan.
+pub const CODEMODE_MEDIA_SUBMIT_SCHEMA: &str = "saiakera.codemode-media-submit.v1";
+/// Opaque evidence-reference prefix minted for media facts
+/// (SAI-237). References carry only a plan-digest prefix and a
+/// content digest — never a workflow, a path or a credential.
+pub const MEDIA_DETAIL_PREFIX: &str = "sai-media-detail/v1:";
+/// Page cap of one guest media discovery (SAI-237): the guest
+/// bound is tighter than the catalog-wide page cap, so one
+/// dispatch can never return a whole catalog to the guest.
+pub const MAX_MEDIA_DISCOVER_PAGE: usize = 20;
+/// Character cap of one guest media prompt (SAI-237).
+pub const MAX_MEDIA_PROMPT_CHARS: usize = 1024;
+/// Character cap of one guest media idempotency key (SAI-237).
+pub const MAX_MEDIA_IDEMPOTENCY_KEY_CHARS: usize = 128;
+/// Stable code: the grant offers a media function but carries
+/// no host media binding (or the binding carries no executor),
+/// so the host cannot judge or run media work for this session.
+/// Nothing is submitted and nothing is installed.
+pub const MEDIA_NOT_CONFIGURED: &str = "media_not_configured";
 /// Opaque evidence-reference prefix minted for overlay facts.
 /// References carry only the position id and a content digest —
 /// never pixels, paths or host geometry beyond the declared
@@ -147,7 +197,69 @@ pub const KNOWN_FUNCTIONS: &[&str] = &[
     "submit",
     "review",
     "overlay",
+    "media_discover",
+    "media_prepare",
+    "media_submit",
 ];
+
+/// Host-side media executor for one Code Mode session
+/// (SAI-237): runs one already-compiled, digest-bound recipe
+/// plan through the existing job contract
+/// ([`crate::media_recipe::execute_recipe_plan`]) under the
+/// caller's idempotency key and run-time authorizations, on
+/// the shared parent operation context. The closure captures
+/// the host's job store, adopted endpoint and quotas; the
+/// guest supplies none of those and receives no credential.
+pub type MediaExecutor = Arc<
+    dyn Fn(&ComfyRecipePlan, &str, &[String], &OperationContext)
+        -> Result<ComfyRecipeOutcome, JobError>
+    + Send
+    + Sync,
+>;
+
+/// Host-side media binding of one [`CodeModeGrant`] (SAI-237):
+/// the observed catalog snapshot media discovery and plan
+/// compilation are judged under (`None` keeps every readiness
+/// axis `unknown`, never invented), plus the executor media
+/// submissions run through (`None` means plans may be prepared
+/// and discovered but never submitted from the guest). The
+/// binding carries no credential and no install primitive: a
+/// Code Mode grant can neither provision nor activate an
+/// environment, whatever functions it offers.
+#[derive(Clone)]
+pub struct MediaBinding {
+    /// Observed catalog snapshot, when the host adopted one.
+    pub snapshot: Option<ComfyCatalogSnapshot>,
+    /// Host executor for compiled plans, when configured.
+    pub executor: Option<MediaExecutor>,
+}
+
+impl MediaBinding {
+    /// A binding over one observed snapshot, without an
+    /// executor: discovery and prepare work, submit refuses
+    /// with [`MEDIA_NOT_CONFIGURED`].
+    pub fn new(snapshot: ComfyCatalogSnapshot) -> Self {
+        MediaBinding {
+            snapshot: Some(snapshot),
+            executor: None,
+        }
+    }
+
+    /// A snapshot-less binding (readiness stays `unknown`)
+    /// carrying only an executor.
+    pub fn snapshot_less(executor: MediaExecutor) -> Self {
+        MediaBinding {
+            snapshot: None,
+            executor: Some(executor),
+        }
+    }
+
+    /// Attaches the executor used by `media_submit`.
+    pub fn with_executor(mut self, executor: MediaExecutor) -> Self {
+        self.executor = Some(executor);
+        self
+    }
+}
 
 /// The host-side grant one Code Mode session is minted under.
 /// The document itself never leaves the host: the guest learns
@@ -190,6 +302,14 @@ pub struct CodeModeGrant {
     /// frame. `None` leaves the binding absent (`missing_grant`
     /// for any grant that does not offer it).
     pub overlay: Option<OverlayProfile>,
+    /// Host-side media binding (SAI-237): the observed catalog
+    /// snapshot and executor behind the `media_discover`,
+    /// `media_prepare` and `media_submit` broker functions.
+    /// `None` leaves media work unconfigured — a guest naming
+    /// a granted media function then hears
+    /// [`MEDIA_NOT_CONFIGURED`], never a silent install or a
+    /// direct backend call.
+    pub media: Option<MediaBinding>,
 }
 
 /// One predeclared label position of an [`OverlayProfile`]:
@@ -476,7 +596,24 @@ impl CodeModeGrant {
             max_calls: 64,
             time_budget: Duration::from_secs(600),
             overlay: None,
+            media: None,
         }
+    }
+
+    /// Attaches a host media binding (SAI-237) and grants the
+    /// three media broker functions this session may compose
+    /// (`media_discover`, `media_prepare`, `media_submit`),
+    /// in that order, after the existing operations. Granting
+    /// them never adds an install, provisioning or activation
+    /// function: no such broker function exists.
+    pub fn with_media_binding(mut self, binding: MediaBinding) -> Self {
+        for func in ["media_discover", "media_prepare", "media_submit"] {
+            if !self.operations.iter().any(|op| op == func) {
+                self.operations.push(func.to_string());
+            }
+        }
+        self.media = Some(binding);
+        self
     }
 
     /// The document revision this grant currently binds.
@@ -621,6 +758,119 @@ struct ProposalInput {
     chosen: Option<String>,
 }
 
+/// `media_discover` arguments (SAI-237): one bounded catalog
+/// page over the host-observed snapshot, plus optionally one
+/// recipe readiness summary. Unknown fields — an `install`
+/// flag, an endpoint, a credential — reject before dispatch.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediaDiscoverArgs {
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    limit: usize,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    recipe_id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    authorized: Vec<String>,
+}
+
+/// `media_prepare` arguments (SAI-237): one typed recipe
+/// authoring request. Omitted numerics take the recipe's
+/// published defaults (seed 42, steps 20, cfg 7, 512x512);
+/// `expected_revision` names the catalog revision the
+/// authoring targets and a mismatch refuses stale.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediaPrepareArgs {
+    #[serde(default)]
+    recipe_id: Option<String>,
+    prompt: String,
+    model: String,
+    #[serde(default)]
+    negative_prompt: Option<String>,
+    #[serde(default)]
+    seed: Option<u32>,
+    #[serde(default)]
+    steps: Option<u32>,
+    #[serde(default)]
+    cfg: Option<f64>,
+    #[serde(default)]
+    width: Option<u16>,
+    #[serde(default)]
+    height: Option<u16>,
+    #[serde(default)]
+    authorized: Vec<String>,
+    #[serde(default)]
+    expected_revision: Option<String>,
+}
+
+/// `media_submit` arguments (SAI-237): the opaque reference a
+/// `media_prepare` minted, the caller's idempotency key and
+/// any run-time authorizations. The guest names no endpoint,
+/// store, quota or credential — the bound executor owns those.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediaSubmitArgs {
+    #[serde(rename = "ref")]
+    reference: String,
+    idempotency_key: String,
+    #[serde(default)]
+    authorized: Vec<String>,
+}
+
+/// One media fact retained by the broker (SAI-237): the
+/// compact, host-measured identity of a prepared plan and,
+/// after submission, of its executed job. It crosses to the
+/// guest only through `inspect`; the bound workflow, host
+/// paths and image bytes never enter it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MediaFact {
+    reference: String,
+    plan_digest: String,
+    recipe_id: String,
+    recipe_version: String,
+    capability: String,
+    catalog_revision: String,
+    workflow_digest: String,
+    template_digest: String,
+    paid_nodes: Vec<String>,
+    /// `"prepared"` until a submission executes, then
+    /// `"submitted"` with the job evidence filled in.
+    status: String,
+    prompt_id: Option<String>,
+    server_version: Option<String>,
+    image_blake3: Option<String>,
+    job_id: Option<String>,
+    job_state: Option<String>,
+    diagnostics: Vec<String>,
+}
+
+/// Mints the opaque media evidence reference of one compiled
+/// plan (SAI-237): a plan-digest prefix plus a content digest
+/// over the plan, workflow and template digests. Deterministic
+/// for one plan, unforgeable for a different one (the broker
+/// resolves references against its own store, never by parsing
+/// a guest-supplied digest back into authority).
+fn media_reference(plan: &ComfyRecipePlan) -> String {
+    let material = format!(
+        "{}:{}:{}",
+        plan.plan_digest, plan.workflow_digest, plan.template_digest
+    );
+    let digest = blake3::hash(material.as_bytes()).to_hex().to_string();
+    format!(
+        "{MEDIA_DETAIL_PREFIX}{}:{:.8}",
+        &plan.plan_digest[..16.min(plan.plan_digest.len())],
+        digest
+    )
+}
+
 /// A validated guest proposal, retained by the broker/host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GuestProposal {
@@ -683,6 +933,12 @@ pub struct BrokerSnapshot {
     pub overlay_sampled_px: u64,
     /// Validated guest proposals accepted by `submit`.
     pub proposals: Vec<GuestProposal>,
+    /// Media evidence references minted this session (SAI-237),
+    /// sorted by reference.
+    pub media_refs: Vec<String>,
+    /// Media plans successfully submitted through the bound
+    /// executor this session (SAI-237).
+    pub media_submissions: u64,
     /// Image payloads returned to the guest (always zero).
     pub images_returned: u64,
     /// Whether the broker's cancellation token was cancelled.
@@ -727,6 +983,15 @@ struct CoreState {
     calls_by_fn: BTreeMap<String, u64>,
     rejections_by_code: BTreeMap<String, u64>,
     proposals: Vec<GuestProposal>,
+    /// Compiled media plans by evidence reference (SAI-237):
+    /// host-resident only — the bound workflow never crosses
+    /// to the guest; `media_submit` looks the plan up here.
+    media_plans: BTreeMap<String, ComfyRecipePlan>,
+    /// Media facts by evidence reference (SAI-237), prepared
+    /// first and enriched in place by a successful submission.
+    media_facts: BTreeMap<String, MediaFact>,
+    /// Successful media submissions this session (SAI-237).
+    media_submissions: u64,
 }
 
 /// The broker core: transport-independent validation + dispatch.
@@ -752,7 +1017,8 @@ fn permitted_alternative(code: &str) -> Option<&'static str> {
     match code {
         UNKNOWN_FUNCTION => Some(
             "permitted alternative: call one of the broker functions granted in discover \
-             (discover, compare, inspect, submit as granted); no other host function exists",
+             (discover, compare, inspect, submit, media_discover, media_prepare, \
+             media_submit as granted); no install, provisioning or activation function exists",
         ),
         MISSING_GRANT => Some(
             "permitted alternative: use only the granted operations from discover; \
@@ -822,6 +1088,9 @@ impl BrokerCore {
                 calls_by_fn: BTreeMap::new(),
                 rejections_by_code: BTreeMap::new(),
                 proposals: Vec::new(),
+                media_plans: BTreeMap::new(),
+                media_facts: BTreeMap::new(),
+                media_submissions: 0,
             }),
             token,
             generation,
@@ -925,6 +1194,8 @@ impl BrokerCore {
             overlay_mask_preparations: state.overlay_mask_preparations,
             overlay_sampled_px: state.overlay_sampled_px,
             proposals: state.proposals.clone(),
+            media_refs: state.media_facts.keys().cloned().collect(),
+            media_submissions: state.media_submissions,
             images_returned: 0,
             cancelled: self.token_cancel.is_cancelled(),
         }
@@ -1032,6 +1303,9 @@ impl BrokerCore {
             "inspect" => self.dispatch_inspect(&env),
             "submit" => self.dispatch_submit(&env),
             "overlay" => self.dispatch_overlay(&env),
+            "media_discover" => self.dispatch_media_discover(&env),
+            "media_prepare" => self.dispatch_media_prepare(&env),
+            "media_submit" => self.dispatch_media_submit(&env),
             _ => unreachable!("known+granted gated above"),
         };
         // Charge the response bytes against the same parent budget.
@@ -1101,6 +1375,13 @@ impl BrokerCore {
                 "panel_ref": p.panel_ref,
                 "sample": p.sample,
                 "positions": p.positions.iter().map(|pos| pos.id).collect::<Vec<_>>(),
+            })),
+            "media": grant.media.as_ref().map(|binding| json!({
+                "catalog_revision": binding
+                    .snapshot
+                    .as_ref()
+                    .map_or_else(String::new, |snap| snap.revision().to_string()),
+                "executable": binding.executor.is_some(),
             })),
             "budget": self.budget_view(),
         })))
@@ -1588,6 +1869,58 @@ impl BrokerCore {
         };
         let ctx = self.shared_ctx();
         self.charge_call(&ctx, "inspect")?;
+        // Media references (SAI-237) resolve against facts
+        // minted by `media_prepare`/`media_submit` this
+        // session; a fabricated one stays foreign.
+        if args.reference.starts_with(MEDIA_DETAIL_PREFIX) {
+            let fact = {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.media_facts.get(&args.reference).cloned()
+            };
+            let Some(fact) = fact else {
+                return Err(self.reject(
+                    crate::compare::FOREIGN_DETAIL_REFERENCE,
+                    format!(
+                        "evidence reference `{}` was not minted in this session",
+                        args.reference
+                    ),
+                ));
+            };
+            let mut candidate = serde_json::Map::new();
+            candidate.insert("id".into(), json!(fact.plan_digest[..fact.plan_digest.len().min(16)].to_string()));
+            candidate.insert("kind".into(), json!("media"));
+            candidate.insert("ref".into(), json!(fact.reference));
+            candidate.insert("status".into(), json!(fact.status));
+            candidate.insert("plan_digest".into(), json!(fact.plan_digest));
+            candidate.insert("recipe_id".into(), json!(fact.recipe_id));
+            candidate.insert("recipe_version".into(), json!(fact.recipe_version));
+            candidate.insert("capability".into(), json!(fact.capability));
+            candidate.insert("catalog_revision".into(), json!(fact.catalog_revision));
+            candidate.insert("workflow_digest".into(), json!(fact.workflow_digest));
+            candidate.insert("template_digest".into(), json!(fact.template_digest));
+            candidate.insert("paid_nodes".into(), json!(fact.paid_nodes));
+            candidate.insert("diagnostics".into(), json!(fact.diagnostics));
+            if let Some(prompt_id) = fact.prompt_id {
+                candidate.insert("prompt_id".into(), json!(prompt_id));
+            }
+            if let Some(server_version) = fact.server_version {
+                candidate.insert("server_version".into(), json!(server_version));
+            }
+            if let Some(image_blake3) = fact.image_blake3 {
+                candidate.insert("image_blake3".into(), json!(image_blake3));
+            }
+            if let Some(job_id) = fact.job_id {
+                candidate.insert("job_id".into(), json!(job_id));
+            }
+            if let Some(job_state) = fact.job_state {
+                candidate.insert("job_state".into(), json!(job_state));
+            }
+            return Ok(ok_response(json!({
+                "schema": "saiakera.codemode-inspect.v1",
+                "candidate": Value::Object(candidate),
+                "budget": self.budget_view(),
+            })));
+        }
         // Overlay references (SAI-180) resolve against facts
         // minted this session; a reference expired by document
         // rotation names `stale_detail_reference`, a fabricated
@@ -1711,7 +2044,9 @@ impl BrokerCore {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut refusal = None;
             for reference in &args.evidence_refs {
-                let resolves = reference.starts_with(OVERLAY_DETAIL_PREFIX)
+                let resolves = reference.starts_with(MEDIA_DETAIL_PREFIX)
+                    && state.media_facts.contains_key(reference)
+                    || reference.starts_with(OVERLAY_DETAIL_PREFIX)
                     && state.overlay_facts.contains_key(reference)
                     || reference.starts_with(DETAIL_PREFIX)
                         && state
@@ -1734,7 +2069,11 @@ impl BrokerCore {
                     }) || state
                         .overlay_facts
                         .values()
-                        .any(|fact| fact.position_id == *chosen);
+                        .any(|fact| fact.position_id == *chosen)
+                    || state
+                        .media_facts
+                        .values()
+                        .any(|fact| fact.plan_digest == *chosen || fact.reference == *chosen);
                     if !known {
                         refusal = Some(format!(
                             "chosen candidate `{chosen}` is not a stored variant"
@@ -1766,6 +2105,409 @@ impl BrokerCore {
             "accepted": true,
             "proposal_digest": digest,
             "provenance": "guest_authored_unmeasured",
+            "budget": self.budget_view(),
+        })))
+    }
+
+    /// `media_discover` (SAI-237): one bounded page of the
+    /// host-observed catalog plus, when named, one recipe
+    /// readiness summary — the discovery leg of the media
+    /// composition. Read-only: it installs, provisions and
+    /// activates nothing, and without an observed snapshot
+    /// every axis stays honestly `unknown`.
+    fn dispatch_media_discover(
+        &self,
+        env: &Envelope,
+    ) -> Result<(u16, Value), (u16, Value)> {
+        let args: MediaDiscoverArgs = match serde_json::from_value(env.args.clone()) {
+            Ok(a) => a,
+            Err(e) => {
+                return Err(self.reject(
+                    UNKNOWN_FIELD,
+                    format!("media discover args rejected: {e}"),
+                ))
+            }
+        };
+        let ctx = self.shared_ctx();
+        self.charge_call(&ctx, "media_discover")?;
+        let binding = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.grant.media.clone()
+        };
+        let Some(binding) = binding else {
+            return Err(self.reject(
+                MEDIA_NOT_CONFIGURED,
+                "no media binding is configured for this session; \
+                 media discovery stays host-side and nothing is installed",
+            ));
+        };
+        let recipe_view = match &args.recipe_id {
+            None => Value::Null,
+            Some(recipe_id) => {
+                let Some(descriptor) = recipe_by_id(recipe_id) else {
+                    return Err(self.reject(
+                        COMFY_RECIPE_UNKNOWN,
+                        format!("recipe `{recipe_id}` is not in the host registry"),
+                    ));
+                };
+                let report = describe_recipe(
+                    &descriptor,
+                    binding.snapshot.as_ref(),
+                    args.model.as_deref(),
+                    &args.authorized,
+                );
+                json!({
+                    "recipe_id": descriptor.recipe_id,
+                    "recipe_version": descriptor.recipe_version,
+                    "capability": descriptor.capability,
+                    "workflow_digest": descriptor.workflow_digest,
+                    "readiness_status": report.readiness.status,
+                    "reasons": report.readiness.reasons,
+                    "missing_models": report.readiness.missing_models,
+                    "missing_nodes": report.readiness.missing_nodes,
+                    "paid_unauthorized": report.readiness.paid_unauthorized,
+                })
+            }
+        };
+        let page_limit = if args.limit == 0 {
+            MAX_MEDIA_DISCOVER_PAGE
+        } else {
+            args.limit.min(MAX_MEDIA_DISCOVER_PAGE)
+        };
+        let (
+            catalog_revision,
+            total_matches,
+            node_count,
+            model_count,
+            entries,
+            next_offset,
+            diagnostics,
+        ) = match &binding.snapshot {
+            Some(snapshot) => {
+                let options = ComfyCatalogOptions {
+                    expected_revision: None,
+                    required_models: Vec::new(),
+                    required_nodes: Vec::new(),
+                    required_node_packages: Vec::new(),
+                    authorized: args.authorized.clone(),
+                };
+                let request = ComfyCatalogSearchRequest {
+                    query: args.query.clone(),
+                    kind: args.kind.clone(),
+                    limit: page_limit,
+                    offset: args.offset,
+                };
+                let report: ComfyCatalogSearchReport = match snapshot.search(&request, &options) {
+                    Ok(report) => report,
+                    Err(e) => return Err(self.reject(e.code, e.message.clone())),
+                };
+                (
+                    report.catalog_revision.clone(),
+                    report.total_matches,
+                    report.node_count,
+                    report.model_count,
+                    serde_json::to_value(&report.entries).unwrap_or(Value::Null),
+                    serde_json::to_value(report.next_offset).unwrap_or(Value::Null),
+                    serde_json::to_value(&report.diagnostics).unwrap_or(Value::Null),
+                )
+            }
+            None => (
+                String::new(),
+                0,
+                0,
+                0,
+                json!([]),
+                Value::Null,
+                json!([{
+                    "code": "media_catalog_not_observed",
+                    "kind": "catalog",
+                    "name": "",
+                    "message": "no catalog snapshot is bound to this session; \
+                                node and model readiness stays unknown",
+                }]),
+            ),
+        };
+        Ok(ok_response(json!({
+            "schema": CODEMODE_MEDIA_DISCOVER_SCHEMA,
+            "catalog_revision": catalog_revision,
+            "query": args.query,
+            "kind": args.kind,
+            "limit": page_limit,
+            "offset": args.offset,
+            "total_matches": total_matches,
+            "node_count": node_count,
+            "model_count": model_count,
+            "entries": entries,
+            "next_offset": next_offset,
+            "diagnostics": diagnostics,
+            "recipe": recipe_view,
+            "budget": self.budget_view(),
+        })))
+    }
+
+    /// `media_prepare` (SAI-237): compiles one typed recipe
+    /// request host-side into its digest-bound plan and
+    /// retains the plan in the broker store. This is the
+    /// bounded plan-discovery leg: it submits nothing,
+    /// installs nothing and returns no workflow — only the
+    /// plan identity, digests and a requirements summary.
+    fn dispatch_media_prepare(
+        &self,
+        env: &Envelope,
+    ) -> Result<(u16, Value), (u16, Value)> {
+        let args: MediaPrepareArgs = match serde_json::from_value(env.args.clone()) {
+            Ok(a) => a,
+            Err(e) => {
+                return Err(self.reject(
+                    UNKNOWN_FIELD,
+                    format!("media prepare args rejected: {e}"),
+                ))
+            }
+        };
+        let negative = args.negative_prompt.clone().unwrap_or_default();
+        if args.prompt.chars().count() > MAX_MEDIA_PROMPT_CHARS
+            || negative.chars().count() > MAX_MEDIA_PROMPT_CHARS
+            || args.model.is_empty()
+            || args.model.chars().count() > 256
+            || args.authorized.len() > 16
+        {
+            return Err(self.reject(
+                COMFY_RECIPE_INVALID_REQUEST,
+                format!(
+                    "media prepare request exceeds its guest bounds \
+                     (prompt at most {MAX_MEDIA_PROMPT_CHARS} characters, \
+                     at most 16 authorizations, a non-empty model)"
+                ),
+            ));
+        }
+        let ctx = self.shared_ctx();
+        self.charge_call(&ctx, "media_prepare")?;
+        let binding = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.grant.media.clone()
+        };
+        let Some(binding) = binding else {
+            return Err(self.reject(
+                MEDIA_NOT_CONFIGURED,
+                "no media binding is configured for this session; \
+                 no plan is compiled and nothing is installed",
+            ));
+        };
+        let recipe_id = args
+            .recipe_id
+            .clone()
+            .unwrap_or_else(|| PORTRAIT_RECIPE_ID.to_string());
+        let Some(descriptor) = recipe_by_id(&recipe_id) else {
+            return Err(self.reject(
+                COMFY_RECIPE_UNKNOWN,
+                format!("recipe `{recipe_id}` is not in the host registry"),
+            ));
+        };
+        let request = ComfyRecipeRequest {
+            prompt: args.prompt.clone(),
+            negative_prompt: negative,
+            model: args.model.clone(),
+            seed: args.seed.unwrap_or(42),
+            steps: args.steps.unwrap_or(20),
+            cfg: args.cfg.unwrap_or(7.0),
+            width: args.width.unwrap_or(512),
+            height: args.height.unwrap_or(512),
+            authorized: args.authorized.clone(),
+            runtime_lock_digest: None,
+        };
+        let plan = match compile_recipe_plan(
+            &descriptor,
+            &request,
+            binding.snapshot.as_ref(),
+            args.expected_revision.as_deref(),
+        ) {
+            Ok(plan) => plan,
+            Err(e) => return Err(self.reject(e.code, e.message.clone())),
+        };
+        let reference = media_reference(&plan);
+        let mut statuses: Vec<String> = Vec::new();
+        for status in plan
+            .requirements
+            .nodes
+            .iter()
+            .map(|node| node.status.clone())
+            .chain(plan.requirements.models.iter().map(|model| model.status.clone()))
+        {
+            if !statuses.contains(&status) {
+                statuses.push(status);
+            }
+        }
+        let requirements = json!({
+            "nodes": plan.requirements.nodes.len(),
+            "models": plan.requirements.models.len(),
+            "unresolved": plan.requirements.unresolved.len(),
+            "statuses": statuses,
+        });
+        let fact = MediaFact {
+            reference: reference.clone(),
+            plan_digest: plan.plan_digest.clone(),
+            recipe_id: plan.recipe_id.clone(),
+            recipe_version: plan.recipe_version.clone(),
+            capability: plan.capability.clone(),
+            catalog_revision: plan.catalog_revision.clone(),
+            workflow_digest: plan.workflow_digest.clone(),
+            template_digest: plan.template_digest.clone(),
+            paid_nodes: plan.paid_nodes.clone(),
+            status: "prepared".to_string(),
+            prompt_id: None,
+            server_version: None,
+            image_blake3: None,
+            job_id: None,
+            job_state: None,
+            diagnostics: if plan.catalog_revision.is_empty() {
+                vec![
+                    "catalog snapshot not observed; node and model readiness unknown"
+                        .to_string(),
+                ]
+            } else {
+                Vec::new()
+            },
+        };
+        let (plan_digest, recipe_id_out, recipe_version, capability, catalog_revision) = (
+            plan.plan_digest.clone(),
+            plan.recipe_id.clone(),
+            plan.recipe_version.clone(),
+            plan.capability.clone(),
+            plan.catalog_revision.clone(),
+        );
+        let workflow_digest = plan.workflow_digest.clone();
+        let template_digest = plan.template_digest.clone();
+        let paid_nodes = plan.paid_nodes.clone();
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.media_plans.insert(reference.clone(), plan);
+            // Re-preparing one plan keeps any submitted fact.
+            state.media_facts.entry(reference.clone()).or_insert(fact);
+        }
+        Ok(ok_response(json!({
+            "schema": CODEMODE_MEDIA_PREPARE_SCHEMA,
+            "ref": reference,
+            "plan_digest": plan_digest,
+            "recipe_id": recipe_id_out,
+            "recipe_version": recipe_version,
+            "capability": capability,
+            "catalog_revision": catalog_revision,
+            "workflow_digest": workflow_digest,
+            "template_digest": template_digest,
+            "paid_nodes": paid_nodes,
+            "requirements": requirements,
+            "budget": self.budget_view(),
+        })))
+    }
+
+    /// `media_submit` (SAI-237): executes one prepared plan
+    /// through the bound host executor — the existing job
+    /// contract over the adopted endpoint, never a guest-side
+    /// backend call. Charges one variant against the shared
+    /// parent allowance before executing; the executed job's
+    /// compact evidence enriches the fact `inspect` resolves.
+    fn dispatch_media_submit(
+        &self,
+        env: &Envelope,
+    ) -> Result<(u16, Value), (u16, Value)> {
+        let args: MediaSubmitArgs = match serde_json::from_value(env.args.clone()) {
+            Ok(a) => a,
+            Err(e) => {
+                return Err(self.reject(
+                    UNKNOWN_FIELD,
+                    format!("media submit args rejected: {e}"),
+                ))
+            }
+        };
+        if args.idempotency_key.is_empty()
+            || args.idempotency_key.chars().count() > MAX_MEDIA_IDEMPOTENCY_KEY_CHARS
+        {
+            return Err(self.reject(
+                COMFY_RECIPE_INVALID_REQUEST,
+                format!(
+                    "idempotency_key must be 1..={MAX_MEDIA_IDEMPOTENCY_KEY_CHARS} characters"
+                ),
+            ));
+        }
+        let ctx = self.shared_ctx();
+        self.charge_call(&ctx, "media_submit")?;
+        ctx.charge_work(WorkUnits::variants(1))
+            .map_err(|e| self.reject(e.code, e.message.clone()))?;
+        let (binding, plan) = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                state.grant.media.clone(),
+                state.media_plans.get(&args.reference).cloned(),
+            )
+        };
+        let Some(binding) = binding else {
+            return Err(self.reject(
+                MEDIA_NOT_CONFIGURED,
+                "no media binding is configured for this session; nothing is submitted",
+            ));
+        };
+        let Some(executor) = binding.executor.clone() else {
+            return Err(self.reject(
+                MEDIA_NOT_CONFIGURED,
+                "the media binding carries no executor; the prepared plan stays \
+                 unsubmitted and nothing is installed",
+            ));
+        };
+        let Some(plan) = plan else {
+            return Err(self.reject(
+                crate::compare::FOREIGN_DETAIL_REFERENCE,
+                format!(
+                    "media reference `{}` was not minted in this session",
+                    args.reference
+                ),
+            ));
+        };
+        let outcome = match executor(&plan, &args.idempotency_key, &args.authorized, &ctx) {
+            Ok(outcome) => outcome,
+            Err(e) => return Err(self.reject(e.code, e.message.clone())),
+        };
+        let evidence = outcome.outcome.evidence.as_ref();
+        let job_state = serde_json::to_value(outcome.outcome.executed.view.state)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string));
+        let image_blake3 = evidence.map_or_else(
+            || outcome.outcome.executed.handle.blake3_hex.clone(),
+            |fact| fact.image_blake3.clone(),
+        );
+        let prompt_id = evidence.map(|fact| fact.prompt_id.clone());
+        let server_version = evidence.map(|fact| fact.server_version.clone());
+        let workflow_digest = evidence.map_or_else(
+            || outcome.plan_digest.clone(),
+            |fact| fact.workflow_digest.clone(),
+        );
+        let job_id = outcome.outcome.executed.view.job_id.clone();
+        let created = outcome.outcome.created;
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(fact) = state.media_facts.get_mut(&args.reference) {
+                fact.status = "submitted".to_string();
+                fact.prompt_id = prompt_id.clone();
+                fact.server_version = server_version.clone();
+                fact.image_blake3 = Some(image_blake3.clone());
+                fact.job_id = Some(job_id.clone());
+                fact.job_state = job_state.clone();
+            }
+            state.media_submissions += 1;
+        }
+        Ok(ok_response(json!({
+            "schema": CODEMODE_MEDIA_SUBMIT_SCHEMA,
+            "ref": args.reference,
+            "plan_digest": outcome.plan_digest,
+            "recipe_id": outcome.recipe_id,
+            "capability": outcome.capability,
+            "status": "submitted",
+            "created": created,
+            "job_id": job_id,
+            "job_state": job_state,
+            "prompt_id": prompt_id,
+            "server_version": server_version,
+            "workflow_digest": workflow_digest,
+            "image_blake3": image_blake3,
             "budget": self.budget_view(),
         })))
     }
@@ -1852,6 +2594,15 @@ fn projected_signature(func: &str) -> String {
         "inspect" => "inspect(ref: string): Promise<InspectView>".to_string(),
         "submit" => "submit(proposal: ProposalInput): Promise<ProposalReceipt>".to_string(),
         "overlay" => "overlay(args: OverlayArgs): Promise<OverlayView>".to_string(),
+        "media_discover" => {
+            "mediaDiscover(args: MediaDiscoverArgs): Promise<MediaDiscoverView>".to_string()
+        }
+        "media_prepare" => {
+            "mediaPrepare(args: MediaPrepareArgs): Promise<MediaPrepareView>".to_string()
+        }
+        "media_submit" => {
+            "mediaSubmit(args: MediaSubmitArgs): Promise<MediaSubmitView>".to_string()
+        }
         other => format!("{other}(...): unknown"),
     }
 }
@@ -1868,7 +2619,7 @@ pub fn project_typescript_signatures(grant: &CodeModeGrant) -> String {
         out.push_str(&format!("declare function {};\n", projected_signature(func)));
     }
     out.push_str(
-        "interface CompareArgs { candidates: { yaw_deg: number; height_m: number }[]; goals: string[]; limit: number; images: 0 }\ninterface OverlayArgs { positions: string[]; images: 0 }\ninterface OverlayView { schema: string; status: string; panel_ref: string; sample: number; positions: OverlayFactView[]; picks: { id: string; ref: string; covered_subject_px: number }[]; variants_requested: number; images: 0; budget: BudgetView }\ninterface OverlayFactView { id: string; x: number; y: number; width: number; height: number; status: string; covered_subject_px: number; subject_px: number; ref: string }\ninterface OverlayProfileView { panel_ref: string; sample: number; positions: string[] }\ninterface DiscoverView { project_id: string; revision: string; subject: string; operations: { name: string; signature: string }[]; typescript: string; heights_m: number[]; yaws_deg: number[]; goals: string[]; variants_limit: number; overlay_profile?: OverlayProfileView | null; budget: BudgetView }\ninterface InspectView { schema: string; candidate: CandidateView | OverlayFactView; budget: BudgetView }\n",
+        "interface CompareArgs { candidates: { yaw_deg: number; height_m: number }[]; goals: string[]; limit: number; images: 0 }\ninterface OverlayArgs { positions: string[]; images: 0 }\ninterface OverlayView { schema: string; status: string; panel_ref: string; sample: number; positions: OverlayFactView[]; picks: { id: string; ref: string; covered_subject_px: number }[]; variants_requested: number; images: 0; budget: BudgetView }\ninterface OverlayFactView { id: string; x: number; y: number; width: number; height: number; status: string; covered_subject_px: number; subject_px: number; ref: string }\ninterface OverlayProfileView { panel_ref: string; sample: number; positions: string[] }\ninterface DiscoverView { project_id: string; revision: string; subject: string; operations: { name: string; signature: string }[]; typescript: string; heights_m: number[]; yaws_deg: number[]; goals: string[]; variants_limit: number; overlay_profile?: OverlayProfileView | null; media?: { catalog_revision: string; executable: boolean } | null; budget: BudgetView }\ninterface InspectView { schema: string; candidate: CandidateView | OverlayFactView | MediaFactView; budget: BudgetView }\ninterface MediaDiscoverArgs { query?: string; kind?: string; limit?: number; offset?: number; recipe_id?: string; model?: string; authorized?: string[] }\ninterface MediaDiscoverView { schema: string; catalog_revision: string; query: string; kind?: string | null; limit: number; offset: number; total_matches: number; node_count: number; model_count: number; entries: unknown[]; next_offset: number | null; diagnostics: { code: string; kind: string; name: string; message: string }[]; recipe: { recipe_id: string; recipe_version: string; capability: string; workflow_digest: string; readiness_status: string; reasons: string[]; missing_models: string[]; missing_nodes: string[]; paid_unauthorized: string[] } | null; budget: BudgetView }\ninterface MediaPrepareArgs { recipe_id?: string; prompt: string; model: string; negative_prompt?: string; seed?: number; steps?: number; cfg?: number; width?: number; height?: number; authorized?: string[]; expected_revision?: string }\ninterface MediaPrepareView { schema: string; ref: string; plan_digest: string; recipe_id: string; recipe_version: string; capability: string; catalog_revision: string; workflow_digest: string; template_digest: string; paid_nodes: string[]; requirements: { nodes: number; models: number; unresolved: number; statuses: string[] }; budget: BudgetView }\ninterface MediaSubmitArgs { ref: string; idempotency_key: string; authorized?: string[] }\ninterface MediaSubmitView { schema: string; ref: string; plan_digest: string; recipe_id: string; capability: string; status: string; created: boolean; job_id: string; job_state: string | null; prompt_id: string | null; server_version: string | null; workflow_digest: string; image_blake3: string; budget: BudgetView }\ninterface MediaFactView { id: string; kind: \"media\"; ref: string; status: string; plan_digest: string; recipe_id: string; recipe_version: string; capability: string; catalog_revision: string; workflow_digest: string; template_digest: string; paid_nodes: string[]; diagnostics: string[]; prompt_id?: string; server_version?: string; image_blake3?: string; job_id?: string; job_state?: string }\n",
     );
     out
 }
@@ -1905,15 +2656,25 @@ export interface DiscoverView {
   operations: { name: string; signature: string }[];
   typescript: string; heights_m: number[]; yaws_deg: number[];
   goals: string[]; variants_limit: number;
-  overlay_profile?: OverlayProfileView | null; budget: BudgetView;
+  overlay_profile?: OverlayProfileView | null;
+  media?: { catalog_revision: string; executable: boolean } | null; budget: BudgetView;
 }
-export interface InspectView { schema: string; candidate: CandidateView | OverlayFactView; budget: BudgetView }
+export interface InspectView { schema: string; candidate: CandidateView | OverlayFactView | MediaFactView; budget: BudgetView }
 export interface OverlayArgs { positions: string[]; images: 0 }
 export interface OverlayFactView { id: string; x: number; y: number; width: number; height: number; status: string; covered_subject_px: number; subject_px: number; ref: string }
 export interface OverlayPickView { id: string; ref: string; covered_subject_px: number }
 export interface OverlayView { schema: string; status: string; panel_ref: string; sample: number; positions: OverlayFactView[]; picks: OverlayPickView[]; variants_requested: number; images: 0; budget: BudgetView }
 export interface ProposalInput { summary: string; evidence_refs?: string[]; chosen?: string }
 export interface ProposalReceipt { accepted: boolean; proposal_digest: string; provenance: string; budget: BudgetView }
+export interface MediaDiscoverArgs { query?: string; kind?: "node" | "model"; limit?: number; offset?: number; recipe_id?: string; model?: string; authorized?: string[] }
+export interface MediaCatalogDiagnosticView { code: string; kind: string; name: string; message: string }
+export interface MediaRecipeReadinessView { recipe_id: string; recipe_version: string; capability: string; workflow_digest: string; readiness_status: string; reasons: string[]; missing_models: string[]; missing_nodes: string[]; paid_unauthorized: string[] }
+export interface MediaDiscoverView { schema: string; catalog_revision: string; query: string; kind?: string | null; limit: number; offset: number; total_matches: number; node_count: number; model_count: number; entries: unknown[]; next_offset: number | null; diagnostics: MediaCatalogDiagnosticView[]; recipe: MediaRecipeReadinessView | null; budget: BudgetView }
+export interface MediaPrepareArgs { recipe_id?: string; prompt: string; model: string; negative_prompt?: string; seed?: number; steps?: number; cfg?: number; width?: number; height?: number; authorized?: string[]; expected_revision?: string }
+export interface MediaPrepareView { schema: string; ref: string; plan_digest: string; recipe_id: string; recipe_version: string; capability: string; catalog_revision: string; workflow_digest: string; template_digest: string; paid_nodes: string[]; requirements: { nodes: number; models: number; unresolved: number; statuses: string[] }; budget: BudgetView }
+export interface MediaSubmitArgs { ref: string; idempotency_key: string; authorized?: string[] }
+export interface MediaSubmitView { schema: string; ref: string; plan_digest: string; recipe_id: string; capability: string; status: string; created: boolean; job_id: string; job_state: string | null; prompt_id: string | null; server_version: string | null; workflow_digest: string; image_blake3: string; budget: BudgetView }
+export interface MediaFactView { id: string; kind: "media"; ref: string; status: string; plan_digest: string; recipe_id: string; recipe_version: string; capability: string; catalog_revision: string; workflow_digest: string; template_digest: string; paid_nodes: string[]; diagnostics: string[]; prompt_id?: string; server_version?: string; image_blake3?: string; job_id?: string; job_state?: string }
 
 export class BrokerError extends Error {
   readonly code: string;
@@ -1977,6 +2738,15 @@ export const sai = {
   },
   async overlay(args: OverlayArgs): Promise<OverlayView> {
     return call<OverlayView>("overlay", args);
+  },
+  async mediaDiscover(args: MediaDiscoverArgs): Promise<MediaDiscoverView> {
+    return call<MediaDiscoverView>("media_discover", args);
+  },
+  async mediaPrepare(args: MediaPrepareArgs): Promise<MediaPrepareView> {
+    return call<MediaPrepareView>("media_prepare", args);
+  },
+  async mediaSubmit(args: MediaSubmitArgs): Promise<MediaSubmitView> {
+    return call<MediaSubmitView>("media_submit", args);
   },
 };
 "#

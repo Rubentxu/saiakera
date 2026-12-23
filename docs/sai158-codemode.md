@@ -80,6 +80,42 @@ is ungranted by default → `missing_grant`):
   position is a reserve with the same complete-miss discipline
   as the reserve height. See `docs/sai180-overlay-journey.md`.
 
+Media operations (SAI-237): a grant may bind host media work
+via `CodeModeGrant::with_media_binding` — an observed catalog
+snapshot plus an executor closure over the existing job
+contract (`media_recipe::execute_recipe_plan`). The guest
+then composes, in order:
+
+- `media_discover {query?, kind?, limit?, offset?,
+  recipe_id?, model?, authorized?}` → one bounded catalog
+  page (guest cap 20 entries, presence axes separate) plus,
+  when `recipe_id` is named, its readiness summary. Without
+  an observed snapshot every axis stays `unknown` with a
+  `media_catalog_not_observed` diagnostic; nothing is
+  invented and nothing is installed.
+- `media_prepare {recipe_id?, prompt, model, …}` → the
+  digest-bound plan identity (evidence `ref`, plan/workflow/
+  template digests, requirements summary). Compilation is
+  host-side and submits nothing; the bound workflow never
+  crosses to the guest. Prompt/key lengths are bounded.
+- `media_submit {ref, idempotency_key, authorized?}` →
+  charges one variant against the shared parent allowance,
+  then executes the prepared plan through the bound executor
+  (the SAI-225 job contract over the host-adopted endpoint).
+  The guest supplies no endpoint, store, quota or credential.
+- `inspect {ref}` on a media reference → the compact media
+  fact (`prepared`/`submitted`, job id/state, prompt and
+  image digests), also citable from a `submit` proposal.
+
+No broker function provisions or activates an environment:
+`media_install`, `install`, `activate` and friends are
+`unknown_function`, ungranted media functions are
+`missing_grant`, and a grant without a media binding hears
+`media_not_configured`. Expired time budgets, exhausted call
+or variant allowances and cancellation reject media
+dispatches with the same stable codes as every other
+function, charging nothing further.
+
 Variant profile and the reserve batch (AC7/AC8): the grant
 advertises heights (default `[1.0, 1.3, 1.6, 1.9]`) and yaws
 (`[180, -180]`). A compare dispatch charges variants against

@@ -18,6 +18,21 @@ export const CODEMODE_OVERLAY_SCHEMA = "saiakera.codemode-overlay.v1";
 /** Schema identifier of one compact broker inspect result. */
 export const CODEMODE_INSPECT_SCHEMA = "saiakera.codemode-inspect.v1";
 
+/** Schema identifier of one compact media discovery result (SAI-237). */
+export const CODEMODE_MEDIA_DISCOVER_SCHEMA =
+  "saiakera.codemode-media-discover.v1";
+
+/** Schema identifier of one compact media prepare result (SAI-237). */
+export const CODEMODE_MEDIA_PREPARE_SCHEMA =
+  "saiakera.codemode-media-prepare.v1";
+
+/** Schema identifier of one compact media submit result (SAI-237). */
+export const CODEMODE_MEDIA_SUBMIT_SCHEMA =
+  "saiakera.codemode-media-submit.v1";
+
+/** Opaque evidence-reference prefix minted for media facts (SAI-237). */
+export const MEDIA_DETAIL_PREFIX = "sai-media-detail/v1:";
+
 /** Opaque evidence-reference prefix minted for overlay facts. */
 export const OVERLAY_DETAIL_PREFIX = "sai-overlay-detail/v1:";
 
@@ -135,6 +150,16 @@ export interface CodeModeDiscoverView {
   readonly variants_limit: number;
   /** Granted overlay profile, or `null` when none is bound. */
   readonly overlay_profile?: CodeModeOverlayProfileView | null;
+  /**
+   * Bound host media profile (SAI-237), or `null`/absent when
+   * no media binding is configured: the catalog revision media
+   * discovery is judged under (empty when snapshot-less) and
+   * whether a host executor can submit prepared plans.
+   */
+  readonly media?: {
+    readonly catalog_revision: string;
+    readonly executable: boolean;
+  } | null;
   readonly budget: CodeModeBudgetView;
 }
 
@@ -186,17 +211,172 @@ export interface CodeModeOverlayView {
   readonly budget: CodeModeBudgetView;
 }
 
+/** `media_discover` arguments: one bounded catalog page. */
+export interface CodeModeMediaDiscoverArgs {
+  readonly query?: string;
+  readonly kind?: "node" | "model";
+  /** Page size; absent means 20, clamped to 20 by the broker. */
+  readonly limit?: number;
+  readonly offset?: number;
+  /** Recipe whose readiness summary rides along, when named. */
+  readonly recipe_id?: string;
+  /** Checkpoint filename readiness is judged for. */
+  readonly model?: string;
+  /** Resource ids the caller authorizes. */
+  readonly authorized?: readonly string[];
+}
+
+/** One bounded missing-requirement diagnostic of a media page. */
+export interface CodeModeMediaDiagnosticView {
+  readonly code: string;
+  readonly kind: string;
+  readonly name: string;
+  readonly message: string;
+}
+
+/** Recipe readiness summary of one `media_discover` dispatch. */
+export interface CodeModeMediaRecipeView {
+  readonly recipe_id: string;
+  readonly recipe_version: string;
+  readonly capability: string;
+  readonly workflow_digest: string;
+  readonly readiness_status: string;
+  readonly reasons: readonly string[];
+  readonly missing_models: readonly string[];
+  readonly missing_nodes: readonly string[];
+  readonly paid_unauthorized: readonly string[];
+}
+
+/** Compact result of one broker `media_discover` dispatch. */
+export interface CodeModeMediaDiscoverView {
+  readonly schema: typeof CODEMODE_MEDIA_DISCOVER_SCHEMA;
+  readonly catalog_revision: string;
+  readonly query: string;
+  readonly kind?: string | null;
+  readonly limit: number;
+  readonly offset: number;
+  readonly total_matches: number;
+  readonly node_count: number;
+  readonly model_count: number;
+  /** Bounded catalog entries (identity, kind, presence axes). */
+  readonly entries: readonly unknown[];
+  readonly next_offset: number | null;
+  readonly diagnostics: readonly CodeModeMediaDiagnosticView[];
+  readonly recipe: CodeModeMediaRecipeView | null;
+  readonly budget: CodeModeBudgetView;
+}
+
+/** `media_prepare` arguments: one typed recipe request. */
+export interface CodeModeMediaPrepareArgs {
+  /** Recipe id; default `character-portrait`. */
+  readonly recipe_id?: string;
+  readonly prompt: string;
+  readonly model: string;
+  readonly negative_prompt?: string;
+  readonly seed?: number;
+  readonly steps?: number;
+  readonly cfg?: number;
+  readonly width?: number;
+  readonly height?: number;
+  /** Resource ids explicitly authorized (paid node classes). */
+  readonly authorized?: readonly string[];
+  /** Catalog revision the authoring targets; a mismatch refuses stale. */
+  readonly expected_revision?: string;
+}
+
+/** Requirements summary of one compiled plan (counts, no graph). */
+export interface CodeModeMediaRequirementsView {
+  readonly nodes: number;
+  readonly models: number;
+  readonly unresolved: number;
+  readonly statuses: readonly string[];
+}
+
+/** Compact result of one broker `media_prepare` dispatch. */
+export interface CodeModeMediaPrepareView {
+  readonly schema: typeof CODEMODE_MEDIA_PREPARE_SCHEMA;
+  /** Opaque evidence reference resolvable via `media_submit`/`inspect`. */
+  readonly ref: string;
+  readonly plan_digest: string;
+  readonly recipe_id: string;
+  readonly recipe_version: string;
+  readonly capability: string;
+  readonly catalog_revision: string;
+  readonly workflow_digest: string;
+  readonly template_digest: string;
+  readonly paid_nodes: readonly string[];
+  readonly requirements: CodeModeMediaRequirementsView;
+  readonly budget: CodeModeBudgetView;
+}
+
+/** `media_submit` arguments: one prepared reference plus its key. */
+export interface CodeModeMediaSubmitArgs {
+  readonly ref: string;
+  /** Caller idempotency key (1..=128 characters). */
+  readonly idempotency_key: string;
+  /** Run-time authorizations; every paid node class must appear here. */
+  readonly authorized?: readonly string[];
+}
+
+/** Compact result of one broker `media_submit` dispatch. */
+export interface CodeModeMediaSubmitView {
+  readonly schema: typeof CODEMODE_MEDIA_SUBMIT_SCHEMA;
+  readonly ref: string;
+  readonly plan_digest: string;
+  readonly recipe_id: string;
+  readonly capability: string;
+  readonly status: string;
+  readonly created: boolean;
+  readonly job_id: string;
+  readonly job_state: string | null;
+  readonly prompt_id: string | null;
+  readonly server_version: string | null;
+  readonly workflow_digest: string;
+  readonly image_blake3: string;
+  readonly budget: CodeModeBudgetView;
+}
+
+/**
+ * One media fact resolvable through `inspect` (SAI-237):
+ * digests and job evidence identity only — never the bound
+ * workflow, a host path or image bytes.
+ */
+export interface CodeModeMediaFactView {
+  readonly id: string;
+  readonly kind: "media";
+  readonly ref: string;
+  /** `prepared` before submission, `submitted` after. */
+  readonly status: string;
+  readonly plan_digest: string;
+  readonly recipe_id: string;
+  readonly recipe_version: string;
+  readonly capability: string;
+  readonly catalog_revision: string;
+  readonly workflow_digest: string;
+  readonly template_digest: string;
+  readonly paid_nodes: readonly string[];
+  readonly diagnostics: readonly string[];
+  readonly prompt_id?: string;
+  readonly server_version?: string;
+  readonly image_blake3?: string;
+  readonly job_id?: string;
+  readonly job_state?: string;
+}
+
 /**
  * Compact result of one broker `inspect` dispatch. The
- * candidate is a compare fact or an overlay fact depending
- * on the reference inspected; narrow with
- * `"covered_subject_px" in candidate` (SAI-205) instead of
- * casting — overlay facts carry that field, compare facts
- * do not.
+ * candidate is a compare fact, an overlay fact or a media
+ * fact (SAI-237) depending on the reference inspected; narrow
+ * with `"covered_subject_px" in candidate` (SAI-205) for
+ * overlay facts or `"kind" in candidate` for media facts
+ * instead of casting — compare facts carry neither field.
  */
 export interface CodeModeInspectView {
   readonly schema: typeof CODEMODE_INSPECT_SCHEMA;
-  readonly candidate: CodeModeCandidateView | CodeModeOverlayFactView;
+  readonly candidate:
+    | CodeModeCandidateView
+    | CodeModeOverlayFactView
+    | CodeModeMediaFactView;
   readonly budget: CodeModeBudgetView;
 }
 
