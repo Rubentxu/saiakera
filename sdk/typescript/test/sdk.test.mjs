@@ -2799,3 +2799,48 @@ test("finishVisibility: real binary agrees with the Rust fixture for rear and fr
       error.code === "incomplete_finish_attribution",
   );
 });
+
+// SAI-220 parity: a non-finite number is a valid `number` to
+// TypeScript but JSON cannot carry it (`JSON.stringify(NaN)`
+// is `null`), so without a local guard it would silently
+// become the Rust default on the wire null reads as absent —
+// a certified success where the Rust core refuses
+// `invalid_tolerance`. The guard refuses before any transport
+// run, with the code Rust returns for the same ill-typed
+// field on the CLI transport; finite values still delegate.
+test("finishVisibility: non-finite numbers refuse locally, never silently default (SAI-220)", async () => {
+  const runs = [];
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request);
+        return { exitCode: 0, stdout: JSON.stringify(cannedFinishReport()), stderr: "" };
+      },
+    },
+  });
+  for (const tolerancePct of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    await assert.rejects(
+      client.finishVisibility({ tolerancePct }),
+      (error) =>
+        error instanceof SaiakeraInputError &&
+        error.code === "invalid_tolerance" &&
+        error.path === "tolerance_pct",
+      `tolerancePct ${tolerancePct}`,
+    );
+  }
+  for (const requiredSamples of [Number.NaN, Number.POSITIVE_INFINITY]) {
+    await assert.rejects(
+      client.finishVisibility({ requiredSamples }),
+      (error) =>
+        error instanceof SaiakeraInputError &&
+        error.code === "invalid_input" &&
+        error.path === "required_samples",
+      `requiredSamples ${requiredSamples}`,
+    );
+  }
+  assert.equal(runs.length, 0, "no transport run carries a rewritten default");
+  // Negative control: finite values still travel to the engine.
+  const report = await client.finishVisibility({ tolerancePct: 0, requiredSamples: 1 });
+  assert.equal(runs.length, 1, "finite values delegate in one run");
+  assert.equal(report.schema, "saiakera.finish-visibility.v1");
+});

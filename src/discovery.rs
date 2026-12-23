@@ -2644,8 +2644,14 @@ pub const OPERATIONS: &[OperationSpec] = &[
             "saiakera.finish-visibility.v1 (baseline/finish verdicts, divergences with both evidence references, per-frame counts, full baseline and finish evidence keys, Director summary)",
         ],
         effects: "read-only; measures the native opaque fixture over the shared baseline, encodes nothing, writes nothing",
+        // SAI-220: `invalid_input` is the CLI/SDK transport's
+        // parse code (unknown keys, ill-typed fields, malformed
+        // JSON) — reachable on this surface, so the card
+        // advertises it; the MCP recipe card below keeps
+        // `invalid_arguments` there, its transport's parse code.
         errors: &[
             "invalid_arguments",
+            "invalid_input",
             "incomplete_finish_attribution",
             "incomplete_frame_coverage",
             "invalid_tolerance",

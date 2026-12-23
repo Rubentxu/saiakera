@@ -4389,9 +4389,15 @@ impl Config {
     /// `finish` command and the SDK consume — so verdicts,
     /// counts, evidence keys and rejection codes are the
     /// Rust API's own on every transport. The transport
-    /// adds only its image guard: a nonzero `images`
-    /// refuses as `images_not_supported` before measuring,
-    /// and an over-cap compact report refuses as
+    /// adds only its image guard, read in the published
+    /// input shape (`integer`, must be 0; SAI-220): integer
+    /// 0 is stripped and proceeds, any nonzero integer
+    /// refuses as `images_not_supported` before measuring
+    /// whatever its sign, and a non-integer `images`
+    /// refuses as `invalid_arguments` naming the field —
+    /// never the misleading unknown-field fallthrough the
+    /// old unsigned-only peel produced for `-1` or `1.5`.
+    /// An over-cap compact report refuses as
     /// `result_too_large` instead of truncating keys.
     /// Zero images are encoded.
     fn recipe_finish_visibility(
@@ -4402,10 +4408,21 @@ impl Config {
     ) -> ToolOutcome {
         let mut wire = arguments.clone();
         if let Value::Object(map) = &mut wire
-            && let Some(count) = map.get("images").and_then(Value::as_u64)
+            && map.contains_key("images")
         {
+            let images = map.get("images").expect("presence checked above");
+            if !images.is_i64() && !images.is_u64() {
+                return recipe_error(
+                    recipe_id,
+                    INVALID_ARGUMENTS,
+                    "this recipe encodes no image; images must be the integer 0",
+                    RECIPE_NEXT_ACTION,
+                    request_bytes,
+                );
+            }
+            let is_zero = images.as_u64() == Some(0) || images.as_i64() == Some(0);
             map.remove("images");
-            if count != 0 {
+            if !is_zero {
                 return recipe_error(
                     recipe_id,
                     "images_not_supported",
@@ -6885,6 +6902,76 @@ mod tests {
                 "arguments": {"expected_revision": "stale"},
             })),
             STALE_REVISION
+        );
+    }
+
+    /// SAI-220 parity (finish-visibility): the recipe's
+    /// `images` guard reads the published input shape
+    /// (`integer`, must be 0), so the refusal code depends
+    /// only on the requested count, never on its JSON
+    /// representation: integer 0 proceeds, any nonzero
+    /// integer refuses `images_not_supported` before
+    /// measuring, and a non-integer `images` refuses
+    /// `invalid_arguments` naming the field. Domain codes
+    /// stay the finish module's own (SAI-192).
+    #[test]
+    fn receta_finish_visibility_imagenes_uniformes() {
+        let config = test_config(temp_store("recipe-finish-parity"));
+        let ctx = OperationContext::with_default_budget();
+        let call = |arguments: Value| {
+            config
+                .run_recipe(
+                    &json!({"recipe_id": "finish-visibility", "arguments": arguments}),
+                    &ctx,
+                )
+                .expect("finish door answers as a result")
+        };
+        let code = |arguments: Value| {
+            let outcome = call(arguments);
+            outcome.structured["error"]["code"]
+                .as_str()
+                .map(str::to_string)
+        };
+        let ok = call(json!({"finish_placements": ["front"]}));
+        assert!(!ok.is_error, "{}", ok.structured);
+        assert_eq!(ok.structured["result"]["finish_verdict"], "fail");
+        assert!(ok.image.is_none(), "no image travels on the transport");
+        for images in [json!(0), json!(-0)] {
+            let ok = call(json!({"finish_placements": ["rear"], "images": images}));
+            assert!(!ok.is_error, "images {images}: {}", ok.structured);
+            assert_eq!(ok.structured["result"]["finish_verdict"], "pass");
+        }
+        for images in [json!(1), json!(2), json!(-1), json!(-7)] {
+            assert_eq!(
+                code(json!({"finish_placements": ["front"], "images": images})),
+                Some("images_not_supported".to_string()),
+                "images {images} refuses before measuring"
+            );
+        }
+        for images in [json!(1.5), json!(0.0), json!("1"), json!(true), Value::Null] {
+            let outcome = call(json!({"images": images}));
+            assert!(outcome.is_error, "images {images}");
+            assert_eq!(
+                outcome.structured["error"]["code"], "invalid_arguments",
+                "images {images}"
+            );
+            assert!(
+                outcome.structured["error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("images")),
+                "images {images} names the field: {}",
+                outcome.structured["error"]["message"]
+            );
+        }
+        // Negative control: without the guard the same domain
+        // refusals keep the finish module's codes.
+        assert_eq!(
+            code(json!({"finish_placements": ["rear"], "revision": ""})),
+            Some("incomplete_finish_attribution".to_string())
+        );
+        assert_eq!(
+            code(json!({"bogus": 1})),
+            Some("invalid_arguments".to_string())
         );
     }
 

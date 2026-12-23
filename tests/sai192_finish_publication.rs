@@ -310,3 +310,148 @@ fn sai192_director_report_embeds_the_published_summary() {
         "pre-existing Director fields unchanged"
     );
 }
+
+/// SAI-220 parity: the published cards describe the
+/// transport each one names, and every code a transport
+/// demonstrably returns is advertised on its card. The CLI
+/// card (surface `cli`, also the SDK alias door) carries the
+/// eight typed request fields and the CLI parse code
+/// `invalid_input`; the MCP recipe card adds only its
+/// transport inputs (`images`, must be 0) and transport
+/// codes. Adding a field to `FinishVisibilityRequest` or a
+/// reachable refusal code without updating a card fails
+/// here. A build without the `mcp` feature must not
+/// advertise the recipe transport as available.
+#[test]
+fn sai220_discovery_cards_match_the_transports() {
+    use saiakera::discovery::{
+        DiscoveryGrant, MCP_FEATURE_ENABLED, describe_operation, describe_recipe,
+    };
+    let grant = DiscoveryGrant::cli();
+    let names = |card: &serde_json::Value, key: &str| -> Vec<String> {
+        card[key]
+            .as_array()
+            .expect("card list")
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .as_str()
+                    .or_else(|| entry["name"].as_str())
+                    .map(str::to_string)
+            })
+            .collect()
+    };
+    let input_fields = [
+        "finish_placements",
+        "revision",
+        "material",
+        "tolerance_pct",
+        "required_samples",
+        "transparent",
+        "blur",
+        "style_preference",
+    ];
+    let operation = describe_operation("finish-visibility", &grant).expect("operation describes");
+    assert_eq!(operation["surface"], "cli");
+    assert_eq!(operation["available"], true);
+    assert_eq!(
+        operation["aliases"],
+        json!(["sai.finishVisibility", "finish"]),
+        "aliases preserved"
+    );
+    assert_eq!(
+        names(&operation, "inputs"),
+        input_fields,
+        "CLI card inputs are the typed request fields, no `images`"
+    );
+    let operation_errors = names(&operation, "errors");
+    for reachable in [
+        "invalid_input",
+        "invalid_arguments",
+        "incomplete_finish_attribution",
+        "incomplete_frame_coverage",
+        "invalid_tolerance",
+    ] {
+        assert!(
+            operation_errors.iter().any(|code| code == reachable),
+            "CLI card advertises reachable code {reachable}: {operation_errors:?}"
+        );
+    }
+
+    let recipe = describe_recipe("finish-visibility", &grant).expect("recipe describes");
+    assert_eq!(recipe["surface"], "mcp");
+    assert_eq!(recipe["kind"], "recipe");
+    assert_eq!(recipe["available"], json!(MCP_FEATURE_ENABLED));
+    if !MCP_FEATURE_ENABLED {
+        assert!(
+            recipe["unavailable_reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("mcp")),
+            "unsupported transport names its reason: {recipe:?}"
+        );
+    }
+    let mut recipe_fields = input_fields.to_vec();
+    recipe_fields.push("images");
+    assert_eq!(
+        names(&recipe, "inputs"),
+        recipe_fields,
+        "MCP card adds only its `images` guard input"
+    );
+    let recipe_errors = names(&recipe, "errors");
+    for reachable in [
+        "invalid_arguments",
+        "program_text_not_allowed",
+        "images_not_supported",
+        "result_too_large",
+        "incomplete_finish_attribution",
+        "incomplete_frame_coverage",
+        "invalid_tolerance",
+    ] {
+        assert!(
+            recipe_errors.iter().any(|code| code == reachable),
+            "MCP card advertises reachable code {reachable}: {recipe_errors:?}"
+        );
+    }
+
+    // The real CLI binary agrees with the card and with the
+    // library report byte for byte on success; its parse
+    // refusal carries the advertised `invalid_input`.
+    let run_cli = |stdin: &str| {
+        use std::io::Write as _;
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_saiakera"))
+            .args(["finish", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn finish CLI");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(stdin.as_bytes())
+            .expect("feed request");
+        child.wait_with_output().expect("finish CLI exits")
+    };
+    let front = run_cli(r#"{"finish_placements":["front"]}"#);
+    assert!(
+        front.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&front.stderr)
+    );
+    let library = evaluate(&request(&["front"])).unwrap();
+    assert_eq!(
+        String::from_utf8(front.stdout).unwrap().trim(),
+        serde_json::to_string(&library).unwrap(),
+        "CLI stdout is the library report, byte-identical"
+    );
+    let bogus = run_cli(r#"{"bogus":1}"#);
+    assert!(!bogus.status.success());
+    let refused: serde_json::Value =
+        serde_json::from_slice(&bogus.stderr).expect("structured CLI refusal");
+    assert_eq!(refused["error"]["code"], "invalid_input");
+    assert!(
+        operation_errors.iter().any(|code| code == "invalid_input"),
+        "the code the CLI returns is the code its card advertises"
+    );
+}

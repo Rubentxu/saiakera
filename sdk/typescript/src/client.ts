@@ -969,11 +969,32 @@ export class SaiakeraClient {
    * example `incomplete_finish_attribution` for an empty
    * revision, `incomplete_frame_coverage` for an empty
    * series, `invalid_tolerance` for a negative one).
+   * A non-finite `tolerancePct` or `requiredSamples`
+   * (SAI-220) refuses locally before any transport run:
+   * JSON cannot carry `NaN` or infinity (`null` on the wire,
+   * which Rust reads as the absent default), so without the
+   * guard the request would silently certify under defaults
+   * the caller never chose. The local codes mirror the ones
+   * Rust returns for the same ill-typed field.
    */
   async finishVisibility(
     options: FinishVisibilityOptionsInput = {},
     callOptions: CallOptions = {},
   ): Promise<FinishVisibilityReport> {
+    if (options.tolerancePct !== undefined && !Number.isFinite(options.tolerancePct)) {
+      throw new SaiakeraInputError(
+        "invalid_tolerance",
+        "finishVisibility tolerancePct must be finite; JSON cannot carry NaN or Infinity to the engine",
+        "tolerance_pct",
+      );
+    }
+    if (options.requiredSamples !== undefined && !Number.isFinite(options.requiredSamples)) {
+      throw new SaiakeraInputError(
+        "invalid_input",
+        "finishVisibility requiredSamples must be finite; JSON cannot carry NaN or Infinity to the engine",
+        "required_samples",
+      );
+    }
     const wire = planFinishVisibility(options);
     const request = { args: ["finish", "-"], stdin: JSON.stringify(wire) };
     const response = await this.#transport.run(
