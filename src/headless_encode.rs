@@ -44,8 +44,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -76,6 +76,23 @@ pub const DUPLICATE_FRAME: &str = "duplicate_frame";
 pub const FRAME_GAP: &str = "frame_gap";
 /// The padded readback buffer does not match the geometry.
 pub const PADDED_BUFFER_MISMATCH: &str = "padded_buffer_mismatch";
+/// A bounded decode stream exceeded its total deadline; the
+/// decoder child was killed and cleaned up.
+pub const DECODE_DEADLINE_EXCEEDED: &str = "decode_deadline_exceeded";
+/// A decode stream ended mid-frame or the decoder died before
+/// a clean end of stream (a physically truncated movie).
+pub const TRUNCATED_STREAM: &str = "truncated_stream";
+/// A decode stream produced a frame beyond the declared bound;
+/// it was rejected as soon as it arrived, without draining or
+/// collecting the rest of the movie.
+pub const EXTRA_OUTPUT: &str = "extra_output";
+/// Fixed capacity of the read pipe buffer a bounded decode
+/// stream carries beside its single in-flight frame buffer.
+/// The resident bound of a stream is therefore
+/// `width*height*4 + STREAM_READER_CAPACITY` bytes at any
+/// duration: the bound is declared here, not measured after
+/// the fact from an unbounded collection.
+pub const STREAM_READER_CAPACITY: usize = 64 * 1024;
 
 /// Encode error with stable code, message and path of the
 /// failing datum, in the shape of the library's other errors.
@@ -998,6 +1015,12 @@ impl Drop for FfmpegEncoder {
 /// frame, in order, so callers can hash, count and compare
 /// markers frame by frame. A decode failure is
 /// `encoder_failed` and returns no frames.
+///
+/// This collects the whole movie in memory. Callers that only
+/// need bounded evidence per frame (digests, sampled pixels,
+/// counts) must use [`stream_decode_frames`] instead, whose
+/// resident bound is one frame plus the fixed reader capacity
+/// at any duration (SAI-198).
 pub fn decode_all_frames(
     movie: &[u8],
     width: u32,
@@ -1061,6 +1084,387 @@ pub fn decode_all_frames(
         .chunks(frame_bytes)
         .map(|chunk| chunk.to_vec())
         .collect())
+}
+
+/// Container facts of one movie, read from its metadata
+/// through the external `ffprobe` before any frame is decoded
+/// (SAI-198): dimensions, frame rate (reduced
+/// numerator/denominator), the declared frame count when the
+/// container carries one, and the duration in seconds. A
+/// metadata probe decodes no pixels, so a dimension or rate
+/// mismatch is refused before a decoder is launched.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MovieProbe {
+    /// Coded frame width in pixels.
+    pub width: u32,
+    /// Coded frame height in pixels.
+    pub height: u32,
+    /// Average frame rate, reduced to lowest terms.
+    pub fps_num: u32,
+    /// Average frame rate denominator.
+    pub fps_den: u32,
+    /// Declared frame count (`nb_frames`), when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames: Option<u64>,
+    /// Stream duration in seconds, when declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_s: Option<f64>,
+}
+
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a.max(1)
+}
+
+fn parse_rate(text: &str) -> Option<(u32, u32)> {
+    let (num, den) = text.split_once('/')?;
+    let num: u32 = num.trim().parse().ok()?;
+    let den: u32 = den.trim().parse().ok()?;
+    if num == 0 || den == 0 {
+        return None;
+    }
+    let g = gcd(num, den);
+    Some((num / g, den / g))
+}
+
+/// Probes `movie` metadata through the external `ffprobe`.
+/// A missing `ffprobe` is `encoder_unavailable` (the same
+/// explicit absence as a missing encoder, never a silent
+/// substitute); an unreadable or video-less file is
+/// `encoder_failed` naming the probe outcome.
+pub fn probe_movie(movie: &Path) -> Result<MovieProbe, EncodeError> {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,avg_frame_rate,r_frame_rate,nb_frames,duration",
+            "-of",
+            "json",
+        ])
+        .arg(movie)
+        .output();
+    let output = output.map_err(|e| {
+        EncodeError::plain(
+            ENCODER_UNAVAILABLE,
+            format!("could not start the external ffprobe: {e}"),
+        )
+    })?;
+    if !output.status.success() {
+        return Err(EncodeError::plain(
+            ENCODER_FAILED,
+            format!(
+                "probing {} failed with {}; no video stream was read",
+                movie.display(),
+                output.status
+            ),
+        ));
+    }
+    let doc: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|e| {
+        EncodeError::plain(
+            ENCODER_FAILED,
+            format!(
+                "the ffprobe report for {} did not parse: {e}",
+                movie.display()
+            ),
+        )
+    })?;
+    let stream = doc
+        .get("streams")
+        .and_then(|streams| streams.as_array())
+        .and_then(|streams| streams.first())
+        .ok_or_else(|| {
+            EncodeError::plain(
+                ENCODER_FAILED,
+                format!("{} carries no video stream", movie.display()),
+            )
+        })?;
+    // ffprobe reports dimensions as JSON numbers and the
+    // rate/count/duration as strings; read both shapes.
+    let text = |key: &str| -> String {
+        match stream.get(key) {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(serde_json::Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        }
+    };
+    let width: u32 = text("width").parse().map_err(|_| {
+        EncodeError::plain(
+            ENCODER_FAILED,
+            format!("{} declares no readable width", movie.display()),
+        )
+    })?;
+    let height: u32 = text("height").parse().map_err(|_| {
+        EncodeError::plain(
+            ENCODER_FAILED,
+            format!("{} declares no readable height", movie.display()),
+        )
+    })?;
+    let (fps_num, fps_den) = parse_rate(&text("avg_frame_rate"))
+        .or_else(|| parse_rate(&text("r_frame_rate")))
+        .ok_or_else(|| {
+            EncodeError::plain(
+                ENCODER_FAILED,
+                format!("{} declares no readable frame rate", movie.display()),
+            )
+        })?;
+    Ok(MovieProbe {
+        width,
+        height,
+        fps_num,
+        fps_den,
+        frames: text("nb_frames").parse().ok(),
+        duration_s: text("duration").parse().ok(),
+    })
+}
+
+/// Observed counters of one bounded decode stream: frames
+/// delivered to the consumer, raw RGBA bytes streamed, the
+/// peak frames in flight (one reusable buffer, so the peak
+/// is 1 from the first frame on), the peak resident bytes
+/// (that buffer plus the fixed [`STREAM_READER_CAPACITY`]),
+/// and the wall-clock milliseconds the stream ran. The peak
+/// is a declared bound, identical at any duration: only
+/// `bytes_decoded` grows with the movie.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StreamStats {
+    /// Frames delivered to the consumer callback.
+    pub frames_decoded: u64,
+    /// Tight RGBA bytes streamed for those frames.
+    pub bytes_decoded: u64,
+    /// Peak decoded frames resident at once (the bound is 1).
+    pub peak_in_flight_frames: u64,
+    /// Peak resident bytes: one frame buffer plus the fixed
+    /// reader capacity, at any duration.
+    pub peak_resident_bytes: u64,
+    /// Wall-clock time of the stream, in milliseconds.
+    pub elapsed_ms: u64,
+}
+
+/// Outcome of [`stream_decode_frames`]: the observed counters
+/// always stand (also under failure, so a rejection report
+/// still carries the bounded-streaming evidence), beside the
+/// failure when the stream did not end cleanly.
+#[derive(Clone, Debug)]
+pub struct StreamOutcome {
+    /// Observed stream counters.
+    pub stats: StreamStats,
+    /// The stream failure, when it did not end cleanly.
+    pub error: Option<EncodeError>,
+}
+
+struct ChildGuard(Option<Child>);
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        // Cleanup on every exit path: a still-running decoder
+        // is killed and reaped, never left behind.
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Fills `buf` from `reader` until full or end of stream and
+/// returns the byte count (0 only at a clean end of stream at
+/// a frame boundary).
+fn read_frame_into(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut got = 0usize;
+    while got < buf.len() {
+        match reader.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(got)
+}
+
+/// Streams the frames of `movie` through the external ffmpeg
+/// decoder to tight RGBA at `width`x`height`, one frame at a
+/// time, invoking `on_frame(index, rgba)` per frame in
+/// presentation order (SAI-198). Memory is bounded by
+/// construction: a single reusable frame buffer plus the
+/// fixed [`STREAM_READER_CAPACITY`] reader buffer are ever
+/// resident, whatever the movie's duration; the consumer
+/// receives each frame only for the duration of its callback
+/// and any evidence it keeps must be smaller than a frame
+/// (digests, sampled pixels, counters).
+///
+/// The stream carries a total `deadline`: once it passes,
+/// the decoder child is killed and cleaned up and the
+/// outcome carries `decode_deadline_exceeded`. At most
+/// `max_frames` frames are delivered; a further frame is
+/// rejected (`extra_output`) the moment its first bytes
+/// arrive, without draining or collecting the rest of the
+/// movie. A stream ending mid-frame, or a decoder exiting
+/// non-zero, is `truncated_stream`. The decoder child is
+/// killed and reaped on every exit path, failure included.
+pub fn stream_decode_frames<F>(
+    movie: &Path,
+    width: u32,
+    height: u32,
+    max_frames: u64,
+    deadline: std::time::Duration,
+    mut on_frame: F,
+) -> StreamOutcome
+where
+    F: FnMut(u32, &[u8]) -> Result<(), EncodeError>,
+{
+    let started = std::time::Instant::now();
+    let frame_bytes = width as usize * height as usize * 4;
+    let mut stats = StreamStats {
+        peak_resident_bytes: (frame_bytes + STREAM_READER_CAPACITY) as u64,
+        ..StreamStats::default()
+    };
+    let fail = |stats: &mut StreamStats, error: EncodeError| StreamOutcome {
+        stats: StreamStats {
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            ..*stats
+        },
+        error: Some(error),
+    };
+    if frame_bytes == 0 {
+        return fail(
+            &mut stats,
+            EncodeError::plain(
+                INVALID_PROFILE,
+                format!("stream frame size {width}x{height} is empty"),
+            ),
+        );
+    }
+    let spawned = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-i",
+            &movie.to_string_lossy(),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let child = match spawned {
+        Ok(child) => child,
+        Err(e) => {
+            return fail(
+                &mut stats,
+                EncodeError::plain(
+                    ENCODER_UNAVAILABLE,
+                    format!("could not start the external ffmpeg decoder: {e}"),
+                ),
+            );
+        }
+    };
+    let mut guard = ChildGuard(Some(child));
+    let Some(stdout) = guard.0.as_mut().and_then(|c| c.stdout.take()) else {
+        return fail(
+            &mut stats,
+            EncodeError::plain(ENCODER_FAILED, "the decoder stdout is unavailable"),
+        );
+    };
+    let mut reader = std::io::BufReader::with_capacity(STREAM_READER_CAPACITY, stdout);
+    let mut buf = vec![0u8; frame_bytes];
+    let mut index: u64 = 0;
+    loop {
+        if started.elapsed() > deadline {
+            return fail(
+                &mut stats,
+                EncodeError::at(
+                    DECODE_DEADLINE_EXCEEDED,
+                    format!(
+                        "decoding exceeded the total deadline of {} ms after {index} frames; the decoder was stopped",
+                        deadline.as_millis()
+                    ),
+                    "frames.deadline",
+                ),
+            );
+        }
+        match read_frame_into(&mut reader, &mut buf) {
+            Ok(0) => break,
+            Ok(got) if got < frame_bytes => {
+                return fail(
+                    &mut stats,
+                    EncodeError::at(
+                        TRUNCATED_STREAM,
+                        format!(
+                            "the stream ended mid-frame at frame {index} ({got} of {frame_bytes} bytes); the movie is truncated"
+                        ),
+                        "frames.bytes",
+                    ),
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                return fail(
+                    &mut stats,
+                    EncodeError::plain(
+                        ENCODER_FAILED,
+                        format!("reading the decoded stream failed at frame {index}: {e}"),
+                    ),
+                );
+            }
+        }
+        if index >= max_frames {
+            return fail(
+                &mut stats,
+                EncodeError::at(
+                    EXTRA_OUTPUT,
+                    format!(
+                        "frame {index} exceeds the declared bound of {max_frames} frames; rejected without collecting the rest of the movie"
+                    ),
+                    "frames.count",
+                ),
+            );
+        }
+        stats.peak_in_flight_frames = stats.peak_in_flight_frames.max(1);
+        if let Err(error) = on_frame(index as u32, &buf) {
+            return fail(&mut stats, error);
+        }
+        // The frame buffer is reused for the next frame: no
+        // second frame is ever resident beside it.
+        stats.frames_decoded += 1;
+        stats.bytes_decoded += frame_bytes as u64;
+        index += 1;
+    }
+    drop(reader);
+    let mut child = guard.0.take().expect("child held by the guard");
+    match child.wait() {
+        Ok(status) if status.success() => StreamOutcome {
+            stats: StreamStats {
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                ..stats
+            },
+            error: None,
+        },
+        Ok(status) => fail(
+            &mut stats,
+            EncodeError::plain(
+                TRUNCATED_STREAM,
+                format!(
+                    "the decoder exited with {status} after {index} clean frames; the movie is truncated"
+                ),
+            ),
+        ),
+        Err(e) => fail(
+            &mut stats,
+            EncodeError::plain(
+                ENCODER_FAILED,
+                format!("could not wait for the decoder: {e}"),
+            ),
+        ),
+    }
 }
 
 #[cfg(test)]

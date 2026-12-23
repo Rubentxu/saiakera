@@ -3697,7 +3697,7 @@ clock-range FILM START END reads the clock of the montage range [START, END) of 
 note FILM NOTE [--recorded=R] [--budget=N] transforms a director's note into data and returns bounded options verified with check-film (0 if there are options or a recorded proposal passes, 2 if there are no options, if the note demands moving the locked instant —it asks for an editorial decision without emitting a patch— or if the loop stops by repetition or budget, 1 if the note or the responses do not meet the contract). --recorded replays recorded proposals from a local file, with no network nor agent; the film is never written.
 sound FILM DEST.wav [--marks=PATH] publishes a guide WAV track PCM s16le at 48 kHz stereo with a 20 ms pulse at each mark; without --marks the marks are the cuts (shot starts except the first) and with --marks the assembly-clock frames of a JSON [576, 720] or {"marks": [576, 720]} rule, validated against the duration. Each frame's onset is exact round-half-even (no floats nor accumulation) of frame*48000*inverse rate: at 24 fps, F576→1152000 and F720→1440000. guide admits [--sound] [--marks=PATH] and also publishes <guide>.sound.wav next to the MP4, never muxed inside (an AAC would shift the onset); without --sound the guide is the usual one, with no audio nor track, and --marks without --sound is rejected.
 narration mix FILM CUES.json VOICE GUIDE.mp4 DEST.mp4 mixes one authorized local PCM voice asset (48 kHz s16le WAV; `-` with --guide-only for the pulses-only guide mix) and the SAI-015 timing pulses at every cue start over the existing cut, publishes DEST.mp4 with the guide video stream copied and the mix as AAC plus the `<dest>.mixed.wav` and `<dest>.vtt` sidecars, and returns saiakera.narration.v1 with drift, coverage and bounded references: cues resolve from absolute montage frames with the sound round-half-even rule (at 24 fps F36/F84/F96 start at samples 72000/168000/192000), so a world hold or a cut cannot shift speech or subtitles; gains are declared permille, clipping saturates and is counted, and the muxed artifact is probed for its AAC priming and decoded back, every cue pulse checked within one video frame at the film rate (24 fps and 30000/1001 exercised). Zero-length, overlapping or out-of-range cues, and oversized or malformed voices, are rejected before anything is published; a cancelled operation retains the prior valid output. narration correct MUXED.mp4 OLD.vtt CORRECTIONS.json NEW.vtt rewrites only the named cue texts with identical timings (saiakera.narration-correct.v1): the subtitle stays external, so the muxed video and audio streams are reused byte-for-byte (equal digests in the report). No TTS provider, cloud upload or new player is involved.
-lesson plan BRIEF.json [--font=PATH] plans the 60 s / 24 fps Kubernetes Service lesson from one typed brief (saiakera.k8s-service-lesson.v1): six beats over 1,440 frames, one traced request to one eligible Pod with alternatives shown separately (never a fan-out, never a guaranteed round-robin order), an inert highlighted code excerpt, resolved cue endpoints and per-cue safe-area verdicts — with zero encoded images. lesson cues BRIEF.json DEST.json exports the portable saiakera.narration-cues.v1 manifest (usable without any editor or LMS). lesson encode BRIEF.json DEST.mp4 --font=PATH --store=DIR --expires=YYYY-MM-DD submits and executes an explicit local job (vector-render feature only; without it the answer is the typed device_unavailable refusal), rasterizing every frame through the vector plan into the discovered ffmpeg and publishing DEST.mp4 plus DEST.mp4.cues.json; a missing encoder fails the job with encoder_unavailable and publishes no video. The job identity binds the validated brief (traced Pod and cue texts), recipe revision, font bytes, profile and clock beside the --client owner and --date evaluation clock, so a changed Pod, cue or font is a new job and a completed movie replays only with its own cues. lesson verify BRIEF.json MOVIE.mp4 decodes all 1,440 outputs and checks the beat event order against the brief.
+lesson plan BRIEF.json [--font=PATH] plans the 60 s / 24 fps Kubernetes Service lesson from one typed brief (saiakera.k8s-service-lesson.v1): six beats over 1,440 frames, one traced request to one eligible Pod with alternatives shown separately (never a fan-out, never a guaranteed round-robin order), an inert highlighted code excerpt, resolved cue endpoints and per-cue safe-area verdicts — with zero encoded images. lesson cues BRIEF.json DEST.json exports the portable saiakera.narration-cues.v1 manifest (usable without any editor or LMS). lesson encode BRIEF.json DEST.mp4 --font=PATH --store=DIR --expires=YYYY-MM-DD submits and executes an explicit local job (vector-render feature only; without it the answer is the typed device_unavailable refusal), rasterizing every frame through the vector plan into the discovered ffmpeg and publishing DEST.mp4 plus DEST.mp4.cues.json; a missing encoder fails the job with encoder_unavailable and publishes no video. The job identity binds the validated brief (traced Pod and cue texts), recipe revision, font bytes, profile and clock beside the --client owner and --date evaluation clock, so a changed Pod, cue or font is a new job and a completed movie replays only with its own cues. lesson verify BRIEF.json MOVIE.mp4 validates the brief before probing or decoding anything, probes dimensions and the 24 fps rate, then streams the movie frame by frame in bounded memory (one frame in flight under a total deadline, extra output rejected early) checking the exact frame count and the measured content against the brief — lesson background, per-beat signatures (fills, selector/trace/alternative arrows, code panel), the selected traced Pod, cue boundaries at 1199/1200/1439 and caption ink in every beat including the final frame; structural and measured checks are reported apart, human readability is not assessed, and each failure names its own code (verify_dimension_mismatch, verify_rate_mismatch, verify_frame_count_mismatch, verify_truncated_stream, verify_deadline_exceeded, verify_decoder_failed, verify_unrelated_movie, verify_beat_order_mismatch, verify_selected_target_mismatch, verify_missing_caption), so six flat colors at a supported size are unrelated content, never an ordered lesson.
 lab --compare BEFORE.json AFTER.json REPORT.html compares two revisions of the same assembly, writes the sheet to a new destination (never overwrites an existing one) and publishes the comparison's JSON report to stdout; it returns 0 if the sheet was generated, even if the compared revisions have failures, and 1 if usage is incorrect, an input is missing or the destination already exists. Without --compare, lab SCENE REPORT.html keeps its usual behavior.
 lab --director FILM REPORT.html writes the Director View (SAI-079) of one film revision to a new destination and publishes its JSON report to stdout; lab --director --compare BEFORE.json AFTER.json REPORT.html writes the two-take Director View with affected-shot impact. The sheet shows shots, declared subjects with their SAI-077 verdicts, the first failure, measured occlusions and a bounded contact sheet whose frames synchronize RGB, top-view and actor-mask images of the same montage frame with the frame/time overlay burned into each image; declared subjects this surface cannot measure stay unknown, never pass. Sampling charges the shared operation budget and embedded frames are capped. The two-take sheet also embeds a bounded alternatives index (saiakera.director-alternatives.v1): one keyboard selection names the same review frame in both candidates with their native verdicts, and a side without a retained measure is reported as not measured, never as zero; when the browser exposes WebMCP (navigator.modelContext) the page registers only saiakera_inspect_alternative and saiakera_select_review_frame against the loaded report, and without it the offline comparison is unchanged (SAI-160); it returns 0 if the sheet was generated, even when verdicts fail, and 1 on usage, input, budget or destination errors.
 package FILM SHOT DEST [--take ID|--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | package FILM SHOT DEST ENDS --patch PATCH [--expected-revision=R] | package --validate DIR [--expected-revision=R]
@@ -4012,44 +4012,17 @@ fn run_lesson(args: &[String]) -> Result<bool, Box<dyn Error>> {
             if positional.len() != 2 {
                 return Err(usage());
             }
+            // SAI-198: verification validates the brief before
+            // probing or decoding, probes dimensions/rate,
+            // then streams frames in bounded memory checking
+            // measured content against the brief (see
+            // `lesson::verify_movie`). The movie is never
+            // collected in memory here.
             let brief = read_brief(&positional[0])?;
-            let bytes = fs::read(&positional[1])
-                .map_err(|e| format!("cannot read {}: {e}", positional[1]))?;
-            let frames = saiakera::headless_encode::decode_all_frames(
-                &bytes,
-                brief.width_px,
-                brief.height_px,
-            )?;
-            let digests: Vec<String> = frames
-                .iter()
-                .map(|frame| blake3::hash(frame).to_hex().to_string())
-                .collect();
-            let mids = [120u32, 360, 600, 840, 1080, 1320];
-            let mid_digests: Vec<String> = mids
-                .iter()
-                .map(|&frame| digests.get(frame as usize).cloned().unwrap_or_default())
-                .collect();
-            let distinct = {
-                let mut unique = std::collections::BTreeSet::new();
-                let all = mid_digests
-                    .iter()
-                    .all(|digest| unique.insert(digest.clone()));
-                all && unique.len() == mids.len()
-            };
-            let stable = digests.len() == 1440
-                && digests[60] == digests[180]
-                && digests[540] == digests[660]
-                && digests[1260] == digests[1400];
-            let passed = digests.len() == 1440 && distinct && stable;
-            emit(json!({
-                "schema": "saiakera.k8s-service-lesson-verify.v1",
-                "frames_decoded": digests.len(),
-                "expected_frames": 1440,
-                "beat_mid_digests": mid_digests,
-                "beat_mids_distinct": distinct,
-                "within_beat_stable": stable,
-                "passed": passed,
-            }))?;
+            let report =
+                lesson::verify_movie(&brief, Path::new(&positional[1]), lesson::VERIFY_DEADLINE)?;
+            let passed = report.passed;
+            emit(report)?;
             Ok(passed)
         }
         _ => Err(usage()),

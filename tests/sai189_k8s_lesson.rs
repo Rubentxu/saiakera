@@ -1202,3 +1202,418 @@ fn sai197_installed_lesson_encode_accepts_date_and_client_flags() {
     assert!(!dest_other.exists(), "refused encode publishes no movie");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn run_ffmpeg(args: &[&str]) {
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y"])
+        .args(args)
+        .output()
+        .expect("ffmpeg runs");
+    assert!(
+        out.status.success(),
+        "ffmpeg {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn encode_lesson_movie(brief: &LessonBrief, fonts: FontSet, dest: &Path) {
+    use saiakera::jobs::RenderBackend as _;
+    let mut backend = lesson::LessonBackend::new(brief, fonts).expect("backend plans");
+    let ctx = OperationContext::unlimited();
+    let bytes = backend
+        .render(
+            &saiakera::jobs::RenderInput {
+                frame: 0,
+                count: lesson::FRAMES,
+                fps: 24,
+                end_cm: 0,
+            },
+            &ctx,
+        )
+        .expect("lesson renders and encodes");
+    std::fs::write(dest, bytes).expect("movie file");
+}
+
+fn verify_report(brief: &LessonBrief, movie: &Path) -> lesson::LessonVerifyReport {
+    lesson::verify_movie(brief, movie, lesson::VERIFY_DEADLINE).expect("verification reports")
+}
+
+fn check_named<'a>(report: &'a lesson::LessonVerifyReport, name: &str) -> &'a lesson::VerifyCheck {
+    report
+        .checks
+        .iter()
+        .find(|check| check.name == name)
+        .unwrap_or_else(|| panic!("check {name} present in {report:?}"))
+}
+
+/// SAI-198: verification rejects unrelated movies by checking
+/// the requested content, in bounded memory. Six flat colours
+/// at a supported size (accepted as an ordered lesson before
+/// the fix: decodable, distinct mids, stable beats) now fail
+/// as `verify_unrelated_movie`; a switched traced Pod fails
+/// as `verify_selected_target_mismatch`; swapped beats as
+/// `verify_beat_order_mismatch`; dimensions, rate, frame
+/// count, truncation, the deadline and a missing final
+/// caption each fail their own named check; an invalid brief
+/// is refused before any probe or decoder runs. Legitimate
+/// exports pass at both canvases with the declared streaming
+/// bound (one frame in flight; peak resident bytes =
+/// frame buffer + fixed reader capacity at any duration),
+/// boundary evidence at 1199/1200/1439, and extra output
+/// rejected early without collecting the movie.
+#[test]
+fn sai198_verify_rejects_unrelated_and_checks_requested_lesson() {
+    if discover_encoder("libx264").is_none() {
+        return; // explicit NOT_RUN leg, as in AC4 above
+    }
+    let dir = tmpdir("sai198");
+    let mut brief_a = brief_640();
+    brief_a.chosen_pod = 0;
+    let brief_b = brief_640(); // traces pod-2 (index 1)
+    let movie_a = dir.join("lesson-a640.mp4");
+    encode_lesson_movie(&brief_a, fonts(), &movie_a);
+
+    // The invalid control of the plan, repeated: six flat
+    // colours, valid size, 1,440 frames — ten seconds each.
+    let six = dir.join("six-colors.mp4");
+    let colors = ["red", "green", "blue", "yellow", "magenta", "cyan"];
+    let mut six_args: Vec<String> = Vec::new();
+    for color in colors {
+        six_args.push("-f".into());
+        six_args.push("lavfi".into());
+        six_args.push("-i".into());
+        six_args.push(format!("color=c={color}:s=640x360:r=24:d=10"));
+    }
+    six_args.push("-filter_complex".into());
+    six_args.push("[0][1][2][3][4][5]concat=n=6:v=1:a=0".into());
+    six_args.push("-c:v".into());
+    six_args.push("libx264".into());
+    six_args.push("-pix_fmt".into());
+    six_args.push("yuv420p".into());
+    six_args.push(six.to_string_lossy().into_owned());
+    let six_refs: Vec<&str> = six_args.iter().map(String::as_str).collect();
+    run_ffmpeg(&six_refs);
+    let rejected = verify_report(&brief_b, &six);
+    assert!(!rejected.passed, "six flat colours are no lesson");
+    assert_eq!(
+        rejected.failure_code.as_deref(),
+        Some(lesson::VERIFY_UNRELATED_MOVIE)
+    );
+    assert!(!check_named(&rejected, "background").passed);
+    assert_eq!(rejected.stream_stats.frames_decoded, 1440);
+
+    // The installed command carries the same verdicts: the
+    // six-colour control fails with its code on stdout, an
+    // invalid brief fails with its code before decoding. This
+    // leg runs first, while the just-built binary is the one
+    // on disk (the target directory is shared between
+    // worktrees; a later parallel build must not be mistaken
+    // for this tree's binary).
+    let brief_path = dir.join("brief.json");
+    std::fs::write(
+        &brief_path,
+        serde_json::to_string(&brief_b).expect("brief json"),
+    )
+    .expect("brief file");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_saiakera"))
+        .arg("lesson")
+        .arg("verify")
+        .arg(&brief_path)
+        .arg(&six)
+        .output()
+        .expect("installed verify runs");
+    assert!(!out.status.success(), "six colours rejected by the CLI");
+    let report: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("verify report parses");
+    assert_eq!(report["passed"], false);
+    assert_eq!(report["failure_code"], lesson::VERIFY_UNRELATED_MOVIE);
+    assert_eq!(report["stream_stats"]["peak_in_flight_frames"], 1);
+    let mut bad_brief = brief_b.clone();
+    bad_brief.chosen_pod = 9;
+    let bad_path = dir.join("brief-bad.json");
+    std::fs::write(
+        &bad_path,
+        serde_json::to_string(&bad_brief).expect("brief json"),
+    )
+    .expect("brief file");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_saiakera"))
+        .arg("lesson")
+        .arg("verify")
+        .arg(&bad_path)
+        .arg(&six)
+        .output()
+        .expect("installed verify runs");
+    assert!(!out.status.success(), "invalid brief rejected by the CLI");
+    let refusal = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        refusal.contains(lesson::CHOSEN_POD_OUT_OF_RANGE),
+        "brief code precedes decoding: {refusal}"
+    );
+
+    // A different valid-size file (test pattern) is unrelated
+    // by the same measured background.
+    let pattern = dir.join("testsrc.mp4");
+    run_ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=size=640x360:rate=24:duration=60",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        pattern.to_str().expect("utf8 path"),
+    ]);
+    let rejected = verify_report(&brief_b, &pattern);
+    assert_eq!(
+        rejected.failure_code.as_deref(),
+        Some(lesson::VERIFY_UNRELATED_MOVIE)
+    );
+
+    // Legitimate export passes at 640x360; the switched Pod
+    // (movie traced pod-1, brief tracing pod-2) fails the
+    // selected-target check and only that measured check
+    // family.
+    let valid = verify_report(&brief_a, &movie_a);
+    assert!(valid.passed, "legitimate 640 export verifies: {valid:?}");
+    assert_eq!(valid.frames_decoded, 1440);
+    assert_eq!(valid.stream_stats.peak_in_flight_frames, 1);
+    assert_eq!(
+        valid.stream_stats.peak_resident_bytes,
+        640 * 360 * 4 + saiakera::headless_encode::STREAM_READER_CAPACITY as u64
+    );
+    assert_eq!(
+        valid.stream_stats.bytes_decoded,
+        1440 * 640 * 360 * 4,
+        "every frame streamed exactly once, none collected"
+    );
+    assert!(valid.caption_ink_by_frame[&1439] > 0, "final caption ink");
+    assert!(valid.caption_ink_by_frame[&1199] > 0);
+    assert!(valid.caption_ink_by_frame[&1200] > 0);
+    assert!(
+        check_named(&valid, "beat_order").passed,
+        "1199 != 1200 boundary inside"
+    );
+    assert_eq!(valid.chosen_pod_label, "pod-1");
+    assert_eq!(
+        valid.not_assessed,
+        vec!["human_readability".to_string()],
+        "no readability claim beyond ink presence"
+    );
+    let kinds: std::collections::BTreeSet<&str> =
+        valid.checks.iter().map(|c| c.kind.as_str()).collect();
+    assert!(kinds.contains("structural") && kinds.contains("measured"));
+    let switched = verify_report(&brief_b, &movie_a);
+    assert!(!switched.passed);
+    assert_eq!(
+        switched.failure_code.as_deref(),
+        Some(lesson::VERIFY_SELECTED_TARGET_MISMATCH)
+    );
+    assert!(!check_named(&switched, "selected_target").passed);
+
+    // Legitimate export at 1280x720: same in-flight bound,
+    // resident peak scaled by the frame size only.
+    let brief_1280 = lesson::sample_brief();
+    let movie_1280 = dir.join("lesson-1280.mp4");
+    encode_lesson_movie(&brief_1280, fonts(), &movie_1280);
+    let valid1280 = verify_report(&brief_1280, &movie_1280);
+    assert!(valid1280.passed, "legitimate 1280 export verifies");
+    assert_eq!(valid1280.stream_stats.peak_in_flight_frames, 1);
+    assert_eq!(
+        valid1280.stream_stats.peak_resident_bytes,
+        1280 * 720 * 4 + saiakera::headless_encode::STREAM_READER_CAPACITY as u64
+    );
+    assert!(valid1280.caption_ink_by_frame[&1439] > 0);
+
+    // Swapped beats (select before reveal) fail beat order.
+    let swapped = dir.join("swapped.mp4");
+    run_ffmpeg(&[
+        "-i",
+        movie_a.to_str().expect("utf8 path"),
+        "-filter_complex",
+        "[0:v]trim=end_frame=240,setpts=PTS-STARTPTS[b1];[0:v]trim=start_frame=240:end_frame=480,setpts=PTS-STARTPTS[b0];[0:v]trim=start_frame=480,setpts=PTS-STARTPTS[rest];[b0][b1][rest]concat=n=3:v=1:a=0",
+        "-c:v",
+        "libx264",
+        "-crf",
+        "12",
+        "-pix_fmt",
+        "yuv420p",
+        swapped.to_str().expect("utf8 path"),
+    ]);
+    let rejected = verify_report(&brief_a, &swapped);
+    assert_eq!(
+        rejected.failure_code.as_deref(),
+        Some(lesson::VERIFY_BEAT_ORDER_MISMATCH)
+    );
+
+    // A clean short stream fails the frame count; a
+    // physically cut file fails as truncated.
+    let short = dir.join("short.mp4");
+    run_ffmpeg(&[
+        "-i",
+        movie_a.to_str().expect("utf8 path"),
+        "-frames:v",
+        "1000",
+        "-c:v",
+        "libx264",
+        "-crf",
+        "12",
+        "-pix_fmt",
+        "yuv420p",
+        short.to_str().expect("utf8 path"),
+    ]);
+    let rejected = verify_report(&brief_a, &short);
+    assert_eq!(
+        rejected.failure_code.as_deref(),
+        Some(lesson::VERIFY_FRAME_COUNT_MISMATCH)
+    );
+    assert_eq!(rejected.frames_decoded, 1000);
+    let cut = dir.join("cut.mp4");
+    let bytes = std::fs::read(&movie_a).expect("movie bytes");
+    std::fs::write(&cut, &bytes[..bytes.len() / 2]).expect("cut file");
+    let rejected = verify_report(&brief_a, &cut);
+    assert!(!rejected.passed);
+    assert_eq!(
+        rejected.failure_code.as_deref(),
+        Some(lesson::VERIFY_TRUNCATED_STREAM),
+        "physically truncated movie: {rejected:?}"
+    );
+
+    // Extra output is rejected at the bound: exactly the
+    // declared frames were streamed, the surplus never
+    // collected, and the peak bound is unchanged.
+    let extra = dir.join("extra.mp4");
+    run_ffmpeg(&[
+        "-i",
+        movie_a.to_str().expect("utf8 path"),
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=white:s=640x360:r=24:d=5",
+        "-filter_complex",
+        "[0][1]concat=n=2:v=1:a=0",
+        "-c:v",
+        "libx264",
+        "-crf",
+        "12",
+        "-pix_fmt",
+        "yuv420p",
+        extra.to_str().expect("utf8 path"),
+    ]);
+    let rejected = verify_report(&brief_a, &extra);
+    assert_eq!(
+        rejected.failure_code.as_deref(),
+        Some(lesson::VERIFY_FRAME_COUNT_MISMATCH)
+    );
+    assert_eq!(rejected.frames_decoded, 1440);
+    assert_eq!(
+        rejected.stream_stats.bytes_decoded,
+        1440 * 640 * 360 * 4,
+        "surplus frames were never streamed into evidence"
+    );
+    assert_eq!(
+        rejected.stream_stats.peak_resident_bytes, valid.stream_stats.peak_resident_bytes,
+        "the resident bound does not grow with duration"
+    );
+
+    // The total deadline names itself.
+    let timed_out = lesson::verify_movie(&brief_a, &movie_a, std::time::Duration::from_millis(1))
+        .expect("deadline is a failed report, not an error");
+    assert!(!timed_out.passed);
+    assert_eq!(
+        timed_out.failure_code.as_deref(),
+        Some(lesson::VERIFY_DEADLINE_EXCEEDED)
+    );
+
+    // Dimensions and rate are gated on the probe, before any
+    // frame is decoded.
+    let big = dir.join("big.mp4");
+    run_ffmpeg(&[
+        "-i",
+        movie_a.to_str().expect("utf8 path"),
+        "-vf",
+        "scale=1280:720",
+        "-c:v",
+        "libx264",
+        "-crf",
+        "12",
+        "-pix_fmt",
+        "yuv420p",
+        big.to_str().expect("utf8 path"),
+    ]);
+    let rejected = verify_report(&brief_a, &big);
+    assert_eq!(
+        rejected.failure_code.as_deref(),
+        Some(lesson::VERIFY_DIMENSION_MISMATCH)
+    );
+    assert_eq!(rejected.frames_decoded, 0, "no decoder launched");
+    let slow = dir.join("slow.mp4");
+    run_ffmpeg(&[
+        "-i",
+        movie_a.to_str().expect("utf8 path"),
+        "-r",
+        "12",
+        "-c:v",
+        "libx264",
+        "-crf",
+        "12",
+        "-pix_fmt",
+        "yuv420p",
+        slow.to_str().expect("utf8 path"),
+    ]);
+    let rejected = verify_report(&brief_a, &slow);
+    assert_eq!(
+        rejected.failure_code.as_deref(),
+        Some(lesson::VERIFY_RATE_MISMATCH)
+    );
+    assert_eq!(rejected.frames_decoded, 0, "no decoder launched");
+
+    // Missing final caption: the safe band is blanked from
+    // the recap beat on; beat signatures above the band
+    // still stand, the caption checks fail by their own code.
+    let nocaption = dir.join("nocaption.mp4");
+    run_ffmpeg(&[
+        "-i",
+        movie_a.to_str().expect("utf8 path"),
+        "-vf",
+        "drawbox=x=26:y=303:w=588:h=50:color=0x18202A:t=fill:enable='gte(t,50)'",
+        "-c:v",
+        "libx264",
+        "-crf",
+        "12",
+        "-pix_fmt",
+        "yuv420p",
+        nocaption.to_str().expect("utf8 path"),
+    ]);
+    let rejected = verify_report(&brief_a, &nocaption);
+    assert!(!rejected.passed);
+    assert_eq!(
+        rejected.failure_code.as_deref(),
+        Some(lesson::VERIFY_MISSING_CAPTION)
+    );
+    assert!(!check_named(&rejected, "final_caption").passed);
+    assert_eq!(rejected.caption_ink_by_frame[&1439], 0);
+
+    // Brief validation precedes probe and decoder: an invalid
+    // brief is refused even against a nonexistent movie.
+    let mut invalid = brief_a.clone();
+    invalid.chosen_pod = 9;
+    let err = lesson::verify_movie(
+        &invalid,
+        &dir.join("does-not-exist.mp4"),
+        lesson::VERIFY_DEADLINE,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, lesson::CHOSEN_POD_OUT_OF_RANGE);
+    let mut bad_canvas = brief_a.clone();
+    bad_canvas.width_px = 800;
+    bad_canvas.height_px = 450;
+    let err = lesson::verify_movie(&bad_canvas, &movie_a, lesson::VERIFY_DEADLINE).unwrap_err();
+    assert_eq!(err.code, lesson::INVALID_CANVAS);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

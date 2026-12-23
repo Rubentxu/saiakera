@@ -3,10 +3,11 @@
 //! Kubernetes Service lesson with zero image encodes, and —
 //! with `--features vector-render` — previews only the
 //! selected transition frames, encodes the full lesson
-//! through an explicit local job, decodes all 1,440 outputs
-//! back and mixes the fixture voice through the SAI-190
-//! narration consumer. Without the feature it prints the
-//! plan and the typed `device_unavailable` refusal.
+//! through an explicit local job, streams all 1,440 outputs
+//! back in bounded memory, verifies the requested lesson
+//! content (SAI-198) and mixes the fixture voice through
+//! the SAI-190 narration consumer. Without the feature it
+//! prints the plan and the typed `device_unavailable` refusal.
 //!
 //! Run with `cargo run --release --example k8s_lesson` (plan
 //! only) or `cargo run --release --features vector-render
@@ -99,19 +100,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         let opened = store.open_artifact(&done.handle, &grant, "2026-12-22")?;
         let movie = std::fs::read(&opened)?;
-        let decoded =
-            saiakera::headless_encode::decode_all_frames(&movie, small.width_px, small.height_px)?;
+        let lesson_mp4 = dir.join("lesson.mp4");
+        std::fs::write(&lesson_mp4, &movie)?;
+        // Bounded streaming evidence (SAI-198): one frame in
+        // flight, the movie is never collected to count it.
+        let streamed = saiakera::headless_encode::stream_decode_frames(
+            &lesson_mp4,
+            small.width_px,
+            small.height_px,
+            u64::from(lesson::FRAMES),
+            lesson::VERIFY_DEADLINE,
+            |_, _| Ok(()),
+        );
+        if let Some(error) = &streamed.error {
+            return Err(Box::new(error.clone()));
+        }
+        let verified = lesson::verify_movie(&small, &lesson_mp4, lesson::VERIFY_DEADLINE)?;
         println!(
-            "job {} state={} rasterized={} decoded={} in {}",
+            "job {} state={} rasterized={} decoded={} peak_bytes={} verified={} failure={:?} in {}",
             done.view.job_id,
             done.view.state.name(),
             rasterized.load(Ordering::SeqCst),
-            decoded.len(),
+            streamed.stats.frames_decoded,
+            streamed.stats.peak_resident_bytes,
+            verified.passed,
+            verified.failure_code,
             dir.display()
         );
-
-        let lesson_mp4 = dir.join("lesson.mp4");
-        std::fs::write(&lesson_mp4, &movie)?;
         let film_path = dir.join("lesson-film.json");
         std::fs::write(&film_path, serde_json::to_string(&lesson::lesson_film())?)?;
         let cues_path = dir.join("lesson-cues.json");

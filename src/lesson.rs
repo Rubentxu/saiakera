@@ -54,6 +54,25 @@
 //! verified here against the SAI-190 fixture and its installed
 //! voice consumer ([`crate::narration::run`]).
 //!
+//! **Verification (SAI-198).** [`verify_movie`] validates the
+//! brief before probing or decoding anything, probes the
+//! movie container (dimensions, rate) through the external
+//! `ffprobe`, then streams frames one at a time under a total
+//! deadline with one frame in flight — the movie is never
+//! collected in memory and output beyond the declared 1,440
+//! frames is rejected on arrival. Structural checks (brief,
+//! dimensions, rate, frame count, stream integrity, bounded
+//! streaming) are reported apart from measured-content checks
+//! (background, per-beat signatures, the selected traced Pod,
+//! caption ink) taken from sampled pixels at the beat mids,
+//! the alternative sub-phases and the cue boundaries 1199 /
+//! 1200 / 1439. Human readability of the rendered captions is
+//! explicitly not assessed: caption checks count ink inside
+//! the safe band, they do not claim the text can be read.
+//! Six flat colours at a supported size are unrelated
+//! content, never an ordered lesson: they fail the measured
+//! background check by their own named code.
+//!
 //! **Trust boundary.** No cluster, no network fetch, no editor
 //! or LMS integration: local files in, local files out. The
 //! code excerpt is data rendered as text; nothing in a brief is
@@ -69,8 +88,11 @@ use crate::vector::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
+use std::path::Path;
+use std::time::Duration;
 
 /// Identifier of the bounded lesson-plan report schema.
 pub const SCHEMA: &str = "saiakera.k8s-service-lesson.v1";
@@ -2435,6 +2457,856 @@ impl crate::jobs::RenderBackend for LessonBackend {
         }
         encoder.finish().map_err(|e| crate::jobs::JobError::from(e))
     }
+}
+
+/// The probed dimensions do not match the brief canvas.
+pub const VERIFY_DIMENSION_MISMATCH: &str = "verify_dimension_mismatch";
+/// The probed frame rate is not the declared 24/1.
+pub const VERIFY_RATE_MISMATCH: &str = "verify_rate_mismatch";
+/// The decoded frame count is not exactly 1,440 (a clean
+/// short stream, or extra output rejected at the bound).
+pub const VERIFY_FRAME_COUNT_MISMATCH: &str = "verify_frame_count_mismatch";
+/// The movie stream ended mid-frame or the decoder died
+/// before a clean end (a physically truncated movie).
+pub const VERIFY_TRUNCATED_STREAM: &str = "verify_truncated_stream";
+/// Decoding exceeded the total verification deadline.
+pub const VERIFY_DEADLINE_EXCEEDED: &str = "verify_deadline_exceeded";
+/// The external probe/decoder could not run or failed.
+pub const VERIFY_DECODER_FAILED: &str = "verify_decoder_failed";
+/// The measured content is not this lesson's picture: the
+/// sampled background is not the lesson background (six flat
+/// colours, an unrelated valid-size movie, a different file).
+pub const VERIFY_UNRELATED_MOVIE: &str = "verify_unrelated_movie";
+/// The per-beat content signatures are not in the brief's
+/// order (a swapped beat, a missing beat event, unstable or
+/// indistinguishable beat frames, no cue change at 1200).
+pub const VERIFY_BEAT_ORDER_MISMATCH: &str = "verify_beat_order_mismatch";
+/// The traced request reaches a Pod other than the brief's
+/// selected target (or rings the wrong Pod).
+pub const VERIFY_SELECTED_TARGET_MISMATCH: &str = "verify_selected_target_mismatch";
+/// A beat caption — the final one included — has no ink in
+/// the declared safe band.
+pub const VERIFY_MISSING_CAPTION: &str = "verify_missing_caption";
+/// Verification could not read the movie file at all.
+pub const VERIFY_MOVIE_UNREADABLE: &str = "verify_movie_unreadable";
+
+/// Total wall-clock bound of one verification decode stream.
+pub const VERIFY_DEADLINE: Duration = Duration::from_secs(120);
+/// Frames sampled for measured-content evidence: the
+/// within-beat stability pairs, every beat mid, the three
+/// alternative sub-phase mids and the cue boundaries
+/// 1199 / 1200 / the final frame 1439.
+pub const VERIFY_PROBE_FRAMES: [u32; 17] = [
+    60, 120, 180, 360, 540, 600, 660, 760, 840, 920, 1080, 1199, 1200, 1260, 1320, 1400, 1439,
+];
+/// The six beat mid frames, in beat order.
+pub const VERIFY_BEAT_MIDS: [u32; 6] = [120, 360, 600, 840, 1080, 1320];
+/// Within-beat stability pairs (same beat, either side of the
+/// mid): the static lesson picture must not move inside a beat.
+pub const VERIFY_STABILITY_PAIRS: [(u32, u32); 3] = [(60, 180), (540, 660), (1260, 1400)];
+
+/// Measured pixel evidence of one probed frame, computed
+/// while the frame is the single one in flight and retained
+/// after the buffer is reused: a digest, sampled-colour
+/// booleans against the brief's declared palette and
+/// geometry, line-hit counts (of five samples along each
+/// arrow) and the caption-band ink count. Colours are the
+/// recipe constants above; tolerances live in `probe_frame`
+/// and were calibrated on real libx264 exports at both
+/// declared canvases (decoded fills land within a few units
+/// of the declared RGBA, strokes within ~17).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyFrameEvidence {
+    /// Montage frame index.
+    pub frame: u32,
+    /// Blake3 of the tight RGBA bytes.
+    pub digest: String,
+    /// Pixels inside the safe band within tolerance of the
+    /// caption text colour.
+    pub caption_ink_px: u64,
+    /// Every sampled background point is the lesson background.
+    pub background_close: bool,
+    /// Client box interior is the node fill.
+    pub client_fill: bool,
+    /// Service box interior is the node fill.
+    pub service_fill: bool,
+    /// Pod box interiors are the Pod fill, in declared order.
+    pub pod_fills: [bool; 3],
+    /// Selector-arrow hits per Pod (of five lane samples).
+    pub selector_hits: [u8; 3],
+    /// Traced-request hits per Pod (of five anchor-line samples).
+    pub trace_hits: [u8; 3],
+    /// Alternative-arrow hits per Pod (of five lane samples).
+    pub alt_hits: [u8; 3],
+    /// Chosen-Pod ring present at the Pod's left edge, per Pod.
+    pub ring_hits: [bool; 3],
+    /// Code panel border present along its top edge.
+    pub panel_border: bool,
+    /// Highlight bar fill present at its declared position.
+    pub highlight_bar: bool,
+}
+
+fn px_at(rgba: &[u8], width: usize, x: i64, y: i64) -> [u8; 4] {
+    let height = if width == 0 {
+        0
+    } else {
+        rgba.len() / (width * 4)
+    };
+    let x = x.clamp(0, width.saturating_sub(1) as i64) as usize;
+    let y = y.clamp(0, height.saturating_sub(1) as i64) as usize;
+    let at = (y * width + x) * 4;
+    [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
+}
+
+fn rgb_diff(a: [u8; 4], b: [u8; 4]) -> u8 {
+    (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0)
+}
+
+/// Whether any pixel in the `(2r+1)x(2r+1)` neighbourhood of
+/// `(cx, cy)` is within `tol` (max per-channel difference) of
+/// `colour`. The neighbourhood absorbs stroke rasterisation
+/// and lossy-codec ringing at both declared canvases.
+fn near_colour(
+    rgba: &[u8],
+    width: usize,
+    cx: i64,
+    cy: i64,
+    colour: [u8; 4],
+    tol: u8,
+    radius: i64,
+) -> bool {
+    for dy in -radius..=radius {
+        for dx in -radius..=radius {
+            if rgb_diff(px_at(rgba, width, cx + dx, cy + dy), colour) <= tol {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn line_hits(
+    rgba: &[u8],
+    width: usize,
+    a: [f64; 2],
+    b: [f64; 2],
+    colour: [u8; 4],
+    tol: u8,
+    radius: i64,
+) -> u8 {
+    let mut hits = 0u8;
+    for t in [0.2f64, 0.35, 0.5, 0.65, 0.8] {
+        let x = (a[0] + (b[0] - a[0]) * t).round() as i64;
+        let y = (a[1] + (b[1] - a[1]) * t).round() as i64;
+        if near_colour(rgba, width, x, y, colour, tol, radius) {
+            hits += 1;
+        }
+    }
+    hits
+}
+
+/// Samples the measured-content evidence of one decoded
+/// frame against `brief`'s geometry and the declared palette.
+/// Pure over the frame bytes: the same samples an export is
+/// judged by, at either declared canvas (the search radius
+/// scales with the canvas, as stroke widths do). Fill probes
+/// sit inside their boxes away from edges and labels; the
+/// panel probes sit on its top border (no diagram stroke
+/// lives there) and inside its highlight bar.
+pub fn probe_frame(brief: &LessonBrief, frame: u32, rgba: &[u8]) -> VerifyFrameEvidence {
+    let geo = Geometry::from_brief(brief);
+    let width = geo.width_px as usize;
+    let radius = ((geo.width_px / 640) * 2).max(2) as i64;
+    // Caption ink: near-text-colour pixels inside the safe band.
+    let safe = &geo.safe_area;
+    let (sx0, sy0) = (safe.x_min.ceil() as i64, safe.y_min.ceil() as i64);
+    let (sx1, sy1) = (safe.x_max.floor() as i64, safe.y_max.floor() as i64);
+    let mut caption_ink_px = 0u64;
+    for y in sy0..sy1 {
+        for x in sx0..sx1 {
+            if rgb_diff(px_at(rgba, width, x, y), TEXT_MAIN) <= 80 {
+                caption_ink_px += 1;
+            }
+        }
+    }
+    let h = geo.height_px as i64;
+    let w = geo.width_px as i64;
+    let background_close = [(3, 3), (w - 4, 3), (3, h - 4), (w - 4, h - 4), (w / 2, 3)]
+        .iter()
+        .all(|&(x, y)| near_colour(rgba, width, x, y, BG, 24, 1));
+    let fill_of = |b: &Bounds| -> bool {
+        let x = (b.x_min + (b.x_max - b.x_min) * 0.18).round() as i64;
+        let y = (b.y_min + (b.y_max - b.y_min) * 0.18).round() as i64;
+        near_colour(rgba, width, x, y, NODE_FILL, 24, 1)
+    };
+    let pod_fill_of = |b: &Bounds| -> bool {
+        let x = (b.x_min + (b.x_max - b.x_min) * 0.18).round() as i64;
+        let y = (b.y_min + (b.y_max - b.y_min) * 0.18).round() as i64;
+        near_colour(rgba, width, x, y, POD_FILL, 24, 1)
+    };
+    let svc_out = geo.out_anchor("service");
+    let lane = geo.lane_px();
+    let mut selector_hits = [0u8; 3];
+    let mut trace_hits = [0u8; 3];
+    let mut alt_hits = [0u8; 3];
+    let mut ring_hits = [false; 3];
+    let grow = 0.014 * geo.width_px as f64;
+    for i in 0..3 {
+        let tip = geo.in_anchor(&format!("pod-{i}"));
+        let sel_src = lane_point(svc_out, tip, svc_out, -lane);
+        let sel_dst = lane_point(svc_out, tip, tip, -lane);
+        selector_hits[i] = line_hits(rgba, width, sel_src, sel_dst, SELECTOR, 48, radius);
+        trace_hits[i] = line_hits(rgba, width, svc_out, tip, TRACE, 48, radius);
+        let alt_src = lane_point(svc_out, tip, svc_out, lane);
+        let alt_dst = lane_point(svc_out, tip, tip, lane);
+        alt_hits[i] = line_hits(rgba, width, alt_src, alt_dst, ALT, 48, radius);
+        let pod = &geo.pods[i];
+        let cy = ((pod.y_min + pod.y_max) / 2.0).round() as i64;
+        ring_hits[i] = near_colour(
+            rgba,
+            width,
+            (pod.x_min - grow).round() as i64,
+            cy,
+            TRACE,
+            48,
+            radius,
+        );
+    }
+    let panel = &geo.panel;
+    let mut border_hits = 0u8;
+    for t in [0.3f64, 0.5, 0.7] {
+        let x = (panel.x_min + (panel.x_max - panel.x_min) * t).round() as i64;
+        if near_colour(
+            rgba,
+            width,
+            x,
+            panel.y_min.round() as i64,
+            [140, 160, 190, 255],
+            40,
+            radius,
+        ) {
+            border_hits += 1;
+        }
+    }
+    let pad = 0.02 * geo.width_px as f64;
+    let code = geo.code_size_px();
+    let hl_baseline = panel.y_min
+        + pad
+        + code * 1.15 * 2.2
+        + brief.highlight_line as f64 * (code * 1.45)
+        + code * 0.8;
+    let highlight_bar = near_colour(
+        rgba,
+        width,
+        (panel.x_max - pad - 0.06 * geo.width_px as f64).round() as i64,
+        (hl_baseline - code * 0.3).round() as i64,
+        BAR_FILL,
+        40,
+        radius,
+    );
+    VerifyFrameEvidence {
+        frame,
+        digest: blake3::hash(rgba).to_hex().to_string(),
+        caption_ink_px,
+        background_close,
+        client_fill: fill_of(&geo.client),
+        service_fill: fill_of(&geo.service),
+        pod_fills: [
+            pod_fill_of(&geo.pods[0]),
+            pod_fill_of(&geo.pods[1]),
+            pod_fill_of(&geo.pods[2]),
+        ],
+        selector_hits,
+        trace_hits,
+        alt_hits,
+        ring_hits,
+        panel_border: border_hits >= 2,
+        highlight_bar,
+    }
+}
+
+/// One named verification check. `kind` separates structural
+/// checks (container, clock, counts, streaming bound) from
+/// measured-content checks (sampled pixels against the
+/// brief); human readability is in neither set and is never
+/// claimed (see [`LessonVerifyReport::not_assessed`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyCheck {
+    /// Stable check name (for example `dimensions`).
+    pub name: String,
+    /// `structural` or `measured`.
+    pub kind: String,
+    /// Whether the check passed.
+    pub passed: bool,
+    /// The failure code this check carries when it fails
+    /// (absent when it passes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// What was observed, in words and numbers.
+    pub detail: String,
+}
+impl VerifyCheck {
+    fn pass(name: &str, kind: &str, detail: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            kind: kind.into(),
+            passed: true,
+            code: None,
+            detail: detail.into(),
+        }
+    }
+    fn fail(name: &str, kind: &str, code: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            kind: kind.into(),
+            passed: false,
+            code: Some(code.into()),
+            detail: detail.into(),
+        }
+    }
+}
+
+/// Bounded report of [`verify_movie`]
+/// (`saiakera.k8s-service-lesson-verify.v1`). Carries the
+/// legacy digest fields beside the named checks, the probed
+/// container facts, the streaming counters (peak in-flight
+/// frames and resident bytes at the declared bound, bytes
+/// streamed, movie bytes) and the brief material digests the
+/// SAI-197 job identity binds (source and graph digests; the
+/// font component is not derivable here because verification
+/// takes no font, and no other identity is re-derived).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LessonVerifyReport {
+    /// Report schema (`saiakera.k8s-service-lesson-verify.v1`).
+    pub schema: String,
+    /// Whether every check passed.
+    pub passed: bool,
+    /// The first failing check's code, in check order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_code: Option<String>,
+    /// Named checks, structural first, then measured.
+    pub checks: Vec<VerifyCheck>,
+    /// Frames delivered by the bounded stream.
+    pub frames_decoded: u64,
+    /// Declared frame count (1,440).
+    pub expected_frames: u32,
+    /// Probed coded width (0 when no probe stood).
+    pub probed_width: u32,
+    /// Probed coded height (0 when no probe stood).
+    pub probed_height: u32,
+    /// Probed average frame rate, reduced.
+    pub probed_fps: [u32; 2],
+    /// Container-declared frame count, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probed_frames: Option<u64>,
+    /// Movie file size in bytes.
+    pub movie_bytes: u64,
+    /// Bounded-stream counters (see `StreamStats`).
+    pub stream_stats: crate::headless_encode::StreamStats,
+    /// Beat-mid frame digests, in beat order (empty string
+    /// where a mid was never reached).
+    pub beat_mid_digests: Vec<String>,
+    /// Whether the six beat mids are pairwise distinct.
+    pub beat_mids_distinct: bool,
+    /// Whether each within-beat stability pair is identical.
+    pub within_beat_stable: bool,
+    /// Caption ink pixels per sampled frame (beat mids, the
+    /// 1199/1200 cue boundary and the final frame).
+    pub caption_ink_by_frame: BTreeMap<u32, u64>,
+    /// Blake3 of the validated brief JSON (the SAI-197
+    /// source component).
+    pub brief_digest: String,
+    /// Blake3 of the diagram-graph layers (the SAI-197 graph
+    /// component).
+    pub graph_digest: String,
+    /// Lesson recipe revision (see [`source_revision`]).
+    pub revision: String,
+    /// Index of the Pod the brief traces to.
+    pub chosen_pod: usize,
+    /// Label of the traced Pod.
+    pub chosen_pod_label: String,
+    /// Evidence kinds this verification deliberately does not
+    /// claim (`human_readability`).
+    pub not_assessed: Vec<String>,
+}
+
+/// Verifies that `movie` is the lesson `brief` asks for
+/// (SAI-198): the same brief validation planning applies runs
+/// before any probe or decoder is launched, the container is
+/// then probed for dimensions and rate, and only then is the
+/// movie streamed frame by frame (one frame in flight, total
+/// `deadline`, extra output rejected at the 1,440 bound)
+/// while measured-content evidence is sampled at
+/// [`VERIFY_PROBE_FRAMES`]. Structural and measured checks are
+/// reported apart under [`LessonVerifyReport`]; every failure
+/// carries its own named code (see the `VERIFY_*` constants),
+/// so six flat colours at a supported size fail as unrelated
+/// content, a switched traced Pod as the selected target, a
+/// swapped beat as beat order, a truncated stream as
+/// truncation and a blank final caption as a missing caption.
+///
+/// Errors (not reports) are reserved for inputs verification
+/// cannot start on: an invalid brief (the typed planning
+/// codes, before anything is probed) and a movie file that
+/// cannot be read at all ([`VERIFY_MOVIE_UNREADABLE`]). A
+/// movie that probes or decodes badly is a failed report,
+/// never a silent pass.
+pub fn verify_movie(
+    brief: &LessonBrief,
+    movie: &Path,
+    deadline: Duration,
+) -> Result<LessonVerifyReport, LessonError> {
+    // AC1: the same brief validation as planning, before any
+    // decoder (or prober) is launched.
+    validate_brief(brief)?;
+    let recipe = lesson_recipe(brief)?;
+    let brief_digest = source_digest(brief);
+    let graph_digest = graph_digest(&recipe);
+    let movie_bytes = std::fs::metadata(movie)
+        .map(|meta| meta.len())
+        .map_err(|e| {
+            LessonError::plain(
+                VERIFY_MOVIE_UNREADABLE,
+                format!("cannot read {}: {e}", movie.display()),
+            )
+        })?;
+    let base = |checks: Vec<VerifyCheck>,
+                probe: Option<crate::headless_encode::MovieProbe>,
+                stats: crate::headless_encode::StreamStats|
+     -> LessonVerifyReport {
+        let failed = checks.iter().find(|check| !check.passed);
+        LessonVerifyReport {
+            schema: "saiakera.k8s-service-lesson-verify.v1".into(),
+            passed: failed.is_none(),
+            failure_code: failed.and_then(|check| check.code.clone()),
+            checks,
+            frames_decoded: stats.frames_decoded,
+            expected_frames: FRAMES,
+            probed_width: probe.map(|p| p.width).unwrap_or(0),
+            probed_height: probe.map(|p| p.height).unwrap_or(0),
+            probed_fps: probe.map(|p| [p.fps_num, p.fps_den]).unwrap_or([0, 0]),
+            probed_frames: probe.and_then(|p| p.frames),
+            movie_bytes,
+            stream_stats: stats,
+            beat_mid_digests: Vec::new(),
+            beat_mids_distinct: false,
+            within_beat_stable: false,
+            caption_ink_by_frame: BTreeMap::new(),
+            brief_digest: brief_digest.clone(),
+            graph_digest: graph_digest.clone(),
+            revision: source_revision(),
+            chosen_pod: brief.chosen_pod,
+            chosen_pod_label: brief.pods[brief.chosen_pod].label.clone(),
+            not_assessed: vec!["human_readability".into()],
+        }
+    };
+    let probe = match crate::headless_encode::probe_movie(movie) {
+        Ok(probe) => probe,
+        Err(e) => {
+            // A file carrying an MP4 `ftyp` header that no
+            // prober can read is a truncated container (its
+            // `moov` never arrived); anything else unreadable
+            // is a decoder failure. Eight bytes are read,
+            // never the movie.
+            let has_ftyp = {
+                use std::io::{Read, Seek, SeekFrom};
+                std::fs::File::open(movie)
+                    .and_then(|mut file| {
+                        let mut brand = [0u8; 4];
+                        file.seek(SeekFrom::Start(4))?;
+                        file.read_exact(&mut brand)?;
+                        Ok::<[u8; 4], std::io::Error>(brand)
+                    })
+                    .map(|brand| &brand == b"ftyp")
+                    .unwrap_or(false)
+            };
+            let (code, note) = if has_ftyp {
+                (
+                    VERIFY_TRUNCATED_STREAM,
+                    "the file carries an MP4 header but no readable container (truncated movie)",
+                )
+            } else {
+                (VERIFY_DECODER_FAILED, "the movie could not be probed")
+            };
+            let mut report = base(
+                vec![VerifyCheck::fail(
+                    "probe",
+                    "structural",
+                    code,
+                    format!("{note}: {}: {}", e.code, e.message),
+                )],
+                None,
+                crate::headless_encode::StreamStats::default(),
+            );
+            report.beat_mid_digests = VERIFY_BEAT_MIDS.iter().map(|_| String::new()).collect();
+            return Ok(report);
+        }
+    };
+    let mut checks: Vec<VerifyCheck> = Vec::new();
+    if probe.width == brief.width_px && probe.height == brief.height_px {
+        checks.push(VerifyCheck::pass(
+            "dimensions",
+            "structural",
+            format!(
+                "probed {}x{} matches the brief canvas {}x{}",
+                probe.width, probe.height, brief.width_px, brief.height_px
+            ),
+        ));
+    } else {
+        checks.push(VerifyCheck::fail(
+            "dimensions",
+            "structural",
+            VERIFY_DIMENSION_MISMATCH,
+            format!(
+                "probed {}x{} does not match the brief canvas {}x{}; no decoder was launched",
+                probe.width, probe.height, brief.width_px, brief.height_px
+            ),
+        ));
+        let mut report = base(
+            checks,
+            Some(probe),
+            crate::headless_encode::StreamStats::default(),
+        );
+        report.beat_mid_digests = VERIFY_BEAT_MIDS.iter().map(|_| String::new()).collect();
+        return Ok(report);
+    }
+    if probe.fps_num == FPS_NUMERATOR && probe.fps_den == FPS_DENOMINATOR {
+        checks.push(VerifyCheck::pass(
+            "rate",
+            "structural",
+            format!(
+                "probed average frame rate is {}/{} as declared",
+                probe.fps_num, probe.fps_den
+            ),
+        ));
+    } else {
+        checks.push(VerifyCheck::fail(
+            "rate",
+            "structural",
+            VERIFY_RATE_MISMATCH,
+            format!(
+                "probed average frame rate {}/{} is not the declared {}/{}; no decoder was launched",
+                probe.fps_num, probe.fps_den, FPS_NUMERATOR, FPS_DENOMINATOR
+            ),
+        ));
+        let mut report = base(
+            checks,
+            Some(probe),
+            crate::headless_encode::StreamStats::default(),
+        );
+        report.beat_mid_digests = VERIFY_BEAT_MIDS.iter().map(|_| String::new()).collect();
+        return Ok(report);
+    }
+
+    // Bounded streaming: one frame in flight, evidence kept
+    // is smaller than a frame (digests and sampled pixels).
+    let probe_set: std::collections::BTreeSet<u32> = VERIFY_PROBE_FRAMES.iter().copied().collect();
+    let mut evidence: BTreeMap<u32, VerifyFrameEvidence> = BTreeMap::new();
+    let outcome = crate::headless_encode::stream_decode_frames(
+        movie,
+        brief.width_px,
+        brief.height_px,
+        u64::from(FRAMES),
+        deadline,
+        |frame, rgba| {
+            if probe_set.contains(&frame) {
+                evidence.insert(frame, probe_frame(brief, frame, rgba));
+            }
+            Ok(())
+        },
+    );
+    let stats = outcome.stats;
+    match &outcome.error {
+        None if stats.frames_decoded == u64::from(FRAMES) => checks.push(VerifyCheck::pass(
+            "stream_integrity",
+            "structural",
+            format!(
+                "streamed exactly {FRAMES} frames in {} ms",
+                stats.elapsed_ms
+            ),
+        )),
+        None => checks.push(VerifyCheck::fail(
+            "stream_integrity",
+            "structural",
+            VERIFY_FRAME_COUNT_MISMATCH,
+            format!(
+                "stream ended cleanly after {} frames, expected {FRAMES}",
+                stats.frames_decoded
+            ),
+        )),
+        Some(error) => {
+            let code = match error.code {
+                crate::headless_encode::DECODE_DEADLINE_EXCEEDED => VERIFY_DEADLINE_EXCEEDED,
+                crate::headless_encode::TRUNCATED_STREAM => VERIFY_TRUNCATED_STREAM,
+                crate::headless_encode::EXTRA_OUTPUT => VERIFY_FRAME_COUNT_MISMATCH,
+                _ => VERIFY_DECODER_FAILED,
+            };
+            checks.push(VerifyCheck::fail(
+                "stream_integrity",
+                "structural",
+                code,
+                format!(
+                    "{}: {} ({} frames delivered before the failure)",
+                    error.code, error.message, stats.frames_decoded
+                ),
+            ));
+        }
+    }
+    checks.push(VerifyCheck::pass(
+        "bounded_streaming",
+        "structural",
+        format!(
+            "peak {} frame(s) in flight, peak resident {} bytes (one frame buffer plus {} reader bytes at any duration), {} streamed bytes",
+            stats.peak_in_flight_frames,
+            stats.peak_resident_bytes,
+            crate::headless_encode::STREAM_READER_CAPACITY,
+            stats.bytes_decoded
+        ),
+    ));
+
+    let at = |frame: u32| evidence.get(&frame);
+    let digest_of = |frame: u32| at(frame).map(|ev| ev.digest.clone()).unwrap_or_default();
+    let mid_digests: Vec<String> = VERIFY_BEAT_MIDS.iter().map(|&f| digest_of(f)).collect();
+    let distinct = {
+        let mut seen = std::collections::BTreeSet::new();
+        mid_digests
+            .iter()
+            .all(|d| !d.is_empty() && seen.insert(d.clone()))
+            && seen.len() == VERIFY_BEAT_MIDS.len()
+    };
+    let stable = VERIFY_STABILITY_PAIRS
+        .iter()
+        .all(|&(a, b)| !digest_of(a).is_empty() && digest_of(a) == digest_of(b));
+
+    // Measured content: the sampled background is this
+    // lesson's background at every beat mid.
+    let bg_bad: Vec<u32> = VERIFY_BEAT_MIDS
+        .iter()
+        .copied()
+        .filter(|&f| !at(f).map(|ev| ev.background_close).unwrap_or(false))
+        .collect();
+    if bg_bad.is_empty() {
+        checks.push(VerifyCheck::pass(
+            "background",
+            "measured",
+            "sampled background is the lesson background at every beat mid",
+        ));
+    } else {
+        checks.push(VerifyCheck::fail(
+            "background",
+            "measured",
+            VERIFY_UNRELATED_MOVIE,
+            format!(
+                "sampled background is not the lesson background at beat mids {bg_bad:?}; the picture is unrelated content, not the requested lesson"
+            ),
+        ));
+    }
+
+    // Measured content: per-beat signatures in the brief's
+    // order, cue boundaries included.
+    let chosen = brief.chosen_pod;
+    let mut order_problems: Vec<String> = Vec::new();
+    let need = |frame: u32, what: &str, ok: bool, problems: &mut Vec<String>| {
+        if !ok {
+            problems.push(format!("frame {frame}: {what}"));
+        }
+    };
+    if let Some(ev) = at(120) {
+        need(
+            120,
+            "reveal lacks client/Service fills before any Pod stands",
+            ev.client_fill
+                && ev.service_fill
+                && ev.pod_fills.iter().all(|f| !f)
+                && ev.selector_hits.iter().all(|h| *h == 0)
+                && ev.trace_hits.iter().all(|h| *h == 0),
+            &mut order_problems,
+        );
+    } else {
+        need(120, "no evidence frame", false, &mut order_problems);
+    }
+    if let Some(ev) = at(360) {
+        need(
+            360,
+            "select lacks Pod fills or selector arrows, or trace already present",
+            ev.pod_fills.iter().all(|f| *f)
+                && ev.selector_hits.iter().all(|h| *h >= 2)
+                && ev.trace_hits.iter().all(|h| *h == 0),
+            &mut order_problems,
+        );
+    } else {
+        need(360, "no evidence frame", false, &mut order_problems);
+    }
+    if let Some(ev) = at(600) {
+        need(
+            600,
+            "trace beat has no traced request to any Pod",
+            ev.pod_fills.iter().all(|f| *f) && ev.trace_hits.iter().any(|h| *h >= 3),
+            &mut order_problems,
+        );
+    } else {
+        need(600, "no evidence frame", false, &mut order_problems);
+    }
+    for (frame, active) in [(760u32, 0usize), (840, 1), (920, 2)] {
+        if let Some(ev) = at(frame) {
+            let exclusivity = ev.alt_hits[active] >= 3
+                && (0..3).filter(|&i| i != active).all(|i| ev.alt_hits[i] == 0);
+            need(
+                frame,
+                &format!("alternatives sub-phase is not pod-{active} alone"),
+                exclusivity,
+                &mut order_problems,
+            );
+        } else {
+            need(frame, "no evidence frame", false, &mut order_problems);
+        }
+    }
+    if let Some(ev) = at(1080) {
+        need(
+            1080,
+            "code beat lacks panel border or highlight bar",
+            ev.panel_border && ev.highlight_bar,
+            &mut order_problems,
+        );
+    } else {
+        need(1080, "no evidence frame", false, &mut order_problems);
+    }
+    if let Some(ev) = at(1199) {
+        need(
+            1199,
+            "last code frame lacks panel border or highlight bar",
+            ev.panel_border && ev.highlight_bar,
+            &mut order_problems,
+        );
+    } else {
+        need(1199, "no evidence frame", false, &mut order_problems);
+    }
+    if let Some(ev) = at(1320) {
+        need(
+            1320,
+            "recap lacks the restanding diagram",
+            ev.client_fill && ev.service_fill && ev.pod_fills.iter().all(|f| *f),
+            &mut order_problems,
+        );
+    } else {
+        need(1320, "no evidence frame", false, &mut order_problems);
+    }
+    if !distinct {
+        order_problems.push("beat mid digests are not six distinct frames".into());
+    }
+    if !stable {
+        order_problems.push("a within-beat stability pair differs".into());
+    }
+    if at(1199).is_none() || at(1200).is_none() || digest_of(1199) == digest_of(1200) {
+        order_problems.push("no cue change between frames 1199 and 1200".into());
+    }
+    if order_problems.is_empty() {
+        checks.push(VerifyCheck::pass(
+            "beat_order",
+            "measured",
+            "reveal, select, trace, alternatives (one at a time), code and recap signatures stand in order; mids distinct, beats stable, cue boundary at 1200",
+        ));
+    } else {
+        checks.push(VerifyCheck::fail(
+            "beat_order",
+            "measured",
+            VERIFY_BEAT_ORDER_MISMATCH,
+            order_problems.join("; "),
+        ));
+    }
+
+    // Measured content: the traced request reaches the
+    // brief's selected Pod — and no other — in the trace and
+    // recap beats, ring included.
+    let mut target_problems: Vec<String> = Vec::new();
+    for frame in [600u32, 1320] {
+        if let Some(ev) = at(frame) {
+            let ok = ev.trace_hits[chosen] >= 3
+                && (0..3)
+                    .filter(|&i| i != chosen)
+                    .all(|i| ev.trace_hits[i] == 0)
+                && ev.ring_hits[chosen]
+                && (0..3).filter(|&i| i != chosen).all(|i| !ev.ring_hits[i]);
+            if !ok {
+                target_problems.push(format!(
+                    "frame {frame}: trace hits {:?}, ring {:?}; selected target is pod-{chosen}",
+                    ev.trace_hits, ev.ring_hits
+                ));
+            }
+        } else {
+            target_problems.push(format!("frame {frame}: no evidence frame"));
+        }
+    }
+    if target_problems.is_empty() {
+        checks.push(VerifyCheck::pass(
+            "selected_target",
+            "measured",
+            format!("the traced request reaches only pod-{chosen} ({}) in trace and recap, ring included", brief.pods[chosen].label),
+        ));
+    } else {
+        checks.push(VerifyCheck::fail(
+            "selected_target",
+            "measured",
+            VERIFY_SELECTED_TARGET_MISMATCH,
+            target_problems.join("; "),
+        ));
+    }
+
+    // Measured content: caption ink inside the safe band at
+    // every beat mid, and on the final frame. Ink presence is
+    // measured; readability is not assessed.
+    let geo = Geometry::from_brief(brief);
+    let band_px = ((geo.safe_area.x_max - geo.safe_area.x_min)
+        * (geo.safe_area.y_max - geo.safe_area.y_min)) as u64;
+    let ink_threshold = (band_px / 200).max(50);
+    let ink_at = |frame: u32| at(frame).map(|ev| ev.caption_ink_px).unwrap_or(0);
+    let mut ink_by_frame: BTreeMap<u32, u64> = BTreeMap::new();
+    for frame in VERIFY_BEAT_MIDS.iter().chain([1199u32, 1200, 1439].iter()) {
+        ink_by_frame.insert(*frame, ink_at(*frame));
+    }
+    let blank_mids: Vec<u32> = VERIFY_BEAT_MIDS
+        .iter()
+        .copied()
+        .filter(|&f| ink_at(f) < ink_threshold)
+        .collect();
+    if blank_mids.is_empty() {
+        checks.push(VerifyCheck::pass(
+            "beat_captions",
+            "measured",
+            format!("caption ink at every beat mid is at least {ink_threshold} px (0.5% of the safe band); readability not assessed"),
+        ));
+    } else {
+        checks.push(VerifyCheck::fail(
+            "beat_captions",
+            "measured",
+            VERIFY_MISSING_CAPTION,
+            format!("caption ink below {ink_threshold} px at beat mids {blank_mids:?}"),
+        ));
+    }
+    if ink_at(1439) >= ink_threshold {
+        checks.push(VerifyCheck::pass(
+            "final_caption",
+            "measured",
+            format!("caption ink on the final frame 1439 is {} px (threshold {ink_threshold}); readability not assessed", ink_at(1439)),
+        ));
+    } else {
+        checks.push(VerifyCheck::fail(
+            "final_caption",
+            "measured",
+            VERIFY_MISSING_CAPTION,
+            format!("caption ink on the final frame 1439 is {} px, below the {ink_threshold} px threshold; the final caption is missing", ink_at(1439)),
+        ));
+    }
+
+    let mut report = base(checks, Some(probe), stats);
+    report.beat_mid_digests = mid_digests;
+    report.beat_mids_distinct = distinct;
+    report.within_beat_stable = stable;
+    report.caption_ink_by_frame = ink_by_frame;
+    Ok(report)
 }
 
 /// Refuses rendering when the rasterizer feature is off, with
