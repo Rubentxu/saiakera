@@ -3348,15 +3348,23 @@ struct DoctorFacts {
     mcp_consistent: bool,
     /// Guide capability facts, only for `doctor --for`.
     guide: Option<GuideDoctorFacts>,
+    /// Lesson encode readiness assessment (SAI-213), only
+    /// for `doctor --for lesson.encode`: the exact value
+    /// `discovery::lesson_encode_doctor_value` produces.
+    lesson: Option<serde_json::Value>,
 }
 
-/// Parsed `doctor` request (SAI-211): the v1 `[--json]` form
-/// plus the guide-target form. `--verify` is explicit and
-/// requires `--for`.
+/// Parsed `doctor` request (SAI-211, SAI-213): the v1
+/// `[--json]` form, the guide-target form and the
+/// `lesson.encode` readiness form. `--verify` is explicit
+/// and requires a guide `--for`; `--font` is accepted only
+/// with `--for lesson.encode`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct DoctorRequest {
     as_json: bool,
     for_target: Option<String>,
+    for_lesson_encode: bool,
+    font: Option<String>,
     verify: bool,
 }
 
@@ -3728,6 +3736,17 @@ fn build_doctor_report(facts: &DoctorFacts) -> serde_json::Value {
             checks.push(serde_json::Value::Object(check));
         }
     }
+    // SAI-213: the lesson rows follow the guide rows (the
+    // two `--for` targets are mutually exclusive); they are
+    // the exact checks of the additive `lesson` object
+    // inserted below, never a second assessment.
+    if let Some(lesson) = &facts.lesson
+        && let Some(rows) = lesson["checks"].as_array()
+    {
+        for row in rows {
+            checks.push(row.clone());
+        }
+    }
     let overall = if checks.iter().any(|c| c["status"] == "fail") {
         "fail"
     } else if checks.iter().any(|c| c["status"] == "warn") {
@@ -3746,6 +3765,9 @@ fn build_doctor_report(facts: &DoctorFacts) -> serde_json::Value {
     });
     if let (Some(guide), Some(map)) = (&facts.guide, report.as_object_mut()) {
         map.insert("guide".to_string(), guide_value(guide));
+    }
+    if let (Some(lesson), Some(map)) = (&facts.lesson, report.as_object_mut()) {
+        map.insert("lesson".to_string(), lesson.clone());
     }
     report
 }
@@ -3770,13 +3792,20 @@ fn program_probe_from_facts(facts: &saiakera::headless_encode::ProviderFacts) ->
     }
 }
 
-/// Parses `doctor [--json] [--for GUIDE.mp4 [--verify]]`
-/// (SAI-211). `--for` accepts both `--for GUIDE.mp4` and
-/// `--for=GUIDE.mp4`; the target names an MP4 guide the
-/// operator is asking about (it is never opened, rendered
-/// or written by `doctor`). `--verify` without `--for`, a
-/// non-MP4 target, duplicates and unknown options are
-/// usage errors (exit 1, structured, path `doctor`).
+/// Parses `doctor [--json] [--for GUIDE.mp4 [--verify] |
+/// --for lesson.encode [--font=PATH]]` (SAI-211, SAI-213).
+/// `--for` accepts both `--for VALUE` and `--for=VALUE`; an
+/// MP4 target names a guide the operator is asking about
+/// (it is never opened, rendered or written by `doctor`),
+/// and the exact `lesson.encode` operation key asks the
+/// ordered build/font/encoder readiness question. `--font`
+/// (both spellings) is accepted only with `lesson.encode`
+/// and names the local font file to classify; `doctor`
+/// never searches for or downloads a font. `--verify`
+/// without a guide `--for`, `--font` without
+/// `lesson.encode`, a non-MP4/non-operation target,
+/// duplicates and unknown options are usage errors
+/// (exit 1, structured, path `doctor`).
 fn parse_doctor_args(rest: &[String]) -> Result<DoctorRequest, Box<dyn Error>> {
     fn usage(message: String) -> Box<dyn Error> {
         usage_error(message, "doctor")
@@ -3789,10 +3818,30 @@ fn parse_doctor_args(rest: &[String]) -> Result<DoctorRequest, Box<dyn Error>> {
             && path.file_stem().is_some_and(|stem| !stem.is_empty());
         if value.is_empty() || value.starts_with("--") || !is_mp4 {
             return Err(usage(format!(
-                "doctor --for requires an MP4 guide target such as guide.mp4; got `{value}`; try saiakera help"
+                "doctor --for requires an MP4 guide target such as guide.mp4 or the lesson.encode operation; got `{value}`; try saiakera help"
             )));
         }
         Ok(value.to_string())
+    }
+    fn check_font_target(value: &str) -> Result<String, Box<dyn Error>> {
+        if value.is_empty() || value.starts_with("--") {
+            return Err(usage(format!(
+                "doctor --font requires a local font file path such as ./LiberationSans-Regular.ttf; got `{value}`; try saiakera help"
+            )));
+        }
+        Ok(value.to_string())
+    }
+    fn has_for_target(request: &DoctorRequest) -> bool {
+        request.for_target.is_some() || request.for_lesson_encode
+    }
+    fn apply_for_target(request: &mut DoctorRequest, value: &str) -> Result<(), Box<dyn Error>> {
+        if value == discovery::LESSON_ENCODE_OPERATION {
+            request.for_lesson_encode = true;
+            Ok(())
+        } else {
+            request.for_target = Some(check_guide_target(value)?);
+            Ok(())
+        }
     }
     let mut request = DoctorRequest::default();
     let mut i = 0;
@@ -3812,32 +3861,60 @@ fn parse_doctor_args(rest: &[String]) -> Result<DoctorRequest, Box<dyn Error>> {
                 ));
             }
             request.verify = true;
+        } else if arg == "--font" {
+            if request.font.is_some() {
+                return Err(usage(
+                    "doctor accepts a single --font target; try saiakera help".to_string(),
+                ));
+            }
+            let value = rest.get(i + 1).map(String::as_str).unwrap_or("");
+            request.font = Some(check_font_target(value)?);
+            i += 1;
+        } else if let Some(value) = arg.strip_prefix("--font=") {
+            if request.font.is_some() {
+                return Err(usage(
+                    "doctor accepts a single --font target; try saiakera help".to_string(),
+                ));
+            }
+            request.font = Some(check_font_target(value)?);
         } else if arg == "--for" {
-            if request.for_target.is_some() {
+            if has_for_target(&request) {
                 return Err(usage(
                     "doctor accepts a single --for target; try saiakera help".to_string(),
                 ));
             }
             let value = rest.get(i + 1).map(String::as_str).unwrap_or("");
-            request.for_target = Some(check_guide_target(value)?);
+            apply_for_target(&mut request, value)?;
             i += 1;
         } else if let Some(value) = arg.strip_prefix("--for=") {
-            if request.for_target.is_some() {
+            if has_for_target(&request) {
                 return Err(usage(
                     "doctor accepts a single --for target; try saiakera help".to_string(),
                 ));
             }
-            request.for_target = Some(check_guide_target(value)?);
+            apply_for_target(&mut request, value)?;
         } else {
             return Err(usage(format!(
-                "doctor accepts only [--json] [--for GUIDE.mp4 [--verify]]; got `{arg}`; try saiakera help"
+                "doctor accepts only [--json] [--for GUIDE.mp4 [--verify] | --for lesson.encode [--font=PATH]]; got `{arg}`; try saiakera help"
             )));
         }
         i += 1;
     }
+    if request.verify && request.for_lesson_encode {
+        return Err(usage(
+            "doctor --verify requires --for GUIDE.mp4: verification encodes a tiny synthetic guide for that target and does not combine with --for lesson.encode; try saiakera help"
+                .to_string(),
+        ));
+    }
     if request.verify && request.for_target.is_none() {
         return Err(usage(
             "doctor --verify requires --for GUIDE.mp4: verification encodes a tiny synthetic guide for that target; try saiakera help"
+                .to_string(),
+        ));
+    }
+    if request.font.is_some() && !request.for_lesson_encode {
+        return Err(usage(
+            "doctor --font is only accepted with --for lesson.encode: it classifies the local font file the lesson encode would use and downloads nothing; try saiakera help"
                 .to_string(),
         ));
     }
@@ -3972,6 +4049,35 @@ fn run_synthetic_verification(
     }
 }
 
+/// Classifies the explicitly supplied doctor font
+/// (SAI-213): no `--font`, or a path that cannot be read,
+/// is `Missing`; readable bytes go through the same
+/// `lesson::font_state` the encode preflight uses, so
+/// broken bytes stay `Unusable` and only a real parse is
+/// `Usable`. Without the rasterizer feature no bytes can
+/// be classified — the build leg fails first and the font
+/// leg stays `not_checked` — so that leg's state is
+/// `Missing` by construction, never a guessed parse.
+#[cfg(feature = "vector-render")]
+fn doctor_lesson_font_state(font: Option<&str>) -> discovery::LessonFontState {
+    let Some(path) = font else {
+        return discovery::LessonFontState::Missing;
+    };
+    match fs::read(path) {
+        Err(_) => discovery::LessonFontState::Missing,
+        Ok(bytes) => {
+            let mut fonts = saiakera::vector::render::FontSet::new();
+            fonts.add_bytes(lesson::FONT_ID, bytes);
+            lesson::font_state(&fonts)
+        }
+    }
+}
+
+#[cfg(not(feature = "vector-render"))]
+fn doctor_lesson_font_state(_font: Option<&str>) -> discovery::LessonFontState {
+    discovery::LessonFontState::Missing
+}
+
 /// Read-only host facts for `doctor`: bounded PATH probes
 /// (SAI-211: successful exit plus matching identity, one
 /// resolution per provider per operation), one `df` query,
@@ -3984,6 +4090,26 @@ fn collect_doctor_facts_for(request: &DoctorRequest) -> DoctorFacts {
     use saiakera::headless_encode as he;
     let ffmpeg_facts = he::probe_provider_facts(he::FFMPEG_PROGRAM);
     let ffprobe_facts = he::probe_provider_facts(he::FFPROBE_PROGRAM);
+    // SAI-213: the lesson assessment reuses the one ffmpeg
+    // resolution above for its encoder leg (exact libx264),
+    // reached only past a capable build and a usable font;
+    // it renders nothing and writes nothing.
+    let lesson = if request.for_lesson_encode {
+        let font_state = doctor_lesson_font_state(request.font.as_deref());
+        let encoder_listed = discovery::VECTOR_RENDER_FEATURE_ENABLED
+            && font_state == discovery::LessonFontState::Usable
+            && match &ffmpeg_facts.resolved {
+                Some(provider) => he::probe_encoder_listing(provider, he::GUIDE_ENCODER).is_ok(),
+                None => false,
+            };
+        Some(discovery::lesson_encode_doctor_value(
+            discovery::VECTOR_RENDER_FEATURE_ENABLED,
+            font_state,
+            encoder_listed,
+        ))
+    } else {
+        None
+    };
     let guide = request.for_target.as_ref().map(|target| {
         let (listed, reason, detail, provider_path, version_line, encoder_provider) =
             match &ffmpeg_facts.resolved {
@@ -4083,6 +4209,7 @@ fn collect_doctor_facts_for(request: &DoctorRequest) -> DoctorFacts {
         mcp_tools,
         mcp_consistent,
         guide,
+        lesson,
     }
 }
 
@@ -4092,8 +4219,26 @@ fn print_doctor_plain(report: &serde_json::Value) {
             let status = check["status"].as_str().unwrap_or("?");
             let code = check["code"].as_str().unwrap_or("?");
             let message = check["message"].as_str().unwrap_or("");
-            println!("{} {code}: {message}", status.to_ascii_uppercase());
+            // Stable reasons travel in plain text too
+            // (SAI-213 lesson rows carry theirs outside the
+            // message); rows whose message already names the
+            // reason are printed unchanged.
+            let reason = check["reason"]
+                .as_str()
+                .filter(|reason| !message.contains(reason));
+            match reason {
+                Some(reason) => println!(
+                    "{} {code} [{reason}]: {message}",
+                    status.to_ascii_uppercase()
+                ),
+                None => println!("{} {code}: {message}", status.to_ascii_uppercase()),
+            }
         }
+    }
+    // SAI-213: the first lesson failure's remedy is the one
+    // action plain mode names after the rows.
+    if let Some(next_action) = report["lesson"]["next_action"].as_str() {
+        println!("next_action: {next_action}");
     }
     println!("overall: {}", report["overall"].as_str().unwrap_or("?"));
 }
@@ -4140,7 +4285,7 @@ fn print_capabilities_plain() {
     }
 }
 
-const HELP_TEXT: &str = r#"saiakera version [--json] | --version | capabilities [--json] [--topic QUERY] [--describe NAME] [--route BRIEF] | doctor [--json] [--for GUIDE.mp4 [--verify]] | tools plan --for guide.mp4 [--project DIR] [--json] | tools adopt --for guide.mp4 --ffmpeg PATH [--ffprobe PATH] [--project DIR] [--origin=system|user-local|managed [--artifact-digest=HEX]] | tools sync --locked --offline [--for guide.mp4] [--project DIR] [--cache DIR] | tools install --for guide.mp4 --catalog PATH [--from SOURCE] [--cache DIR] [--project DIR] [--maintenance-grant] [--plan] [--json] | init --template puerto [DIR] | demo [DIR] | cinematic --academy DIR | cinematic PROJECT COMPOSITION OUTPUT | cinematic --context PROJECT COMPOSITION | cinematic --impact PROJECT COMPOSITION TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N] | cinematic --catalog-folder DIR COMPOSITION OUTPUT | cinematic --continuity TIMELINE | cinematic --propose BEFORE AFTER INTENT | cinematic --preview-proposal CURRENT PROPOSAL | cinematic --reverse-proposal PROPOSAL | schema | mcp --root DIR [--scene REL] [--film REL] [--catalog REL [--composition REL]] [--timeline REL] [--store DIR] (only with --features mcp; local MCP surface over stdio with reviewed shot recipes via saiakera_run_recipe) | inspect SCENE [--cache[=DIR]] | plan SCENE [--cache[=DIR]] | check SCENE PATCH [--cache[=DIR]] | diagnose SCENE [PATCH] [F] | compare REQUEST.json | compare - | review REQUEST.json | review - | storyboard REQUEST.json [OUTPUT.html] | storyboard - [OUTPUT.html] | animatic REQUEST.json [OUTPUT.mp4] | animatic - [OUTPUT.mp4] | comic REQUEST.json [OUTPUT.html] | comic - [OUTPUT.html] | finish REQUEST.json | finish - | still SCENE F [PATCH] | rgb SCENE [PATCH] | lab SCENE REPORT.html | lab --compare BEFORE.json AFTER.json REPORT.html | lab --director FILM REPORT.html | lab --director --compare BEFORE.json AFTER.json REPORT.html | film SCENE | frame SCENE F | clock-range FILM START END | repair FILM SHOT ENDS | check-film FILM PATCH SHOT ENDS | accept FILM PATCH SHOT ENDS [--store[=DIR]] | takes FILM [--store[=DIR]] | open-take FILM TAKE [--store[=DIR]] | select FILM TAKE|--original [--store[=DIR]] | guide SCENE DEST.mp4 [PATCH] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | sound FILM DEST.wav [--marks=PATH|--marcas=RUTA] (legacy: sonido) | narration mix FILM CUES.json VOICE.wav|- GUIDE.mp4 DEST.mp4 [--guide-only] [--voice-gain=N] [--pulse-gain=N] [--channel-policy=mono-duplicate|stereo-passthrough] | narration correct MUXED.mp4 OLD.vtt CORRECTIONS.json NEW.vtt (legacy: corregir) lesson plan BRIEF.json [--font=PATH] | lesson cues BRIEF.json DEST.json | lesson encode BRIEF.json DEST.mp4 --font=PATH --store=DIR --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | lesson verify BRIEF.json MOVIE.mp4 | | modules SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view=neutral|blue-night|--vista=neutra|noche-azul] [--fog=0..1|--niebla=0..1] [--amber=R,G,B|--ambar=R,G,B] [--seed=N|--semilla=N] [--instant=S|--instante=S] [--simple-water|--agua-simple] [--legibility|--legibilidad] [--frame=N|--fotograma=N] [--rehearsal DEST.mp4|--ensayo DESTINO.mp4] (legacy: modulos) | note FILM NOTE [--recorded=R] [--budget=N] | glb SUBJECT.json [--view=detailed|simplified|--vista=detallada|simplificada] [--at=SECONDS [--clip=N]] | blind build REHEARSAL.json DEST [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind rest REHEARSAL.json CUSTODY.mp4 [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind response PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic|--procedencia-kind=humano|sintetico] [--provenance-desc=TEXT|--procedencia-desc=TEXTO] | blind deliver PACKAGE CUSTODY.mp4 | blind compare PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic] [--provenance-desc=TEXT] | blind --validate PACKAGE (legacy: ciego; suboperations resto|rest, respuesta|response, entregar|deliver) | style preview REHEARSAL DECLARATION REPORT.html [--cut=N|--corte=N] | style attach REHEARSAL DECLARATION MANIFEST.json [--cut=N|--corte=N] | style compare BEFORE.json AFTER.json (legacy: estilo) | request CATALOG.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] (legacy: peticion) | received import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] | received compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE|--anotacion=FICHERO] [--guide-manifest=PATH] | received classify RECORD_DIR GUIDE.mp4 --class=CLASS|--clase=CLASE [--text=TEXT|--texto=TEXTO] [--guide-manifest=PATH] | received reject RECORD_DIR GUIDE.mp4 [--reason=TEXT|--motivo=TEXTO] [--guide-manifest=PATH] | received viewer RECORD_DIR GUIDE.mp4 REPORT.html [--guide-manifest=PATH] | received previous RECORD_DIR (legacy: recibida; suboperations importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous) | assembly build DECLARATION.json MANIFEST.json | assembly substitute MANIFEST.json SHOT SOURCE NEW.json [--kind=local|guide|received|--kind=local|guia|recibida [--identity=ID]] [--normalize=resample_rate,scale_crop_geometry,adjust_duration|--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=WHO --reason=TEXT|--motivo=TEXTO] | assembly revert MANIFEST.json NEW.json | assembly junctions MANIFEST.json EXPORTED.mp4 SHOT | assembly export MANIFEST.json DEST.mp4 (legacy: montaje; suboperations sustituir|substitute, revertir|revert, uniones|junctions, exportar|export) | budget OFFER.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | budget --simulated REQUEST.json|--simulada REQUEST.json [--date=YYYY-MM-DD] (legacy: presupuesto) | authorization open DIR --limit=AMOUNT:UNIT|--tope=CANT:UNIDAD | authorization authorize DIR INTENTION.json | authorization send DIR OPERATION [--provider=ok|timeout|rejected|--proveedor=ok|timeout|rechazo] | authorization reconcile DIR OPERATION [--result=confirmed|rejected|--resultado=confirmada|rechazada] [--response=ID|--respuesta=ID] | authorization cancel DIR OPERATION --reason=CODE|--motivo=CODIGO | authorization state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID|--cliente=ID] (legacy: autorizacion; suboperations abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state) | processing execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4|--resultado=RESULTADO.mp4 [--provider=ok|timeout|rejected|pending[:N]|--proveedor=ok|timeout|rechazo|pendiente[:N]] [--reconcile|--conciliar] [--limit=AMOUNT:UNIT|--tope=CANT:UNIDAD] [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | processing state PROCESSING_DIR (legacy: tramite; suboperations ejecutar|execute, estado|state) | environment compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] | environment export REPORT.json DEST.mp4 (legacy: entorno; suboperations componer|compose, exportar|export) | job submit DIR --backend=NAME --base-revision=R --idempotency-key=K --frame=N --count=N --fps=N --end-cm=N --quota=AMOUNT:UNIT --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--run] | job run DIR JOB [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | job status DIR JOB [--client=ID] [--cap=AMOUNT:UNIT] | job cancel DIR JOB --reason=CODE [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] (legacy: trabajo; suboperations enviar|submit, ejecutar|run, estado|status, cancelar|cancel)
+const HELP_TEXT: &str = r#"saiakera version [--json] | --version | capabilities [--json] [--topic QUERY] [--describe NAME] [--route BRIEF] | doctor [--json] [--for GUIDE.mp4 [--verify] | --for lesson.encode [--font=PATH]] | tools plan --for guide.mp4 [--project DIR] [--json] | tools adopt --for guide.mp4 --ffmpeg PATH [--ffprobe PATH] [--project DIR] [--origin=system|user-local|managed [--artifact-digest=HEX]] | tools sync --locked --offline [--for guide.mp4] [--project DIR] [--cache DIR] | tools install --for guide.mp4 --catalog PATH [--from SOURCE] [--cache DIR] [--project DIR] [--maintenance-grant] [--plan] [--json] | init --template puerto [DIR] | demo [DIR] | cinematic --academy DIR | cinematic PROJECT COMPOSITION OUTPUT | cinematic --context PROJECT COMPOSITION | cinematic --impact PROJECT COMPOSITION TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N] | cinematic --catalog-folder DIR COMPOSITION OUTPUT | cinematic --continuity TIMELINE | cinematic --propose BEFORE AFTER INTENT | cinematic --preview-proposal CURRENT PROPOSAL | cinematic --reverse-proposal PROPOSAL | schema | mcp --root DIR [--scene REL] [--film REL] [--catalog REL [--composition REL]] [--timeline REL] [--store DIR] (only with --features mcp; local MCP surface over stdio with reviewed shot recipes via saiakera_run_recipe) | inspect SCENE [--cache[=DIR]] | plan SCENE [--cache[=DIR]] | check SCENE PATCH [--cache[=DIR]] | diagnose SCENE [PATCH] [F] | compare REQUEST.json | compare - | review REQUEST.json | review - | storyboard REQUEST.json [OUTPUT.html] | storyboard - [OUTPUT.html] | animatic REQUEST.json [OUTPUT.mp4] | animatic - [OUTPUT.mp4] | comic REQUEST.json [OUTPUT.html] | comic - [OUTPUT.html] | finish REQUEST.json | finish - | still SCENE F [PATCH] | rgb SCENE [PATCH] | lab SCENE REPORT.html | lab --compare BEFORE.json AFTER.json REPORT.html | lab --director FILM REPORT.html | lab --director --compare BEFORE.json AFTER.json REPORT.html | film SCENE | frame SCENE F | clock-range FILM START END | repair FILM SHOT ENDS | check-film FILM PATCH SHOT ENDS | accept FILM PATCH SHOT ENDS [--store[=DIR]] | takes FILM [--store[=DIR]] | open-take FILM TAKE [--store[=DIR]] | select FILM TAKE|--original [--store[=DIR]] | guide SCENE DEST.mp4 [PATCH] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | sound FILM DEST.wav [--marks=PATH|--marcas=RUTA] (legacy: sonido) | narration mix FILM CUES.json VOICE.wav|- GUIDE.mp4 DEST.mp4 [--guide-only] [--voice-gain=N] [--pulse-gain=N] [--channel-policy=mono-duplicate|stereo-passthrough] | narration correct MUXED.mp4 OLD.vtt CORRECTIONS.json NEW.vtt (legacy: corregir) lesson plan BRIEF.json [--font=PATH] | lesson cues BRIEF.json DEST.json | lesson encode BRIEF.json DEST.mp4 --font=PATH --store=DIR --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | lesson verify BRIEF.json MOVIE.mp4 | | modules SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view=neutral|blue-night|--vista=neutra|noche-azul] [--fog=0..1|--niebla=0..1] [--amber=R,G,B|--ambar=R,G,B] [--seed=N|--semilla=N] [--instant=S|--instante=S] [--simple-water|--agua-simple] [--legibility|--legibilidad] [--frame=N|--fotograma=N] [--rehearsal DEST.mp4|--ensayo DESTINO.mp4] (legacy: modulos) | note FILM NOTE [--recorded=R] [--budget=N] | glb SUBJECT.json [--view=detailed|simplified|--vista=detallada|simplificada] [--at=SECONDS [--clip=N]] | blind build REHEARSAL.json DEST [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind rest REHEARSAL.json CUSTODY.mp4 [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind response PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic|--procedencia-kind=humano|sintetico] [--provenance-desc=TEXT|--procedencia-desc=TEXTO] | blind deliver PACKAGE CUSTODY.mp4 | blind compare PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic] [--provenance-desc=TEXT] | blind --validate PACKAGE (legacy: ciego; suboperations resto|rest, respuesta|response, entregar|deliver) | style preview REHEARSAL DECLARATION REPORT.html [--cut=N|--corte=N] | style attach REHEARSAL DECLARATION MANIFEST.json [--cut=N|--corte=N] | style compare BEFORE.json AFTER.json (legacy: estilo) | request CATALOG.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] (legacy: peticion) | received import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] | received compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE|--anotacion=FICHERO] [--guide-manifest=PATH] | received classify RECORD_DIR GUIDE.mp4 --class=CLASS|--clase=CLASE [--text=TEXT|--texto=TEXTO] [--guide-manifest=PATH] | received reject RECORD_DIR GUIDE.mp4 [--reason=TEXT|--motivo=TEXTO] [--guide-manifest=PATH] | received viewer RECORD_DIR GUIDE.mp4 REPORT.html [--guide-manifest=PATH] | received previous RECORD_DIR (legacy: recibida; suboperations importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous) | assembly build DECLARATION.json MANIFEST.json | assembly substitute MANIFEST.json SHOT SOURCE NEW.json [--kind=local|guide|received|--kind=local|guia|recibida [--identity=ID]] [--normalize=resample_rate,scale_crop_geometry,adjust_duration|--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=WHO --reason=TEXT|--motivo=TEXTO] | assembly revert MANIFEST.json NEW.json | assembly junctions MANIFEST.json EXPORTED.mp4 SHOT | assembly export MANIFEST.json DEST.mp4 (legacy: montaje; suboperations sustituir|substitute, revertir|revert, uniones|junctions, exportar|export) | budget OFFER.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | budget --simulated REQUEST.json|--simulada REQUEST.json [--date=YYYY-MM-DD] (legacy: presupuesto) | authorization open DIR --limit=AMOUNT:UNIT|--tope=CANT:UNIDAD | authorization authorize DIR INTENTION.json | authorization send DIR OPERATION [--provider=ok|timeout|rejected|--proveedor=ok|timeout|rechazo] | authorization reconcile DIR OPERATION [--result=confirmed|rejected|--resultado=confirmada|rechazada] [--response=ID|--respuesta=ID] | authorization cancel DIR OPERATION --reason=CODE|--motivo=CODIGO | authorization state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID|--cliente=ID] (legacy: autorizacion; suboperations abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state) | processing execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4|--resultado=RESULTADO.mp4 [--provider=ok|timeout|rejected|pending[:N]|--proveedor=ok|timeout|rechazo|pendiente[:N]] [--reconcile|--conciliar] [--limit=AMOUNT:UNIT|--tope=CANT:UNIDAD] [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | processing state PROCESSING_DIR (legacy: tramite; suboperations ejecutar|execute, estado|state) | environment compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] | environment export REPORT.json DEST.mp4 (legacy: entorno; suboperations componer|compose, exportar|export) | job submit DIR --backend=NAME --base-revision=R --idempotency-key=K --frame=N --count=N --fps=N --end-cm=N --quota=AMOUNT:UNIT --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--run] | job run DIR JOB [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | job status DIR JOB [--client=ID] [--cap=AMOUNT:UNIT] | job cancel DIR JOB --reason=CODE [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] (legacy: trabajo; suboperations enviar|submit, ejecutar|run, estado|status, cancelar|cancel)
 clock-range FILM START END reads the clock of the montage range [START, END) of a Film document in one call and publishes saiakera.film.clock-range.v1 (0 success; 1 incorrect usage or invalid range —with its stable code in the error JSON—): ordered rows with montage, shot, local and world indices plus the declared pauses intersecting the range, under the film's revision. It only locates frames on the film clock: no view is built, measured or drawn, so no raster or encoder runs. The range must be non-empty, ordered, inside the assembly and span at most 256 frames (published as clock_range_max_frames in capabilities); repeated sampled frames under a nonzero rate are not pauses — only a declared zero-rate segment is. Its MCP mirror saiakera_read_clock_range resolves the effectively selected take (original or ruling take) once and requires that effective revision as base_revision; the legacy frame command and the read_frame image tool are unchanged.
 --cache enables the local measure cache in inspect, plan and check; with no value it uses .saiakera-cache in the current directory, and with no option there is no cache. diagnose and film do not admit it in this increment.
 --store fixes the local take store of accept, takes, open-take and select; with no value it uses .saiakera-takes in the current directory. accept makes an already check-film-verified proposal durable (0 if saved or already saved, 1 if rejected without touching the store); the original document is never written. open-take returns 0 only if the saved check reproduces, and 2 if it no longer does.
@@ -4163,7 +4308,7 @@ assembly substitutes a shot of an assembly and exports honestly (SAI-035) and pu
 authorization manages a local spending authorization (SAI-033) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid input or rejected operation —with its stable code in the error JSON—). open DIR --limit=AMOUNT:UNIT creates the store and declares the initial limit (for example 20:credits); the directory is only created new. authorize DIR INTENTION.json registers a spending intention with its typed amount and destination account, leaving it pending. send DIR OPERATION [--provider=ok|timeout|rejected] simulates the provider response (ok|timeout|rejected; legacy: rechazo) and records it; with no --provider the simulated response is timeout (no sending, no real provider), and an operation already answered is not sent again. reconcile DIR OPERATION [--response=ID] contrasts the stored provider response with the one reported (default: the same): confirmed|rejected (legacy: confirmada|rechazada) updates the state, and a mismatch stays pending with a discrepancy record. cancel DIR OPERATION --reason=CODE records a cancellation with reason (legacy: --motivo=CODIGO). state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID] publishes the store's current state: ledger with committed and pending amounts, operations with dates, and declared limit and validity. Amounts are exact integers with declared unit, never floats converted in silence. Legacy spellings: autorizacion, abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state, --tope|--limit, --proveedor|--provider, --resultado|--result, --respuesta|--response, --cliente|--client, --fecha|--date.
 processing executes a declared processing (SAI-036) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid declaration or broken contract —with their stable codes in the error JSON—). execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4 [--provider=ok|timeout|rejected|pending[:N]] [--reconcile] [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] is the only operation that closes a sending: it requests authorization over the declared catalog and request, sends with the programmed provider response (ok|timeout|rejected|pending[:N]; legacy: rechazo|pendiente[:N]; bare pending|pendiente means 2 queries; default pending:1; no real provider), reconciles when --reconcile|--conciliar is declared (default: no reconcile, and the pending operation stays declared in the ledger), and a retry of the same intent from another directory never sends again while the common ledger holds the operation uncertain or confirmed: it reports that same state until explicit reconciliation (SAI-128) and, only with a confirmed payment and a registered license/permission, copies the material to the result destination with its hash verified. Without authorization, license or result --result|--resultado, nothing is sent and the result file is not created. state PROCESSING_DIR publishes the processing's current state: ledger, operations and payments (credits_in_cents, no floats), materials with provenance and license and the declared permission. --limit|--tope and --date|--fecha are the authorized limit and the only date injected (default: today's UTC today). Legacy spellings: tramite, ejecutar|execute, estado|state, --proveedor|--provider, --conciliar|--reconcile, --resultado|--result.
 environment replaces the environment keeping the interior (SAI-030) and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid declaration or broken contract —with their stable codes in the error JSON—). compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] composes locally keeping the source's opaque interior (gray >=128) over a new background: the declaration fixes source (with provenance and optional license), mask, background, output rate and, when rates differ, the explicit temporal correspondence table (who declares it and why); without that table a different rate is rejected naming each rate, and a mask of another duration, geometry or shifted in time is rejected naming the measured values. It publishes the composite losslessly (libx264rgb, qp 0) and its sidecar report <dest>.entorno.json citing provenance, license, applied correspondence and region verification (exact interior before compression and after decoding, exterior faithful to the background), classified composicion_local_interna: the interior is exact by construction and the source, mask and background are never opened for writing nor changed. export REPORT.json DEST.mp4 reads a composition's sidecar report and, only if the registered license authorizes external use, copies the verified composite to a new destination citing provenance and license in its <dest>.entorno-export.json report; without authorization it creates neither the clip nor its report. Video-only scope: the mask is provided by the operator (gray ≥128 is kept interior), with no automatic segmentation nor biometrics, and no audio track is read nor kept (NOT_RUN audio). No source is opened for writing and no destination is overwritten. Legacy spellings: entorno, componer|compose, exportar|export.
-version [--json] | --version prints the package version and build revision (saiakera.version.v1 with --json; one plain line otherwise; the revision is the git HEAD captured at build time, or unknown when built without a checkout). capabilities [--json] lists every dispatchable CLI command -- canonical English name, legacy Spanish aliases and suboperations -- derived from the shared command registry (saiakera.discovery in the library), plus the MCP tools only when built with --features mcp (saiakera.capabilities.v1); no separate catalog is maintained. capabilities also publishes the cinematic operations registry and the shared limits object (SAI-064), the same limits saiakera_discover publishes over MCP; --route and --describe answers carry the one isolated-route projection (SAI-203: saiakera.isolated-route.v1 -- not_compiled, compiled, configured, authorized or verified, callable only at verified; below verified an isolated brief selects the portable direct route and constructs no sandbox environment, and with no endpoint configured or verified offline the live leg stays NOT_RUN); doctor's mcp_configuration check derives from the same registry and fails only if it stops matching. doctor [--json] runs read-only checks with stable codes -- binary_version (required), ffmpeg, ffprobe, mcp_configuration and disk_space, each pass|warn|fail with a required flag -- probes PATH with -version and df, and writes nothing; ffmpeg/ffprobe are optional for most commands, so their absence is warn (required: false), never a report failure. Findings are data: an emitted doctor report is exit 0 even with warn/fail checks; usage errors are exit 1 with the structured {code, message, path} error on stderr. SAI-211 bounded probes: a provider passes only when its -version run exits successfully within the deadline and bounded output and its first complete line is that program's own version line; printed plausibility from a failed process, missing/malformed/truncated/excessive output and timeouts are warn with a stable reason (provider_exit_failed, provider_identity_mismatch, provider_output_missing, provider_output_malformed, provider_output_truncated, provider_output_excessive, provider_timeout, provider_not_found), never a pass, and the v1 fields (schema, name, version, build_revision, overall, checks with code/status/required/message/version) are preserved. doctor --for GUIDE.mp4 [--json] adds guide_encoder (the exact libx264 name must appear as an encoder name in the -encoders listing under one resolved ffmpeg identity; descriptions and longer names such as libx264rgb do not count) and an additive guide object (encoding, verification, sibling_wav) without rendering, network or writes; the sibling WAV is the native PCM track and is never reported as a track muxed into the MP4 (muxed_track: false). With explicit --verify it encodes a tiny synthetic guide (64x64, 12 frames, libx264/yuv420p MP4) in private temporary storage, inspects container format, pixel profile and decoded frame count with the selected verifier (ffprobe when trusted, otherwise the ffmpeg decoder, reported as not independent) and removes the synthetic file on every exit; a listing alone never passes verification. With only ffprobe absent, encoding and independent verification are reported separately (independent_verification warns verifier_unavailable); with FFmpeg absent the report still describes the working plan/clock and the native PCM WAV capability.
+version [--json] | --version prints the package version and build revision (saiakera.version.v1 with --json; one plain line otherwise; the revision is the git HEAD captured at build time, or unknown when built without a checkout). capabilities [--json] lists every dispatchable CLI command -- canonical English name, legacy Spanish aliases and suboperations -- derived from the shared command registry (saiakera.discovery in the library), plus the MCP tools only when built with --features mcp (saiakera.capabilities.v1); no separate catalog is maintained. capabilities also publishes the cinematic operations registry and the shared limits object (SAI-064), the same limits saiakera_discover publishes over MCP; --route and --describe answers carry the one isolated-route projection (SAI-203: saiakera.isolated-route.v1 -- not_compiled, compiled, configured, authorized or verified, callable only at verified; below verified an isolated brief selects the portable direct route and constructs no sandbox environment, and with no endpoint configured or verified offline the live leg stays NOT_RUN); doctor's mcp_configuration check derives from the same registry and fails only if it stops matching. doctor [--json] runs read-only checks with stable codes -- binary_version (required), ffmpeg, ffprobe, mcp_configuration and disk_space, each pass|warn|fail with a required flag -- probes PATH with -version and df, and writes nothing; ffmpeg/ffprobe are optional for most commands, so their absence is warn (required: false), never a report failure. Findings are data: an emitted doctor report is exit 0 even with warn/fail checks; usage errors are exit 1 with the structured {code, message, path} error on stderr. SAI-211 bounded probes: a provider passes only when its -version run exits successfully within the deadline and bounded output and its first complete line is that program's own version line; printed plausibility from a failed process, missing/malformed/truncated/excessive output and timeouts are warn with a stable reason (provider_exit_failed, provider_identity_mismatch, provider_output_missing, provider_output_malformed, provider_output_truncated, provider_output_excessive, provider_timeout, provider_not_found), never a pass, and the v1 fields (schema, name, version, build_revision, overall, checks with code/status/required/message/version) are preserved. doctor --for GUIDE.mp4 [--json] adds guide_encoder (the exact libx264 name must appear as an encoder name in the -encoders listing under one resolved ffmpeg identity; descriptions and longer names such as libx264rgb do not count) and an additive guide object (encoding, verification, sibling_wav) without rendering, network or writes; the sibling WAV is the native PCM track and is never reported as a track muxed into the MP4 (muxed_track: false). With explicit --verify it encodes a tiny synthetic guide (64x64, 12 frames, libx264/yuv420p MP4) in private temporary storage, inspects container format, pixel profile and decoded frame count with the selected verifier (ffprobe when trusted, otherwise the ffmpeg decoder, reported as not independent) and removes the synthetic file on every exit; a listing alone never passes verification. With only ffprobe absent, encoding and independent verification are reported separately (independent_verification warns verifier_unavailable); with FFmpeg absent the report still describes the working plan/clock and the native PCM WAV capability. doctor --for lesson.encode [--font=PATH] [--json] adds the ordered lesson readiness assessment (saiakera.lesson-doctor.v1) as the additive lesson object plus the lesson_build_support, lesson_font and lesson_encoder rows, without rendering, network or writes: build support (device_unavailable) is named before the font leg (the explicitly supplied --font file is classified missing_font when absent and font_unusable when its bytes do not parse; with no --font the font is missing_font, and fonts are never searched for or downloaded) and before the exact libx264 encoder leg (encoder_unavailable), later legs report not_checked, next_action repeats the first failure's exact local remedy, and portable plan/cues stay available in every build.
 init --template puerto [DIR] creates a usable project in a NEW directory (default ./puerto) from the puerto example embedded in the binary, so no source checkout is needed: puerto.json, the near.json patch example, a README quickstart and the .saiakera-complete marker written last (saiakera.init.v1). demo [DIR] runs the embedded Puerto and two-view examples into a NEW output directory (default ./saiakera-demo) and nothing outside it: the three inputs, the measured puerto-inspect.json / puerto-plan.json / two-views-film.json reports, demo-report.json (saiakera.demo.v1), a README and the marker; the guide video (guide.mp4 + manifest, the base shot as written) is encoded only when ffmpeg is found on PATH, otherwise the step is declared not_run with reason ffmpeg_not_found_on_path and no video is faked. An existing destination is rejected untouched (destination_exists); both commands publish through the atomic directory claim, so a handled error — cancellation or budget exhaustion included — rolls the whole directory back and certifies nothing. Emitted init/demo reports are exit 0, findings included as data; usage, input and destination errors are exit 1 with the structured {code, message, path} error on stderr.
 tools (SAI-214) pins the external guide provider pair per project without ever owning the binaries. `tools plan --for guide.mp4 [--project DIR] [--json]` is read-only and offline: it reports the requested profile (data-only `saiakera.tools.json` in the project, or the fixed guide default libx264/fast/crf 17/yuv420p/mp4), every ffmpeg pair candidate on PATH as compatible or rejected with ownership, size, license, origin and impact, and the lock state; execution directives, URLs, local paths and credentials in `saiakera.tools.json` are rejected with stable reasons and nothing they name is executed, ambiguous compatible pairs are reported and never chosen silently, and incompatible requested profiles are rejected rather than substituted. `tools adopt --for guide.mp4 --ffmpeg PATH [--ffprobe PATH] [--project DIR] [--origin=system|user-local|managed [--artifact-digest=HEX]]` explicitly pins the named pair into `saiakera.tools.lock.json` (platform, version lines, sizes, Blake3 digests, provenance; no host paths or credentials), marking observed-only system/user providers non-restorable without a trusted artifact digest; external binaries are probed and hashed, never modified. `tools sync --locked --offline [--for guide.mp4] [--project DIR]` validates the locked pair verbatim on PATH without resolving another version or using the network, with distinct codes/next actions for missing, changed and wrong-platform binaries, and never writes project files. When a guide's project lock names a pair, the guide encodes only through that pair matched by digest in any PATH order (its manifest and report carry the `saiakera.provider-resolution.v1` receipt; the pair digest is the jobs backend binding via `provider_bound_backend_name`), and stops with the exact locked mismatch otherwise. `tools install --for guide.mp4 --catalog PATH [--from SOURCE] [--cache DIR] [--project DIR] [--maintenance-grant] [--plan] [--json]` (SAI-215) is the only maintenance surface: under an explicit maintenance grant it verifies a catalog-approved FFmpeg/FFprobe bundle (local directory, local `.tar`, `file://`, or loopback `http://` fixture source) end to end — authenticated metadata digest, bundle digest, component digests, archive-entry safety, expiry/revocation, platform and license policy — shows origin/version/license/size/affected operations/recovery before activation (`--plan` shows it and writes nothing), stages privately in the per-user cache (never shell/sudo/global PATH/external providers), runs the real profile probe on the staged pair, and commits version directory, active selection and project lock in recoverable order, so a crash keeps one working selection and no partial executable. A `managed` lock then resolves and syncs (`tools sync --locked --offline --cache DIR`) verbatim from that cache with zero requests; a missing cache fails explicitly with `managed_cache_missing`. Doctor, recipes, MCP and guest surfaces hold no maintenance grant and can never trigger an install.
 
@@ -10784,6 +10929,7 @@ mod discovery_wiring_tests {
             mcp_tools: Vec::new(),
             mcp_consistent: true,
             guide: None,
+            lesson: None,
         }
     }
 
@@ -11052,6 +11198,56 @@ mod discovery_wiring_tests {
     }
 
     #[test]
+    fn doctor_for_lesson_encode_adds_ordered_rows_and_lesson_object() {
+        // SAI-213 wiring: the additive lesson object is the
+        // exact discovery assessment, its rows follow the v1
+        // rows, and a blocked build names device_unavailable
+        // first with both later legs not_checked.
+        let expected = discovery::lesson_encode_doctor_value(
+            false,
+            discovery::LessonFontState::Missing,
+            false,
+        );
+        let mut with_lesson = facts();
+        with_lesson.lesson = Some(expected.clone());
+        let report = build_doctor_report(&with_lesson);
+        let codes: Vec<&str> = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["code"].as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                "binary_version",
+                "ffmpeg",
+                "ffprobe",
+                "mcp_configuration",
+                "disk_space",
+                discovery::LESSON_BUILD_CHECK,
+                discovery::LESSON_FONT_CHECK,
+                discovery::LESSON_ENCODER_CHECK,
+            ],
+            "{report}"
+        );
+        assert_eq!(report["lesson"], expected);
+        assert!(report.get("guide").is_none(), "no guide object: {report}");
+        let build = check(&report, discovery::LESSON_BUILD_CHECK);
+        assert_eq!(build["status"], "fail");
+        assert_eq!(build["reason"], "device_unavailable");
+        assert_eq!(
+            check(&report, discovery::LESSON_FONT_CHECK)["status"],
+            "not_checked"
+        );
+        assert_eq!(
+            check(&report, discovery::LESSON_ENCODER_CHECK)["status"],
+            "not_checked"
+        );
+        assert_eq!(report["overall"], "fail");
+    }
+
+    #[test]
     fn doctor_args_parse_for_and_verify_forms() {
         let plain = parse_doctor_args(&[]).unwrap();
         assert_eq!(plain, DoctorRequest::default());
@@ -11073,6 +11269,29 @@ mod discovery_wiring_tests {
         .unwrap();
         assert_eq!(verified.for_target.as_deref(), Some("out/guide.MP4"));
         assert!(verified.verify);
+        let lesson = parse_doctor_args(&[
+            "--for".to_string(),
+            "lesson.encode".to_string(),
+            "--json".to_string(),
+        ])
+        .unwrap();
+        assert!(lesson.for_lesson_encode && lesson.for_target.is_none() && lesson.font.is_none());
+        assert!(lesson.as_json && !lesson.verify);
+        let lesson_font = parse_doctor_args(&[
+            "--for=lesson.encode".to_string(),
+            "--font=broken.ttf".to_string(),
+        ])
+        .unwrap();
+        assert!(lesson_font.for_lesson_encode);
+        assert_eq!(lesson_font.font.as_deref(), Some("broken.ttf"));
+        let lesson_font_space = parse_doctor_args(&[
+            "--font".to_string(),
+            "broken.ttf".to_string(),
+            "--for".to_string(),
+            "lesson.encode".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(lesson_font_space.font.as_deref(), Some("broken.ttf"));
         for bad in [
             vec!["--bogus".to_string()],
             vec!["--verify".to_string()],
@@ -11086,6 +11305,30 @@ mod discovery_wiring_tests {
                 "other.mp4".to_string(),
             ],
             vec!["--json".to_string(), "--json".to_string()],
+            vec!["--font".to_string(), "broken.ttf".to_string()],
+            vec![
+                "--for".to_string(),
+                "guide.mp4".to_string(),
+                "--font".to_string(),
+                "broken.ttf".to_string(),
+            ],
+            vec![
+                "--for".to_string(),
+                "lesson.encode".to_string(),
+                "--verify".to_string(),
+            ],
+            vec![
+                "--for".to_string(),
+                "lesson.encode".to_string(),
+                "--for".to_string(),
+                "guide.mp4".to_string(),
+            ],
+            vec!["--for=lesson.encode".to_string(), "--font=".to_string()],
+            vec![
+                "--for=lesson.encode".to_string(),
+                "--font=a.ttf".to_string(),
+                "--font=b.ttf".to_string(),
+            ],
         ] {
             let error = parse_doctor_args(&bad).unwrap_err();
             let structured = error
@@ -11096,7 +11339,9 @@ mod discovery_wiring_tests {
             assert_eq!(value["error"]["path"], "doctor", "{bad:?}");
         }
         for fragment in [
-            "doctor [--json] [--for GUIDE.mp4 [--verify]]",
+            "doctor [--json] [--for GUIDE.mp4 [--verify] | --for lesson.encode [--font=PATH]]",
+            "--for lesson.encode",
+            "saiakera.lesson-doctor.v1",
             "provider_exit_failed",
             "muxed_track: false",
             "never passes verification",
