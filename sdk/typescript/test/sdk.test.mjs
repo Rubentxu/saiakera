@@ -3470,3 +3470,325 @@ test("clean consumer example imports a blueprint from dist alone (AC4)", () => {
   assert.equal(document.innerText, "a red cube");
   assert.deepEqual(document.saveInputs.images, ["20/6", 0]);
 });
+
+// SAI-231: versioned media recipes. The pure helper mirrors
+// Rust's published defaults/codes; the client methods map
+// one-to-one to `media recipe describe|plan|run`; the real
+// binary legs prove the identical reports and the
+// pre-effect stale refusal.
+test("portraitRecipeRequest resolves Rust defaults and refuses invalid typed inputs (AC1)", () => {
+  const resolved = sdk.portraitRecipeRequest({
+    prompt: "portrait of a lighthouse keeper at dawn",
+    model: "pinned.safetensors",
+  });
+  assert.deepEqual(resolved, {
+    prompt: "portrait of a lighthouse keeper at dawn",
+    model: "pinned.safetensors",
+    negativePrompt: "",
+    seed: 42,
+    steps: 20,
+    cfg: 7,
+    width: 512,
+    height: 512,
+    authorized: [],
+  });
+  const explicit = sdk.portraitRecipeRequest({
+    prompt: "a portrait",
+    model: "pinned.safetensors",
+    seed: 7,
+    authorized: ["KSampler"],
+    runtimeLockDigest: "f".repeat(64),
+  });
+  assert.equal(explicit.seed, 7);
+  assert.deepEqual(explicit.authorized, ["KSampler"]);
+  assert.equal(explicit.runtimeLockDigest, "f".repeat(64));
+  const codeIs = (code) => (error) =>
+    error instanceof SaiakeraInputError && error.code === code;
+  assert.throws(
+    () => sdk.portraitRecipeRequest({ prompt: "  ", model: "pinned.safetensors" }),
+    codeIs("comfy_recipe_invalid_request"),
+  );
+  assert.throws(
+    () => sdk.portraitRecipeRequest({ prompt: "a portrait", model: "" }),
+    codeIs("comfy_recipe_invalid_request"),
+  );
+  assert.throws(
+    () =>
+      sdk.portraitRecipeRequest({
+        prompt: "a portrait",
+        model: "pinned.safetensors",
+        seed: 70000,
+      }),
+    codeIs("comfy_recipe_invalid_request"),
+  );
+  assert.throws(
+    () =>
+      sdk.portraitRecipeRequest({
+        prompt: "a portrait",
+        model: "pinned.safetensors",
+        width: 8,
+      }),
+    codeIs("comfy_recipe_invalid_request"),
+  );
+});
+
+test("comfyRecipeDescribe/Plan/Run map to the Rust CLI contracts (AC2/AC3)", async () => {
+  const runs = [];
+  const describeReport = {
+    schema: "saiakera.comfy-media-recipe-describe.v1",
+    recipe: {
+      schema: "saiakera.comfy-media-recipe.v1",
+      recipe_id: "character-portrait",
+      recipe_version: "1",
+      capability: "comfy-image-v1",
+      summary: "fixture",
+      inputs: [],
+      outputs: [],
+      workflow: {},
+      workflow_digest: "d".repeat(64),
+      requirements: {
+        schema: "saiakera.comfy-graph-requirements.v1",
+        catalog_revision: "",
+        nodes: [],
+      },
+    },
+    catalog_revision: "",
+    readiness: { status: "unknown", reasons: ["catalog snapshot not observed"] },
+  };
+  const planReport = {
+    schema: "saiakera.comfy-recipe-plan.v1",
+    recipe_id: "character-portrait",
+    recipe_version: "1",
+    capability: "comfy-image-v1",
+    prompt: "portrait of a lighthouse keeper at dawn",
+    negative_prompt: "",
+    model: "pinned.safetensors",
+    seed: 7,
+    steps: 20,
+    cfg: 7,
+    width: 512,
+    height: 512,
+    workflow: {},
+    template_digest: "d".repeat(64),
+    workflow_digest: "e".repeat(64),
+    catalog_revision: "",
+    requirements: {
+      schema: "saiakera.comfy-graph-requirements.v1",
+      catalog_revision: "",
+      nodes: [],
+    },
+    authorized: ["KSampler"],
+    plan_digest: "f".repeat(64),
+  };
+  const job = {
+    schema: "saiakera.jobs-report.v1",
+    job_id: "job-1",
+    base_id: "base-1",
+    project_id: "project-1",
+    state: "complete",
+    generation: 1,
+    owner: "local-owner",
+    idempotency_key: "k1",
+    base_revision: "rev",
+    backend: "comfy-image-v1+wf-x-mt-y",
+    input: { frame: 7, count: 20, fps: 512, end_cm: 512 },
+    input_digest: "d".repeat(64),
+    quota: { cantidad: 1, unidad: "frames" },
+    expires_on: "2026-12-31",
+    history: [],
+  };
+  const transport = {
+    async run(request) {
+      runs.push(request.args);
+      const sub = request.args[2];
+      if (sub === "describe") {
+        return { exitCode: 0, stdout: JSON.stringify(describeReport), stderr: "" };
+      }
+      if (sub === "plan") {
+        return { exitCode: 0, stdout: JSON.stringify(planReport), stderr: "" };
+      }
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          recipe: {
+            schema: "saiakera.comfy-recipe-plan.v1",
+            recipe_id: "character-portrait",
+            recipe_version: "1",
+            capability: "comfy-image-v1",
+            plan_digest: "f".repeat(64),
+          },
+          job,
+          created: true,
+          rendered: true,
+          comfy: { prompt_id: "prompt-1" },
+        }),
+        stderr: "",
+      };
+    },
+  };
+  const client = createSaiakeraClient({ transport });
+  const described = await client.comfyRecipeDescribe({
+    catalogNone: true,
+    model: "pinned.safetensors",
+  });
+  assert.equal(described.recipe.capability, "comfy-image-v1");
+  assert.equal(described.recipe.recipe_id, "character-portrait");
+  assert.deepEqual(runs[0], [
+    "media",
+    "recipe",
+    "describe",
+    "--model=pinned.safetensors",
+    "--catalog=none",
+  ]);
+  const request = sdk.portraitRecipeRequest({
+    prompt: "portrait of a lighthouse keeper at dawn",
+    model: "pinned.safetensors",
+    seed: 7,
+    authorized: ["KSampler"],
+  });
+  const plan = await client.comfyRecipePlan(request, { catalogNone: true });
+  assert.equal(plan.plan_digest, "f".repeat(64));
+  assert.ok(runs[1].includes("--prompt=portrait of a lighthouse keeper at dawn"));
+  assert.ok(runs[1].includes("--seed=7"));
+  assert.ok(runs[1].includes("--authorized=KSampler"));
+  assert.ok(runs[1].includes("--catalog=none"));
+  const ran = await client.comfyRecipeRun(
+    "/tmp/portrait-plan.json",
+    { idempotencyKey: "k1", expiresOn: "2026-12-31" },
+    { jobsDir: "/tmp/recipe-store", catalogNone: true, authorized: ["KSampler"] },
+  );
+  assert.equal(ran.recipe.recipeId, "character-portrait");
+  assert.equal(ran.recipe.capability, "comfy-image-v1");
+  assert.equal(ran.job.jobId, "job-1");
+  assert.equal(ran.comfy.prompt_id, "prompt-1");
+  assert.ok(runs[2].includes("/tmp/portrait-plan.json"));
+  assert.ok(runs[2].includes("--authorized=KSampler"));
+  assert.equal(runs.length, 3, "one domain call is one transport run");
+
+  const paidTransport = {
+    async run() {
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: JSON.stringify({
+          error: {
+            code: "comfy_recipe_paid_node_unauthorized",
+            message: "paid node classes KSampler without explicit authorization",
+            path: "authorized",
+          },
+        }),
+      };
+    },
+  };
+  const paidClient = createSaiakeraClient({ transport: paidTransport });
+  await assert.rejects(
+    paidClient.comfyRecipeRun(
+      "/tmp/portrait-plan.json",
+      { idempotencyKey: "k2", expiresOn: "2026-12-31" },
+      { jobsDir: "/tmp/recipe-store", catalogNone: true },
+    ),
+    (error) =>
+      error instanceof SaiakeraInputError &&
+      error.code === "comfy_recipe_paid_node_unauthorized",
+  );
+});
+
+test("comfyRecipeDescribe/Plan reach Rust and a tampered plan refuses before effects (real binary)", async (t) => {
+  if (!BINARY) {
+    t.skip("no saiakera binary resolvable (SAIKERA_BIN or cargo metadata)");
+    return;
+  }
+  const dir = tempDir("sai231-");
+  try {
+    const client = createSaiakeraClient({ binaryPath: BINARY });
+    const described = await client.comfyRecipeDescribe({ catalogNone: true });
+    assert.equal(described.schema, "saiakera.comfy-media-recipe-describe.v1");
+    assert.equal(described.recipe.recipe_id, "character-portrait");
+    assert.equal(described.recipe.capability, "comfy-image-v1");
+    assert.equal(described.readiness.status, "unknown");
+    const catalogPath = join(PACKAGE_ROOT, "fixtures", "comfy-object-info.json");
+    const request = sdk.portraitRecipeRequest({
+      prompt: "portrait of a lighthouse keeper at dawn",
+      model: "pinned.safetensors",
+      seed: 7,
+    });
+    const plan = await client.comfyRecipePlan(request, { catalogPath });
+    assert.equal(plan.schema, "saiakera.comfy-recipe-plan.v1");
+    assert.equal(plan.catalog_revision.length, 64);
+    assert.equal(
+      plan.requirements.schema,
+      "saiakera.comfy-graph-requirements.v1",
+    );
+    assert.equal(plan.workflow["4"].inputs.ckpt_name, "pinned.safetensors");
+    // Exact wire numbers travel as decimal text (protectBigIntegers).
+    assert.equal(String(plan.workflow["3"].inputs.seed), "7");
+    await assert.rejects(
+      client.comfyRecipePlan(
+        sdk.portraitRecipeRequest({
+          prompt: "portrait of a lighthouse keeper at dawn",
+          model: "absent.safetensors",
+        }),
+        { catalogPath },
+      ),
+      (error) =>
+        error instanceof SaiakeraInputError && error.code === "comfy_model_missing",
+    );
+    // The plan file is the exact CLI emission (a plan object
+    // round-tripped through SDK JSON loses exact-number typing
+    // and Rust refuses it at decode — declared in the client).
+    const emitted = spawnSync(
+      BINARY,
+      [
+        "media",
+        "recipe",
+        "plan",
+        "--prompt=portrait of a lighthouse keeper at dawn",
+        "--model=pinned.safetensors",
+        "--seed=7",
+        "--catalog=none",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(emitted.status, 0, `${emitted.stdout}\n${emitted.stderr}`);
+    const planPath = join(dir, "plan.json");
+    writeFileSync(
+      planPath,
+      emitted.stdout.replace(
+        "portrait of a lighthouse keeper at dawn",
+        "a tampered portrait request",
+      ),
+    );
+    const storeDir = join(dir, "store");
+    await assert.rejects(
+      client.comfyRecipeRun(
+        planPath,
+        { idempotencyKey: "sdk-k1", expiresOn: "2026-12-31" },
+        { jobsDir: storeDir, catalogNone: true },
+      ),
+      (error) =>
+        error instanceof SaiakeraInputError &&
+        error.code === "comfy_recipe_stale_plan",
+    );
+    assert.equal(
+      existsSync(storeDir),
+      false,
+      "a refused run creates no store directory",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("clean consumer example resolves a portrait recipe request from dist alone (AC4)", () => {
+  const example = join(PACKAGE_ROOT, "examples", "comfy-recipe.mjs");
+  const out = spawnSync(process.execPath, [example], {
+    cwd: PACKAGE_ROOT,
+    encoding: "utf8",
+  });
+  assert.equal(out.status, 0, `${out.stdout}\n${out.stderr}`);
+  const document = JSON.parse(out.stdout);
+  assert.equal(document.recipeId, "character-portrait");
+  assert.equal(document.capability, "comfy-image-v1");
+  assert.equal(document.request.seed, 7);
+  assert.equal(document.request.model, "pinned.safetensors");
+});

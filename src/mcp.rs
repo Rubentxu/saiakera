@@ -1033,6 +1033,12 @@ fn comfy_catalog_options(
 /// SAI-227 adds `comfy_catalog_search`/`comfy_catalog_describe`:
 /// one bounded page or card of the host-adopted ComfyUI
 /// catalog through the same pure snapshot the CLI and SDK use.
+/// SAI-231 adds `comfy_recipe_describe`/`comfy_recipe_plan`:
+/// the versioned media-recipe descriptor with readiness, or
+/// a compiled declarative recipe plan, over the same
+/// host-fixed endpoint snapshot — byte-identical to the CLI
+/// and SDK reports. Execution stays on the CLI/SDK job
+/// transports: this surface is read-only by design.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiscoverArgs {
@@ -1053,6 +1059,78 @@ struct DiscoverArgs {
     comfy_catalog_search: Option<ComfyCatalogSearchArgs>,
     /// One Comfy catalog resource card (SAI-227).
     comfy_catalog_describe: Option<ComfyCatalogDescribeArgs>,
+    /// Versioned media-recipe descriptor plus readiness
+    /// (SAI-231), over the host-fixed adopted endpoint.
+    comfy_recipe_describe: Option<ComfyRecipeDescribeArgs>,
+    /// Compiled declarative media-recipe plan (SAI-231),
+    /// over the host-fixed adopted endpoint.
+    comfy_recipe_plan: Option<ComfyRecipePlanArgs>,
+}
+
+/// `comfy_recipe_describe` arguments (SAI-231): the recipe
+/// descriptor with readiness. The endpoint is never a client
+/// argument (host startup fixes it); the recipe id defaults
+/// to the shipped portrait recipe.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComfyRecipeDescribeArgs {
+    /// Recipe id (default `character-portrait`).
+    recipe_id: Option<String>,
+    /// Checkpoint filename readiness is judged for.
+    model: Option<String>,
+    /// Resource ids the caller authorizes.
+    authorized: Option<Vec<String>>,
+}
+
+/// `comfy_recipe_plan` arguments (SAI-231): one typed recipe
+/// authoring request compiled against the host-fixed
+/// endpoint's catalog. Execution is not offered here (the
+/// MCP surface is read-only); the returned plan executes
+/// through `media recipe run` / the SDK.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComfyRecipePlanArgs {
+    /// Recipe id (default `character-portrait`).
+    recipe_id: Option<String>,
+    /// Short semantic request.
+    prompt: String,
+    /// Negative prompt text.
+    negative_prompt: Option<String>,
+    /// Checkpoint filename in the server catalog.
+    model: String,
+    /// KSampler seed (`0..=65535` in v1; default 42).
+    seed: Option<u32>,
+    /// Sampling steps (default 20).
+    steps: Option<u32>,
+    /// Classifier-free guidance scale (default 7.0).
+    cfg: Option<f64>,
+    /// Width in pixels (default 512).
+    width: Option<u16>,
+    /// Height in pixels (default 512).
+    height: Option<u16>,
+    /// Resource ids the caller explicitly authorizes.
+    authorized: Option<Vec<String>>,
+    /// Optional aggregate runtime lock digest recorded in the plan.
+    runtime_lock_digest: Option<String>,
+}
+
+/// Resolves one recipe id for the MCP recipe door (SAI-231);
+/// an unknown id is an invalid-arguments refusal naming the
+/// stable code, never a silent substitution.
+fn mcp_recipe_by_id(
+    recipe_id: Option<&str>,
+) -> Result<crate::media_recipe::MediaRecipeDescriptor, DomainError> {
+    let id = recipe_id.unwrap_or(crate::media_recipe::PORTRAIT_RECIPE_ID);
+    crate::media_recipe::recipe_by_id(id).ok_or_else(|| {
+        DomainError::invalid_arguments(format!(
+            "comfy_recipe_unknown: recipe \"{id}\" is not shipped by this build; shipped recipes: {}",
+            crate::media_recipe::media_recipes()
+                .iter()
+                .map(|recipe| recipe.recipe_id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    })
 }
 
 /// Rejects any argument for a tool whose published schema
@@ -2699,6 +2777,41 @@ impl Config {
                 &config,
                 &describe.id,
                 &options
+            )?));
+        }
+        if let Some(describe) = &args.comfy_recipe_describe {
+            let config = self.comfy_config()?;
+            let descriptor = mcp_recipe_by_id(describe.recipe_id.as_deref())?;
+            let snapshot = crate::media_comfy::fetch_catalog_snapshot(&config)?;
+            let authorized = describe.authorized.clone().unwrap_or_default();
+            return Ok(json!(crate::media_recipe::describe_recipe(
+                &descriptor,
+                Some(&snapshot),
+                describe.model.as_deref(),
+                &authorized,
+            )));
+        }
+        if let Some(plan) = &args.comfy_recipe_plan {
+            let config = self.comfy_config()?;
+            let descriptor = mcp_recipe_by_id(plan.recipe_id.as_deref())?;
+            let snapshot = crate::media_comfy::fetch_catalog_snapshot(&config)?;
+            let request = crate::media_recipe::ComfyRecipeRequest {
+                prompt: plan.prompt.clone(),
+                negative_prompt: plan.negative_prompt.clone().unwrap_or_default(),
+                model: plan.model.clone(),
+                seed: plan.seed.unwrap_or(42),
+                steps: plan.steps.unwrap_or(20),
+                cfg: plan.cfg.unwrap_or(7.0),
+                width: plan.width.unwrap_or(512),
+                height: plan.height.unwrap_or(512),
+                authorized: plan.authorized.clone().unwrap_or_default(),
+                runtime_lock_digest: plan.runtime_lock_digest.clone(),
+            };
+            return Ok(json!(crate::media_recipe::compile_recipe_plan(
+                &descriptor,
+                &request,
+                Some(&snapshot),
+                None,
             )?));
         }
         let mut out = json!({
@@ -4948,6 +5061,39 @@ fn tools_list(jobs: Option<JobActions>) -> Value {
                             "required": ["id"],
                             "additionalProperties": false,
                         },
+                        // SAI-231: versioned media-recipe door
+                        // over the host-fixed adopted endpoint
+                        // (never a client-supplied endpoint or
+                        // path); schemas mirror the dispatch
+                        // structs field for field. Execution
+                        // stays on the CLI/SDK job transports.
+                        "comfy_recipe_describe": {
+                            "type": "object",
+                            "properties": {
+                                "recipe_id": {"type": "string"},
+                                "model": {"type": "string"},
+                                "authorized": {"type": "array", "items": {"type": "string"}},
+                            },
+                            "additionalProperties": false,
+                        },
+                        "comfy_recipe_plan": {
+                            "type": "object",
+                            "properties": {
+                                "recipe_id": {"type": "string"},
+                                "prompt": {"type": "string"},
+                                "negative_prompt": {"type": "string"},
+                                "model": {"type": "string"},
+                                "seed": {"type": "integer", "minimum": 0, "maximum": 4294967295_u64},
+                                "steps": {"type": "integer", "minimum": 0, "maximum": 4294967295_u64},
+                                "cfg": {"type": "number"},
+                                "width": {"type": "integer", "minimum": 0, "maximum": 65535},
+                                "height": {"type": "integer", "minimum": 0, "maximum": 65535},
+                                "authorized": {"type": "array", "items": {"type": "string"}},
+                                "runtime_lock_digest": {"type": "string"},
+                            },
+                            "required": ["prompt", "model"],
+                            "additionalProperties": false,
+                        },
                     }),
                     &[],
                 ),
@@ -6078,6 +6224,147 @@ mod tests {
         assert_eq!(card["catalog_revision"], sdk_search.catalog_revision);
         let stale = &by_id(&responses, 3)["error"]["data"]["code"];
         assert_eq!(*stale, "comfy_catalog_stale", "{responses:?}");
+        let _ = fs::remove_dir_all(&store);
+    }
+
+    /// SAI-231 AC2: the media-recipe door over
+    /// `saiakera_discover` publishes the identical describe
+    /// report and compiled plan the library (CLI/SDK leg)
+    /// computes against the same pinned snapshot, and a
+    /// missing model surfaces the same stable code. The
+    /// endpoint is host-fixed; no client argument names one.
+    #[test]
+    fn discover_comfy_recipe_matches_library_against_pinned_snapshot() {
+        use std::io::{Read as _, Write as _};
+        const PINNED: &str = include_str!("../sdk/typescript/fixtures/comfy-object-info.json");
+        let payload: Value = serde_json::from_str(PINNED).expect("pinned catalog parses");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fake ComfyUI");
+        let port = listener.local_addr().expect("addr").port();
+        let endpoint = format!("http://127.0.0.1:{port}");
+        let server_payload = payload.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut stream) = conn else { continue };
+                let document = server_payload.clone();
+                std::thread::spawn(move || {
+                    let mut buffer: Vec<u8> = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        if buffer.windows(4).position(|w| w == b"\r\n\r\n").is_some() {
+                            break;
+                        }
+                        match stream.read(&mut chunk) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&buffer).to_string();
+                    let path = head
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or_default()
+                        .to_string();
+                    let body: Vec<u8> = if path == "/system_stats" {
+                        serde_json::to_vec(&json!({
+                            "system": {"os": "Linux", "comfyui_version": "0.49.3-pinned-fixture"},
+                            "devices": [{"name": "mock gpu"}],
+                        }))
+                        .expect("stats json")
+                    } else if path == "/object_info" {
+                        serde_json::to_vec(&document).expect("catalog json")
+                    } else {
+                        Vec::new()
+                    };
+                    let status = if body.is_empty() { 404 } else { 200 };
+                    let head_out = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head_out.as_bytes());
+                    let _ = stream.write_all(&body);
+                    let _ = stream.flush();
+                });
+            }
+        });
+        let store = temp_store("comfy-recipe");
+        let mut config = test_config(store.clone());
+        config.comfy_endpoint = Some(endpoint.clone());
+        let snapshot = crate::media_comfy::ComfyCatalogSnapshot::from_object_info(&payload)
+            .expect("pinned snapshot");
+        let descriptor = crate::media_recipe::portrait_recipe();
+        let library_report = crate::media_recipe::describe_recipe(
+            &descriptor,
+            Some(&snapshot),
+            Some("pinned.safetensors"),
+            &[],
+        );
+        assert_eq!(library_report.readiness.status, "ready");
+        let request = crate::media_recipe::ComfyRecipeRequest {
+            prompt: "portrait of a lighthouse keeper at dawn".to_string(),
+            model: "pinned.safetensors".to_string(),
+            seed: 7,
+            ..Default::default()
+        };
+        let library_plan =
+            crate::media_recipe::compile_recipe_plan(&descriptor, &request, Some(&snapshot), None)
+                .expect("library plan");
+        let responses = run_session(
+            &config,
+            &lines(&[
+                call(
+                    1,
+                    "saiakera_discover",
+                    json!({"comfy_recipe_describe": {"model": "pinned.safetensors"}}),
+                ),
+                call(
+                    2,
+                    "saiakera_discover",
+                    json!({"comfy_recipe_plan": {
+                        "prompt": "portrait of a lighthouse keeper at dawn",
+                        "model": "pinned.safetensors",
+                        "seed": 7
+                    }}),
+                ),
+                call(
+                    3,
+                    "saiakera_discover",
+                    json!({"comfy_recipe_plan": {
+                        "prompt": "portrait of a lighthouse keeper at dawn",
+                        "model": "absent.safetensors"
+                    }}),
+                ),
+                call(
+                    4,
+                    "saiakera_discover",
+                    json!({"comfy_recipe_describe": {"recipe_id": "no-such-recipe"}}),
+                ),
+            ]),
+        );
+        let described = &by_id(&responses, 1)["result"]["structuredContent"];
+        assert_eq!(
+            *described,
+            serde_json::to_value(&library_report).expect("library report value"),
+            "MCP and library publish the identical recipe describe report"
+        );
+        assert_eq!(described["recipe"]["capability"], "comfy-image-v1");
+        assert_eq!(described["recipe"]["recipe_id"], "character-portrait");
+        let planned = &by_id(&responses, 2)["result"]["structuredContent"];
+        assert_eq!(
+            *planned,
+            serde_json::to_value(&library_plan).expect("library plan value"),
+            "MCP and library publish the identical compiled recipe plan"
+        );
+        assert_eq!(planned["plan_digest"], library_plan.plan_digest);
+        let missing = &by_id(&responses, 3)["error"]["data"]["code"];
+        assert_eq!(*missing, "comfy_model_missing", "{responses:?}");
+        let unknown_text = by_id(&responses, 4)["error"]["data"]["message"].to_string();
+        assert!(
+            unknown_text.contains("comfy_recipe_unknown"),
+            "unknown recipe names its code: {unknown_text}"
+        );
         let _ = fs::remove_dir_all(&store);
     }
 

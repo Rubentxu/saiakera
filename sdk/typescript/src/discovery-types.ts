@@ -90,6 +90,13 @@ export interface Limits {
   // asks the ordered build/font/encoder readiness question.
   vector_render_feature_enabled: boolean;
   lesson_encode_operation: string;
+  // SAI-231 media-recipe vocabulary (capability vs recipe).
+  comfy_media_recipe_schema: string;
+  comfy_recipe_plan_schema: string;
+  comfy_recipe_stale_plan_code: string;
+  comfy_recipe_paid_unauthorized_code: string;
+  comfy_recipe_unknown_code: string;
+  comfy_recipe_invalid_request_code: string;
 }
 
 /** One dispatchable CLI command in the capabilities report. */

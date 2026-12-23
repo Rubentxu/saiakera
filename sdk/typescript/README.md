@@ -640,6 +640,57 @@ See `examples/comfy-blueprint.mjs` for a runnable consumer.
 Fixtures live in `fixtures/comfy-visual-workflow.json` and
 `fixtures/comfy-blueprint.json`.
 
+## Versioned media recipes (SAI-231)
+
+A recipe is a typed, versioned parameterization of the
+comfy-image capability — the two stay named apart
+(`capability` vs `recipe_id`/`recipe_version`) in every
+report. The shipped `character-portrait` v1 recipe turns a
+short semantic request into a portrait over the approved
+built-in workflow:
+
+```ts
+import { portraitRecipeRequest } from "@saiakera/sdk";
+
+const request = portraitRecipeRequest({
+  prompt: "portrait of a lighthouse keeper at dawn",
+  model: "pinned.safetensors", // a checkpoint the server catalogs
+  seed: 7,
+});
+const described = await sai.comfyRecipeDescribe({ catalogNone: true });
+// described.recipe: typed inputs/outputs, template digest,
+// declared requirements, paid classes; described.readiness:
+// ready/blocked/unknown under the observed catalog.
+const plan = await sai.comfyRecipePlan(request, { catalogPath: "object-info.json" });
+// plan: declarative, digest-bound (plan_digest), with the
+// bound workflow and saiakera.comfy-graph-requirements.v1.
+```
+
+`comfyRecipePlan` refuses a missing model
+(`comfy_model_missing`), a stale expected revision
+(`comfy_prompt_stale`) and an unauthorized paid node class
+(`comfy_recipe_paid_node_unauthorized`) before compiling
+anything. Execution stays a separate, gated step over the
+exact plan file `media recipe plan` emitted (a plan object
+round-tripped through JSON here loses exact-number typing
+and Rust refuses it at decode):
+
+```ts
+const ran = await sai.comfyRecipeRun("portrait-plan.json", {
+  idempotencyKey: "portrait-1",
+  expiresOn: "2026-12-31",
+}, { jobsDir: "/path/to/jobs-store" });
+// ran.recipe: { recipeId, recipeVersion, capability, planDigest }
+// ran.job / ran.handle / ran.receipt / ran.comfy: the job contract's evidence
+```
+
+A stale or unauthorized plan throws from Rust before any
+store write or submission. The same describe/plan reports
+publish through MCP discovery (`comfy_recipe_describe` /
+`comfy_recipe_plan` fields over the host-fixed endpoint);
+execution stays on these CLI-backed job transports. See
+`examples/comfy-recipe.mjs` for a runnable consumer.
+
 Note: `describe` reports availability under the current grant.
 In a CLI build without the `mcp` feature the clock-range card
 is present with full inputs and limits but `available: false`

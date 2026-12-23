@@ -394,7 +394,7 @@ fn is_loopback_host(host: &str) -> bool {
 
 /// Canonical JSON text: object keys sorted at every depth, so
 /// digests do not depend on assembly or map ordering.
-fn canonical_json(value: &Value) -> String {
+pub(crate) fn canonical_json(value: &Value) -> String {
     match value {
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
@@ -423,7 +423,7 @@ fn canonical_json(value: &Value) -> String {
     }
 }
 
-fn blake3_hex(bytes: &[u8]) -> String {
+pub(crate) fn blake3_hex(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 

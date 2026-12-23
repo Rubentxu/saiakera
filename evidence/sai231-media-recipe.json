@@ -1,0 +1,86 @@
+{
+  "schema": "saiakera.sai231-evidence.v1",
+  "task": "SAI-231 (Saiakera-Media-2026-12-23-v2 key M05)",
+  "date": "2026-12-23",
+  "base_revision": "f903fe4 (origin/main, post SAI-230)",
+  "branch": "feat/sai-231 (worktree ../.worktrees/sai-231), single commit, no push",
+  "binary_note": "release builds on the shared CARGO_TARGET_DIR (/var/mnt/DiscoAgentic/Proyectos/10-rust/Saiakera/.worktrees/target); touched sources were touched before verifying",
+  "mock_vs_real": "All execution legs in this slice run against a deterministic fake ComfyUI on a real loopback socket (pinned catalog document served as /object_info, recorded requests, mock PNG bytes) — the SAI-225/228 fake pattern. ComfyUI was not running on the host (doctor unavailable, verified in SAI-228/229 and not contradicted here), so the real-server leg is NOT_RUN and is declared as such; evidence/sai225-comfy-real.json remains the real v0.49.3 image evidence for the same capability. The mock never stands in for a real portrait.",
+  "acceptance_criteria": [
+    {
+      "id": 1,
+      "criterion": "Define typed recipe inputs, outputs and model requirements; compile TS authoring into declarative plan.",
+      "result": "PASS (mock-free: pure compilation legs)",
+      "evidence": [
+        "MediaRecipeDescriptor (saiakera.comfy-media-recipe.v1) spells typed inputs (prompt/model required; negative_prompt, seed 0..65535, steps, cfg, width/height px with published defaults), typed outputs (image artifact, job view, comfy evidence), template workflow + digest, declared requirements reusing saiakera.comfy-graph-requirements.v1 verbatim, and recipe-declared paid_node_classes; unit test portrait_descriptor_distinguishes_capability_from_recipe",
+        "compile_recipe_plan binds one ComfyRecipeRequest into ComfyRecipePlan (saiakera.comfy-recipe-plan.v1): bound workflow, template/bound digests, derived requirements under the catalog revision, paid_nodes in use, authorizations, optional SAI-230 runtime_lock_digest recorded verbatim, plan_digest over the canonical plan; snapshot-less compile keeps nodes unknown and the literal model declared (unit compile_snapshot_less_keeps_requirements_unknown_and_digest_bound)",
+        "TS authoring compiles through the same operation: portraitRecipeRequest resolves Rust defaults locally with Rust refusal codes (sdk.test.mjs portraitRecipeRequest test), and comfyRecipePlan returns the identical Rust plan (injected-transport argv test + real-binary leg against the pinned catalog fixture)"
+      ]
+    },
+    {
+      "id": 2,
+      "criterion": "Expose same operation via CLI, SDK and existing MCP; distinguish capability from recipe.",
+      "result": "PASS for describe/plan on CLI+SDK+MCP byte-identical reports; PASS for run on CLI+SDK; MCP run NOT_RUN by design (declared limit below)",
+      "evidence": [
+        "CLI: media recipe describe|plan|run (src/main.rs run_media recipe branch); discovery OPERATIONS media-recipe-describe/plan/run beside media-image, MEDIA_SUBCOMMANDS +recipe, schema_values +comfy_media_recipe/comfy_recipe_describe/comfy_recipe_plan, limits vocabulary +6 keys (check-contracts updated)",
+        "SDK: comfyRecipeDescribe/comfyRecipePlan/comfyRecipeRun in sdk/typescript/src/client.ts over media-recipe.ts types; injected-transport test asserts exact argv for all three plus paid-refusal code passthrough; real-binary test asserts describe/plan reports from the installed binary",
+        "MCP: saiakera_discover fields comfy_recipe_describe/comfy_recipe_plan over the host-fixed endpoint (src/mcp.rs + tools/list schema mirroring the dispatch structs); unit test discover_comfy_recipe_matches_library_against_pinned_snapshot asserts byte-identical describe report and plan vs the library, comfy_model_missing passthrough, and comfy_recipe_unknown naming",
+        "Capability vs recipe: descriptor and plan carry capability=comfy-image-v1 apart from recipe_id=character-portrait/recipe_version=1; CLI/MCP/library tests assert both fields and their distinctness"
+      ]
+    },
+    {
+      "id": 3,
+      "criterion": "Reject stale plans, missing models and unauthorized paid nodes before effects.",
+      "result": "PASS (fake-server legs; zero submissions and zero store writes asserted)",
+      "evidence": [
+        "Stale: tampered prompt breaks plan_digest -> comfy_recipe_stale_plan; plan compiled under pinned catalog revision executed against a moved snapshot -> comfy_recipe_stale_plan; unit execution_gate_rejects_tampered_and_stale_plans + integration execution_refusals_happen_before_any_submission (posts==0 across all refusal legs)",
+        "Missing model: compile against pinned snapshot with absent.safetensors -> comfy_model_missing (unit + CLI); snapshot-less plan executed against a modelless snapshot -> comfy_model_missing before submission (integration)",
+        "Paid: descriptor variant declaring KSampler paid refuses compile without authorization and refuses execution without run-time --authorized, both comfy_recipe_paid_node_unauthorized (unit paid_nodes_gate_compile_and_execution; CLI leg asserts the refused run creates no store directory)",
+        "CLI pre-effect proof: media recipe run validates before JobStore::open — tampered and paid plan files exit 1 with empty stdout and the store path does not exist afterwards (cli_describe_plan_run_parity_and_pre_effect_refusals)"
+      ]
+    },
+    {
+      "id": 4,
+      "criterion": "Installed consumer generates a portrait from a short semantic request.",
+      "result": "PASS (mock leg, declared); real ComfyUI leg NOT_RUN",
+      "evidence": [
+        "Mock: library_execute_publishes_portrait_from_short_semantic_request — prompt 'portrait of a lighthouse keeper at dawn' compiled to a plan and executed against the fake ComfyUI; job complete, receipt verifies, published bytes equal the fake's image, evidence prompt-1 / 0.49.3-mock-fixture / template digest, exactly one POST whose graph equals plan.workflow (ckpt pinned.safetensors, seed 7)",
+        "Installed consumer: the same flow through the compiled binary (cli_describe_plan_run_parity_and_pre_effect_refusals: plan file -> media recipe run -> complete job, handle blake3 == mock image) and through the TS SDK against the real binary (describe/plan/tampered-run leg); example examples/comfy-recipe.mjs runs from dist alone",
+        "Real: NOT_RUN — no ComfyUI server was running on the host for this slice (see mock_vs_real); re-running the pinned v0.49.3 server from evidence/sai225-comfy-real.json commands and pointing --endpoint at it is the remaining real leg"
+      ]
+    },
+    {
+      "id": 5,
+      "criterion": "Recipe descriptor exposes runtime requirements and readiness without installation; execution refuses stale or unauthorized plan.",
+      "result": "PASS",
+      "evidence": [
+        "media recipe describe --catalog=none exits 0 with no server: descriptor (typed inputs/outputs, template digest, saiakera.comfy-graph-requirements.v1 requirements, paid classes) plus readiness unknown with reasons; with --catalog=<pinned fixture> readiness ready (model named) or blocked (unnamed/absent model, separated missing_models/missing_nodes/paid_unauthorized lists) — unit describe_readiness_tracks_observation_without_running + CLI leg",
+        "Execution refusals: see AC3 (stale digest/revision, unauthorized paid) — validate_recipe_plan is the shared gate used by the CLI before opening the store and again inside execute_recipe_plan",
+        "No installation anywhere: describe/plan are read-only (live catalog fetch is GET-only when no --catalog is given; --catalog=none never fetches); managed installation stays SAI-232"
+      ]
+    }
+  ],
+  "verification": {
+    "rust_unit_media_recipe_release": "7/7 PASS (cargo test --release --lib media_recipe)",
+    "rust_sai231_integration_release": "tests/sai231_recipe.rs 4/4 PASS post-fmt rerun (0.06s test time; fake ComfyUI on loopback, real HTTP, recorded requests)",
+    "rust_lib_release_full": "915 passed, 0 failed, 1 ignored (90.34s; includes discovery registry/parity tests over the new operations, schemas and limits)",
+    "rust_mcp_feature_subset": "cargo test --release --features mcp --lib mcp:: 30/30 PASS (includes discover_comfy_recipe_matches_library_against_pinned_snapshot byte-parity vs library and the tools/list signature agreement tests)",
+    "typescript_build_and_typecheck": "tsc -p tsconfig.json and tsconfig.check.json PASS with the installed Node 24.21.0 toolchain (no node_modules needed: zero npm deps, node-shims cover node types)",
+    "typescript_sdk_suite": "node --test test/sdk.test.mjs 77/77 PASS (6.68s) with SAIKERA_BIN=<shared release binary>: 4 new SAI-231 tests (pure defaults/codes, injected-transport argv for describe/plan/run, real-binary describe/plan + tampered-run refusal with no store created, clean-consumer example)",
+    "contracts": "node scripts/check-contracts.mjs --binary <bin> --self-test PASS (fingerprint 1310ecb364ad08492e9f749f684255bc9896cfbbaee5e24adf479a8c553f546b, 64 schemas); generated.ts regenerated — the diff is purely additive: the SAI-230 deps types that were stale since that slice (declared there) plus the three recipe schemas, fingerprint and SCHEMA_KEYS",
+    "fmt": "rustfmt --edition 2024 applied to src/media_recipe.rs, src/main.rs, src/mcp.rs, tests/sai231_recipe.rs (diff hunks confined to SAI-231 regions); src/lib.rs and src/discovery.rs keep their pre-existing baseline fmt debt untouched per SAI-229/230 precedent (recipe lines follow sibling style; an initial crate-recursive rustfmt pass that touched unrelated modules was reverted file-by-file and is not in this commit)",
+    "rustdoc": "NOT_RUN at checkpoint (parent checkpoint: commit now, declare the rest)",
+    "clippy": "NOT_RUN at checkpoint (parent checkpoint; pre-existing clippy effects/tests.rs:207 untouched per handoff)",
+    "media_integration_regressions": "NOT_RUN at checkpoint for tests/sai225_comfy.rs, sai227_comfy_catalog.rs, sai228_workflow.rs, sai229_blueprint.rs, sai230_deps.rs, discovery.rs, sai144_discovery.rs, mcp_stdio.rs post-change (the full lib suite above covers their shared library units; the touched media_comfy.rs change is additive pub(crate) visibility only)"
+  },
+  "honest_limits": [
+    "AC4 real leg NOT_RUN: no ComfyUI server on the host; every execution leg here is the deterministic fake (declared mock). The recipe execution path itself is the SAI-225 submit_and_execute, whose real v0.49.3 run is recorded in evidence/sai225-comfy-real.json",
+    "MCP execution NOT_RUN by design: the MCP surface is read-only (plus the opt-in local jobs endpoint admitting only fake/cpu backends); describe/plan parity is proven byte-identical, run stays CLI/SDK exactly like media image in SAI-225/227",
+    "Paid-node classification is recipe-declared data: the shipped portrait recipe declares none, so its paid set is empty; the gate (compile-time and run-time authorization, effective-set union) is generic over descriptors and proven with a KSampler-paid descriptor variant. No catalog-wide paid inference is attempted (the catalog carries no paid axis)",
+    "plan_digest is an integrity binding against drift/tampering, not a signature: anyone who can recompute blake3 can forge a self-consistent plan, which is why the run-time --authorized list (not plan.authorized) is the paid gate. The bound-workflow rebind check still prevents workflow/inputs divergence",
+    "An SDK-parsed plan object cannot be written back as a plan file: protectBigIntegers turns exact numbers into decimal strings and Rust refuses the decode (observed in the SDK real-binary leg, now documented in the client and exercised via the exact CLI emission file instead)",
+    "Snapshot-less compile/run keeps requirements and readiness unknown by design; missing-model/stale-catalog gates then apply at run against the observed snapshot (or live at the renderer pre-submit check, SAI-225 semantics)",
+    "Pre-existing untouched items per handoff: fmt debt outside touched files (cinematic_project.rs, discovery.rs baseline), clippy effects/tests.rs:207, folder_rejects_symlink_escape, AC6 debug slowness — none modified",
+    "Secondary validations deferred at the parent checkpoint and declared NOT_RUN above: rustdoc, clippy, and the media/discovery/mcp_stdio integration regression suites post-change; full lib suite, MCP unit subset and full SDK suite did run and pass"
+  ]
+}

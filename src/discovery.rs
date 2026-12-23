@@ -266,6 +266,10 @@ const MEDIA_SUBCOMMANDS: &[SubcommandSpec] = &[
         name: "deps",
         aliases: &[],
     },
+    SubcommandSpec {
+        name: "recipe",
+        aliases: &[],
+    },
 ];
 const RECEIVED_SUBCOMMANDS: &[SubcommandSpec] = &[
     SubcommandSpec {
@@ -573,7 +577,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "media",
         aliases: &[],
-        summary: "Adopt a local ComfyUI endpoint read-only, discover its node and model catalog in bounded pages, validate composed prompt graphs against the catalog revision without executing, import API/visual blueprints with preserved sources and expanded subgraphs, compose two fragments through explicit ports, resolve workflow dependencies by delegating node mapping to comfy-cli and Python resolution to uv into a native-lock-referenced aggregate lock, and render headless images through the existing job contract (doctor, image, catalog search, catalog describe, prompt validate, blueprint import, blueprint compose, deps plan, deps lock)",
+        summary: "Adopt a local ComfyUI endpoint read-only, discover its node and model catalog in bounded pages, validate composed prompt graphs against the catalog revision without executing, import API/visual blueprints with preserved sources and expanded subgraphs, compose two fragments through explicit ports, resolve workflow dependencies by delegating node mapping to comfy-cli and Python resolution to uv into a native-lock-referenced aggregate lock, run versioned media recipes (typed descriptor and readiness, declarative digest-bound plan, gated execution) over that capability, and render headless images through the existing job contract (doctor, image, catalog search, catalog describe, prompt validate, blueprint import, blueprint compose, deps plan, deps lock, recipe describe, recipe plan, recipe run)",
         subcommands: MEDIA_SUBCOMMANDS,
     },
     CommandSpec {
@@ -712,7 +716,7 @@ pub const CINEMATIC_OPERATIONS: &[CinematicOpSpec] = &[
 pub const MCP_TOOLS: &[McpToolSpec] = &[
     McpToolSpec {
         name: "saiakera_discover",
-        description: "Discover the project fixed by the host: scene and film, their revisions, the selected take and the saiakera schema schemas; with topic, a compact shortlist of at most five operations, with describe, one operation's inputs, outputs, units, limits, effects and errors, with projection film, the bounded (2048-byte) current film revision and selected take a clock-range call needs, without the full schema sweep, and with comfy_catalog_search or comfy_catalog_describe, one bounded paginated page or one card of the host-adopted local ComfyUI node/model catalog under its catalog revision (declared, observed, installed, obtainable, compatible, verified and authorized stay separate; unknown custom types are preserved verbatim). Read-only.",
+        description: "Discover the project fixed by the host: scene and film, their revisions, the selected take and the saiakera schema schemas; with topic, a compact shortlist of at most five operations, with describe, one operation's inputs, outputs, units, limits, effects and errors, with projection film, the bounded (2048-byte) current film revision and selected take a clock-range call needs, without the full schema sweep, and with comfy_catalog_search or comfy_catalog_describe, one bounded paginated page or one card of the host-adopted local ComfyUI node/model catalog under its catalog revision (declared, observed, installed, obtainable, compatible, verified and authorized stay separate; unknown custom types are preserved verbatim), and with comfy_recipe_describe or comfy_recipe_plan, the versioned media-recipe descriptor with runtime requirements and readiness or a compiled declarative recipe plan over the host-fixed adopted endpoint (the comfy-image capability stays distinct from the recipe; execution stays on the CLI/SDK job transports). Read-only.",
         mirrors: "capabilities + schema",
         read_only: true,
     },
@@ -1098,6 +1102,32 @@ pub fn limits_value() -> Value {
             json!(VECTOR_RENDER_FEATURE_ENABLED),
         ),
         ("lesson_encode_operation", json!(LESSON_ENCODE_OPERATION)),
+        // SAI-231 media-recipe vocabulary, from the constants
+        // that enforce it (capability stays distinct from recipe).
+        (
+            "comfy_media_recipe_schema",
+            json!(crate::media_recipe::COMFY_MEDIA_RECIPE_SCHEMA),
+        ),
+        (
+            "comfy_recipe_plan_schema",
+            json!(crate::media_recipe::COMFY_RECIPE_PLAN_SCHEMA),
+        ),
+        (
+            "comfy_recipe_stale_plan_code",
+            json!(crate::media_recipe::COMFY_RECIPE_STALE_PLAN),
+        ),
+        (
+            "comfy_recipe_paid_unauthorized_code",
+            json!(crate::media_recipe::COMFY_RECIPE_PAID_UNAUTHORIZED),
+        ),
+        (
+            "comfy_recipe_unknown_code",
+            json!(crate::media_recipe::COMFY_RECIPE_UNKNOWN),
+        ),
+        (
+            "comfy_recipe_invalid_request_code",
+            json!(crate::media_recipe::COMFY_RECIPE_INVALID_REQUEST),
+        ),
     ] {
         obj.insert(key.to_string(), v);
     }
@@ -1192,6 +1222,15 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
         "comfy_runtime_lock",
         crate::media_deps::ComfyRuntimeLock
     );
+    schema!(
+        "comfy_media_recipe",
+        crate::media_recipe::MediaRecipeDescriptor
+    );
+    schema!(
+        "comfy_recipe_describe",
+        crate::media_recipe::MediaRecipeDescribeReport
+    );
+    schema!("comfy_recipe_plan", crate::media_recipe::ComfyRecipePlan);
     schema!("cinematic_catalog", crate::cinematic_composition::Catalog);
     schema!(
         "cinematic_composition",
@@ -3056,6 +3095,258 @@ pub const OPERATIONS: &[OperationSpec] = &[
             "comfy_deps_tool_missing",
         ],
         example: "saiakera media deps lock workflow.json --plan-digest=HEX --requirements=packaging==24.2",
+    },
+    OperationSpec {
+        name: "media-recipe-describe",
+        aliases: &["media recipe describe"],
+        summary: "Describe one versioned media recipe (typed inputs and outputs, workflow template digest, declared runtime requirements in the shared graph-requirements shape, recipe-declared paid node classes) with its readiness under an observed catalog snapshot — ready, blocked or unknown with separated missing-model, missing-node and unauthorized-paid lists — without installing or running anything; the comfy-image capability the recipe parameterizes is named apart from the recipe identity",
+        keywords: &[
+            "comfyui",
+            "media",
+            "recipe",
+            "portrait",
+            "descriptor",
+            "readiness",
+            "requirements",
+            "capability",
+        ],
+        scope: "existing local ComfyUI endpoint catalog, a catalog file, or no snapshot (read-only recipe assessment)",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "recipe",
+                "string",
+                None,
+                false,
+                Some("recipe id; default character-portrait; an unknown id is comfy_recipe_unknown"),
+            ),
+            input(
+                "catalog",
+                "string path or none",
+                None,
+                false,
+                Some("served /object_info document file or none for snapshot-less readiness (unknown); omitted fetches the adopted endpoint live"),
+            ),
+            input(
+                "model",
+                "string",
+                None,
+                false,
+                Some("checkpoint filename readiness is judged for; the portrait recipe requires one"),
+            ),
+            input(
+                "authorized",
+                "string list",
+                None,
+                false,
+                Some("resource ids the caller authorizes; unauthorized paid node classes block readiness"),
+            ),
+            input(
+                "endpoint",
+                "string URL",
+                None,
+                false,
+                Some(
+                    "loopback HTTP origin; default SAIAKERA_COMFY_ENDPOINT or http://127.0.0.1:8188",
+                ),
+            ),
+        ],
+        outputs: &[
+            "saiakera.comfy-media-recipe-describe.v1 (descriptor with typed inputs/outputs, template digest, declared requirements and paid classes, plus separated readiness)",
+        ],
+        effects: "read-only GET probes when the catalog is fetched live; submits nothing, installs nothing, mutates nothing",
+        errors: &[
+            "comfy_backend_unavailable",
+            "comfy_catalog_endpoint_absent",
+            "comfy_catalog_oversized",
+            "comfy_incompatible_backend",
+            "comfy_recipe_unknown",
+            "comfy_unprotected_transport",
+        ],
+        example: "saiakera media recipe describe --catalog=object-info.json --model=MODEL.safetensors",
+    },
+    OperationSpec {
+        name: "media-recipe-plan",
+        aliases: &["media recipe plan"],
+        summary: "Compile one typed recipe authoring request (short semantic prompt, checkpoint model, seed, steps, cfg, size, explicit authorizations, optional runtime-lock digest) into a declarative digest-bound plan: the bound workflow beside template and bound digests, derived requirements in the shared graph-requirements shape under the catalog revision it was authored against, and the paid node classes actually in use; a missing model, an invalid bound graph, a stale expected revision or an unauthorized paid node refuses compilation with nothing submitted",
+        keywords: &[
+            "comfyui",
+            "media",
+            "recipe",
+            "portrait",
+            "plan",
+            "compile",
+            "typed",
+            "declarative",
+            "digest",
+        ],
+        scope: "existing local ComfyUI endpoint catalog, a catalog file, or snapshot-less (read-only authoring compilation)",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "recipe",
+                "string",
+                None,
+                false,
+                Some("recipe id; default character-portrait"),
+            ),
+            input("prompt", "string", None, true, Some("short semantic request; at most 8192 bytes")),
+            input("negative_prompt", "string", None, false, Some("at most 8192 bytes")),
+            input(
+                "model",
+                "string",
+                None,
+                true,
+                Some("checkpoint filename; refused with comfy_model_missing when an observed snapshot does not catalog it"),
+            ),
+            input("seed", "integer", None, false, Some("0..65535 in v1; default 42")),
+            input("steps", "integer", None, false, Some("1..65535; default 20")),
+            input("cfg", "number", None, false, Some("finite, 0..100; default 7.0")),
+            input("width", "integer", Some("px"), false, Some("16..8192; default 512")),
+            input("height", "integer", Some("px"), false, Some("16..8192; default 512")),
+            input(
+                "catalog",
+                "string path or none",
+                None,
+                false,
+                Some("served /object_info document file or none for snapshot-less compilation (requirements stay unknown); omitted fetches the adopted endpoint live"),
+            ),
+            input(
+                "expected_revision",
+                "string hex",
+                None,
+                false,
+                Some("catalog revision the authoring targets; a mismatch is comfy_prompt_stale"),
+            ),
+            input(
+                "authorized",
+                "string list",
+                None,
+                false,
+                Some("resource ids explicitly authorized; a paid node class in use without one is comfy_recipe_paid_node_unauthorized"),
+            ),
+            input(
+                "runtime_lock_digest",
+                "string hex",
+                None,
+                false,
+                Some("optional saiakera.comfy-runtime-lock.v1 digest recorded verbatim in the plan"),
+            ),
+            input(
+                "endpoint",
+                "string URL",
+                None,
+                false,
+                Some(
+                    "loopback HTTP origin; default SAIAKERA_COMFY_ENDPOINT or http://127.0.0.1:8188",
+                ),
+            ),
+        ],
+        outputs: &[
+            "saiakera.comfy-recipe-plan.v1 (typed inputs, bound workflow, template and bound digests, derived requirements beside the catalog revision, paid nodes, authorizations, plan digest)",
+        ],
+        effects: "read-only GET probes when the catalog is fetched live; submits nothing, executes nothing, mutates nothing",
+        errors: &[
+            "comfy_backend_unavailable",
+            "comfy_catalog_endpoint_absent",
+            "comfy_catalog_oversized",
+            "comfy_incompatible_backend",
+            "comfy_invalid_workflow",
+            "comfy_model_missing",
+            "comfy_prompt_stale",
+            "comfy_recipe_invalid_request",
+            "comfy_recipe_paid_node_unauthorized",
+            "comfy_recipe_unknown",
+            "comfy_unprotected_transport",
+        ],
+        example: "saiakera media recipe plan --prompt=\"portrait of a lighthouse keeper\" --model=MODEL.safetensors --catalog=object-info.json",
+    },
+    OperationSpec {
+        name: "media-recipe-run",
+        aliases: &["media recipe run"],
+        summary: "Execute one compiled recipe plan through the existing job store after re-validating it before any effect: plan digest and recipe version, bound-workflow identity, paid node authorizations against the run-time caller list, and catalog-revision staleness, model presence and graph validity against the observed snapshot; a stale, unauthorized or model-missing plan refuses with no store writes and no submission, while a passing plan publishes the verified artifact with its jobs receipt plus comfy evidence exactly like media image",
+        keywords: &[
+            "comfyui",
+            "media",
+            "recipe",
+            "portrait",
+            "run",
+            "execute",
+            "plan",
+            "stale",
+            "paid",
+        ],
+        scope: "one saiakera.comfy-recipe-plan.v1 record over the job store and the adopted local ComfyUI endpoint",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "plan",
+                "string path",
+                None,
+                true,
+                Some("saiakera.comfy-recipe-plan.v1 record file written by media recipe plan"),
+            ),
+            input("store", "string path", None, true, Some("existing local job store directory (created only after every gate passes)")),
+            input("idempotency_key", "string", None, true, None),
+            input("expires_on", "string AAAA-MM-DD", None, true, None),
+            input(
+                "catalog",
+                "string path or none",
+                None,
+                false,
+                Some("served /object_info document file or none; omitted fetches the adopted endpoint live and gates against its revision"),
+            ),
+            input(
+                "authorized",
+                "string list",
+                None,
+                false,
+                Some("run-time authorizations; every paid node class in the plan must appear here or execution refuses before effects"),
+            ),
+            input(
+                "endpoint",
+                "string URL",
+                None,
+                false,
+                Some(
+                    "loopback HTTP origin; default SAIAKERA_COMFY_ENDPOINT or http://127.0.0.1:8188",
+                ),
+            ),
+        ],
+        outputs: &[
+            "recipe identity block (recipe id, version, capability, plan digest)",
+            "saiakera.jobs-report.v1 (job view)",
+            "job artifact handle with verified digest",
+            "publication receipt bound to the handle",
+            "comfy evidence (version, prompt id, workflow digest, duration)",
+        ],
+        effects: "writes the local jobs store only after every pre-effect gate passes; submits at most once to the adopted loopback ComfyUI and reconciles by client id instead of resending; never calls the global interrupt",
+        errors: &[
+            "comfy_backend_unavailable",
+            "comfy_incompatible_backend",
+            "comfy_invalid_workflow",
+            "comfy_model_missing",
+            "comfy_prompt_rejected",
+            "comfy_prompt_failed",
+            "comfy_recipe_invalid_request",
+            "comfy_recipe_paid_node_unauthorized",
+            "comfy_recipe_stale_plan",
+            "comfy_recipe_unknown",
+            "outcome_unknown",
+            "idempotency_conflict",
+            "insufficient_quota",
+            "permiso_denegado",
+        ],
+        example: "saiakera media recipe run portrait-plan.json STORE --idempotency-key=K --expires=YYYY-MM-DD",
     },
     // SAI-154: the Orbe v2.1 authoring operations join the same
     // catalog, so a filtered topic query and the lens route

@@ -261,6 +261,88 @@ of scope (later Media keys). Fixture:
 session evidence (real comfy-cli 1.33.0 + uv 0.13.5
 beside the stub leg) in `evidence/sai230-comfy-deps.json`.
 
+## Versioned media recipes (SAI-231)
+
+A *capability* is the underlying operation
+(`comfy-image-v1`, this adapter over the job store); a
+*recipe* is a versioned, typed parameterization of it. The
+two are published separately — every descriptor and plan
+names `capability` beside `recipe_id`/`recipe_version` —
+and the same recipe operation publishes through the CLI,
+the TypeScript SDK and MCP discovery without conflating
+them (`media-recipe-*` operations beside `media-image`).
+
+```text
+saiakera media recipe describe [--recipe=ID]
+  [--catalog=FILE|none] [--model=NAME] [--authorized=A,B]
+  [--endpoint=URL] [--timeout-ms=N]
+saiakera media recipe plan --prompt=TEXT --model=NAME
+  [--recipe=ID] [--negative=TEXT] [--seed=N] [--steps=N]
+  [--cfg=N] [--width=N] [--height=N] [--catalog=FILE|none]
+  [--expected-revision=HEX] [--authorized=A,B]
+  [--runtime-lock-digest=HEX] [--endpoint=URL] [--timeout-ms=N]
+saiakera media recipe run PLAN.json STORE
+  --idempotency-key=K --expires=YYYY-MM-DD
+  [--catalog=FILE|none] [--authorized=A,B] [--endpoint=URL]
+  [--quota=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID]
+  [--cap=AMOUNT:UNIT] [--timeout-ms=N] [--poll-ms=N]
+  [--poll-timeout-ms=N]
+```
+
+`describe` (`saiakera.comfy-media-recipe-describe.v1`)
+publishes the typed descriptor — inputs, outputs, template
+digest, declared requirements in the shared
+`saiakera.comfy-graph-requirements.v1` shape, and the node
+classes the recipe declares paid — with readiness
+(`ready`/`blocked`/`unknown`; missing models, missing
+nodes and unauthorized paid nodes as separated lists)
+without installing or running anything. Snapshot-less
+readiness stays `unknown`, never upgraded by guessing.
+
+`plan` (`saiakera.comfy-recipe-plan.v1`) compiles one typed
+authoring request (short semantic `--prompt`, `--model`,
+seed/steps/cfg/size, explicit `--authorized`, optional
+SAI-230 runtime-lock digest recorded verbatim) into a
+declarative plan: bound workflow, template and bound
+digests, derived requirements under the catalog revision it
+was authored against, paid node classes actually in use,
+all bound by `plan_digest`. With an observed snapshot a
+missing model (`comfy_model_missing`), an invalid bound
+graph, a stale `--expected-revision`
+(`comfy_prompt_stale`) or an unauthorized paid node
+(`comfy_recipe_paid_node_unauthorized`) refuses compilation.
+
+`run` re-validates the plan file *before opening the job
+store*: plan digest, recipe version, bound-workflow
+identity, paid authorizations against the run-time
+`--authorized` list (the effective paid set unions the
+current descriptor's declarations with the plan's recorded
+set), and — against the observed snapshot — catalog
+staleness (`comfy_recipe_stale_plan`), model presence and
+graph validity. A refusal writes no store and submits
+nothing (`tests/sai231_recipe.rs` asserts the store
+directory is never created); a passing run executes through
+the same job contract as `media image` and publishes the
+verified artifact with its receipt plus comfy evidence.
+The plan digest is an integrity binding against drift, not
+a signature: the run-time authorization list is the gate,
+and the plan file should travel as the exact emission of
+`media recipe plan` (an SDK-round-tripped object loses
+exact-number typing and Rust refuses it at decode).
+
+The shipped recipe is `character-portrait` v1: the
+approved built-in SD1.5 workflow of SAI-225 parameterized
+by typed inputs, declaring no paid node classes (the paid
+gate is generic over descriptors). Transports: CLI here;
+TS SDK `comfyRecipeDescribe|Plan|Run` plus the pure
+`portraitRecipeRequest` defaults mirror; MCP
+`saiakera_discover` fields `comfy_recipe_describe` /
+`comfy_recipe_plan` over the host-fixed endpoint,
+byte-identical reports. Execution is deliberately not an
+MCP operation: that surface is read-only by design, and
+`media image` execution never entered it either — run
+stays on the CLI/SDK job transports.
+
 ## Evidence
 
 `evidence/sai225-comfy-real.json` records the real local run
@@ -268,3 +350,10 @@ beside the stub leg) in `evidence/sai230-comfy-deps.json`.
 version, duration, digests) next to the mock-contract leg in
 `tests/sai225_comfy.rs`. The two legs are reported separately;
 the mock never stands in for the real image.
+`evidence/sai231-media-recipe.json` records the SAI-231
+per-criterion verdicts: the deterministic fake legs
+(`tests/sai231_recipe.rs`, the MCP unit parity test and the
+SDK suite) beside the declared real-server status (ComfyUI
+was not running on the host for this slice, so AC4's real
+leg is NOT_RUN; the SAI-225 real run above remains the real
+image evidence for the same capability).

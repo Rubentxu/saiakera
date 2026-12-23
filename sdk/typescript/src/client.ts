@@ -32,6 +32,9 @@
 // - `comfySubmitImage(req, opts)` -> `media image DIR ... --workflow=-` (graph on stdin, SAI-228)
 // - `comfyBlueprintImport(path, opts)` -> `media blueprint import PATH [...]` (SAI-229)
 // - `comfyBlueprintCompose(l, r, opts)` -> `media blueprint compose L R [...]` (SAI-229)
+// - `comfyRecipeDescribe(opts)` -> `media recipe describe [...]` (SAI-231)
+// - `comfyRecipePlan(req, opts)` -> `media recipe plan ...` (SAI-231)
+// - `comfyRecipeRun(plan, req, opts)` -> `media recipe run PLAN DIR ...` (SAI-231)
 //
 // No clock arithmetic, range validation or measurement rule is
 // re-implemented here: invalid frames, oversized ranges and
@@ -79,7 +82,18 @@ import type {
   ComfyComposedBlueprint,
   ComfyEvidence,
   ComfyPromptValidationReport,
+  ComfyRecipePlan,
+  MediaRecipeDescribeReport,
 } from "./generated.js";
+import type {
+  ComfyRecipeCatalogOptions,
+  ComfyRecipeDescribeOptions,
+  ComfyRecipePlanOptions,
+  ComfyRecipeRunOptions,
+  ComfyRecipeRunRecipe,
+  ComfyRecipeRunRequest,
+  MediaRecipeRequestInput,
+} from "./media-recipe.js";
 import { SaiakeraInputError, SaiakeraTransportError } from "./errors.js";
 import {
   AuthoringPlan,
@@ -571,6 +585,21 @@ export interface ComfyImageSubmitResult {
   /** Whether this call rendered (a replayed completion is `false`). */
   rendered?: boolean;
   /** Server evidence when this call rendered (`saiakera.comfy-evidence.v1` shape). */
+  comfy?: ComfyEvidence;
+}
+
+/** Result of `comfyRecipeRun`: recipe identity plus the job evidence (SAI-231). */
+export interface ComfyRecipeRunResult {
+  /** Recipe identity block (id, version, capability, plan digest). */
+  recipe: ComfyRecipeRunRecipe;
+  job: JobStatusView;
+  /** Whether this call created the job now. */
+  created?: boolean;
+  receipt?: JobReceiptView;
+  handle?: JobArtifactHandleView;
+  /** Whether this call rendered (a replayed completion is `false`). */
+  rendered?: boolean;
+  /** Server evidence when this call rendered. */
   comfy?: ComfyEvidence;
 }
 
@@ -1597,6 +1626,169 @@ export class SaiakeraClient {
     if (options.expectedRevision !== undefined) {
       flags.push(`--expected-revision=${options.expectedRevision}`);
     }
+    if (options.endpoint !== undefined) flags.push(`--endpoint=${options.endpoint}`);
+    if (options.timeoutMs !== undefined) flags.push(`--timeout-ms=${options.timeoutMs}`);
+    return flags;
+  }
+
+  /**
+   * Describe one versioned media recipe with readiness
+   * (SAI-231): `media recipe describe`. The report carries
+   * the typed descriptor (capability named apart from the
+   * recipe) plus ready/blocked/unknown readiness under the
+   * observed catalog — nothing is installed or run. With
+   * `catalogNone` readiness stays `unknown`; an unknown
+   * recipe id throws `comfy_recipe_unknown`.
+   */
+  async comfyRecipeDescribe(
+    options: ComfyRecipeDescribeOptions = {},
+  ): Promise<MediaRecipeDescribeReport> {
+    const args = ["media", "recipe", "describe"];
+    if (options.recipeId !== undefined) args.push(`--recipe=${options.recipeId}`);
+    if (options.model !== undefined) args.push(`--model=${options.model}`);
+    args.push(...this.#comfyRecipeCatalogFlags(options));
+    if (options.authorized !== undefined && options.authorized.length > 0) {
+      args.push(`--authorized=${options.authorized.join(",")}`);
+    }
+    const value = await this.#runOk(args, "media recipe describe", options.signal);
+    return value as unknown as MediaRecipeDescribeReport;
+  }
+
+  /**
+   * Compile one typed recipe request into the declarative
+   * digest-bound plan (SAI-231): `media recipe plan`. A
+   * missing model throws `comfy_model_missing`, a stale
+   * expected revision `comfy_prompt_stale`, and a paid node
+   * class in use without authorization
+   * `comfy_recipe_paid_node_unauthorized` — all before
+   * anything is compiled or submitted.
+   */
+  async comfyRecipePlan(
+    request: MediaRecipeRequestInput,
+    options: ComfyRecipePlanOptions = {},
+  ): Promise<ComfyRecipePlan> {
+    const args = [
+      "media",
+      "recipe",
+      "plan",
+      `--prompt=${request.prompt}`,
+      `--model=${request.model}`,
+    ];
+    if (options.recipeId !== undefined) args.push(`--recipe=${options.recipeId}`);
+    // An empty negative prompt is Rust's default; it travels
+    // omitted because the CLI refuses empty flag values.
+    if (request.negativePrompt !== undefined && request.negativePrompt.length > 0) {
+      args.push(`--negative=${request.negativePrompt}`);
+    }
+    if (request.seed !== undefined) args.push(`--seed=${request.seed}`);
+    if (request.steps !== undefined) args.push(`--steps=${request.steps}`);
+    if (request.cfg !== undefined) args.push(`--cfg=${request.cfg}`);
+    if (request.width !== undefined) args.push(`--width=${request.width}`);
+    if (request.height !== undefined) args.push(`--height=${request.height}`);
+    args.push(...this.#comfyRecipeCatalogFlags(options));
+    if (options.expectedRevision !== undefined) {
+      args.push(`--expected-revision=${options.expectedRevision}`);
+    }
+    if (request.authorized !== undefined && request.authorized.length > 0) {
+      args.push(`--authorized=${request.authorized.join(",")}`);
+    }
+    if (request.runtimeLockDigest !== undefined) {
+      args.push(`--runtime-lock-digest=${request.runtimeLockDigest}`);
+    }
+    const value = await this.#runOk(args, "media recipe plan", options.signal);
+    return value as unknown as ComfyRecipePlan;
+  }
+
+  /**
+   * Execute one compiled recipe plan through the existing
+   * job store (SAI-231): `media recipe run PLAN DIR ...`.
+   * Rust re-validates the plan before any effect — a stale
+   * plan throws `comfy_recipe_stale_plan`, a missing model
+   * `comfy_model_missing`, an unauthorized paid node
+   * `comfy_recipe_paid_node_unauthorized`, each with no store
+   * writes and no submission. A passing run publishes the
+   * verified artifact with its receipt plus comfy evidence,
+   * exactly like `comfySubmitImage`. `planPath` is the exact
+   * file `media recipe plan` emitted: a plan object
+   * round-tripped through JSON here loses exact-number
+   * typing (protectBigIntegers) and Rust refuses it at
+   * decode instead of guessing.
+   */
+  async comfyRecipeRun(
+    planPath: string,
+    request: ComfyRecipeRunRequest,
+    options: ComfyRecipeRunOptions = {},
+  ): Promise<ComfyRecipeRunResult> {
+    const dir = this.#jobsDirOrThrow(options);
+    const args = [
+      "media",
+      "recipe",
+      "run",
+      planPath,
+      dir,
+      `--idempotency-key=${request.idempotencyKey}`,
+      `--expires=${request.expiresOn}`,
+      ...(request.quota !== undefined
+        ? [`--quota=${request.quota.amount}:${request.quota.unit}`]
+        : []),
+      ...this.#jobCommonFlags(options),
+      ...this.#comfyRecipeCatalogFlags(options),
+      ...(options.authorized !== undefined && options.authorized.length > 0
+        ? [`--authorized=${options.authorized.join(",")}`]
+        : []),
+      ...(options.pollMs !== undefined ? [`--poll-ms=${options.pollMs}`] : []),
+      ...(options.pollTimeoutMs !== undefined
+        ? [`--poll-timeout-ms=${options.pollTimeoutMs}`]
+        : []),
+    ];
+    const runRequest =
+      options.signal === undefined ? { args } : { args, signal: options.signal };
+    const response = await this.#transport.run(runRequest);
+    if (response.exitCode === 0) {
+      const value = parseJsonExact(response.stdout, "media recipe run");
+      const base = jobSubmitFromWire(value);
+      const recipeRaw = value["recipe"];
+      if (typeof recipeRaw !== "object" || recipeRaw === null) {
+        throw new SaiakeraTransportError(
+          "media recipe run envelope is missing its recipe identity block",
+        );
+      }
+      const recipe = recipeRaw as Record<string, unknown>;
+      const comfyRaw = value["comfy"];
+      return {
+        recipe: {
+          schema: stringField(recipe, "schema", "recipe run recipe"),
+          recipeId: stringField(recipe, "recipe_id", "recipe run recipe"),
+          recipeVersion: stringField(recipe, "recipe_version", "recipe run recipe"),
+          capability: stringField(recipe, "capability", "recipe run recipe"),
+          planDigest: stringField(recipe, "plan_digest", "recipe run recipe"),
+        },
+        ...base,
+        ...(comfyRaw === undefined || comfyRaw === null
+          ? {}
+          : { comfy: comfyRaw as ComfyEvidence }),
+      };
+    }
+    const inputError = inputErrorFrom(response);
+    if (inputError !== undefined) {
+      throw inputError;
+    }
+    throw new SaiakeraTransportError(
+      `media recipe run failed with exit ${response.exitCode} and no structured error: ${excerpt(response.stderr || response.stdout)}`,
+    );
+  }
+
+  /** Shared SAI-231 recipe catalog flags. */
+  #comfyRecipeCatalogFlags(options: ComfyRecipeCatalogOptions): string[] {
+    if (options.catalogPath !== undefined && options.catalogNone === true) {
+      throw new SaiakeraInputError(
+        "comfy_recipe_invalid_request",
+        "catalogPath and catalogNone are mutually exclusive; pass one catalog source",
+      );
+    }
+    const flags: string[] = [];
+    if (options.catalogNone === true) flags.push("--catalog=none");
+    else if (options.catalogPath !== undefined) flags.push(`--catalog=${options.catalogPath}`);
     if (options.endpoint !== undefined) flags.push(`--endpoint=${options.endpoint}`);
     if (options.timeoutMs !== undefined) flags.push(`--timeout-ms=${options.timeoutMs}`);
     return flags;

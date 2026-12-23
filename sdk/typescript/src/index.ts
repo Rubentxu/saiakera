@@ -39,6 +39,7 @@ export * from "./discovery-types.js";
 export * from "./media.js";
 export * from "./media-workflow.js";
 export * from "./media-blueprint.js";
+export * from "./media-recipe.js";
 export * from "./comfy-bindings.js";
 export * from "./errors.js";
 export * from "./seed.js";

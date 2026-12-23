@@ -4290,7 +4290,7 @@ fn print_capabilities_plain() {
     }
 }
 
-const HELP_TEXT: &str = r#"saiakera version [--json] | --version | capabilities [--json] [--topic QUERY] [--describe NAME] [--route BRIEF] | doctor [--json] [--for GUIDE.mp4 [--verify] | --for lesson.encode [--font=PATH]] | tools plan --for guide.mp4 [--project DIR] [--json] | tools adopt --for guide.mp4 --ffmpeg PATH [--ffprobe PATH] [--project DIR] [--origin=system|user-local|managed [--artifact-digest=HEX]] | tools sync --locked --offline [--for guide.mp4] [--project DIR] [--cache DIR] | tools install --for guide.mp4 --catalog PATH [--from SOURCE] [--cache DIR] [--project DIR] [--maintenance-grant] [--plan] [--json] | tools outdated --catalog PATH [--from SOURCE] [--cache DIR] [--project DIR]... [--json] | tools update ffmpeg --plan --catalog PATH [--from SOURCE] [--cache DIR] [--project DIR]... [--json] | tools update ffmpeg --apply --plan-digest=HEX --maintenance-grant --catalog PATH [--from SOURCE] [--cache DIR] [--project DIR]... [--json] | tools update ffmpeg --rollback [--to=HEX] --maintenance-grant [--cache DIR] [--project DIR]... [--json] | tools remove ffmpeg --plan [--bundle=HEX|--version=VER] [--cache DIR] [--project DIR]... [--job-store DIR]... [--json] | tools remove ffmpeg --apply --bundle=HEX|--version=VER --plan-digest=HEX --maintenance-grant [--cache DIR] [--project DIR]... [--job-store DIR]... [--json] | tools gc [--dry-run] [--cache DIR] [--project DIR]... [--job-store DIR]... [--json] | tools gc --apply --plan-digest=HEX --maintenance-grant [--cache DIR] [--project DIR]... [--job-store DIR]... [--json] | init --template puerto [DIR] | demo [DIR] | cinematic --academy DIR | cinematic PROJECT COMPOSITION OUTPUT | cinematic --context PROJECT COMPOSITION | cinematic --impact PROJECT COMPOSITION TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N] | cinematic --catalog-folder DIR COMPOSITION OUTPUT | cinematic --continuity TIMELINE | cinematic --propose BEFORE AFTER INTENT | cinematic --preview-proposal CURRENT PROPOSAL | cinematic --reverse-proposal PROPOSAL | schema | mcp --root DIR [--scene REL] [--film REL] [--catalog REL [--composition REL]] [--timeline REL] [--store DIR] (only with --features mcp; local MCP surface over stdio with reviewed shot recipes via saiakera_run_recipe) | inspect SCENE [--cache[=DIR]] | plan SCENE [--cache[=DIR]] | check SCENE PATCH [--cache[=DIR]] | diagnose SCENE [PATCH] [F] | compare REQUEST.json | compare - | review REQUEST.json | review - | storyboard REQUEST.json [OUTPUT.html] | storyboard - [OUTPUT.html] | animatic REQUEST.json [OUTPUT.mp4] | animatic - [OUTPUT.mp4] | comic REQUEST.json [OUTPUT.html] | comic - [OUTPUT.html] | finish REQUEST.json | finish - | still SCENE F [PATCH] | rgb SCENE [PATCH] | lab SCENE REPORT.html | lab --compare BEFORE.json AFTER.json REPORT.html | lab --director FILM REPORT.html | lab --director --compare BEFORE.json AFTER.json REPORT.html | film SCENE | frame SCENE F | clock-range FILM START END | repair FILM SHOT ENDS | check-film FILM PATCH SHOT ENDS | accept FILM PATCH SHOT ENDS [--store[=DIR]] | takes FILM [--store[=DIR]] | open-take FILM TAKE [--store[=DIR]] | select FILM TAKE|--original [--store[=DIR]] | guide SCENE DEST.mp4 [PATCH] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | sound FILM DEST.wav [--marks=PATH|--marcas=RUTA] (legacy: sonido) | narration mix FILM CUES.json VOICE.wav|- GUIDE.mp4 DEST.mp4 [--guide-only] [--voice-gain=N] [--pulse-gain=N] [--channel-policy=mono-duplicate|stereo-passthrough] | narration correct MUXED.mp4 OLD.vtt CORRECTIONS.json NEW.vtt (legacy: corregir) lesson plan BRIEF.json [--font=PATH] | lesson cues BRIEF.json DEST.json | lesson encode BRIEF.json DEST.mp4 --font=PATH --store=DIR --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | lesson verify BRIEF.json MOVIE.mp4 | | modules SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view=neutral|blue-night|--vista=neutra|noche-azul] [--fog=0..1|--niebla=0..1] [--amber=R,G,B|--ambar=R,G,B] [--seed=N|--semilla=N] [--instant=S|--instante=S] [--simple-water|--agua-simple] [--legibility|--legibilidad] [--frame=N|--fotograma=N] [--rehearsal DEST.mp4|--ensayo DESTINO.mp4] (legacy: modulos) | note FILM NOTE [--recorded=R] [--budget=N] | glb SUBJECT.json [--view=detailed|simplified|--vista=detallada|simplificada] [--at=SECONDS [--clip=N]] | blind build REHEARSAL.json DEST [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind rest REHEARSAL.json CUSTODY.mp4 [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind response PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic|--procedencia-kind=humano|sintetico] [--provenance-desc=TEXT|--procedencia-desc=TEXTO] | blind deliver PACKAGE CUSTODY.mp4 | blind compare PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic] [--provenance-desc=TEXT] | blind --validate PACKAGE (legacy: ciego; suboperations resto|rest, respuesta|response, entregar|deliver) | style preview REHEARSAL DECLARATION REPORT.html [--cut=N|--corte=N] | style attach REHEARSAL DECLARATION MANIFEST.json [--cut=N|--corte=N] | style compare BEFORE.json AFTER.json (legacy: estilo) | request CATALOG.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] (legacy: peticion) | received import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] | received compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE|--anotacion=FICHERO] [--guide-manifest=PATH] | received classify RECORD_DIR GUIDE.mp4 --class=CLASS|--clase=CLASE [--text=TEXT|--texto=TEXTO] [--guide-manifest=PATH] | received reject RECORD_DIR GUIDE.mp4 [--reason=TEXT|--motivo=TEXTO] [--guide-manifest=PATH] | received viewer RECORD_DIR GUIDE.mp4 REPORT.html [--guide-manifest=PATH] | received previous RECORD_DIR (legacy: recibida; suboperations importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous) | assembly build DECLARATION.json MANIFEST.json | assembly substitute MANIFEST.json SHOT SOURCE NEW.json [--kind=local|guide|received|--kind=local|guia|recibida [--identity=ID]] [--normalize=resample_rate,scale_crop_geometry,adjust_duration|--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=WHO --reason=TEXT|--motivo=TEXTO] | assembly revert MANIFEST.json NEW.json | assembly junctions MANIFEST.json EXPORTED.mp4 SHOT | assembly export MANIFEST.json DEST.mp4 (legacy: montaje; suboperations sustituir|substitute, revertir|revert, uniones|junctions, exportar|export) | budget OFFER.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | budget --simulated REQUEST.json|--simulada REQUEST.json [--date=YYYY-MM-DD] (legacy: presupuesto) | authorization open DIR --limit=AMOUNT:UNIT|--tope=CANT:UNIDAD | authorization authorize DIR INTENTION.json | authorization send DIR OPERATION [--provider=ok|timeout|rejected|--proveedor=ok|timeout|rechazo] | authorization reconcile DIR OPERATION [--result=confirmed|rejected|--resultado=confirmada|rechazada] [--response=ID|--respuesta=ID] | authorization cancel DIR OPERATION --reason=CODE|--motivo=CODIGO | authorization state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID|--cliente=ID] (legacy: autorizacion; suboperations abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state) | processing execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4|--resultado=RESULTADO.mp4 [--provider=ok|timeout|rejected|pending[:N]|--proveedor=ok|timeout|rechazo|pendiente[:N]] [--reconcile|--conciliar] [--limit=AMOUNT:UNIT|--tope=CANT:UNIDAD] [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | processing state PROCESSING_DIR (legacy: tramite; suboperations ejecutar|execute, estado|state) | environment compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] | environment export REPORT.json DEST.mp4 (legacy: entorno; suboperations componer|compose, exportar|export) | job submit DIR --backend=NAME --base-revision=R --idempotency-key=K --frame=N --count=N --fps=N --end-cm=N --quota=AMOUNT:UNIT --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--run] | job run DIR JOB [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | job status DIR JOB [--client=ID] [--cap=AMOUNT:UNIT] | job cancel DIR JOB --reason=CODE [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] (legacy: trabajo; suboperations enviar|submit, ejecutar|run, estado|status, cancelar|cancel) | media doctor [--endpoint=URL] [--timeout-ms=N] | media image STORE --prompt=TEXT [--negative=TEXT] [--model=NAME] [--seed=N] [--steps=N] [--cfg=N] [--width=N] [--height=N] [--workflow=FILE] --idempotency-key=K --expires=YYYY-MM-DD [--endpoint=URL] [--quota=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--timeout-ms=N] [--poll-ms=N] [--poll-timeout-ms=N] | media catalog search [--query=TEXT] [--kind=node|model] [--limit=N] [--offset=N] [--expected-revision=HEX] [--required-models=A,B] [--required-nodes=A,B] [--required-node-packages=A,B] [--authorized=A,B] [--endpoint=URL] [--timeout-ms=N] | media catalog describe ID [--expected-revision=HEX] [--required-models=A,B] [--required-nodes=A,B] [--required-node-packages=A,B] [--authorized=A,B] [--endpoint=URL] [--timeout-ms=N] | media prompt validate FILE|- [--expected-revision=HEX] [--endpoint=URL] [--timeout-ms=N] | media blueprint import FILE|- [--kind=api|visual] [--catalog=FILE|none] [--expected-revision=HEX] [--endpoint=URL] [--timeout-ms=N] | media blueprint compose LEFT.json RIGHT.json --names=left,right [--connect=FROMFRAG:FROMPORT>TOFRAG:TONODE.TOINPUT,...] [--catalog=FILE|none] [--expected-revision=HEX] [--endpoint=URL] [--timeout-ms=N] | media deps plan WORKFLOW.json... [--pins=PACK@VERSION,...] [--requirements=REQ,...] [--catalog=FILE|none] [--comfy-cli=PATH] [--uv=PATH] [--workspace=PATH] [--mode=remote|local|cache] [--active-env=DIR] [--model-dir=DIR] [--platform=TEXT] [--python=VER] [--torch=VER] [--timeout-ms=N] | media deps lock WORKFLOW.json... --plan-digest=HEX [--pins=PACK@VERSION,...] [--requirements=REQ,...] [--catalog=FILE|none] [--comfy-cli=PATH] [--uv=PATH] [--workspace=PATH] [--mode=remote|local|cache] [--active-env=DIR] [--model-dir=DIR] [--platform=TEXT] [--python=VER] [--torch=VER] [--timeout-ms=N]
+const HELP_TEXT: &str = r#"saiakera version [--json] | --version | capabilities [--json] [--topic QUERY] [--describe NAME] [--route BRIEF] | doctor [--json] [--for GUIDE.mp4 [--verify] | --for lesson.encode [--font=PATH]] | tools plan --for guide.mp4 [--project DIR] [--json] | tools adopt --for guide.mp4 --ffmpeg PATH [--ffprobe PATH] [--project DIR] [--origin=system|user-local|managed [--artifact-digest=HEX]] | tools sync --locked --offline [--for guide.mp4] [--project DIR] [--cache DIR] | tools install --for guide.mp4 --catalog PATH [--from SOURCE] [--cache DIR] [--project DIR] [--maintenance-grant] [--plan] [--json] | tools outdated --catalog PATH [--from SOURCE] [--cache DIR] [--project DIR]... [--json] | tools update ffmpeg --plan --catalog PATH [--from SOURCE] [--cache DIR] [--project DIR]... [--json] | tools update ffmpeg --apply --plan-digest=HEX --maintenance-grant --catalog PATH [--from SOURCE] [--cache DIR] [--project DIR]... [--json] | tools update ffmpeg --rollback [--to=HEX] --maintenance-grant [--cache DIR] [--project DIR]... [--json] | tools remove ffmpeg --plan [--bundle=HEX|--version=VER] [--cache DIR] [--project DIR]... [--job-store DIR]... [--json] | tools remove ffmpeg --apply --bundle=HEX|--version=VER --plan-digest=HEX --maintenance-grant [--cache DIR] [--project DIR]... [--job-store DIR]... [--json] | tools gc [--dry-run] [--cache DIR] [--project DIR]... [--job-store DIR]... [--json] | tools gc --apply --plan-digest=HEX --maintenance-grant [--cache DIR] [--project DIR]... [--job-store DIR]... [--json] | init --template puerto [DIR] | demo [DIR] | cinematic --academy DIR | cinematic PROJECT COMPOSITION OUTPUT | cinematic --context PROJECT COMPOSITION | cinematic --impact PROJECT COMPOSITION TARGET [--scope=project|instances:ID,...|shots:ID,...] [--max-depth=N] [--max-nodes=N] | cinematic --catalog-folder DIR COMPOSITION OUTPUT | cinematic --continuity TIMELINE | cinematic --propose BEFORE AFTER INTENT | cinematic --preview-proposal CURRENT PROPOSAL | cinematic --reverse-proposal PROPOSAL | schema | mcp --root DIR [--scene REL] [--film REL] [--catalog REL [--composition REL]] [--timeline REL] [--store DIR] (only with --features mcp; local MCP surface over stdio with reviewed shot recipes via saiakera_run_recipe) | inspect SCENE [--cache[=DIR]] | plan SCENE [--cache[=DIR]] | check SCENE PATCH [--cache[=DIR]] | diagnose SCENE [PATCH] [F] | compare REQUEST.json | compare - | review REQUEST.json | review - | storyboard REQUEST.json [OUTPUT.html] | storyboard - [OUTPUT.html] | animatic REQUEST.json [OUTPUT.mp4] | animatic - [OUTPUT.mp4] | comic REQUEST.json [OUTPUT.html] | comic - [OUTPUT.html] | finish REQUEST.json | finish - | still SCENE F [PATCH] | rgb SCENE [PATCH] | lab SCENE REPORT.html | lab --compare BEFORE.json AFTER.json REPORT.html | lab --director FILM REPORT.html | lab --director --compare BEFORE.json AFTER.json REPORT.html | film SCENE | frame SCENE F | clock-range FILM START END | repair FILM SHOT ENDS | check-film FILM PATCH SHOT ENDS | accept FILM PATCH SHOT ENDS [--store[=DIR]] | takes FILM [--store[=DIR]] | open-take FILM TAKE [--store[=DIR]] | select FILM TAKE|--original [--store[=DIR]] | guide SCENE DEST.mp4 [PATCH] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | sound FILM DEST.wav [--marks=PATH|--marcas=RUTA] (legacy: sonido) | narration mix FILM CUES.json VOICE.wav|- GUIDE.mp4 DEST.mp4 [--guide-only] [--voice-gain=N] [--pulse-gain=N] [--channel-policy=mono-duplicate|stereo-passthrough] | narration correct MUXED.mp4 OLD.vtt CORRECTIONS.json NEW.vtt (legacy: corregir) lesson plan BRIEF.json [--font=PATH] | lesson cues BRIEF.json DEST.json | lesson encode BRIEF.json DEST.mp4 --font=PATH --store=DIR --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | lesson verify BRIEF.json MOVIE.mp4 | | modules SCENE [--preview PATH] [--move ID=DX,DY,DZ] [--view=neutral|blue-night|--vista=neutra|noche-azul] [--fog=0..1|--niebla=0..1] [--amber=R,G,B|--ambar=R,G,B] [--seed=N|--semilla=N] [--instant=S|--instante=S] [--simple-water|--agua-simple] [--legibility|--legibilidad] [--frame=N|--fotograma=N] [--rehearsal DEST.mp4|--ensayo DESTINO.mp4] (legacy: modulos) | note FILM NOTE [--recorded=R] [--budget=N] | glb SUBJECT.json [--view=detailed|simplified|--vista=detallada|simplificada] [--at=SECONDS [--clip=N]] | blind build REHEARSAL.json DEST [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind rest REHEARSAL.json CUSTODY.mp4 [--cut=N|--corte=N] [--view=neutral|blue-night|--vista=neutra|noche-azul] | blind response PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic|--procedencia-kind=humano|sintetico] [--provenance-desc=TEXT|--procedencia-desc=TEXTO] | blind deliver PACKAGE CUSTODY.mp4 | blind compare PACKAGE TEXT.txt [--instant=TEXT|--instante=TEXTO] [--provenance-kind=human|synthetic] [--provenance-desc=TEXT] | blind --validate PACKAGE (legacy: ciego; suboperations resto|rest, respuesta|response, entregar|deliver) | style preview REHEARSAL DECLARATION REPORT.html [--cut=N|--corte=N] | style attach REHEARSAL DECLARATION MANIFEST.json [--cut=N|--corte=N] | style compare BEFORE.json AFTER.json (legacy: estilo) | request CATALOG.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] (legacy: peticion) | received import GUIDE.mp4 RECEIVED.mp4 RECORD_DIR [--provenance-origin=TEXT|--procedencia-origen=TEXTO] [--provenance-declares=TEXT|--procedencia-declara=TEXTO] [--guide-manifest=PATH|--guia-manifiesto=RUTA] | received compare GUIDE.mp4 RECORD_DIR|RECEIVED.mp4 [--annotation=FILE|--anotacion=FICHERO] [--guide-manifest=PATH] | received classify RECORD_DIR GUIDE.mp4 --class=CLASS|--clase=CLASE [--text=TEXT|--texto=TEXTO] [--guide-manifest=PATH] | received reject RECORD_DIR GUIDE.mp4 [--reason=TEXT|--motivo=TEXTO] [--guide-manifest=PATH] | received viewer RECORD_DIR GUIDE.mp4 REPORT.html [--guide-manifest=PATH] | received previous RECORD_DIR (legacy: recibida; suboperations importar|import, clasificar|classify, rechazar|reject, visor|viewer, previo|previous) | assembly build DECLARATION.json MANIFEST.json | assembly substitute MANIFEST.json SHOT SOURCE NEW.json [--kind=local|guide|received|--kind=local|guia|recibida [--identity=ID]] [--normalize=resample_rate,scale_crop_geometry,adjust_duration|--normalizar=remuestrear_tasa,escalar_recortar_geometria,ajustar_duracion --declared-by=WHO --reason=TEXT|--motivo=TEXTO] | assembly revert MANIFEST.json NEW.json | assembly junctions MANIFEST.json EXPORTED.mp4 SHOT | assembly export MANIFEST.json DEST.mp4 (legacy: montaje; suboperations sustituir|substitute, revertir|revert, uniones|junctions, exportar|export) | budget OFFER.json REQUEST.json [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | budget --simulated REQUEST.json|--simulada REQUEST.json [--date=YYYY-MM-DD] (legacy: presupuesto) | authorization open DIR --limit=AMOUNT:UNIT|--tope=CANT:UNIDAD | authorization authorize DIR INTENTION.json | authorization send DIR OPERATION [--provider=ok|timeout|rejected|--proveedor=ok|timeout|rechazo] | authorization reconcile DIR OPERATION [--result=confirmed|rejected|--resultado=confirmada|rechazada] [--response=ID|--respuesta=ID] | authorization cancel DIR OPERATION --reason=CODE|--motivo=CODIGO | authorization state DIR [--limit=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID|--cliente=ID] (legacy: autorizacion; suboperations abrir|open, autorizar|authorize, enviar|send, conciliar|reconcile, cancelar|cancel, estado|state) | processing execute PROCESSING_DIR LEDGER_DIR DECLARATION.json --result=RESULT.mp4|--resultado=RESULTADO.mp4 [--provider=ok|timeout|rejected|pending[:N]|--proveedor=ok|timeout|rechazo|pendiente[:N]] [--reconcile|--conciliar] [--limit=AMOUNT:UNIT|--tope=CANT:UNIDAD] [--date=YYYY-MM-DD|--fecha=AAAA-MM-DD] | processing state PROCESSING_DIR (legacy: tramite; suboperations ejecutar|execute, estado|state) | environment compose DECLARATION.json DEST.mp4 [--fps=NUM/DEN] | environment export REPORT.json DEST.mp4 (legacy: entorno; suboperations componer|compose, exportar|export) | job submit DIR --backend=NAME --base-revision=R --idempotency-key=K --frame=N --count=N --fps=N --end-cm=N --quota=AMOUNT:UNIT --expires=YYYY-MM-DD [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--run] | job run DIR JOB [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] | job status DIR JOB [--client=ID] [--cap=AMOUNT:UNIT] | job cancel DIR JOB --reason=CODE [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] (legacy: trabajo; suboperations enviar|submit, ejecutar|run, estado|status, cancelar|cancel) | media doctor [--endpoint=URL] [--timeout-ms=N] | media image STORE --prompt=TEXT [--negative=TEXT] [--model=NAME] [--seed=N] [--steps=N] [--cfg=N] [--width=N] [--height=N] [--workflow=FILE] --idempotency-key=K --expires=YYYY-MM-DD [--endpoint=URL] [--quota=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--timeout-ms=N] [--poll-ms=N] [--poll-timeout-ms=N] | media catalog search [--query=TEXT] [--kind=node|model] [--limit=N] [--offset=N] [--expected-revision=HEX] [--required-models=A,B] [--required-nodes=A,B] [--required-node-packages=A,B] [--authorized=A,B] [--endpoint=URL] [--timeout-ms=N] | media catalog describe ID [--expected-revision=HEX] [--required-models=A,B] [--required-nodes=A,B] [--required-node-packages=A,B] [--authorized=A,B] [--endpoint=URL] [--timeout-ms=N] | media prompt validate FILE|- [--expected-revision=HEX] [--endpoint=URL] [--timeout-ms=N] | media blueprint import FILE|- [--kind=api|visual] [--catalog=FILE|none] [--expected-revision=HEX] [--endpoint=URL] [--timeout-ms=N] | media blueprint compose LEFT.json RIGHT.json --names=left,right [--connect=FROMFRAG:FROMPORT>TOFRAG:TONODE.TOINPUT,...] [--catalog=FILE|none] [--expected-revision=HEX] [--endpoint=URL] [--timeout-ms=N] | media deps plan WORKFLOW.json... [--pins=PACK@VERSION,...] [--requirements=REQ,...] [--catalog=FILE|none] [--comfy-cli=PATH] [--uv=PATH] [--workspace=PATH] [--mode=remote|local|cache] [--active-env=DIR] [--model-dir=DIR] [--platform=TEXT] [--python=VER] [--torch=VER] [--timeout-ms=N] | media deps lock WORKFLOW.json... --plan-digest=HEX [--pins=PACK@VERSION,...] [--requirements=REQ,...] [--catalog=FILE|none] [--comfy-cli=PATH] [--uv=PATH] [--workspace=PATH] [--mode=remote|local|cache] [--active-env=DIR] [--model-dir=DIR] [--platform=TEXT] [--python=VER] [--torch=VER] [--timeout-ms=N] | media recipe describe [--recipe=ID] [--catalog=FILE|none] [--model=NAME] [--authorized=A,B] [--endpoint=URL] [--timeout-ms=N] | media recipe plan --prompt=TEXT --model=NAME [--recipe=ID] [--negative=TEXT] [--seed=N] [--steps=N] [--cfg=N] [--width=N] [--height=N] [--catalog=FILE|none] [--expected-revision=HEX] [--authorized=A,B] [--runtime-lock-digest=HEX] [--endpoint=URL] [--timeout-ms=N] | media recipe run PLAN.json STORE --idempotency-key=K --expires=YYYY-MM-DD [--catalog=FILE|none] [--authorized=A,B] [--endpoint=URL] [--quota=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--timeout-ms=N] [--poll-ms=N] [--poll-timeout-ms=N]
 clock-range FILM START END reads the clock of the montage range [START, END) of a Film document in one call and publishes saiakera.film.clock-range.v1 (0 success; 1 incorrect usage or invalid range —with its stable code in the error JSON—): ordered rows with montage, shot, local and world indices plus the declared pauses intersecting the range, under the film's revision. It only locates frames on the film clock: no view is built, measured or drawn, so no raster or encoder runs. The range must be non-empty, ordered, inside the assembly and span at most 256 frames (published as clock_range_max_frames in capabilities); repeated sampled frames under a nonzero rate are not pauses — only a declared zero-rate segment is. Its MCP mirror saiakera_read_clock_range resolves the effectively selected take (original or ruling take) once and requires that effective revision as base_revision; the legacy frame command and the read_frame image tool are unchanged.
 --cache enables the local measure cache in inspect, plan and check; with no value it uses .saiakera-cache in the current directory, and with no option there is no cache. diagnose and film do not admit it in this increment.
 --store fixes the local take store of accept, takes, open-take and select; with no value it uses .saiakera-takes in the current directory. accept makes an already check-film-verified proposal durable (0 if saved or already saved, 1 if rejected without touching the store); the original document is never written. open-take returns 0 only if the saved check reproduces, and 2 if it no longer does.
@@ -4319,7 +4319,7 @@ tools (SAI-214) pins the external guide provider pair per project without ever o
 
 resources and cancellation (SAI-048): JSON/text inputs are bounded to 16 MiB and GLB resources to the importer's 64 MiB budget before parsing (the SAI-039 codes input_too_large, invalid_input, sample_budget_exceeded and constraint_violation are unchanged; a v1 brief beyond 5760 samples is sample_budget_exceeded). The covered long operations — inspect, plan, check, diagnose, still or rgb with a patch, film, repair, check-film, note (one context for its repair and every verification), guide encoding and the MCP measuring tools — charge every measured frame to one shared per-operation budget (default 120000 frame-measures) and consult a cooperative cancellation token at each frame boundary; an abort exits 1 with the structured operation_cancelled or operation_budget_exceeded code, publishes nothing and certifies nothing. MCP stdio messages are bounded to 1048576 bytes excluding the newline (message_too_large, rejected before dispatch; saiakera_discover publishes the limits). No shell signal handler is wired and no new crate was added: killing the process still publishes nothing, because publication follows computation through temp-and-link. Not yet under the shared budget: lab's internal sweep, takes accept and open-take rechecks, and the modules, package, received, style, blind, assembly, environment, sound and processing paths, which keep their per-input caps; MCP cancellation arriving mid-computation is not interrupted (single-threaded ordered loop; pre-dispatch cancellation is honored). init and demo (SAI-053) run under the same shared context: demo charges its inspect, plan and film sweeps and its guide encode to it and declares the charged frames in its report; init consults the token between writes; an abort in either rolls the claimed directory back whole and certifies nothing.
 job manages local render jobs (SAI-159) over a persistent store directory and publishes JSON reports to stdout (0 success; 1 incorrect usage, invalid intention or rejected operation —with its stable JobError code in the error JSON—; never 2). submit binds base revision, backend, input digest and quota to one stable job id and reserves the quota once; replaying the same intention returns the existing job, and a changed input under the same idempotency key conflicts. With --run it also renders locally to completion (fake-render-v1 deterministic, or cpu-render-v1 drawing the one declared view) and returns the job view with its artifact handle and publication receipt; without it the job stays accepted until job run DIR JOB executes or resumes it. status publishes the saiakera.jobs-report.v1 view (accepted, running, unknown, cancelled, failed or complete). cancel records an explicit cancellation: repeated cancellation is a safe no-op, a completed job keeps its artifact, and a grant held for status alone can never cancel. --client names the owning principal (default local-owner) and only its jobs are visible; --cap declares the store quota cap AMOUNT:UNIT (default 1000000000:frames) and must match an existing store; --date|--fecha injects the evaluation date (default real UTC at this boundary). No provider, network or paid call exists on the local backend paths; the comfy-image-v1 backend (SAI-225, see `media`) is the one exception and talks only to the adopted loopback endpoint. Legacy spellings: trabajo, enviar|submit, ejecutar|run, estado|status, cancelar|cancel, --motivo|--reason, --fecha|--date, --cliente|--client.
-media (SAI-225) adopts an existing local ComfyUI endpoint read-only (loopback HTTP only; --endpoint, else SAIAKERA_COMFY_ENDPOINT, else http://127.0.0.1:8188) and renders one headless image through the existing job store: media doctor probes with GETs only and reports available/unavailable/incompatible as data (exit 0), so a missing ComfyUI never affects the base installation. media image submits and executes with the store's quota, idempotency and grants (no new scheduler), publishing the verified artifact with its jobs receipt plus comfy evidence (server version, prompt id, workflow digest, duration); a disconnect after submit reconciles by deterministic client id instead of resending, and cancelling the job (job cancel) abandons polling locally without ever calling the server's global interrupt. media catalog search returns one bounded page (limit clamped to 50) and media catalog describe one resource card, both under the canonical catalog revision (blake3 of the sorted server document; a mismatched --expected-revision is comfy_catalog_stale): declared, observed, installed, obtainable, compatible, verified (always false from presence alone) and authorized stay separate, missing model/node/node-package requirements are bounded diagnostics, unknown custom types are preserved verbatim, and an oversized or absent catalog endpoint is a bounded refusal. media prompt validate (SAI-228) validates one composed graph file (or stdin with -) against the authoritative catalog revision without executing anything, emitting bounded diagnostics plus the declared node-package/model requirements beside the workflow digest (graph seeds stay exact u64; job submission keeps its v1 seed cap), and media image --workflow=- reads the graph from stdin. media blueprint import (SAI-229) imports one API prompt or visual workflow document separately (--kind=api|visual, auto-detected from the document shape when omitted) into a blueprint record that preserves the source verbatim beside the compiled API graph, expands supported subgraphs, and refuses unsupported frontend-only behavior (muted or bypassed nodes, App Mode bindings, group nodes, unbound subgraph ports) with bounded actionable diagnostics instead of dropping fields; media blueprint compose rewires two imported fragments through explicit named ports under stable remapped ids, retaining both sources and the dependency manifest. The catalog snapshot comes from --catalog=FILE (a served /object_info document), --catalog=none (snapshot-less, requirements stay unknown), or a live fetch from the adopted endpoint; nothing is submitted or executed by import or compose. media deps plan (SAI-230) delegates node mapping to comfy-cli node deps-in-workflow when the pinned tool is present (otherwise the plan degrades honestly), compares the declared requirements against the catalog with dynamic requirements marked unknown, attributes incompatible exact node pins as conflicts with separate profiles proposed instead of a silent choice, and digests the declared active environment before and after without mutating it; media deps lock captures the aggregate runtime lock for a reviewed plan digest by resolving with upstream uv in staging and referencing the native uv.lock by exact-byte digest beside wheel identities/hashes, node pack versions, model digests or unknowns, Python/Torch/platform provenance and license status — it never invents or rewrites a uv.lock, and storage/activation stay out of scope. Managed ComfyUI installation is out of scope here (SAI-232).
+media (SAI-225) adopts an existing local ComfyUI endpoint read-only (loopback HTTP only; --endpoint, else SAIAKERA_COMFY_ENDPOINT, else http://127.0.0.1:8188) and renders one headless image through the existing job store: media doctor probes with GETs only and reports available/unavailable/incompatible as data (exit 0), so a missing ComfyUI never affects the base installation. media image submits and executes with the store's quota, idempotency and grants (no new scheduler), publishing the verified artifact with its jobs receipt plus comfy evidence (server version, prompt id, workflow digest, duration); a disconnect after submit reconciles by deterministic client id instead of resending, and cancelling the job (job cancel) abandons polling locally without ever calling the server's global interrupt. media catalog search returns one bounded page (limit clamped to 50) and media catalog describe one resource card, both under the canonical catalog revision (blake3 of the sorted server document; a mismatched --expected-revision is comfy_catalog_stale): declared, observed, installed, obtainable, compatible, verified (always false from presence alone) and authorized stay separate, missing model/node/node-package requirements are bounded diagnostics, unknown custom types are preserved verbatim, and an oversized or absent catalog endpoint is a bounded refusal. media prompt validate (SAI-228) validates one composed graph file (or stdin with -) against the authoritative catalog revision without executing anything, emitting bounded diagnostics plus the declared node-package/model requirements beside the workflow digest (graph seeds stay exact u64; job submission keeps its v1 seed cap), and media image --workflow=- reads the graph from stdin. media blueprint import (SAI-229) imports one API prompt or visual workflow document separately (--kind=api|visual, auto-detected from the document shape when omitted) into a blueprint record that preserves the source verbatim beside the compiled API graph, expands supported subgraphs, and refuses unsupported frontend-only behavior (muted or bypassed nodes, App Mode bindings, group nodes, unbound subgraph ports) with bounded actionable diagnostics instead of dropping fields; media blueprint compose rewires two imported fragments through explicit named ports under stable remapped ids, retaining both sources and the dependency manifest. The catalog snapshot comes from --catalog=FILE (a served /object_info document), --catalog=none (snapshot-less, requirements stay unknown), or a live fetch from the adopted endpoint; nothing is submitted or executed by import or compose. media deps plan (SAI-230) delegates node mapping to comfy-cli node deps-in-workflow when the pinned tool is present (otherwise the plan degrades honestly), compares the declared requirements against the catalog with dynamic requirements marked unknown, attributes incompatible exact node pins as conflicts with separate profiles proposed instead of a silent choice, and digests the declared active environment before and after without mutating it; media deps lock captures the aggregate runtime lock for a reviewed plan digest by resolving with upstream uv in staging and referencing the native uv.lock by exact-byte digest beside wheel identities/hashes, node pack versions, model digests or unknowns, Python/Torch/platform provenance and license status — it never invents or rewrites a uv.lock, and storage/activation stay out of scope. media recipe (SAI-231) runs versioned recipes over that capability without conflating the two: media recipe describe publishes the typed descriptor (inputs, outputs, template digest, declared requirements in the shared graph-requirements shape, recipe-declared paid node classes) with readiness (ready/blocked/unknown, missing models, nodes and unauthorized paid nodes kept separate) without installing or running anything; media recipe plan compiles one typed request (short semantic --prompt, --model, seed/steps/cfg/size, explicit --authorized, optional --runtime-lock-digest) into a declarative plan bound by its plan digest beside the bound workflow and the catalog revision it was authored against, refusing a missing model, an invalid bound graph, a stale expected revision or an unauthorized paid node before compiling; media recipe run re-validates the plan before any effect (digest, recipe version, bound-workflow identity, run-time paid authorizations, catalog-revision staleness, model presence, graph validity — a refusal writes no store and submits nothing) and otherwise executes it through the same job store as media image. The same describe/plan operation publishes through the SDK and MCP discovery (comfy_recipe_describe/comfy_recipe_plan fields); execution stays on the CLI/SDK job transports. Managed ComfyUI installation is out of scope here (SAI-232).
 "#;
 
 /// The `schema` report (SAI-064): the shared discovery schema
@@ -4662,6 +4662,12 @@ fn lesson_font_set(path: &str) -> Result<saiakera::vector::render::FontSet, Box<
 /// aggregate runtime lock referencing the native lock by
 /// digest; incompatible pins refuse as attributed
 /// conflicts and no active environment is mutated.
+/// SAI-231 adds `recipe describe|plan|run`: a versioned
+/// media recipe over the same capability — typed descriptor
+/// with readiness, a declarative digest-bound plan compiled
+/// from typed inputs, and gated execution through the same
+/// job store (stale, model-missing and paid-unauthorized
+/// plans refuse before the store is touched).
 /// The store project identity derives from the canonical
 /// directory exactly as in `run_job`, so `job status` and
 /// `job cancel` see media jobs too. Reports go to stdout
@@ -4713,6 +4719,56 @@ fn media_blueprint_snapshot(
         }
         None => Ok(Some(saiakera::media_comfy::fetch_catalog_snapshot(config)?)),
     }
+}
+
+/// SAI-231 recipe snapshot resolution: `--catalog=FILE`
+/// builds one from the served `/object_info` text in that
+/// file, `--catalog=none` stays snapshot-less (readiness and
+/// requirements stay `unknown`), and no flag fetches one live
+/// from the adopted endpoint (GET probes only, exactly like
+/// `media blueprint`).
+fn media_recipe_snapshot(
+    catalog: Option<String>,
+    config: &saiakera::media_comfy::ComfyConfig,
+) -> Result<Option<saiakera::media_comfy::ComfyCatalogSnapshot>, Box<dyn Error>> {
+    match catalog {
+        Some(text) if text == "none" => Ok(None),
+        Some(path) => {
+            let text = fs::read_to_string(&path).map_err(|e| {
+                usage_error(
+                    format!("media recipe --catalog {path} cannot be read: {e}"),
+                    "media",
+                )
+            })?;
+            Ok(Some(
+                saiakera::media_comfy::ComfyCatalogSnapshot::from_object_info_text(&text)?,
+            ))
+        }
+        None => Ok(Some(saiakera::media_comfy::fetch_catalog_snapshot(config)?)),
+    }
+}
+
+/// SAI-231: the descriptor one `--recipe=ID` names (default
+/// the shipped portrait recipe); an unknown id is the stable
+/// `comfy_recipe_unknown` refusal, never a silent substitution.
+fn media_recipe_by_id(
+    id: Option<String>,
+) -> Result<saiakera::media_recipe::MediaRecipeDescriptor, Box<dyn Error>> {
+    let id = id.unwrap_or_else(|| saiakera::media_recipe::PORTRAIT_RECIPE_ID.to_string());
+    saiakera::media_recipe::recipe_by_id(&id).ok_or_else(|| {
+        Box::new(saiakera::jobs::JobError {
+            code: saiakera::media_recipe::COMFY_RECIPE_UNKNOWN,
+            message: format!(
+                "recipe \"{id}\" is not shipped by this build; shipped recipes: {}",
+                saiakera::media_recipe::media_recipes()
+                    .iter()
+                    .map(|recipe| recipe.recipe_id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            path: Some("recipe".to_string()),
+        }) as Box<dyn Error>
+    })
 }
 
 /// SAI-230: declared requirements for one `media deps`
@@ -4816,15 +4872,19 @@ fn media_deps_requirements(
 
 fn run_media(args: &[String]) -> Result<bool, Box<dyn Error>> {
     use saiakera::media_comfy::{ComfyImageMaterial, ImageParams};
-    const USAGE: &str = "Usage: media doctor [--endpoint=URL] [--timeout-ms=N] | media image STORE --prompt=TEXT [--negative=TEXT] [--model=NAME] [--seed=N] [--steps=N] [--cfg=N] [--width=N] [--height=N] [--workflow=FILE|-] --idempotency-key=K --expires=YYYY-MM-DD [--endpoint=URL] [--quota=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--timeout-ms=N] [--poll-ms=N] [--poll-timeout-ms=N] | media catalog search [--query=TEXT] [--kind=node|model] [--limit=N] [--offset=N] [--expected-revision=HEX] [--required-models=A,B] [--required-nodes=A,B] [--required-node-packages=A,B] [--authorized=A,B] [--endpoint=URL] [--timeout-ms=N] | media catalog describe ID [--expected-revision=HEX] [--required-models=A,B] [--required-nodes=A,B] [--required-node-packages=A,B] [--authorized=A,B] [--endpoint=URL] [--timeout-ms=N] | media prompt validate FILE|- [--expected-revision=HEX] [--endpoint=URL] [--timeout-ms=N] | media blueprint import FILE|- [--kind=api|visual] [--catalog=FILE|none] [--expected-revision=HEX] [--endpoint=URL] [--timeout-ms=N] | media blueprint compose LEFT.json RIGHT.json --names=left,right [--connect=FROMFRAG:FROMPORT>TOFRAG:TONODE.TOINPUT,...] [--catalog=FILE|none] [--expected-revision=HEX] [--endpoint=URL] [--timeout-ms=N] | media deps plan WORKFLOW.json... [--pins=PACK@VERSION,...] [--requirements=REQ,...] [--catalog=FILE|none] [--comfy-cli=PATH] [--uv=PATH] [--workspace=PATH] [--mode=remote|local|cache] [--active-env=DIR] [--model-dir=DIR] [--platform=TEXT] [--python=VER] [--torch=VER] [--timeout-ms=N] | media deps lock WORKFLOW.json... --plan-digest=HEX [--pins=PACK@VERSION,...] [--requirements=REQ,...] [--catalog=FILE|none] [--comfy-cli=PATH] [--uv=PATH] [--workspace=PATH] [--mode=remote|local|cache] [--active-env=DIR] [--model-dir=DIR] [--platform=TEXT] [--python=VER] [--torch=VER] [--timeout-ms=N]. Try saiakera help";
+    const USAGE: &str = "Usage: media doctor [--endpoint=URL] [--timeout-ms=N] | media image STORE --prompt=TEXT [--negative=TEXT] [--model=NAME] [--seed=N] [--steps=N] [--cfg=N] [--width=N] [--height=N] [--workflow=FILE|-] --idempotency-key=K --expires=YYYY-MM-DD [--endpoint=URL] [--quota=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--timeout-ms=N] [--poll-ms=N] [--poll-timeout-ms=N] | media catalog search [--query=TEXT] [--kind=node|model] [--limit=N] [--offset=N] [--expected-revision=HEX] [--required-models=A,B] [--required-nodes=A,B] [--required-node-packages=A,B] [--authorized=A,B] [--endpoint=URL] [--timeout-ms=N] | media catalog describe ID [--expected-revision=HEX] [--required-models=A,B] [--required-nodes=A,B] [--required-node-packages=A,B] [--authorized=A,B] [--endpoint=URL] [--timeout-ms=N] | media prompt validate FILE|- [--expected-revision=HEX] [--endpoint=URL] [--timeout-ms=N] | media blueprint import FILE|- [--kind=api|visual] [--catalog=FILE|none] [--expected-revision=HEX] [--endpoint=URL] [--timeout-ms=N] | media blueprint compose LEFT.json RIGHT.json --names=left,right [--connect=FROMFRAG:FROMPORT>TOFRAG:TONODE.TOINPUT,...] [--catalog=FILE|none] [--expected-revision=HEX] [--endpoint=URL] [--timeout-ms=N] | media deps plan WORKFLOW.json... [--pins=PACK@VERSION,...] [--requirements=REQ,...] [--catalog=FILE|none] [--comfy-cli=PATH] [--uv=PATH] [--workspace=PATH] [--mode=remote|local|cache] [--active-env=DIR] [--model-dir=DIR] [--platform=TEXT] [--python=VER] [--torch=VER] [--timeout-ms=N] | media deps lock WORKFLOW.json... --plan-digest=HEX [--pins=PACK@VERSION,...] [--requirements=REQ,...] [--catalog=FILE|none] [--comfy-cli=PATH] [--uv=PATH] [--workspace=PATH] [--mode=remote|local|cache] [--active-env=DIR] [--model-dir=DIR] [--platform=TEXT] [--python=VER] [--torch=VER] [--timeout-ms=N] | media recipe describe [--recipe=ID] [--catalog=FILE|none] [--model=NAME] [--authorized=A,B] [--endpoint=URL] [--timeout-ms=N] | media recipe plan --prompt=TEXT --model=NAME [--recipe=ID] [--negative=TEXT] [--seed=N] [--steps=N] [--cfg=N] [--width=N] [--height=N] [--catalog=FILE|none] [--expected-revision=HEX] [--authorized=A,B] [--runtime-lock-digest=HEX] [--endpoint=URL] [--timeout-ms=N] | media recipe run PLAN.json STORE --idempotency-key=K --expires=YYYY-MM-DD [--catalog=FILE|none] [--authorized=A,B] [--endpoint=URL] [--quota=AMOUNT:UNIT] [--date=YYYY-MM-DD] [--client=ID] [--cap=AMOUNT:UNIT] [--timeout-ms=N] [--poll-ms=N] [--poll-timeout-ms=N]. Try saiakera help";
     let first = args.first().map(String::as_str).unwrap_or_default();
-    let (sub, rest): (String, &[String]) =
-        if first == "catalog" || first == "prompt" || first == "blueprint" || first == "deps" {
-            let nested = args.get(1).map(String::as_str).unwrap_or_default();
-            (format!("{first} {nested}"), &args[args.len().min(2)..])
-        } else {
-            (first.to_string(), &args[args.len().min(1)..])
-        };
+    let (sub, rest): (String, &[String]) = if first == "catalog"
+        || first == "prompt"
+        || first == "blueprint"
+        || first == "deps"
+        || first == "recipe"
+    {
+        let nested = args.get(1).map(String::as_str).unwrap_or_default();
+        (format!("{first} {nested}"), &args[args.len().min(2)..])
+    } else {
+        (first.to_string(), &args[args.len().min(1)..])
+    };
     let sub = sub.as_str();
     let mut positional: Vec<String> = Vec::new();
     let mut flags: std::collections::HashMap<String, String> = std::collections::HashMap::new();
@@ -4883,6 +4943,8 @@ fn run_media(args: &[String]) -> Result<bool, Box<dyn Error>> {
                 | "--python"
                 | "--torch"
                 | "--plan-digest"
+                | "--recipe"
+                | "--runtime-lock-digest"
         );
         if name.starts_with("--") {
             if !known {
@@ -5441,6 +5503,316 @@ fn run_media(args: &[String]) -> Result<bool, Box<dyn Error>> {
                     &plan,
                 )?;
                 emit(lock)?;
+            }
+            Ok(true)
+        }
+        "recipe describe" | "recipe plan" | "recipe run" => {
+            // SAI-231: versioned media recipes over the
+            // comfy-image capability. `describe` publishes the
+            // typed descriptor with readiness (data, exit 0);
+            // `plan` compiles one typed request into the
+            // declarative digest-bound plan (data, exit 0;
+            // refusals are structured errors, exit 1); `run`
+            // re-validates the plan file before opening the
+            // job store, so a stale, unauthorized or
+            // model-missing refusal writes nothing and submits
+            // nothing. The MCP surface publishes describe/plan
+            // read-only; this CLI branch is the execution leg.
+            let job_flags = [
+                "--idempotency-key",
+                "--expires",
+                "--quota",
+                "--cap",
+                "--fecha",
+                "--date",
+                "--cliente",
+                "--client",
+                "--poll-ms",
+                "--poll-timeout-ms",
+            ];
+            let authoring_flags = [
+                "--seed",
+                "--steps",
+                "--cfg",
+                "--width",
+                "--height",
+                "--workflow",
+                "--query",
+                "--kind",
+                "--limit",
+                "--tope",
+                "--offset",
+                "--required-models",
+                "--required-nodes",
+                "--required-node-packages",
+                "--names",
+                "--connect",
+                "--pins",
+                "--requirements",
+                "--comfy-cli",
+                "--uv",
+                "--workspace",
+                "--mode",
+                "--active-env",
+                "--model-dir",
+                "--platform",
+                "--python",
+                "--torch",
+                "--plan-digest",
+            ];
+            let csv_list = |flag: &str| -> Vec<String> {
+                match flags.get(flag) {
+                    None => Vec::new(),
+                    Some(text) => text
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|entry| !entry.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                }
+            };
+            if sub == "recipe describe" {
+                let forbidden: Vec<&str> = job_flags
+                    .iter()
+                    .copied()
+                    .chain(authoring_flags)
+                    .chain([
+                        "--prompt",
+                        "--negative",
+                        "--expected-revision",
+                        "--runtime-lock-digest",
+                    ])
+                    .collect();
+                if !positional.is_empty() || forbidden.iter().any(|flag| flags.contains_key(*flag))
+                {
+                    return Err(usage());
+                }
+                let descriptor = media_recipe_by_id(get(&["--recipe"]))?;
+                let snapshot = media_recipe_snapshot(flags.get("--catalog").cloned(), &config)?;
+                let authorized = csv_list("--authorized");
+                emit(saiakera::media_recipe::describe_recipe(
+                    &descriptor,
+                    snapshot.as_ref(),
+                    flags.get("--model").map(String::as_str),
+                    &authorized,
+                ))?;
+            } else if sub == "recipe plan" {
+                let forbidden: Vec<&str> = job_flags
+                    .iter()
+                    .copied()
+                    .chain(authoring_flags.iter().copied().filter(|flag| {
+                        !matches!(
+                            *flag,
+                            "--seed" | "--steps" | "--cfg" | "--width" | "--height"
+                        )
+                    }))
+                    .collect();
+                if !positional.is_empty() || forbidden.iter().any(|flag| flags.contains_key(*flag))
+                {
+                    return Err(usage());
+                }
+                let prompt = get(&["--prompt"]).ok_or_else(|| {
+                    usage_error(
+                        "media recipe plan requires --prompt=TEXT".to_string(),
+                        "media",
+                    )
+                })?;
+                let model = get(&["--model"]).ok_or_else(|| {
+                    usage_error(
+                        "media recipe plan requires --model=NAME".to_string(),
+                        "media",
+                    )
+                })?;
+                let parse_or = |flag: &str, default: u64| -> Result<u64, Box<dyn Error>> {
+                    Ok(parse_u64(flag)?.unwrap_or(default))
+                };
+                let to_u16 = |value: u64, flag: &str| -> Result<u16, Box<dyn Error>> {
+                    u16::try_from(value).map_err(|_| {
+                        usage_error(format!("media recipe plan {flag} is out of range"), "media")
+                    })
+                };
+                let cfg: f64 = match get(&["--cfg"]) {
+                    None => 7.0,
+                    Some(text) => text.trim().parse().map_err(|_| {
+                        usage_error("media recipe plan --cfg is invalid".to_string(), "media")
+                    })?,
+                };
+                let request = saiakera::media_recipe::ComfyRecipeRequest {
+                    prompt,
+                    negative_prompt: get(&["--negative"]).unwrap_or_default(),
+                    model,
+                    seed: u32::try_from(parse_or("--seed", 42)?).map_err(|_| {
+                        usage_error(
+                            "media recipe plan --seed must fit 0..=65535 (v1 job input)"
+                                .to_string(),
+                            "media",
+                        )
+                    })?,
+                    steps: u32::try_from(parse_or("--steps", 20)?).map_err(|_| {
+                        usage_error(
+                            "media recipe plan --steps is out of range".to_string(),
+                            "media",
+                        )
+                    })?,
+                    cfg,
+                    width: to_u16(parse_or("--width", 512)?, "--width")?,
+                    height: to_u16(parse_or("--height", 512)?, "--height")?,
+                    authorized: csv_list("--authorized"),
+                    runtime_lock_digest: flags.get("--runtime-lock-digest").cloned(),
+                };
+                let descriptor = media_recipe_by_id(get(&["--recipe"]))?;
+                let snapshot = media_recipe_snapshot(flags.get("--catalog").cloned(), &config)?;
+                let expected = flags.get("--expected-revision").cloned();
+                emit(saiakera::media_recipe::compile_recipe_plan(
+                    &descriptor,
+                    &request,
+                    snapshot.as_ref(),
+                    expected.as_deref(),
+                )?)?;
+            } else {
+                let forbidden: Vec<&str> = authoring_flags
+                    .iter()
+                    .copied()
+                    .chain([
+                        "--prompt",
+                        "--negative",
+                        "--model",
+                        "--expected-revision",
+                        "--required-models",
+                        "--required-nodes",
+                        "--required-node-packages",
+                        "--runtime-lock-digest",
+                        "--recipe",
+                    ])
+                    .collect();
+                if positional.len() != 2 || forbidden.iter().any(|flag| flags.contains_key(*flag)) {
+                    return Err(usage());
+                }
+                let key = get(&["--idempotency-key"]).ok_or_else(|| {
+                    usage_error(
+                        "media recipe run requires --idempotency-key=K".to_string(),
+                        "media",
+                    )
+                })?;
+                let expires = get(&["--expires"]).ok_or_else(|| {
+                    usage_error(
+                        "media recipe run requires --expires=YYYY-MM-DD".to_string(),
+                        "media",
+                    )
+                })?;
+                let plan_bytes = fs::read(&positional[0]).map_err(|e| {
+                    usage_error(
+                        format!(
+                            "media recipe run plan {} cannot be read: {e}",
+                            positional[0]
+                        ),
+                        "media",
+                    )
+                })?;
+                if plan_bytes.len() > 4 * 1024 * 1024 {
+                    return Err(usage_error(
+                        format!(
+                            "media recipe run plan {} is {} bytes, over the 4 MiB bound",
+                            positional[0],
+                            plan_bytes.len()
+                        ),
+                        "media",
+                    ));
+                }
+                let plan: saiakera::media_recipe::ComfyRecipePlan =
+                    serde_json::from_slice(&plan_bytes).map_err(|e| {
+                        usage_error(
+                            format!(
+                                "media recipe run plan {} does not decode as saiakera.comfy-recipe-plan.v1: {e}",
+                                positional[0]
+                            ),
+                            "media",
+                        )
+                    })?;
+                let descriptor = saiakera::media_recipe::recipe_by_id(&plan.recipe_id)
+                    .ok_or_else(|| {
+                        Box::new(saiakera::jobs::JobError {
+                            code: saiakera::media_recipe::COMFY_RECIPE_UNKNOWN,
+                            message: format!(
+                                "plan recipe \"{}\" is not shipped by this build; shipped recipes: {}",
+                                plan.recipe_id,
+                                saiakera::media_recipe::media_recipes()
+                                    .iter()
+                                    .map(|recipe| recipe.recipe_id.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
+                            path: Some("recipe_id".to_string()),
+                        }) as Box<dyn Error>
+                    })?;
+                let snapshot = media_recipe_snapshot(flags.get("--catalog").cloned(), &config)?;
+                let authorized = csv_list("--authorized");
+                // Pre-effect gate: stale, paid-unauthorized,
+                // model-missing and invalid plans refuse here,
+                // before the store directory is even created.
+                saiakera::media_recipe::validate_recipe_plan(
+                    &plan,
+                    &descriptor,
+                    snapshot.as_ref(),
+                    &authorized,
+                )?;
+                let cap = match get(&["--cap"]) {
+                    Some(text) => job_amount(&text, "--cap")?,
+                    None => saiakera::jobs::default_cap(),
+                };
+                let quota = match get(&["--quota"]) {
+                    Some(text) => job_amount(&text, "--quota")?,
+                    None => budget::Amount {
+                        amount_value: 1,
+                        unit: cap.unit.clone(),
+                    },
+                };
+                let path = Path::new(&positional[1]);
+                fs::create_dir_all(path)?;
+                let canonical = fs::canonicalize(path)?;
+                let project = format!(
+                    "project-{}",
+                    &blake3::hash(canonical.to_string_lossy().as_bytes())
+                        .to_hex()
+                        .as_str()[..32]
+                );
+                let store = saiakera::jobs::JobStore::open(path, project, cap)?;
+                let client_id =
+                    get(&["--cliente", "--client"]).unwrap_or_else(|| "local-owner".to_string());
+                let date = get(&["--fecha", "--date"]).unwrap_or_else(today_utc_yyyy_mm_dd);
+                let grant = saiakera::jobs::JobGrant::owner(client_id);
+                let ctx = OperationContext::with_default_budget();
+                let mut hook = |_: saiakera::jobs::ExecPoint| Ok(());
+                let outcome = saiakera::media_recipe::execute_recipe_plan(
+                    &plan,
+                    &descriptor,
+                    snapshot.as_ref(),
+                    &authorized,
+                    &store,
+                    &grant,
+                    &date,
+                    quota,
+                    &expires,
+                    &key,
+                    config,
+                    &ctx,
+                    &mut hook,
+                )?;
+                emit(json!({
+                    "recipe": {
+                        "schema": saiakera::media_recipe::COMFY_RECIPE_PLAN_SCHEMA,
+                        "recipe_id": outcome.recipe_id,
+                        "recipe_version": outcome.recipe_version,
+                        "capability": outcome.capability,
+                        "plan_digest": outcome.plan_digest,
+                    },
+                    "job": outcome.outcome.executed.view,
+                    "receipt": outcome.outcome.executed.receipt,
+                    "handle": outcome.outcome.executed.handle,
+                    "rendered": outcome.outcome.executed.rendered,
+                    "created": outcome.outcome.created,
+                    "comfy": outcome.outcome.evidence,
+                }))?;
             }
             Ok(true)
         }

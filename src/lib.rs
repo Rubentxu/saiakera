@@ -328,6 +328,16 @@
 //!   lock is captured by digest into the aggregate
 //!   runtime lock — never invented; incompatible pins are
 //!   attributed conflicts, never silent choices.
+//! - [`media_recipe`] (SAI-231): versioned media recipes over
+//!   that capability — a typed descriptor (`character-portrait`
+//!   v1) with separated capability identity, a declarative
+//!   digest-bound plan compiled from typed inputs with the
+//!   shared graph-requirements shape, readiness without
+//!   installing anything, and pre-effect refusals for stale
+//!   plans, missing models and unauthorized paid nodes; the
+//!   same describe/plan operation publishes through the CLI,
+//!   the TypeScript SDK and MCP discovery, and execution
+//!   reuses the job contract unchanged.
 //! - [`vector`] (SAI-179): typed vector title cards — clipped
 //!   Bézier paths with gradient fill and stroke, ellipses and
 //!   tracked captions over the shared film clock, planned
@@ -376,6 +386,7 @@ pub mod look;
 pub mod mcp;
 pub mod media_comfy;
 pub mod media_deps;
+pub mod media_recipe;
 pub mod modules;
 pub mod motion;
 pub mod narration;
