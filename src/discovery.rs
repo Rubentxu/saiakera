@@ -1241,6 +1241,19 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
         crate::media_install::ComfyInstallReceipt
     );
     schema!("comfy_install_status", crate::media_install::ComfyInstallStatus);
+    schema!("comfy_update_plan", crate::media_update::ComfyUpdatePlan);
+    schema!(
+        "comfy_update_receipt",
+        crate::media_update::ComfyUpdateReceipt
+    );
+    schema!(
+        "comfy_update_rollback",
+        crate::media_update::ComfyUpdateRollbackReceipt
+    );
+    schema!(
+        "comfy_install_reconcile",
+        crate::media_install::ComfyReconcileReport
+    );
     schema!(
         "comfy_model_download_plan",
         crate::media_models::ModelDownloadPlan
@@ -3221,6 +3234,76 @@ pub const OPERATIONS: &[OperationSpec] = &[
             "comfy_install_provision_failed",
         ],
         example: "saiakera media install status --cache=DIR",
+    },
+    OperationSpec {
+        name: "media-update-plan",
+        aliases: &["media update plan"],
+        summary: "Plan a managed ComfyUI runtime update read-only (SAI-234): the nested pinned install plan for the candidate plus the current generation's exact environment references (ComfyUI commit, Python, torch, toolchain versions, catalog revision, checkpoint digests) and the desired-profile/recipe identities, under one reviewed plan digest an apply must present unchanged; apply itself reconciles interrupted operations, stages separately, verifies staged catalog and portrait-recipe smoke plus the capability diff, and only then activates atomically with the previous generation retained. Planning writes nothing and launches no server; a missing current runtime is reported as an unknown, never invented",
+        keywords: &[
+            "comfyui",
+            "media",
+            "update",
+            "roll",
+            "back",
+            "rollback",
+            "runtime",
+            "smoke",
+            "capability",
+            "diff",
+            "reconcile",
+            "plan",
+        ],
+        scope: "the private store target only; read-only planning over installed tool help and stored manifests",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "cache",
+                "string path",
+                None,
+                false,
+                Some("private store root the grant binds; default SAIAKERA_COMFY_CACHE or the per-user comfy cache"),
+            ),
+            input(
+                "comfy_cli",
+                "string path",
+                None,
+                false,
+                Some("named comfy-cli binary; default resolves the trusted comfy name on PATH"),
+            ),
+            input(
+                "uv",
+                "string path",
+                None,
+                false,
+                Some("named uv binary; default resolves the trusted uv name on PATH"),
+            ),
+            input(
+                "download_budget",
+                "u64 bytes",
+                None,
+                false,
+                Some("grant-bound download budget in bytes; default the minimal-profile budget"),
+            ),
+            input(
+                "disk_budget",
+                "u64 bytes",
+                None,
+                false,
+                Some("grant-bound expanded-disk budget in bytes; default the minimal-profile budget"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.comfy-update-plan.v1 (ready/degraded status, nested install plan, current instance and exact environment references, desired-profile digest, smoke recipe identity, plan digest, unknowns, counters)",
+        ],
+        effects: "bounded local version/help probes and manifest reads only; writes nothing, fetches nothing, stages nothing, activates nothing",
+        errors: &[
+            "comfy_install_invalid_request",
+            "comfy_install_provision_failed",
+        ],
+        example: "saiakera media update plan --cache=DIR --comfy-cli=PATH",
     },
     OperationSpec {
         name: "media-models-plan",

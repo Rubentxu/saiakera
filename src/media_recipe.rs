@@ -201,7 +201,7 @@ pub struct MediaRecipeDescriptor {
 }
 
 /// Distinct node class types in node-id order.
-fn workflow_class_types(workflow: &Value) -> Vec<String> {
+pub(crate) fn workflow_class_types(workflow: &Value) -> Vec<String> {
     let Some(nodes) = workflow.as_object() else {
         return Vec::new();
     };

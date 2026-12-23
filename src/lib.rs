@@ -365,6 +365,15 @@
 //!   and a fail-closed GC dry-run/apply respecting
 //!   profile bindings, project pins, live job leases
 //!   and external ownership.
+//! - [`media_update`] (SAI-234): managed ComfyUI runtime
+//!   update and rollback over those seams — reconcile
+//!   interrupted operations, stage the candidate
+//!   separately, verify catalog and portrait-recipe smoke
+//!   plus the capability diff before the shared atomic
+//!   activation, preserve the previous generation (and
+//!   every job bound to it), and roll back offline to a
+//!   generation's exact environment references with no
+//!   global interrupt and no external mutation.
 //! - [`provider_lifecycle`] (SAI-226): the shared provider
 //!   lifecycle contract (discover, read-only plan, verify,
 //!   activate, rollback) naming the concrete SAI-214/215/216
@@ -409,6 +418,7 @@ pub mod media_deps;
 pub mod media_install;
 pub mod media_models;
 pub mod media_recipe;
+pub mod media_update;
 pub mod modules;
 pub mod motion;
 pub mod narration;

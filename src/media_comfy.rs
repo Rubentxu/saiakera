@@ -2173,6 +2173,20 @@ impl ComfyCatalogSnapshot {
         self.models.contains_key(name)
     }
 
+    /// Node class types cataloged in this snapshot, in
+    /// sorted order (SAI-234 staged-runtime smoke: the
+    /// exact cataloged set a recipe smoke verifies
+    /// against, without re-fetching the catalog).
+    pub fn node_class_types(&self) -> Vec<String> {
+        self.nodes.keys().cloned().collect()
+    }
+
+    /// Model filenames cataloged in this snapshot, in
+    /// sorted order (SAI-234 staged-runtime smoke).
+    pub fn model_names(&self) -> Vec<String> {
+        self.models.keys().cloned().collect()
+    }
+
     fn check_revision(&self, options: &ComfyCatalogOptions) -> Result<(), JobError> {
         if let Some(expected) = &options.expected_revision
             && !expected.is_empty()

@@ -65,6 +65,8 @@ pub const COMFY_INSTALL_MANIFEST_SCHEMA: &str = "saiakera.comfy-install-manifest
 pub const COMFY_INSTALL_ACTIVE_SCHEMA: &str = "saiakera.comfy-install-active.v1";
 /// Schema of the store history document (SAI-232).
 pub const COMFY_INSTALL_HISTORY_SCHEMA: &str = "saiakera.comfy-install-history.v1";
+/// Schema of the store reconciliation report (SAI-234).
+pub const COMFY_INSTALL_RECONCILE_SCHEMA: &str = "saiakera.comfy-install-reconcile.v1";
 /// Pinned comfy-cli version this installer drives.
 pub const PINNED_COMFY_CLI_VERSION: &str = "1.33.0";
 /// Approved minimal-profile ComfyUI version.
@@ -987,6 +989,15 @@ pub struct ProbeObservation {
     pub catalog_revision: String,
     /// Checkpoint filenames the server catalogs.
     pub checkpoints: Vec<String>,
+    /// Node class types the fetched catalog carries, in
+    /// sorted order (SAI-234: the exact set a staged
+    /// recipe smoke verifies against; empty only when a
+    /// provisioner cannot observe the catalog verbatim,
+    /// which the smoke then refuses as unverified).
+    pub cataloged_nodes: Vec<String>,
+    /// Model filenames the fetched catalog carries, in
+    /// sorted order (SAI-234 smoke evidence).
+    pub cataloged_models: Vec<String>,
     /// Whole probe wall-clock milliseconds.
     pub duration_ms: u64,
 }
@@ -1418,6 +1429,8 @@ impl ComfyProvisioner for ComfyCliProvisioner {
                         node_count: snapshot.node_count(),
                         catalog_revision: snapshot.revision().to_string(),
                         checkpoints: report.checkpoints.clone(),
+                        cataloged_nodes: snapshot.node_class_types(),
+                        cataloged_models: snapshot.model_names(),
                         duration_ms: started.elapsed().as_millis() as u64,
                     });
                 }
@@ -1546,6 +1559,13 @@ pub struct ComfyInstallHistoryReceipt {
     pub requests_made: u32,
     /// Project world samples rendered: always zero.
     pub new_world_samples: u64,
+    /// True only for a receipt completed by store
+    /// reconciliation (SAI-234) after a crash between the
+    /// active-selection write and the history append;
+    /// pre-SAI-234 documents without the field read as
+    /// false.
+    #[serde(default)]
+    pub recovered: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1702,6 +1722,80 @@ fn read_manifest(root: &Path, instance_id: &str) -> Option<ComfyInstallManifest>
     Some(manifest)
 }
 
+/// The exact environment references one retained
+/// generation pins (SAI-234 AC3): every identity a
+/// rollback must restore verbatim from the generation's
+/// own self-verifying manifest — ComfyUI commit and
+/// version, workspace Python and torch, the toolchain
+/// versions that provisioned it, the probed catalog
+/// revision and node count, and each checkpoint's exact
+/// size and Blake3. Rollback never substitutes a
+/// Manager snapshot or a newer lookup for these values.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComfyEnvironmentRefs {
+    /// Immutable instance identity.
+    pub instance_id: String,
+    /// ComfyUI version observed at install.
+    pub comfyui_version: String,
+    /// ComfyUI git commit observed at install.
+    pub comfyui_commit: String,
+    /// Workspace Python version observed.
+    pub python_version: String,
+    /// Workspace torch version observed.
+    pub torch_version: String,
+    /// Pinned comfy-cli version that provisioned it.
+    pub comfy_cli_version: String,
+    /// uv version the install plan observed.
+    pub uv_version: String,
+    /// Server version the staged probe observed.
+    pub server_version: String,
+    /// Real catalog revision at probe time.
+    pub catalog_revision: String,
+    /// Real catalog node count at probe time.
+    pub node_count: usize,
+    /// Checkpoints with exact size + Blake3.
+    pub checkpoints: Vec<CheckpointObservation>,
+}
+
+/// The exact environment references a manifest pins.
+pub fn environment_refs_of(manifest: &ComfyInstallManifest) -> ComfyEnvironmentRefs {
+    ComfyEnvironmentRefs {
+        instance_id: manifest.instance_id.clone(),
+        comfyui_version: manifest.comfyui_version.clone(),
+        comfyui_commit: manifest.comfyui_commit.clone(),
+        python_version: manifest.python_version.clone(),
+        torch_version: manifest.torch_version.clone(),
+        comfy_cli_version: manifest.comfy_cli_version.clone(),
+        uv_version: manifest.uv_version.clone(),
+        server_version: manifest.server_version.clone(),
+        catalog_revision: manifest.catalog_revision.clone(),
+        node_count: manifest.node_count,
+        checkpoints: manifest.checkpoints.clone(),
+    }
+}
+
+/// The verifiable manifest of one retained generation,
+/// when a version directory carries one whose
+/// self-digest still matches its identity. `None` is
+/// absence or unverifiable contents, never a guess.
+pub fn comfy_manifest(cache_dir: &Path, instance_id: &str) -> Option<ComfyInstallManifest> {
+    read_manifest(cache_dir, instance_id)
+}
+
+/// The verifiable manifest named by the active
+/// selection, when any. A corrupt active document is an
+/// error (fail closed, like status); a selection naming
+/// no verifiable generation reads as `None` here and is
+/// reported as an unknown by status/reconcile.
+pub fn comfy_active_manifest(cache_dir: &Path) -> Result<Option<ComfyInstallManifest>, JobError> {
+    let active = read_active(cache_dir)?;
+    Ok(match active {
+        Some(selection) => read_manifest(cache_dir, &selection.instance_id),
+        None => None,
+    })
+}
+
 /// Work counters of one activation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1790,19 +1884,60 @@ fn tool_version(plan: &ComfyInstallPlan, tool: &str) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// Installs the planned private ComfyUI runtime under
-/// an explicit maintenance grant (SAI-232 AC2): re-derives
-/// the plan and refuses a stale digest, a degraded
-/// toolchain or an over-budget stage before any commit;
-/// stages privately (0700) in the target store, probes
-/// the staged workspace headlessly, then commits in
-/// recoverable order — version directory, active
-/// selection, history receipt. Failures before the
-/// version rename publish nothing and keep the previous
-/// active runtime; a crash between commits is completed
-/// idempotently by re-running the same install. The
-/// previous generation is retained, never deleted.
-pub fn install_comfy_runtime(
+/// One staged candidate runtime (SAI-234): provisioned
+/// and probed inside the private stage under the cache
+/// lock, with its self-verifying manifest already
+/// computed, but **not yet committed** — the active
+/// selection still names the previous generation. The
+/// managed update (`media_update`) gates this stage with
+/// a recipe smoke and a capability diff before calling
+/// the shared commit; plain install commits immediately.
+/// Dropping without committing publishes nothing; the
+/// caller discards the stage explicitly on gate refusal.
+pub(crate) struct StagedComfyRuntime {
+    /// Store root the stage lives under.
+    pub(crate) root: PathBuf,
+    /// Private staging directory (0700).
+    pub(crate) stage: PathBuf,
+    /// Staged workspace inside the stage.
+    pub(crate) workspace: PathBuf,
+    /// Self-verifying manifest of the candidate.
+    pub(crate) manifest: ComfyInstallManifest,
+    /// Provisioning observation of the stage.
+    pub(crate) provisioned: ProvisionObservation,
+    /// Headless probe observation of the stage.
+    pub(crate) probe: ProbeObservation,
+    /// Expanded staged bytes at measure time.
+    pub(crate) staged_bytes: u64,
+    /// Active instance observed before staging.
+    pub(crate) previous_instance_id: Option<String>,
+    /// Re-derived install plan the stage discharged.
+    pub(crate) plan: ComfyInstallPlan,
+    started: Instant,
+    _lock: fs::File,
+}
+
+impl StagedComfyRuntime {
+    /// Removes the uncommitted stage; the active
+    /// selection and every retained generation stay
+    /// untouched.
+    pub(crate) fn discard(&self) {
+        let _ = fs::remove_dir_all(&self.stage);
+    }
+}
+
+/// Stages one candidate runtime privately (SAI-232
+/// transaction, first half): re-derives the plan and
+/// refuses a stale digest, a degraded toolchain or an
+/// over-budget stage before any commit; provisions and
+/// probes the stage headlessly and writes its manifest
+/// inside the stage. Nothing is published: failures
+/// remove the stage (except the deliberate
+/// `AfterStage` crash seam, which leaves it for
+/// reconciliation exactly like a real crash) and keep
+/// the previous active runtime.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_comfy_stage(
     request: &ComfyInstallRequest,
     toolchain: &ComfyInstallToolchain,
     plan: &ComfyInstallPlan,
@@ -1810,7 +1945,7 @@ pub fn install_comfy_runtime(
     grant: &MaintenanceGrant,
     today: &str,
     provisioner: &dyn ComfyProvisioner,
-) -> Result<ComfyInstallReceipt, JobError> {
+) -> Result<StagedComfyRuntime, JobError> {
     if !crate::calendar::is_valid_date(today) {
         return Err(install_err(
             COMFY_INSTALL_INVALID_REQUEST,
@@ -1876,7 +2011,7 @@ pub fn install_comfy_runtime(
             versions_root.display()
         ))
     })?;
-    let _lock = crate::guide::managed_acquire_cache_lock(&root).map_err(guide_to_job)?;
+    let lock = crate::guide::managed_acquire_cache_lock(&root).map_err(guide_to_job)?;
     let previous_instance_id = read_active(&root)?
         .map(|active| active.instance_id)
         .filter(|id| {
@@ -2004,6 +2139,50 @@ pub fn install_comfy_runtime(
         return Err(e);
     }
     let _ = crate::publish::sync_dir(&stage);
+    Ok(StagedComfyRuntime {
+        root,
+        stage,
+        workspace,
+        manifest,
+        provisioned,
+        probe,
+        staged_bytes,
+        previous_instance_id,
+        plan: fresh,
+        started,
+        _lock: lock,
+    })
+}
+
+/// Commits one staged candidate (SAI-232 transaction,
+/// second half) in recoverable order — immutable version
+/// directory, active selection, history receipt. A crash
+/// between commits leaves a recoverable store: before the
+/// rename the previous active runtime is untouched; after
+/// the active write the new runtime is already usable and
+/// reconciliation (SAI-234) completes the missing receipt.
+/// The previous generation is retained, never deleted.
+pub(crate) fn commit_comfy_stage(
+    staged: StagedComfyRuntime,
+    request: &ComfyInstallRequest,
+    today: &str,
+) -> Result<ComfyInstallReceipt, JobError> {
+    let StagedComfyRuntime {
+        root,
+        stage,
+        workspace: _workspace,
+        manifest,
+        provisioned,
+        probe,
+        staged_bytes,
+        previous_instance_id,
+        plan: fresh,
+        started,
+        _lock: _held,
+    } = staged;
+    let versions_root = root.join("versions");
+    let instance_id = manifest.instance_id.clone();
+    let comfyui_version = manifest.comfyui_version.clone();
 
     // Commit 1: the immutable version directory (rename).
     let dest = version_dir(&root, &instance_id);
@@ -2057,6 +2236,7 @@ pub fn install_comfy_runtime(
             duration_ms: provisioned.duration_ms + probe.duration_ms,
             requests_made: 0,
             new_world_samples: 0,
+            recovered: false,
         },
     )?;
     Ok(ComfyInstallReceipt {
@@ -2089,6 +2269,247 @@ pub fn install_comfy_runtime(
             new_world_samples: 0,
         },
     })
+}
+
+/// Installs the planned private ComfyUI runtime under
+/// an explicit maintenance grant (SAI-232 AC2): re-derives
+/// the plan and refuses a stale digest, a degraded
+/// toolchain or an over-budget stage before any commit;
+/// stages privately (0700) in the target store, probes
+/// the staged workspace headlessly, then commits in
+/// recoverable order — version directory, active
+/// selection, history receipt. Failures before the
+/// version rename publish nothing and keep the previous
+/// active runtime; a crash between commits is completed
+/// idempotently by re-running the same install. The
+/// previous generation is retained, never deleted.
+pub fn install_comfy_runtime(
+    request: &ComfyInstallRequest,
+    toolchain: &ComfyInstallToolchain,
+    plan: &ComfyInstallPlan,
+    presented_plan_digest: &str,
+    grant: &MaintenanceGrant,
+    today: &str,
+    provisioner: &dyn ComfyProvisioner,
+) -> Result<ComfyInstallReceipt, JobError> {
+    let staged = prepare_comfy_stage(
+        request,
+        toolchain,
+        plan,
+        presented_plan_digest,
+        grant,
+        today,
+        provisioner,
+    )?;
+    commit_comfy_stage(staged, request, today)
+}
+
+/// Store reconciliation report (SAI-234 AC2): what an
+/// interrupted operation left behind and what
+/// reconciliation completed before any retry. Reconcile
+/// never guesses an activation: a committed-but-never-
+/// activated version stays an orphan (retained,
+/// activatable explicitly), a selection naming no
+/// verifiable generation stays inconsistent and named,
+/// and only the missing history receipt of the already
+/// active generation is completed — from that
+/// generation's own manifest, marked `recovered`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComfyReconcileReport {
+    /// Report schema (`saiakera.comfy-install-reconcile.v1`).
+    pub schema: String,
+    /// Store root reconciled, as text.
+    pub cache_dir: String,
+    /// Reference date (`YYYY-MM-DD`) of the run.
+    pub date: String,
+    /// Active instance identity, when a selection exists.
+    pub active_instance_id: Option<String>,
+    /// Whether the active selection names a verifiable
+    /// generation (trivially true with no selection).
+    pub active_consistent: bool,
+    /// Stale `.staging-*` directory names removed.
+    pub stale_stages_cleared: Vec<String>,
+    /// History receipts completed for the active
+    /// generation after an interrupted activation.
+    pub completed_history_receipts: u32,
+    /// Verifiable generations neither active nor ever
+    /// receipted (crash after the version commit).
+    /// Retained; reconcile never activates them.
+    pub orphan_versions: Vec<String>,
+    /// Version directories whose manifest does not
+    /// verify; retained but never activatable.
+    pub unverifiable_versions: Vec<String>,
+    /// Every verifiable generation, sorted by identity.
+    pub generations: Vec<String>,
+    /// What could not be verified or completed.
+    pub unknowns: Vec<String>,
+    /// Synced store writes committed (completed receipts).
+    pub writes: u32,
+    /// Requests to any source: always zero (offline).
+    pub requests_made: u32,
+    /// Project world samples rendered: always zero.
+    pub new_world_samples: u64,
+}
+
+/// Reconciles the store under its cache lock (caller
+/// holds it): clears stale stages, completes the active
+/// generation's missing history receipt from its own
+/// manifest when a crash interrupted the commit order,
+/// and reports orphans and unverifiable versions without
+/// activating or deleting anything else.
+pub(crate) fn reconcile_locked(root: &Path, today: &str) -> Result<ComfyReconcileReport, JobError> {
+    let mut unknowns: Vec<String> = Vec::new();
+    let mut stale_stages_cleared: Vec<String> = Vec::new();
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(".staging-") {
+                stale_stages_cleared.push(name);
+            }
+        }
+    }
+    stale_stages_cleared.sort();
+    crate::guide::managed_clear_stale_stages(root);
+
+    let mut generations: Vec<String> = Vec::new();
+    let mut unverifiable_versions: Vec<String> = Vec::new();
+    let versions_root = root.join("versions");
+    if versions_root.is_dir()
+        && let Ok(entries) = fs::read_dir(&versions_root)
+    {
+        let mut names: Vec<String> = entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        for name in names {
+            if !valid_blake3_hex(&name) {
+                unknowns.push(format!(
+                    "store entry `{name}` is not an instance digest; it is not a managed generation"
+                ));
+                continue;
+            }
+            if read_manifest(root, &name).is_some() {
+                generations.push(name);
+            } else {
+                unverifiable_versions.push(name);
+            }
+        }
+    }
+
+    let active = read_active(root)?;
+    let active_instance_id = active
+        .as_ref()
+        .map(|selection| selection.instance_id.clone());
+    let active_consistent = match &active_instance_id {
+        None => true,
+        Some(id) => generations.iter().any(|known| known == id),
+    };
+    if let Some(id) = &active_instance_id
+        && !active_consistent
+    {
+        unknowns.push(format!(
+            "the active selection names `{id}` but no verifiable generation carries it; reconcile never guesses a replacement — name an explicit retained generation to roll back to"
+        ));
+    }
+
+    let mut receipts = load_history(root)?;
+    let mut completed_history_receipts: u32 = 0;
+    if let Some(id) = &active_instance_id
+        && !receipts.iter().any(|receipt| &receipt.instance_id == id)
+        && let Some(manifest) = read_manifest(root, id)
+    {
+        let previous_instance_id = receipts
+            .iter()
+            .rev()
+            .map(|receipt| receipt.instance_id.clone())
+            .find(|known| known != id);
+        let date = if crate::calendar::is_valid_date(&manifest.installed_on) {
+            manifest.installed_on.clone()
+        } else {
+            today.to_string()
+        };
+        append_history(
+            root,
+            ComfyInstallHistoryReceipt {
+                schema: COMFY_INSTALL_HISTORY_SCHEMA.to_string(),
+                kind: "install".to_string(),
+                date,
+                instance_id: id.clone(),
+                version: manifest.comfyui_version.clone(),
+                previous_instance_id,
+                plan_digest: manifest.plan_digest.clone(),
+                download_bytes_observed: manifest.download_bytes_observed,
+                staged_bytes: manifest.staged_bytes,
+                duration_ms: manifest.provision_duration_ms + manifest.probe_duration_ms,
+                requests_made: 0,
+                new_world_samples: 0,
+                recovered: true,
+            },
+        )?;
+        completed_history_receipts += 1;
+        receipts = load_history(root)?;
+    }
+
+    let orphan_versions: Vec<String> = generations
+        .iter()
+        .filter(|id| Some((*id).as_str()) != active_instance_id.as_deref())
+        .filter(|id| !receipts.iter().any(|receipt| &receipt.instance_id == *id))
+        .cloned()
+        .collect();
+
+    Ok(ComfyReconcileReport {
+        schema: COMFY_INSTALL_RECONCILE_SCHEMA.to_string(),
+        cache_dir: root.display().to_string(),
+        date: today.to_string(),
+        active_instance_id,
+        active_consistent,
+        stale_stages_cleared,
+        completed_history_receipts,
+        orphan_versions,
+        unverifiable_versions,
+        generations,
+        unknowns,
+        writes: completed_history_receipts,
+        requests_made: 0,
+        new_world_samples: 0,
+    })
+}
+
+/// Reconciles interrupted operations in a store under
+/// the maintenance grant (SAI-234 AC2): clears stale
+/// stages and completes the active generation's missing
+/// history receipt, then reports orphans, unverifiable
+/// versions and any inconsistent selection. Offline and
+/// idempotent — a second run completes nothing. Run it
+/// (or any update/rollback, which reconciles first)
+/// before retrying an interrupted activation; the
+/// active selection itself is never changed here.
+pub fn reconcile_comfy_store(
+    cache_dir: &Path,
+    grant: &MaintenanceGrant,
+    today: &str,
+) -> Result<ComfyReconcileReport, JobError> {
+    if !crate::calendar::is_valid_date(today) {
+        return Err(install_err(
+            COMFY_INSTALL_INVALID_REQUEST,
+            format!("today `{today}` is not a YYYY-MM-DD date"),
+        ));
+    }
+    grant.require_maintenance().map_err(|e| JobError {
+        code: PERMISSION_DENIED,
+        message: e.message,
+        path: None,
+    })?;
+    fs::create_dir_all(cache_dir.join("versions")).map_err(|e| {
+        install_io_err(format!(
+            "cannot create the managed store {}: {e}",
+            cache_dir.display()
+        ))
+    })?;
+    let _lock = crate::guide::managed_acquire_cache_lock(cache_dir).map_err(guide_to_job)?;
+    reconcile_locked(cache_dir, today)
 }
 
 /// One retained generation as status observes it from
@@ -2227,6 +2648,12 @@ pub struct ComfyInstallRollbackReceipt {
     pub to_instance_id: String,
     /// ComfyUI version restored.
     pub version: String,
+    /// Exact environment references restored from the
+    /// target generation's own manifest (SAI-234 AC3).
+    pub environment: ComfyEnvironmentRefs,
+    /// History receipts reconciliation completed before
+    /// resolving the target (SAI-234 AC2).
+    pub completed_history_receipts: u32,
     /// Requests made: rollback is offline, always zero.
     pub requests_made: u32,
     /// Project world samples rendered: always zero.
@@ -2238,7 +2665,12 @@ pub struct ComfyInstallRollbackReceipt {
 /// `to_instance_id` when named, else the instance the
 /// most recent history receipt replaced. Requires the
 /// maintenance grant; the target must carry a verifiable
-/// manifest. On any refusal the selection is untouched.
+/// manifest, whose exact environment references the
+/// receipt restores verbatim (SAI-234 AC3). Interrupted
+/// operations are reconciled first (SAI-234 AC2), so a
+/// crash between the active write and the history append
+/// cannot hide the rollback target. On any refusal the
+/// selection is untouched.
 pub fn rollback_comfy_install(
     cache_dir: &Path,
     to_instance_id: Option<&str>,
@@ -2263,6 +2695,7 @@ pub fn rollback_comfy_install(
         ))
     })?;
     let _lock = crate::guide::managed_acquire_cache_lock(cache_dir).map_err(guide_to_job)?;
+    let reconciled = reconcile_locked(cache_dir, today)?;
     let current = read_active(cache_dir)?;
     let current_id = current.as_ref().map(|a| a.instance_id.clone());
     let target_id = match to_instance_id {
@@ -2307,16 +2740,47 @@ pub fn rollback_comfy_install(
             duration_ms: 0,
             requests_made: 0,
             new_world_samples: 0,
+            recovered: false,
         },
     )?;
     Ok(ComfyInstallRollbackReceipt {
         schema: COMFY_INSTALL_RECEIPT_SCHEMA.to_string(),
         from_instance_id: current_id,
-        to_instance_id: target_id,
-        version: manifest.comfyui_version,
+        to_instance_id: target_id.clone(),
+        version: manifest.comfyui_version.clone(),
+        environment: environment_refs_of(&manifest),
+        completed_history_receipts: reconciled.completed_history_receipts,
         requests_made: 0,
         new_world_samples: 0,
     })
+}
+
+/// The observed instance a retained manifest names,
+/// without probing anything (SAI-226 seam, SAI-234
+/// update gate): the manifest digest as identity,
+/// capabilities only where the manifest captured them
+/// (`comfy.catalog_verified` when the staged probe
+/// verified a real catalog, `comfy.checkpoint_present`
+/// when checkpoints were committed,
+/// `comfy.python_observed` when the workspace Python
+/// was observed), staged size, and the manifest license
+/// status verbatim. Declared-vs-observed stays honest:
+/// an unobserved fact projects absent, so generic
+/// planning/diff surfaces it instead of passing silently.
+pub fn observed_instance_of_manifest(manifest: &ComfyInstallManifest) -> ObservedInstance {
+    ObservedInstance {
+        provider_id: "comfy-ui".to_string(),
+        instance_id: manifest.instance_id.clone(),
+        version: manifest.comfyui_version.clone(),
+        platform: crate::project::current_platform(),
+        capabilities: manifest_capabilities(manifest),
+        size_bytes: manifest.staged_bytes,
+        origin: "managed".to_string(),
+        ownership: "user".to_string(),
+        license: manifest.license_status.clone(),
+        revoked: false,
+        expires_on: None,
+    }
 }
 
 fn manifest_capabilities(manifest: &ComfyInstallManifest) -> Vec<String> {

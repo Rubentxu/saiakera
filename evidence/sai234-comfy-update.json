@@ -1,0 +1,65 @@
+{
+  "schema": "saiakera.sai234-evidence.v1",
+  "task": "SAI-234",
+  "key": "P05",
+  "base": "7eceabd (origin/main post SAI-233)",
+  "branch": "feat/sai-234",
+  "mode": "fake provisioner + fake/stub smoke deterministas; sin interrupt global; sin tocar instalaciones externas",
+  "real_leg": {
+    "status": "NOT_RUN",
+    "detail": "No se re-levanto el servidor ComfyUI fijado (evidence/sai225): el flujo update/rollback se probo completo con fixtures. La ruta real comfy-cli/probe sigue siendo evidencia SAI-232; el smoke de receta es catalog-validated sin renderizar imagen (verificacion de ejecucion = job receipt, SAI-231)."
+  },
+  "acceptance": [
+    {
+      "id": "AC1",
+      "status": "PASS",
+      "evidence": [
+        "tests/sai234_comfy_update.rs::happy_update_smoke_diff_then_exact_rollback_with_models_and_jobs (stage separado, CatalogRecipeSmoke produccion sobre probe fake: 6 nodos template verificados incl. CLIPTextEncode, checkpoint catalogado; diff lost_optional=[comfy.python_observed], lost_required=[]; activacion atomica v1->v2 con v1 retenida verificable)",
+        "tests/sai234_comfy_update.rs::failed_smoke_capability_and_stage_never_activate (smoke fallido -> comfy_update_smoke_failed; perdida requerida -> comfy_update_capability_lost con smoke ejecutado antes; ambos sin activar ni commitear generacion)"
+      ]
+    },
+    {
+      "id": "AC2",
+      "status": "PASS",
+      "evidence": [
+        "crash_after_stage_reconcile_clears_then_retry (stage stale limpiado por reconcile, activo intacto, retry ok)",
+        "crash_after_version_commit_reconciles_orphan_then_retry_reuses (huerfano retenido sin activar; reconcile idempotente completed=0; retry reutiliza la version)",
+        "crash_after_active_write_manual_reconcile_completes_once (reconcile completa receipt perdido exactamente 1 vez desde el manifest, recovered=true)",
+        "crash_after_active_write_rollback_reconciles_itself (rollback(None) reconcilia internamente completed=1 y restaura v1)",
+        "failed_smoke_capability_and_stage_never_activate (provision/probe/smoke/diff fallidos dejan activa la revision buena, generations=1, sin stages)"
+      ]
+    },
+    {
+      "id": "AC3",
+      "status": "PASS",
+      "evidence": [
+        "happy_..._rollback: rollback_comfy_update restaura ComfyEnvironmentRefs EXACTOS de v1 (igualdad estructural: commit, python, torch, comfy-cli/uv, catalog_revision, node_count, checkpoints size+blake3) desde su manifest; requests_made=0; global_interrupt=false; mapping runtime-v1 byte-identico (yaml_blake3 igual)",
+        "sentinel de instalacion externa y fichero de modelo externo: digests de arbol y bytes identicos antes/despues de update+rollback; blob compartido intacto",
+        "cli_update_plan_reconcile_and_rollback: rollback CLI sin grant = exit != 0; con grant restaura v1 con environment.instance_id exacto"
+      ]
+    }
+  ],
+  "bindings": {
+    "status": "PASS",
+    "evidence": "happy_...: provider_bound_backend_name(cpu, v1) antes del update; tras update el nombre v1 sigue resolviendo (backend_by_name ok) y re-mintear v1 reproduce el mismo nombre; v2 minta nombre distinto."
+  },
+  "commands": [
+    {"command": "cargo test --test sai234_comfy_update", "result": "PASS 8/8 (1 flake de probe bajo paralelismo en stale_digest_and_grant_refusals_leave_no_trace; re-run en solitario PASS, misma familia preexistente sai232)"},
+    {"command": "cargo test --test sai232_comfy_install", "result": "PASS 10/10"},
+    {"command": "cargo test --test sai233_model_store --test sai233_model_store_cli", "result": "PASS 9/9 + 1/1"},
+    {"command": "cargo test --test discovery", "result": "PASS 7/7"},
+    {"command": "cargo test --test sai064_surfaces", "result": "PASS 2/2"},
+    {"command": "cargo test --features mcp --lib mcp::", "result": "PASS 31/31 (incl. tool_list_matches_the_discovery_registry)"},
+    {"command": "cargo test --lib -- media_install provider_lifecycle media_recipe", "result": "PASS 14/14"},
+    {"command": "cargo test --lib -- media_comfy", "result": "PASS 24/24"},
+    {"command": "cargo test --lib -- jobs::", "result": "PASS 5/5"},
+    {"command": "cargo clippy --all-targets (filtrado a tocados)", "result": "PASS sin warnings nuevos en media_update/media_install/provider_lifecycle/mcp/discovery/main; preexistentes intactos (effects/tests.rs:207 no corregido)"},
+    {"command": "cargo doc --no-deps (filtrado a tocados)", "result": "PASS sin warnings rustdoc nuevos en ficheros tocados"},
+    {"command": "cargo fmt global", "result": "NOT_RUN a proposito: reformatearia cinematic_project.rs preexistente; rustfmt aplicado solo a ficheros nuevos/editados sin churn ajeno"}
+  ],
+  "not_run": [
+    "Pierna real con servidor ComfyUI fijado y comfy-cli real (update apply real): NOT_RUN, declarada arriba",
+    "SDK TypeScript: sin cambios (consumidor publico = lib + CLI + MCP plan read-only); NOT_RUN explicito",
+    "Suite completa del repo: NOT_RUN en este checkpoint; corridas dirigidas listadas arriba PASS"
+  ]
+}

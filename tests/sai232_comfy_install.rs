@@ -216,6 +216,15 @@ impl ComfyProvisioner for FakeProvisioner {
             node_count: 900,
             catalog_revision: fake_hex(&format!("catalog-{}", self.tag)),
             checkpoints: vec![MINIMAL_CHECKPOINT_NAME.to_string()],
+            cataloged_nodes: vec![
+                "CLIPTextEncode".to_string(),
+                "CheckpointLoaderSimple".to_string(),
+                "EmptyLatentImage".to_string(),
+                "KSampler".to_string(),
+                "SaveImage".to_string(),
+                "VAEDecode".to_string(),
+            ],
+            cataloged_models: vec![MINIMAL_CHECKPOINT_NAME.to_string()],
             duration_ms: 13,
         })
     }

@@ -1044,6 +1044,13 @@ fn comfy_catalog_options(
 /// byte-identical to the CLI and SDK reports. Applying or
 /// rolling back an install is maintenance and stays on
 /// the CLI only; this surface can never trigger it.
+/// SAI-234 adds `comfy_update_plan`: the read-only
+/// managed-update plan (nested install plan plus the
+/// current generation's exact environment references),
+/// byte-identical to the CLI report. Applying, rolling
+/// back or reconciling an update is maintenance and
+/// stays on the CLI only; this surface can never
+/// trigger it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiscoverArgs {
@@ -1074,6 +1081,8 @@ struct DiscoverArgs {
     comfy_install_plan: Option<ComfyInstallPlanArgs>,
     /// Read-only private-install store status (SAI-232).
     comfy_install_status: Option<ComfyInstallStatusArgs>,
+    /// Read-only managed-update plan (SAI-234).
+    comfy_update_plan: Option<ComfyUpdatePlanArgs>,
 }
 
 /// `comfy_recipe_describe` arguments (SAI-231): the recipe
@@ -1148,6 +1157,25 @@ struct ComfyInstallPlanArgs {
 struct ComfyInstallStatusArgs {
     /// Private store root to inspect.
     cache: Option<String>,
+}
+
+/// `comfy_update_plan` arguments (SAI-234): the read-only
+/// managed-update plan. Applying, rolling back or
+/// reconciling an update is maintenance and is never
+/// offered here.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComfyUpdatePlanArgs {
+    /// Private store root the plan binds.
+    cache: Option<String>,
+    /// Named comfy-cli binary path.
+    comfy_cli: Option<String>,
+    /// Named uv binary path.
+    uv: Option<String>,
+    /// Grant-bound download budget override in bytes.
+    download_budget: Option<u64>,
+    /// Grant-bound disk budget override in bytes.
+    disk_budget: Option<u64>,
 }
 
 /// Resolves one recipe id for the MCP recipe door (SAI-231);
@@ -2881,6 +2909,31 @@ impl Config {
             );
             return Ok(json!(crate::media_install::comfy_install_status(
                 &cache_dir,
+            )?));
+        }
+        if let Some(plan) = &args.comfy_update_plan {
+            // SAI-234: read-only planning only. No grant
+            // exists on this surface, so nothing here can
+            // ever apply, roll back or reconcile an update.
+            let cache_dir = crate::media_install::comfy_cache_root(
+                plan.cache.as_deref().map(std::path::Path::new),
+            );
+            let mut request = crate::media_install::minimal_install_request(cache_dir);
+            if let Some(value) = plan.download_budget {
+                request.download_budget_bytes = value;
+            }
+            if let Some(value) = plan.disk_budget {
+                request.disk_budget_bytes = value;
+            }
+            let mut toolchain = crate::media_install::ComfyInstallToolchain::from_path_dirs(&[]);
+            if let Some(path) = &plan.comfy_cli {
+                toolchain.comfy_cli = Some(std::path::PathBuf::from(path));
+            }
+            if let Some(path) = &plan.uv {
+                toolchain.uv = Some(std::path::PathBuf::from(path));
+            }
+            return Ok(json!(crate::media_update::plan_comfy_update(
+                &request, &toolchain,
             )?));
         }
         let mut out = json!({
@@ -5183,6 +5236,17 @@ fn tools_list(jobs: Option<JobActions>) -> Value {
                             "type": "object",
                             "properties": {
                                 "cache": {"type": "string"},
+                            },
+                            "additionalProperties": false,
+                        },
+                        "comfy_update_plan": {
+                            "type": "object",
+                            "properties": {
+                                "cache": {"type": "string"},
+                                "comfy_cli": {"type": "string"},
+                                "uv": {"type": "string"},
+                                "download_budget": {"type": "integer", "minimum": 0},
+                                "disk_budget": {"type": "integer", "minimum": 0},
                             },
                             "additionalProperties": false,
                         },

@@ -284,6 +284,70 @@ fn canonical_digest(value: &serde_json::Value) -> String {
         .to_string()
 }
 
+/// Capability diff between an active instance and a
+/// candidate, in the shared required/optional vocabulary
+/// (SAI-234: the one diff implementation behind
+/// [`ProviderLifecycle::plan`] and the ComfyUI managed
+/// update gate in `media_update`). A lost capability the
+/// desired profile requires is `lost_required` (activation
+/// refuses); every other loss is `lost_optional` (reported,
+/// never blocking). `None` current means first activation:
+/// nothing can be lost.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CapabilityDiff {
+    /// Capabilities observed in the candidate but not in
+    /// the current active instance.
+    pub gained_capabilities: Vec<String>,
+    /// Capabilities observed in the current active
+    /// instance but not in the candidate.
+    pub lost_capabilities: Vec<String>,
+    /// Lost capabilities the desired profile requires.
+    pub lost_required_capabilities: Vec<String>,
+    /// Lost capabilities the desired profile does not
+    /// require.
+    pub lost_optional_capabilities: Vec<String>,
+}
+
+/// Computes the capability diff of activating `candidate`
+/// over `current` (or over nothing) against `desired`.
+/// Pure set algebra over observed capabilities, sorted;
+/// declared requirements never count as observed.
+pub fn capability_diff(
+    current: Option<&ObservedInstance>,
+    candidate: &ObservedInstance,
+    desired: &DesiredProfile,
+) -> CapabilityDiff {
+    let current_caps: BTreeSet<&str> = current
+        .map(|c| c.capabilities.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    let candidate_caps: BTreeSet<&str> =
+        candidate.capabilities.iter().map(String::as_str).collect();
+    let gained_capabilities: Vec<String> = candidate_caps
+        .difference(&current_caps)
+        .map(|c| c.to_string())
+        .collect();
+    let lost_capabilities: Vec<String> = current_caps
+        .difference(&candidate_caps)
+        .map(|c| c.to_string())
+        .collect();
+    let lost_required_capabilities: Vec<String> = lost_capabilities
+        .iter()
+        .filter(|c| desired.required_capabilities.contains(c))
+        .cloned()
+        .collect();
+    let lost_optional_capabilities: Vec<String> = lost_capabilities
+        .iter()
+        .filter(|c| !desired.required_capabilities.contains(c))
+        .cloned()
+        .collect();
+    CapabilityDiff {
+        gained_capabilities,
+        lost_capabilities,
+        lost_required_capabilities,
+        lost_optional_capabilities,
+    }
+}
+
 /// The provider-specific seam. An adapter knows how to
 /// *observe* its provider (discover) and how to
 /// *re-observe one claimed instance under its identity*
@@ -556,24 +620,10 @@ impl<A: ProviderAdapter> ProviderLifecycle<A> {
         }
         let candidate = self.known_instance(candidate_instance_id)?;
         let current = self.active_instance();
-        let current_caps: BTreeSet<&str> = current
-            .map(|c| c.capabilities.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let candidate_caps: BTreeSet<&str> =
-            candidate.capabilities.iter().map(String::as_str).collect();
-        let gained: Vec<String> = candidate_caps
-            .difference(&current_caps)
-            .map(|c| c.to_string())
-            .collect();
-        let lost: Vec<String> = current_caps
-            .difference(&candidate_caps)
-            .map(|c| c.to_string())
-            .collect();
-        let lost_required: Vec<String> = lost
-            .iter()
-            .filter(|c| desired.required_capabilities.contains(c))
-            .cloned()
-            .collect();
+        let diff = capability_diff(current, candidate, desired);
+        let gained = diff.gained_capabilities;
+        let lost = diff.lost_capabilities;
+        let lost_required = diff.lost_required_capabilities;
 
         let already_active = current.is_some_and(|c| c.instance_id == candidate.instance_id);
         let space_estimate = if already_active {
