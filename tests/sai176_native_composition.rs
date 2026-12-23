@@ -35,8 +35,9 @@
 
 use saiakera::budget::Amount;
 use saiakera::finish::{
-    DecorationPlacement, FinishPolicy, compare_finish_series, fixture_declaration, fixture_windows,
-    measure_fixture_frame,
+    DecodedDeliveredFrame, DecorationPlacement, DeliveredGradeBinding, DeliveredGradePolicy,
+    FinishPolicy, compare_delivered_grades, compare_finish_series, fixture_declaration,
+    fixture_windows, measure_fixture_frame,
 };
 use saiakera::geometry::inspect::SurfaceExpectation;
 use saiakera::geometry::meshgen::support_layout;
@@ -45,7 +46,7 @@ use saiakera::headless_encode::{
     assess_hardware_device, discover_encoder, encode_intention,
 };
 use saiakera::jobs::{JobGrant, JobState, JobStore, RenderInput};
-use saiakera::modules::rehearsal::{PreparedRehearsal, Rehearsal};
+use saiakera::modules::rehearsal::{PreparedRehearsal, Rehearsal, subject_screen_position};
 use saiakera::motion::bake::BakeLimits;
 use saiakera::motion::evade_fall::{
     CheckStatus, EvadeFallIntent, FilmCameraVariant, direct_evade_fall, evade_fall_descriptor,
@@ -205,6 +206,80 @@ fn decode_frame_rgb(movie: &Path, frame: u32, width: u32, height: u32) -> Vec<u8
         "frame {frame} decodes to exactly {width}x{height} rgb24"
     );
     out.stdout
+}
+
+/// Decoded interval as packed rgb24 frames through one
+/// ffmpeg pipe: frames `[from, until)` in delivered order.
+fn decode_interval_rgb(
+    movie: &Path,
+    from: u32,
+    until: u32,
+    width: u32,
+    height: u32,
+) -> Vec<Vec<u8>> {
+    let filter = format!("select='between(n\\,{from}\\,{})'", until - 1);
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(movie)
+        .args([
+            "-vf",
+            &filter,
+            "-fps_mode",
+            "passthrough",
+            "-frames:v",
+            &(until - from).to_string(),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ])
+        .output()
+        .expect("run ffmpeg interval decode");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "ffmpeg decode of [{from},{until})"
+    );
+    let frame_bytes = (width * height * 3) as usize;
+    assert_eq!(
+        out.stdout.len(),
+        (until - from) as usize * frame_bytes,
+        "interval [{from},{until}) decodes to exactly {} rgb24 frames at {width}x{height}",
+        until - from
+    );
+    out.stdout.chunks(frame_bytes).map(|c| c.to_vec()).collect()
+}
+
+fn file_digest(path: &Path) -> String {
+    blake3::hash(&std::fs::read(path).expect("delivered file reads"))
+        .to_hex()
+        .to_string()
+}
+
+/// Mean and population standard deviation of luma over the
+/// square crop of half-size `half` around a screen point:
+/// the protected-subject region check on decoded pixels.
+fn crop_luma_stats(rgb: &[u8], width: u32, height: u32, cx: i32, cy: i32, half: i32) -> (f64, f64) {
+    let (mut sum, mut sumsq, mut n) = (0f64, 0f64, 0u64);
+    for y in (cy - half)..=(cy + half) {
+        for x in (cx - half)..=(cx + half) {
+            if x < 0 || y < 0 || x >= width as i32 || y >= height as i32 {
+                continue;
+            }
+            let i = ((y as u32 * width + x as u32) * 3) as usize;
+            let luma = 0.2126 * f64::from(rgb[i])
+                + 0.7152 * f64::from(rgb[i + 1])
+                + 0.0722 * f64::from(rgb[i + 2]);
+            sum += luma;
+            sumsq += luma * luma;
+            n += 1;
+        }
+    }
+    assert!(n > 0, "subject crop lies inside the delivered surface");
+    let mean = sum / n as f64;
+    let variance = (sumsq / n as f64 - mean * mean).max(0.0);
+    (mean, variance.sqrt())
 }
 
 fn mean_abs_diff(a: &[u8], b: &[u8]) -> f64 {
@@ -1091,4 +1166,338 @@ fn sai176_ac7_profile_backend_and_encoder_are_explicit() {
         "sai176 selected_backend={backend} profile_digest={digest} software_device_refused={}",
         err.code
     );
+}
+
+/// SAI-218: prove the selected `wet-night` finish reaches
+/// the delivered Lur frames, not only the descriptor.
+/// The cue is defined here, before any candidate is
+/// produced, from the portable grade itself
+/// (`crate::render::grade`, WetNight): channel multipliers
+/// (0.16, 0.22, 0.42), amber reinforcement and fog 0.55
+/// toward dark blue-grey (10, 14, 23) must, on the decoded
+/// pixels of the declared interval `[36, 84)` at the
+/// delivered 576x324 surface, darken every frame (mean
+/// luma ratio at most 0.60), change pixels (mean abs diff
+/// at least 12 per channel byte) and shift the blue share
+/// (gain at least 0.02) against the neutral baseline at
+/// the same clock, framing and codec profile. Reference
+/// regions: full-frame aggregates, plus a 49x49 crop at
+/// the projected Lur anchor (protected subject: the grade
+/// must reach it without flattening it to fog). Geometry,
+/// camera, timing, codec profile and exposure controls
+/// are held constant; only the appearance pass differs
+/// (neutral no-effects vs `--look wet-night`). A
+/// relabelled neutral and an unrelated channel-swap must
+/// both fail the cue. Observations bind to both file
+/// digests, the resolved track revision, the effective
+/// pass and this method; the first divergent frame is
+/// recorded. The GPU look pass stays NOT_RUN for this
+/// interval: the Bevy companion exposes no mode that
+/// consumes this rehearsal document (see
+/// docs/DISTRIBUTION.md, SAI-218); the portable pass is
+/// the genuine positive control.
+#[test]
+fn sai218_delivered_wet_night_reaches_decoded_frames() {
+    if !ffmpeg_present() || !ffprobe_present() {
+        eprintln!("sai218 NOT_RUN: ffmpeg/ffprobe absent on PATH; delivered-grade stages skipped");
+        return;
+    }
+    const W: u32 = 576;
+    const H: u32 = 324;
+    const FROM: u32 = 36;
+    const UNTIL: u32 = 84;
+    let dir = scratch_dir("sai218");
+
+    // Descriptor promise vs delivery report: the selected
+    // look is wet-night; only the --look encode may claim
+    // it reached the pixels (measured below).
+    assert_eq!(evade_fall_descriptor().look, "wet-night");
+    let (plan, outcome) = resolve_evade();
+    let film_root = plan
+        .film_root(&outcome.track, FilmCameraVariant::BulletTimeOrbit)
+        .expect("evade film root");
+    let root_path = dir.join("evade-film-root.json");
+    std::fs::write(
+        &root_path,
+        serde_json::to_string_pretty(&film_root).unwrap(),
+    )
+    .expect("write evade film root");
+    let root_s = root_path.to_str().expect("root is utf8");
+
+    let neutral_dest = dir.join("neutral.mp4");
+    let started = Instant::now();
+    let out = run(&[
+        "modules",
+        root_s,
+        "--rehearsal",
+        neutral_dest.to_str().unwrap(),
+    ]);
+    stage("sai218-neutral-encode", started, &out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let neutral_report = stdout_json(&out);
+    assert_eq!(neutral_report["appearance"]["vista"], "neutra");
+    assert_eq!(neutral_report["ensayo"]["passed"], true);
+    assert_eq!(neutral_report["ensayo"]["frames"], 144);
+
+    let wet_dest = dir.join("wet.mp4");
+    let started = Instant::now();
+    let out = run(&[
+        "modules",
+        root_s,
+        "--rehearsal",
+        wet_dest.to_str().unwrap(),
+        "--look",
+        "wet-night",
+    ]);
+    stage("sai218-wet-encode", started, &out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let wet_report = stdout_json(&out);
+    assert_eq!(wet_report["appearance"]["vista"], "wet-night");
+    assert!((wet_report["appearance"]["niebla"].as_f64().unwrap() - 0.55).abs() < 1e-6);
+    assert_eq!(wet_report["appearance"]["agua_simple"], true);
+    assert_eq!(wet_report["ensayo"]["passed"], true);
+    assert_eq!(wet_report["ensayo"]["frames"], 144);
+
+    let (neutral_frames_count, rate) = probe_frames(&neutral_dest);
+    assert_eq!(neutral_frames_count, 144, "decoded neutral frames");
+    assert_eq!(rate, "24/1");
+    let (wet_frames_count, rate) = probe_frames(&wet_dest);
+    assert_eq!(wet_frames_count, 144, "decoded wet frames");
+    assert_eq!(rate, "24/1");
+
+    // Same clock, framing and geometry on both artifacts:
+    // grade is appearance only, so attribution, shots and
+    // key samples must be identical between manifests.
+    let read_manifest = |dest: &Path| -> Value {
+        let path = dest.with_extension("manifest.json");
+        serde_json::from_slice(&std::fs::read(&path).expect("manifest reads"))
+            .expect("manifest is JSON")
+    };
+    let neutral_manifest = read_manifest(&neutral_dest);
+    let wet_manifest = read_manifest(&wet_dest);
+    assert_eq!(
+        neutral_manifest["frame_attribution"], wet_manifest["frame_attribution"],
+        "same clock attribution on both deliveries"
+    );
+    assert_eq!(
+        neutral_manifest["shots"], wet_manifest["shots"],
+        "same shots and cameras on both deliveries"
+    );
+    assert_eq!(
+        neutral_manifest["muestras_clave"], wet_manifest["muestras_clave"],
+        "same pre-codec subject positions on both deliveries"
+    );
+
+    // Decode the delivered interval on both sides and
+    // measure the cue over decoded pixels only.
+    let neutral_rgb = decode_interval_rgb(&neutral_dest, FROM, UNTIL, W, H);
+    let wet_rgb = decode_interval_rgb(&wet_dest, FROM, UNTIL, W, H);
+    assert_eq!(neutral_rgb.len(), 48);
+    assert_eq!(wet_rgb.len(), 48);
+    let binding = DeliveredGradeBinding {
+        revision: outcome.track.input_digest().to_string(),
+        effective_pass: "appearance/wet-night (portable)".to_string(),
+        baseline_file_digest: file_digest(&neutral_dest),
+        finish_file_digest: file_digest(&wet_dest),
+    };
+    assert_ne!(
+        binding.baseline_file_digest, binding.finish_file_digest,
+        "the finished delivery is not the neutral file relabelled"
+    );
+    let baseline: Vec<_> = neutral_rgb
+        .iter()
+        .zip(FROM..UNTIL)
+        .map(|(rgb, frame)| DecodedDeliveredFrame { frame, rgb })
+        .collect();
+    let finish: Vec<_> = wet_rgb
+        .iter()
+        .zip(FROM..UNTIL)
+        .map(|(rgb, frame)| DecodedDeliveredFrame { frame, rgb })
+        .collect();
+    let policy = DeliveredGradePolicy::default();
+    let comparison = compare_delivered_grades(&baseline, &finish, W, H, &policy, &binding).unwrap();
+    assert_eq!(comparison.frame_count, 48);
+    assert_eq!(comparison.first_frame, FROM);
+    assert!(
+        comparison.cue_met,
+        "wet-night cue holds on every interval frame: luma_ratio={} mad_min={} blue_gain_min={}",
+        comparison.mean_luma_ratio, comparison.min_mean_abs_diff, comparison.min_blue_share_gain
+    );
+    assert_eq!(
+        comparison.first_divergent_frame,
+        Some(FROM),
+        "treatment already present at the interval head"
+    );
+    assert_eq!(
+        comparison.binding.finish_file_digest,
+        file_digest(&wet_dest)
+    );
+
+    // Negative controls: a relabelled neutral (zero change
+    // against itself) and an unrelated channel swap must
+    // both fail the cue even though a file exists for each.
+    let relabelled =
+        compare_delivered_grades(&baseline, &baseline, W, H, &policy, &binding).unwrap();
+    assert!(!relabelled.cue_met, "relabelled neutral must fail the cue");
+    assert_eq!(relabelled.first_divergent_frame, None);
+    assert_eq!(relabelled.mean_abs_diff, 0.0);
+    let swapped: Vec<Vec<u8>> = neutral_rgb
+        .iter()
+        .map(|frame| {
+            let mut out = frame.clone();
+            for px in out.as_chunks_mut::<3>().0 {
+                px.swap(0, 2);
+            }
+            out
+        })
+        .collect();
+    let swapped_finish: Vec<_> = swapped
+        .iter()
+        .zip(FROM..UNTIL)
+        .map(|(rgb, frame)| DecodedDeliveredFrame { frame, rgb })
+        .collect();
+    let swapped_cmp =
+        compare_delivered_grades(&baseline, &swapped_finish, W, H, &policy, &binding).unwrap();
+    assert!(
+        !swapped_cmp.cue_met,
+        "unrelated channel swap must fail the darkening cue (ratio={})",
+        swapped_cmp.mean_luma_ratio
+    );
+    // Protected subject on decoded pixels: the grade must
+    // reach the Lur anchor region without flattening it
+    // to fog (a visible treatment obscuring the subject
+    // would fail here).
+    let rehearsal = plan
+        .rehearsal(&outcome.track, FilmCameraVariant::BulletTimeOrbit)
+        .unwrap();
+    let sampler = PreparedRehearsal::new(&rehearsal);
+    let mut crop_report = String::new();
+    for f in [36_u32, 60, 83] {
+        let sampled = sampler.sample(f).expect("hold sample");
+        let projected = subject_screen_position(&sampled.resolved, &sampled.resolved_camera, "Lur")
+            .unwrap_or_else(|| panic!("Lur anchor projects at frame {f}"));
+        let idx = (f - FROM) as usize;
+        let (wet_mean, wet_sd) = crop_luma_stats(
+            &wet_rgb[idx],
+            W,
+            H,
+            projected[0].round() as i32,
+            projected[1].round() as i32,
+            24,
+        );
+        assert!(
+            wet_sd >= 3.0,
+            "protected subject crop at {f} keeps structure above fog flatness (sd={wet_sd:.2})"
+        );
+        assert!(
+            wet_mean > 8.0,
+            "protected subject crop at {f} stays above the fog floor (mean={wet_mean:.2})"
+        );
+        crop_report.push_str(&format!(" f{f}:mean={wet_mean:.1}/sd={wet_sd:.1}"));
+    }
+
+    // Continuity at target speed over the decoded wet
+    // interval: the orbiting hold keeps changing (no
+    // frozen or black stretch) without any glitch-sized
+    // jump between consecutive delivered frames.
+    let consec: Vec<f64> = wet_rgb
+        .windows(2)
+        .map(|pair| mean_abs_diff(&pair[0], &pair[1]))
+        .collect();
+    let consec_min = consec.iter().cloned().fold(f64::INFINITY, f64::min);
+    let consec_max = consec.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let consec_mean = consec.iter().sum::<f64>() / consec.len() as f64;
+    // A frozen stretch would read exactly 0 between
+    // consecutive frames; the orbiting hold stays above
+    // that by a wide margin despite the dark grade
+    // compressing absolute differences. The upper bound
+    // only rejects a glitch- or cut-sized jump.
+    assert!(
+        consec_min > 0.02 && consec_mean > 0.2 && consec_max < 30.0,
+        "wet interval continuity at 24 fps: consec mad min={consec_min:.3} mean={consec_mean:.3} max={consec_max:.3}"
+    );
+    assert!(
+        comparison
+            .frames
+            .iter()
+            .all(|f| f.finish.mean_luma > 2.0 && f.finish.dark_share < 0.99),
+        "no black delivered frame inside the wet interval"
+    );
+
+    // The treatment is present across the movie, not only
+    // inside the measured interval (spot frames 0 and 143
+    // meet the same cue against their neutral counterparts).
+    for spot in [0_u32, 143] {
+        let n1 = decode_frame_rgb(&neutral_dest, spot, W, H);
+        let w1 = decode_frame_rgb(&wet_dest, spot, W, H);
+        let one_base = vec![DecodedDeliveredFrame {
+            frame: spot,
+            rgb: &n1,
+        }];
+        let one_finish = vec![DecodedDeliveredFrame {
+            frame: spot,
+            rgb: &w1,
+        }];
+        let spot_cmp =
+            compare_delivered_grades(&one_base, &one_finish, W, H, &policy, &binding).unwrap();
+        assert!(
+            spot_cmp.cue_met,
+            "spot frame {spot} carries the wet-night cue (ratio={} mad={} gain={})",
+            spot_cmp.mean_luma_ratio, spot_cmp.mean_abs_diff, spot_cmp.mean_blue_share_gain
+        );
+    }
+
+    // Compact delivery evidence: measured cue separated
+    // from the retained choice, its tradeoff and the
+    // smallest repair. The GPU look pass stays NOT_RUN
+    // for this interval (see the fn doc); no judge here
+    // claims perceived quality from these numbers.
+    eprintln!(
+        "sai218 delivered interval=[{FROM},{UNTIL}) frames={} size={W}x{H} fps=24 codec=libx264",
+        comparison.frame_count
+    );
+    eprintln!(
+        "sai218 binding revision_track={} effective_pass={} baseline_blake3={} finish_blake3={}",
+        &binding.revision[..16],
+        binding.effective_pass,
+        &binding.baseline_file_digest[..16],
+        &binding.finish_file_digest[..16]
+    );
+    eprintln!(
+        "sai218 cue mean_luma neutral={:.2} wet={:.2} ratio={:.4} (max {:.2}) mad_mean={:.2} mad_min={:.2} (min {:.1}) blue_gain_mean={:.4} blue_gain_min={:.4} (min {:.2}) first_divergent_frame={:?} cue_met={}",
+        comparison.mean_luma_baseline,
+        comparison.mean_luma_finish,
+        comparison.mean_luma_ratio,
+        policy.max_luma_ratio,
+        comparison.mean_abs_diff,
+        comparison.min_mean_abs_diff,
+        policy.min_mean_abs_diff,
+        comparison.mean_blue_share_gain,
+        comparison.min_blue_share_gain,
+        policy.min_blue_share_gain,
+        comparison.first_divergent_frame,
+        comparison.cue_met
+    );
+    eprintln!(
+        "sai218 negatives relabelled_neutral cue_met=false mad=0.00 first_divergent=None channel_swap cue_met=false ratio={:.4}",
+        swapped_cmp.mean_luma_ratio
+    );
+    eprintln!(
+        "sai218 continuity wet consec_mad min={consec_min:.3} mean={consec_mean:.3} max={consec_max:.3} protected_subject_crop wet{crop_report}"
+    );
+    eprintln!(
+        "sai218 choice=retained(wet-night portable grade reaches delivered pixels) tradeoff=night grade darkens subject region, kept legible per crop check smallest_repair=record effective appearance in the rehearsal manifest (today only the stdout report carries it) gpu_look_pass=NOT_RUN(no companion mode consumes this rehearsal at this revision)"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

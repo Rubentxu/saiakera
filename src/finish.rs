@@ -55,6 +55,19 @@
 //!   composite coverage is unavailable, the affected
 //!   interval is returned as unmeasured and the original
 //!   observation is retained unchanged.
+//!
+//! Delivered-interval grade attribution (SAI-218) binds the
+//! descriptor promise to decoded pixels: a selected look
+//! (its effective pass in the delivery report) is only
+//! credited with reaching the delivered movie when the
+//! decoded frames of the declared interval meet the cue
+//! measured against the neutral baseline at the same clock,
+//! framing and surface. A relabelled neutral file fails the
+//! cue by construction (zero change against itself), and
+//! every comparison carries the file digests, revision,
+//! effective pass, frame range and method of the
+//! measurement. Visibility attribution above stays
+//! pre-codec geometry; this layer never re-judges it.
 use crate::geometry::{Budget, Mesh, MeshData, ShapeDescriptor};
 use crate::modules::meshview::{
     MeshViewEvidence, MeshViewLimits, MeshViewSubject, render_mesh_view,
@@ -1342,6 +1355,395 @@ pub fn director_summary(comparison: &FinishComparison) -> FinishDirectorSummary 
     }
 }
 
+/// Schema identifier of a delivered-interval grade
+/// comparison summary.
+pub const DELIVERED_SCHEMA: &str = "saiakera.finish-delivered.v1";
+/// Stable code: a decoded frame buffer does not match its
+/// declared surface.
+pub const INVALID_DELIVERED_FRAME: &str = "invalid_delivered_frame";
+/// Stable code: a delivered-grade policy value is outside
+/// its admitted domain.
+pub const INVALID_DELIVERED_POLICY: &str = "invalid_delivered_policy";
+/// Method every delivered measurement here names: aggregates
+/// over decoded rgb24 pixels, never pre-codec buffers.
+pub const DELIVERED_METHOD: &str =
+    "decoded rgb24 aggregates (channel means, mean luma, blue share) and mean abs diff per channel";
+
+/// One decoded delivered frame with its delivered frame
+/// number, as the consumer measured it from the movie file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodedDeliveredFrame<'a> {
+    /// Delivered (output) frame number this buffer decodes.
+    pub frame: u32,
+    /// Packed rgb24 pixels, row-major, `width * height * 3`.
+    pub rgb: &'a [u8],
+}
+
+/// Aggregates measured over one decoded delivered frame.
+/// Luma uses the Rec. 709 weights the preview reports with;
+/// `blue_share` is the blue channel mean over the channel
+/// sum (0 when the frame sums to black); `dark_share` is
+/// the share of pixels with luma below 16.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DeliveredFrameStats {
+    /// Delivered frame number measured.
+    pub frame: u32,
+    /// Mean red channel, 0..=255.
+    pub mean_r: f64,
+    /// Mean green channel, 0..=255.
+    pub mean_g: f64,
+    /// Mean blue channel, 0..=255.
+    pub mean_b: f64,
+    /// Mean luma (0.2126 R + 0.7152 G + 0.0722 B), 0..=255.
+    pub mean_luma: f64,
+    /// Blue share of the channel means, 0..=1.
+    pub blue_share: f64,
+    /// Share of pixels with luma below 16, 0..=1.
+    pub dark_share: f64,
+}
+
+/// Measures one decoded delivered frame. Dimensions follow
+/// the same admission as every finish measurement (zero or
+/// beyond [`MAX_DIMENSION`] rejects with
+/// [`INVALID_RESOLUTION`]); a buffer that does not carry
+/// exactly `width * height * 3` bytes rejects with
+/// [`INVALID_DELIVERED_FRAME`] instead of being measured
+/// partially.
+pub fn measure_delivered_frame(
+    frame: u32,
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<DeliveredFrameStats, FinishError> {
+    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+        return Err(FinishError::at(
+            INVALID_RESOLUTION,
+            format!(
+                "the delivered surface {width}x{height} is not admitted (1..={MAX_DIMENSION} per axis)"
+            ),
+            "resolution",
+        ));
+    }
+    let expected = u64::from(width) * u64::from(height) * 3;
+    if rgb.len() as u64 != expected {
+        return Err(FinishError::at(
+            INVALID_DELIVERED_FRAME,
+            format!(
+                "decoded frame {frame} carries {} rgb24 bytes for a {width}x{height} surface ({expected})",
+                rgb.len()
+            ),
+            "frame",
+        ));
+    }
+    let pixels = u64::from(width) * u64::from(height);
+    let (mut sum_r, mut sum_g, mut sum_b, mut dark) = (0u64, 0u64, 0u64, 0u64);
+    for px in rgb.as_chunks::<3>().0 {
+        sum_r += u64::from(px[0]);
+        sum_g += u64::from(px[1]);
+        sum_b += u64::from(px[2]);
+        let luma =
+            0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2]);
+        if luma < 16.0 {
+            dark += 1;
+        }
+    }
+    let n = pixels as f64;
+    let (mean_r, mean_g, mean_b) = (sum_r as f64 / n, sum_g as f64 / n, sum_b as f64 / n);
+    let channel_sum = mean_r + mean_g + mean_b;
+    Ok(DeliveredFrameStats {
+        frame,
+        mean_r,
+        mean_g,
+        mean_b,
+        mean_luma: 0.2126 * mean_r + 0.7152 * mean_g + 0.0722 * mean_b,
+        blue_share: if channel_sum > 0.0 {
+            mean_b / channel_sum
+        } else {
+            0.0
+        },
+        dark_share: dark as f64 / n,
+    })
+}
+
+/// Cue policy for a delivered grade: the finish side must
+/// darken against its baseline counterpart
+/// (`max_luma_ratio`), must actually change pixels
+/// (`min_mean_abs_diff`, per channel byte of rgb24), and
+/// must shift the blue share toward blue
+/// (`min_blue_share_gain`). Defaults carry the wet-night
+/// direction of `crate::render::grade` at the delivered
+/// 576x324 surface; a caller measuring another look
+/// declares its own thresholds before producing the
+/// candidate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeliveredGradePolicy {
+    /// Finish mean luma divided by baseline mean luma must
+    /// stay at or below this ratio on every frame.
+    pub max_luma_ratio: f64,
+    /// Mean absolute per-channel difference against the
+    /// baseline frame must reach at least this on every
+    /// frame.
+    pub min_mean_abs_diff: f64,
+    /// Finish blue share minus baseline blue share must
+    /// reach at least this on every frame.
+    pub min_blue_share_gain: f64,
+}
+impl Default for DeliveredGradePolicy {
+    fn default() -> Self {
+        Self {
+            max_luma_ratio: 0.60,
+            min_mean_abs_diff: 12.0,
+            min_blue_share_gain: 0.02,
+        }
+    }
+}
+impl DeliveredGradePolicy {
+    fn validate(&self) -> Result<(), FinishError> {
+        let admitted = self.max_luma_ratio.is_finite()
+            && self.max_luma_ratio > 0.0
+            && self.max_luma_ratio <= 1.0
+            && self.min_mean_abs_diff.is_finite()
+            && self.min_mean_abs_diff >= 0.0
+            && self.min_blue_share_gain.is_finite();
+        if !admitted {
+            return Err(FinishError::at(
+                INVALID_DELIVERED_POLICY,
+                format!(
+                    "the delivered-grade policy (luma ratio {}, mean abs diff {}, blue gain {}) is outside its domain (ratio in 0..=1, diff >= 0, finite gain)",
+                    self.max_luma_ratio, self.min_mean_abs_diff, self.min_blue_share_gain
+                ),
+                "policy",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Attribution binding every delivered observation to the
+/// exact files, revision and effective pass measured: the
+/// digests are the delivered movie files' hashes as the
+/// consumer computed them, `revision` names the resolved
+/// clock/scene identity, and `effective_pass` names the
+/// finish pass the delivery report claims reached the
+/// pixels (for example the portable `wet-night` look). An
+/// empty field rejects with [`INCOMPLETE_ATTRIBUTION`]
+/// instead of producing an unbound comparison.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DeliveredGradeBinding {
+    /// Revision both delivered files were measured against.
+    pub revision: String,
+    /// Effective finish pass the report claims, e.g.
+    /// `appearance/wet-night (portable)`.
+    pub effective_pass: String,
+    /// Digest of the baseline (neutral) delivered file.
+    pub baseline_file_digest: String,
+    /// Digest of the finish delivered file.
+    pub finish_file_digest: String,
+}
+impl DeliveredGradeBinding {
+    /// Validates that every attribution field is named.
+    pub fn validate(&self) -> Result<(), FinishError> {
+        for (field, value) in [
+            ("revision", &self.revision),
+            ("effective_pass", &self.effective_pass),
+            ("baseline_file_digest", &self.baseline_file_digest),
+            ("finish_file_digest", &self.finish_file_digest),
+        ] {
+            if value.is_empty() {
+                return Err(FinishError::at(
+                    INCOMPLETE_ATTRIBUTION,
+                    format!("the delivered binding names no {field}"),
+                    field,
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One frame of a delivered comparison: both sides'
+/// measured aggregates, their mean abs diff, the luma
+/// ratio and blue-share gain, and whether every cue
+/// threshold held on this frame.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DeliveredFrameComparison {
+    /// Delivered frame number compared on both sides.
+    pub frame: u32,
+    /// Baseline aggregates for this frame.
+    pub baseline: DeliveredFrameStats,
+    /// Finish aggregates for this frame.
+    pub finish: DeliveredFrameStats,
+    /// Mean absolute per-channel difference, finish vs
+    /// baseline.
+    pub mean_abs_diff: f64,
+    /// Finish mean luma over baseline mean luma;
+    /// infinite when the baseline frame is black.
+    pub luma_ratio: f64,
+    /// Finish blue share minus baseline blue share.
+    pub blue_share_gain: f64,
+    /// Whether every cue threshold held on this frame.
+    pub cue_met: bool,
+}
+
+/// Delivered-interval grade comparison: per-frame rows,
+/// interval aggregates, the first divergent frame (the
+/// first measured frame whose finish side meets every cue
+/// threshold against its baseline counterpart), and the
+/// full attribution binding. `cue_met` requires every
+/// measured frame to meet the cue; a single frame outside
+/// the treatment breaks it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DeliveredGradeComparison {
+    /// Schema identifier of this summary.
+    pub schema: &'static str,
+    /// File/revision/pass attribution of the measurement.
+    pub binding: DeliveredGradeBinding,
+    /// Measurement method, always [`DELIVERED_METHOD`].
+    pub method: &'static str,
+    /// Delivered surface width in pixels.
+    pub width: u32,
+    /// Delivered surface height in pixels.
+    pub height: u32,
+    /// First delivered frame measured (inclusive).
+    pub first_frame: u32,
+    /// Delivered frames measured on each side.
+    pub frame_count: usize,
+    /// Every compared frame, in delivered order.
+    pub frames: Vec<DeliveredFrameComparison>,
+    /// First frame meeting every cue threshold, when any.
+    pub first_divergent_frame: Option<u32>,
+    /// Mean of baseline mean luma over the interval.
+    pub mean_luma_baseline: f64,
+    /// Mean of finish mean luma over the interval.
+    pub mean_luma_finish: f64,
+    /// Interval luma ratio (finish mean over baseline
+    /// mean); infinite when the baseline mean is zero.
+    pub mean_luma_ratio: f64,
+    /// Mean per-frame mean abs diff over the interval.
+    pub mean_abs_diff: f64,
+    /// Smallest per-frame mean abs diff in the interval.
+    pub min_mean_abs_diff: f64,
+    /// Mean blue-share gain over the interval.
+    pub mean_blue_share_gain: f64,
+    /// Smallest blue-share gain in the interval.
+    pub min_blue_share_gain: f64,
+    /// Whether every measured frame met every cue
+    /// threshold.
+    pub cue_met: bool,
+}
+
+/// Compares a decoded baseline interval with the decoded
+/// finish interval over the same delivered frames. Both
+/// sides must carry the same frame numbers in the same
+/// order at the declared surface; any mismatch rejects
+/// with its stable code instead of producing a comparison.
+/// A relabelled baseline (finish side byte-identical to
+/// the baseline) yields zero diffs and never meets the
+/// cue under a positive policy.
+pub fn compare_delivered_grades(
+    baseline: &[DecodedDeliveredFrame],
+    finish: &[DecodedDeliveredFrame],
+    width: u32,
+    height: u32,
+    policy: &DeliveredGradePolicy,
+    binding: &DeliveredGradeBinding,
+) -> Result<DeliveredGradeComparison, FinishError> {
+    binding.validate()?;
+    policy.validate()?;
+    if baseline.is_empty() || finish.is_empty() {
+        return Err(FinishError::plain(
+            INCOMPLETE_COVERAGE,
+            "a delivered-grade comparison needs at least one decoded frame on each side",
+        ));
+    }
+    if baseline.len() != finish.len() {
+        return Err(FinishError::at(
+            INCOMPLETE_COVERAGE,
+            format!(
+                "the baseline decodes {} frames and the finish {}: coverage must match frame by frame",
+                baseline.len(),
+                finish.len()
+            ),
+            "samples",
+        ));
+    }
+    let mut frames = Vec::with_capacity(baseline.len());
+    for (index, (base, fin)) in baseline.iter().zip(finish).enumerate() {
+        if base.frame != fin.frame {
+            return Err(FinishError::at(
+                IDENTITY_MISMATCH,
+                format!(
+                    "series index {index} compares delivered frame {} with {}",
+                    base.frame, fin.frame
+                ),
+                "frame",
+            ));
+        }
+        let base_stats = measure_delivered_frame(base.frame, base.rgb, width, height)?;
+        let fin_stats = measure_delivered_frame(fin.frame, fin.rgb, width, height)?;
+        let diff_total: u64 = fin
+            .rgb
+            .iter()
+            .zip(base.rgb)
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        let mean_abs_diff = diff_total as f64 / fin.rgb.len() as f64;
+        let luma_ratio = if base_stats.mean_luma > 0.0 {
+            fin_stats.mean_luma / base_stats.mean_luma
+        } else {
+            f64::INFINITY
+        };
+        let blue_share_gain = fin_stats.blue_share - base_stats.blue_share;
+        let cue_met = mean_abs_diff >= policy.min_mean_abs_diff
+            && luma_ratio <= policy.max_luma_ratio
+            && blue_share_gain >= policy.min_blue_share_gain;
+        frames.push(DeliveredFrameComparison {
+            frame: base.frame,
+            baseline: base_stats,
+            finish: fin_stats,
+            mean_abs_diff,
+            luma_ratio,
+            blue_share_gain,
+            cue_met,
+        });
+    }
+    let count = frames.len() as f64;
+    let mean_of = |get: &dyn Fn(&DeliveredFrameComparison) -> f64| {
+        frames.iter().map(get).sum::<f64>() / count
+    };
+    let mean_luma_baseline = mean_of(&|f| f.baseline.mean_luma);
+    let mean_luma_finish = mean_of(&|f| f.finish.mean_luma);
+    Ok(DeliveredGradeComparison {
+        schema: DELIVERED_SCHEMA,
+        binding: binding.clone(),
+        method: DELIVERED_METHOD,
+        width,
+        height,
+        first_frame: frames[0].frame,
+        frame_count: frames.len(),
+        first_divergent_frame: frames.iter().find(|f| f.cue_met).map(|f| f.frame),
+        mean_luma_ratio: if mean_luma_baseline > 0.0 {
+            mean_luma_finish / mean_luma_baseline
+        } else {
+            f64::INFINITY
+        },
+        mean_luma_baseline,
+        mean_luma_finish,
+        mean_abs_diff: mean_of(&|f| f.mean_abs_diff),
+        min_mean_abs_diff: frames
+            .iter()
+            .map(|f| f.mean_abs_diff)
+            .fold(f64::INFINITY, f64::min),
+        mean_blue_share_gain: mean_of(&|f| f.blue_share_gain),
+        min_blue_share_gain: frames
+            .iter()
+            .map(|f| f.blue_share_gain)
+            .fold(f64::INFINITY, f64::min),
+        cue_met: frames.iter().all(|f| f.cue_met),
+        frames,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1583,6 +1985,123 @@ mod tests {
                 .unwrap_err()
                 .code,
             INVALID_RESOLUTION
+        );
+    }
+
+    fn solid_rgb(pixel: [u8; 3], pixels: usize) -> Vec<u8> {
+        pixel.repeat(pixels)
+    }
+
+    fn delivered_binding() -> DeliveredGradeBinding {
+        DeliveredGradeBinding {
+            revision: "rev-1".to_string(),
+            effective_pass: "appearance/wet-night (portable)".to_string(),
+            baseline_file_digest: "base-digest".to_string(),
+            finish_file_digest: "finish-digest".to_string(),
+        }
+    }
+
+    #[test]
+    fn delivered_stats_measure_exact_aggregates() {
+        let rgb = solid_rgb([200, 180, 160], 8);
+        let stats = measure_delivered_frame(36, &rgb, 4, 2).unwrap();
+        assert_eq!(stats.frame, 36);
+        assert!((stats.mean_r - 200.0).abs() < 1e-9);
+        assert!(
+            (stats.mean_luma - 182.808).abs() < 1e-9,
+            "{}",
+            stats.mean_luma
+        );
+        assert!((stats.blue_share - 160.0 / 540.0).abs() < 1e-12);
+        assert_eq!(stats.dark_share, 0.0);
+        let black = measure_delivered_frame(37, &solid_rgb([0, 0, 0], 8), 4, 2).unwrap();
+        assert_eq!(black.blue_share, 0.0);
+        assert_eq!(black.dark_share, 1.0);
+        assert_eq!(
+            measure_delivered_frame(38, &rgb[..rgb.len() - 3], 4, 2)
+                .unwrap_err()
+                .code,
+            INVALID_DELIVERED_FRAME
+        );
+        assert_eq!(
+            measure_delivered_frame(38, &rgb, 0, 2).unwrap_err().code,
+            INVALID_RESOLUTION
+        );
+    }
+
+    #[test]
+    fn delivered_cue_is_met_by_a_darker_bluer_finish_and_failed_by_a_relabelled_neutral() {
+        let baseline_rgb = solid_rgb([200, 180, 160], 8);
+        let finish_rgb = solid_rgb([24, 34, 64], 8);
+        let baseline = vec![DecodedDeliveredFrame {
+            frame: 36,
+            rgb: &baseline_rgb,
+        }];
+        let policy = DeliveredGradePolicy::default();
+        let binding = delivered_binding();
+        let finish = vec![DecodedDeliveredFrame {
+            frame: 36,
+            rgb: &finish_rgb,
+        }];
+        let comparison =
+            compare_delivered_grades(&baseline, &finish, 4, 2, &policy, &binding).unwrap();
+        assert!(comparison.cue_met);
+        assert_eq!(comparison.first_divergent_frame, Some(36));
+        assert_eq!(comparison.binding.finish_file_digest, "finish-digest");
+        assert!(comparison.mean_luma_ratio <= policy.max_luma_ratio);
+        assert!(comparison.min_mean_abs_diff >= policy.min_mean_abs_diff);
+        assert!(comparison.min_blue_share_gain >= policy.min_blue_share_gain);
+        // The relabelled neutral: the finish side is the
+        // baseline itself, so no cue threshold can hold.
+        let relabelled =
+            compare_delivered_grades(&baseline, &baseline, 4, 2, &policy, &binding).unwrap();
+        assert!(!relabelled.cue_met);
+        assert_eq!(relabelled.first_divergent_frame, None);
+        assert_eq!(relabelled.mean_abs_diff, 0.0);
+    }
+
+    #[test]
+    fn delivered_comparison_rejects_mismatched_coverage_frames_binding_and_policy() {
+        let rgb = solid_rgb([200, 180, 160], 8);
+        let good = vec![DecodedDeliveredFrame {
+            frame: 36,
+            rgb: &rgb,
+        }];
+        let wrong_frame = vec![DecodedDeliveredFrame {
+            frame: 37,
+            rgb: &rgb,
+        }];
+        let policy = DeliveredGradePolicy::default();
+        let binding = delivered_binding();
+        assert_eq!(
+            compare_delivered_grades(&good, &wrong_frame, 4, 2, &policy, &binding)
+                .unwrap_err()
+                .code,
+            IDENTITY_MISMATCH
+        );
+        assert_eq!(
+            compare_delivered_grades(&[], &[], 4, 2, &policy, &binding)
+                .unwrap_err()
+                .code,
+            INCOMPLETE_COVERAGE
+        );
+        let mut short_binding = delivered_binding();
+        short_binding.revision.clear();
+        assert_eq!(
+            compare_delivered_grades(&good, &good, 4, 2, &policy, &short_binding)
+                .unwrap_err()
+                .code,
+            INCOMPLETE_ATTRIBUTION
+        );
+        let bad_policy = DeliveredGradePolicy {
+            max_luma_ratio: 0.0,
+            ..DeliveredGradePolicy::default()
+        };
+        assert_eq!(
+            compare_delivered_grades(&good, &good, 4, 2, &bad_policy, &binding)
+                .unwrap_err()
+                .code,
+            INVALID_DELIVERED_POLICY
         );
     }
 }

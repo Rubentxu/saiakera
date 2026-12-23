@@ -901,6 +901,95 @@ removed adapter (forced absence) exits 2 with a precise
 The Bevy companion remains declared, never bundled: the
 clean archive's single binary is unchanged by this task.
 
+## Delivered finish proof, SAI-218 (local, unpublished)
+
+SAI-176 certified the selected `wet-night` identity in
+the Lur descriptor while the rehearsal encode it ran
+passed no appearance pass, so its pixels stayed neutral:
+the descriptor promised a finish the delivered frames
+did not contain. SAI-218 closes that gap with a
+delivered-pixel measurement, without rebuilding palette
+authoring or focus and without invalidating the neutral
+rehearsal (the SAI-176 suite is unchanged and green).
+The regression is
+`sai218_delivered_wet_night_reaches_decoded_frames` in
+`tests/sai176_native_composition.rs`, over the typed
+`compare_delivered_grades` measurement in `src/finish.rs`;
+run the release profile so the encode stages stay
+bounded:
+
+```bash
+cargo test --release --locked --test sai176_native_composition sai218_delivered_wet_night_reaches_decoded_frames
+```
+
+Method (declared before the candidate was produced): the
+same evade film root, BulletTimeOrbit camera, 144-frame
+clock, 576x324 surface and libx264 profile encode twice —
+neutral (no appearance pass, the preserved rehearsal)
+and finished (`--look wet-night`, the portable form:
+fog 0.55, simplified water, report `vista=wet-night`).
+Both movies decode independently (144 frames at 24/1 by
+ffprobe); the interval `[36, 84)` — 48 frames under the
+moving hold camera — decodes through ffmpeg and is
+measured on pixels only. Geometry, camera, timing and
+codec are held constant (both manifests carry identical
+`frame_attribution` and `shots`; both reports pass
+continuity), so only the appearance pass differs. Every
+observation binds to both files' blake3 digests
+(baseline `351c27a9…ddace5`, finish `d8ff1951…dce1b89`;
+159,394 vs 119,215 bytes), the resolved track digest
+(revision, prefix `7d26037531a81f00`), the effective
+pass `appearance/wet-night (portable)` and the decoded
+-rgb24 aggregate method.
+
+Measured cue on the delivered interval (release run at
+base `b938fd1`, worktree `feat/sai-218`): mean luma
+82.51 neutral → 19.82 wet-night (ratio 0.2402, threshold
+≤ 0.60), mean abs diff mean 59.30 / min 56.15 (≥ 12),
+blue-share gain mean +0.1791 / min +0.1743 (≥ 0.02);
+every interval frame meets every threshold and the
+first divergent frame is 36, the interval head. Spot
+frames 0 and 143 meet the same cue (ratios 0.2311 and
+0.2510). Negative controls fail as required: the
+neutral file compared against itself reads MAD 0.00
+with no divergent frame, and an unrelated R/B channel
+swap reads ratio 1.0218 and fails the darkening cue.
+Protected subject: consecutive wet-frame MAD stays in
+[0.066, 1.178] (no freeze, no glitch jump) and the
+49x49 crop at the projected Lur anchor keeps structure
+above fog flatness (wet mean/sd 20.0/9.6 at 36, 15.2/4.6
+at 60, 13.9/4.5 at 83; thresholds mean > 8, sd ≥ 3) —
+the grade reaches the subject without flattening it.
+The evade document declares no key samples, so manifest
+sample equality is vacuous; subject-position evidence
+is the attribution equality plus this projection crop.
+Retained choice: the portable wet-night grade as the
+delivered finish. Tradeoff: the night grade darkens
+the subject region (crop sd falls from 27.5/22.6/22.4
+neutral to 9.6/4.6/4.5 wet) while staying legible by
+the crop check. Smallest repair, not taken here: record
+the effective appearance in the rehearsal manifest
+(today only the stdout report carries it). A measured
+cue is not a perceived-quality judgement; look approval
+remains human review.
+
+GPU stretch: **NOT_RUN**, precisely. An RTX 4060 Ti is
+present on the measuring host, but absence of device is
+not the blocker: no Bevy companion mode at this
+revision consumes the evade rehearsal document or its
+clock — spike `look` renders its own generic scene
+under a catalog A/B, `resolved` its own fixture, and
+`encode` its own 256-instance gallery session — so no
+GPU grade of this delivered interval exists to measure
+without new authoring (out of scope here). The portable
+pass above is the genuine positive control that closes
+the demonstration; the GPU pass stays NOT_RUN and is
+never upgraded. `gpu-render-parity` (SAI-105) is
+unchanged: it certifies resolved-transform parity, not
+grade delivery. With ffmpeg/ffprobe absent the test
+prints NOT_RUN and skips encode/decode (the
+pre-encoding checks in the sibling tests still run).
+
 ## Platform state (never claim without proof)
 
 | Target | State | Evidence |
