@@ -127,8 +127,10 @@ pub const MISSING_GRANT: &str = "missing_grant";
 pub const STALE_REVISION_CODEMODE: &str = "stale_revision";
 /// Stable code: a candidate height/yaw is not advertised.
 pub const UNSUPPORTED_CANDIDATE: &str = "unsupported_candidate";
-/// Stable code: reserve-height candidates were requested without
-/// a complete `no_match` first batch (or twice, or mixed).
+/// Stable code: reserve candidates were requested without
+/// a complete first batch — for compare heights a complete
+/// `no_match` profile, for overlay positions a complete-miss
+/// primary set (SAI-200) — or twice, or mixed into the batch.
 pub const SECOND_BATCH_NOT_ALLOWED: &str = "second_batch_not_allowed";
 /// Stable code: a proposal tried to tighten or invent authority
 /// (evidence reference that does not resolve, unknown chosen id).
@@ -206,10 +208,21 @@ pub struct OverlayPosition {
 /// predeclared label positions a strategy may try. The base
 /// ids stay host-resident (shared through an `Arc`, cloned
 /// cheaply with the grant); the guest receives only compact
-/// per-position counts. Positions are tried in declaration
-/// order; the third is the reserve, reachable only after a
-/// complete miss over the earlier positions (the broker
-/// enforces the same reserve discipline as compare heights).
+/// per-position counts.
+///
+/// The candidate set is declared once, here (SAI-200): the
+/// first two declared positions are the primaries and the
+/// third is the reserve. The reserve may be requested only
+/// after every primary has been measured and all of them
+/// crossed — a complete miss over the whole primary set,
+/// mirroring the compare-height reserve gate, never on
+/// partial information (a lone miss, a duplicate retry, or
+/// an incomplete measurement cannot unlock it). Batch and
+/// primary-set outcomes use one precedence, independent of
+/// request order: any `clear` wins (one valid clear ends
+/// the search), else any `incomplete`, else `miss`. Results
+/// are reported in declaration order, so permuting a request
+/// changes neither the outcome nor the charge.
 #[derive(Clone)]
 pub struct OverlayProfile {
     /// Opaque board panel reference (e.g. an event id), never
@@ -227,8 +240,80 @@ pub struct OverlayProfile {
     /// Host-held base control ids, row-major `width * height`.
     pub base_ids: Arc<[u32]>,
     /// Predeclared positions (at most three are meaningful:
-    /// two first-batch positions plus one reserve).
+    /// two primaries plus one reserve; positions declared
+    /// beyond the third are not admitted by the broker).
     pub positions: Vec<OverlayPosition>,
+}
+
+impl OverlayProfile {
+    /// The primary set: the first two declared positions
+    /// (every declared position when fewer than three exist).
+    /// The reserve unlocks only when this set is complete.
+    pub fn primary_positions(&self) -> &[OverlayPosition] {
+        let n = self.positions.len().min(2);
+        &self.positions[..n]
+    }
+
+    /// The reserve: the third declared position, when the
+    /// profile declares one.
+    pub fn reserve_position(&self) -> Option<&OverlayPosition> {
+        self.positions.get(2)
+    }
+}
+
+/// Order-independent batch precedence for overlay statuses
+/// (SAI-200): any `clear` wins, else any `incomplete`, else
+/// `miss`. Per-position `crosses` counts toward `miss`.
+fn overlay_batch_status<'a>(statuses: impl Iterator<Item = &'a str>) -> &'static str {
+    let (mut clear, mut incomplete) = (false, false);
+    for status in statuses {
+        match status {
+            "clear" => clear = true,
+            "incomplete" => incomplete = true,
+            _ => {}
+        }
+    }
+    if clear {
+        "clear"
+    } else if incomplete {
+        "incomplete"
+    } else {
+        "miss"
+    }
+}
+
+/// Merged primary-set outcome (SAI-200): `Some` only when
+/// every declared primary has been measured this revision;
+/// `None` while coverage is partial.
+fn overlay_primary_merged(
+    profile: &OverlayProfile,
+    primary_statuses: &BTreeMap<String, String>,
+) -> Option<&'static str> {
+    let primaries = profile.primary_positions();
+    if primaries.is_empty()
+        || !primaries
+            .iter()
+            .all(|p| primary_statuses.contains_key(p.id))
+    {
+        return None;
+    }
+    Some(overlay_batch_status(
+        primary_statuses.values().map(|s| s.as_str()),
+    ))
+}
+
+/// Whether a label rectangle lies fully inside the frame.
+fn overlay_rect_inside(profile: &OverlayProfile, rect: CaptionRect) -> bool {
+    rect.width > 0
+        && rect.height > 0
+        && rect
+            .x
+            .checked_add(rect.width)
+            .is_some_and(|end| end <= profile.width)
+        && rect
+            .y
+            .checked_add(rect.height)
+            .is_some_and(|end| end <= profile.height)
 }
 
 /// One host-measured overlay fact: how many protected-subject
@@ -260,6 +345,40 @@ pub struct OverlayFact {
     pub reference: String,
 }
 
+/// Full-mask preparation for one bound overlay subject
+/// (SAI-200): the whole-frame subject count and base
+/// completeness, computed once per subject and revision
+/// instead of rescanning the base frame per position. The
+/// broker caches one preparation and counts it separately
+/// from sampled rectangle pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreparedOverlayMask {
+    /// Protected-subject pixels in the whole base frame.
+    pub subject_px: u32,
+    /// Whether the base frame can certify measurements:
+    /// its length matches the declared frame and it holds
+    /// at least one subject pixel.
+    pub mask_complete: bool,
+}
+
+/// Prepares the full-mask facts of `profile`: one scan over
+/// the host-held base ids.
+pub fn prepare_overlay_mask(profile: &OverlayProfile) -> PreparedOverlayMask {
+    let subject_px = profile
+        .base_ids
+        .iter()
+        .filter(|&&id| id == profile.subject_render_id)
+        .count();
+    let subject_px = u32::try_from(subject_px).unwrap_or(u32::MAX);
+    let mask_complete = profile.base_ids.len()
+        == (u64::from(profile.width) * u64::from(profile.height)) as usize
+        && subject_px > 0;
+    PreparedOverlayMask {
+        subject_px,
+        mask_complete,
+    }
+}
+
 /// Measures one predeclared label position over the profile's
 /// base frame: counts protected-subject pixels inside the
 /// rectangle. Pure host arithmetic over already-drawn ids —
@@ -270,27 +389,20 @@ pub fn measure_overlay_position(
     profile: &OverlayProfile,
     position: &OverlayPosition,
 ) -> OverlayFact {
+    let prepared = prepare_overlay_mask(profile);
+    measure_overlay_position_prepared(profile, position, &prepared)
+}
+
+/// [`measure_overlay_position`] over an already-prepared mask:
+/// the sampled-rectangle work only, with no full-frame rescan.
+pub fn measure_overlay_position_prepared(
+    profile: &OverlayProfile,
+    position: &OverlayPosition,
+    prepared: &PreparedOverlayMask,
+) -> OverlayFact {
     let rect = position.rect;
-    let subject_px = profile
-        .base_ids
-        .iter()
-        .filter(|&&id| id == profile.subject_render_id)
-        .count();
-    let subject_px = u32::try_from(subject_px).unwrap_or(u32::MAX);
-    let inside = rect.width > 0
-        && rect.height > 0
-        && rect
-            .x
-            .checked_add(rect.width)
-            .is_some_and(|end| end <= profile.width)
-        && rect
-            .y
-            .checked_add(rect.height)
-            .is_some_and(|end| end <= profile.height);
-    let complete = inside
-        && profile.base_ids.len()
-            == (u64::from(profile.width) * u64::from(profile.height)) as usize
-        && subject_px > 0;
+    let subject_px = prepared.subject_px;
+    let complete = overlay_rect_inside(profile, rect) && prepared.mask_complete;
     let covered_subject_px = if complete {
         let stride = profile.width as usize;
         let mut covered = 0u32;
@@ -547,13 +659,27 @@ pub struct BrokerSnapshot {
     pub evidence_refs: Vec<String>,
     /// Overlay evidence references minted this session (SAI-180).
     pub overlay_refs: Vec<String>,
-    /// Status of the completed first overlay batch (`miss`,
-    /// `clear` or `incomplete`), when one completed.
+    /// Status of the completed primary set (`miss`, `clear`
+    /// or `incomplete`), when every primary has been
+    /// measured this revision; `None` while coverage is
+    /// partial (SAI-200).
     pub overlay_first_batch_status: Option<String>,
     /// Whether the reserve (third) overlay position dispatched.
     pub overlay_reserve_dispatched: bool,
-    /// Overlay positions evaluated across the session.
+    /// Overlay positions evaluated across the session:
+    /// sampled-rectangle executions, one per measured
+    /// position per dispatch (retries included).
     pub overlay_positions_evaluated: u64,
+    /// Primaries measured this revision, of the declared
+    /// primary set (SAI-200 coverage).
+    pub overlay_primaries_measured: u64,
+    /// Full-mask preparations executed by the broker: one
+    /// per bound subject and revision, counted separately
+    /// from sampled pixels (SAI-200).
+    pub overlay_mask_preparations: u64,
+    /// Rectangle pixels actually sampled by broker
+    /// measurements (complete rectangles only, SAI-200).
+    pub overlay_sampled_px: u64,
     /// Validated guest proposals accepted by `submit`.
     pub proposals: Vec<GuestProposal>,
     /// Image payloads returned to the guest (always zero).
@@ -565,6 +691,19 @@ pub struct BrokerSnapshot {
 struct StoredReport {
     height_milli: i32,
     report: CompareReport,
+}
+
+/// Cached full-mask preparation binding (SAI-200): one per
+/// bound subject and revision.
+struct CachedOverlayMask {
+    revision: String,
+    panel_ref: String,
+    sample: u32,
+    subject_render_id: u32,
+    width: u32,
+    height: u32,
+    base_len: usize,
+    prepared: PreparedOverlayMask,
 }
 
 struct CoreState {
@@ -580,6 +719,10 @@ struct CoreState {
     overlay_first_batch_status: Option<String>,
     overlay_reserve_dispatched: bool,
     overlay_positions_evaluated: u64,
+    overlay_primary_statuses: BTreeMap<String, String>,
+    overlay_mask_cache: Option<CachedOverlayMask>,
+    overlay_mask_preparations: u64,
+    overlay_sampled_px: u64,
     calls_by_fn: BTreeMap<String, u64>,
     rejections_by_code: BTreeMap<String, u64>,
     proposals: Vec<GuestProposal>,
@@ -646,6 +789,10 @@ impl BrokerCore {
                 overlay_first_batch_status: None,
                 overlay_reserve_dispatched: false,
                 overlay_positions_evaluated: 0,
+                overlay_primary_statuses: BTreeMap::new(),
+                overlay_mask_cache: None,
+                overlay_mask_preparations: 0,
+                overlay_sampled_px: 0,
                 calls_by_fn: BTreeMap::new(),
                 rejections_by_code: BTreeMap::new(),
                 proposals: Vec::new(),
@@ -688,6 +835,11 @@ impl BrokerCore {
         state.overlay_stale_refs.extend(expired);
         state.overlay_first_batch_status = None;
         state.overlay_reserve_dispatched = false;
+        // SAI-200: coverage and the prepared mask bind to the
+        // old revision; both reset, while session work
+        // counters stay cumulative.
+        state.overlay_primary_statuses.clear();
+        state.overlay_mask_cache = None;
     }
 
     fn reject(&self, code: &str, message: impl Into<String>) -> (u16, Value) {
@@ -743,6 +895,9 @@ impl BrokerCore {
             overlay_first_batch_status: state.overlay_first_batch_status.clone(),
             overlay_reserve_dispatched: state.overlay_reserve_dispatched,
             overlay_positions_evaluated: state.overlay_positions_evaluated,
+            overlay_primaries_measured: state.overlay_primary_statuses.len() as u64,
+            overlay_mask_preparations: state.overlay_mask_preparations,
+            overlay_sampled_px: state.overlay_sampled_px,
             proposals: state.proposals.clone(),
             images_returned: 0,
             cancelled: self.token_cancel.is_cancelled(),
@@ -1162,12 +1317,18 @@ impl BrokerCore {
     /// SAI-180 overlay dispatch: measures predeclared label
     /// positions over the grant's host-held base frame and
     /// returns compact counts only. Reserve discipline mirrors
-    /// compare heights: the third declared position may be
-    /// requested only as its own batch, once, after a completed
-    /// first batch in which every measured position crossed
-    /// (a complete miss). An incomplete base mask measures
-    /// `incomplete`, never unlocks the reserve, and charges
-    /// the shared parent allowance like any other dispatch.
+    /// compare heights (SAI-200): the third declared position
+    /// may be requested only as its own batch, once, after a
+    /// complete miss over the whole primary set — every
+    /// primary measured, none clear or incomplete. Partial
+    /// coverage never unlocks it. The full mask is prepared
+    /// once per bound subject and revision; sampled rectangle
+    /// pixels and the full-mask scan are charged to the shared
+    /// parent allowance and counted separately, retries
+    /// included. Outcomes use one precedence (`clear`, else
+    /// `incomplete`, else `miss`) and are reported in
+    /// declaration order, so request permutation cannot flip
+    /// a decision.
     fn dispatch_overlay(&self, env: &Envelope) -> Result<(u16, Value), (u16, Value)> {
         let args: OverlayArgs = match serde_json::from_value(env.args.clone()) {
             Ok(a) => a,
@@ -1220,50 +1381,104 @@ impl BrokerCore {
                 }
             }
         }
+        // Declared set (SAI-200): two primaries plus one
+        // reserve. Positions beyond the third are not
+        // admitted, and results are reported in declaration
+        // order regardless of request order.
+        if chosen.iter().any(|p| {
+            profile
+                .positions
+                .iter()
+                .position(|d| d.id == p.id)
+                .is_some_and(|idx| idx >= 3)
+        }) {
+            return Err(self.reject(
+                UNSUPPORTED_CANDIDATE,
+                "this overlay profile declares positions beyond the reserve; only the two primaries and the reserve may be named",
+            ));
+        }
+        chosen.sort_by_key(|p| {
+            profile
+                .positions
+                .iter()
+                .position(|d| d.id == p.id)
+                .unwrap_or(usize::MAX)
+        });
+        let primary_ids: HashSet<&str> = profile.primary_positions().iter().map(|p| p.id).collect();
         // Reserve gate: the third declared position, alone,
-        // once, only after a complete miss.
-        let reserve_id: Option<&str> = profile.positions.get(2).map(|p| p.id);
-        let has_reserve = reserve_id.is_some_and(|r| args.positions.iter().any(|id| id == r));
+        // once, only after a complete miss over the completed
+        // primary set. A missing primary, a duplicate-only
+        // retry or incomplete coverage cannot unlock it.
+        let reserve_id: Option<&str> = profile.reserve_position().map(|p| p.id);
+        let has_reserve = reserve_id.is_some_and(|r| chosen.iter().any(|p| p.id == r));
         if has_reserve {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let allowed = args.positions.len() == 1
+            let allowed = chosen.len() == 1
                 && !state.overlay_reserve_dispatched
-                && state.overlay_first_batch_status.as_deref() == Some("miss");
+                && overlay_primary_merged(&profile, &state.overlay_primary_statuses)
+                    == Some("miss");
             drop(state);
             if !allowed {
                 return Err(self.reject(
                     SECOND_BATCH_NOT_ALLOWED,
-                    "the reserve position requires a completed complete-miss first batch, as its own batch, once",
+                    "the reserve position requires a completed complete-miss primary set (both primaries measured), as its own batch, once",
                 ));
             }
         }
+        // Full-mask preparation, once per bound subject and
+        // revision (SAI-200): reuse the cached preparation
+        // when its binding still matches; a fresh preparation
+        // is counted and cached only after the charge below
+        // succeeds, so a refused dispatch counts no work.
+        let (prepared, needs_prep) = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let cache = &state.overlay_mask_cache;
+            let hit = cache.as_ref().filter(|c| {
+                c.revision == state.revision
+                    && c.panel_ref == profile.panel_ref
+                    && c.sample == profile.sample
+                    && c.subject_render_id == profile.subject_render_id
+                    && c.width == profile.width
+                    && c.height == profile.height
+                    && c.base_len == profile.base_ids.len()
+            });
+            match hit {
+                Some(c) => (c.prepared, false),
+                None => (prepare_overlay_mask(&profile), true),
+            }
+        };
+        // Planned sampled pixels: complete rectangles only,
+        // exactly the rectangles the measurement loop scans.
+        let planned_sampled_px: u64 = chosen
+            .iter()
+            .filter(|p| prepared.mask_complete && overlay_rect_inside(&profile, p.rect))
+            .map(|p| u64::from(p.rect.width) * u64::from(p.rect.height))
+            .sum();
+        let planned_pixels = planned_sampled_px
+            + if needs_prep {
+                profile.base_ids.len() as u64
+            } else {
+                0
+            };
         let ctx = self.shared_ctx();
         self.charge_call(&ctx, "overlay")?;
         ctx.charge_work(WorkUnits {
             variants: chosen.len() as u64,
+            pixels: planned_pixels,
             ..WorkUnits::default()
         })
         .map_err(|e: OperationError| self.reject(e.code, e.message.clone()))?;
-        if has_reserve {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.overlay_reserve_dispatched = true;
-        }
         let mut views: Vec<Value> = Vec::with_capacity(chosen.len());
         let mut picks: Vec<Value> = Vec::new();
-        let mut status = "miss";
+        let mut facts: Vec<OverlayFact> = Vec::with_capacity(chosen.len());
         for position in &chosen {
-            let fact = measure_overlay_position(&profile, position);
-            match fact.status.as_str() {
-                "clear" => {
-                    status = "clear";
-                    picks.push(json!({
-                        "id": fact.position_id,
-                        "ref": fact.reference,
-                        "covered_subject_px": fact.covered_subject_px,
-                    }));
-                }
-                "incomplete" => status = "incomplete",
-                _ => {}
+            let fact = measure_overlay_position_prepared(&profile, position, &prepared);
+            if fact.status == "clear" {
+                picks.push(json!({
+                    "id": fact.position_id,
+                    "ref": fact.reference,
+                    "covered_subject_px": fact.covered_subject_px,
+                }));
             }
             views.push(json!({
                 "id": fact.position_id,
@@ -1276,14 +1491,50 @@ impl BrokerCore {
                 "subject_px": fact.subject_px,
                 "ref": fact.reference,
             }));
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.overlay_positions_evaluated += 1;
-            state.overlay_facts.insert(fact.reference.clone(), fact);
+            facts.push(fact);
         }
-        if !has_reserve {
+        let status = overlay_batch_status(facts.iter().map(|f| f.status.as_str()));
+        {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.overlay_first_batch_status.is_none() {
-                state.overlay_first_batch_status = Some(status.to_string());
+            if needs_prep {
+                state.overlay_mask_cache = Some(CachedOverlayMask {
+                    revision: state.revision.clone(),
+                    panel_ref: profile.panel_ref.clone(),
+                    sample: profile.sample,
+                    subject_render_id: profile.subject_render_id,
+                    width: profile.width,
+                    height: profile.height,
+                    base_len: profile.base_ids.len(),
+                    prepared,
+                });
+                state.overlay_mask_preparations += 1;
+            }
+            if has_reserve {
+                state.overlay_reserve_dispatched = true;
+            }
+            for fact in &facts {
+                state.overlay_positions_evaluated += 1;
+                if fact.status != "incomplete" {
+                    state.overlay_sampled_px += u64::from(fact.width) * u64::from(fact.height);
+                }
+                if primary_ids.contains(fact.position_id.as_str()) {
+                    state
+                        .overlay_primary_statuses
+                        .insert(fact.position_id.clone(), fact.status.clone());
+                }
+                state
+                    .overlay_facts
+                    .insert(fact.reference.clone(), fact.clone());
+            }
+            // First-batch completion (SAI-200): recorded only
+            // when the primary set is complete — a partial
+            // dispatch, however it is ordered or split across
+            // calls, leaves it unset.
+            if !has_reserve
+                && let Some(merged) =
+                    overlay_primary_merged(&profile, &state.overlay_primary_statuses)
+            {
+                state.overlay_first_batch_status = Some(merged.to_string());
             }
         }
         Ok(ok_response(json!({

@@ -212,6 +212,40 @@ fn pos_c() -> OverlayPosition {
     }
 }
 
+/// SAI-200 synthetic two-pixel mask profile: frame 2x1, subject
+/// render id 7. `pos-a` covers pixel 0, `pos-b` pixel 1 and
+/// `pos-c` (the reserve) pixel 0 again; callers vary the base ids
+/// and rectangles to mint crosses/clear/outside candidates.
+fn sai200_profile(base_ids: Vec<u32>, positions: Vec<OverlayPosition>) -> OverlayProfile {
+    OverlayProfile {
+        panel_ref: "sai200-panel".to_string(),
+        sample: 0,
+        width: 2,
+        height: 1,
+        subject_render_id: 7,
+        base_ids: Arc::from(base_ids.into_boxed_slice()),
+        positions,
+    }
+}
+
+fn sai200_pos(id: &'static str, x: u32) -> OverlayPosition {
+    OverlayPosition {
+        id,
+        rect: rect(x, 0, 1, 1),
+    }
+}
+
+fn sai200_client(profile: OverlayProfile, parent: &str) -> (Arc<BrokerCore>, Client) {
+    let mut grant = CodeModeGrant::new(rotated_document("sai200-doc"), "sol", 7);
+    grant.operations.push("overlay".to_string());
+    grant.overlay = Some(profile);
+    grant.max_variants = 16;
+    let core = core_with(grant, parent);
+    let mut client = Client::new(core.clone());
+    client.discover();
+    (core, client)
+}
+
 fn overlay_profile(
     panel_ref: &str,
     sample: u32,
@@ -804,6 +838,216 @@ fn sai180_ac2_core_strategy_reserve_gates_and_expiry() {
             "covered_subject_px": direct_c.covered_subject_px,
             "subject_px": direct_c.subject_px,
             "expired_handle": STALE_DETAIL_REFERENCE,
+            "model_tokens": "NOT_RUN",
+        }),
+    );
+}
+
+/// SAI-200: overlay decisions must not depend on candidate order
+/// and the reserve may open only after a complete miss over BOTH
+/// primaries. Two-pixel mask (frame 2x1, subject id 7): pixel 0
+/// is subject in the default base, pixel 1 is clear background;
+/// an outside rectangle (x=5) measures `incomplete`.
+#[test]
+fn sai200_overlay_order_independence_and_reserve_gate() {
+    // --- Permuting a clear and an outside candidate must not
+    // flip the batch outcome (precedence clear > incomplete).
+    let mk_flip = || {
+        sai200_profile(
+            vec![7, 0],
+            vec![
+                sai200_pos("pos-a", 1), // clear: covers background pixel
+                sai200_pos("pos-b", 5), // incomplete: outside the frame
+                sai200_pos("pos-c", 1), // reserve
+            ],
+        )
+    };
+    let (_, mut c1) = sai200_client(mk_flip(), "op-sai200-flip-ab");
+    let ab = c1.overlay(&["pos-a", "pos-b"]);
+    let (_, mut c2) = sai200_client(mk_flip(), "op-sai200-flip-ba");
+    let ba = c2.overlay(&["pos-b", "pos-a"]);
+    assert_eq!(ab["ok"], true, "{ab}");
+    assert_eq!(ba["ok"], true, "{ba}");
+    assert_eq!(ab["result"]["status"], "clear", "ab: {ab}");
+    assert_eq!(
+        ab["result"]["status"], ba["result"]["status"],
+        "permutation flipped the outcome: ab={ab} ba={ba}"
+    );
+    assert_eq!(
+        ab["result"]["positions"], ba["result"]["positions"],
+        "permutation changed the reported positions"
+    );
+    assert_eq!(ab["result"]["picks"], ba["result"]["picks"]);
+    assert_eq!(ab["result"]["picks"][0]["id"], "pos-a");
+
+    // --- A lone miss must not grant the reserve: both primaries
+    // cross here, but only pos-a has been measured.
+    let mk_miss = || {
+        sai200_profile(
+            vec![7, 7],
+            vec![
+                sai200_pos("pos-a", 0),
+                sai200_pos("pos-b", 1),
+                sai200_pos("pos-c", 0),
+            ],
+        )
+    };
+    let (core_lone, mut lone) = sai200_client(mk_miss(), "op-sai200-lone");
+    let one = lone.overlay(&["pos-a"]);
+    assert_eq!(one["result"]["status"], "miss", "{one}");
+    assert_eq!(
+        core_lone.snapshot().overlay_first_batch_status,
+        None,
+        "a lone primary cannot complete the first batch"
+    );
+    let early = lone.overlay(&["pos-c"]);
+    assert_eq!(early["code"], SECOND_BATCH_NOT_ALLOWED, "{early}");
+    assert_eq!(core_lone.snapshot().variants_used, 1);
+    assert!(!core_lone.snapshot().overlay_reserve_dispatched);
+
+    // Duplicate retries of the same primary still cannot unlock:
+    // pos-b is still missing.
+    let dup = lone.overlay(&["pos-a"]);
+    assert_eq!(dup["ok"], true, "{dup}");
+    let early2 = lone.overlay(&["pos-c"]);
+    assert_eq!(early2["code"], SECOND_BATCH_NOT_ALLOWED, "{early2}");
+
+    // --- Completing the primary set across dispatches (in either
+    // order) opens the reserve exactly once.
+    let (core_split, mut split) = sai200_client(mk_miss(), "op-sai200-split");
+    assert_eq!(split.overlay(&["pos-a"])["result"]["status"], "miss");
+    assert_eq!(core_split.snapshot().overlay_first_batch_status, None);
+    assert_eq!(split.overlay(&["pos-b"])["result"]["status"], "miss");
+    assert_eq!(
+        core_split.snapshot().overlay_first_batch_status.as_deref(),
+        Some("miss")
+    );
+    let reserve = split.overlay(&["pos-c"]);
+    assert_eq!(reserve["ok"], true, "{reserve}");
+    assert!(core_split.snapshot().overlay_reserve_dispatched);
+
+    let (_, mut rev) = sai200_client(mk_miss(), "op-sai200-split-rev");
+    rev.overlay(&["pos-b"]);
+    rev.overlay(&["pos-a"]);
+    assert_eq!(
+        rev.overlay(&["pos-c"])["ok"],
+        true,
+        "reversed split completes"
+    );
+
+    // One dispatch naming both primaries permuted agrees, and
+    // reports positions in declared order.
+    let (_, mut both) = sai200_client(mk_miss(), "op-sai200-both-rev");
+    let both_rev = both.overlay(&["pos-b", "pos-a"]);
+    assert_eq!(both_rev["result"]["status"], "miss", "{both_rev}");
+    assert_eq!(both_rev["result"]["positions"][0]["id"], "pos-a");
+    assert_eq!(both_rev["result"]["positions"][1]["id"], "pos-b");
+    assert_eq!(both.overlay(&["pos-c"])["ok"], true);
+
+    // --- One valid clear ends the search in either dispatch
+    // order: the reserve stays locked once pos-b has cleared.
+    let mk_clear = || {
+        sai200_profile(
+            vec![7, 0],
+            vec![
+                sai200_pos("pos-a", 0), // crosses
+                sai200_pos("pos-b", 1), // clear
+                sai200_pos("pos-c", 1), // reserve
+            ],
+        )
+    };
+    for (parent, order) in [
+        ("op-sai200-clear-ab", ["pos-a", "pos-b"]),
+        ("op-sai200-clear-ba", ["pos-b", "pos-a"]),
+    ] {
+        let (core_cl, mut cl) = sai200_client(mk_clear(), parent);
+        let first = cl.overlay(&order);
+        assert_eq!(first["result"]["status"], "clear", "{first}");
+        assert_eq!(cl.overlay(&["pos-c"])["code"], SECOND_BATCH_NOT_ALLOWED);
+        assert!(!core_cl.snapshot().overlay_reserve_dispatched);
+    }
+    // Split-order clear: cross first, clear second must not leave
+    // a stale `miss` first-batch alive to open the reserve.
+    let (core_sc, mut sc) = sai200_client(mk_clear(), "op-sai200-split-clear");
+    sc.overlay(&["pos-a"]);
+    let second = sc.overlay(&["pos-b"]);
+    assert_eq!(second["result"]["status"], "clear", "{second}");
+    assert_eq!(
+        core_sc.snapshot().overlay_first_batch_status.as_deref(),
+        Some("clear")
+    );
+    assert_eq!(sc.overlay(&["pos-c"])["code"], SECOND_BATCH_NOT_ALLOWED);
+    assert!(!core_sc.snapshot().overlay_reserve_dispatched);
+
+    // --- Incomplete coverage (cross + outside, no clear) agrees
+    // under permutation and never opens the reserve.
+    let mk_inc = || {
+        sai200_profile(
+            vec![7, 0],
+            vec![
+                sai200_pos("pos-a", 0), // crosses
+                sai200_pos("pos-b", 5), // incomplete: outside
+                sai200_pos("pos-c", 1), // reserve
+            ],
+        )
+    };
+    for (parent, order) in [
+        ("op-sai200-inc-ab", ["pos-a", "pos-b"]),
+        ("op-sai200-inc-ba", ["pos-b", "pos-a"]),
+    ] {
+        let (core_inc, mut inc) = sai200_client(mk_inc(), parent);
+        let first = inc.overlay(&order);
+        assert_eq!(first["result"]["status"], "incomplete", "{first}");
+        assert_eq!(first["result"]["picks"].as_array().unwrap().len(), 0);
+        assert_eq!(inc.overlay(&["pos-c"])["code"], SECOND_BATCH_NOT_ALLOWED);
+        assert!(!core_inc.snapshot().overlay_reserve_dispatched);
+    }
+
+    // --- Work counters charge real executions only (AC2): the
+    // full mask is prepared once per subject+revision, sampled
+    // pixels count complete rectangles actually scanned, and
+    // a retry charges the parent variant allowance again.
+    let (core_ct, mut ct) = sai200_client(mk_miss(), "op-sai200-counters");
+    ct.overlay(&["pos-a", "pos-b"]);
+    let snap = core_ct.snapshot();
+    assert_eq!(snap.overlay_mask_preparations, 1, "one full-mask scan");
+    assert_eq!(snap.overlay_sampled_px, 2, "two 1px rectangles sampled");
+    assert_eq!(snap.overlay_primaries_measured, 2);
+    assert_eq!(snap.overlay_positions_evaluated, 2);
+    assert_eq!(snap.variants_used, 2);
+    ct.overlay(&["pos-a"]); // retry: charged, sampled again
+    let snap = core_ct.snapshot();
+    assert_eq!(snap.overlay_mask_preparations, 1, "mask not rescanned");
+    assert_eq!(snap.overlay_sampled_px, 3);
+    assert_eq!(snap.overlay_positions_evaluated, 3);
+    assert_eq!(snap.variants_used, 3, "retry charges the parent budget");
+    assert_eq!(snap.overlay_primaries_measured, 2);
+    ct.overlay(&["pos-c"]); // reserve: sampled, no new preparation
+    let snap = core_ct.snapshot();
+    assert_eq!(snap.overlay_mask_preparations, 1);
+    assert_eq!(snap.overlay_sampled_px, 4);
+    assert_eq!(snap.variants_used, 4);
+
+    // An outside (incomplete) rectangle samples nothing.
+    let (core_ci, mut ci) = sai200_client(mk_inc(), "op-sai200-counters-inc");
+    ci.overlay(&["pos-a", "pos-b"]);
+    let snap = core_ci.snapshot();
+    assert_eq!(snap.overlay_mask_preparations, 1);
+    assert_eq!(snap.overlay_sampled_px, 1, "only the inside rectangle");
+    assert_eq!(snap.overlay_primaries_measured, 2);
+    assert_eq!(
+        snap.overlay_first_batch_status.as_deref(),
+        Some("incomplete")
+    );
+
+    evidence(
+        "sai200_order_and_reserve_gate",
+        json!({
+            "verdict": "PASS",
+            "mask": "2x1 subject=7",
+            "precedence": "clear>incomplete>miss",
+            "lone_miss_opens_reserve": false,
+            "permutation_agrees": true,
             "model_tokens": "NOT_RUN",
         }),
     );
