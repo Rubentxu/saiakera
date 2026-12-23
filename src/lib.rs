@@ -365,6 +365,15 @@
 //!   and a fail-closed GC dry-run/apply respecting
 //!   profile bindings, project pins, live job leases
 //!   and external ownership.
+//! - creative model profiles (SAI-235): one pinned
+//!   manifest resolving model roles/versions, custom
+//!   node-pack pins, Python requirements and recipe
+//!   dependencies against that store and the exact
+//!   SAI-230 platform lock, resolved offline with
+//!   missing/incompatible resources reported and
+//!   unknown hashes/licenses kept unknown; immutable
+//!   retained revisions roll back without installs or
+//!   weight loading in Rust.
 //! - [`media_update`] (SAI-234): managed ComfyUI runtime
 //!   update and rollback over those seams — reconcile
 //!   interrupted operations, stage the candidate

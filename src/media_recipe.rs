@@ -402,6 +402,44 @@ pub fn recipe_by_id(recipe_id: &str) -> Option<MediaRecipeDescriptor> {
         .find(|recipe| recipe.recipe_id == recipe_id)
 }
 
+/// Builds the pinned creative-profile manifest serving
+/// one recipe descriptor (SAI-235): the recipe reference
+/// binds the descriptor's declared requirements digest
+/// and catalog revision, and the caller supplies the
+/// exact model entries, node pins, Python requirements
+/// and platform-lock reference (P03/P04 identities stay
+/// the caller's captured facts, never re-derived here).
+/// The result still passes through
+/// [`crate::media_models::CreativeModelProfile::validate`]
+/// at save/resolution time.
+pub fn creative_profile_for_recipe(
+    descriptor: &MediaRecipeDescriptor,
+    profile_id: &str,
+    profile_version: &str,
+    platform_lock: crate::media_models::CreativeProfileLockRef,
+    models: Vec<crate::media_models::CreativeProfileModel>,
+    node_pins: Vec<crate::media_deps::NodePackPin>,
+    python_requirements: Vec<String>,
+) -> crate::media_models::CreativeModelProfile {
+    let requirements = descriptor.requirements.clone();
+    crate::media_models::CreativeModelProfile {
+        schema: crate::media_models::MODEL_CREATIVE_PROFILE_SCHEMA.to_string(),
+        profile_id: profile_id.to_string(),
+        profile_version: profile_version.to_string(),
+        platform_lock,
+        recipe: Some(crate::media_models::CreativeProfileRecipeRef {
+            recipe_id: descriptor.recipe_id.clone(),
+            recipe_version: descriptor.recipe_version.clone(),
+            catalog_revision: requirements.catalog_revision.clone(),
+            requirements_digest: crate::media_models::creative_requirements_digest(&requirements),
+        }),
+        models,
+        node_pins,
+        python_requirements,
+        requirements: Some(requirements),
+    }
+}
+
 /// Readiness of one recipe under one observation, with the
 /// axes kept separate: a missing model is not a missing node
 /// and neither is an unauthorized paid node.

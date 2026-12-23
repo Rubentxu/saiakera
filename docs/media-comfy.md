@@ -343,6 +343,51 @@ MCP operation: that surface is read-only by design, and
 `media image` execution never entered it either — run
 stays on the CLI/SDK job transports.
 
+## Creative model profiles (SAI-235, key M06)
+
+A *creative model profile* is one pinned manifest
+(`saiakera.model-creative-profile.v1`) that resolves
+model roles and versions, custom node-pack pins, Python
+requirements and recipe dependencies into a single
+lock-shaped document. The profile **references** exact
+identities and duplicates neither owner: artifact
+digests, roles, sizes and licenses are the shared store's
+(SAI-233/P04), the platform-lock reference (aggregate
+`lock_digest` + native `uv.lock` digest + environment
+triple) is environment resolution's (SAI-230/P03), and
+recipe semantics stay SAI-231's. `media_recipe::
+creative_profile_for_recipe` builds a manifest from a
+recipe descriptor, binding its requirements digest.
+
+`media profiles resolve` answers the manifest offline —
+read-only, no network, no live catalog fetch — with an
+overall `ready`/`blocked`/`degraded` verdict and per-entry
+detail: each model is `verified` only when its pinned
+hash matches the store entry by digest with role,
+filename, size and license in agreement and the bytes
+re-hash equal at their store path; missing, role-mismatch,
+digest-mismatch, unaccepted-license and license-mismatch
+entries block, while an unpinned hash (`unknown_hash`),
+an `unknown` license, an unpinned or unobserved platform
+lock, and an unobserved catalog revision degrade without
+ever being upgraded. Node pins and Python requirements
+compare against the observed aggregate lock; recipe
+dependencies compare against the observed snapshot, where
+a moved catalog revision is `drift`. Resolution installs
+nothing automatically and loads no weights in Rust
+(counters prove both stay zero), and identical inputs
+reproduce identical resolution digests from the pinned
+bytes alone.
+
+`media profiles save` retains immutable revisions under
+a maintenance grant and activates one;
+`media profiles rollback --to=VERSION` restores a
+retained revision fully offline (only the active pointer
+moves; a missing revision is refused unchanged);
+`media profiles active` reports the digest-checked active
+manifest. The generic lifecycle projection is
+`DesiredProfile::creative_model_profile()` (SAI-226).
+
 ## Evidence
 
 `evidence/sai225-comfy-real.json` records the real local run

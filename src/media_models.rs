@@ -3602,6 +3602,1378 @@ pub fn apply_model_gc(
     })
 }
 
+// ---------------------------------------------------------------------------
+// Creative model profiles (SAI-235, key M06): a pinned
+// manifest resolving model roles/versions, custom node
+// packages and recipe dependencies into one lock-shaped
+// document. The profile *references* exact identities —
+// artifact digests owned by this store (P04, SAI-233),
+// the platform runtime lock owned by environment
+// resolution (P03, SAI-230) — and duplicates neither: no
+// auto-install, no weight loading in Rust, no network.
+// ---------------------------------------------------------------------------
+
+/// Schema of the pinned creative model profile (SAI-235).
+pub const MODEL_CREATIVE_PROFILE_SCHEMA: &str = "saiakera.model-creative-profile.v1";
+/// Schema of the offline profile resolution report.
+pub const MODEL_CREATIVE_RESOLUTION_SCHEMA: &str = "saiakera.model-creative-resolution.v1";
+/// Schema of the profile save/rollback receipt.
+pub const MODEL_CREATIVE_RECEIPT_SCHEMA: &str = "saiakera.model-creative-receipt.v1";
+/// Stable code: a retained profile revision was requested
+/// for rollback but does not exist; nothing changed.
+pub const MODEL_PROFILE_REVISION_NOT_FOUND: &str = "comfy_model_profile_revision_not_found";
+/// Maximum model entries in one creative profile.
+pub const MAX_CREATIVE_PROFILE_MODELS: usize = 64;
+/// Maximum declared Python requirements in one profile.
+pub const MAX_CREATIVE_PROFILE_PYTHON_REQUIREMENTS: usize = 128;
+/// Maximum recipe requirement nodes pinned beside a profile.
+pub const MAX_CREATIVE_PROFILE_REQUIREMENT_NODES: usize = 512;
+/// License spelling that stays honestly unknown (AC4/AC5).
+pub const UNKNOWN_LICENSE: &str = "unknown";
+
+/// One model role pinned by a creative profile: the exact
+/// artifact identity (Blake3 when known; absent stays
+/// `unknown_hash` at resolution, never upgraded), its
+/// role and filename, and the license declared for it
+/// with explicit acceptance. Storage stays P04's: the
+/// entry names bytes the shared store owns or not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreativeProfileModel {
+    /// Compatible ComfyUI role (see [`SUPPORTED_MODEL_ROLES`]).
+    pub role: String,
+    /// Single-component filename inside the role tree.
+    pub filename: String,
+    /// Pinned Blake3 of the exact bytes; absent means the
+    /// hash is unknown and resolution can never claim
+    /// `verified` for this entry (AC4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_blake3: Option<String>,
+    /// Exact byte size when pinned; re-verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_size_bytes: Option<u64>,
+    /// License declared for this model (`unknown` stays
+    /// unknown; never invented).
+    pub license: String,
+    /// Explicit license acceptance; resolution blocks
+    /// the entry while this is false.
+    pub license_accepted: bool,
+}
+
+/// Exact reference to the SAI-230 platform runtime lock
+/// (P03 owns environment resolution): aggregate lock
+/// digest plus the native `uv.lock` digest it captures,
+/// and the environment triple it was captured under.
+/// Empty digests mean *unpinned* (both empty, reported
+/// as an unknown), never a guessed lock.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreativeProfileLockRef {
+    /// `ComfyRuntimeLock::lock_digest`; empty when unpinned.
+    pub lock_digest: String,
+    /// Native lock Blake3 the aggregate references.
+    pub native_lock_digest_blake3: String,
+    /// Platform identity the lock was captured for.
+    pub platform: String,
+    /// Python identity or `requires-python` expression.
+    pub python: String,
+    /// Torch identity, or `unknown`.
+    pub torch: String,
+}
+
+impl CreativeProfileLockRef {
+    /// Whether this reference pins a lock at all.
+    pub fn is_pinned(&self) -> bool {
+        !self.lock_digest.is_empty() || !self.native_lock_digest_blake3.is_empty()
+    }
+
+    /// An unpinned reference: resolution reports the lock
+    /// as not observed instead of inventing one.
+    pub fn unpinned(platform: impl Into<String>) -> Self {
+        Self {
+            lock_digest: String::new(),
+            native_lock_digest_blake3: String::new(),
+            platform: platform.into(),
+            python: "unknown".to_string(),
+            torch: "unknown".to_string(),
+        }
+    }
+}
+
+/// Exact recipe reference beside a profile (SAI-231 owns
+/// recipe semantics): recipe identity and version, the
+/// catalog revision the pinned requirements were derived
+/// under (empty when unpinned), and the canonical
+/// requirements digest the profile binds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreativeProfileRecipeRef {
+    /// Recipe identity (`character-portrait`).
+    pub recipe_id: String,
+    /// Recipe version; another version is another profile.
+    pub recipe_version: String,
+    /// Pinned catalog revision; empty stays unpinned.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub catalog_revision: String,
+    /// Blake3 of the canonical requirements document.
+    pub requirements_digest: String,
+}
+
+/// The pinned creative model profile (SAI-235 AC1/AC5):
+/// model roles with exact artifact identities and
+/// licenses, custom node-pack pins, Python requirements,
+/// the recipe dependency requirements document, and the
+/// platform lock reference — one manifest, digest-bound,
+/// reproducible offline (AC4). It installs nothing and
+/// loads no weights; resolution only reports.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreativeModelProfile {
+    /// Profile schema (`saiakera.model-creative-profile.v1`).
+    pub schema: String,
+    /// Sanitized profile identity (store profile rules).
+    pub profile_id: String,
+    /// Profile version; revisions are immutable and
+    /// retained for rollback (AC3).
+    pub profile_version: String,
+    /// Exact platform-lock reference (P03).
+    pub platform_lock: CreativeProfileLockRef,
+    /// Recipe reference, when the profile serves a recipe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<CreativeProfileRecipeRef>,
+    /// Model roles pinned by this profile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<CreativeProfileModel>,
+    /// Custom node-pack pins, exact versions (SAI-230 shape).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_pins: Vec<crate::media_deps::NodePackPin>,
+    /// Python requirements declared for the resolution.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub python_requirements: Vec<String>,
+    /// Recipe dependencies (`saiakera.comfy-graph-requirements.v1`)
+    /// pinned beside the profile; catalog drift is
+    /// judged against its revision (AC3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirements: Option<crate::media_comfy::ComfyGraphRequirements>,
+}
+
+/// Canonical Blake3 of a requirements document: what a
+/// recipe reference binds, independent of field order in
+/// the source that produced it.
+pub fn creative_requirements_digest(
+    requirements: &crate::media_comfy::ComfyGraphRequirements,
+) -> String {
+    canonical_digest(&serde_json::to_value(requirements).unwrap_or(Value::Null))
+}
+
+fn validate_profile_version(version: &str) -> Result<(), JobError> {
+    let ok = !version.is_empty()
+        && version.chars().count() <= 64
+        && !version
+            .chars()
+            .any(|c| c.is_control() || c == '/' || c == '\\');
+    if !ok {
+        return Err(invalid(format!(
+            "profile version `{version}` must be 1..=64 chars without control characters or path separators"
+        )));
+    }
+    Ok(())
+}
+
+impl CreativeModelProfile {
+    /// Blake3 of the canonical manifest: revisions,
+    /// rollbacks and offline reproductions bind this
+    /// exact identity.
+    pub fn profile_digest(&self) -> String {
+        canonical_digest(&serde_json::to_value(self).unwrap_or(Value::Null))
+    }
+
+    /// Validates the manifest as data: published schema,
+    /// bounded counts, supported roles, single filenames,
+    /// license spellings, valid pinned hashes, no
+    /// duplicate (role, filename), no digest registered
+    /// under two roles/filenames, no pack pinned at two
+    /// versions, and a coherent (both-empty or both-valid)
+    /// platform-lock reference. A recipe reference must
+    /// bind the pinned requirements document when both
+    /// ride along.
+    ///
+    /// # Errors
+    /// [`MODEL_INVALID_REQUEST`] for malformed data;
+    /// [`MODEL_CONFLICT`] for the duplicate attributions.
+    pub fn validate(&self) -> Result<(), JobError> {
+        if self.schema != MODEL_CREATIVE_PROFILE_SCHEMA {
+            return Err(invalid(format!(
+                "creative profile schema `{}` is not {MODEL_CREATIVE_PROFILE_SCHEMA}",
+                self.schema
+            )));
+        }
+        validate_profile_id(&self.profile_id)?;
+        validate_profile_version(&self.profile_version)?;
+        let lock = &self.platform_lock;
+        let pinned_pair = (
+            lock.lock_digest.is_empty(),
+            lock.native_lock_digest_blake3.is_empty(),
+        );
+        if pinned_pair.0 != pinned_pair.1 {
+            return Err(invalid(
+                "the platform lock reference must pin both digests or neither; a half-pinned lock is not an identity",
+            ));
+        }
+        if lock.is_pinned()
+            && (!valid_blake3_hex(&lock.lock_digest)
+                || !valid_blake3_hex(&lock.native_lock_digest_blake3))
+        {
+            return Err(invalid(
+                "pinned platform lock digests must be 64 lowercase hex chars",
+            ));
+        }
+        if self.models.len() > MAX_CREATIVE_PROFILE_MODELS {
+            return Err(invalid(format!(
+                "a creative profile pins at most {MAX_CREATIVE_PROFILE_MODELS} model entries"
+            )));
+        }
+        let mut seen_slots: BTreeSet<(&str, &str)> = BTreeSet::new();
+        let mut seen_digests: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+        for model in &self.models {
+            validate_role(&model.role)?;
+            validate_filename(&model.filename)?;
+            validate_license(&model.license)?;
+            if let Some(digest) = &model.expected_blake3
+                && !valid_blake3_hex(digest)
+            {
+                return Err(invalid(format!(
+                    "pinned model hash `{digest}` is not 64 lowercase hex chars; omit it to keep the hash unknown"
+                )));
+            }
+            if !seen_slots.insert((&model.role, &model.filename)) {
+                return Err(model_err(
+                    MODEL_CONFLICT,
+                    format!(
+                        "model slot {}/{} is pinned twice; one exact entry per role and filename",
+                        model.role, model.filename
+                    ),
+                ));
+            }
+            if let Some(digest) = &model.expected_blake3 {
+                match seen_digests.get(digest.as_str()) {
+                    Some(&(role, filename)) if role != model.role || filename != model.filename => {
+                        return Err(model_err(
+                            MODEL_CONFLICT,
+                            format!(
+                                "digest {digest} is pinned under two identities ({role}/{filename} and {}/{}); exact identities never share",
+                                model.role, model.filename
+                            ),
+                        ));
+                    }
+                    _ => {
+                        seen_digests.insert(digest, (&model.role, &model.filename));
+                    }
+                }
+            }
+        }
+        if self.python_requirements.len() > MAX_CREATIVE_PROFILE_PYTHON_REQUIREMENTS {
+            return Err(invalid(format!(
+                "a creative profile declares at most {MAX_CREATIVE_PROFILE_PYTHON_REQUIREMENTS} Python requirements"
+            )));
+        }
+        for requirement in &self.python_requirements {
+            if requirement.trim().is_empty() || requirement.chars().count() > 512 {
+                return Err(invalid(
+                    "a Python requirement must be 1..=512 chars and never blank",
+                ));
+            }
+        }
+        let mut pin_versions: BTreeMap<&str, &str> = BTreeMap::new();
+        for pin in &self.node_pins {
+            if pin.pack.trim().is_empty() || pin.version.trim().is_empty() {
+                return Err(invalid(
+                    "a node-pack pin needs a non-empty pack and version",
+                ));
+            }
+            match pin_versions.get(pin.pack.as_str()) {
+                Some(&seen) if seen != pin.version => {
+                    return Err(model_err(
+                        MODEL_CONFLICT,
+                        format!(
+                            "node pack `{}` is pinned at two versions ({seen} and {}); split the profiles instead of choosing",
+                            pin.pack, pin.version
+                        ),
+                    ));
+                }
+                _ => {
+                    pin_versions.insert(&pin.pack, &pin.version);
+                }
+            }
+        }
+        if let Some(requirements) = &self.requirements {
+            if requirements.schema != crate::media_comfy::COMFY_GRAPH_REQUIREMENTS_SCHEMA {
+                return Err(invalid(format!(
+                    "pinned requirements schema `{}` is not {}",
+                    requirements.schema,
+                    crate::media_comfy::COMFY_GRAPH_REQUIREMENTS_SCHEMA
+                )));
+            }
+            if requirements.nodes.len() > MAX_CREATIVE_PROFILE_REQUIREMENT_NODES {
+                return Err(invalid(format!(
+                    "pinned requirements exceed {MAX_CREATIVE_PROFILE_REQUIREMENT_NODES} nodes"
+                )));
+            }
+        }
+        if let (Some(recipe), Some(requirements)) = (&self.recipe, &self.requirements) {
+            if recipe.recipe_id.trim().is_empty() || recipe.recipe_version.trim().is_empty() {
+                return Err(invalid("a recipe reference needs recipe id and version"));
+            }
+            let bound = creative_requirements_digest(requirements);
+            if !recipe.requirements_digest.is_empty() && recipe.requirements_digest != bound {
+                return Err(model_err(
+                    MODEL_STALE_PLAN,
+                    "the recipe reference does not bind the pinned requirements document; the manifest is stale or tampered",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Parses one pinned manifest from bytes (the offline
+/// reproduction entry, AC4): size-bounded, strict fields,
+/// then full validation. Parsing never touches the store,
+/// the network or any tool.
+pub fn parse_creative_profile(bytes: &[u8]) -> Result<CreativeModelProfile, JobError> {
+    if bytes.len() as u64 > MODEL_DOCUMENT_MAX_BYTES {
+        return Err(invalid("the creative profile manifest is oversized"));
+    }
+    let profile: CreativeModelProfile = serde_json::from_slice(bytes)
+        .map_err(|e| invalid(format!("the creative profile manifest does not parse: {e}")))?;
+    profile.validate()?;
+    Ok(profile)
+}
+
+/// One model entry after offline resolution against the
+/// shared store: exact status, separate license status,
+/// and observed facts. `verified` requires a pinned hash
+/// matching the store entry by digest (role, filename,
+/// size and license all agree) with the bytes re-hashed
+/// at their store path; anything less is reported, never
+/// upgraded (AC2/AC4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreativeModelResolution {
+    /// Pinned role.
+    pub role: String,
+    /// Pinned filename.
+    pub filename: String,
+    /// Pinned hash, or `unknown` when the manifest pins none.
+    pub expected_blake3: String,
+    /// `verified`, `missing`, `digest_mismatch`,
+    /// `role_mismatch`, `unknown_hash` or `unverified`.
+    pub status: String,
+    /// `matched`, `mismatch`, `unknown`, `not_accepted`
+    /// or `not_checked` (no store entry to compare).
+    pub license_status: String,
+    /// License the store recorded for the matched entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_license: Option<String>,
+    /// Exact size the store recorded for the matched entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_size_bytes: Option<u64>,
+    /// One-line attribution of the verdict.
+    pub detail: String,
+}
+
+/// One node-pack pin after comparison with the observed
+/// platform lock (P03): matched, version mismatch,
+/// missing from the lock, or unobserved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreativePinResolution {
+    /// Pack identity, verbatim.
+    pub pack: String,
+    /// Pinned exact version.
+    pub version: String,
+    /// `matched`, `version_mismatch`, `missing` or `not_observed`.
+    pub status: String,
+    /// One-line attribution.
+    pub detail: String,
+}
+
+/// One declared Python requirement after comparison with
+/// the observed lock's wheel names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreativePythonResolution {
+    /// Requirement verbatim as declared.
+    pub requirement: String,
+    /// `locked`, `missing` or `not_observed`.
+    pub status: String,
+    /// One-line attribution.
+    pub detail: String,
+}
+
+/// Recipe-dependency resolution against an observed
+/// catalog snapshot: pinned revision vs observed revision
+/// (drift, AC3), missing node classes and models from
+/// the pinned requirements.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreativeRecipeResolution {
+    /// Recipe identity.
+    pub recipe_id: String,
+    /// Recipe version.
+    pub recipe_version: String,
+    /// `matched`, `drift`, `not_observed` or `unpinned`.
+    pub catalog_status: String,
+    /// Pinned catalog revision (empty when unpinned).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pinned_catalog_revision: String,
+    /// Observed catalog revision, when a snapshot was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_catalog_revision: Option<String>,
+    /// Pinned node classes the snapshot does not catalog.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_nodes: Vec<String>,
+    /// Pinned literal models the snapshot does not catalog.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_models: Vec<String>,
+    /// One-line attribution.
+    pub detail: String,
+}
+
+/// Platform-lock resolution: the profile's exact
+/// reference (P03) against the observed aggregate lock.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreativeLockResolution {
+    /// `matched`, `mismatch`, `unpinned` or `not_observed`.
+    pub status: String,
+    /// Expected aggregate lock digest (empty when unpinned).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub expected_lock_digest: String,
+    /// Observed aggregate lock digest, when a lock was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_lock_digest: Option<String>,
+    /// One-line attribution.
+    pub detail: String,
+}
+
+/// Work counters proving resolution stayed offline and
+/// inert: store probes and catalog checks counted,
+/// installs and weight loads always zero (AC2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreativeProfileCounters {
+    /// Store index lookups performed.
+    pub store_probes: u32,
+    /// Blob/external files re-hashed for exactness.
+    pub rehashes: u32,
+    /// Files written: always zero for resolution.
+    pub writes: u32,
+    /// Requests to any source: always zero (offline).
+    pub requests_made: u32,
+    /// Installations driven: always zero (AC2).
+    pub installs: u32,
+    /// Weight files loaded into Rust: always zero (AC2).
+    pub weights_loaded: u32,
+    /// Project world samples rendered: always zero.
+    pub new_world_samples: u64,
+}
+
+/// Offline resolution request: the pinned manifest, the
+/// store to resolve against (P04), and the already
+/// captured platform lock / catalog snapshot when the
+/// caller observed them (P03 / SAI-227). Resolution runs
+/// no tool, touches no network and writes nothing.
+#[derive(Clone, Debug)]
+pub struct CreativeProfileResolveRequest {
+    /// Pinned manifest to resolve.
+    pub profile: CreativeModelProfile,
+    /// Private model store root (P04).
+    pub cache_dir: PathBuf,
+    /// Captured aggregate runtime lock, when observed.
+    pub platform_lock: Option<crate::media_deps::ComfyRuntimeLock>,
+    /// Observed catalog snapshot, when available.
+    pub catalog: Option<crate::media_comfy::ComfyCatalogSnapshot>,
+}
+
+/// The offline resolution report (SAI-235 AC2/AC4):
+/// overall `ready` only when every model verifies, the
+/// lock matches (or is honestly unpinned/not observed
+/// only as `degraded`), pins and requirements resolve,
+/// and no catalog drift stands. Missing or incompatible
+/// resources are named per entry; nothing is installed
+/// and no weights are loaded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreativeProfileResolutionReport {
+    /// Report schema (`saiakera.model-creative-resolution.v1`).
+    pub schema: String,
+    /// `ready`, `blocked` or `degraded` (unknowns only).
+    pub status: String,
+    /// Always true: resolution writes nothing.
+    pub read_only: bool,
+    /// Always true: resolution is offline.
+    pub offline: bool,
+    /// Always false: no network is touched.
+    pub network: bool,
+    /// Profile identity resolved.
+    pub profile_id: String,
+    /// Profile version resolved.
+    pub profile_version: String,
+    /// Canonical manifest digest resolved under.
+    pub profile_digest: String,
+    /// Platform-lock resolution (P03 reference).
+    pub platform_lock: CreativeLockResolution,
+    /// Per-model resolutions against the store (P04).
+    pub models: Vec<CreativeModelResolution>,
+    /// Node-pack pin resolutions against the lock.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_pins: Vec<CreativePinResolution>,
+    /// Python requirement resolutions against the lock.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub python_requirements: Vec<CreativePythonResolution>,
+    /// Recipe-dependency resolution, when pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<CreativeRecipeResolution>,
+    /// What could not be observed (unknowns, never passes).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknowns: Vec<String>,
+    /// Digest over this report's own fields (self empty
+    /// while computing): identical determinations
+    /// reproduce identical digests offline (AC4).
+    pub resolution_digest: String,
+    /// Observed work counters.
+    pub counters: CreativeProfileCounters,
+}
+
+fn python_requirement_name(requirement: &str) -> String {
+    requirement
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+/// Resolves one pinned creative profile offline
+/// (SAI-235 AC1/AC2/AC4): model identities and licenses
+/// against the shared store (P04), node pins and Python
+/// requirements against the captured platform lock
+/// (P03), recipe dependencies against the observed
+/// catalog snapshot. Read-only: no installs, no weight
+/// loading, no network, no writes. A torn store index
+/// fails closed with [`MODEL_STORE_INVALID`].
+///
+/// # Errors
+/// [`MODEL_INVALID_REQUEST`]/[`MODEL_CONFLICT`] from
+/// manifest validation; [`MODEL_STORE_INVALID`] when the
+/// store index does not verify.
+pub fn resolve_creative_profile(
+    request: &CreativeProfileResolveRequest,
+) -> Result<CreativeProfileResolutionReport, JobError> {
+    let profile = &request.profile;
+    profile.validate()?;
+    let entries = load_index(&request.cache_dir)?;
+    let mut counters = CreativeProfileCounters {
+        store_probes: 0,
+        rehashes: 0,
+        writes: 0,
+        requests_made: 0,
+        installs: 0,
+        weights_loaded: 0,
+        new_world_samples: 0,
+    };
+    let mut unknowns: Vec<String> = Vec::new();
+    let mut blocked = false;
+    let mut models: Vec<CreativeModelResolution> = Vec::new();
+    for model in &profile.models {
+        counters.store_probes += 1;
+        let mut license_status = if !model.license_accepted {
+            "not_accepted".to_string()
+        } else if model.license == UNKNOWN_LICENSE {
+            UNKNOWN_LICENSE.to_string()
+        } else {
+            "not_checked".to_string()
+        };
+        let (status, observed_license, observed_size, detail) = match &model.expected_blake3 {
+            None => {
+                match entries
+                    .iter()
+                    .find(|e| e.role == model.role && e.filename == model.filename)
+                {
+                    Some(entry) => {
+                        if license_status == "not_checked" {
+                            license_status = license_verdict(&model.license, &entry.license);
+                        }
+                        unknowns.push(format!(
+                            "model {}/{} pins no hash; its store digest {} stays unverified",
+                            model.role, model.filename, entry.blake3
+                        ));
+                        (
+                            "unknown_hash".to_string(),
+                            Some(entry.license.clone()),
+                            Some(entry.size_bytes),
+                            format!(
+                                "hash unknown: filename present in the store under digest {} but the manifest pins no hash; never upgraded to verified",
+                                entry.blake3
+                            ),
+                        )
+                    }
+                    None => (
+                        "missing".to_string(),
+                        None,
+                        None,
+                        "absent from the store index and the manifest pins no hash to look up"
+                            .to_string(),
+                    ),
+                }
+            }
+            Some(digest) => match entries.iter().find(|e| &e.blake3 == digest) {
+                None => (
+                    "missing".to_string(),
+                    None,
+                    None,
+                    format!("digest {digest} is not registered in this model store"),
+                ),
+                Some(entry) => {
+                    let verdict = license_verdict(&model.license, &entry.license);
+                    if license_status == "not_checked" || license_status == UNKNOWN_LICENSE {
+                        license_status = verdict;
+                    }
+                    if entry.role != model.role {
+                        (
+                            "role_mismatch".to_string(),
+                            Some(entry.license.clone()),
+                            Some(entry.size_bytes),
+                            format!(
+                                "digest registered under role `{}`; the profile pins role `{}`",
+                                entry.role, model.role
+                            ),
+                        )
+                    } else if entry.filename != model.filename {
+                        (
+                            "digest_mismatch".to_string(),
+                            Some(entry.license.clone()),
+                            Some(entry.size_bytes),
+                            format!(
+                                "digest registered as filename `{}`; the profile pins `{}`",
+                                entry.filename, model.filename
+                            ),
+                        )
+                    } else if model
+                        .expected_size_bytes
+                        .is_some_and(|size| size != entry.size_bytes)
+                    {
+                        (
+                            "digest_mismatch".to_string(),
+                            Some(entry.license.clone()),
+                            Some(entry.size_bytes),
+                            format!(
+                                "pinned size {:?} contradicts the store size {} for digest {digest}",
+                                model.expected_size_bytes, entry.size_bytes
+                            ),
+                        )
+                    } else {
+                        counters.rehashes += 1;
+                        let path = if entry.origin == MODEL_ORIGIN_EXTERNAL {
+                            entry.external_path.as_ref().map(PathBuf::from)
+                        } else {
+                            Some(blob_path(
+                                &request.cache_dir,
+                                &entry.role,
+                                &entry.blake3,
+                                &entry.filename,
+                            ))
+                        };
+                        match path {
+                            Some(path) => match hashed_file(&path) {
+                                Ok((_, actual)) if &actual == digest => {
+                                    if license_status == "mismatch" {
+                                        (
+                                            "unverified".to_string(),
+                                            Some(entry.license.clone()),
+                                            Some(entry.size_bytes),
+                                            format!(
+                                                "bytes verify under {digest} but the license contradicts the store license `{}`",
+                                                entry.license
+                                            ),
+                                        )
+                                    } else {
+                                        (
+                                            "verified".to_string(),
+                                            Some(entry.license.clone()),
+                                            Some(entry.size_bytes),
+                                            format!(
+                                                "digest, role, filename and re-hashed bytes agree under {digest}"
+                                            ),
+                                        )
+                                    }
+                                }
+                                Ok((_, actual)) => (
+                                    "digest_mismatch".to_string(),
+                                    Some(entry.license.clone()),
+                                    Some(entry.size_bytes),
+                                    format!(
+                                        "bytes at the store path re-hash to {actual}, not the pinned {digest}; the artifact drifted"
+                                    ),
+                                ),
+                                Err(e) => (
+                                    "digest_mismatch".to_string(),
+                                    Some(entry.license.clone()),
+                                    Some(entry.size_bytes),
+                                    format!(
+                                        "bytes for {digest} cannot be re-hashed ({}); unverified, never assumed",
+                                        e.message
+                                    ),
+                                ),
+                            },
+                            None => (
+                                "unverified".to_string(),
+                                Some(entry.license.clone()),
+                                Some(entry.size_bytes),
+                                "no readable store path for this entry; unverified".to_string(),
+                            ),
+                        }
+                    }
+                }
+            },
+        };
+        if matches!(
+            status.as_str(),
+            "missing" | "digest_mismatch" | "role_mismatch" | "unverified"
+        ) || license_status == "mismatch"
+            || license_status == "not_accepted"
+        {
+            blocked = true;
+        }
+        if license_status == UNKNOWN_LICENSE {
+            unknowns.push(format!(
+                "license for {}/{} is unknown on the manifest or the store side",
+                model.role, model.filename
+            ));
+        }
+        models.push(CreativeModelResolution {
+            role: model.role.clone(),
+            filename: model.filename.clone(),
+            expected_blake3: model
+                .expected_blake3
+                .clone()
+                .unwrap_or_else(|| UNKNOWN_LICENSE.to_string()),
+            status,
+            license_status,
+            observed_license,
+            observed_size_bytes: observed_size,
+            detail,
+        });
+    }
+    let (lock_resolution, node_pins, python_requirements) =
+        resolve_platform_ref(profile, request.platform_lock.as_ref(), &mut unknowns);
+    if lock_resolution.status == "mismatch"
+        || node_pins
+            .iter()
+            .any(|p| matches!(p.status.as_str(), "version_mismatch" | "missing"))
+        || python_requirements.iter().any(|p| p.status == "missing")
+    {
+        blocked = true;
+    }
+    let recipe = resolve_recipe_ref(profile, request.catalog.as_ref(), &mut unknowns);
+    if let Some(recipe) = &recipe
+        && (recipe.catalog_status == "drift"
+            || !recipe.missing_nodes.is_empty()
+            || !recipe.missing_models.is_empty())
+    {
+        blocked = true;
+    }
+    let degraded = !blocked
+        && (models
+            .iter()
+            .any(|m| m.status == "unknown_hash" || m.license_status == UNKNOWN_LICENSE)
+            || lock_resolution.status == "unpinned"
+            || lock_resolution.status == "not_observed"
+            || node_pins.iter().any(|p| p.status == "not_observed")
+            || python_requirements
+                .iter()
+                .any(|p| p.status == "not_observed")
+            || recipe.as_ref().is_some_and(|r| {
+                r.catalog_status == "not_observed" || r.catalog_status == "unpinned"
+            }));
+    let status = if blocked {
+        "blocked"
+    } else if degraded {
+        "degraded"
+    } else {
+        "ready"
+    };
+    let mut report = CreativeProfileResolutionReport {
+        schema: MODEL_CREATIVE_RESOLUTION_SCHEMA.to_string(),
+        status: status.to_string(),
+        read_only: true,
+        offline: true,
+        network: false,
+        profile_id: profile.profile_id.clone(),
+        profile_version: profile.profile_version.clone(),
+        profile_digest: profile.profile_digest(),
+        platform_lock: lock_resolution,
+        models,
+        node_pins,
+        python_requirements,
+        recipe,
+        unknowns,
+        resolution_digest: String::new(),
+        counters,
+    };
+    report.resolution_digest =
+        canonical_digest(&serde_json::to_value(&report).unwrap_or(Value::Null));
+    Ok(report)
+}
+
+fn license_verdict(declared: &str, observed: &str) -> String {
+    if declared == UNKNOWN_LICENSE || observed == UNKNOWN_LICENSE {
+        UNKNOWN_LICENSE.to_string()
+    } else if declared == observed {
+        "matched".to_string()
+    } else {
+        "mismatch".to_string()
+    }
+}
+
+fn resolve_platform_ref(
+    profile: &CreativeModelProfile,
+    lock: Option<&crate::media_deps::ComfyRuntimeLock>,
+    unknowns: &mut Vec<String>,
+) -> (
+    CreativeLockResolution,
+    Vec<CreativePinResolution>,
+    Vec<CreativePythonResolution>,
+) {
+    let reference = &profile.platform_lock;
+    let resolution = match lock {
+        None => {
+            if reference.is_pinned() {
+                unknowns.push(format!(
+                    "platform lock {} was not observed; node pins and Python requirements stay uncompared",
+                    reference.lock_digest
+                ));
+                CreativeLockResolution {
+                    status: "not_observed".to_string(),
+                    expected_lock_digest: reference.lock_digest.clone(),
+                    observed_lock_digest: None,
+                    detail: "the pinned lock was not presented; environment resolution is P03's capture, not guessed here".to_string(),
+                }
+            } else {
+                unknowns.push(
+                    "the profile pins no platform lock; the environment stays unpinned".to_string(),
+                );
+                CreativeLockResolution {
+                    status: "unpinned".to_string(),
+                    expected_lock_digest: String::new(),
+                    observed_lock_digest: None,
+                    detail: "no platform lock is pinned by this profile; nothing was invented"
+                        .to_string(),
+                }
+            }
+        }
+        Some(lock) => {
+            if !reference.is_pinned() {
+                unknowns.push(format!(
+                    "platform lock {} was observed but the profile pins none; it is not bound",
+                    lock.lock_digest
+                ));
+                CreativeLockResolution {
+                    status: "unpinned".to_string(),
+                    expected_lock_digest: String::new(),
+                    observed_lock_digest: Some(lock.lock_digest.clone()),
+                    detail: "a lock was observed but this profile does not pin it; identities stay unbound".to_string(),
+                }
+            } else {
+                let env_matches = |declared: &str, observed: &str| -> bool {
+                    declared.is_empty() || declared == UNKNOWN_LICENSE || declared == observed
+                };
+                let matches = lock.schema == crate::media_deps::COMFY_RUNTIME_LOCK_SCHEMA
+                    && lock.lock_digest == reference.lock_digest
+                    && lock.native_lock.digest_blake3 == reference.native_lock_digest_blake3
+                    && env_matches(&reference.platform, &lock.environment.platform)
+                    && env_matches(&reference.python, &lock.environment.python)
+                    && env_matches(&reference.torch, &lock.environment.torch);
+                CreativeLockResolution {
+                    status: if matches { "matched" } else { "mismatch" }.to_string(),
+                    expected_lock_digest: reference.lock_digest.clone(),
+                    observed_lock_digest: Some(lock.lock_digest.clone()),
+                    detail: if matches {
+                        "aggregate digest, native lock digest and declared environment agree"
+                            .to_string()
+                    } else {
+                        format!(
+                            "observed lock {} (native {}) does not match the pinned reference {} (native {}); full native-byte verification stays verify_runtime_lock",
+                            lock.lock_digest,
+                            lock.native_lock.digest_blake3,
+                            reference.lock_digest,
+                            reference.native_lock_digest_blake3
+                        )
+                    },
+                }
+            }
+        }
+    };
+    let node_pins: Vec<CreativePinResolution> = profile
+        .node_pins
+        .iter()
+        .map(|pin| match lock {
+            None => CreativePinResolution {
+                pack: pin.pack.clone(),
+                version: pin.version.clone(),
+                status: "not_observed".to_string(),
+                detail: "no platform lock observed; the pin is declared only".to_string(),
+            },
+            Some(lock) => match lock.node_packs.iter().find(|p| p.pack == pin.pack) {
+                None => CreativePinResolution {
+                    pack: pin.pack.clone(),
+                    version: pin.version.clone(),
+                    status: "missing".to_string(),
+                    detail: "the observed lock spells no such node pack".to_string(),
+                },
+                Some(pack) => match &pack.version {
+                    Some(version) if *version == pin.version => CreativePinResolution {
+                        pack: pin.pack.clone(),
+                        version: pin.version.clone(),
+                        status: "matched".to_string(),
+                        detail: "the lock carries this pack at the pinned version".to_string(),
+                    },
+                    Some(version) => CreativePinResolution {
+                        pack: pin.pack.clone(),
+                        version: pin.version.clone(),
+                        status: "version_mismatch".to_string(),
+                        detail: format!(
+                            "the lock carries `{}` at version {version}; the pin demands {}",
+                            pin.pack, pin.version
+                        ),
+                    },
+                    None => CreativePinResolution {
+                        pack: pin.pack.clone(),
+                        version: pin.version.clone(),
+                        status: "not_observed".to_string(),
+                        detail:
+                            "the lock spells the pack without a version; the pin stays unverified"
+                                .to_string(),
+                    },
+                },
+            },
+        })
+        .collect();
+    let wheel_names: BTreeSet<String> = lock
+        .map(|l| {
+            l.wheels
+                .iter()
+                .map(|w| w.name.to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    let python_requirements: Vec<CreativePythonResolution> = profile
+        .python_requirements
+        .iter()
+        .map(|requirement| match lock {
+            None => CreativePythonResolution {
+                requirement: requirement.clone(),
+                status: "not_observed".to_string(),
+                detail: "no platform lock observed; the requirement is declared only".to_string(),
+            },
+            Some(_) => {
+                let name = python_requirement_name(requirement);
+                if wheel_names.contains(&name) {
+                    CreativePythonResolution {
+                        requirement: requirement.clone(),
+                        status: "locked".to_string(),
+                        detail: format!("distribution `{name}` is locked in the native lock"),
+                    }
+                } else {
+                    CreativePythonResolution {
+                        requirement: requirement.clone(),
+                        status: "missing".to_string(),
+                        detail: format!(
+                            "no locked wheel provides `{name}`; resolution would need P03 capture, never an implicit install"
+                        ),
+                    }
+                }
+            }
+        })
+        .collect();
+    (resolution, node_pins, python_requirements)
+}
+
+fn resolve_recipe_ref(
+    profile: &CreativeModelProfile,
+    catalog: Option<&crate::media_comfy::ComfyCatalogSnapshot>,
+    unknowns: &mut Vec<String>,
+) -> Option<CreativeRecipeResolution> {
+    let reference = profile.recipe.as_ref()?;
+    let pinned_revision = if !reference.catalog_revision.is_empty() {
+        reference.catalog_revision.clone()
+    } else {
+        profile
+            .requirements
+            .as_ref()
+            .map(|r| r.catalog_revision.clone())
+            .unwrap_or_default()
+    };
+    let mut missing_nodes: Vec<String> = Vec::new();
+    let mut missing_models: Vec<String> = Vec::new();
+    let (catalog_status, observed_revision, detail) = match catalog {
+        None => {
+            if pinned_revision.is_empty() {
+                unknowns.push(format!(
+                    "recipe {}@{} pins no catalog revision and none was observed",
+                    reference.recipe_id, reference.recipe_version
+                ));
+                (
+                    "unpinned".to_string(),
+                    None,
+                    "no catalog snapshot observed and no revision pinned; node/model readiness unknown".to_string(),
+                )
+            } else {
+                unknowns.push(format!(
+                    "catalog revision {pinned_revision} was pinned but no snapshot was observed"
+                ));
+                (
+                    "not_observed".to_string(),
+                    None,
+                    "the pinned catalog revision was not re-observed; drift cannot be judged"
+                        .to_string(),
+                )
+            }
+        }
+        Some(snapshot) => {
+            if let Some(requirements) = &profile.requirements {
+                let mut seen_nodes: BTreeSet<&str> = BTreeSet::new();
+                for node in &requirements.nodes {
+                    if seen_nodes.insert(node.class_type.as_str())
+                        && !snapshot.catalogs_node(&node.class_type)
+                    {
+                        missing_nodes.push(node.class_type.clone());
+                    }
+                }
+                for model in &requirements.models {
+                    if let Some(name) = &model.name
+                        && !snapshot.catalogs_model(name)
+                        && !missing_models.contains(name)
+                    {
+                        missing_models.push(name.clone());
+                    }
+                }
+            }
+            let observed = snapshot.revision().to_string();
+            if pinned_revision.is_empty() {
+                (
+                    "unpinned".to_string(),
+                    Some(observed),
+                    "no catalog revision is pinned; the observed snapshot is reported, not bound"
+                        .to_string(),
+                )
+            } else if pinned_revision == observed {
+                (
+                    "matched".to_string(),
+                    Some(observed),
+                    "observed catalog revision equals the pinned revision".to_string(),
+                )
+            } else {
+                (
+                    "drift".to_string(),
+                    Some(observed.clone()),
+                    format!(
+                        "catalog drift: pinned revision {pinned_revision}, observed {observed}; re-author the requirements instead of reusing them blindly"
+                    ),
+                )
+            }
+        }
+    };
+    Some(CreativeRecipeResolution {
+        recipe_id: reference.recipe_id.clone(),
+        recipe_version: reference.recipe_version.clone(),
+        catalog_status,
+        pinned_catalog_revision: pinned_revision,
+        observed_catalog_revision: observed_revision,
+        missing_nodes,
+        missing_models,
+        detail,
+    })
+}
+
+/// Save/rollback receipt for a creative profile revision
+/// (SAI-235 AC3): offline by construction, naming the
+/// exact manifest digest now active and how many
+/// revisions stay retained for further rollback.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreativeProfileReceipt {
+    /// Receipt schema (`saiakera.model-creative-receipt.v1`).
+    pub schema: String,
+    /// `save` or `rollback`.
+    pub kind: String,
+    /// Profile identity concerned.
+    pub profile_id: String,
+    /// Version active before this operation, when any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_version: Option<String>,
+    /// Version active after this operation.
+    pub profile_version: String,
+    /// Canonical digest of the revision now active.
+    pub profile_digest: String,
+    /// Commit date (`YYYY-MM-DD`, caller-injected).
+    pub date: String,
+    /// Immutable revisions retained for this profile.
+    pub revisions_retained: usize,
+    /// Requests made: save/rollback are offline, always 0.
+    pub requests_made: u32,
+    /// Project world samples rendered: always zero.
+    pub new_world_samples: u64,
+}
+
+/// Schema of the private active-pointer document.
+const MODEL_CREATIVE_ACTIVE_SCHEMA: &str = "saiakera.model-creative-active.v1";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreativeActiveFile {
+    schema: String,
+    profile_id: String,
+    version: String,
+    profile_digest: String,
+}
+
+fn creative_root(cache_dir: &Path) -> PathBuf {
+    models_root(cache_dir).join("creative-profiles")
+}
+
+fn creative_dir(cache_dir: &Path, profile_id: &str) -> PathBuf {
+    creative_root(cache_dir).join(profile_id)
+}
+
+fn creative_revision_path(cache_dir: &Path, profile_id: &str, version: &str) -> PathBuf {
+    creative_dir(cache_dir, profile_id).join(format!("v{version}.json"))
+}
+
+fn creative_active_path(cache_dir: &Path, profile_id: &str) -> PathBuf {
+    creative_dir(cache_dir, profile_id).join("active.json")
+}
+
+fn load_creative_active(
+    cache_dir: &Path,
+    profile_id: &str,
+) -> Result<Option<(String, String)>, JobError> {
+    let path = creative_active_path(cache_dir, profile_id);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let doc: CreativeActiveFile = read_document(&path, "creative profile active pointer")?;
+    if doc.schema != MODEL_CREATIVE_ACTIVE_SCHEMA || doc.profile_id != profile_id {
+        return Err(store_invalid(format!(
+            "the creative profile pointer {} does not verify for `{profile_id}`",
+            path.display()
+        )));
+    }
+    Ok(Some((doc.version, doc.profile_digest)))
+}
+
+fn count_creative_revisions(cache_dir: &Path, profile_id: &str) -> usize {
+    let root = creative_dir(cache_dir, profile_id);
+    fs::read_dir(&root)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    name.starts_with('v') && name.ends_with(".json") && name != "active.json"
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+fn set_creative_active(
+    cache_dir: &Path,
+    profile_id: &str,
+    version: &str,
+    digest: &str,
+) -> Result<(), JobError> {
+    let doc = CreativeActiveFile {
+        schema: MODEL_CREATIVE_ACTIVE_SCHEMA.to_string(),
+        profile_id: profile_id.to_string(),
+        version: version.to_string(),
+        profile_digest: digest.to_string(),
+    };
+    let text = serde_json::to_string_pretty(&doc).map_err(|e| {
+        io_failed(format!(
+            "cannot serialize the creative profile pointer: {e}"
+        ))
+    })?;
+    write_document_atomic(
+        &creative_dir(cache_dir, profile_id),
+        &creative_active_path(cache_dir, profile_id),
+        &text,
+    )
+}
+
+fn creative_receipt(
+    kind: &str,
+    profile: &CreativeModelProfile,
+    from_version: Option<String>,
+    date: &str,
+    cache_dir: &Path,
+) -> CreativeProfileReceipt {
+    CreativeProfileReceipt {
+        schema: MODEL_CREATIVE_RECEIPT_SCHEMA.to_string(),
+        kind: kind.to_string(),
+        profile_id: profile.profile_id.clone(),
+        from_version,
+        profile_version: profile.profile_version.clone(),
+        profile_digest: profile.profile_digest(),
+        date: date.to_string(),
+        revisions_retained: count_creative_revisions(cache_dir, &profile.profile_id),
+        requests_made: 0,
+        new_world_samples: 0,
+    }
+}
+
+/// Saves one immutable creative-profile revision and
+/// activates it (SAI-235 AC3): the previous revision
+/// stays retained on disk for rollback. Re-saving the
+/// same version with different content is a conflict —
+/// revisions never mutate. Maintenance grant required;
+/// the operation is offline and touches only the private
+/// store.
+pub fn save_creative_profile(
+    cache_dir: &Path,
+    profile: &CreativeModelProfile,
+    grant: &MaintenanceGrant,
+    date: &str,
+) -> Result<CreativeProfileReceipt, JobError> {
+    grant.require_maintenance().map_err(grant_denied)?;
+    profile.validate()?;
+    let _lock = crate::guide::managed_acquire_cache_lock(cache_dir).map_err(|e| JobError {
+        code: e.code,
+        message: e.message,
+        path: None,
+    })?;
+    let dir = creative_dir(cache_dir, &profile.profile_id);
+    fs::create_dir_all(&dir).map_err(|e| {
+        io_failed(format!(
+            "cannot create the creative profile directory {}: {e}",
+            dir.display()
+        ))
+    })?;
+    let from_version = load_creative_active(cache_dir, &profile.profile_id)?.map(|(v, _)| v);
+    let target = creative_revision_path(cache_dir, &profile.profile_id, &profile.profile_version);
+    if target.exists() {
+        let raw = fs::read(&target).map_err(|e| {
+            store_invalid(format!("cannot read revision {}: {e}", target.display()))
+        })?;
+        let existing = parse_creative_profile(&raw)?;
+        if existing.profile_digest() != profile.profile_digest() {
+            return Err(model_err(
+                MODEL_CONFLICT,
+                format!(
+                    "revision {} of `{}` already exists with different content; revisions are immutable — save a new version",
+                    profile.profile_version, profile.profile_id
+                ),
+            ));
+        }
+    } else {
+        let text = serde_json::to_string_pretty(profile)
+            .map_err(|e| io_failed(format!("cannot serialize the creative profile: {e}")))?;
+        write_document_atomic(&dir, &target, &text)?;
+    }
+    set_creative_active(
+        cache_dir,
+        &profile.profile_id,
+        &profile.profile_version,
+        &profile.profile_digest(),
+    )?;
+    Ok(creative_receipt(
+        "save",
+        profile,
+        from_version,
+        date,
+        cache_dir,
+    ))
+}
+
+/// Rolls a creative profile back to a retained revision
+/// (SAI-235 AC3), fully offline: the active pointer
+/// moves, no revision is deleted, and the receipt names
+/// the exact digest restored. A missing revision is
+/// [`MODEL_PROFILE_REVISION_NOT_FOUND`] and changes
+/// nothing.
+pub fn rollback_creative_profile(
+    cache_dir: &Path,
+    profile_id: &str,
+    to_version: &str,
+    grant: &MaintenanceGrant,
+    date: &str,
+) -> Result<CreativeProfileReceipt, JobError> {
+    grant.require_maintenance().map_err(grant_denied)?;
+    validate_profile_id(profile_id)?;
+    validate_profile_version(to_version)?;
+    let _lock = crate::guide::managed_acquire_cache_lock(cache_dir).map_err(|e| JobError {
+        code: e.code,
+        message: e.message,
+        path: None,
+    })?;
+    let target = creative_revision_path(cache_dir, profile_id, to_version);
+    if !target.exists() {
+        return Err(model_err(
+            MODEL_PROFILE_REVISION_NOT_FOUND,
+            format!(
+                "profile `{profile_id}` has no retained revision `{to_version}`; the active pointer is unchanged"
+            ),
+        ));
+    }
+    let raw = fs::read(&target)
+        .map_err(|e| store_invalid(format!("cannot read revision {}: {e}", target.display())))?;
+    let profile = parse_creative_profile(&raw)?;
+    if profile.profile_id != profile_id || profile.profile_version != to_version {
+        return Err(store_invalid(format!(
+            "revision {} names a different profile or version; refusing to guess",
+            target.display()
+        )));
+    }
+    let from_version = load_creative_active(cache_dir, profile_id)?.map(|(v, _)| v);
+    set_creative_active(cache_dir, profile_id, to_version, &profile.profile_digest())?;
+    Ok(creative_receipt(
+        "rollback",
+        &profile,
+        from_version,
+        date,
+        cache_dir,
+    ))
+}
+
+/// The currently active creative-profile revision, when
+/// the store holds one: re-parsed and digest-checked
+/// against its pointer, so a torn store reads as
+/// [`MODEL_STORE_INVALID`], never as a guess.
+pub fn active_creative_profile(
+    cache_dir: &Path,
+    profile_id: &str,
+) -> Result<Option<CreativeModelProfile>, JobError> {
+    validate_profile_id(profile_id)?;
+    let Some((version, digest)) = load_creative_active(cache_dir, profile_id)? else {
+        return Ok(None);
+    };
+    let path = creative_revision_path(cache_dir, profile_id, &version);
+    let raw = fs::read(&path).map_err(|e| {
+        store_invalid(format!(
+            "the active revision {} is unreadable: {e}",
+            path.display()
+        ))
+    })?;
+    let profile = parse_creative_profile(&raw)?;
+    if profile.profile_digest() != digest {
+        return Err(store_invalid(
+            "the active creative profile revision does not match its pointer digest; refusing to guess from a torn store".to_string(),
+        ));
+    }
+    Ok(Some(profile))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

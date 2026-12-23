@@ -1,0 +1,83 @@
+{
+  "schema": "saiakera.sai235-evidence.v1",
+  "task": "SAI-235 (Saiakera-Media-2026-12-23-v2 key M06)",
+  "date": "2026-12-23",
+  "base_revision": "f6c0074 (origin/main, post SAI-234)",
+  "branch": "feat/sai-235 (worktree ../.worktrees/sai-235), single commit, no push",
+  "binary_note": "debug builds on the shared CARGO_TARGET_DIR (/var/mnt/DiscoAgentic/Proyectos/10-rust/Saiakera/.worktrees/target); touched sources were touched before verifying",
+  "mock_vs_real": "All legs are deterministic fixtures: a local external model file registered in a temp SAI-233 store, a hand-built ComfyRuntimeLock document (field-equality leg only — native uv.lock capture/verification stays SAI-230's stub+real legs and is NOT_RUN here), and the pinned SAI-227/230 /object_info fixture. ComfyUI was not running on the host, so no real-server leg exists in this slice; nothing was installed and no weights were loaded by any leg.",
+  "acceptance_criteria": [
+    {
+      "id": 1,
+      "criterion": "Resolve model roles, versions, custom node packages and recipe dependencies into a lock manifest.",
+      "result": "PASS (fixture legs)",
+      "evidence": [
+        "CreativeModelProfile (saiakera.model-creative-profile.v1) pins per-model role/filename/expected_blake3/size/license/accepted, NodePackPin custom-node pins (SAI-230 shape), Python requirements, the saiakera.comfy-graph-requirements.v1 recipe document, and the CreativeProfileLockRef platform reference; profile_digest binds the canonical manifest (src/media_models.rs SAI-235 section)",
+        "resolve_creative_profile resolves models against the store index, node pins + Python requirements against the observed ComfyRuntimeLock, and recipe requirements against the observed ComfyCatalogSnapshot; test ac1_ac2_ready_resolution_reports_exact_identities_without_effects asserts ready with verified model, matched lock/pin, locked python requirement",
+        "validate() refuses duplicate (role,filename), one digest under two identities, one pack at two versions, half-pinned lock refs, malformed hashes and unsupported roles (test ac1_validate_refuses_conflicting_and_malformed_manifests)"
+      ]
+    },
+    {
+      "id": 2,
+      "criterion": "Report missing or incompatible resources; do not install automatically or load weights in Rust.",
+      "result": "PASS (fixture legs)",
+      "evidence": [
+        "Per-entry blocked verdicts asserted: missing digest, role_mismatch, license mismatch (unverified), license_not_accepted, lock_digest mismatch, pin version_mismatch, python requirement missing (tests ac2_missing_role_license_and_acceptance_are_blocked_not_guessed, ac2_incompatible_lock_pin_and_python_are_reported)",
+        "Counters asserted zero in resolution: installs=0, weights_loaded=0, requests_made=0, writes=0, new_world_samples=0; resolution is read-only/offline by construction (no tool, network or write path exists in the resolver)",
+        "CLI negative controls: save without maintenance grant refused, malformed manifest refused (test cli_profiles_resolve_save_rollback_active_round_trip)"
+      ]
+    },
+    {
+      "id": 3,
+      "criterion": "Test rollback, missing hash, license metadata and catalog drift.",
+      "result": "PASS (fixture legs)",
+      "evidence": [
+        "Rollback: save v1+v2 (immutable; same-version different content refused with comfy_model_conflict), rollback to v1 restores the exact manifest digest offline with revisions retained, missing revision refused with comfy_model_profile_revision_not_found and active unchanged, read-only grant refused (test ac3_save_rollback_retains_exact_revisions_offline)",
+        "Missing hash: expected_blake3=None resolves unknown_hash/degraded and is never upgraded even when the filename is present in the store (test ac4_offline_reproduction_is_deterministic_and_unknown_hash_stays_unknown); malformed hash strings are validation errors, omission is the unknown spelling",
+        "License metadata: store-vs-manifest mismatch blocks (unverified), unaccepted license blocks, unknown license on either side degrades with license_status=unknown (test ac2_missing_role_license_and_acceptance_are_blocked_not_guessed)",
+        "Catalog drift: pinned revision != observed snapshot revision => drift/blocked; pinned node class absent from snapshot => missing_nodes/blocked; matched revision + present nodes => ready (test ac3_catalog_drift_and_missing_recipe_dependencies_are_blocked)"
+      ]
+    },
+    {
+      "id": 4,
+      "criterion": "Reproduce preparation offline from a pinned manifest; unknown hashes remain unknown.",
+      "result": "PASS (fixture legs)",
+      "evidence": [
+        "parse_creative_profile(bytes) -> resolve twice reproduces identical profile_digest and resolution_digest with platform_lock=None, catalog=None, requests_made=0, writes=0 (test ac4_offline_reproduction_is_deterministic_and_unknown_hash_stays_unknown)",
+        "Unknown-hash entries stay unknown_hash in every reproduction; observed store digest is reported for attribution but never promoted to verified",
+        "CLI resolve never fetches a live catalog: --catalog=FILE|none only, absent flag means snapshot-less (declared offline in USAGE/help and discovery scope)"
+      ]
+    },
+    {
+      "id": 5,
+      "criterion": "Model profiles reference exact artifact identities, license and platform lock; P03 owns environment resolution, P04 owns storage.",
+      "result": "PASS (fixture legs)",
+      "evidence": [
+        "CreativeProfileModel references the exact SAI-233 store identity (blake3+role+filename+size+license) resolved via load_index/blob re-hash; CreativeProfileLockRef references the exact SAI-230 lock_digest + native digest + environment triple; neither artifact bytes nor environment capture are duplicated",
+        "creative_profile_for_recipe (src/media_recipe.rs) binds recipe id/version, catalog revision and creative_requirements_digest of the descriptor requirements; tampering breaks validation with comfy_model_stale_plan (test ac5_recipe_builder_binds_requirements_and_lifecycle_projection)",
+        "DesiredProfile::creative_model_profile() (src/provider_lifecycle.rs, SAI-226 projection) names the model.profile_verified capability without owning the manifest",
+        "Public consumers affected: library API in saiakera::media_models, CLI media profiles resolve|save|rollback|active, discovery OPERATIONS media-profiles-* + schema_values comfy_model_creative_profile/resolution/receipt"
+      ]
+    }
+  ],
+  "gates": {
+    "sai235_suite": "cargo test --test sai235_model_profiles: 9 passed, 0 failed (1 lib-round-trip CLI test included)",
+    "regression": "sai230_deps, sai231_recipe, sai233_model_store, sai233_model_store_cli, sai144_discovery all passed; sai234_comfy_update passed after solo rerun of crash_after_active_write_manual_reconcile_completes_once (known parallel-probe flake under parallel suites, passes alone); lib unit filters media_models (4), media_recipe (7), provider_lifecycle (2) passed",
+    "clippy": "cargo clippy --lib --bins --test sai235_model_profiles: no warnings in new SAI-235 code (two redundant-closure instances in new code fixed to the fn item; remaining warnings are preexisting file patterns)",
+    "rustdoc": "RUSTDOCFLAGS=-D warnings cargo doc --no-deps --lib: only the two preexisting errors remain (media_models.rs:18 private-link, media_recipe.rs:800 unresolved COMFY_PROMPT_STALE), both in untouched regions; zero new rustdoc warnings in touched code",
+    "fmt": "new code in media_models/media_recipe/provider_lifecycle is rustfmt-clean (only additions); main.rs/discovery.rs/lib.rs additions hand-formatted to surrounding style without reformatting unrelated regions (the base tree is not fmt-clean under this toolchain beyond the catalogued cinematic_project.rs, so a wholesale cargo fmt was deliberately not run)",
+    "coverage": "NOT_RUN (no coverage tool configured for this slice); counters in reports are the executed evidence",
+    "preexisting_not_corrected": [
+      "fmt cinematic_project.rs",
+      "clippy effects/tests.rs:207",
+      "folder_rejects_symlink_escape",
+      "probe flake under parallel suites (solo rerun passes)"
+    ]
+  },
+  "limitations": [
+    "Platform-lock leg compares aggregate/native digests and the environment triple by field equality; full native-byte verification remains SAI-230 verify_runtime_lock and its real comfy-cli/uv leg is NOT_RUN here (no tools/server on host).",
+    "Python requirement resolution matches locked wheel distribution names only; specifier satisfaction is P03/uv's captured resolution, not re-decided here.",
+    "No SDK/MCP surface added in this slice: consumers are the library API, the CLI, and discovery (read-only resolve/active are discovery-published; save/rollback are CLI maintenance operations under grant, mirroring models bind/unbind).",
+    "Profile revisions are retained immutably with no GC of creative profiles in this slice; store GC (SAI-233) does not yet count creative-profile revisions as references."
+  ]
+}

@@ -203,6 +203,24 @@ impl DesiredProfile {
         }
     }
 
+    /// The creative model-profile desired profile
+    /// (SAI-235): a pinned profile whose recorded
+    /// resolution verified every model identity against
+    /// the shared store. The manifest and its resolution
+    /// stay owned by [`crate::media_models`]; this
+    /// projection only names the required capability, so
+    /// generic plan/verify refuse a profile that cannot
+    /// show a verified resolution.
+    pub fn creative_model_profile() -> Self {
+        Self {
+            provider_id: "comfy-model-profile".to_string(),
+            target: "comfy-runtime".to_string(),
+            required_capabilities: vec!["model.profile_verified".to_string()],
+            platform: None,
+            space_budget_bytes: None,
+        }
+    }
+
     /// Blake3 of the canonical desired profile: the
     /// fingerprint plan digests and stale checks bind.
     pub fn profile_digest(&self) -> String {

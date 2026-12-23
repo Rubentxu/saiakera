@@ -581,7 +581,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "media",
         aliases: &[],
-        summary: "Adopt a local ComfyUI endpoint read-only, discover its node and model catalog in bounded pages, validate composed prompt graphs against the catalog revision without executing, import API/visual blueprints with preserved sources and expanded subgraphs, compose two fragments through explicit ports, resolve workflow dependencies by delegating node mapping to comfy-cli and Python resolution to uv into a native-lock-referenced aggregate lock, run versioned media recipes (typed descriptor and readiness, declarative digest-bound plan, gated execution) over that capability, and render headless images through the existing job contract (doctor, image, catalog search, catalog describe, prompt validate, blueprint import, blueprint compose, deps plan, deps lock, recipe describe, recipe plan, recipe run, models plan, models download, models register-external, models bind, models unbind, models map, models status, models gc)",
+        summary: "Adopt a local ComfyUI endpoint read-only, discover its node and model catalog in bounded pages, validate composed prompt graphs against the catalog revision without executing, import API/visual blueprints with preserved sources and expanded subgraphs, compose two fragments through explicit ports, resolve workflow dependencies by delegating node mapping to comfy-cli and Python resolution to uv into a native-lock-referenced aggregate lock, run versioned media recipes (typed descriptor and readiness, declarative digest-bound plan, gated execution) over that capability, and render headless images through the existing job contract (doctor, image, catalog search, catalog describe, prompt validate, blueprint import, blueprint compose, deps plan, deps lock, recipe describe, recipe plan, recipe run, models plan, models download, models register-external, models bind, models unbind, models map, models status, models gc, profiles resolve, profiles save, profiles rollback, profiles active)",
         subcommands: MEDIA_SUBCOMMANDS,
     },
     CommandSpec {
@@ -1267,6 +1267,18 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
         crate::media_models::ModelStoreStatus
     );
     schema!("comfy_model_gc_plan", crate::media_models::ModelGcPlan);
+    schema!(
+        "comfy_model_creative_profile",
+        crate::media_models::CreativeModelProfile
+    );
+    schema!(
+        "comfy_model_creative_resolution",
+        crate::media_models::CreativeProfileResolutionReport
+    );
+    schema!(
+        "comfy_model_creative_receipt",
+        crate::media_models::CreativeProfileReceipt
+    );
     schema!("cinematic_catalog", crate::cinematic_composition::Catalog);
     schema!(
         "cinematic_composition",
@@ -3437,6 +3449,209 @@ pub const OPERATIONS: &[OperationSpec] = &[
             "comfy_model_store_invalid",
         ],
         example: "saiakera media models status --cache=DIR",
+    },
+    OperationSpec {
+        name: "media-profiles-resolve",
+        aliases: &["media profiles resolve"],
+        summary: "Resolve one pinned creative model profile offline against the shared verified model store, the exact SAI-230 platform runtime lock it references, and an observed catalog snapshot file: model roles/versions, custom node-pack pins, Python requirements and recipe dependencies are reported per entry as ready, blocked or degraded with missing/incompatible resources named, unknown hashes and unknown licenses kept unknown, and nothing installed automatically or loaded in Rust",
+        keywords: &[
+            "comfyui",
+            "media",
+            "profiles",
+            "models",
+            "lock",
+            "offline",
+            "licenses",
+            "drift",
+        ],
+        scope: "reads the pinned manifest file, the private model store under the ComfyUI cache, and optional captured lock/catalog files only; no network, no installs, no weight loading, no writes",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "profile-file",
+                "string path",
+                None,
+                true,
+                Some("pinned saiakera.model-creative-profile.v1 manifest to resolve offline"),
+            ),
+            input(
+                "cache",
+                "string path",
+                None,
+                false,
+                Some("private model store root; default SAIAKERA_COMFY_CACHE or the per-user comfy cache"),
+            ),
+            input(
+                "runtime-lock",
+                "string path",
+                None,
+                false,
+                Some("captured saiakera.comfy-runtime-lock.v1 document (SAI-230) the profile references; absent leaves lock state unobserved"),
+            ),
+            input(
+                "catalog",
+                "string path or none",
+                None,
+                false,
+                Some("served /object_info document file, or none for snapshot-less resolution; never fetched live"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.model-creative-resolution.v1 (overall ready/blocked/degraded, per-model verified/missing/mismatch/unknown_hash verdicts with separate license status, platform-lock and pin resolutions, recipe catalog drift, unknowns, counters, resolution digest)",
+        ],
+        effects: "reads store documents and re-hashes registered bytes in place; launches nothing, installs nothing, loads no weights, writes nothing",
+        errors: &[
+            "comfy_model_invalid_request",
+            "comfy_model_conflict",
+            "comfy_model_store_invalid",
+        ],
+        example: "saiakera media profiles resolve --profile-file=PROFILE.json --cache=DIR --runtime-lock=LOCK.json --catalog=object_info.json",
+    },
+    OperationSpec {
+        name: "media-profiles-save",
+        aliases: &["media profiles save"],
+        summary: "Save one immutable creative-profile revision into the private store and activate it under a maintenance grant: earlier revisions stay retained for offline rollback, re-saving a version with different content is refused, and the receipt names the exact manifest digest now active",
+        keywords: &[
+            "comfyui",
+            "media",
+            "profiles",
+            "save",
+            "revision",
+            "retained",
+        ],
+        scope: "the private creative-profile store under the ComfyUI cache only; no network, no installs, no weight loading",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "maintenance",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "profile-file",
+                "string path",
+                None,
+                true,
+                Some("pinned saiakera.model-creative-profile.v1 manifest to retain and activate"),
+            ),
+            input(
+                "cache",
+                "string path",
+                None,
+                false,
+                Some("private store root; default SAIAKERA_COMFY_CACHE or the per-user comfy cache"),
+            ),
+            input(
+                "date",
+                "string date YYYY-MM-DD",
+                None,
+                false,
+                Some("commit date recorded on the receipt; defaults to today (UTC)"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.model-creative-receipt.v1 (kind save, previous and new versions, active manifest digest, retained revision count)",
+        ],
+        effects: "writes one immutable revision document and the active pointer under the store cache lock; downloads nothing, installs nothing",
+        errors: &[
+            "comfy_model_invalid_request",
+            "comfy_model_conflict",
+            "comfy_model_store_invalid",
+            "permiso_denegado",
+        ],
+        example: "saiakera media profiles save --profile-file=PROFILE.json --maintenance-grant --cache=DIR",
+    },
+    OperationSpec {
+        name: "media-profiles-rollback",
+        aliases: &["media profiles rollback"],
+        summary: "Roll a creative profile back to a retained immutable revision fully offline under a maintenance grant: only the active pointer moves, no revision is deleted, and a missing revision is refused with the active profile unchanged",
+        keywords: &[
+            "comfyui",
+            "media",
+            "profiles",
+            "rollback",
+            "revision",
+            "offline",
+        ],
+        scope: "the private creative-profile store under the ComfyUI cache only; no network, no installs, no weight loading",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "maintenance",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "profile",
+                "string",
+                None,
+                true,
+                Some("creative profile identity whose retained revision becomes active"),
+            ),
+            input(
+                "to",
+                "string",
+                None,
+                true,
+                Some("retained profile version to restore exactly"),
+            ),
+            input(
+                "cache",
+                "string path",
+                None,
+                false,
+                Some("private store root; default SAIAKERA_COMFY_CACHE or the per-user comfy cache"),
+            ),
+            input(
+                "date",
+                "string date YYYY-MM-DD",
+                None,
+                false,
+                Some("commit date recorded on the receipt; defaults to today (UTC)"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.model-creative-receipt.v1 (kind rollback, previous and restored versions, restored manifest digest, retained revision count)",
+        ],
+        effects: "rewrites only the active pointer under the store cache lock; deletes nothing, downloads nothing, installs nothing",
+        errors: &[
+            "comfy_model_profile_revision_not_found",
+            "comfy_model_store_invalid",
+            "permiso_denegado",
+        ],
+        example: "saiakera media profiles rollback --profile=portrait-sd15 --to=1 --maintenance-grant --cache=DIR",
+    },
+    OperationSpec {
+        name: "media-profiles-active",
+        aliases: &["media profiles active"],
+        summary: "Report the currently active creative-profile revision for one profile id from the private store, digest-checked against its pointer; no retained revision is reported as an explicit null, never as an invented profile",
+        keywords: &["comfyui", "media", "profiles", "active", "status"],
+        scope: "reads the private creative-profile store under the ComfyUI cache only; no network, no writes",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "profile",
+                "string",
+                None,
+                true,
+                Some("creative profile identity to report"),
+            ),
+            input(
+                "cache",
+                "string path",
+                None,
+                false,
+                Some("private store root; default SAIAKERA_COMFY_CACHE or the per-user comfy cache"),
+            ),
+        ],
+        outputs: &[
+            "saiakera.model-creative-profile.v1 (the active retained manifest, or an explicit null document when none is retained)",
+        ],
+        effects: "reads store documents only; launches nothing, writes nothing",
+        errors: &["comfy_model_store_invalid"],
+        example: "saiakera media profiles active --profile=portrait-sd15 --cache=DIR",
     },
     OperationSpec {
         name: "media-recipe-describe",
