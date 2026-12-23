@@ -8,8 +8,9 @@
 //! (`film::query`); never from decoded video, which only serves to compare pixels with tolerance.
 use crate::film::{Film, FrameRate, Placement};
 use crate::headless_encode::{
-    FFMPEG_PROGRAM, FFPROBE_PROGRAM, GUIDE_ENCODER, ResolvedProvider, VERIFIER_UNAVAILABLE,
-    probe_encoder_facts_at, probe_provider_facts_at, verify_synthetic_guide,
+    AUDIO_ENCODER, FFMPEG_PROGRAM, FFPROBE_PROGRAM, GUIDE_ENCODER, RGB_ENCODER, ResolvedProvider,
+    VERIFIER_UNAVAILABLE, probe_encoder_facts_at, probe_provider_facts_at, verify_synthetic_aac,
+    verify_synthetic_guide, verify_synthetic_rgb_master,
 };
 use crate::operation::{OperationContext, OperationError};
 use crate::planner::{Brief, Patch};
@@ -1480,6 +1481,40 @@ pub const MANAGED_INSUFFICIENT_SPACE: &str = "managed_insufficient_space";
 pub const MANAGED_PROBE_FAILED: &str = "managed_probe_failed";
 /// Stable code: a simulated crash aborted the install at a seam.
 pub const MANAGED_INJECTED_CRASH: &str = "managed_injected_crash";
+/// Stable code (SAI-216): the reviewed update plan no longer
+/// matches the current inputs (candidate, catalog, active
+/// selection or a project lock changed since `--plan`).
+pub const MANAGED_PLAN_STALE: &str = "managed_plan_stale";
+/// Stable code (SAI-216): the candidate loses a capability
+/// that a required capability edge needs and the current
+/// pair provides; applying it would break a promised
+/// operation, so it is refused before staging.
+pub const MANAGED_CAPABILITY_LOST: &str = "managed_capability_lost";
+/// Stable code (SAI-216): the candidate version is not newer
+/// than the active selection; updates never downgrade (the
+/// explicit rollback path is the only way back).
+pub const MANAGED_DOWNGRADE_UNSUPPORTED: &str = "managed_downgrade_unsupported";
+/// Stable code (SAI-216): no earlier bundle is recorded for
+/// a rollback (no history receipt names a previous digest
+/// and no explicit `--to` digest was given).
+pub const MANAGED_NO_ROLLBACK_TARGET: &str = "managed_no_rollback_target";
+/// Stable code (SAI-216): the cache history document exists
+/// but does not parse; failing closed beats guessing a
+/// previous selection.
+pub const MANAGED_HISTORY_INVALID: &str = "managed_history_invalid";
+/// Schema of the `tools outdated` report (SAI-216).
+pub const MANAGED_OUTDATED_SCHEMA: &str = "saiakera.tools-outdated.v1";
+/// Schema of the `tools update ffmpeg --plan` report (SAI-216).
+pub const MANAGED_UPDATE_PLAN_SCHEMA: &str = "saiakera.tools-update-plan.v1";
+/// Schema of the `tools update ffmpeg --apply` report (SAI-216).
+pub const MANAGED_UPDATE_SCHEMA: &str = "saiakera.tools-update.v1";
+/// Schema of the `tools update ffmpeg --rollback` report (SAI-216).
+pub const MANAGED_ROLLBACK_SCHEMA: &str = "saiakera.tools-rollback.v1";
+/// Schema of one cache history receipt (SAI-216): the record
+/// later jobs bind to and rollback resolves from.
+pub const MANAGED_RECEIPT_SCHEMA: &str = "saiakera.managed-update-receipt.v1";
+/// Schema of the cache history document (SAI-216).
+pub const MANAGED_HISTORY_SCHEMA: &str = "saiakera.managed-history.v1";
 /// Byte cap of a catalog document read from disk.
 pub const MANAGED_CATALOG_MAX_BYTES: u64 = 1024 * 1024;
 /// Byte cap of a bundle metadata document.
@@ -1760,6 +1795,203 @@ struct ManagedActive {
     bundle_digest: String,
     version: String,
     pair_digest: String,
+}
+
+/// Reads the cache active selection; `Ok(None)` when no
+/// bundle was ever committed. A present but unparseable
+/// selection fails closed (SAI-216): guessing a previous
+/// working pair is how a crash becomes a wrong encoder.
+fn managed_read_active(root: &Path) -> Result<Option<ManagedActive>, GuideError> {
+    let path = root.join("active.json");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = managed_read_bounded(&path, MANAGED_CATALOG_MAX_BYTES)?;
+    let active: ManagedActive = serde_json::from_slice(&raw).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!(
+                "managed active selection {} does not parse: {e}",
+                path.display()
+            ),
+        )
+    })?;
+    if active.schema != MANAGED_ACTIVE_SCHEMA || !managed_valid_hex(&active.bundle_digest) {
+        return Err(managed_err(
+            IO_ERROR,
+            format!(
+                "managed active selection {} is not a {MANAGED_ACTIVE_SCHEMA} document naming a bundle digest",
+                path.display()
+            ),
+        ));
+    }
+    Ok(Some(active))
+}
+
+/// Commits the active selection atomically (synced temp
+/// file plus rename), shared by install (SAI-215), update
+/// and rollback (SAI-216) so every switch has one mechanism.
+fn managed_write_active(
+    root: &Path,
+    bundle_digest: &str,
+    version: &str,
+    pair_digest: &str,
+) -> Result<(), GuideError> {
+    let doc = ManagedActive {
+        schema: MANAGED_ACTIVE_SCHEMA.to_string(),
+        bundle_digest: bundle_digest.to_string(),
+        version: version.to_string(),
+        pair_digest: pair_digest.to_string(),
+    };
+    let text = serde_json::to_string_pretty(&doc)
+        .map_err(|e| managed_err(IO_ERROR, format!("cannot serialize active selection: {e}")))?;
+    let active_path = root.join("active.json");
+    let temp = root.join(format!(
+        ".active-{}-{}.tmp",
+        std::process::id(),
+        &bundle_digest[..bundle_digest.len().min(8)]
+    ));
+    let _ = fs::remove_file(&temp);
+    managed_write_synced(&temp, text.as_bytes(), 0o644)?;
+    fs::rename(&temp, &active_path).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        managed_err(IO_ERROR, format!("cannot commit active selection: {e}"))
+    })?;
+    let _ = crate::publish::sync_dir(root);
+    Ok(())
+}
+
+/// One project lock receipt inside a history record
+/// (SAI-216): path-free project label plus the lock
+/// fingerprint the commit produced.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedLockReceipt {
+    /// Path-free project label (digest prefix of the
+    /// canonical project path; never the path itself).
+    pub project: String,
+    /// Lock fingerprint of the committed target entry.
+    pub lock_digest: String,
+    /// Bundle digest the lock now names.
+    pub bundle_digest: String,
+}
+
+/// One cache history receipt (SAI-216): what was activated,
+/// what it replaced, which project locks moved, and the
+/// work evidence of the switch. Subsequent jobs bind to
+/// `pair_digest` through the existing provider binding, so
+/// a receipt is the record a new job's evidence resolves
+/// against; rollback resolves its target from
+/// `previous_bundle_digest`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedHistoryReceipt {
+    /// Receipt schema (`saiakera.managed-update-receipt.v1`).
+    pub schema: String,
+    /// `install`, `update` or `rollback`.
+    pub kind: String,
+    /// Injected commit date (`YYYY-MM-DD`).
+    pub date: String,
+    /// Bundle digest activated by this receipt.
+    pub bundle_digest: String,
+    /// Bundle version activated.
+    pub version: String,
+    /// Bundle digest this receipt replaced, when any.
+    pub previous_bundle_digest: Option<String>,
+    /// Pair digest of the activated pair.
+    pub pair_digest: String,
+    /// Project locks committed with this activation.
+    pub locks: Vec<ManagedLockReceipt>,
+    /// Operations gained by this activation (SAI-216).
+    pub gained_operations: Vec<String>,
+    /// Operations lost by this activation (SAI-216).
+    pub lost_operations: Vec<String>,
+    /// Requests made to the approved source (0 offline).
+    pub requests_made: u32,
+    /// Project world samples rendered by the switch: always
+    /// zero — activation probes synthetic media only.
+    pub new_world_samples: u64,
+}
+
+/// The cache history document (SAI-216): append-only
+/// receipts in commit order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedHistory {
+    schema: String,
+    receipts: Vec<ManagedHistoryReceipt>,
+}
+
+fn managed_history_path(root: &Path) -> PathBuf {
+    root.join("history.json")
+}
+
+/// Loads the cache history; a missing document is an empty
+/// history (a cache installed before SAI-216), a corrupt
+/// one fails closed with [`MANAGED_HISTORY_INVALID`].
+fn managed_load_history(root: &Path) -> Result<Vec<ManagedHistoryReceipt>, GuideError> {
+    let path = managed_history_path(root);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = managed_read_bounded(&path, MANAGED_CATALOG_MAX_BYTES)?;
+    let history: ManagedHistory = serde_json::from_slice(&raw).map_err(|e| {
+        managed_err(
+            MANAGED_HISTORY_INVALID,
+            format!(
+                "managed history {} does not parse: {e}; refusing to guess a previous selection",
+                path.display()
+            ),
+        )
+    })?;
+    if history.schema != MANAGED_HISTORY_SCHEMA {
+        return Err(managed_err(
+            MANAGED_HISTORY_INVALID,
+            format!(
+                "managed history {} is not a {MANAGED_HISTORY_SCHEMA} document",
+                path.display()
+            ),
+        ));
+    }
+    Ok(history.receipts)
+}
+
+/// Appends one receipt and commits the history atomically.
+/// Callers hold the cache lock, so appends never interleave.
+fn managed_append_history(
+    root: &Path,
+    receipt: ManagedHistoryReceipt,
+) -> Result<String, GuideError> {
+    let mut receipts = managed_load_history(root)?;
+    receipts.push(receipt);
+    let doc = ManagedHistory {
+        schema: MANAGED_HISTORY_SCHEMA.to_string(),
+        receipts,
+    };
+    let text = serde_json::to_string_pretty(&doc)
+        .map_err(|e| managed_err(IO_ERROR, format!("cannot serialize managed history: {e}")))?;
+    let digest = blake3::hash(text.as_bytes()).to_hex().to_string();
+    let path = managed_history_path(root);
+    let temp = root.join(format!(".history-{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&temp);
+    managed_write_synced(&temp, text.as_bytes(), 0o644)?;
+    fs::rename(&temp, &path).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        managed_err(IO_ERROR, format!("cannot commit managed history: {e}"))
+    })?;
+    let _ = crate::publish::sync_dir(root);
+    Ok(digest)
+}
+
+/// Path-free label for one project in update reports and
+/// receipts: a digest prefix of its canonical path, so two
+/// projects stay distinguishable without publishing paths.
+fn managed_project_label(project_dir: &Path) -> String {
+    let canonical = fs::canonicalize(project_dir).unwrap_or_else(|_| project_dir.to_path_buf());
+    let digest = blake3::hash(canonical.to_string_lossy().as_bytes())
+        .to_hex()
+        .to_string();
+    format!("project-{}", &digest[..16])
 }
 
 fn managed_err(code: &'static str, message: String) -> GuideError {
@@ -2216,11 +2448,25 @@ struct ManagedVerified {
 /// returns the plan. Shared by `--plan` and activation, so
 /// the plan shown before activation is exactly what stages.
 fn managed_verify_bundle(request: &ManagedInstallRequest) -> Result<ManagedVerified, GuideError> {
+    managed_verify_bundle_inner(request, true)
+}
+
+/// SAI-216: the same verification with the maintenance-grant
+/// check factored out, so the read-only `outdated`/`--plan`
+/// checks (AC1) can verify a candidate without granting
+/// maintenance, while activation and rollback still require
+/// it. Every other verification is identical.
+fn managed_verify_bundle_inner(
+    request: &ManagedInstallRequest,
+    require_grant: bool,
+) -> Result<ManagedVerified, GuideError> {
     use std::collections::BTreeMap;
-    request
-        .grant
-        .require_maintenance()
-        .map_err(|e| GuideError::new(e.code, e.message))?;
+    if require_grant {
+        request
+            .grant
+            .require_maintenance()
+            .map_err(|e| GuideError::new(e.code, e.message))?;
+    }
     if request.target != crate::project::GUIDE_TARGET {
         return Err(managed_err(
             INVALID_ARGUMENT,
@@ -2662,34 +2908,10 @@ fn managed_crash(point: ManagedCrashPoint) -> GuideError {
     )
 }
 
-/// Installs a verified managed FFmpeg bundle under a
-/// maintenance grant (SAI-215 AC1-AC3): verifies the
-/// catalog-approved bundle end to end, shows the plan to
-/// `on_plan` before activation, stages privately in the
-/// user cache, runs the real profile probe on the staged
-/// pair, then commits in recoverable order — version
-/// directory, active selection, project lock. Failures
-/// before the version rename publish nothing and keep the
-/// previous working selection; a crash between commits is
-/// completed idempotently by re-running the same install.
-pub fn install_managed_provider(
-    request: &ManagedInstallRequest,
-    on_plan: Option<&dyn Fn(&ManagedInstallPlan)>,
-) -> Result<ManagedInstallReport, GuideError> {
-    let verified = managed_verify_bundle(request)?;
-    if let Some(show) = on_plan {
-        show(&verified.plan);
-    }
-    let root = managed_cache_root(request.cache_dir.as_deref());
-    let versions = root.join("versions");
-    fs::create_dir_all(&versions).map_err(|e| {
-        managed_err(
-            IO_ERROR,
-            format!("cannot create managed cache {}: {e}", versions.display()),
-        )
-    })?;
-    // One install at a time per cache: a second concurrent
-    // request is refused before staging anything.
+/// Takes the per-cache install lock (SAI-215, reused by
+/// SAI-216 update/rollback): one activation at a time per
+/// cache; a concurrent request is refused before staging.
+fn managed_acquire_cache_lock(root: &Path) -> Result<fs::File, GuideError> {
     let lock_path = root.join("install.lock");
     let lock_file = fs::OpenOptions::new()
         .read(true)
@@ -2704,26 +2926,26 @@ pub fn install_managed_provider(
             )
         })?;
     match lock_file.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => {
-            return Err(managed_err(
-                MANAGED_INSTALL_IN_PROGRESS,
-                format!(
-                    "another managed install holds {}; refusing a concurrent install (the active selection is untouched)",
-                    lock_path.display()
-                ),
-            ));
-        }
-        Err(std::fs::TryLockError::Error(e)) => {
-            return Err(managed_err(
-                IO_ERROR,
-                format!("cannot lock the managed cache {}: {e}", lock_path.display()),
-            ));
-        }
+        Ok(()) => Ok(lock_file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(managed_err(
+            MANAGED_INSTALL_IN_PROGRESS,
+            format!(
+                "another managed install holds {}; refusing a concurrent install (the active selection is untouched)",
+                lock_path.display()
+            ),
+        )),
+        Err(std::fs::TryLockError::Error(e)) => Err(managed_err(
+            IO_ERROR,
+            format!("cannot lock the managed cache {}: {e}", lock_path.display()),
+        )),
     }
-    // Clear staging leftovers from crashed installs: staged
-    // trees are never referenced by the active selection.
-    if let Ok(entries) = fs::read_dir(&root) {
+}
+
+/// Clears staging leftovers from crashed activations:
+/// staged trees are never referenced by the active
+/// selection, so removing them cannot break a live pair.
+fn managed_clear_stale_stages(root: &Path) {
+    if let Ok(entries) = fs::read_dir(root) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with(".staging-") {
@@ -2731,11 +2953,21 @@ pub fn install_managed_provider(
             }
         }
     }
-    let bundle_digest = verified.plan.bundle_digest.clone();
+}
+
+/// Stages verified bundle files privately (0700 directory,
+/// synced files) under the cache. On ordinary failure the
+/// stage is removed and nothing was published; a simulated
+/// crash deliberately leaves it behind (caller decides).
+fn managed_stage_verified(
+    root: &Path,
+    bundle_digest: &str,
+    files: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<PathBuf, GuideError> {
     let stage = root.join(format!(
         ".staging-{}-{}",
         std::process::id(),
-        &bundle_digest[..16]
+        &bundle_digest[..bundle_digest.len().min(16)]
     ));
     let _ = fs::remove_dir_all(&stage);
     fs::create_dir(&stage).map_err(|e| {
@@ -2749,11 +2981,8 @@ pub fn install_managed_provider(
         use std::os::unix::fs::PermissionsExt as _;
         let _ = fs::set_permissions(&stage, fs::Permissions::from_mode(0o700));
     }
-    // Stage privately; on any ordinary failure the stage is
-    // removed and nothing was published. A simulated crash
-    // deliberately leaves the stage behind.
     let staged = (|| -> Result<(), GuideError> {
-        for (name, bytes) in &verified.files {
+        for (name, bytes) in files {
             let mode = if matches!(name.as_str(), FFMPEG_PROGRAM | FFPROBE_PROGRAM) {
                 0o755
             } else {
@@ -2773,15 +3002,20 @@ pub fn install_managed_provider(
         let _ = fs::remove_dir_all(&stage);
         return Err(e);
     }
-    if request.crash_after == Some(ManagedCrashPoint::AfterStage) {
-        return Err(managed_crash(ManagedCrashPoint::AfterStage));
-    }
-    // Real profile probe on the staged pair before commit:
-    // exact libx264 listing under the staged ffmpeg identity,
-    // a verified sibling ffprobe, and a synthetic
-    // encode/decode round trip through both.
+    Ok(stage)
+}
+
+/// The real profile probe on a staged pair (SAI-215):
+/// exact `libx264` listing under the staged ffmpeg
+/// identity, a verified sibling ffprobe, and a synthetic
+/// encode/decode round trip through both. Returns the
+/// verified providers; on failure the error already carries
+/// [`MANAGED_PROBE_FAILED`] and the caller removes the
+/// stage.
+fn managed_probe_staged_pair(
+    stage: &Path,
+) -> Result<(ResolvedProvider, ResolvedProvider), GuideError> {
     let probe_failed = |detail: String| -> GuideError {
-        let _ = fs::remove_dir_all(&stage);
         managed_err(
             MANAGED_PROBE_FAILED,
             format!("staged managed pair failed the real profile probe: {detail}"),
@@ -2815,15 +3049,82 @@ pub fn install_managed_provider(
             synthetic.detail
         )));
     }
-    // Staged bytes must still be the verified bytes.
-    for component in &verified.metadata.components {
+    Ok((provider, verifier))
+}
+
+/// Staged bytes must still be the verified bytes after the
+/// probe ran them (SAI-215).
+fn managed_check_staged_bytes(
+    stage: &Path,
+    metadata: &ManagedBundleMetadata,
+) -> Result<(), GuideError> {
+    for component in &metadata.components {
         let (size, digest) = managed_hashed_file(&stage.join(&component.program))?;
         if size != component.size_bytes || digest != component.blake3_hex {
-            return Err(probe_failed(format!(
-                "staged component `{}` changed after verification (size {size}, digest {digest})",
-                component.program
-            )));
+            return Err(managed_err(
+                MANAGED_PROBE_FAILED,
+                format!(
+                    "staged managed pair failed the real profile probe: staged component `{}` changed after verification (size {size}, digest {digest})",
+                    component.program
+                ),
+            ));
         }
+    }
+    Ok(())
+}
+
+/// Installs a verified managed FFmpeg bundle under a
+/// maintenance grant (SAI-215 AC1-AC3): verifies the
+/// catalog-approved bundle end to end, shows the plan to
+/// `on_plan` before activation, stages privately in the
+/// user cache, runs the real profile probe on the staged
+/// pair, then commits in recoverable order — version
+/// directory, active selection, project lock. Failures
+/// before the version rename publish nothing and keep the
+/// previous working selection; a crash between commits is
+/// completed idempotently by re-running the same install.
+pub fn install_managed_provider(
+    request: &ManagedInstallRequest,
+    on_plan: Option<&dyn Fn(&ManagedInstallPlan)>,
+) -> Result<ManagedInstallReport, GuideError> {
+    let verified = managed_verify_bundle(request)?;
+    if let Some(show) = on_plan {
+        show(&verified.plan);
+    }
+    let root = managed_cache_root(request.cache_dir.as_deref());
+    let versions = root.join("versions");
+    fs::create_dir_all(&versions).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!("cannot create managed cache {}: {e}", versions.display()),
+        )
+    })?;
+    // One install at a time per cache: a second concurrent
+    // request is refused before staging anything.
+    let lock_file = managed_acquire_cache_lock(&root)?;
+    // SAI-216: remember the selection being replaced so the
+    // install receipt can name it for a later rollback.
+    let previous_bundle_digest = managed_read_active(&root)?
+        .map(|active| active.bundle_digest)
+        .filter(|digest| digest != &verified.plan.bundle_digest);
+    managed_clear_stale_stages(&root);
+    let bundle_digest = verified.plan.bundle_digest.clone();
+    // Stage privately; on any ordinary failure the stage is
+    // removed and nothing was published. A simulated crash
+    // deliberately leaves the stage behind.
+    let stage = managed_stage_verified(&root, &bundle_digest, &verified.files)?;
+    if request.crash_after == Some(ManagedCrashPoint::AfterStage) {
+        return Err(managed_crash(ManagedCrashPoint::AfterStage));
+    }
+    // Real profile probe on the staged pair before commit.
+    if let Err(e) = managed_probe_staged_pair(&stage) {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(e);
+    }
+    // Staged bytes must still be the verified bytes.
+    if let Err(e) = managed_check_staged_bytes(&stage, &verified.metadata) {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(e);
     }
     // Commit 1: the immutable version directory (rename).
     let dest = managed_version_dir(&root, &bundle_digest);
@@ -2857,42 +3158,11 @@ pub fn install_managed_provider(
     if request.crash_after == Some(ManagedCrashPoint::AfterVersionCommit) {
         return Err(managed_crash(ManagedCrashPoint::AfterVersionCommit));
     }
-    // Commit 2: the active selection (atomic rename).
-    let active = ManagedActive {
-        schema: MANAGED_ACTIVE_SCHEMA.to_string(),
-        bundle_digest: bundle_digest.clone(),
-        version: verified.plan.version.clone(),
-        pair_digest: String::new(),
-    };
-    // The pair digest is only known after adoption probes
-    // the pair; write the selection now with the bundle
-    // identity and rewrite it after adoption below. A crash
-    // here leaves a complete, working older selection or a
-    // selection naming a complete version directory.
-    let active_path = root.join("active.json");
-    let write_active = |pair_digest: &str| -> Result<(), GuideError> {
-        let doc = ManagedActive {
-            pair_digest: pair_digest.to_string(),
-            ..active.clone()
-        };
-        let text = serde_json::to_string_pretty(&doc).map_err(|e| {
-            managed_err(IO_ERROR, format!("cannot serialize active selection: {e}"))
-        })?;
-        let temp = root.join(format!(
-            ".active-{}-{}.tmp",
-            std::process::id(),
-            &bundle_digest[..8]
-        ));
-        let _ = fs::remove_file(&temp);
-        managed_write_synced(&temp, text.as_bytes(), 0o644)?;
-        fs::rename(&temp, &active_path).map_err(|e| {
-            let _ = fs::remove_file(&temp);
-            managed_err(IO_ERROR, format!("cannot commit active selection: {e}"))
-        })?;
-        let _ = crate::publish::sync_dir(&root);
-        Ok(())
-    };
-    write_active("")?;
+    // Commit 2: the active selection (atomic rename). The
+    // pair digest is only known after adoption probes the
+    // pair; write the selection now with the bundle identity
+    // and rewrite it after adoption below.
+    managed_write_active(&root, &bundle_digest, &verified.plan.version, "")?;
     if request.crash_after == Some(ManagedCrashPoint::AfterActiveWrite) {
         return Err(managed_crash(ManagedCrashPoint::AfterActiveWrite));
     }
@@ -2909,7 +3179,37 @@ pub fn install_managed_provider(
     })
     .map_err(|e| GuideError::new(e.code, e.message))?;
     // Record the committed pair digest in the selection.
-    write_active(&adopted.pair_digest)?;
+    managed_write_active(
+        &root,
+        &bundle_digest,
+        &verified.plan.version,
+        &adopted.pair_digest,
+    )?;
+    // SAI-216: record the install receipt later jobs and
+    // rollback resolve from. A history failure surfaces as
+    // an install failure; the selection stays committed and
+    // a re-run of the same install completes idempotently.
+    managed_append_history(
+        &root,
+        ManagedHistoryReceipt {
+            schema: MANAGED_RECEIPT_SCHEMA.to_string(),
+            kind: "install".to_string(),
+            date: request.today.clone(),
+            bundle_digest: bundle_digest.clone(),
+            version: verified.plan.version.clone(),
+            previous_bundle_digest,
+            pair_digest: adopted.pair_digest.clone(),
+            locks: vec![ManagedLockReceipt {
+                project: managed_project_label(&request.project_dir),
+                lock_digest: adopted.lock_digest.clone(),
+                bundle_digest: bundle_digest.clone(),
+            }],
+            gained_operations: Vec::new(),
+            lost_operations: Vec::new(),
+            requests_made: verified.counters.requests_made,
+            new_world_samples: 0,
+        },
+    )?;
     drop(lock_file);
     Ok(ManagedInstallReport {
         schema: MANAGED_INSTALL_SCHEMA,
@@ -3055,6 +3355,1316 @@ pub fn sync_managed_locked(
         .map_err(|e| managed_err(IO_ERROR, format!("cannot build managed cache path: {e}")))?;
     crate::project::sync_tools_locked_on(project_dir, target, &path_var)
         .map_err(|e| GuideError::new(e.code, e.message))
+}
+
+// ---------------------------------------------------------------------------
+// Managed update planning, activation and rollback (SAI-216).
+//
+// On top of the SAI-215 provider store: `tools outdated` and
+// `tools update ffmpeg --plan` verify a catalog candidate
+// exactly like an install (authenticated metadata, digests,
+// revocation, expiry, platform, license — still launching no
+// bundle binary for the verification itself), then inventory
+// the current cached pair and the candidate through the
+// shared SAI-212 capability probe cache. The inventory probe
+// runs only `-version`/`-encoders` on digest-verified bytes
+// (in place for a local directory source, from a private
+// temporary copy for archive sources, removed afterwards);
+// a read-only check never writes a lock, the active
+// selection or any binary. `--apply` requires the reviewed
+// plan digest over unchanged inputs (candidate, catalog,
+// active selection, project locks, date), refuses a lost
+// required capability, a non-newer candidate and revoked
+// content, then reuses the SAI-215 private staging and
+// probes every promised profile (guide default, rgb-master,
+// narration AAC) on the staged pair before switching the
+// version directory, active selection and project locks in
+// recoverable order, recording a history receipt subsequent
+// jobs bind to. Rollback re-activates a previously committed
+// cache version offline — cached metadata is its trust
+// basis, so a revoked or expired target is refused — and
+// re-locks the named projects. Old version directories are
+// never deleted, so a job bound to the previous pair keeps
+// resolving its exact pair while new jobs bind the new one.
+// No update path renders a project frame: the only encodes
+// are the synthetic probes, and every report counts
+// `new_world_samples: 0`.
+// ---------------------------------------------------------------------------
+
+/// One capability of a pair inventory (SAI-216): the
+/// registry capability name and whether the exact encoder /
+/// verifier is conclusively present under that identity.
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedCapabilityInventory {
+    /// Registry capability name (`ffmpeg.libx264`, ...).
+    pub capability: String,
+    /// Whether the capability conclusively passed its probe.
+    pub present: bool,
+    /// Stable probe rejection reason when absent.
+    pub reason: Option<&'static str>,
+}
+
+/// Work counters of one update check/activation (SAI-216).
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedUpdateCounters {
+    /// Inventory answers served from the shared capability
+    /// cache without launching anything (SAI-212 targeted
+    /// reuse: only a changed provider re-probes).
+    pub capability_cache_hits: u64,
+    /// Inventory capabilities actually probed (cache misses).
+    pub capability_probes_run: u32,
+    /// Requests made to the approved source (0 for local).
+    pub requests_made: u32,
+    /// Project world samples rendered: always zero, the
+    /// update path encodes synthetic probes only.
+    pub new_world_samples: u64,
+}
+
+/// The currently active managed bundle, when any (SAI-216).
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedCurrentInfo {
+    /// Active bundle digest.
+    pub bundle_digest: String,
+    /// Active bundle version.
+    pub version: String,
+    /// Pair digest recorded at activation (may be empty
+    /// after a crash between the two active writes).
+    pub pair_digest: String,
+}
+
+/// Per-project impact of one update plan (SAI-216): a
+/// project is affected when its managed lock names a bundle
+/// other than the candidate; its gained/lost operations are
+/// the plan delta (empty for non-managed locks).
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedProjectImpact {
+    /// Path-free project label (see `managed_project_label`).
+    pub project: String,
+    /// Lock provenance origin (`managed`, `system`,
+    /// `user-local`, or `none` without a lock).
+    pub origin: String,
+    /// Whether applying this plan would re-lock it.
+    pub affected: bool,
+    /// Bundle digest its lock currently names, when managed.
+    pub current_bundle_digest: Option<String>,
+    /// That bundle's version, when its cache metadata reads.
+    pub current_version: Option<String>,
+    /// Lock fingerprint of its current target entry.
+    pub lock_digest: Option<String>,
+    /// Operations gained for this project.
+    pub gained_operations: Vec<String>,
+    /// Operations lost for this project.
+    pub lost_operations: Vec<String>,
+}
+
+/// The update plan shared by `tools outdated` and
+/// `tools update ffmpeg --plan` (SAI-216 AC1): version,
+/// source, download, trust changes and gained/lost
+/// operations per affected project, plus the digest
+/// `--apply` must present unchanged.
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedUpdatePlan {
+    /// Report schema (`saiakera.tools-outdated.v1` or
+    /// `saiakera.tools-update-plan.v1`).
+    pub schema: String,
+    /// Locked target (`guide.mp4`).
+    pub target: String,
+    /// `outdated`, `up_to_date`, `downgrade_unsupported` or
+    /// `no_current`.
+    pub status: String,
+    /// Active selection before the update, when any.
+    pub current: Option<ManagedCurrentInfo>,
+    /// Whether the current pair inventory was probed from
+    /// the cache (false when no current bundle is cached).
+    pub current_known: bool,
+    /// Candidate bundle version.
+    pub candidate_version: String,
+    /// Approved origin the candidate resolves from.
+    pub candidate_origin: String,
+    /// Candidate license.
+    pub candidate_license: String,
+    /// Candidate platform.
+    pub candidate_platform: String,
+    /// Candidate expiry date.
+    pub candidate_expires_on: String,
+    /// Canonical candidate bundle digest.
+    pub candidate_bundle_digest: String,
+    /// Blake3 of the candidate metadata bytes.
+    pub candidate_metadata_digest: String,
+    /// Expanded bytes an apply would stage (the download /
+    /// import size for this source kind).
+    pub download_bytes: u64,
+    /// Requests the verification itself made (0 for local).
+    pub download_requests: u32,
+    /// Human-readable trust-field changes current -> candidate.
+    pub trust_changes: Vec<String>,
+    /// Capability inventory of the current pair.
+    pub capabilities_before: Vec<ManagedCapabilityInventory>,
+    /// Capability inventory of the candidate pair.
+    pub capabilities_after: Vec<ManagedCapabilityInventory>,
+    /// Capabilities present after but not before.
+    pub gained_capabilities: Vec<String>,
+    /// Capabilities present before but not after.
+    pub lost_capabilities: Vec<String>,
+    /// Lost capabilities a required edge needs (apply refuses).
+    pub lost_required_capabilities: Vec<String>,
+    /// Operation profiles available after but not before.
+    pub gained_operations: Vec<String>,
+    /// Operation profiles available before but not after.
+    pub lost_operations: Vec<String>,
+    /// Per-project impact, in request order.
+    pub projects: Vec<ManagedProjectImpact>,
+    /// Digest over candidate, catalog, active selection,
+    /// project locks and date: what `--apply` re-derives and
+    /// compares (a mismatch is a stale plan).
+    pub plan_digest: String,
+    /// How a failed or interrupted apply recovers.
+    pub recovery: String,
+    /// Observed work counters.
+    pub counters: ManagedUpdateCounters,
+}
+
+/// One managed update request (SAI-216). `projects` are the
+/// registered projects the update restructures: each named
+/// project with a managed lock is re-locked on apply and
+/// rolled back on rollback; the list is never empty (the
+/// CLI defaults it to the current directory).
+#[derive(Clone, Debug)]
+pub struct ManagedUpdateRequest {
+    /// Projects whose managed locks the update moves.
+    pub projects: Vec<PathBuf>,
+    /// Target to lock (`guide.mp4`).
+    pub target: String,
+    /// Approved candidate source; `None` asks for the
+    /// catalog's sole entry for the target.
+    pub source: Option<String>,
+    /// Trusted catalog file (explicit operator trust root).
+    pub catalog_path: PathBuf,
+    /// Managed cache root override; `None` resolves the
+    /// default per-user cache.
+    pub cache_dir: Option<PathBuf>,
+    /// Maintenance grant covering activation/rollback.
+    /// Read-only checks (`outdated`, `--plan`) do not
+    /// require it; the library ignores it there.
+    pub grant: crate::jobs::MaintenanceGrant,
+    /// Reference date (`YYYY-MM-DD`) for expiry checks and
+    /// the plan digest.
+    pub today: String,
+    /// Simulated crash seam (tests only; CLI never sets it).
+    pub crash_after: Option<ManagedCrashPoint>,
+}
+
+/// Successful `tools update ffmpeg --apply` report (SAI-216).
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedUpdateReport {
+    /// Report schema (`saiakera.tools-update.v1`).
+    pub schema: &'static str,
+    /// The reviewed plan this activation discharged.
+    pub plan: ManagedUpdatePlan,
+    /// Bundle digest replaced, when any.
+    pub previous_bundle_digest: Option<String>,
+    /// Pair digest of the newly active pair: the binding
+    /// subsequent jobs mint their backend names from.
+    pub pair_digest: String,
+    /// Project locks committed with the activation.
+    pub locks: Vec<ManagedLockReceipt>,
+    /// Blake3 of the committed history document (the new
+    /// receipt is its last entry).
+    pub receipt_digest: String,
+    /// Verification work counters of the staged candidate.
+    pub counters: ManagedInstallCounters,
+}
+
+/// One managed rollback request (SAI-216): offline by
+/// construction — no catalog, no source, zero requests.
+#[derive(Clone, Debug)]
+pub struct ManagedRollbackRequest {
+    /// Projects whose managed locks the rollback restores.
+    pub projects: Vec<PathBuf>,
+    /// Target to lock (`guide.mp4`).
+    pub target: String,
+    /// Explicit cached bundle to restore; `None` resolves
+    /// the previous digest from the history receipts.
+    pub to_bundle_digest: Option<String>,
+    /// Managed cache root override.
+    pub cache_dir: Option<PathBuf>,
+    /// Maintenance grant covering the rollback.
+    pub grant: crate::jobs::MaintenanceGrant,
+    /// Reference date (`YYYY-MM-DD`) for the target expiry.
+    pub today: String,
+    /// Simulated crash seam (tests only; CLI never sets it).
+    pub crash_after: Option<ManagedCrashPoint>,
+}
+
+/// Successful `tools update ffmpeg --rollback` report (SAI-216).
+#[derive(Clone, Debug, Serialize)]
+pub struct ManagedRollbackReport {
+    /// Report schema (`saiakera.tools-rollback.v1`).
+    pub schema: &'static str,
+    /// Bundle digest active before the rollback, when any.
+    pub from_bundle_digest: Option<String>,
+    /// Bundle digest restored.
+    pub to_bundle_digest: String,
+    /// Restored bundle version.
+    pub version: String,
+    /// Pair digest of the restored pair.
+    pub pair_digest: String,
+    /// Project locks committed with the rollback.
+    pub locks: Vec<ManagedLockReceipt>,
+    /// Blake3 of the committed history document.
+    pub receipt_digest: String,
+    /// Requests made: rollback is offline, always zero.
+    pub requests_made: u32,
+    /// Project world samples rendered: always zero.
+    pub new_world_samples: u64,
+}
+
+/// Inventories one ffmpeg/ffprobe pair through the shared
+/// SAI-212 capability cache: exact `libx264`, `libx264rgb`
+/// and `aac` listings plus the ffprobe verifier. Returns
+/// the inventory and `(cache_hits, probes_run)` for the call.
+fn managed_capability_inventory(
+    ffmpeg: &Path,
+    ffprobe: &Path,
+) -> (Vec<ManagedCapabilityInventory>, u64, u32) {
+    let cache = crate::headless_encode::shared_capability_cache();
+    let mut hits = 0u64;
+    let mut misses = 0u32;
+    let mut inventory = Vec::new();
+    for (capability, encoder, profile) in [
+        (
+            crate::discovery::CAPABILITY_LIBX264,
+            GUIDE_ENCODER,
+            "default",
+        ),
+        (
+            crate::discovery::CAPABILITY_LIBX264RGB,
+            RGB_ENCODER,
+            "rgb-master",
+        ),
+        (crate::discovery::CAPABILITY_AAC, AUDIO_ENCODER, "default"),
+    ] {
+        let (evidence, hit) = cache.encoder_evidence(capability, encoder, ffmpeg, profile);
+        if hit {
+            hits += 1;
+        } else {
+            misses += 1;
+        }
+        inventory.push(ManagedCapabilityInventory {
+            capability: capability.to_string(),
+            present: evidence.present,
+            reason: evidence.reason,
+        });
+    }
+    let (evidence, hit) = cache.provider_evidence(
+        crate::discovery::CAPABILITY_FFPROBE,
+        FFPROBE_PROGRAM,
+        ffprobe,
+        "default",
+    );
+    if hit {
+        hits += 1;
+    } else {
+        misses += 1;
+    }
+    inventory.push(ManagedCapabilityInventory {
+        capability: crate::discovery::CAPABILITY_FFPROBE.to_string(),
+        present: evidence.present,
+        reason: evidence.reason,
+    });
+    (inventory, hits, misses)
+}
+
+/// Operation-profile labels available under one inventory
+/// (SAI-216): a profile is available when every *required*
+/// edge constraining it is present; alternative and
+/// optional edges never gate availability (SAI-212).
+fn managed_available_operations(
+    inventory: &[ManagedCapabilityInventory],
+) -> std::collections::BTreeSet<String> {
+    let present = |capability: &str| {
+        inventory
+            .iter()
+            .find(|item| item.capability == capability)
+            .is_some_and(|item| item.present)
+    };
+    let mut pairs: Vec<(&'static str, &'static str)> = Vec::new();
+    for edge in crate::discovery::CAPABILITY_EDGES {
+        let pair = (edge.operation, edge.profile.unwrap_or("default"));
+        if !pairs.contains(&pair) {
+            pairs.push(pair);
+        }
+    }
+    let mut available = std::collections::BTreeSet::new();
+    for (operation, profile) in pairs {
+        let blocked = crate::discovery::CAPABILITY_EDGES
+            .iter()
+            .filter(|edge| {
+                edge.operation == operation
+                    && edge.profile.unwrap_or("default") == profile
+                    && edge.kind == crate::discovery::CapabilityEdgeKind::Required
+            })
+            .any(|edge| !present(edge.capability));
+        if !blocked {
+            available.insert(if profile == "default" {
+                operation.to_string()
+            } else {
+                format!("{operation}:{profile}")
+            });
+        }
+    }
+    available
+}
+
+/// Capabilities lost between two inventories that a
+/// required edge needs (SAI-216 AC2): losing one would
+/// break a promised operation profile.
+fn managed_lost_required_capabilities(
+    before: &[ManagedCapabilityInventory],
+    after: &[ManagedCapabilityInventory],
+) -> Vec<String> {
+    let was_present = |inventory: &[ManagedCapabilityInventory], capability: &str| {
+        inventory
+            .iter()
+            .find(|item| item.capability == capability)
+            .is_some_and(|item| item.present)
+    };
+    let mut lost = Vec::new();
+    for item in before {
+        if item.present
+            && !was_present(after, &item.capability)
+            && crate::discovery::CAPABILITY_EDGES.iter().any(|edge| {
+                edge.capability == item.capability
+                    && edge.kind == crate::discovery::CapabilityEdgeKind::Required
+            })
+            && !lost.contains(&item.capability)
+        {
+            lost.push(item.capability.clone());
+        }
+    }
+    lost
+}
+
+/// Numeric dotted-version comparison (`9.0.10` > `9.0.2`):
+/// each segment's leading digits as a number, shorter
+/// versions padded with zeros.
+fn managed_version_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    let segment = |text: &str| -> u64 {
+        text.chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse()
+            .unwrap_or(0)
+    };
+    let a: Vec<u64> = left.split('.').map(segment).collect();
+    let b: Vec<u64> = right.split('.').map(segment).collect();
+    for index in 0..a.len().max(b.len()) {
+        let ordering = a
+            .get(index)
+            .copied()
+            .unwrap_or(0)
+            .cmp(&b.get(index).copied().unwrap_or(0));
+        if ordering != std::cmp::Ordering::Equal {
+            return ordering;
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+/// Reads one committed version's metadata from the cache,
+/// when present and parseable (SAI-216 trust comparison).
+fn managed_cached_metadata(root: &Path, bundle_digest: &str) -> Option<ManagedBundleMetadata> {
+    let path = managed_version_dir(root, bundle_digest).join("metadata.json");
+    let raw = managed_read_bounded(&path, MANAGED_METADATA_MAX_BYTES).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+/// Locates the candidate pair for the read-only inventory
+/// probe (SAI-216): in place when the approved source is a
+/// local bundle directory (digest-verified bytes, stable
+/// path for the capability cache); otherwise a private
+/// temporary copy of the verified bytes the caller removes.
+/// Returns `(ffmpeg, ffprobe, temp_dir_to_remove)`.
+fn managed_candidate_probe_paths(
+    request: &ManagedUpdateRequest,
+    verified: &ManagedVerified,
+) -> Result<(PathBuf, PathBuf, Option<PathBuf>), GuideError> {
+    let source = request
+        .source
+        .clone()
+        .unwrap_or_else(|| verified.plan.origin.clone());
+    let local_dir = source
+        .strip_prefix("file://")
+        .map(PathBuf::from)
+        .or_else(|| {
+            if source.contains("://") {
+                None
+            } else {
+                Some(PathBuf::from(&source))
+            }
+        });
+    if let Some(dir) = local_dir
+        && dir.join(FFMPEG_PROGRAM).is_file()
+        && dir.join(FFPROBE_PROGRAM).is_file()
+    {
+        return Ok((dir.join(FFMPEG_PROGRAM), dir.join(FFPROBE_PROGRAM), None));
+    }
+    let temp = std::env::temp_dir().join(format!(
+        "saiakera-inventory-{}-{}",
+        std::process::id(),
+        &verified.plan.bundle_digest[..16]
+    ));
+    let _ = fs::remove_dir_all(&temp);
+    fs::create_dir(&temp).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!("cannot create inventory probe dir {}: {e}", temp.display()),
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o700));
+    }
+    for program in [FFMPEG_PROGRAM, FFPROBE_PROGRAM] {
+        let Some(bytes) = verified.files.get(program) else {
+            let _ = fs::remove_dir_all(&temp);
+            return Err(managed_err(
+                MANAGED_METADATA_INVALID,
+                format!("verified candidate holds no `{program}` bytes to inventory"),
+            ));
+        };
+        if let Err(e) = managed_write_synced(&temp.join(program), bytes, 0o755) {
+            let _ = fs::remove_dir_all(&temp);
+            return Err(e);
+        }
+    }
+    Ok((
+        temp.join(FFMPEG_PROGRAM),
+        temp.join(FFPROBE_PROGRAM),
+        Some(temp),
+    ))
+}
+
+/// Computes the update plan and keeps the verified
+/// candidate for `--apply` (SAI-216): one verification path
+/// for the read-only checks and activation, so the reviewed
+/// plan is exactly what stages. Writes nothing: no lock, no
+/// active selection, no cache entry (the inventory temp
+/// copy for archive sources is removed before returning).
+fn managed_compute_update_plan(
+    request: &ManagedUpdateRequest,
+    require_grant: bool,
+    schema: &str,
+) -> Result<(ManagedUpdatePlan, ManagedVerified), GuideError> {
+    if request.projects.is_empty() {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            "a managed update names at least one project (the CLI defaults to the current directory)".to_string(),
+        ));
+    }
+    if !crate::calendar::is_valid_date(&request.today) {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            format!("today `{}` is not a YYYY-MM-DD date", request.today),
+        ));
+    }
+    // Project-hook check for every named project (the
+    // single-project verification repeats it for the first).
+    let catalog_canonical = fs::canonicalize(&request.catalog_path).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!(
+                "catalog {} is not readable: {e}",
+                request.catalog_path.display()
+            ),
+        )
+    })?;
+    for project in &request.projects {
+        let canonical = fs::canonicalize(project).map_err(|e| {
+            managed_err(
+                IO_ERROR,
+                format!("project directory {} is not usable: {e}", project.display()),
+            )
+        })?;
+        if catalog_canonical.starts_with(&canonical) {
+            return Err(managed_err(
+                MANAGED_PROJECT_HOOK_REJECTED,
+                "the catalog lives inside a named project directory; projects never supply their own trust root — move the catalog outside the projects and name it with --catalog".to_string(),
+            ));
+        }
+    }
+    let install_request = ManagedInstallRequest {
+        project_dir: request.projects[0].clone(),
+        target: request.target.clone(),
+        source: request.source.clone(),
+        catalog_path: request.catalog_path.clone(),
+        cache_dir: request.cache_dir.clone(),
+        grant: request.grant.clone(),
+        today: request.today.clone(),
+        space_budget_bytes: None,
+        crash_after: None,
+    };
+    let verified = managed_verify_bundle_inner(&install_request, require_grant)?;
+    let root = managed_cache_root(request.cache_dir.as_deref());
+    let active = managed_read_active(&root)?;
+    let current_metadata = active
+        .as_ref()
+        .and_then(|item| managed_cached_metadata(&root, &item.bundle_digest));
+    let status = match &active {
+        None => "no_current".to_string(),
+        Some(item) if item.bundle_digest == verified.plan.bundle_digest => "up_to_date".to_string(),
+        Some(item) => {
+            let current_version = current_metadata
+                .as_ref()
+                .map(|metadata| metadata.version.clone())
+                .unwrap_or_else(|| item.version.clone());
+            if managed_version_cmp(&verified.plan.version, &current_version)
+                == std::cmp::Ordering::Greater
+            {
+                "outdated".to_string()
+            } else {
+                "downgrade_unsupported".to_string()
+            }
+        }
+    };
+    // Current inventory from the cached pair (when present).
+    let mut cache_hits = 0u64;
+    let mut probes_run = 0u32;
+    let mut capabilities_before = Vec::new();
+    let mut current_known = false;
+    if let Some(item) = &active {
+        let dir = managed_version_dir(&root, &item.bundle_digest);
+        if dir.join(FFMPEG_PROGRAM).is_file() {
+            let (inventory, hits, misses) =
+                managed_capability_inventory(&dir.join(FFMPEG_PROGRAM), &dir.join(FFPROBE_PROGRAM));
+            capabilities_before = inventory;
+            cache_hits += hits;
+            probes_run += misses;
+            current_known = true;
+        }
+    }
+    // Candidate inventory on the digest-verified bytes.
+    let (candidate_ffmpeg, candidate_ffprobe, temp_dir) =
+        managed_candidate_probe_paths(request, &verified)?;
+    let (capabilities_after, hits, misses) =
+        managed_capability_inventory(&candidate_ffmpeg, &candidate_ffprobe);
+    if let Some(dir) = &temp_dir {
+        let _ = fs::remove_dir_all(dir);
+    }
+    cache_hits += hits;
+    probes_run += misses;
+    let present_in = |inventory: &[ManagedCapabilityInventory], capability: &str| {
+        inventory
+            .iter()
+            .find(|item| item.capability == capability)
+            .is_some_and(|item| item.present)
+    };
+    let mut gained_capabilities = Vec::new();
+    let mut lost_capabilities = Vec::new();
+    if current_known {
+        for item in &capabilities_after {
+            if item.present && !present_in(&capabilities_before, &item.capability) {
+                gained_capabilities.push(item.capability.clone());
+            }
+        }
+        for item in &capabilities_before {
+            if item.present && !present_in(&capabilities_after, &item.capability) {
+                lost_capabilities.push(item.capability.clone());
+            }
+        }
+    } else {
+        for item in &capabilities_after {
+            if item.present {
+                gained_capabilities.push(item.capability.clone());
+            }
+        }
+    }
+    let lost_required_capabilities =
+        managed_lost_required_capabilities(&capabilities_before, &capabilities_after);
+    let operations_before = managed_available_operations(&capabilities_before);
+    let operations_after = managed_available_operations(&capabilities_after);
+    let gained_operations: Vec<String> = if current_known {
+        operations_after
+            .difference(&operations_before)
+            .cloned()
+            .collect()
+    } else {
+        operations_after.iter().cloned().collect()
+    };
+    let lost_operations: Vec<String> = if current_known {
+        operations_before
+            .difference(&operations_after)
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // Trust changes current -> candidate.
+    let mut trust_changes = Vec::new();
+    match &current_metadata {
+        Some(current) => {
+            let mut diff = |field: &str, before: &str, after: &str| {
+                if before != after {
+                    trust_changes.push(format!("{field}: {before} -> {after}"));
+                }
+            };
+            diff("version", &current.version, &verified.metadata.version);
+            diff("license", &current.license, &verified.metadata.license);
+            diff("platform", &current.platform, &verified.metadata.platform);
+            diff(
+                "expires_on",
+                &current.expires_on,
+                &verified.metadata.expires_on,
+            );
+            diff("origin", &current.origin, &verified.metadata.origin);
+            if active
+                .as_ref()
+                .is_some_and(|item| item.bundle_digest != verified.plan.bundle_digest)
+            {
+                trust_changes.push(format!(
+                    "bundle digest changes (metadata {})",
+                    &verified.plan.metadata_digest[..16]
+                ));
+            }
+        }
+        None => {
+            trust_changes.push(
+                "no current managed bundle metadata in cache; the candidate becomes the first managed selection"
+                    .to_string(),
+            );
+            trust_changes.push(format!(
+                "candidate license {} expires {}",
+                verified.metadata.license, verified.metadata.expires_on
+            ));
+        }
+    }
+    if trust_changes.is_empty() {
+        trust_changes.push("trust fields unchanged".to_string());
+    }
+    // Per-project impact.
+    let mut projects = Vec::new();
+    for project in &request.projects {
+        let label = managed_project_label(project);
+        let lock = crate::project::load_provider_lock(project)
+            .map_err(|e| GuideError::new(e.code, e.message))?;
+        let locked = lock
+            .as_ref()
+            .and_then(|lock| crate::project::locked_target(lock, &request.target));
+        match locked {
+            Some(locked) if locked.provenance.origin == "managed" => {
+                let current_digest = locked.provenance.trusted_artifact_digest.clone();
+                let affected =
+                    current_digest.as_deref() != Some(verified.plan.bundle_digest.as_str());
+                projects.push(ManagedProjectImpact {
+                    project: label,
+                    origin: locked.provenance.origin.clone(),
+                    affected,
+                    current_version: current_digest
+                        .as_ref()
+                        .and_then(|digest| managed_cached_metadata(&root, digest))
+                        .map(|metadata| metadata.version),
+                    current_bundle_digest: current_digest,
+                    lock_digest: Some(crate::project::locked_target_digest(locked)),
+                    gained_operations: if affected {
+                        gained_operations.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    lost_operations: if affected {
+                        lost_operations.clone()
+                    } else {
+                        Vec::new()
+                    },
+                });
+            }
+            Some(locked) => projects.push(ManagedProjectImpact {
+                project: label,
+                origin: locked.provenance.origin.clone(),
+                affected: false,
+                current_bundle_digest: None,
+                current_version: None,
+                lock_digest: Some(crate::project::locked_target_digest(locked)),
+                gained_operations: Vec::new(),
+                lost_operations: Vec::new(),
+            }),
+            None => projects.push(ManagedProjectImpact {
+                project: label,
+                origin: "none".to_string(),
+                affected: false,
+                current_bundle_digest: None,
+                current_version: None,
+                lock_digest: None,
+                gained_operations: Vec::new(),
+                lost_operations: Vec::new(),
+            }),
+        }
+    }
+    let catalog_bytes = managed_read_bounded(&request.catalog_path, MANAGED_CATALOG_MAX_BYTES)?;
+    let catalog_digest = blake3::hash(&catalog_bytes).to_hex().to_string();
+    let plan_basis = serde_json::json!([
+        "saiakera.managed-update-plan-digest.v1",
+        request.target,
+        verified.plan.bundle_digest,
+        catalog_digest,
+        active
+            .as_ref()
+            .map(|item| item.bundle_digest.clone())
+            .unwrap_or_default(),
+        request.today,
+        projects
+            .iter()
+            .map(|item| serde_json::json!([
+                item.project,
+                item.lock_digest.clone().unwrap_or_default(),
+                item.current_bundle_digest.clone().unwrap_or_default(),
+            ]))
+            .collect::<Vec<_>>(),
+    ]);
+    let plan_digest = blake3::hash(plan_basis.to_string().as_bytes())
+        .to_hex()
+        .to_string();
+    let plan = ManagedUpdatePlan {
+        schema: schema.to_string(),
+        target: request.target.clone(),
+        status,
+        current: active.as_ref().map(|item| ManagedCurrentInfo {
+            bundle_digest: item.bundle_digest.clone(),
+            version: item.version.clone(),
+            pair_digest: item.pair_digest.clone(),
+        }),
+        current_known,
+        candidate_version: verified.plan.version.clone(),
+        candidate_origin: verified.plan.origin.clone(),
+        candidate_license: verified.plan.license.clone(),
+        candidate_platform: verified.plan.platform.clone(),
+        candidate_expires_on: verified.plan.expires_on.clone(),
+        candidate_bundle_digest: verified.plan.bundle_digest.clone(),
+        candidate_metadata_digest: verified.plan.metadata_digest.clone(),
+        download_bytes: verified.plan.size_bytes,
+        download_requests: verified.counters.requests_made,
+        trust_changes,
+        capabilities_before,
+        capabilities_after,
+        gained_capabilities,
+        lost_capabilities,
+        lost_required_capabilities,
+        gained_operations,
+        lost_operations,
+        projects,
+        plan_digest,
+        recovery: "a failed or interrupted apply keeps the previous active selection (old version directories are never deleted); re-running --plan and --apply with the fresh digest completes the switch, and `tools update ffmpeg --rollback` restores the prior authorized lock and artifact offline".to_string(),
+        counters: ManagedUpdateCounters {
+            capability_cache_hits: cache_hits,
+            capability_probes_run: probes_run,
+            requests_made: verified.counters.requests_made,
+            new_world_samples: 0,
+        },
+    };
+    Ok((plan, verified))
+}
+
+/// Read-only managed outdated check (SAI-216 AC1): the
+/// candidate from the trusted catalog against the active
+/// managed selection and every named project. Requires no
+/// maintenance grant and writes nothing — no lock, no
+/// active selection, no binary is updated by checking.
+pub fn plan_managed_outdated(
+    request: &ManagedUpdateRequest,
+) -> Result<ManagedUpdatePlan, GuideError> {
+    Ok(managed_compute_update_plan(request, false, MANAGED_OUTDATED_SCHEMA)?.0)
+}
+
+/// Read-only managed update plan (SAI-216 AC1): same facts
+/// as [`plan_managed_outdated`] under the update-plan
+/// schema, carrying the `plan_digest` `--apply` must
+/// present. Writes nothing.
+pub fn plan_managed_update(
+    request: &ManagedUpdateRequest,
+) -> Result<ManagedUpdatePlan, GuideError> {
+    Ok(managed_compute_update_plan(request, false, MANAGED_UPDATE_PLAN_SCHEMA)?.0)
+}
+
+/// Applies a reviewed managed update (SAI-216 AC2/AC3):
+/// requires the maintenance grant and the exact plan digest
+/// from `--plan` over unchanged inputs, refuses a lost
+/// required capability and any non-newer candidate, stages
+/// privately, probes every promised profile on the staged
+/// pair (guide default always; rgb-master and narration AAC
+/// when the candidate lists them), then commits version
+/// directory, active selection and every named project's
+/// lock in recoverable order and records the history
+/// receipt subsequent jobs bind to. Failures before the
+/// version rename publish nothing and keep the previous
+/// working selection; old version directories stay.
+pub fn apply_managed_update(
+    request: &ManagedUpdateRequest,
+    expected_plan_digest: &str,
+) -> Result<ManagedUpdateReport, GuideError> {
+    let (plan, verified) = managed_compute_update_plan(request, true, MANAGED_UPDATE_PLAN_SCHEMA)?;
+    if plan.plan_digest != expected_plan_digest {
+        return Err(managed_err(
+            MANAGED_PLAN_STALE,
+            format!(
+                "the reviewed plan digest {expected_plan_digest} does not match the current inputs (digest {}): the candidate, catalog, active selection, a project lock or the date changed since --plan; re-run `tools update ffmpeg --plan` and apply with its fresh digest — nothing was staged or switched",
+                plan.plan_digest
+            ),
+        ));
+    }
+    match plan.status.as_str() {
+        "outdated" | "no_current" => {}
+        "up_to_date" => {
+            return Err(managed_err(
+                MANAGED_DOWNGRADE_UNSUPPORTED,
+                format!(
+                    "candidate {} is already the active managed bundle {}; there is nothing newer to apply (updates never reinstall sideways — use --rollback to return to a previous bundle)",
+                    plan.candidate_version,
+                    &plan.candidate_bundle_digest[..16]
+                ),
+            ));
+        }
+        _ => {
+            return Err(managed_err(
+                MANAGED_DOWNGRADE_UNSUPPORTED,
+                format!(
+                    "candidate version {} is not newer than the active managed version {}; downgrades are not supported by update — use `tools update ffmpeg --rollback` to return to a previously authorized bundle offline",
+                    plan.candidate_version,
+                    plan.current
+                        .as_ref()
+                        .map(|c| c.version.as_str())
+                        .unwrap_or("unknown")
+                ),
+            ));
+        }
+    }
+    if !plan.lost_required_capabilities.is_empty() {
+        return Err(managed_err(
+            MANAGED_CAPABILITY_LOST,
+            format!(
+                "candidate {} loses required capabilit{} {:?} (lost operations: {:?}); applying it would break a promised profile — keep the current managed pair or choose a candidate bundle that retains them; nothing was staged or switched",
+                plan.candidate_version,
+                if plan.lost_required_capabilities.len() == 1 {
+                    "y"
+                } else {
+                    "ies"
+                },
+                plan.lost_required_capabilities,
+                plan.lost_operations
+            ),
+        ));
+    }
+    let root = managed_cache_root(request.cache_dir.as_deref());
+    let versions = root.join("versions");
+    fs::create_dir_all(&versions).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!("cannot create managed cache {}: {e}", versions.display()),
+        )
+    })?;
+    let lock_file = managed_acquire_cache_lock(&root)?;
+    let previous_active = managed_read_active(&root)?;
+    let previous_bundle_digest = previous_active
+        .as_ref()
+        .map(|active| active.bundle_digest.clone())
+        .filter(|digest| digest != &plan.candidate_bundle_digest);
+    managed_clear_stale_stages(&root);
+    let bundle_digest = verified.plan.bundle_digest.clone();
+    let stage = managed_stage_verified(&root, &bundle_digest, &verified.files)?;
+    if request.crash_after == Some(ManagedCrashPoint::AfterStage) {
+        return Err(managed_crash(ManagedCrashPoint::AfterStage));
+    }
+    // Probe every promised profile on the staged pair
+    // before switching anything.
+    let staged_probe = (|| -> Result<(), GuideError> {
+        let (provider, verifier) = managed_probe_staged_pair(&stage)?;
+        let present_after = |capability: &str| {
+            plan.capabilities_after
+                .iter()
+                .find(|item| item.capability == capability)
+                .is_some_and(|item| item.present)
+        };
+        if present_after(crate::discovery::CAPABILITY_LIBX264RGB) {
+            let movie = stage.join(".probe-rgb.mp4");
+            let outcome = verify_synthetic_rgb_master(&provider, Some(&verifier), &movie);
+            let _ = fs::remove_file(&movie);
+            if !outcome.passed {
+                return Err(managed_err(
+                    MANAGED_PROBE_FAILED,
+                    format!(
+                        "staged managed pair failed the real profile probe for the promised rgb-master profile: [{}] {}",
+                        outcome.reason.unwrap_or("verification_failed"),
+                        outcome.detail
+                    ),
+                ));
+            }
+        }
+        if present_after(crate::discovery::CAPABILITY_AAC) {
+            let movie = stage.join(".probe-aac.m4a");
+            let outcome = verify_synthetic_aac(&provider, Some(&verifier), &movie);
+            let _ = fs::remove_file(&movie);
+            if !outcome.passed {
+                return Err(managed_err(
+                    MANAGED_PROBE_FAILED,
+                    format!(
+                        "staged managed pair failed the real profile probe for the promised narration-mix (AAC) profile: [{}] {}",
+                        outcome.reason.unwrap_or("verification_failed"),
+                        outcome.detail
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = staged_probe {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(e);
+    }
+    if let Err(e) = managed_check_staged_bytes(&stage, &verified.metadata) {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(e);
+    }
+    // Commit 1: the immutable version directory (rename).
+    let dest = managed_version_dir(&root, &bundle_digest);
+    if dest.exists() {
+        for component in &verified.metadata.components {
+            let (size, digest) = managed_hashed_file(&dest.join(&component.program))?;
+            if size != component.size_bytes || digest != component.blake3_hex {
+                let _ = fs::remove_dir_all(&stage);
+                return Err(managed_err(
+                    MANAGED_DIGEST_MISMATCH,
+                    format!(
+                        "cached version {} component `{}` no longer matches its bundle digest; refusing to overwrite it — remove the corrupted cache version manually",
+                        &bundle_digest[..16],
+                        component.program
+                    ),
+                ));
+            }
+        }
+        let _ = fs::remove_dir_all(&stage);
+    } else {
+        fs::rename(&stage, &dest).map_err(|e| {
+            let _ = fs::remove_dir_all(&stage);
+            managed_err(
+                IO_ERROR,
+                format!("cannot commit managed version {}: {e}", dest.display()),
+            )
+        })?;
+        let _ = crate::publish::sync_dir(&versions);
+        let _ = crate::publish::sync_dir(&root);
+    }
+    if request.crash_after == Some(ManagedCrashPoint::AfterVersionCommit) {
+        return Err(managed_crash(ManagedCrashPoint::AfterVersionCommit));
+    }
+    // Commit 2: the active selection (atomic rename), then
+    // the pair digest rewrite after adoption (as in install).
+    managed_write_active(&root, &bundle_digest, &verified.plan.version, "")?;
+    if request.crash_after == Some(ManagedCrashPoint::AfterActiveWrite) {
+        return Err(managed_crash(ManagedCrashPoint::AfterActiveWrite));
+    }
+    // Commit 3: every named project's portable lock.
+    let mut locks = Vec::new();
+    let mut pair_digest = String::new();
+    for project in &request.projects {
+        let adopted = crate::project::adopt_provider(&crate::project::AdoptRequest {
+            project_dir: project.clone(),
+            target: request.target.clone(),
+            ffmpeg: dest.join(FFMPEG_PROGRAM),
+            ffprobe: Some(dest.join(FFPROBE_PROGRAM)),
+            origin: Some("managed".to_string()),
+            artifact_digest: Some(bundle_digest.clone()),
+        })
+        .map_err(|e| GuideError::new(e.code, e.message))?;
+        pair_digest = adopted.pair_digest.clone();
+        locks.push(ManagedLockReceipt {
+            project: managed_project_label(project),
+            lock_digest: adopted.lock_digest,
+            bundle_digest: bundle_digest.clone(),
+        });
+    }
+    managed_write_active(&root, &bundle_digest, &verified.plan.version, &pair_digest)?;
+    let receipt_digest = managed_append_history(
+        &root,
+        ManagedHistoryReceipt {
+            schema: MANAGED_RECEIPT_SCHEMA.to_string(),
+            kind: "update".to_string(),
+            date: request.today.clone(),
+            bundle_digest: bundle_digest.clone(),
+            version: verified.plan.version.clone(),
+            previous_bundle_digest: previous_bundle_digest.clone(),
+            pair_digest: pair_digest.clone(),
+            locks: locks.clone(),
+            gained_operations: plan.gained_operations.clone(),
+            lost_operations: plan.lost_operations.clone(),
+            requests_made: verified.counters.requests_made,
+            new_world_samples: 0,
+        },
+    )?;
+    drop(lock_file);
+    Ok(ManagedUpdateReport {
+        schema: MANAGED_UPDATE_SCHEMA,
+        plan,
+        previous_bundle_digest,
+        pair_digest,
+        locks,
+        receipt_digest,
+        counters: verified.counters,
+    })
+}
+
+/// Rolls a managed update back offline (SAI-216 AC3):
+/// re-activates a previously committed cache version and
+/// restores every named project's prior authorized lock and
+/// artifact, with zero requests. The target resolves from
+/// `to_bundle_digest` or from the history receipts; its
+/// cached metadata is the trust basis, so a revoked or
+/// expired target is refused with the active selection
+/// untouched. The restored pair must pass the real guide
+/// probe before anything switches.
+pub fn rollback_managed_update(
+    request: &ManagedRollbackRequest,
+) -> Result<ManagedRollbackReport, GuideError> {
+    request
+        .grant
+        .require_maintenance()
+        .map_err(|e| GuideError::new(e.code, e.message))?;
+    if request.projects.is_empty() {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            "a managed rollback names at least one project (the CLI defaults to the current directory)".to_string(),
+        ));
+    }
+    if !crate::calendar::is_valid_date(&request.today) {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            format!("today `{}` is not a YYYY-MM-DD date", request.today),
+        ));
+    }
+    if let Some(digest) = &request.to_bundle_digest
+        && !managed_valid_hex(digest)
+    {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            format!("rollback target `{digest}` is not a 64 lowercase hex bundle digest"),
+        ));
+    }
+    let root = managed_cache_root(request.cache_dir.as_deref());
+    fs::create_dir_all(root.join("versions")).map_err(|e| {
+        managed_err(
+            IO_ERROR,
+            format!("cannot create managed cache {}: {e}", root.display()),
+        )
+    })?;
+    let lock_file = managed_acquire_cache_lock(&root)?;
+    let active = managed_read_active(&root)?;
+    let from_bundle_digest = active.as_ref().map(|item| item.bundle_digest.clone());
+    let target_digest = match &request.to_bundle_digest {
+        Some(digest) => digest.clone(),
+        None => {
+            let receipts = managed_load_history(&root)?;
+            let resolved = receipts
+                .iter()
+                .rev()
+                .find_map(|receipt| {
+                    if from_bundle_digest.as_deref() == Some(receipt.bundle_digest.as_str()) {
+                        receipt.previous_bundle_digest.clone()
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| {
+                    receipts
+                        .iter()
+                        .rev()
+                        .find_map(|receipt| receipt.previous_bundle_digest.clone())
+                });
+            resolved.ok_or_else(|| {
+                managed_err(
+                    MANAGED_NO_ROLLBACK_TARGET,
+                    "no earlier managed bundle is recorded for this cache: install or update first, or name a cached bundle with --to=<bundle-digest>; the active selection is untouched".to_string(),
+                )
+            })?
+        }
+    };
+    if from_bundle_digest.as_deref() == Some(target_digest.as_str()) {
+        return Err(managed_err(
+            INVALID_ARGUMENT,
+            format!(
+                "rollback target {} is already the active managed bundle; nothing to roll back",
+                &target_digest[..16]
+            ),
+        ));
+    }
+    let dir = managed_version_dir(&root, &target_digest);
+    if !dir.is_dir() {
+        return Err(managed_err(
+            MANAGED_CACHE_MISSING,
+            format!(
+                "managed cache {} does not hold rollback bundle {}; it cannot be restored offline — choose another cached bundle with --to=<bundle-digest> or install an authorized bundle first; the active selection is untouched",
+                root.display(),
+                &target_digest[..16]
+            ),
+        ));
+    }
+    let metadata_path = dir.join("metadata.json");
+    let metadata_raw = managed_read_bounded(&metadata_path, MANAGED_METADATA_MAX_BYTES)
+        .map_err(|e| {
+            managed_err(
+                MANAGED_CACHE_MISSING,
+                format!(
+                    "cached rollback bundle {} has no readable metadata ({}); refusing to activate an unidentified pair — restore it with `tools install` first",
+                    &target_digest[..16],
+                    e.message
+                ),
+            )
+        })?;
+    let metadata: ManagedBundleMetadata = serde_json::from_slice(&metadata_raw).map_err(|e| {
+        managed_err(
+            MANAGED_METADATA_INVALID,
+            format!(
+                "cached rollback bundle {} metadata does not parse: {e}; refusing to activate it",
+                &target_digest[..16]
+            ),
+        )
+    })?;
+    if metadata.revoked {
+        return Err(managed_err(
+            MANAGED_METADATA_REVOKED,
+            format!(
+                "rollback target bundle {} (version {}) is revoked: its cached metadata declares revoked=true, so rolling back to it is refused and the active selection is untouched — actionable next steps: keep the current authorized bundle, choose the last non-revoked cached bundle with --to=<bundle-digest>, or install an authorized bundle from the operator catalog",
+                &target_digest[..16],
+                metadata.version
+            ),
+        ));
+    }
+    managed_check_expiry(
+        &metadata.expires_on,
+        &request.today,
+        "rollback target bundle metadata",
+    )?;
+    // Offline media check on the restored pair before switching.
+    {
+        let ffmpeg_facts = probe_encoder_facts_at(GUIDE_ENCODER, &dir.join(FFMPEG_PROGRAM));
+        let Some(provider) = ffmpeg_facts.resolved else {
+            return Err(managed_err(
+                MANAGED_PROBE_FAILED,
+                format!(
+                    "rollback target pair failed the real profile probe: [{}] {} — the active selection is untouched",
+                    ffmpeg_facts
+                        .reason
+                        .unwrap_or(crate::headless_encode::ENCODER_NOT_LISTED),
+                    ffmpeg_facts.detail
+                ),
+            ));
+        };
+        let verifier_facts = probe_provider_facts_at(FFPROBE_PROGRAM, &dir.join(FFPROBE_PROGRAM));
+        let Some(verifier) = verifier_facts.resolved else {
+            return Err(managed_err(
+                MANAGED_PROBE_FAILED,
+                format!(
+                    "rollback target pair failed the real profile probe: sibling ffprobe rejected: [{}] {} — the active selection is untouched",
+                    verifier_facts.reason.unwrap_or("provider_not_found"),
+                    verifier_facts.detail
+                ),
+            ));
+        };
+        let probe_movie = dir.join(".probe-rollback.mp4");
+        let synthetic = verify_synthetic_guide(&provider, Some(&verifier), &probe_movie);
+        let _ = fs::remove_file(&probe_movie);
+        if !synthetic.passed {
+            return Err(managed_err(
+                MANAGED_PROBE_FAILED,
+                format!(
+                    "rollback target pair failed the real profile probe: [{}] {} — the active selection is untouched",
+                    synthetic.reason.unwrap_or("verification_failed"),
+                    synthetic.detail
+                ),
+            ));
+        }
+    }
+    // Operation delta for the receipt (cache hits only).
+    let (gained_operations, lost_operations) = {
+        let (to_inventory, _, _) =
+            managed_capability_inventory(&dir.join(FFMPEG_PROGRAM), &dir.join(FFPROBE_PROGRAM));
+        let from_operations = match &from_bundle_digest {
+            Some(digest) => {
+                let from_dir = managed_version_dir(&root, digest);
+                if from_dir.join(FFMPEG_PROGRAM).is_file() {
+                    let (inventory, _, _) = managed_capability_inventory(
+                        &from_dir.join(FFMPEG_PROGRAM),
+                        &from_dir.join(FFPROBE_PROGRAM),
+                    );
+                    managed_available_operations(&inventory)
+                } else {
+                    std::collections::BTreeSet::new()
+                }
+            }
+            None => std::collections::BTreeSet::new(),
+        };
+        let to_operations = managed_available_operations(&to_inventory);
+        (
+            to_operations
+                .difference(&from_operations)
+                .cloned()
+                .collect::<Vec<String>>(),
+            from_operations
+                .difference(&to_operations)
+                .cloned()
+                .collect::<Vec<String>>(),
+        )
+    };
+    managed_write_active(&root, &target_digest, &metadata.version, "")?;
+    if request.crash_after == Some(ManagedCrashPoint::AfterActiveWrite) {
+        return Err(managed_crash(ManagedCrashPoint::AfterActiveWrite));
+    }
+    let mut locks = Vec::new();
+    let mut pair_digest = String::new();
+    for project in &request.projects {
+        let adopted = crate::project::adopt_provider(&crate::project::AdoptRequest {
+            project_dir: project.clone(),
+            target: request.target.clone(),
+            ffmpeg: dir.join(FFMPEG_PROGRAM),
+            ffprobe: Some(dir.join(FFPROBE_PROGRAM)),
+            origin: Some("managed".to_string()),
+            artifact_digest: Some(target_digest.clone()),
+        })
+        .map_err(|e| GuideError::new(e.code, e.message))?;
+        pair_digest = adopted.pair_digest.clone();
+        locks.push(ManagedLockReceipt {
+            project: managed_project_label(project),
+            lock_digest: adopted.lock_digest,
+            bundle_digest: target_digest.clone(),
+        });
+    }
+    managed_write_active(&root, &target_digest, &metadata.version, &pair_digest)?;
+    let receipt_digest = managed_append_history(
+        &root,
+        ManagedHistoryReceipt {
+            schema: MANAGED_RECEIPT_SCHEMA.to_string(),
+            kind: "rollback".to_string(),
+            date: request.today.clone(),
+            bundle_digest: target_digest.clone(),
+            version: metadata.version.clone(),
+            previous_bundle_digest: from_bundle_digest.clone(),
+            pair_digest: pair_digest.clone(),
+            locks: locks.clone(),
+            gained_operations,
+            lost_operations,
+            requests_made: 0,
+            new_world_samples: 0,
+        },
+    )?;
+    drop(lock_file);
+    Ok(ManagedRollbackReport {
+        schema: MANAGED_ROLLBACK_SCHEMA,
+        from_bundle_digest,
+        to_bundle_digest: target_digest,
+        version: metadata.version,
+        pair_digest,
+        locks,
+        receipt_digest,
+        requests_made: 0,
+        new_world_samples: 0,
+    })
 }
 
 #[cfg(test)]
@@ -4851,6 +6461,688 @@ mod tests {
         fs::remove_dir_all(managed_version_dir(&fx.cache, &fx.bundle_digest)).unwrap();
         let err = sync_managed_locked(&fx.project, "guide.mp4", Some(&fx.cache)).unwrap_err();
         assert_eq!(err.code, MANAGED_CACHE_MISSING, "{err}");
+        let _ = fs::remove_dir_all(&fx.root);
+    }
+
+    // ---- SAI-216: managed update planning, capability loss, rollback ----
+
+    #[cfg(unix)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Sai216Stub {
+        /// `-encoders` listing filtered: libx264rgb absent.
+        NoRgb,
+        /// Listing complete, RGB encode exits 1.
+        FailRgb,
+        /// Plain delegating stub: distinct component bytes
+        /// (hence a distinct pair digest) over real encodes.
+        Delegate,
+    }
+
+    /// Like `sai215_finalize` with an explicit version/id,
+    /// so several candidate bundles can coexist in one cache.
+    #[cfg(unix)]
+    fn sai216_finalize(
+        bundle: &Path,
+        catalog: &Path,
+        origin: &str,
+        version: &str,
+        id: &str,
+        metadata_revoked: bool,
+    ) -> String {
+        let mut components = Vec::new();
+        for program in ["ffmpeg", "ffprobe"] {
+            let (size, digest) =
+                crate::project::file_identity_digest(&bundle.join(program)).unwrap();
+            components.push(ManagedComponent {
+                program: program.to_string(),
+                size_bytes: size,
+                blake3_hex: digest,
+            });
+        }
+        let metadata = ManagedBundleMetadata {
+            schema: MANAGED_BUNDLE_SCHEMA.to_string(),
+            version: version.to_string(),
+            license: "GPL-3.0-or-later".to_string(),
+            platform: crate::project::current_platform(),
+            expires_on: "2030-01-01".to_string(),
+            revoked: metadata_revoked,
+            origin: origin.to_string(),
+            components,
+        };
+        let metadata_bytes = serde_json::to_vec(&metadata).unwrap();
+        fs::write(bundle.join("metadata.json"), &metadata_bytes).unwrap();
+        let metadata_digest = blake3::hash(&metadata_bytes).to_hex().to_string();
+        let bundle_digest = managed_bundle_digest(&metadata_digest, &metadata);
+        let catalog_doc = serde_json::json!({
+            "schema": MANAGED_CATALOG_SCHEMA,
+            "entries": [{
+                "id": id,
+                "target": "guide.mp4",
+                "origin": origin,
+                "version": metadata.version,
+                "license": metadata.license,
+                "platform": metadata.platform,
+                "metadata_digest": metadata_digest,
+                "bundle_digest": bundle_digest,
+                "expires_on": metadata.expires_on,
+            }],
+        });
+        fs::write(catalog, serde_json::to_vec_pretty(&catalog_doc).unwrap()).unwrap();
+        bundle_digest
+    }
+
+    /// Builds one candidate bundle directory (real system
+    /// pair, or a delegating stub ffmpeg) plus its catalog
+    /// under `root`. Returns `(bundle, catalog, origin, digest)`.
+    /// Stub honesty (SAI-216 first check): the system ffmpeg
+    /// *has* libx264rgb, so a bundle "without libx264rgb" is
+    /// a delegating stub whose `-encoders` listing omits the
+    /// exact name — the same fake-provider style as SAI-211 —
+    /// while the binary still really encodes through the
+    /// delegated system ffmpeg for every other profile.
+    #[cfg(unix)]
+    fn sai216_bundle(
+        root: &Path,
+        name: &str,
+        version: &str,
+        stub: Option<Sai216Stub>,
+        metadata_revoked: bool,
+    ) -> Option<(PathBuf, PathBuf, String, String)> {
+        let (ffmpeg, ffprobe) = sai215_real_pair()?;
+        let bundle = root.join(format!("{name}-bundle"));
+        fs::create_dir_all(&bundle).unwrap();
+        match stub {
+            None => {
+                fs::copy(&ffmpeg, bundle.join("ffmpeg")).unwrap();
+            }
+            Some(kind) => {
+                let real = fs::canonicalize(&ffmpeg).unwrap();
+                let filter = if kind == Sai216Stub::NoRgb {
+                    "\"$REAL\" \"$@\" | grep -v 'libx264rgb'\n             exit 0;; \\\n             "
+                } else {
+                    "\"$REAL\" \"$@\";; \\\n             "
+                };
+                let fail_rgb = if kind == Sai216Stub::FailRgb {
+                    "prev=\"\"; for a in \"$@\"; do if [ \"$prev\" = \"-c:v\" ] && [ \"$a\" = \"libx264rgb\" ]; then cat >/dev/null 2>/dev/null; exit 1; fi; prev=\"$a\"; done\n             "
+                } else {
+                    ""
+                };
+                let script = if kind == Sai216Stub::Delegate {
+                    format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", real.display())
+                } else {
+                    format!(
+                        "#!/bin/sh\n\
+                         REAL=\"{}\"\n\
+                         {fail_rgb}for a in \"$@\"; do case \"$a\" in \\\n                         -encoders) {filter}esac; done\n\
+                         exec \"$REAL\" \"$@\"\n",
+                        real.display()
+                    )
+                };
+                fs::write(bundle.join("ffmpeg"), script).unwrap();
+            }
+        }
+        fs::copy(&ffprobe, bundle.join("ffprobe")).unwrap();
+        sai215_chmod_exec(&bundle.join("ffmpeg"));
+        sai215_chmod_exec(&bundle.join("ffprobe"));
+        let origin = fs::canonicalize(&bundle)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let catalog = root.join(format!("{name}-catalog.json"));
+        let digest = sai216_finalize(
+            &bundle,
+            &catalog,
+            &origin,
+            version,
+            &format!("ffmpeg-{version}-linux-x86_64"),
+            metadata_revoked,
+        );
+        Some((bundle, catalog, origin, digest))
+    }
+
+    #[cfg(unix)]
+    fn sai216_request(
+        projects: Vec<PathBuf>,
+        catalog: &Path,
+        origin: &str,
+        cache: &Path,
+    ) -> ManagedUpdateRequest {
+        ManagedUpdateRequest {
+            projects,
+            target: "guide.mp4".to_string(),
+            source: Some(origin.to_string()),
+            catalog_path: catalog.to_path_buf(),
+            cache_dir: Some(cache.to_path_buf()),
+            grant: crate::jobs::MaintenanceGrant::owner("local-owner"),
+            today: "2026-12-23".to_string(),
+            crash_after: None,
+        }
+    }
+
+    #[cfg(unix)]
+    fn sai216_active_digest(cache: &Path) -> String {
+        let active: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(cache.join("active.json")).unwrap()).unwrap();
+        active["bundle_digest"].as_str().unwrap().to_string()
+    }
+
+    #[cfg(unix)]
+    fn sai216_lock_bundle_digest(project: &Path) -> Option<String> {
+        let lock = crate::project::load_provider_lock(project).unwrap()?;
+        crate::project::locked_target(&lock, "guide.mp4")?
+            .provenance
+            .trusted_artifact_digest
+            .clone()
+    }
+
+    /// SAI-216 first check + AC1: a newer candidate without
+    /// libx264rgb (stub listing) while the installed pair
+    /// still provides it. Outdated and plan show version,
+    /// source, download, trust changes and the lost
+    /// operation per affected project, write nothing, keep a
+    /// stable plan digest, and serve the second check from
+    /// the capability cache (only changed providers probe).
+    #[cfg(unix)]
+    #[test]
+    fn sai216_outdated_and_plan_show_capability_loss_readonly() {
+        let Some(fx) = sai215_fixture("sai216-first", None) else {
+            eprintln!("NOT_RUN sai216_first: no real ffmpeg/ffprobe on PATH");
+            return;
+        };
+        install_managed_provider(&sai215_request(&fx), None).unwrap();
+        let Some((_bundle, catalog, origin, _digest)) = sai216_bundle(
+            &fx.root,
+            "cand-norgb",
+            "9.0.3",
+            Some(Sai216Stub::NoRgb),
+            false,
+        ) else {
+            eprintln!("NOT_RUN sai216_first: no real pair");
+            return;
+        };
+        let request = sai216_request(vec![fx.project.clone()], &catalog, &origin, &fx.cache);
+        let before = sai215_snapshot(&[&fx.project, &fx.cache]);
+
+        let outdated = plan_managed_outdated(&request).unwrap();
+        assert_eq!(outdated.schema, MANAGED_OUTDATED_SCHEMA);
+        assert_eq!(outdated.status, "outdated");
+        assert_eq!(outdated.candidate_version, "9.0.3");
+        assert_eq!(outdated.current.as_ref().unwrap().version, "9.0.2");
+        assert!(outdated.current_known);
+        assert_eq!(outdated.candidate_origin, origin);
+        assert!(outdated.download_bytes > 0);
+        assert_eq!(outdated.download_requests, 0);
+        assert!(
+            outdated
+                .trust_changes
+                .iter()
+                .any(|change| change.starts_with("version:")),
+            "{:?}",
+            outdated.trust_changes
+        );
+        assert_eq!(
+            outdated.lost_capabilities,
+            vec!["ffmpeg.libx264rgb".to_string()]
+        );
+        assert_eq!(
+            outdated.lost_required_capabilities,
+            vec!["ffmpeg.libx264rgb".to_string()]
+        );
+        assert!(
+            outdated
+                .lost_operations
+                .iter()
+                .any(|op| op == "guide:rgb-master"),
+            "{:?}",
+            outdated.lost_operations
+        );
+        assert!(outdated.gained_operations.is_empty());
+        assert_eq!(outdated.projects.len(), 1);
+        let impact = &outdated.projects[0];
+        assert_eq!(impact.origin, "managed");
+        assert!(impact.affected);
+        assert_eq!(impact.current_version.as_deref(), Some("9.0.2"));
+        assert!(
+            impact
+                .lost_operations
+                .iter()
+                .any(|op| op == "guide:rgb-master")
+        );
+        assert_eq!(outdated.counters.new_world_samples, 0);
+        assert_eq!(
+            sai215_snapshot(&[&fx.project, &fx.cache]),
+            before,
+            "outdated writes nothing"
+        );
+
+        let plan = plan_managed_update(&request).unwrap();
+        assert_eq!(plan.schema, MANAGED_UPDATE_PLAN_SCHEMA);
+        assert_eq!(
+            plan.plan_digest, outdated.plan_digest,
+            "stable reviewed digest"
+        );
+        // Warm second check: every inventory answer is a
+        // targeted cache hit; zero new probes, zero samples.
+        assert_eq!(
+            plan.counters.capability_probes_run, 0,
+            "{:?}",
+            plan.counters
+        );
+        assert!(
+            plan.counters.capability_cache_hits >= 8,
+            "{:?}",
+            plan.counters
+        );
+        assert_eq!(plan.counters.new_world_samples, 0);
+        assert_eq!(
+            sai215_snapshot(&[&fx.project, &fx.cache]),
+            before,
+            "plan writes nothing"
+        );
+        let _ = fs::remove_dir_all(&fx.root);
+    }
+
+    /// SAI-216 AC2 negative controls: stale plan, capability
+    /// loss, downgrade, revoked candidate and a read-only
+    /// grant are each refused with their stable code and the
+    /// active selection untouched.
+    #[cfg(unix)]
+    #[test]
+    fn sai216_apply_refusals_keep_selection() {
+        let Some(fx) = sai215_fixture("sai216-refuse", None) else {
+            eprintln!("NOT_RUN sai216_refuse: no real pair");
+            return;
+        };
+        install_managed_provider(&sai215_request(&fx), None).unwrap();
+        let active_before = fs::read(fx.cache.join("active.json")).unwrap();
+        let Some((_b, catalog, origin, _d)) =
+            sai216_bundle(&fx.root, "cand-good", "9.0.3", None, false)
+        else {
+            eprintln!("NOT_RUN sai216_refuse: no real pair");
+            return;
+        };
+        let good = sai216_request(vec![fx.project.clone()], &catalog, &origin, &fx.cache);
+        let plan = plan_managed_update(&good).unwrap();
+        assert_eq!(plan.status, "outdated");
+
+        // Stale: the catalog changes after review (entry id
+        // is not authenticated elsewhere, so only the plan
+        // digest over the catalog bytes can catch it).
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&catalog).unwrap()).unwrap();
+        doc["entries"][0]["id"] = serde_json::json!("ffmpeg-9.0.3-tampered");
+        fs::write(&catalog, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let err = apply_managed_update(&good, &plan.plan_digest).unwrap_err();
+        assert_eq!(err.code, MANAGED_PLAN_STALE, "{err}");
+        // Restore the reviewed catalog bytes.
+        let Some((_b2, _c2, _o2, _d2)) = sai216_bundle(&fx.root, "cand-good", "9.0.3", None, false)
+        else {
+            return;
+        };
+        let plan = plan_managed_update(&good).unwrap();
+
+        // Read-only grant cannot apply.
+        let mut no_grant = good.clone();
+        no_grant.grant = crate::jobs::MaintenanceGrant::read_only("guest");
+        let err = apply_managed_update(&no_grant, &plan.plan_digest).unwrap_err();
+        assert_eq!(err.code, crate::jobs::PERMISSION_DENIED, "{err}");
+
+        // Capability loss (the SAI-216 first-check candidate).
+        let Some((_b3, cat3, org3, _d3)) = sai216_bundle(
+            &fx.root,
+            "cand-norgb",
+            "9.0.3",
+            Some(Sai216Stub::NoRgb),
+            false,
+        ) else {
+            return;
+        };
+        let lossy = sai216_request(vec![fx.project.clone()], &cat3, &org3, &fx.cache);
+        let lossy_plan = plan_managed_update(&lossy).unwrap();
+        let err = apply_managed_update(&lossy, &lossy_plan.plan_digest).unwrap_err();
+        assert_eq!(err.code, MANAGED_CAPABILITY_LOST, "{err}");
+        assert!(err.message.contains("libx264rgb"), "{err}");
+
+        // Downgrade: 9.0.1 < active 9.0.2.
+        let Some((_b4, cat4, org4, _d4)) =
+            sai216_bundle(&fx.root, "cand-old", "9.0.1", None, false)
+        else {
+            return;
+        };
+        let down = sai216_request(vec![fx.project.clone()], &cat4, &org4, &fx.cache);
+        let down_plan = plan_managed_update(&down).unwrap();
+        assert_eq!(down_plan.status, "downgrade_unsupported");
+        let err = apply_managed_update(&down, &down_plan.plan_digest).unwrap_err();
+        assert_eq!(err.code, MANAGED_DOWNGRADE_UNSUPPORTED, "{err}");
+
+        // Revoked candidate content: refused at verification.
+        let Some((_b5, cat5, org5, _d5)) =
+            sai216_bundle(&fx.root, "cand-revoked", "9.0.4", None, true)
+        else {
+            return;
+        };
+        let revoked = sai216_request(vec![fx.project.clone()], &cat5, &org5, &fx.cache);
+        let err = plan_managed_update(&revoked).unwrap_err();
+        assert_eq!(err.code, MANAGED_METADATA_REVOKED, "{err}");
+
+        assert_eq!(
+            fs::read(fx.cache.join("active.json")).unwrap(),
+            active_before,
+            "every refusal keeps the previous selection"
+        );
+        assert_eq!(
+            sai216_lock_bundle_digest(&fx.project).as_deref(),
+            Some(fx.bundle_digest.as_str())
+        );
+        let _ = fs::remove_dir_all(&fx.root);
+    }
+
+    /// SAI-216 AC3: apply records a receipt, a job holding
+    /// the old pair completes through it after the switch, a
+    /// new job binds the new pair, and rollback restores the
+    /// prior authorized lock+artifact offline — while a
+    /// revoked rollback target is refused actionably.
+    #[cfg(unix)]
+    #[test]
+    fn sai216_apply_job_interleave_and_offline_rollback() {
+        use crate::jobs::{
+            FAKE_BACKEND, JobGrant, JobIntention, JobStore, RenderInput, backend_by_name,
+            provider_binding_of_backend, provider_bound_backend_name, verify_receipt,
+        };
+        let Some(fx) = sai215_fixture("sai216-apply", None) else {
+            eprintln!("NOT_RUN sai216_apply: no real pair");
+            return;
+        };
+        let installed = install_managed_provider(&sai215_request(&fx), None).unwrap();
+        let old_pair = installed.pair_digest.clone();
+        let profile_digest =
+            crate::project::guide_profile_digest(&crate::project::guide_provider_profile());
+        let make_intention = |backend: String, key: &str| JobIntention {
+            project_id: "project-sai216".to_string(),
+            owner: "alice".to_string(),
+            idempotency_key: key.to_string(),
+            base_revision: "revision-sai216-v1".to_string(),
+            backend,
+            input: RenderInput {
+                frame: 0,
+                count: 12,
+                fps: 24,
+                end_cm: 100,
+            },
+            input_digest: crate::jobs::input_digest(&RenderInput {
+                frame: 0,
+                count: 12,
+                fps: 24,
+                end_cm: 100,
+            }),
+            quota: crate::budget::Amount {
+                amount_value: 100,
+                unit: "frames".to_string(),
+            },
+            expires_on: "2026-12-31".to_string(),
+        };
+        let store = JobStore::open(
+            fx.root.join("jobs"),
+            "project-sai216",
+            crate::budget::Amount {
+                amount_value: 100_000,
+                unit: "frames".to_string(),
+            },
+        )
+        .unwrap();
+        let grant = JobGrant::owner("alice");
+        let old_backend =
+            provider_bound_backend_name(FAKE_BACKEND, &old_pair, &profile_digest).unwrap();
+        let old_submitted = store
+            .submit(
+                &make_intention(old_backend.clone(), "key-old"),
+                &grant,
+                "2026-12-23",
+            )
+            .unwrap();
+        let old_job = old_submitted.view.job_id.clone();
+
+        let Some((_b, catalog, origin, new_digest)) = sai216_bundle(
+            &fx.root,
+            "cand-good",
+            "9.0.3",
+            Some(Sai216Stub::Delegate),
+            false,
+        ) else {
+            eprintln!("NOT_RUN sai216_apply: no real pair");
+            return;
+        };
+        let request = sai216_request(vec![fx.project.clone()], &catalog, &origin, &fx.cache);
+        let plan = plan_managed_update(&request).unwrap();
+        let report = apply_managed_update(&request, &plan.plan_digest).unwrap();
+        assert_eq!(report.schema, MANAGED_UPDATE_SCHEMA);
+        assert_eq!(
+            report.previous_bundle_digest.as_deref(),
+            Some(fx.bundle_digest.as_str())
+        );
+        assert_ne!(report.pair_digest, old_pair);
+        assert_eq!(sai216_active_digest(&fx.cache), new_digest);
+        assert_eq!(
+            sai216_lock_bundle_digest(&fx.project).as_deref(),
+            Some(new_digest.as_str())
+        );
+        assert_eq!(report.plan.counters.new_world_samples, 0);
+        let receipts = managed_load_history(&fx.cache).unwrap();
+        assert_eq!(receipts.len(), 2, "install + update receipts");
+        assert_eq!(receipts[1].kind, "update");
+        assert_eq!(
+            receipts[1].previous_bundle_digest.as_deref(),
+            Some(fx.bundle_digest.as_str())
+        );
+        assert_eq!(receipts[1].pair_digest, report.pair_digest);
+        assert_eq!(receipts[1].new_world_samples, 0);
+
+        // The job submitted on the old pair completes with
+        // the old pair after the switch.
+        let mut backend = backend_by_name(&old_backend).unwrap();
+        let ctx = OperationContext::with_default_budget();
+        let mut hook = |_: crate::jobs::ExecPoint| Ok(());
+        let done = store
+            .execute(
+                &old_job,
+                &grant,
+                &mut *backend,
+                &ctx,
+                "2026-12-23",
+                &mut hook,
+            )
+            .unwrap();
+        let old_tail = provider_binding_of_backend(&old_backend)
+            .unwrap()
+            .fingerprint;
+        assert_eq!(
+            done.receipt.provider_binding.as_deref(),
+            Some(old_tail.as_str())
+        );
+        verify_receipt(&done.receipt, &done.handle).unwrap();
+
+        // A new job binds the new pair.
+        let new_backend =
+            provider_bound_backend_name(FAKE_BACKEND, &report.pair_digest, &profile_digest)
+                .unwrap();
+        let new_submitted = store
+            .submit(
+                &make_intention(new_backend.clone(), "key-new"),
+                &grant,
+                "2026-12-23",
+            )
+            .unwrap();
+        let mut backend = backend_by_name(&new_backend).unwrap();
+        let done_new = store
+            .execute(
+                &new_submitted.view.job_id,
+                &grant,
+                &mut *backend,
+                &ctx,
+                "2026-12-23",
+                &mut hook,
+            )
+            .unwrap();
+        let new_tail = provider_binding_of_backend(&new_backend)
+            .unwrap()
+            .fingerprint;
+        assert_eq!(
+            done_new.receipt.provider_binding.as_deref(),
+            Some(new_tail.as_str())
+        );
+        assert_ne!(old_tail, new_tail);
+        verify_receipt(&done_new.receipt, &done_new.handle).unwrap();
+
+        // Offline rollback to the prior authorized bundle.
+        let rollback_request = ManagedRollbackRequest {
+            projects: vec![fx.project.clone()],
+            target: "guide.mp4".to_string(),
+            to_bundle_digest: None,
+            cache_dir: Some(fx.cache.clone()),
+            grant: crate::jobs::MaintenanceGrant::owner("local-owner"),
+            today: "2026-12-23".to_string(),
+            crash_after: None,
+        };
+        let rolled = rollback_managed_update(&rollback_request).unwrap();
+        assert_eq!(rolled.schema, MANAGED_ROLLBACK_SCHEMA);
+        assert_eq!(rolled.to_bundle_digest, fx.bundle_digest);
+        assert_eq!(rolled.requests_made, 0);
+        assert_eq!(rolled.new_world_samples, 0);
+        assert_eq!(sai216_active_digest(&fx.cache), fx.bundle_digest);
+        assert_eq!(
+            sai216_lock_bundle_digest(&fx.project).as_deref(),
+            Some(fx.bundle_digest.as_str())
+        );
+        sync_managed_locked(&fx.project, "guide.mp4", Some(&fx.cache)).unwrap();
+        let receipts = managed_load_history(&fx.cache).unwrap();
+        assert_eq!(receipts.last().unwrap().kind, "rollback");
+
+        // Revoked rollback target: tamper the cached old
+        // metadata, re-apply, then rollback must refuse.
+        let old_meta = managed_version_dir(&fx.cache, &fx.bundle_digest).join("metadata.json");
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&old_meta).unwrap()).unwrap();
+        doc["revoked"] = serde_json::json!(true);
+        fs::write(&old_meta, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let plan = plan_managed_update(&request).unwrap();
+        apply_managed_update(&request, &plan.plan_digest).unwrap();
+        let mut to_old = rollback_request.clone();
+        to_old.to_bundle_digest = Some(fx.bundle_digest.clone());
+        let err = rollback_managed_update(&to_old).unwrap_err();
+        assert_eq!(err.code, MANAGED_METADATA_REVOKED, "{err}");
+        assert!(err.message.contains("--to="), "{err}");
+        assert_eq!(
+            sai216_active_digest(&fx.cache),
+            new_digest,
+            "refusal keeps the new selection"
+        );
+        let _ = fs::remove_dir_all(&fx.root);
+    }
+
+    /// SAI-216 AC4: concurrent apply refused, interruption
+    /// recovers through a re-run, and a candidate whose
+    /// promised RGB media check fails keeps the previous
+    /// selection; the recovery check re-runs only warm-cache
+    /// inventory (zero probes) and zero world samples.
+    #[cfg(unix)]
+    #[test]
+    fn sai216_interruption_concurrent_and_media_check_recovery() {
+        let Some(fx) = sai215_fixture("sai216-recover", None) else {
+            eprintln!("NOT_RUN sai216_recover: no real pair");
+            return;
+        };
+        install_managed_provider(&sai215_request(&fx), None).unwrap();
+        let Some((_b, catalog, origin, new_digest)) =
+            sai216_bundle(&fx.root, "cand-good", "9.0.3", None, false)
+        else {
+            eprintln!("NOT_RUN sai216_recover: no real pair");
+            return;
+        };
+        let request = sai216_request(vec![fx.project.clone()], &catalog, &origin, &fx.cache);
+        let plan = plan_managed_update(&request).unwrap();
+
+        // Concurrent update: cache lock held elsewhere.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(fx.cache.join("install.lock"))
+            .unwrap();
+        held.try_lock().unwrap();
+        let err = apply_managed_update(&request, &plan.plan_digest).unwrap_err();
+        assert_eq!(err.code, MANAGED_INSTALL_IN_PROGRESS, "{err}");
+        assert_eq!(sai216_active_digest(&fx.cache), fx.bundle_digest);
+        drop(held);
+
+        // Interruption after staging: nothing switched, the
+        // stage a real crash would leave is there, and the
+        // same reviewed apply completes on re-run.
+        let mut crashing = request.clone();
+        crashing.crash_after = Some(ManagedCrashPoint::AfterStage);
+        let err = apply_managed_update(&crashing, &plan.plan_digest).unwrap_err();
+        assert_eq!(err.code, MANAGED_INJECTED_CRASH, "{err}");
+        assert_eq!(sai216_active_digest(&fx.cache), fx.bundle_digest);
+        assert!(
+            fs::read_dir(&fx.cache)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with(".staging-"))
+        );
+        let applied = apply_managed_update(&request, &plan.plan_digest).unwrap();
+        assert_eq!(
+            applied.previous_bundle_digest.as_deref(),
+            Some(fx.bundle_digest.as_str())
+        );
+        assert_eq!(sai216_active_digest(&fx.cache), new_digest);
+        assert!(
+            !fs::read_dir(&fx.cache)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with(".staging-"))
+        );
+
+        // Failing media check: the candidate lists
+        // libx264rgb but cannot encode it.
+        let Some((_b2, cat2, org2, fail_digest)) = sai216_bundle(
+            &fx.root,
+            "cand-failrgb",
+            "9.0.4",
+            Some(Sai216Stub::FailRgb),
+            false,
+        ) else {
+            eprintln!("NOT_RUN sai216_recover: no real pair");
+            return;
+        };
+        let failing = sai216_request(vec![fx.project.clone()], &cat2, &org2, &fx.cache);
+        let fail_plan = plan_managed_update(&failing).unwrap();
+        assert!(fail_plan.lost_required_capabilities.is_empty());
+        let before = sai215_snapshot(&[&fx.project, &fx.cache]);
+        let err = apply_managed_update(&failing, &fail_plan.plan_digest).unwrap_err();
+        assert_eq!(err.code, MANAGED_PROBE_FAILED, "{err}");
+        assert!(err.message.contains("rgb-master"), "{err}");
+        assert_eq!(sai216_active_digest(&fx.cache), new_digest);
+        assert!(!managed_version_dir(&fx.cache, &fail_digest).exists());
+        assert_eq!(
+            sai215_snapshot(&[&fx.project, &fx.cache]),
+            before,
+            "failed media check publishes nothing"
+        );
+
+        // Recovery check: warm inventory only, zero samples.
+        let recheck = plan_managed_outdated(&failing).unwrap();
+        assert_eq!(
+            recheck.counters.capability_probes_run, 0,
+            "{:?}",
+            recheck.counters
+        );
+        assert!(
+            recheck.counters.capability_cache_hits >= 8,
+            "{:?}",
+            recheck.counters
+        );
+        assert_eq!(recheck.counters.new_world_samples, 0);
+        assert_eq!(sai215_snapshot(&[&fx.project, &fx.cache]), before);
         let _ = fs::remove_dir_all(&fx.root);
     }
 }

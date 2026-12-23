@@ -1481,6 +1481,9 @@ pub struct SyntheticVerification {
 fn encode_tiny_synthetic_guide(
     provider: &ResolvedProvider,
     dest: &Path,
+    encoder_name: &str,
+    out_pixel_format: &str,
+    crf: &str,
 ) -> Result<(), ProviderRejection> {
     provider.check_unchanged()?;
     let size = format!("{SYNTHETIC_GUIDE_WIDTH}x{SYNTHETIC_GUIDE_HEIGHT}");
@@ -1500,13 +1503,13 @@ fn encode_tiny_synthetic_guide(
         "pipe:0".into(),
         "-an".into(),
         "-c:v".into(),
-        GUIDE_ENCODER.into(),
+        encoder_name.into(),
         "-preset".into(),
         "fast".into(),
         "-crf".into(),
-        "17".into(),
+        crf.into(),
         "-pix_fmt".into(),
-        "yuv420p".into(),
+        out_pixel_format.into(),
         "-movflags".into(),
         "+faststart".into(),
         "-f".into(),
@@ -1849,7 +1852,9 @@ pub fn verify_synthetic_guide(
         expected_frames: SYNTHETIC_GUIDE_FRAMES,
         frames_decoded: None,
     };
-    if let Err(rejection) = encode_tiny_synthetic_guide(encoder, movie) {
+    if let Err(rejection) =
+        encode_tiny_synthetic_guide(encoder, movie, GUIDE_ENCODER, "yuv420p", "17")
+    {
         outcome.reason = Some(rejection.reason);
         outcome.detail = rejection.detail;
         return outcome;
@@ -1935,6 +1940,272 @@ pub fn verify_synthetic_guide(
             "synthetic guide inspected by {verifier_name} did not match the guide promise: {}",
             mismatches.join("; ")
         );
+    }
+    outcome
+}
+
+/// Encodes the tiny synthetic RGB master (64x64, 12 frames,
+/// exact `libx264rgb`, lossless `crf 0`, MP4) through the
+/// verified `encoder` into `movie` and inspects it like
+/// [`verify_synthetic_guide`], additionally requiring an RGB
+/// pixel format (`gbrp`/`rgb24` as ffprobe reports the coded
+/// RGB planes). The `rgb-master` edge of the capability
+/// registry (SAI-212) is *required*, so a managed update that
+/// promises it must prove a real encode, never a listing
+/// alone (SAI-216). The caller owns `movie` storage.
+pub fn verify_synthetic_rgb_master(
+    encoder: &ResolvedProvider,
+    verifier: Option<&ResolvedProvider>,
+    movie: &Path,
+) -> SyntheticVerification {
+    let mut outcome = SyntheticVerification {
+        passed: false,
+        reason: Some(VERIFICATION_FAILED),
+        detail: String::new(),
+        verifier: None,
+        independent: false,
+        format_name: None,
+        codec_name: None,
+        pixel_format: None,
+        width: None,
+        height: None,
+        expected_frames: SYNTHETIC_GUIDE_FRAMES,
+        frames_decoded: None,
+    };
+    if let Err(rejection) = encode_tiny_synthetic_guide(encoder, movie, RGB_ENCODER, "rgb24", "0") {
+        outcome.reason = Some(rejection.reason);
+        outcome.detail = rejection.detail;
+        return outcome;
+    }
+    let (facts, verifier_name, independent) = match verifier {
+        Some(v) if v.program() == FFPROBE_PROGRAM => match inspect_movie_ffprobe(v, movie) {
+            Ok(facts) => (facts, FFPROBE_PROGRAM, true),
+            Err(rejection) => {
+                outcome.verifier = Some(FFPROBE_PROGRAM.to_string());
+                outcome.independent = true;
+                outcome.reason = Some(rejection.reason);
+                outcome.detail = rejection.detail;
+                return outcome;
+            }
+        },
+        _ => match inspect_movie_ffmpeg(encoder, movie) {
+            Ok(facts) => (facts, FFMPEG_PROGRAM, false),
+            Err(rejection) => {
+                outcome.verifier = Some(FFMPEG_PROGRAM.to_string());
+                outcome.reason = Some(rejection.reason);
+                outcome.detail = rejection.detail;
+                return outcome;
+            }
+        },
+    };
+    outcome.verifier = Some(verifier_name.to_string());
+    outcome.independent = independent;
+    outcome.format_name = facts.format_name.clone();
+    outcome.codec_name = facts.codec_name.clone();
+    outcome.pixel_format = facts.pixel_format.clone();
+    outcome.width = facts.width;
+    outcome.height = facts.height;
+    outcome.frames_decoded = facts.frames_decoded;
+    let rgb_pixel = matches!(facts.pixel_format.as_deref(), Some("gbrp" | "rgb24"));
+    let mismatches: Vec<String> = [
+        (
+            facts
+                .format_name
+                .as_deref()
+                .is_some_and(|f| f.contains("mp4")),
+            format!("format {:?} is not an MP4 container", facts.format_name),
+        ),
+        (
+            facts.codec_name.as_deref() == Some("h264"),
+            format!("codec {:?} is not h264 (libx264rgb)", facts.codec_name),
+        ),
+        (
+            rgb_pixel,
+            format!(
+                "pixel format {:?} is not an RGB format (gbrp/rgb24)",
+                facts.pixel_format
+            ),
+        ),
+        (
+            facts.width == Some(SYNTHETIC_GUIDE_WIDTH)
+                && facts.height == Some(SYNTHETIC_GUIDE_HEIGHT),
+            format!(
+                "geometry {}x{} is not {}x{}",
+                facts.width.unwrap_or_default(),
+                facts.height.unwrap_or_default(),
+                SYNTHETIC_GUIDE_WIDTH,
+                SYNTHETIC_GUIDE_HEIGHT
+            ),
+        ),
+        (
+            facts.frames_decoded == Some(SYNTHETIC_GUIDE_FRAMES),
+            format!(
+                "decoded frame count {:?} is not {SYNTHETIC_GUIDE_FRAMES}",
+                facts.frames_decoded
+            ),
+        ),
+    ]
+    .into_iter()
+    .filter(|(ok, _)| !ok)
+    .map(|(_, detail)| detail)
+    .collect();
+    if mismatches.is_empty() {
+        outcome.passed = true;
+        outcome.reason = None;
+        outcome.detail = format!(
+            "synthetic RGB master encoded with exact encoder {RGB_ENCODER} and inspected by {verifier_name}: mp4/h264/rgb, {}x{}, {} decoded frames",
+            SYNTHETIC_GUIDE_WIDTH, SYNTHETIC_GUIDE_HEIGHT, SYNTHETIC_GUIDE_FRAMES
+        );
+    } else {
+        outcome.reason = Some(VERIFICATION_FAILED);
+        outcome.detail = format!(
+            "synthetic RGB master inspected by {verifier_name} did not match the rgb-master promise: {}",
+            mismatches.join("; ")
+        );
+    }
+    outcome
+}
+
+/// Encodes one second of synthetic sine through the exact
+/// native `aac` encoder into `movie` (an `.m4a` path the
+/// caller owns) and inspects the audio stream codec with the
+/// selected verifier (SAI-216): the `narration-mix` edge is
+/// *required*, so an update promising it proves a real AAC
+/// encode, never a listing alone.
+pub fn verify_synthetic_aac(
+    encoder: &ResolvedProvider,
+    verifier: Option<&ResolvedProvider>,
+    movie: &Path,
+) -> SyntheticVerification {
+    let mut outcome = SyntheticVerification {
+        passed: false,
+        reason: Some(VERIFICATION_FAILED),
+        detail: String::new(),
+        verifier: None,
+        independent: false,
+        format_name: None,
+        codec_name: None,
+        pixel_format: None,
+        width: None,
+        height: None,
+        expected_frames: 1,
+        frames_decoded: None,
+    };
+    if let Err(rejection) = encoder.check_unchanged() {
+        outcome.reason = Some(rejection.reason);
+        outcome.detail = rejection.detail;
+        return outcome;
+    }
+    let movie_arg = movie.to_string_lossy().into_owned();
+    let out = run_bounded_output(
+        encoder.path(),
+        &[
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1:sample_rate=48000",
+            "-c:a",
+            AUDIO_ENCODER,
+            &movie_arg,
+        ],
+        PROBE_MAX_OUTPUT_BYTES,
+        SYNTHETIC_ENCODE_TIMEOUT,
+    );
+    let out = match out {
+        Ok(out) if out.status.success() => out,
+        Ok(out) => {
+            outcome.reason = Some(PROVIDER_ENCODE_FAILED);
+            outcome.detail = format!(
+                "the synthetic AAC encode with {} exited with {}; no verified movie exists",
+                encoder.path().display(),
+                out.status
+            );
+            return outcome;
+        }
+        Err(rejection) => {
+            outcome.reason = Some(rejection.reason);
+            outcome.detail = rejection.detail;
+            return outcome;
+        }
+    };
+    let _ = out;
+    let (codec, verifier_name, independent) = match verifier {
+        Some(v) if v.program() == FFPROBE_PROGRAM => {
+            let inspected = run_bounded_output(
+                v.path(),
+                &[
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "a:0",
+                    "-show_entries",
+                    "stream=codec_name",
+                    "-of",
+                    "json",
+                    &movie_arg,
+                ],
+                PROBE_MAX_OUTPUT_BYTES,
+                PROBE_TIMEOUT,
+            );
+            match inspected {
+                Ok(report) if report.status.success() => {
+                    let text = String::from_utf8_lossy(&report.stdout).into_owned();
+                    let parsed: Option<String> = serde_json::from_str::<serde_json::Value>(&text)
+                        .ok()
+                        .and_then(|doc| {
+                            doc.get("streams")?
+                                .as_array()?
+                                .first()?
+                                .get("codec_name")?
+                                .as_str()
+                                .map(str::to_string)
+                        });
+                    (parsed, FFPROBE_PROGRAM, true)
+                }
+                _ => {
+                    outcome.verifier = Some(FFPROBE_PROGRAM.to_string());
+                    outcome.independent = true;
+                    outcome.reason = Some(VERIFICATION_FAILED);
+                    outcome.detail =
+                        "the verifier could not inspect the synthetic AAC movie".to_string();
+                    return outcome;
+                }
+            }
+        }
+        _ => {
+            let banner = run_bounded_output(
+                encoder.path(),
+                &["-hide_banner", "-i", &movie_arg],
+                PROBE_MAX_OUTPUT_BYTES,
+                PROBE_TIMEOUT,
+            );
+            let codec = banner.ok().and_then(|report| {
+                let text = String::from_utf8_lossy(&report.stdout);
+                let text = format!("{text}{}", String::from_utf8_lossy(&report.stderr));
+                text.lines()
+                    .find_map(|line| line.split("Audio: ").nth(1))
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .map(str::to_string)
+            });
+            (codec, FFMPEG_PROGRAM, false)
+        }
+    };
+    outcome.verifier = Some(verifier_name.to_string());
+    outcome.independent = independent;
+    outcome.codec_name = codec.clone();
+    if codec.as_deref() == Some(AUDIO_ENCODER) {
+        outcome.passed = true;
+        outcome.reason = None;
+        outcome.detail = format!(
+            "synthetic AAC encoded with exact encoder {AUDIO_ENCODER} and inspected by {verifier_name}: codec aac"
+        );
+    } else {
+        outcome.reason = Some(VERIFICATION_FAILED);
+        outcome.detail =
+            format!("synthetic AAC inspected by {verifier_name} declares codec {codec:?}, not aac");
     }
     outcome
 }
@@ -3651,6 +3922,63 @@ mod tests {
             })
         );
         assert!(dir.join("guide.mp4").exists(), "caller owns removal");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAI-216: the rgb-master and AAC synthetic verifiers
+    /// pass only on a real encode+inspect through a real
+    /// provider, and fail closed on a stub that lists well
+    /// but cannot encode.
+    #[cfg(unix)]
+    #[test]
+    fn sai216_rgb_and_aac_verifiers_need_real_encodes() {
+        let dir = stub_dir("sai216-synthetic-fake");
+        let stub = write_provider(
+            &dir,
+            "ffmpeg",
+            "#!/bin/sh\n\
+             for a in \"$@\"; do case \"$a\" in \
+             -version) echo \"ffmpeg version 9.9.9-stub Copyright\"; exit 0;; \
+             -encoders) printf \"Encoders:\\n V....D libx264rgb libx264rgb RGB\\n A....D aac AAC\\n\"; exit 0;; \
+             esac; done\n\
+             cat >/dev/null; exit 3\n",
+        );
+        let provider = probe_encoder_facts_at("libx264rgb", &stub)
+            .resolved
+            .expect("listing passes");
+        let rgb = verify_synthetic_rgb_master(&provider, None, &dir.join("rgb.mp4"));
+        assert!(!rgb.passed, "{rgb:?}");
+        assert_eq!(rgb.reason, Some(PROVIDER_ENCODE_FAILED));
+        let aac = verify_synthetic_aac(&provider, None, &dir.join("tone.m4a"));
+        assert!(!aac.passed, "{aac:?}");
+        assert!(matches!(
+            aac.reason,
+            Some(PROVIDER_ENCODE_FAILED | VERIFICATION_FAILED)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Real provider, when present and listing both
+        // encoders: both verifiers pass end to end.
+        let rgb_facts = probe_encoder_facts("libx264rgb");
+        let aac_facts = probe_encoder_facts("aac");
+        let (Some(rgb_provider), Some(aac_provider)) = (rgb_facts.resolved, aac_facts.resolved)
+        else {
+            eprintln!("NOT_RUN sai216_rgb_aac: libx264rgb/aac unavailable on PATH");
+            return;
+        };
+        let ffprobe = probe_provider("ffprobe").ok();
+        let dir = stub_dir("sai216-synthetic-real");
+        let rgb =
+            verify_synthetic_rgb_master(&rgb_provider, ffprobe.as_ref(), &dir.join("rgb.mp4"));
+        assert!(rgb.passed, "{rgb:?}: {}", rgb.detail);
+        assert_eq!(rgb.codec_name.as_deref(), Some("h264"));
+        assert_eq!(rgb.frames_decoded, Some(SYNTHETIC_GUIDE_FRAMES));
+        assert!(matches!(
+            rgb.pixel_format.as_deref(),
+            Some("gbrp" | "rgb24")
+        ));
+        let aac = verify_synthetic_aac(&aac_provider, ffprobe.as_ref(), &dir.join("tone.m4a"));
+        assert!(aac.passed, "{aac:?}: {}", aac.detail);
+        assert_eq!(aac.codec_name.as_deref(), Some("aac"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

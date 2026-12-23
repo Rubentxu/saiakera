@@ -1097,6 +1097,80 @@ libraries; a redistributable bundle must ship static or
 relocatable binaries (and its license texts) and be
 re-verified on a host without the system media tools.
 
+## Managed provider updates and rollback (SAI-216)
+
+A higher managed version can remove a codec a current
+project needs, so updates are planned against the
+capability registry before anything switches:
+
+```text
+saiakera tools outdated --catalog CATALOG.json \
+  [--from SOURCE] [--cache DIR] [--project DIR]... [--json]
+saiakera tools update ffmpeg --plan --catalog CATALOG.json \
+  [--from SOURCE] [--cache DIR] [--project DIR]... [--json]
+saiakera tools update ffmpeg --apply --plan-digest=HEX \
+  --maintenance-grant --catalog CATALOG.json \
+  [--from SOURCE] [--cache DIR] [--project DIR]... [--json]
+saiakera tools update ffmpeg --rollback [--to=HEX] \
+  --maintenance-grant [--cache DIR] [--project DIR]... [--json]
+```
+
+`outdated` and `--plan` are read-only checks (no
+maintenance grant needed, nothing written): they verify
+the catalog candidate exactly like an install, inventory
+the current cached pair and the candidate through the
+shared capability cache (`libx264`, `libx264rgb`, `aac`,
+`ffprobe`), and show current/candidate version, source,
+download size and requests, trust changes (version,
+license, platform, expiry, origin), and gained/lost
+operations per affected registered project — a project
+whose managed lock names another bundle — plus the
+`plan_digest` over candidate, catalog, active selection,
+project locks and date. The inventory probe runs only
+`-version`/`-encoders` on digest-verified bytes (in place
+for a local directory source; a private temporary copy,
+removed afterwards, for archive sources).
+
+`--apply` requires `--maintenance-grant` and that exact
+reviewed `--plan-digest`. It refuses, with the previous
+selection untouched: a stale plan
+(`managed_plan_stale`), loss of a required capability
+(`managed_capability_lost` — for example a newer build
+without `libx264rgb` while the `rgb-master` profile
+requires it), a non-newer candidate
+(`managed_downgrade_unsupported`), and revoked content
+(`managed_metadata_revoked`, at verification). It then
+reuses the private staging and probes every promised
+profile on the staged pair — the guide default synthetic,
+the `rgb-master` synthetic (exact `libx264rgb`, lossless),
+and a narration AAC synthetic when the candidate lists
+them — before committing the version directory, the
+active selection and each named project's lock, and
+recording a history receipt
+(`saiakera.managed-update-receipt.v1`) in the cache
+`history.json`. Subsequent jobs bind the new pair through
+their provider-bound backend name; jobs already bound to
+the previous pair keep resolving it because old version
+directories are never deleted. No update or rollback path
+renders a project frame — reports count
+`new_world_samples: 0`, and a repeated check is served
+from the capability cache with zero new probes.
+
+`--rollback` restores the prior authorized lock and
+artifact fully offline (zero requests, no catalog): the
+target resolves from `--to=<bundle-digest>` or from the
+history receipts, its cached metadata is the trust basis
+(a revoked or expired target is refused with an
+actionable explanation), and the restored pair must pass
+the real guide probe before the active selection and the
+named projects' locks switch back. Interruption (crash
+seams in tests), a concurrent activation (cache lock) and
+a failing media check all keep the previous usable
+selection; re-running the same reviewed apply or rollback
+completes the switch. Real `https:` sources remain
+**NOT_RUN** (SAI-215 limit): update/rollback inherit the
+install source kinds and bounds unchanged.
+
 ## Publish steps left (NOT_RUN — need explicit authorization)
 
 Publishing is the gated `publish` stage of
