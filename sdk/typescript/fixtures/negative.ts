@@ -5,6 +5,9 @@
 // corresponding directive becomes unused and the check fails.
 import {
   CodeModeInspectView,
+  ComfyGraph,
+  ComfyGraphBuilder,
+  ComfyImageSubmitRequest,
   CodeModeOverlayArgs,
   Degree,
   DescribeCard,
@@ -134,3 +137,52 @@ function wrongInspectCoverage(): number {
 
 void wrongOverlaySurface;
 void wrongInspectCoverage;
+
+// Comfy ports (SAI-228): raw port types are distinct at
+// compile time, seeds are exact bigints, choice inputs admit
+// only observed literals, and built graphs are frozen.
+declare const comfyGraphFrozen: ComfyGraph;
+
+function wrongComfyPorts(): void {
+  const b1 = ComfyGraphBuilder.fromBindings().addNode("4", "CheckpointLoaderSimple", {
+    ckpt_name: "pinned.safetensors",
+  });
+  const loader = b1.node<"CheckpointLoaderSimple">("4");
+  // @ts-expect-error a MODEL port is not a CLIP port
+  b1.addNode("6", "CLIPTextEncode", { text: "x", clip: loader.output("model") });
+  // @ts-expect-error a bare string is not a CLIP port
+  b1.addNode("6", "CLIPTextEncode", { text: "x", clip: "4" });
+  // @ts-expect-error choice inputs admit only observed literals
+  ComfyGraphBuilder.fromBindings().addNode("4", "CheckpointLoaderSimple", { ckpt_name: "not-cataloged.safetensors" });
+  // @ts-expect-error built graph inputs are readonly
+  comfyGraphFrozen.prompt["4"].inputs = {};
+  // @ts-expect-error the submit seed is an exact bigint, not a number
+  const badSeed: ComfyImageSubmitRequest["seed"] = 42;
+  void badSeed;
+}
+
+function wrongComfySeed(): void {
+  const b1 = ComfyGraphBuilder.fromBindings().addNode("4", "CheckpointLoaderSimple", {
+    ckpt_name: "pinned.safetensors",
+  });
+  const loader = b1.node<"CheckpointLoaderSimple">("4");
+  const b2 = b1.addNode("5", "EmptyLatentImage", { width: 64, height: 64, batch_size: 1 });
+  const b3 = b2.addNode("6", "CLIPTextEncode", { text: "x", clip: loader.output("clip") });
+  const good = {
+    seed: 42n,
+    steps: 4,
+    cfg: 7.0,
+    sampler_name: "euler" as const,
+    scheduler: "normal" as const,
+    denoise: 1.0,
+    model: loader.output("model"),
+    positive: b3.node<"CLIPTextEncode">("6").port(0),
+    negative: b3.node<"CLIPTextEncode">("6").port(0),
+    latent_image: b2.node<"EmptyLatentImage">("5").port(0),
+  };
+  // @ts-expect-error a seed is an exact bigint (Seed), not a bare number
+  b3.addNode("3", "KSampler", { ...good, seed: 42 });
+}
+
+void wrongComfyPorts;
+void wrongComfySeed;

@@ -15,6 +15,8 @@ import {
   Meter,
   MontageFrame,
   Radian,
+  ComfyGraph,
+  ComfyGraphBuilder,
   SaiakeraClient,
   SceneRoot,
   Seed,
@@ -33,6 +35,8 @@ import {
   seedFromWire,
   shotId,
   takeId,
+  textToImageGraph,
+  textToImageTemplate,
   toDegrees,
   toRadians,
   worldFrame,
@@ -166,3 +170,59 @@ async function overlayCorrectionConsumer(): Promise<number> {
 }
 
 void overlayCorrectionConsumer;
+
+// Comfy workflow composition (SAI-228): named typed ports
+// from the generated bindings compose a frozen graph; the
+// helpers spell the approved built-in shape and its template.
+function comfyGraph(): ComfyGraph {
+  const b1 = ComfyGraphBuilder.fromBindings().addNode("4", "CheckpointLoaderSimple", {
+    ckpt_name: "pinned.safetensors",
+  });
+  const loader = b1.node<"CheckpointLoaderSimple">("4");
+  const b2 = b1.addNode("5", "EmptyLatentImage", { width: 64, height: 64, batch_size: 1 });
+  const b3 = b2.addNode("6", "CLIPTextEncode", { text: "a red cube", clip: loader.output("clip") });
+  const b4 = b3.addNode("7", "CLIPTextEncode", { text: "blurry", clip: loader.output("clip") });
+  const b5 = b4.addNode("3", "KSampler", {
+    seed: 42n,
+    steps: 4,
+    cfg: 7.0,
+    sampler_name: "euler",
+    scheduler: "normal",
+    denoise: 1.0,
+    model: loader.output("model"),
+    positive: b3.node<"CLIPTextEncode">("6").port(0),
+    negative: b4.node<"CLIPTextEncode">("7").port(0),
+    latent_image: b2.node<"EmptyLatentImage">("5").port(0),
+  });
+  const b6 = b5.addNode("8", "VAEDecode", {
+    samples: b5.node<"KSampler">("3").port(0),
+    vae: loader.output("vae"),
+  });
+  const b7 = b6.addNode("9", "SaveImage", {
+    filename_prefix: "saiakera",
+    images: b6.node<"VAEDecode">("8").port(0),
+  });
+  return b7.build();
+}
+
+function comfyHelpers(): { graph: ComfyGraph; template: ComfyGraph } {
+  const graph = textToImageGraph({
+    prompt: "a red cube",
+    negative: "blurry",
+    model: "pinned.safetensors",
+    seed: 9007199254740993n,
+    steps: 4,
+    cfg: 7,
+    width: 64,
+    height: 64,
+  });
+  const template = textToImageTemplate();
+  const json: string = graph.workflowJson();
+  const revision: string = graph.catalogRevision;
+  void json;
+  void revision;
+  return { graph, template };
+}
+
+void comfyGraph;
+void comfyHelpers;

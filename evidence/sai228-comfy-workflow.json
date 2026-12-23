@@ -1,0 +1,87 @@
+{
+  "schema": "saiakera.sai228-evidence.v1",
+  "task": "SAI-228 (Saiakera-Media-2026-12-23-v2 key M03)",
+  "date": "2026-12-23",
+  "base_revision": "09375ec (origin/main, post SAI-227)",
+  "binary_note": "release binary built from origin/main 09375ec plus the SAI-228 working tree (this commit) in worktree feat/sai-228 on the shared CARGO_TARGET_DIR; touched sources touched before verifying",
+  "pinned_catalog": {
+    "fixture": "sdk/typescript/fixtures/comfy-object-info.json (SAI-227 snapshot extended to spell the approved built-in workflow inputs)",
+    "catalog_revision": "269120d40e1b13cda8cd43ef33a71dc1f462150b8c35ce75f0c2a45a77b681e7",
+    "nodes": 8,
+    "models": 3,
+    "revision_cross_checked": "Rust snapshot revision of the fixture document equals COMFY_CATALOG_REVISION in generated comfy-bindings.ts (tests/sai228_workflow.rs::pinned_revision_matches_generated_bindings)"
+  },
+  "acceptance_criteria": [
+    {
+      "id": 1,
+      "criterion": "Generate bindings from observed node schemas; compose immutable graphs with named typed ports.",
+      "result": "PASS",
+      "evidence": [
+        "sdk/typescript/scripts/generate-comfy-bindings.mjs emits src/comfy-bindings.ts (per-node input/output interfaces + runtime schema table) from the pinned observed document; --check regenerates byte-for-byte (sdk.test.mjs)",
+        "ComfyGraphBuilder.fromBindings()/addNode<C>() typed ports (output(name), port(index)) with deep-frozen builds; immutability, branch isolation and caller-mutation isolation asserted in sdk.test.mjs",
+        "fixtures/positive.ts composes a full typed graph and both helpers; tsc -p tsconfig.check.json PASS"
+      ]
+    },
+    {
+      "id": 2,
+      "criterion": "Rust validates authoritative schema revision; preserve u64 seeds and unknown custom node fields.",
+      "result": "PASS",
+      "evidence": [
+        "ComfyCatalogSnapshot::validate_prompt + media prompt validate: stale expected revision refused as comfy_prompt_stale; unknown-node/missing-input/type-mismatch/dangling are error diagnostics (media_comfy unit tests 7 new, tests/sai228_workflow.rs CLI parity)",
+        "u64 seed 18446744073709551615 and TS 9007199254740993n preserved digit-for-digit at graph level (unit + integration + SDK tests)",
+        "Unknown input fields and custom literal/link types preserved verbatim (unknown severity, never errors); addNodeRaw round-trips unknown classes",
+        "Declared tension: graph validation preserves u64 while job submission keeps the v1 shared-input cap 0..=65535 — integration leg proves refusal with zero posts; contract unchanged"
+      ]
+    },
+    {
+      "id": 3,
+      "criterion": "Negative compile fixtures and runtime validation; no execution during authoring.",
+      "result": "PASS",
+      "evidence": [
+        "fixtures/negative.ts: MODEL port into CLIP input, string port, uncataloged choice, frozen-graph mutation and number-as-Seed are @ts-expect-error (consumed; tsc check PASS proves rejection)",
+        "Runtime mirrors on both sides with Rust codes (comfy_prompt_type_mismatch et al.); SDK test asserts zero transport runs during building; Rust integration asserts zero /prompt posts across all validate legs"
+      ]
+    },
+    {
+      "id": 4,
+      "criterion": "Clean SDK consumer builds and submits a real image graph.",
+      "result": "PASS (mock leg) / NOT_RUN (real leg)",
+      "evidence": [
+        "Mock leg PASS: tests/sai228_workflow.rs submits the composed graph via media image --workflow=- to the deterministic fake ComfyUI; server captured the graph exactly, job complete, artifact bytes and digests bound",
+        "Clean consumer: examples/comfy-workflow.mjs runs against dist alone (sdk.test.mjs spawns it); comfySubmitImage/comfyValidatePrompt arg+stdin mapping pinned by injected transport",
+        "Real leg NOT_RUN: pinned ComfyUI v0.49.3 was not re-raised in this session; read-only doctor probe at verification time returned available=false (comfy_backend_unavailable at 127.0.0.1:8188, duration_ms 0). No real image was generated and the mock leg is never presented as real"
+      ]
+    },
+    {
+      "id": 5,
+      "criterion": "Emit declared node-package/model requirements with graph; unresolved dynamic dependencies remain unknown.",
+      "result": "PASS",
+      "evidence": [
+        "Rust report requirements (saiakera.comfy-graph-requirements.v1): observed python_modules sorted, literal cataloged models declared, sentinel/link/unobserved sources unknown with bounded unresolved entries",
+        "TS build() emits the same wire shape; declared model + packages asserted for concrete graphs, unknown model for sentinel templates, unknown node for raw classes (sdk.test.mjs + media_comfy unit tests)"
+      ]
+    }
+  ],
+  "verification": {
+    "rust_lib_release": "896 passed, 1 failed, 1 ignored (87.84s). Sole failure cinematic_catalog::tests::folder_rejects_symlink_escape is the declared pre-existing failure, untouched by this change",
+    "rust_media_integration_release": "sai225_comfy 8/8, sai227_comfy_catalog 7/7, sai228_workflow 4/4 PASS",
+    "rust_unit_new": "media_comfy prompt_* + workflow_reader: 7 new tests PASS (8 incl. name-matched material test)",
+    "sdk_node_test": "67/67 PASS (6.7s), including 7 new SAI-228 tests",
+    "typecheck": "tsc -p tsconfig.json and tsconfig.check.json PASS (real asdf tsc 7.0.2)",
+    "contracts": "check-contracts.mjs --self-test PASS fingerprint=68343b7ec66fcdf7f2376409e1aa2842d02488121a1ce841fa2ec0efcfaad6c2 schemas=57 (55+2 new published schemas)",
+    "bindings_check": "generate-comfy-bindings.mjs --check PASS revision=269120d40e1b13cda8cd43ef33a71dc1f462150b8c35ce75f0c2a45a77b681e7 nodes=8",
+    "clippy": "cargo clippy --release --lib --bins: 17 pre-existing warnings, none in touched files (media_comfy.rs/discovery.rs/main.rs clean)",
+    "rustdoc": "cargo doc --no-deps --lib: 162 pre-existing warnings repo-wide, zero mentioning media_comfy/discovery — no new rustdoc warnings in touched files",
+    "fmt": "media_comfy.rs/main.rs rustfmt-clean (baseline-clean files formatted); discovery.rs keeps its 8 pre-existing baseline diffs untouched; repo-wide pre-existing fmt debt (cinematic_project.rs et al.) untouched"
+  },
+  "honest_limits": [
+    "Real ComfyUI leg NOT_RUN (see AC4): doctor probe only; the pinned v0.49.3 server was not re-raised in this session",
+    "Prompt validation does not detect link cycles (documented in validate_prompt); the server rejects cycles at execution",
+    "Unknown input fields are non-blocking `unknown` diagnostics on both sides (preserved verbatim), mirroring ComfyUI's dynamic node surface; typos there are surfaced, not refused",
+    "TS builder requirements mirror the Rust wire shape (statuses/names), not diagnostic message strings; cross-language equality is pinned per side, and workflow_digest remains Rust-computed",
+    "Ports are node-id based (the ComfyUI API format itself): a port forged from another graph with a colliding node id links by id; dangling and type checks still apply",
+    "Generated bindings pin one observed snapshot; wider live servers enter through describe-card schema sets (addNodeDynamic), and a new observation requires regeneration + revision update",
+    "No MCP mirror was added for media prompt validate (library + CLI + SDK only); managed ComfyUI installation remains SAI-232",
+    "Pre-existing, untouched: folder_rejects_symlink_escape failure, repo-wide rustfmt debt outside the two baseline-clean touched files, 17 clippy and 162 rustdoc pre-existing warnings"
+  ]
+}

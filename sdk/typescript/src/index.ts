@@ -37,6 +37,8 @@ export * from "./brands.js";
 export * from "./client.js";
 export * from "./discovery-types.js";
 export * from "./media.js";
+export * from "./media-workflow.js";
+export * from "./comfy-bindings.js";
 export * from "./errors.js";
 export * from "./seed.js";
 export * from "./transport.js";

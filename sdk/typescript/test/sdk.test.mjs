@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -2976,4 +2977,255 @@ test("finishVisibility: non-finite numbers refuse locally, never silently defaul
   const report = await client.finishVisibility({ tolerancePct: 0, requiredSamples: 1 });
   assert.equal(runs.length, 1, "finite values delegate in one run");
   assert.equal(report.schema, "saiakera.finish-visibility.v1");
+});
+
+// SAI-228: typed Comfy composition. The builder is pure
+// authoring — immutability, exact u64 seeds, verbatim unknown
+// custom fields and Rust-mirroring runtime codes, all with
+// zero transport runs (no execution during authoring, AC3).
+test("comfy builder composes immutable typed graphs with declared requirements (AC1/AC5)", () => {
+  const mutable = { text: "a red cube" };
+  let b = sdk.ComfyGraphBuilder.fromBindings();
+  b = b.addNode("4", "CheckpointLoaderSimple", { ckpt_name: "pinned.safetensors" });
+  b = b.addNode("6", "CLIPTextEncode", { ...mutable, clip: b.node("4").output("clip") });
+  mutable.text = "mutated after add";
+  const branched = b.addNode("7", "CLIPTextEncode", {
+    text: "blurry",
+    clip: b.node("4").output("clip"),
+  });
+  const graph = branched.build();
+  assert.equal(graph.prompt["6"].inputs.text, "a red cube", "add-time copy isolates caller mutation");
+  assert.throws(() => b.node("7"), /not in this graph/, "branch isolation: the base builder never changes");
+  assert.ok(Object.isFrozen(graph) && Object.isFrozen(graph.prompt) && Object.isFrozen(graph.prompt["6"].inputs));
+  assert.throws(() => {
+    graph.prompt["6"].inputs.text = "x";
+  }, TypeError);
+  assert.deepEqual(graph.requirements.node_packages, ["comfy.sd"]);
+  assert.deepEqual(graph.requirements.models, [{ name: "pinned.safetensors", status: "declared" }]);
+  assert.equal(graph.catalogRevision, sdk.COMFY_CATALOG_REVISION);
+  assert.equal(graph.requirements.catalog_revision, sdk.COMFY_CATALOG_REVISION);
+  assert.ok(graph.workflowJson().includes('"clip":["4",1]'));
+});
+
+test("comfy builder preserves u64 seeds and unknown custom fields verbatim (AC2)", () => {
+  const graph = sdk.textToImageGraph({
+    prompt: "a red cube",
+    model: "pinned.safetensors",
+    seed: 9007199254740993n,
+    steps: 4,
+    cfg: 7,
+    width: 64,
+    height: 64,
+  });
+  assert.equal(graph.prompt["3"].inputs.seed, 9007199254740993n);
+  assert.ok(graph.workflowJson().includes('"seed":9007199254740993'), "exact token, never rounded");
+  assert.ok(!graph.workflowJson().includes("9007199254740992"));
+  const raw = sdk.ComfyGraphBuilder.fromBindings()
+    .addNodeRaw("20", "GhostNode", { future: { nested: [1, 2.5, true, null] } })
+    .build();
+  assert.deepEqual(raw.prompt["20"].inputs.future, { nested: [1, 2.5, true, null] });
+  assert.equal(raw.requirements.nodes[0].status, "unknown");
+  assert.ok(raw.requirements.unresolved.some((entry) => entry.includes("GhostNode")));
+  assert.ok(raw.workflowJson().includes('"future":{"nested":[1,2.5,true,null]}'));
+  const template = sdk.textToImageTemplate();
+  assert.ok(template.workflowJson().includes('"{{saiakera.seed}}"'));
+  assert.ok(template.requirements.models.some((model) => model.status === "unknown" && model.name === undefined));
+  assert.ok(!template.requirements.models.some((model) => model.status === "declared"));
+  assert.ok(template.requirements.unresolved.length > 0, "dynamic model stays unresolved, never invented");
+});
+
+test("comfy builder runtime validation mirrors Rust codes with zero execution (AC3)", () => {
+  let runs = 0;
+  const client = createSaiakeraClient({
+    transport: {
+      async run() {
+        runs += 1;
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  });
+  void client; // the builder never reaches the transport at all
+  const b = sdk.ComfyGraphBuilder.fromBindings().addNode("4", "CheckpointLoaderSimple", {
+    ckpt_name: "pinned.safetensors",
+  });
+  const codeIs = (code) => (error) => error instanceof SaiakeraInputError && error.code === code;
+  assert.throws(
+    () => b.addNode("6", "CLIPTextEncode", { text: "x", clip: b.node("4").output("model") }),
+    codeIs("comfy_prompt_type_mismatch"),
+  );
+  assert.throws(
+    () => b.addNode("6", "CLIPTextEncode", { text: "x", clip: "4" }),
+    codeIs("comfy_prompt_type_mismatch"),
+    "a JS caller bypassing the types still refuses at runtime",
+  );
+  assert.throws(
+    () => b.addNode("4", "CLIPTextEncode", { text: "x", clip: b.node("4").output("clip") }),
+    codeIs("comfy_graph_duplicate_node"),
+  );
+  assert.throws(
+    () => sdk.ComfyGraphBuilder.fromBindings().addNodeDynamic("1", "NoSuchNode", {}),
+    codeIs("comfy_prompt_unknown_node"),
+  );
+  const foreign = sdk.ComfyGraphBuilder.fromBindings()
+    .addNode("9", "CheckpointLoaderSimple", { ckpt_name: "pinned.safetensors" })
+    .node("9")
+    .output("clip");
+  assert.throws(
+    () => b.addNode("6", "CLIPTextEncode", { text: "x", clip: foreign }),
+    codeIs("comfy_prompt_dangling_reference"),
+  );
+  const partial = sdk.ComfyGraphBuilder.fromBindings().addNodeDynamic("3", "KSampler", { seed: 1n });
+  assert.throws(() => partial.build(), codeIs("comfy_prompt_missing_input"));
+  assert.throws(
+    () => sdk.textToImageGraph({ prompt: "x", model: "uncataloged.safetensors", seed: 1n }),
+    codeIs("comfy_prompt_type_mismatch"),
+  );
+  assert.equal(runs, 0, "authoring executed nothing: zero transport runs");
+});
+
+// SAI-228 AC4 (mock leg): the clean consumer surface maps to
+// the Rust contracts exactly — validate by path, submit by
+// stdin graph — and the example runs against dist alone.
+test("comfyValidatePrompt and comfySubmitImage map to the Rust CLI contracts (AC4)", async () => {
+  const runs = [];
+  const report = {
+    schema: "saiakera.comfy-prompt-validation.v1",
+    catalog_revision: "r".repeat(64),
+    workflow_digest: "d".repeat(64),
+    valid: true,
+    requirements: {
+      schema: "saiakera.comfy-graph-requirements.v1",
+      catalog_revision: "r".repeat(64),
+      nodes: [],
+    },
+  };
+  const job = {
+    schema: "saiakera.jobs-report.v1",
+    job_id: "job-1",
+    base_id: "base-1",
+    project_id: "project-1",
+    state: "complete",
+    generation: 1,
+    owner: "local-owner",
+    idempotency_key: "k1",
+    base_revision: "rev",
+    backend: "comfy-image-v1+wf-x-mt-y",
+    input: { frame: 42, count: 4, fps: 64, end_cm: 64 },
+    input_digest: "d".repeat(64),
+    quota: { cantidad: 1, unidad: "frames" },
+    expires_on: "2026-12-31",
+    history: [],
+  };
+  const transport = {
+    async run(request) {
+      runs.push(request);
+      const isValidate = request.args[1] === "prompt";
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify(
+          isValidate
+            ? report
+            : { job, created: true, rendered: true, receipt: undefined },
+        ),
+        stderr: "",
+      };
+    },
+  };
+  const client = createSaiakeraClient({ transport });
+  const validated = await client.comfyValidatePrompt("workflow.json", {
+    expectedRevision: "a".repeat(64),
+    endpoint: "http://127.0.0.1:8188",
+  });
+  assert.equal(validated.valid, true);
+  assert.deepEqual(runs[0].args, [
+    "media",
+    "prompt",
+    "validate",
+    "workflow.json",
+    `--expected-revision=${"a".repeat(64)}`,
+    "--endpoint=http://127.0.0.1:8188",
+  ]);
+  const graph = sdk.textToImageGraph({
+    prompt: "a red cube",
+    model: "pinned.safetensors",
+    seed: 42n,
+    steps: 4,
+    cfg: 7,
+    width: 64,
+    height: 64,
+  });
+  const submitted = await client.comfySubmitImage(
+    {
+      workflowJson: graph.workflowJson(),
+      prompt: "a red cube",
+      model: "pinned.safetensors",
+      seed: 42n,
+      steps: 4,
+      cfg: 7,
+      width: 64,
+      height: 64,
+      idempotencyKey: "k1",
+      expiresOn: "2026-12-31",
+    },
+    { jobsDir: "/tmp/comfy-store", endpoint: "http://127.0.0.1:8188" },
+  );
+  assert.equal(submitted.job.jobId, "job-1");
+  assert.equal(runs[1].stdin, graph.workflowJson(), "the exact graph document travels on stdin");
+  assert.ok(runs[1].args.includes("--workflow=-"));
+  assert.ok(runs[1].args.includes("--seed=42"));
+  assert.ok(runs[1].args.includes("--endpoint=http://127.0.0.1:8188"));
+  assert.equal(runs.length, 2, "one domain call is one transport run");
+});
+
+test("comfy bindings regenerate byte-for-byte from the pinned observation (AC1)", () => {
+  const script = join(PACKAGE_ROOT, "scripts", "generate-comfy-bindings.mjs");
+  const out = spawnSync(process.execPath, [script, "--check"], {
+    cwd: PACKAGE_ROOT,
+    encoding: "utf8",
+  });
+  assert.equal(out.status, 0, `${out.stdout}\n${out.stderr}`);
+  assert.match(out.stdout, /comfy bindings check PASS/);
+});
+
+test("clean consumer example builds a typed graph from dist alone (AC4)", () => {
+  const example = join(PACKAGE_ROOT, "examples", "comfy-workflow.mjs");
+  const out = spawnSync(process.execPath, [example], {
+    cwd: PACKAGE_ROOT,
+    encoding: "utf8",
+  });
+  assert.equal(out.status, 0, `${out.stdout}\n${out.stderr}`);
+  const document = JSON.parse(out.stdout);
+  assert.equal(document.catalogRevision, sdk.COMFY_CATALOG_REVISION);
+  assert.equal(document.manualNodes, 2);
+  assert.deepEqual(document.requirements.models, [
+    { name: "pinned.safetensors", status: "declared" },
+  ]);
+  assert.equal(document.workflow["4"].inputs.ckpt_name, "pinned.safetensors");
+  assert.equal(document.workflow["3"].inputs.seed, 42);
+});
+
+test("comfyValidatePrompt reaches Rust and refuses an absent endpoint (real binary)", async (t) => {
+  if (!BINARY) {
+    t.skip("no saiakera binary resolvable (SAIKERA_BIN or cargo metadata)");
+    return;
+  }
+  const probe = createServer();
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const deadPort = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  const dir = tempDir("sai228-");
+  try {
+    const path = join(dir, "graph.json");
+    writeFileSync(
+      path,
+      JSON.stringify({ "1": { class_type: "KSampler", inputs: {} } }),
+    );
+    const client = createSaiakeraClient({ binaryPath: BINARY });
+    await assert.rejects(
+      client.comfyValidatePrompt(path, { endpoint: `http://127.0.0.1:${deadPort}` }),
+      (error) => error instanceof SaiakeraInputError && error.code === "comfy_backend_unavailable",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

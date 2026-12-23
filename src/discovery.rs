@@ -565,7 +565,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "media",
         aliases: &[],
-        summary: "Adopt a local ComfyUI endpoint read-only, discover its node and model catalog in bounded pages, and render headless images through the existing job contract (doctor, image, catalog search, catalog describe)",
+        summary: "Adopt a local ComfyUI endpoint read-only, discover its node and model catalog in bounded pages, validate composed prompt graphs against the catalog revision without executing, and render headless images through the existing job contract (doctor, image, catalog search, catalog describe, prompt validate)",
         subcommands: MEDIA_SUBCOMMANDS,
     },
     CommandSpec {
@@ -1162,6 +1162,14 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
     schema!(
         "comfy_catalog_describe_report",
         crate::media_comfy::ComfyCatalogDescribeReport
+    );
+    schema!(
+        "comfy_prompt_validation_report",
+        crate::media_comfy::ComfyPromptValidationReport
+    );
+    schema!(
+        "comfy_graph_requirements",
+        crate::media_comfy::ComfyGraphRequirements
     );
     schema!("cinematic_catalog", crate::cinematic_composition::Catalog);
     schema!(
@@ -2672,6 +2680,69 @@ pub const OPERATIONS: &[OperationSpec] = &[
             "comfy_unprotected_transport",
         ],
         example: "saiakera media catalog describe KSampler",
+    },
+    OperationSpec {
+        name: "media-prompt-validate",
+        aliases: &["media prompt validate"],
+        summary: "Validate one composed ComfyUI API graph against the adopted server's authoritative catalog revision without executing anything: bounded diagnostics (unknown nodes, missing required inputs, dangling links, raw port-type mismatches as errors; unknown fields and dynamic sentinel values preserved as unknown) plus the declared node-package and model requirements emitted beside the workflow digest; graph-level integer seeds stay exact u64 while job submission keeps its v1 seed cap",
+        keywords: &[
+            "comfyui",
+            "media",
+            "prompt",
+            "validate",
+            "workflow",
+            "graph",
+            "ports",
+            "requirements",
+        ],
+        scope: "existing local ComfyUI endpoint catalog (read-only authoring check)",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "workflow",
+                "string path or -",
+                None,
+                true,
+                Some(
+                    "bounded API-format graph file (1 MiB), or - for stdin; saiakera sentinels allowed",
+                ),
+            ),
+            input(
+                "expected_revision",
+                "string hex",
+                None,
+                false,
+                Some(
+                    "catalog revision the graph was authored against; a mismatch is comfy_prompt_stale",
+                ),
+            ),
+            input(
+                "endpoint",
+                "string URL",
+                None,
+                false,
+                Some(
+                    "loopback HTTP origin; default SAIAKERA_COMFY_ENDPOINT or http://127.0.0.1:8188",
+                ),
+            ),
+        ],
+        outputs: &[
+            "saiakera.comfy-prompt-validation.v1 (valid flag, bounded diagnostics, workflow digest and declared requirements)",
+        ],
+        effects: "read-only GET probes over loopback HTTP; submits nothing, executes nothing, mutates nothing; the graph file or stdin document is bounded and refused whole when oversized",
+        errors: &[
+            "comfy_backend_unavailable",
+            "comfy_catalog_endpoint_absent",
+            "comfy_catalog_oversized",
+            "comfy_incompatible_backend",
+            "comfy_invalid_workflow",
+            "comfy_prompt_stale",
+            "comfy_unprotected_transport",
+        ],
+        example: "saiakera media prompt validate workflow.json --expected-revision=HEX",
     },
     // SAI-154: the Orbe v2.1 authoring operations join the same
     // catalog, so a filtered topic query and the lens route

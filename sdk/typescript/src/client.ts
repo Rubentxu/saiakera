@@ -28,6 +28,8 @@
 // - `cancelJob(id)`    -> `job cancel DIR ID --reason=CODE`
 // - `comfyCatalogSearch(opts)` -> `media catalog search [...]` (SAI-227)
 // - `comfyCatalogDescribe(id, opts)` -> `media catalog describe ID [...]`
+// - `comfyValidatePrompt(path, opts)` -> `media prompt validate PATH [...]` (SAI-228)
+// - `comfySubmitImage(req, opts)` -> `media image DIR ... --workflow=-` (graph on stdin, SAI-228)
 //
 // No clock arithmetic, range validation or measurement rule is
 // re-implemented here: invalid frames, oversized ranges and
@@ -70,6 +72,8 @@ import {
 import type {
   ComfyCatalogDescribeReport,
   ComfyCatalogSearchReport,
+  ComfyEvidence,
+  ComfyPromptValidationReport,
 } from "./generated.js";
 import { SaiakeraInputError, SaiakeraTransportError } from "./errors.js";
 import {
@@ -463,6 +467,76 @@ export interface JobCancelResult {
   job: JobStatusView;
   /** `false` when the job was already terminal. */
   applied: boolean;
+}
+
+/** Options for `comfyValidatePrompt` (SAI-228). */
+export interface ComfyPromptValidateOptions extends CallOptions {
+  /** Catalog revision the graph was authored against; a mismatch throws `comfy_prompt_stale`. */
+  expectedRevision?: string;
+  /** Loopback endpoint override (CLI adoption stays the default). */
+  endpoint?: string;
+}
+
+/**
+ * One composed image graph submitted through the job
+ * contract (SAI-228). `workflowJson` is the exact document
+ * `ComfyGraph.workflowJson()` serialized (concrete graph or
+ * sentinel template); it travels on stdin (`--workflow=-`),
+ * bounded by Rust to 1 MiB. Prompt/model/seed fields bind
+ * the job identity exactly as in SAI-225: for a template
+ * they substitute the sentinels; for a concrete graph they
+ * must name the same material the graph literals spell.
+ * The seed crosses as exact decimal text, but the v1 job
+ * input still caps it at 0..=65535 (declared limit: graph
+ * validation preserves u64, job submission refuses beyond).
+ */
+export interface ComfyImageSubmitRequest {
+  /** Exact graph document (concrete or sentinel template). */
+  workflowJson: string;
+  /** Positive prompt text binding the job identity. */
+  prompt: string;
+  /** Negative prompt text (templates: the `negative` sentinel value). */
+  negative?: string;
+  /** Checkpoint filename, cataloged by the server before submit. */
+  model?: string;
+  /** Classifier-free guidance scale. */
+  cfg?: number;
+  /** Exact u64 seed; v1 job submission caps it at 0..=65535. */
+  seed?: Seed;
+  steps?: number;
+  width?: number;
+  height?: number;
+  /** Caller idempotency key; reuse with a changed graph conflicts. */
+  idempotencyKey: string;
+  /** Bounded artifact expiry (`AAAA-MM-DD`, inclusive). */
+  expiresOn: string;
+  /** Exact quota reserved against the store cap. */
+  quota?: JobAmount;
+}
+
+/** Options shared by `comfySubmitImage` (jobs flags plus endpoint bounds). */
+export interface ComfyImageSubmitOptions extends JobCallOptions {
+  /** Loopback endpoint override (CLI adoption stays the default). */
+  endpoint?: string;
+  /** Per-request timeout (`--timeout-ms`). */
+  timeoutMs?: number;
+  /** History poll interval (`--poll-ms`). */
+  pollMs?: number;
+  /** Polling bound (`--poll-timeout-ms`); expiry reconciles, never resends. */
+  pollTimeoutMs?: number;
+}
+
+/** Result of `comfySubmitImage`: job evidence plus comfy server evidence. */
+export interface ComfyImageSubmitResult {
+  job: JobStatusView;
+  /** Whether this call created the job now. */
+  created?: boolean;
+  receipt?: JobReceiptView;
+  handle?: JobArtifactHandleView;
+  /** Whether this call rendered (a replayed completion is `false`). */
+  rendered?: boolean;
+  /** Server evidence when this call rendered (`saiakera.comfy-evidence.v1` shape). */
+  comfy?: ComfyEvidence;
 }
 
 function parseJsonExact(text: string, what: string): Record<string, unknown> {
@@ -1392,6 +1466,96 @@ export class SaiakeraClient {
     ];
     const value = await this.#runOk(args, "media catalog describe", options.signal);
     return value as unknown as ComfyCatalogDescribeReport;
+  }
+
+  /**
+   * Validate one composed graph file (or `-` is not accepted
+   * here; pass a path) against the adopted endpoint's
+   * authoritative catalog revision (SAI-228): `media prompt
+   * validate PATH`. Validation is a read-only authoring
+   * check — nothing is submitted or executed. The report is
+   * data: `valid` false carries bounded diagnostics; a stale
+   * `expectedRevision` throws SaiakeraInputError with Rust's
+   * `comfy_prompt_stale` code.
+   */
+  async comfyValidatePrompt(
+    workflowPath: string,
+    options: ComfyPromptValidateOptions = {},
+  ): Promise<ComfyPromptValidationReport> {
+    const args = ["media", "prompt", "validate", workflowPath];
+    if (options.expectedRevision !== undefined) {
+      args.push(`--expected-revision=${options.expectedRevision}`);
+    }
+    if (options.endpoint !== undefined) {
+      args.push(`--endpoint=${options.endpoint}`);
+    }
+    const value = await this.#runOk(args, "media prompt validate", options.signal);
+    return value as unknown as ComfyPromptValidationReport;
+  }
+
+  /**
+   * Submit and execute one composed image graph through the
+   * existing job store (SAI-228 over SAI-225): `media image
+   * DIR ... --workflow=-` with the exact graph document on
+   * stdin. Quota, idempotency, grants and scoped cancellation
+   * are the job contract's; an ambiguous submit reconciles by
+   * deterministic client id instead of resending. The v1 seed
+   * cap (0..=65535) is refused by Rust, never rounded here.
+   */
+  async comfySubmitImage(
+    request: ComfyImageSubmitRequest,
+    options: ComfyImageSubmitOptions = {},
+  ): Promise<ComfyImageSubmitResult> {
+    const dir = this.#jobsDirOrThrow(options);
+    const args = [
+      "media",
+      "image",
+      dir,
+      `--prompt=${request.prompt}`,
+      ...(request.negative !== undefined ? [`--negative=${request.negative}`] : []),
+      ...(request.model !== undefined ? [`--model=${request.model}`] : []),
+      ...(request.seed !== undefined ? [`--seed=${seedToWire(request.seed)}`] : []),
+      ...(request.steps !== undefined ? [`--steps=${request.steps}`] : []),
+      ...(request.cfg !== undefined ? [`--cfg=${request.cfg}`] : []),
+      ...(request.width !== undefined ? [`--width=${request.width}`] : []),
+      ...(request.height !== undefined ? [`--height=${request.height}`] : []),
+      `--idempotency-key=${request.idempotencyKey}`,
+      `--expires=${request.expiresOn}`,
+      ...(request.quota !== undefined
+        ? [`--quota=${request.quota.amount}:${request.quota.unit}`]
+        : []),
+      ...this.#jobCommonFlags(options),
+      ...(options.endpoint !== undefined ? [`--endpoint=${options.endpoint}`] : []),
+      ...(options.timeoutMs !== undefined ? [`--timeout-ms=${options.timeoutMs}`] : []),
+      ...(options.pollMs !== undefined ? [`--poll-ms=${options.pollMs}`] : []),
+      ...(options.pollTimeoutMs !== undefined
+        ? [`--poll-timeout-ms=${options.pollTimeoutMs}`]
+        : []),
+      "--workflow=-",
+    ];
+    const runRequest =
+      options.signal === undefined
+        ? { args, stdin: request.workflowJson }
+        : { args, stdin: request.workflowJson, signal: options.signal };
+    const response = await this.#transport.run(runRequest);
+    if (response.exitCode === 0) {
+      const value = parseJsonExact(response.stdout, "media image");
+      const base = jobSubmitFromWire(value);
+      const comfyRaw = value["comfy"];
+      return {
+        ...base,
+        ...(comfyRaw === undefined || comfyRaw === null
+          ? {}
+          : { comfy: comfyRaw as ComfyEvidence }),
+      };
+    }
+    const inputError = inputErrorFrom(response);
+    if (inputError !== undefined) {
+      throw inputError;
+    }
+    throw new SaiakeraTransportError(
+      `media image failed with exit ${response.exitCode} and no structured error: ${excerpt(response.stderr || response.stdout)}`,
+    );
   }
 
   /** Shared SAI-227 catalog flags; lists travel comma-separated. */

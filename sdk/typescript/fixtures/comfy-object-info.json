@@ -1,0 +1,236 @@
+{
+  "CheckpointLoaderSimple": {
+    "input": {
+      "required": {
+        "ckpt_name": [
+          [
+            "pinned.safetensors",
+            "other.safetensors"
+          ],
+          {
+            "tooltip": "m"
+          }
+        ]
+      }
+    },
+    "output": [
+      "MODEL",
+      "CLIP",
+      "VAE"
+    ],
+    "output_name": [
+      "model",
+      "clip",
+      "vae"
+    ],
+    "python_module": "comfy.sd",
+    "category": "model/loaders",
+    "display_name": "Load Checkpoint"
+  },
+  "KSampler": {
+    "input": {
+      "required": {
+        "seed": [
+          "INT",
+          {
+            "default": 0
+          }
+        ],
+        "steps": [
+          "INT",
+          {
+            "default": 20
+          }
+        ],
+        "cfg": [
+          "FLOAT",
+          {
+            "default": 8.0
+          }
+        ],
+        "sampler_name": [
+          [
+            "euler",
+            "ddim"
+          ],
+          {}
+        ],
+        "scheduler": [
+          [
+            "normal",
+            "karras"
+          ],
+          {}
+        ],
+        "denoise": [
+          "FLOAT",
+          {
+            "default": 1.0
+          }
+        ],
+        "model": [
+          "MODEL",
+          {}
+        ],
+        "positive": [
+          "CONDITIONING",
+          {}
+        ],
+        "negative": [
+          "CONDITIONING",
+          {}
+        ],
+        "latent_image": [
+          "LATENT",
+          {}
+        ]
+      }
+    },
+    "output": [
+      "LATENT"
+    ],
+    "python_module": "comfy.samplers",
+    "category": "sampling",
+    "output_name": [
+      "LATENT"
+    ]
+  },
+  "EmptyLatentImage": {
+    "input": {
+      "required": {
+        "width": [
+          "INT",
+          {}
+        ],
+        "height": [
+          "INT",
+          {}
+        ],
+        "batch_size": [
+          "INT",
+          {
+            "default": 1
+          }
+        ]
+      }
+    },
+    "output": [
+      "LATENT"
+    ],
+    "python_module": "comfy.latent_formats",
+    "category": "latent"
+  },
+  "CLIPTextEncode": {
+    "input": {
+      "required": {
+        "text": [
+          "STRING",
+          {}
+        ],
+        "clip": [
+          "CLIP",
+          {}
+        ]
+      }
+    },
+    "output": [
+      "CONDITIONING"
+    ],
+    "python_module": "comfy.sd",
+    "category": "conditioning"
+  },
+  "VAEDecode": {
+    "input": {
+      "required": {
+        "samples": [
+          "LATENT",
+          {}
+        ],
+        "vae": [
+          "VAE",
+          {}
+        ]
+      }
+    },
+    "output": [
+      "IMAGE"
+    ],
+    "python_module": "comfy.sd",
+    "category": "latent"
+  },
+  "SaveImage": {
+    "input": {
+      "required": {
+        "images": [
+          "IMAGE",
+          {}
+        ],
+        "filename_prefix": [
+          "STRING",
+          {
+            "default": "ComfyUI"
+          }
+        ]
+      }
+    },
+    "output": [
+      "IMAGE"
+    ],
+    "output_node": true,
+    "python_module": "comfy.nodes",
+    "category": "image",
+    "output_name": [
+      "IMAGE"
+    ]
+  },
+  "AcmeCustomWidget": {
+    "input": {
+      "required": {
+        "widget": [
+          "ACME_WIDGET",
+          {
+            "default": "x"
+          }
+        ],
+        "count": [
+          "INT",
+          {
+            "default": 1
+          }
+        ]
+      },
+      "optional": {
+        "gadget": [
+          "ACME_GADGET_TYPE",
+          {}
+        ]
+      }
+    },
+    "output": [
+      "ACME_OUTPUT"
+    ],
+    "output_name": [
+      "result"
+    ],
+    "python_module": "custom_nodes.acme.widgets",
+    "category": "acme",
+    "description": "acme fixture node"
+  },
+  "AcmeLoader": {
+    "input": {
+      "required": {
+        "unet_name": [
+          [
+            "acme-unet.gguf"
+          ],
+          {}
+        ]
+      }
+    },
+    "output": [
+      "MODEL"
+    ],
+    "python_module": "custom_nodes.acme.loaders",
+    "category": "acme"
+  }
+}

@@ -537,6 +537,48 @@ node/input/output types are preserved verbatim. The MCP
 mirror is `saiakera_discover` with `comfy_catalog_search` /
 `comfy_catalog_describe` over the host-fixed endpoint.
 
+## Comfy workflow composition and prompt validation (SAI-228)
+
+Compose immutable graphs with named, typed ports — authoring
+never executes anything:
+
+```ts
+import { ComfyGraphBuilder, textToImageGraph } from "@saiakera/sdk";
+
+let b = ComfyGraphBuilder.fromBindings()
+  .addNode("4", "CheckpointLoaderSimple", { ckpt_name: "pinned.safetensors" });
+b = b.addNode("6", "CLIPTextEncode", {
+  text: "a red cube",
+  clip: b.node("4").output("clip"),
+});
+const graph = b.build(); // frozen; requirements beside it
+const report = await sai.comfyValidatePrompt("workflow.json", {
+  expectedRevision: graph.catalogRevision,
+});
+const submitted = await sai.comfySubmitImage(
+  {
+    workflowJson: graph.workflowJson(),
+    prompt: "a red cube",
+    model: "pinned.safetensors",
+    seed: 42n,
+    idempotencyKey: "cube-1",
+    expiresOn: "2026-12-31",
+  },
+  { jobsDir: "./jobs" },
+);
+```
+
+Bindings generate from the pinned observed catalog
+(`scripts/generate-comfy-bindings.mjs`; `--check` fails on
+drift) under its Rust catalog revision; `addNodeDynamic`
+validates against live describe cards instead, and
+`addNodeRaw` preserves an unobserved custom class verbatim
+with `unknown` requirements. Seeds are exact `bigint` at
+graph level (`workflowJson()` emits raw decimal tokens);
+the v1 job submission path still caps seeds at
+`0..=65535` — declared, never rounded. See
+`examples/comfy-workflow.mjs` for a runnable consumer.
+
 Note: `describe` reports availability under the current grant.
 In a CLI build without the `mcp` feature the clock-range card
 is present with full inputs and limits but `available: false`

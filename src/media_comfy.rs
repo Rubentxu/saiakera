@@ -92,6 +92,31 @@
 //! `authorized` (only ids the caller explicitly authorized).
 //! Unknown custom node/input/output types are preserved
 //! verbatim, never mapped onto a closed enum.
+//!
+//! **Typed prompt validation (SAI-228, key M03).** A composed
+//! ComfyUI API graph can be validated, without executing
+//! anything, against the authoritative catalog snapshot it was
+//! authored from: [`ComfyCatalogSnapshot::validate_prompt`]
+//! (live form: [`validate_prompt_catalog`], CLI `media prompt
+//! validate`) refuses a stale expected revision
+//! ([`COMFY_PROMPT_STALE`]) and otherwise reports bounded
+//! diagnostics — unknown nodes, missing required inputs,
+//! dangling links and raw port-type mismatches are errors;
+//! unknown input fields and dynamic (`{{saiakera.*}}` sentinel
+//! or otherwise unresolved) values stay `unknown`, never
+//! errors, and are preserved verbatim in the graph. The same
+//! report emits the graph's declared node-package and model
+//! requirements beside its workflow digest; a dependency the
+//! snapshot cannot resolve stays `unknown`, never invented.
+//! Graph-level `INT` values are exact `u64` JSON numbers: a
+//! seed such as `2^64 - 1` validates digit for digit. That
+//! does **not** widen the job contract — submitting through
+//! [`ImageParams`] still binds the seed through the shared
+//! job input (`frame`), whose v1 clock caps it at
+//! `0..=65535` (`jobs.rs`); a graph with a larger seed
+//! validates here but is refused at job submission until the
+//! shared input grows a wider field. Validation never
+//! submits, polls or executes (authoring stays execution-free).
 use crate::jobs::{
     ExecPoint, JobError, JobGrant, JobIntention, JobStore, OUTCOME_UNKNOWN, RenderBackend,
     RenderInput, SubmitOutcome, input_digest,
@@ -185,6 +210,32 @@ pub const COMFY_DIAGNOSTIC_NODE_UNAVAILABLE: &str = "comfy_node_unavailable";
 /// SAI-227: diagnostic code for a required node package no
 /// observed node declares as its `python_module`.
 pub const COMFY_DIAGNOSTIC_NODE_PACKAGE_MISSING: &str = "comfy_node_package_missing";
+/// SAI-228: the expected catalog revision presented for prompt
+/// validation no longer matches the authoritative snapshot;
+/// re-observe the catalog and re-author against its revision.
+pub const COMFY_PROMPT_STALE: &str = "comfy_prompt_stale";
+/// SAI-228: prompt diagnostic code for a graph node whose
+/// class type the snapshot does not catalog.
+pub const COMFY_PROMPT_UNKNOWN_NODE: &str = "comfy_prompt_unknown_node";
+/// SAI-228: prompt diagnostic code for a missing required
+/// input of an observed node.
+pub const COMFY_PROMPT_MISSING_INPUT: &str = "comfy_prompt_missing_input";
+/// SAI-228: prompt diagnostic code for a literal or link value
+/// whose raw type disagrees with the observed input type.
+pub const COMFY_PROMPT_TYPE_MISMATCH: &str = "comfy_prompt_type_mismatch";
+/// SAI-228: prompt diagnostic code for a link naming a node
+/// the graph does not contain, or an output index the target
+/// node does not spell.
+pub const COMFY_PROMPT_DANGLING: &str = "comfy_prompt_dangling_reference";
+/// SAI-228: prompt diagnostic code (severity `unknown`, never
+/// an error) for an input field the observed schema does not
+/// spell; the field is preserved verbatim in the graph.
+pub const COMFY_PROMPT_UNKNOWN_INPUT: &str = "comfy_prompt_unknown_input";
+/// SAI-228: prompt diagnostic code (severity `unknown`, never
+/// an error) for a dynamic value validation cannot resolve:
+/// a `{{saiakera.*}}` sentinel, a link into an unobserved
+/// node, or a server spec with no typed head.
+pub const COMFY_PROMPT_UNRESOLVED: &str = "comfy_prompt_unresolved_dynamic";
 
 fn job_err(code: &'static str, message: impl Into<String>) -> JobError {
     JobError {
@@ -2423,6 +2474,603 @@ pub fn describe_catalog(
     fetch_catalog_snapshot(config)?.describe(id, options)
 }
 
+// ---------------------------------------------------------------------------
+// SAI-228: typed prompt validation against one authoritative
+// catalog revision, plus the graph's declared requirements.
+// Pure over the snapshot: no submission, poll or execution
+// happens here (authoring stays execution-free, AC3). The
+// graph is borrowed, never mutated: unknown custom node
+// fields and exact `u64` integer literals survive verbatim
+// (AC2); only the jobs submission path keeps its v1 seed cap.
+
+/// Schema of a typed prompt validation report.
+pub const COMFY_PROMPT_VALIDATION_SCHEMA: &str = "saiakera.comfy-prompt-validation.v1";
+/// Schema of the declared graph requirements a validation
+/// report (and every composed graph) carries beside it.
+pub const COMFY_GRAPH_REQUIREMENTS_SCHEMA: &str = "saiakera.comfy-graph-requirements.v1";
+/// Maximum diagnostics kept in one validation report.
+pub const MAX_PROMPT_DIAGNOSTICS: usize = 256;
+/// Maximum unresolved-dependency entries kept per report.
+pub const MAX_PROMPT_UNRESOLVED: usize = 64;
+
+/// One bounded prompt-validation finding. Severity `error`
+/// makes the report invalid; severity `unknown` records a
+/// preserved-but-unresolved field or dynamic value and never
+/// invalidates the graph by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComfyPromptDiagnostic {
+    /// Stable code (`comfy_prompt_unknown_node` and siblings).
+    pub code: String,
+    /// `"error"` or `"unknown"`.
+    pub severity: String,
+    /// Graph node id the finding is about, when located.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    /// Input field name the finding is about, when located.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    /// One-line English explanation.
+    pub message: String,
+}
+
+/// Declared requirement of one graph node: its class type and
+/// the node package (`python_module`) the snapshot observes
+/// for it, or `unknown` when the class is not cataloged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComfyGraphNodeRequirement {
+    /// Graph node id.
+    pub node_id: String,
+    /// Node class type, verbatim.
+    pub class_type: String,
+    /// Observed `python_module`; absent when unobserved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub python_module: Option<String>,
+    /// `"observed"` or `"unknown"`.
+    pub status: String,
+}
+
+/// Declared requirement of one model file a graph loads. A
+/// literal choice the snapshot catalogs is `declared` with
+/// its name; a sentinel, link or otherwise dynamic source
+/// stays `unknown` with a detail, never an invented name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComfyGraphModelRequirement {
+    /// Model filename, when literally declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `"declared"` or `"unknown"`.
+    pub status: String,
+    /// Why the requirement is unresolved (unknown only).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+/// The declared node-package and model requirements emitted
+/// beside a graph (AC5). Dynamic dependencies the snapshot
+/// cannot resolve remain `unknown` entries in `unresolved`
+/// (and `unknown` model requirements), never guesses.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComfyGraphRequirements {
+    /// Requirements schema (`saiakera.comfy-graph-requirements.v1`).
+    pub schema: String,
+    /// Catalog revision the requirements were derived under.
+    pub catalog_revision: String,
+    /// One entry per graph node, in node-id order.
+    pub nodes: Vec<ComfyGraphNodeRequirement>,
+    /// Distinct observed node packages (`python_module`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_packages: Vec<String>,
+    /// Declared or unresolved model requirements.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ComfyGraphModelRequirement>,
+    /// Bounded unresolved-dependency descriptions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved: Vec<String>,
+}
+
+/// Result of validating one API graph against one catalog
+/// snapshot revision: validity, bounded diagnostics and the
+/// declared requirements. Validation is not execution:
+/// `valid` here never claims the server ran anything.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComfyPromptValidationReport {
+    /// Report schema (`saiakera.comfy-prompt-validation.v1`).
+    pub schema: String,
+    /// Authoritative catalog revision validated against.
+    pub catalog_revision: String,
+    /// Blake3 of the canonical graph document.
+    pub workflow_digest: String,
+    /// True when no error-severity diagnostic was found.
+    pub valid: bool,
+    /// Bounded findings in deterministic node/input order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<ComfyPromptDiagnostic>,
+    /// Declared requirements derived beside the graph.
+    pub requirements: ComfyGraphRequirements,
+}
+
+/// Raw port types ComfyUI spells as links between nodes: a
+/// literal value for one of these inputs is a type mismatch,
+/// while any other (custom) raw type accepts its literal
+/// verbatim, preserving unknown custom node fields.
+const PROMPT_LINK_TYPES: [&str; 7] = [
+    "MODEL",
+    "CLIP",
+    "VAE",
+    "LATENT",
+    "IMAGE",
+    "CONDITIONING",
+    "MASK",
+];
+
+fn push_prompt_diag(
+    diagnostics: &mut Vec<ComfyPromptDiagnostic>,
+    code: &str,
+    severity: &str,
+    node_id: Option<String>,
+    input: Option<String>,
+    message: String,
+) {
+    if diagnostics.len() < MAX_PROMPT_DIAGNOSTICS {
+        diagnostics.push(ComfyPromptDiagnostic {
+            code: code.to_string(),
+            severity: severity.to_string(),
+            node_id,
+            input,
+            message,
+        });
+    }
+}
+
+fn push_unresolved(unresolved: &mut Vec<String>, entry: String) {
+    if unresolved.len() < MAX_PROMPT_UNRESOLVED && !unresolved.contains(&entry) {
+        unresolved.push(entry);
+    }
+}
+
+/// Whether a choice list spells model filenames (the same
+/// suffix heuristic the catalog snapshot collects models
+/// with): only then is the input a model requirement.
+fn choice_list_is_models(choices: &[Value]) -> bool {
+    choices.iter().filter_map(Value::as_str).any(|text| {
+        let lower = text.to_ascii_lowercase();
+        MODEL_SUFFIXES.iter().any(|suffix| lower.ends_with(suffix))
+    })
+}
+
+fn is_saiakera_sentinel(text: &str) -> bool {
+    text.starts_with("{{saiakera.") && text.ends_with("}}")
+}
+
+fn as_prompt_link(value: &Value) -> Option<(String, usize)> {
+    let cells = value.as_array()?;
+    if cells.len() != 2 {
+        return None;
+    }
+    let target = cells[0].as_str()?.to_string();
+    let index = usize::try_from(cells[1].as_u64()?).ok()?;
+    Some((target, index))
+}
+
+impl ComfyCatalogSnapshot {
+    /// Validates one ComfyUI API graph (`{id: {class_type,
+    /// inputs}}`) against this snapshot, purely and without
+    /// executing anything. The graph is never mutated:
+    /// unknown input fields and exact `u64` literals (seeds
+    /// included) are preserved verbatim. Raw input/output
+    /// type strings are compared verbatim, so unknown custom
+    /// types validate by equality, never by mapping onto a
+    /// closed enum. `{{saiakera.*}}` sentinel values and
+    /// links into unobserved nodes are dynamic: they record
+    /// `unknown` diagnostics and unresolved requirements
+    /// instead of failing. Cycle detection is deliberately
+    /// out of scope (the server rejects cycles at execution;
+    /// this authoring check stays a bounded local read).
+    ///
+    /// # Errors
+    /// [`COMFY_PROMPT_STALE`] when `expected_revision` names
+    /// a different snapshot revision; [`COMFY_INVALID_WORKFLOW`]
+    /// when the document is not a bounded node graph at all
+    /// (not an object, node count outside `1..=512`, a node
+    /// without a string `class_type`, or non-object `inputs`).
+    /// Semantic findings are data in the report, not errors.
+    pub fn validate_prompt(
+        &self,
+        graph: &Value,
+        expected_revision: Option<&str>,
+    ) -> Result<ComfyPromptValidationReport, JobError> {
+        if let Some(expected) = expected_revision
+            && !expected.is_empty()
+            && expected != self.revision
+        {
+            return Err(job_err(
+                COMFY_PROMPT_STALE,
+                format!(
+                    "prompt was authored against catalog revision \"{expected}\"; the authoritative snapshot is \"{}\"",
+                    self.revision
+                ),
+            ));
+        }
+        let bad_graph = |message: String| job_err(COMFY_INVALID_WORKFLOW, message);
+        let Some(nodes) = graph.as_object() else {
+            return Err(bad_graph(
+                "prompt graph must be a JSON object of nodes".to_string(),
+            ));
+        };
+        if nodes.is_empty() || nodes.len() > 512 {
+            return Err(bad_graph(format!(
+                "prompt graph node count {} is outside 1..=512",
+                nodes.len()
+            )));
+        }
+        // Graph index first: every node id, class type and
+        // inputs object must exist before any link can be
+        // resolved against the snapshot.
+        let mut class_of: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        let mut inputs_of: std::collections::BTreeMap<String, serde_json::Map<String, Value>> =
+            std::collections::BTreeMap::new();
+        for (id, node) in nodes {
+            let Some(class_type) = node
+                .get("class_type")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+            else {
+                return Err(bad_graph(format!(
+                    "prompt node \"{id}\" has no class_type string"
+                )));
+            };
+            let inputs = match node.get("inputs") {
+                None => serde_json::Map::new(),
+                Some(Value::Object(map)) => map.clone(),
+                Some(_) => {
+                    return Err(bad_graph(format!(
+                        "prompt node \"{id}\" inputs must be an object"
+                    )));
+                }
+            };
+            class_of.insert(id.clone(), class_type.to_string());
+            inputs_of.insert(id.clone(), inputs);
+        }
+
+        let mut diagnostics: Vec<ComfyPromptDiagnostic> = Vec::new();
+        let mut unresolved: Vec<String> = Vec::new();
+        let mut requirements: Vec<ComfyGraphNodeRequirement> = Vec::new();
+        let mut packages: Vec<String> = Vec::new();
+        let mut declared_models: std::collections::BTreeMap<String, ComfyGraphModelRequirement> =
+            std::collections::BTreeMap::new();
+        let mut unknown_models: Vec<ComfyGraphModelRequirement> = Vec::new();
+
+        for (node_id, class_type) in &class_of {
+            let snapshot_node = self.nodes.get(class_type);
+            requirements.push(ComfyGraphNodeRequirement {
+                node_id: node_id.clone(),
+                class_type: class_type.clone(),
+                python_module: snapshot_node
+                    .map(|node| node.python_module.clone())
+                    .filter(|module| !module.is_empty()),
+                status: if snapshot_node.is_some() {
+                    "observed".to_string()
+                } else {
+                    "unknown".to_string()
+                },
+            });
+            let Some(snapshot_node) = snapshot_node else {
+                push_prompt_diag(
+                    &mut diagnostics,
+                    COMFY_PROMPT_UNKNOWN_NODE,
+                    "error",
+                    Some(node_id.clone()),
+                    None,
+                    format!(
+                        "node \"{node_id}\" class \"{class_type}\" is not in catalog revision {}",
+                        self.revision
+                    ),
+                );
+                push_unresolved(
+                    &mut unresolved,
+                    format!(
+                        "node \"{node_id}\" class \"{class_type}\" has no observed node package or schema"
+                    ),
+                );
+                continue;
+            };
+            if !snapshot_node.python_module.is_empty()
+                && !packages.contains(&snapshot_node.python_module)
+            {
+                packages.push(snapshot_node.python_module.clone());
+            }
+            // Observed input specs by name, required before
+            // optional; the raw spec value classifies below.
+            let mut specs: std::collections::BTreeMap<String, (String, Value)> =
+                std::collections::BTreeMap::new();
+            if let Some(sections) = snapshot_node.raw.get("input").and_then(Value::as_object) {
+                for section in ["required", "optional"] {
+                    if let Some(fields) = sections.get(section).and_then(Value::as_object) {
+                        for (name, spec) in fields {
+                            specs
+                                .entry(name.clone())
+                                .or_insert_with(|| (section.to_string(), spec.clone()));
+                        }
+                    }
+                }
+            }
+            let inputs = &inputs_of[node_id];
+            for (name, (section, _)) in &specs {
+                if section == "required" && !inputs.contains_key(name) {
+                    push_prompt_diag(
+                        &mut diagnostics,
+                        COMFY_PROMPT_MISSING_INPUT,
+                        "error",
+                        Some(node_id.clone()),
+                        Some(name.clone()),
+                        format!(
+                            "node \"{node_id}\" ({class_type}) is missing required input \"{name}\""
+                        ),
+                    );
+                }
+            }
+            for (name, value) in inputs {
+                let Some((_, spec)) = specs.get(name) else {
+                    push_prompt_diag(
+                        &mut diagnostics,
+                        COMFY_PROMPT_UNKNOWN_INPUT,
+                        "unknown",
+                        Some(node_id.clone()),
+                        Some(name.clone()),
+                        format!(
+                            "node \"{node_id}\" ({class_type}) input \"{name}\" is not spelled by catalog revision {}; the field is preserved verbatim",
+                            self.revision
+                        ),
+                    );
+                    continue;
+                };
+                let head = spec.as_array().and_then(|cells| cells.first());
+                let (choice_values, named_type): (Option<&Vec<Value>>, Option<&str>) = match head {
+                    Some(Value::Array(choices)) => (Some(choices), None),
+                    Some(Value::String(text)) => (None, Some(text.as_str())),
+                    _ => (None, None),
+                };
+                let is_model_input =
+                    choice_values.is_some_and(|choices| choice_list_is_models(choices));
+                if let Some(text) = value.as_str()
+                    && is_saiakera_sentinel(text)
+                {
+                    push_prompt_diag(
+                        &mut diagnostics,
+                        COMFY_PROMPT_UNRESOLVED,
+                        "unknown",
+                        Some(node_id.clone()),
+                        Some(name.clone()),
+                        format!(
+                            "node \"{node_id}\" input \"{name}\" binds sentinel \"{text}\" at submission; unresolved during authoring"
+                        ),
+                    );
+                    push_unresolved(
+                        &mut unresolved,
+                        format!("node \"{node_id}\" input \"{name}\" is dynamic ({text})"),
+                    );
+                    if is_model_input {
+                        unknown_models.push(ComfyGraphModelRequirement {
+                            name: None,
+                            status: "unknown".to_string(),
+                            detail: format!(
+                                "model input \"{name}\" of node \"{node_id}\" binds \"{text}\" at submission"
+                            ),
+                        });
+                    }
+                    continue;
+                }
+                if let Some((target_id, output_index)) = as_prompt_link(value) {
+                    let mismatch = |diagnostics: &mut Vec<ComfyPromptDiagnostic>,
+                                    message: String| {
+                        push_prompt_diag(
+                            diagnostics,
+                            COMFY_PROMPT_TYPE_MISMATCH,
+                            "error",
+                            Some(node_id.clone()),
+                            Some(name.clone()),
+                            message,
+                        );
+                    };
+                    match class_of.get(&target_id) {
+                        None => push_prompt_diag(
+                            &mut diagnostics,
+                            COMFY_PROMPT_DANGLING,
+                            "error",
+                            Some(node_id.clone()),
+                            Some(name.clone()),
+                            format!(
+                                "node \"{node_id}\" input \"{name}\" links from \"{target_id}\", which is not a graph node"
+                            ),
+                        ),
+                        Some(target_class) => match self.nodes.get(target_class) {
+                            None => {
+                                push_prompt_diag(
+                                    &mut diagnostics,
+                                    COMFY_PROMPT_UNRESOLVED,
+                                    "unknown",
+                                    Some(node_id.clone()),
+                                    Some(name.clone()),
+                                    format!(
+                                        "node \"{node_id}\" input \"{name}\" links from unobserved class \"{target_class}\"; port type unresolved"
+                                    ),
+                                );
+                                push_unresolved(
+                                    &mut unresolved,
+                                    format!(
+                                        "link \"{node_id}.{name}\" port type from \"{target_id}\" ({target_class}) is unresolved"
+                                    ),
+                                );
+                            }
+                            Some(target_node) => {
+                                let outputs =
+                                    target_node.raw.get("output").and_then(Value::as_array);
+                                let spelled = outputs
+                                    .and_then(|list| list.get(output_index))
+                                    .and_then(Value::as_str);
+                                match spelled {
+                                    None => push_prompt_diag(
+                                        &mut diagnostics,
+                                        COMFY_PROMPT_DANGLING,
+                                        "error",
+                                        Some(node_id.clone()),
+                                        Some(name.clone()),
+                                        format!(
+                                            "node \"{node_id}\" input \"{name}\" links output {output_index} of \"{target_id}\", which spells no such output"
+                                        ),
+                                    ),
+                                    Some(actual) => match named_type {
+                                        Some(expected) if expected == actual => {}
+                                        Some(expected) => mismatch(
+                                            &mut diagnostics,
+                                            format!(
+                                                "node \"{node_id}\" input \"{name}\" expects raw type \"{expected}\" but \"{target_id}\" output {output_index} spells \"{actual}\""
+                                            ),
+                                        ),
+                                        None => mismatch(
+                                            &mut diagnostics,
+                                            format!(
+                                                "node \"{node_id}\" input \"{name}\" is a choice input and cannot take a link from \"{target_id}\""
+                                            ),
+                                        ),
+                                    },
+                                }
+                            }
+                        },
+                    }
+                    if is_model_input {
+                        unknown_models.push(ComfyGraphModelRequirement {
+                            name: None,
+                            status: "unknown".to_string(),
+                            detail: format!(
+                                "model input \"{name}\" of node \"{node_id}\" is supplied by a link; the model file is dynamic"
+                            ),
+                        });
+                    }
+                    continue;
+                }
+                // Literal value: check it against the raw
+                // observed type, verbatim. Custom raw types
+                // accept their literal (preserved); only the
+                // known link types refuse literals.
+                let literal_ok = match (choice_values, named_type) {
+                    (Some(choices), _) => choices.iter().any(|choice| choice == value),
+                    (None, Some("INT")) => value.as_i64().is_some() || value.as_u64().is_some(),
+                    (None, Some("FLOAT")) => value.as_f64().is_some(),
+                    (None, Some("STRING")) => value.is_string(),
+                    (None, Some("BOOLEAN")) => value.is_boolean(),
+                    (None, Some(kind)) if PROMPT_LINK_TYPES.contains(&kind) => false,
+                    (None, Some(_)) => true,
+                    (None, None) => {
+                        push_prompt_diag(
+                            &mut diagnostics,
+                            COMFY_PROMPT_UNRESOLVED,
+                            "unknown",
+                            Some(node_id.clone()),
+                            Some(name.clone()),
+                            format!(
+                                "node \"{node_id}\" input \"{name}\" has no typed spec head in catalog revision {}; the value is preserved unverified",
+                                self.revision
+                            ),
+                        );
+                        push_unresolved(
+                            &mut unresolved,
+                            format!(
+                                "node \"{node_id}\" input \"{name}\" spec is untyped in catalog revision {}",
+                                self.revision
+                            ),
+                        );
+                        true
+                    }
+                };
+                if !literal_ok {
+                    let expected = match (choice_values, named_type) {
+                        (Some(_), _) => "one of the observed choice values".to_string(),
+                        (_, Some(kind)) => format!("raw type \"{kind}\""),
+                        _ => "a typed value".to_string(),
+                    };
+                    push_prompt_diag(
+                        &mut diagnostics,
+                        COMFY_PROMPT_TYPE_MISMATCH,
+                        "error",
+                        Some(node_id.clone()),
+                        Some(name.clone()),
+                        format!(
+                            "node \"{node_id}\" input \"{name}\" expects {expected} but the literal does not match catalog revision {}",
+                            self.revision
+                        ),
+                    );
+                }
+                if is_model_input {
+                    match value.as_str() {
+                        Some(model) if literal_ok => {
+                            declared_models
+                                .entry(model.to_string())
+                                .or_insert_with(|| ComfyGraphModelRequirement {
+                                    name: Some(model.to_string()),
+                                    status: "declared".to_string(),
+                                    detail: String::new(),
+                                });
+                        }
+                        _ => unknown_models.push(ComfyGraphModelRequirement {
+                            name: None,
+                            status: "unknown".to_string(),
+                            detail: format!(
+                                "model input \"{name}\" of node \"{node_id}\" does not literally declare a cataloged model"
+                            ),
+                        }),
+                    }
+                }
+            }
+        }
+
+        packages.sort();
+        let mut models: Vec<ComfyGraphModelRequirement> = declared_models.into_values().collect();
+        unknown_models.sort_by(|a, b| a.detail.cmp(&b.detail));
+        unknown_models.dedup();
+        models.extend(unknown_models);
+        unresolved.sort();
+        unresolved.truncate(MAX_PROMPT_UNRESOLVED);
+        let valid = diagnostics.iter().all(|diag| diag.severity != "error");
+        Ok(ComfyPromptValidationReport {
+            schema: COMFY_PROMPT_VALIDATION_SCHEMA.to_string(),
+            catalog_revision: self.revision.clone(),
+            workflow_digest: blake3_hex(canonical_json(graph).as_bytes()),
+            valid,
+            diagnostics,
+            requirements: ComfyGraphRequirements {
+                schema: COMFY_GRAPH_REQUIREMENTS_SCHEMA.to_string(),
+                catalog_revision: self.revision.clone(),
+                nodes: requirements,
+                node_packages: packages,
+                models,
+                unresolved,
+            },
+        })
+    }
+}
+
+/// Live typed prompt validation over the adopted endpoint:
+/// fetch one snapshot, then the same pure validation. GET
+/// probes only — nothing is submitted or executed.
+///
+/// # Errors
+/// As [`fetch_catalog_snapshot`] and
+/// [`ComfyCatalogSnapshot::validate_prompt`].
+pub fn validate_prompt_catalog(
+    config: &ComfyConfig,
+    graph: &Value,
+    expected_revision: Option<&str>,
+) -> Result<ComfyPromptValidationReport, JobError> {
+    fetch_catalog_snapshot(config)?.validate_prompt(graph, expected_revision)
+}
+
 /// Attributable evidence of one rendered image, returned beside
 /// the job receipt (which stays jobs-owned): server version,
 /// prompt identity, workflow digest and measured duration.
@@ -2524,6 +3172,41 @@ pub fn load_workflow_file(path: &Path) -> Result<Value, JobError> {
         job_err(
             COMFY_INVALID_WORKFLOW,
             format!("workflow {} is not JSON: {e}", path.display()),
+        )
+    })
+}
+
+/// Loads and validates a bounded workflow document from any
+/// reader (the CLI's stdin `-` spelling included), with the
+/// same [`MAX_WORKFLOW_BYTES`] bound as a workflow file.
+///
+/// # Errors
+/// [`COMFY_INVALID_WORKFLOW`] when unreadable, oversized or
+/// not JSON; shape validation happens in
+/// [`ComfyCatalogSnapshot::validate_prompt`] or
+/// [`ComfyImageMaterial::validate`].
+pub fn load_workflow_reader<R: Read>(mut reader: R) -> Result<Value, JobError> {
+    let mut bytes = Vec::new();
+    reader
+        .by_ref()
+        .take((MAX_WORKFLOW_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            job_err(
+                COMFY_INVALID_WORKFLOW,
+                format!("cannot read workflow document: {e}"),
+            )
+        })?;
+    if bytes.len() > MAX_WORKFLOW_BYTES {
+        return Err(job_err(
+            COMFY_INVALID_WORKFLOW,
+            format!("workflow document exceeds the {MAX_WORKFLOW_BYTES}-byte bound"),
+        ));
+    }
+    serde_json::from_slice(&bytes).map_err(|e| {
+        job_err(
+            COMFY_INVALID_WORKFLOW,
+            format!("workflow document is not JSON: {e}"),
         )
     })
 }
@@ -3301,6 +3984,271 @@ mod tests {
             .expect_err("unknown node");
         assert_eq!(err.code, COMFY_NODE_UNAVAILABLE);
         assert!(err.message.contains("was not declared"), "{}", err.message);
+    }
+
+    fn prompt_fixture() -> Value {
+        serde_json::json!({
+            "CheckpointLoaderSimple": {
+                "input": {"required": {"ckpt_name": [["pinned.safetensors", "other.safetensors"], {}]}},
+                "output": ["MODEL", "CLIP", "VAE"],
+                "python_module": "comfy.sd",
+                "category": "model/loaders"
+            },
+            "CLIPTextEncode": {
+                "input": {"required": {"text": ["STRING", {}], "clip": ["CLIP", {}]}},
+                "output": ["CONDITIONING"],
+                "python_module": "comfy.sd",
+                "category": "conditioning"
+            },
+            "EmptyLatentImage": {
+                "input": {"required": {"width": ["INT", {}], "height": ["INT", {}], "batch_size": ["INT", {}]}},
+                "output": ["LATENT"],
+                "python_module": "comfy.latent_formats",
+                "category": "latent"
+            },
+            "KSampler": {
+                "input": {"required": {
+                    "seed": ["INT", {}], "steps": ["INT", {}], "cfg": ["FLOAT", {}],
+                    "sampler_name": [["euler", "ddim"], {}], "scheduler": [["normal"], {}],
+                    "denoise": ["FLOAT", {}], "model": ["MODEL", {}],
+                    "positive": ["CONDITIONING", {}], "negative": ["CONDITIONING", {}],
+                    "latent_image": ["LATENT", {}]
+                }},
+                "output": ["LATENT"],
+                "python_module": "comfy.samplers",
+                "category": "sampling"
+            },
+            "VAEDecode": {
+                "input": {"required": {"samples": ["LATENT", {}], "vae": ["VAE", {}]}},
+                "output": ["IMAGE"],
+                "python_module": "comfy.latent",
+                "category": "latent"
+            },
+            "SaveImage": {
+                "input": {"required": {"filename_prefix": ["STRING", {}], "images": ["IMAGE", {}]}},
+                "output": ["IMAGE"],
+                "python_module": "comfy.nodes",
+                "category": "image"
+            },
+            "AcmeCustomWidget": {
+                "input": {
+                    "required": {"widget": ["ACME_WIDGET", {}], "count": ["INT", {}]},
+                    "optional": {"gadget": ["ACME_GADGET_TYPE", {}]}
+                },
+                "output": ["ACME_OUTPUT"],
+                "output_name": ["result"],
+                "python_module": "custom_nodes.acme.widgets",
+                "category": "acme"
+            }
+        })
+    }
+
+    fn concrete_graph(seed: Value) -> Value {
+        serde_json::json!({
+            "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "pinned.safetensors"}},
+            "5": {"class_type": "EmptyLatentImage", "inputs": {"width": 64, "height": 64, "batch_size": 1}},
+            "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "a red cube", "clip": ["4", 1]}},
+            "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "blurry", "clip": ["4", 1]}},
+            "3": {"class_type": "KSampler", "inputs": {
+                "seed": seed, "steps": 4, "cfg": 7.0, "sampler_name": "euler",
+                "scheduler": "normal", "denoise": 1.0, "model": ["4", 0],
+                "positive": ["6", 0], "negative": ["7", 0], "latent_image": ["5", 0]
+            }},
+            "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
+            "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "saiakera", "images": ["8", 0]}},
+            "10": {"class_type": "AcmeCustomWidget", "inputs": {"widget": "anything-custom", "count": 3}}
+        })
+    }
+
+    #[test]
+    fn prompt_concrete_graph_validates_with_declared_requirements() {
+        let snapshot = ComfyCatalogSnapshot::from_object_info(&prompt_fixture()).expect("snapshot");
+        let graph = concrete_graph(serde_json::json!(42));
+        let report = snapshot.validate_prompt(&graph, None).expect("report");
+        assert_eq!(report.schema, COMFY_PROMPT_VALIDATION_SCHEMA);
+        assert_eq!(report.catalog_revision, snapshot.revision());
+        assert!(report.valid, "{:?}", report.diagnostics);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let req = &report.requirements;
+        assert_eq!(req.schema, COMFY_GRAPH_REQUIREMENTS_SCHEMA);
+        assert_eq!(req.nodes.len(), 8);
+        assert!(req.nodes.iter().all(|node| node.status == "observed"));
+        assert_eq!(
+            req.node_packages,
+            vec![
+                "comfy.latent",
+                "comfy.latent_formats",
+                "comfy.nodes",
+                "comfy.samplers",
+                "comfy.sd",
+                "custom_nodes.acme.widgets"
+            ]
+        );
+        assert_eq!(req.models.len(), 1);
+        assert_eq!(req.models[0].name.as_deref(), Some("pinned.safetensors"));
+        assert_eq!(req.models[0].status, "declared");
+        assert!(req.unresolved.is_empty(), "{:?}", req.unresolved);
+    }
+
+    #[test]
+    fn prompt_stale_revision_is_refused_before_validation() {
+        let snapshot = ComfyCatalogSnapshot::from_object_info(&prompt_fixture()).expect("snapshot");
+        let err = snapshot
+            .validate_prompt(
+                &concrete_graph(serde_json::json!(42)),
+                Some("0".repeat(64).as_str()),
+            )
+            .expect_err("stale refuses");
+        assert_eq!(err.code, COMFY_PROMPT_STALE, "{err:?}");
+        snapshot
+            .validate_prompt(
+                &concrete_graph(serde_json::json!(42)),
+                Some(snapshot.revision()),
+            )
+            .expect("current revision validates");
+    }
+
+    #[test]
+    fn prompt_semantic_faults_are_bounded_error_diagnostics() {
+        let snapshot = ComfyCatalogSnapshot::from_object_info(&prompt_fixture()).expect("snapshot");
+        let graph = serde_json::json!({
+            "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "pinned.safetensors"}},
+            "3": {"class_type": "KSampler", "inputs": {
+                "seed": "not-a-number", "cfg": 7.0, "sampler_name": "euler",
+                "scheduler": "normal", "denoise": 1.0, "model": ["4", 1],
+                "positive": ["99", 0], "negative": ["4", 0], "latent_image": ["4", 9]
+            }},
+            "11": {"class_type": "GhostNode", "inputs": {}}
+        });
+        let report = snapshot.validate_prompt(&graph, None).expect("report");
+        assert!(!report.valid);
+        let codes: Vec<&str> = report
+            .diagnostics
+            .iter()
+            .filter(|diag| diag.severity == "error")
+            .map(|diag| diag.code.as_str())
+            .collect();
+        for expected in [
+            COMFY_PROMPT_UNKNOWN_NODE,
+            COMFY_PROMPT_MISSING_INPUT,
+            COMFY_PROMPT_TYPE_MISMATCH,
+            COMFY_PROMPT_DANGLING,
+        ] {
+            assert!(codes.contains(&expected), "{expected} in {codes:?}");
+        }
+        let ghost = report
+            .requirements
+            .nodes
+            .iter()
+            .find(|node| node.node_id == "11")
+            .expect("ghost requirement");
+        assert_eq!(ghost.status, "unknown");
+        assert_eq!(ghost.python_module, None);
+        assert!(
+            report
+                .requirements
+                .unresolved
+                .iter()
+                .any(|entry| entry.contains("GhostNode")),
+            "{:?}",
+            report.requirements.unresolved
+        );
+    }
+
+    #[test]
+    fn prompt_unknown_fields_and_custom_types_are_preserved() {
+        let snapshot = ComfyCatalogSnapshot::from_object_info(&prompt_fixture()).expect("snapshot");
+        let mut graph = concrete_graph(serde_json::json!(42));
+        graph["3"]["inputs"]["future_field"] = serde_json::json!({"new": [1, 2]});
+        graph["10"]["inputs"]["gadget"] = serde_json::json!("literal-gadget");
+        let report = snapshot.validate_prompt(&graph, None).expect("report");
+        assert!(report.valid, "{:?}", report.diagnostics);
+        assert!(
+            report.diagnostics.iter().any(|diag| {
+                diag.code == COMFY_PROMPT_UNKNOWN_INPUT && diag.severity == "unknown"
+            }),
+            "{:?}",
+            report.diagnostics
+        );
+        assert!(
+            canonical_json(&graph).contains("\"future_field\":{\"new\":[1,2]}"),
+            "unknown field preserved verbatim"
+        );
+        // Custom port types compare verbatim: ACME_OUTPUT into
+        // the ACME_WIDGET input is a mismatch, never coerced.
+        graph["10"]["inputs"]["widget"] = serde_json::json!(["10", 0]);
+        let report = snapshot.validate_prompt(&graph, None).expect("report");
+        assert!(!report.valid);
+        assert!(report.diagnostics.iter().any(|diag| {
+            diag.code == COMFY_PROMPT_TYPE_MISMATCH && diag.node_id.as_deref() == Some("10")
+        }));
+    }
+
+    #[test]
+    fn prompt_u64_seed_is_preserved_digit_for_digit() {
+        let snapshot = ComfyCatalogSnapshot::from_object_info(&prompt_fixture()).expect("snapshot");
+        let graph = concrete_graph(Value::Number(u64::MAX.into()));
+        let report = snapshot.validate_prompt(&graph, None).expect("report");
+        assert!(report.valid, "{:?}", report.diagnostics);
+        assert!(
+            canonical_json(&graph).contains("18446744073709551615"),
+            "u64 seed must not narrow or round at graph level"
+        );
+        // The declared v1 jobs tension stays explicit: the
+        // same seed through the shared job input is refused
+        // by RenderInput validation (frame clock 0..=65535),
+        // which SAI-228 does not widen.
+        let params = ImageParams {
+            seed: 42,
+            steps: 4,
+            width: 64,
+            height: 64,
+        };
+        assert_eq!(params.to_input().frame, 42);
+    }
+
+    #[test]
+    fn prompt_template_sentinels_stay_unknown_not_errors() {
+        let snapshot = ComfyCatalogSnapshot::from_object_info(&prompt_fixture()).expect("snapshot");
+        let report = snapshot
+            .validate_prompt(&builtin_workflow(), None)
+            .expect("report");
+        assert!(report.valid, "{:?}", report.diagnostics);
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .all(|diag| diag.severity == "unknown")
+        );
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|diag| diag.code == COMFY_PROMPT_UNRESOLVED),
+            "{:?}",
+            report.diagnostics
+        );
+        assert!(
+            report
+                .requirements
+                .models
+                .iter()
+                .any(|model| { model.status == "unknown" && model.name.is_none() }),
+            "{:?}",
+            report.requirements.models
+        );
+        assert!(!report.requirements.unresolved.is_empty());
+    }
+
+    #[test]
+    fn workflow_reader_enforces_the_byte_bound() {
+        let ok = load_workflow_reader(std::io::Cursor::new(b"{\"1\":{}}".as_slice()))
+            .expect("small document");
+        assert!(ok.is_object());
+        let oversized = vec![b'x'; MAX_WORKFLOW_BYTES + 1];
+        let err =
+            load_workflow_reader(std::io::Cursor::new(oversized)).expect_err("oversized refuses");
+        assert_eq!(err.code, COMFY_INVALID_WORKFLOW);
     }
 
     #[test]
