@@ -41,6 +41,12 @@
       "criterion": "Publish attributed results, limitations and a beginner tutorial; no paid services or GitHub Actions",
       "result": "PASS",
       "detail": "This JSON plus docs/media-journey-sai243.md are committed in the SAI-243 commit (publishing = committing in this repo; nothing sent to GitHub Releases, no Actions, no paid calls — the harness only talks loopback to its own fake and reads local files)."
+    },
+    {
+      "id": "AC5",
+      "criterion": "Include P07 clean installation evidence and compare tokens, calls, time and success against raw workflow; 50% token reduction is a hypothesis, not a measured result",
+      "result": "PASS",
+      "detail": "PASS only in this sense: the P07 clean-installation evidence (SAI-242) is included by exact reference and the tokens/calls/time/success comparison against the raw workflow is recorded from the already-measured surface_comparison in this file (recomputed, no new runs). Tokens are NOT_RUN per surface (no token counter in codemode/budget telemetry), so no token comparison exists; the 50% token reduction is a HYPOTHESIS, not a measured result. See ac5_p07."
     }
   ],
   "legs": {
@@ -1064,6 +1070,67 @@
       "is_mock": true,
       "server_version": "0.49.3-mock-fixture"
     }
+  },
+  "ac5_p07": {
+    "criterion": "Include P07 clean installation evidence and compare tokens, calls, time and success against raw workflow; 50% token reduction is a hypothesis, not a measured result",
+    "result": "PASS",
+    "result_scope": "PASS only in the sense that the P07 evidence is included by reference and the comparison is recorded below with tokens NOT_RUN per surface and the 50% figure kept as a hypothesis. This PASS does not claim tokens were measured, that any token reduction was measured, or that surfaces were compared on real generation (all execution legs in this file are MOCK against the fake).",
+    "p07_clean_installation": {
+      "task": "SAI-242 (P07) — Certify clean-user installation, adoption, update and removal",
+      "evidence_file": "evidence/sai242-certification.json",
+      "evidence_commit": "b54bd7c204aa002fa0422d6ed4ca6c73d1a632ee",
+      "evidence_commit_subject": "feat(media): certify clean-user install adoption update removal (SAI-242)",
+      "evidence_schema": "saiakera.sai242-certification.v1",
+      "platform_measured": "x86_64-linux",
+      "matrix_summary": {
+        "operations_total": 25,
+        "PASS": 23,
+        "FAIL": 0,
+        "NOT_RUN": 2,
+        "not_run_ids": [
+          "driver_absent",
+          "real_image"
+        ],
+        "note": "All 25 operation rows are on x86_64-linux; the other four declared platforms (x86_64-unknown-linux-musl, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, aarch64-apple-darwin) are NOT_RUN in the SAI-242 platforms matrix (1 MEASURED, 4 NOT_RUN), never implied PASS. Counts verified against evidence/sai242-certification.json totals and a recount of its operations list (23/0/2) when this AC5 block was added."
+      },
+      "hardware": "NVIDIA GeForce RTX 4060 Ti, 620.85.02, 16380 MiB",
+      "discrepancies": "None found: the 23 PASS / 0 FAIL / 2 NOT_RUN (driver_absent, real_image) summary and the RTX 4060 Ti 620.85.02 hardware line match evidence/sai242-certification.json exactly (its totals field, a recount of its operations list, and its host.gpu)."
+    },
+    "comparison_vs_raw_workflow": {
+      "baseline_surface": "raw_json_api",
+      "source": "surface_comparison, measurements.surface_summaries and measurements.runs in this same file; wall medians recomputed from the 9 recorded runs (n=3 per surface) when this block was added — no new executions were run for AC5.",
+      "tokens_hypothesis": "MANDATORY READING: a 50% token reduction of the typed/semantic surfaces against the raw workflow is a HYPOTHESIS, not a measured result. No token counter exists in codemode/budget telemetry, so no token figure, ratio or percentage in this section is measured; payload bytes (935 B per POST) are recorded under their own name and are never tokens.",
+      "tokens_cause": "no token counter exists in src/codemode.rs or src/operation.rs budget telemetry (measurements.tokens.status=NOT_RUN with cause)",
+      "per_surface": {
+        "raw_json_api": {
+          "tokens": "NOT_RUN",
+          "calls_http_total_per_run": 9,
+          "http_posts_per_run": 1,
+          "wall_ms_median": 22,
+          "success": "3/3 Complete, receipt_verified 3/3 (MOCK fake, server_version 0.49.3-mock-fixture)"
+        },
+        "typed_builder_rust": {
+          "tokens": "NOT_RUN",
+          "calls_http_total_per_run": 9,
+          "http_posts_per_run": 1,
+          "wall_ms_median": 22,
+          "wall_ms_median_delta_vs_raw": 0,
+          "calls_delta_vs_raw": 0,
+          "success": "3/3 Complete, receipt_verified 3/3 (MOCK fake, server_version 0.49.3-mock-fixture)"
+        },
+        "semantic_recipe": {
+          "tokens": "NOT_RUN",
+          "calls_http_total_per_run": 9,
+          "http_posts_per_run": 1,
+          "wall_ms_median": 23,
+          "wall_ms_median_delta_vs_raw": 1,
+          "calls_delta_vs_raw": 0,
+          "success": "3/3 Complete, receipt_verified 3/3 (MOCK fake, server_version 0.49.3-mock-fixture)"
+        }
+      },
+      "reading": "Calls and success are identical across the three surfaces over the fake (9 HTTP requests including exactly 1 POST per run, 3/3 Complete with verified receipts); wall medians are 22/22/23 ms (debug build, loopback, n=3 — a 1 ms median difference is not a real-server or release claim). Tokens are NOT_RUN on every surface, so the tokens axis of the comparison has no measured values to compare."
+    },
+    "discrepancies": "None found on the SAI-243 side either: surface_comparison medians (22/22/23 ms) recompute exactly from measurements.runs, and http_posts/http_total/job_state/receipt_verified agree per run across all three surfaces."
   },
   "workflow_digest_note": "workflow_digest in evidence differs per surface by construction: raw_json_api binds its concrete graph as template (digest of the bound graph) while typed/recipe bind the sentinel template (SAI-225 template digest). Posted graphs are deep-equal; digests of different template spellings are not compared as equal.",
   "real_gpu_probe": {

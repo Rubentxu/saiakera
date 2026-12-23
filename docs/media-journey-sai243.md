@@ -104,7 +104,7 @@ SAI-241), `--skip-tests` (solo sondas; todo lo demás `NOT_RUN` declarado),
 
 Abre `evidence/sai243-media-journey.json`. Las claves que importan:
 
-- `acceptance_criteria`: un objeto por criterio (AC1–AC4) con `result`
+- `acceptance_criteria`: un objeto por criterio (AC1–AC5) con `result`
   (`MOCK`, `MOCK_WITH_NOT_RUN_LEGS`, `PASS`, `NOT_RUN`…), `detail` y, en AC2,
   `sub_results` con el desglose honesto (tokens `NOT_RUN`, VRAM real `NOT_RUN`).
 - `surface_comparison`: la tabla comparable — mediana de tiempo de pared
@@ -208,6 +208,18 @@ La VRAM se muestreó con `nvidia-smi` mientras corrían las piernas MOCK: el pic
 observado (~2 GiB) es simplemente la memoria ocupada del host en reposo, porque el
 falso no hace trabajo de GPU. Queda registrado como medido-idle, y la VRAM de
 generación real es `NOT_RUN`.
+
+¿Y la instalación limpia de un usuario nuevo (P07)? Su evidencia es la de SAI-242,
+`evidence/sai242-certification.json` (commit `b54bd7c`): **23 PASS, 0 FAIL y
+2 `NOT_RUN`** (`driver_absent`, `real_image`) en `x86_64-linux`, en la misma RTX 4060 Ti
+con driver 620.85.02; queda enlazada desde el bloque `ac5_p07` del informe. Comparando
+las tres superficies contra el JSON crudo con lo ya medido aquí arriba: mismas llamadas
+(9 HTTP, 1 solo POST por ejecución) y mismo éxito en el falso (3/3 completas con recibo),
+tiempos prácticamente empatados (medianas de 22/22/23 ms en loopback). ¿Y el famoso
+«50 % menos tokens»? Sería una ventaja preciosa de la receta frente al JSON crudo, pero
+hoy es solo una **hipótesis, no un resultado medido**: sin contador de tokens en el
+producto no hay porcentaje que medir, así que en las tres superficies los tokens figuran
+`NOT_RUN` y este informe no se inventa ninguno.
 
 ## 8. Por qué la GPU real es NOT_RUN aquí (compruébalo tú)
 
