@@ -18,10 +18,13 @@
 #   ./scripts/gates.sh lane parry      --features parry-backend: motion::contact::
 #   ./scripts/gates.sh lane rapier     --features rapier-backend: motion::physics::
 #                                      + motion::bake:: + motion::transition::
+#                                      + tests/sai169_evade_fall.rs simulated-mode
+#                                      cases (SAI-204)
 #   ./scripts/gates.sh lane vector     --features vector-render: vector:: unit
-#                                      tests (SAI-179 headless rasterizer);
-#                                      probes all four locked deps offline
-#                                      (vello_cpu, kurbo, peniko, skrifa),
+#                                      tests + tests/sai179_vector.rs integration
+#                                      cases (SAI-204; SAI-179 headless
+#                                      rasterizer); probes all four locked deps
+#                                      offline (vello_cpu, kurbo, peniko, skrifa),
 #                                      missing = NOT_RUN exit 3
 #   ./scripts/gates.sh lane combined-backend
 #                                      --features parry-backend,rapier-backend:
@@ -29,10 +32,17 @@
 #                                      (SAI-118; the resting-contact contract
 #                                      needs both backends in one build)
 #   ./scripts/gates.sh lane mcp        --features mcp: mcp:: unit tests +
-#                                      tests/mcp_stdio.rs stdio client
-#                                      (SAI-118; always executes, never
-#                                      reuses — the test target is not in
-#                                      the reuse key paths)
+#                                      tests/mcp_stdio.rs stdio clients in
+#                                      ONE grouped run (SAI-204), plus the
+#                                      feature-bound inventories sai174_oracle
+#                                      (mcp,opensandbox), sai180_overlay_journey
+#                                      offline + live-labelled, sai157/sai158
+#                                      opensandbox offline + live-labelled and
+#                                      the mcp cases in sai064/sai144 (SAI-118
+#                                      origin; always executes, never reuses —
+#                                      the test targets are not in the reuse
+#                                      key paths; live groups assert the
+#                                      NOT_RUN diagnosis without an endpoint)
 #   ./scripts/gates.sh lane sdk        TypeScript SDK contracts (SAI-147):
 #                                      generated-types regeneration + contract
 #                                      check, compile fixtures, node:test suite
@@ -118,7 +128,8 @@
 #                                      motion-contract / render-resolution /
 #                                      certification / packaging /
 #                                      academy-manual / mcp-contract /
-#                                      sdk-contract (SAI-147) /
+#                                      sandbox-contract / vector-contract
+#                                      (SAI-204) / sdk-contract (SAI-147) /
 #                                      native-schema-contract /
 #                                      recipe-contract (SAI-175) /
 #                                      docs-only / unknown.
@@ -595,17 +606,21 @@ PYEOF
     return 1
 }
 
-# assert_targets_executed <gate> <target...>: SAI-127 per-target guard.
-# Every named target is mandatory: it must produce its own libtest
-# summary with executed (passed + failed) > 0 in one of the gate's
-# run_test_step logs, or the gate FAILs. Prints one
-# TARGET-EXECUTED-RESULT line per required target and distinguishes
-# the two failure shapes: evidence=absent (no summary for that
-# target at all) vs evidence=present executed=0 (summary present but
-# every selected test was ignored or filtered out). Passing tests in
-# another target never mask a missing mandatory one. Callers run this
-# before deciding reuse, so a missing result forgets instead of
-# storing a PASS (SAI-127 AC3).
+# assert_targets_executed <gate> <target[=N]...>: SAI-127 per-target
+# guard. Every named target is mandatory: it must produce its own
+# libtest summary with executed (passed + failed) > 0 in one of the
+# gate's run_test_step logs, or the gate FAILs. SAI-204: a target may
+# carry =N, the minimum executed count for that target (the number of
+# independently required cases the lane selected by name); executing
+# fewer — a filtered, renamed or ignored required case — FAILs even
+# when some cases ran. Prints one TARGET-EXECUTED-RESULT line per
+# required target and distinguishes the two failure shapes:
+# evidence=absent (no summary for that target at all) vs
+# evidence=present executed below the requirement (every selected
+# test was ignored or filtered out, or only part of the named
+# inventory ran). Passing tests in another target never mask a
+# missing mandatory one. Callers run this before deciding reuse, so
+# a missing result forgets instead of storing a PASS (SAI-127 AC3).
 assert_targets_executed() {
     local gate=$1
     shift
@@ -648,25 +663,28 @@ for ruta in rutas:
             actual = None
 fallo = False
 for objetivo in requeridos:
-    if objetivo in sumas:
-        p, f, i = sumas[objetivo]
+    nombre, sep, minimo = objetivo.partition("=")
+    requerido = int(minimo) if sep and minimo.isdigit() else 1
+    if nombre in sumas:
+        p, f, i = sumas[nombre]
         ejecutado = p + f
-        resultado = "PASS" if ejecutado > 0 else "FAIL"
-        print(f"TARGET-EXECUTED-RESULT gate={gate} target={objetivo} "
+        resultado = "PASS" if ejecutado >= requerido else "FAIL"
+        print(f"TARGET-EXECUTED-RESULT gate={gate} target={nombre} "
               f"passed={p} failed={f} ignored={i} executed={ejecutado} "
-              f"evidence=present result={resultado}")
-        if ejecutado == 0:
+              f"evidence=present result={resultado} required={requerido}")
+        if ejecutado < requerido:
             fallo = True
-            print(f"FALLO {gate}: mandatory target {objetivo} executed "
-                  f"zero tests (evidence present; every selected test "
-                  f"was ignored or filtered out)", file=sys.stderr)
+            print(f"FALLO {gate}: mandatory target {nombre} executed "
+                  f"{ejecutado} tests, below required minimum "
+                  f"{requerido} (evidence present; a selected case was "
+                  f"ignored, filtered out or renamed)", file=sys.stderr)
     else:
-        print(f"TARGET-EXECUTED-RESULT gate={gate} target={objetivo} "
+        print(f"TARGET-EXECUTED-RESULT gate={gate} target={nombre} "
               f"passed=0 failed=0 ignored=0 executed=0 "
-              f"evidence=absent result=FAIL")
+              f"evidence=absent result=FAIL required={requerido}")
         fallo = True
         print(f"FALLO {gate}: missing execution evidence for mandatory "
-              f"target {objetivo} (no libtest summary; never certifies)",
+              f"target {nombre} (no libtest summary; never certifies)",
               file=sys.stderr)
 sys.exit(1 if fallo else 0)
 PYEOF
@@ -958,7 +976,7 @@ IMPACT_LANES=""
 IMPACT_DETAIL=""
 IMPACT_PATHS_FILE=""
 
-impact_path_class() { # path -> docs-only|camera-only|physics-engine|motion-contract|render-resolution|certification|packaging|academy-manual|mcp-contract|sdk-contract|native-schema-contract|recipe-contract|unknown
+impact_path_class() { # path -> docs-only|camera-only|physics-engine|motion-contract|render-resolution|certification|packaging|academy-manual|mcp-contract|sandbox-contract|vector-contract|sdk-contract|native-schema-contract|recipe-contract|unknown
     case "$1" in
         # SAI-118: the Academy manual is embedded bytes (src/academy.rs
         # include_bytes!), not an inert note — it must route its direct
@@ -973,7 +991,20 @@ impact_path_class() { # path -> docs-only|camera-only|physics-engine|motion-cont
         # the stdio integration target) routes lane mcp; neither the
         # default subset nor g2 (no mcp feature) ever runs them.
         # SAI-175: it also routes lane sdk (see impact_lanes_for).
-        src/mcp.rs | src/mcp/* | tests/mcp_stdio.rs) echo mcp-contract ;;
+        src/mcp.rs | src/mcp/* | tests/mcp_stdio.rs | tests/sai174_oracle.rs) echo mcp-contract ;;
+        # SAI-204: OpenSandbox/codemode surface (adapter, broker core
+        # and their integration inventories). Before SAI-204 these
+        # paths fell to unknown/full while no lane enabled the
+        # opensandbox feature for sai180/sai157/sai158 at all; lane
+        # mcp now selects their named offline and live cases (the
+        # live groups assert the NOT_RUN diagnosis without an
+        # endpoint, never claimed as live evidence).
+        src/sandbox.rs | src/codemode.rs | tests/sai180_overlay_journey.rs | tests/sai157_opensandbox.rs | tests/sai158_codemode.rs | tests/sai158_offline.rs) echo sandbox-contract ;;
+        # SAI-204: headless vector rasterizer surface (planner,
+        # vello_cpu render module and the sai179 integration suite
+        # plus its reference recipe). Before SAI-204 these fell to
+        # unknown/full and lane vector ran only vector:: unit tests.
+        src/vector.rs | src/vector/* | tests/sai179_vector.rs | examples/orbita-vector.json) echo vector-contract ;;
         # SAI-147: TypeScript SDK package (generated types, transport,
         # fixtures, node tests, examples) routes lane sdk only.
         sdk/typescript/*) echo sdk-contract ;;
@@ -998,7 +1029,13 @@ impact_path_class() { # path -> docs-only|camera-only|physics-engine|motion-cont
         # it is executable input data, never inert docs.
         docs/examples/action-cinema/procedural/catalog-folder/*/*.json) echo recipe-contract ;;
         src/motion/physics/rapier_backend.rs | src/motion/physics/tests.rs | src/motion/contact/parry_backend.rs | src/motion/contact/tests.rs) echo physics-engine ;;
-        src/motion/rig/* | src/motion/ik/* | src/motion/clip/* | src/motion/bake/* | src/motion/transition/* | src/motion/physics/mod.rs | src/motion/contact/mod.rs | src/motion/mod.rs) echo motion-contract ;;
+        src/motion/rig/* | src/motion/ik/* | src/motion/clip/* | src/motion/bake/* | src/motion/transition/* | src/motion/evade_fall/* | src/motion/physics/mod.rs | src/motion/contact/mod.rs | src/motion/mod.rs) echo motion-contract ;;
+        # SAI-204: the evade-fall acceptance suite pairs with the
+        # evade_fall module above; lane rapier now selects its
+        # simulated-mode cases (the directed-fallback case is
+        # cfg(not(rapier-backend)) and stays in the g2 default
+        # builds). Before SAI-204 both paths fell to unknown/full.
+        tests/sai169_evade_fall.rs) echo motion-contract ;;
         src/lab.rs | src/render.rs | src/modules.rs | src/modules/* | spike/src/* | spike/Cargo.toml) echo render-resolution ;;
         pipelines/certification.pipeline.kts | scripts/gates.sh | scripts/gates-reuse-regression.sh | scripts/gates-routing-regression.sh | scripts/gates-parity-regression.sh | scripts/verify-cinematic-academy.sh | scripts/release-pipeline.sh) echo certification ;;
         pipelines/release.pipeline.kts | scripts/package-release.sh | scripts/publish-release.sh | scripts/release-bytes-manifest.py) echo packaging ;;
@@ -1050,19 +1087,29 @@ impact_lanes_for() { # class -> routed lane set (csv)
     # camera-only deliberately excludes sdk: camera data changes
     # no published schema. Lane sdk never collapses (see
     # plan_collapse): no superset lane executes its checks.
+    # SAI-204: sandbox-contract is lane mcp only (it now selects the
+    # sai157/sai158/sai180 named inventories; no schema is published
+    # by src/sandbox.rs or src/codemode.rs, so sdk is not selected).
+    # vector-contract is lane vector only (vector:: unit tests plus
+    # the sai179 integration inventory). Lane vector joins the
+    # certification/unknown full sets for the same reason sdk did
+    # in SAI-175: a gate-definition or unclassified change can
+    # invalidate its meaning, and no superset lane is equivalent.
     case "$1" in
         docs-only | packaging) echo none ;;
         camera-only) echo default,direct,media ;;
         academy-manual) echo direct ;;
         mcp-contract) echo mcp,sdk ;;
+        sandbox-contract) echo mcp ;;
+        vector-contract) echo vector ;;
         sdk-contract) echo sdk ;;
         native-schema-contract) echo g2,mcp,sdk ;;
         recipe-contract) echo direct ;;
         physics-engine) echo default,parry,rapier,combined-backend ;;
         motion-contract) echo default,parry,rapier,combined-backend,gpu-render-parity ;;
         render-resolution) echo default,direct,media,gpu-render-parity,sdk ;;
-        certification) echo g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk ;;
-        *) echo g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk ;;
+        certification) echo g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk,vector ;;
+        *) echo g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk,vector ;;
     esac
 }
 
@@ -1074,7 +1121,7 @@ impact_lanes_union() {
     for clase in "$@"; do
         conocidas="$conocidas,$(impact_lanes_for "$clase")"
     done
-    for lane in g0 g2 default parry rapier combined-backend mcp direct media gpu-capability gpu-render-parity sdk; do
+    for lane in g0 g2 default parry rapier combined-backend mcp direct media gpu-capability gpu-render-parity sdk vector; do
         case ",$conocidas," in
             *",$lane,"*)
                 if [ -z "$canon" ]; then canon=$lane; else canon="$canon,$lane"; fi
@@ -1181,8 +1228,8 @@ cmd_plan() {
 cmd_plan_has() {
     local lane=${1:-}
     case "$lane" in
-        g0 | g2 | default | parry | rapier | combined-backend | mcp | sdk | direct | media | gpu-capability | gpu-render-parity) ;;
-        *) echo "FALLO plan-has: unknown lane '${lane}' (g0|g2|default|parry|rapier|combined-backend|mcp|sdk|direct|media|gpu-capability|gpu-render-parity)" >&2; return 2 ;;
+        g0 | g2 | default | parry | rapier | combined-backend | mcp | sdk | vector | direct | media | gpu-capability | gpu-render-parity) ;;
+        *) echo "FALLO plan-has: unknown lane '${lane}' (g0|g2|default|parry|rapier|combined-backend|mcp|sdk|vector|direct|media|gpu-capability|gpu-render-parity)" >&2; return 2 ;;
     esac
     shift
     local base=""
@@ -1386,9 +1433,9 @@ cmd_impact() {
 cmd_impact_check() {
     local declared=${1:-}
     case "$declared" in
-        "" | camera-only | physics-engine | motion-contract | render-resolution | certification | docs-only | packaging | academy-manual | mcp-contract | sdk-contract | native-schema-contract | recipe-contract | mixed | unknown) ;;
+        "" | camera-only | physics-engine | motion-contract | render-resolution | certification | docs-only | packaging | academy-manual | mcp-contract | sandbox-contract | vector-contract | sdk-contract | native-schema-contract | recipe-contract | mixed | unknown) ;;
         *)
-            echo "FALLO impact-check: invalid declared class '$declared' (camera-only|physics-engine|motion-contract|render-resolution|certification|docs-only|packaging|academy-manual|mcp-contract|sdk-contract|native-schema-contract|recipe-contract|mixed|unknown)" >&2
+            echo "FALLO impact-check: invalid declared class '$declared' (camera-only|physics-engine|motion-contract|render-resolution|certification|docs-only|packaging|academy-manual|mcp-contract|sandbox-contract|vector-contract|sdk-contract|native-schema-contract|recipe-contract|mixed|unknown)" >&2
             return 1
             ;;
     esac
@@ -1944,10 +1991,45 @@ lane_parry() {
         'motion::contact::' -- 'parry_backend_agrees_with_analytic'
 }
 
+# SAI-204: the sai169 simulated-mode inventory. Every case in
+# tests/sai169_evade_fall.rs except the directed-fallback case
+# (cfg(not(feature = "rapier-backend")), exercised by the default
+# builds inside g2), selected by full name so a rename, a filtered
+# case or an ignored run fails closed instead of passing on the
+# --lib subset alone. Before SAI-204 no lane enabled rapier-backend
+# for this target, so sai169_ac3_ac4_simulated_transfer_once never
+# executed anywhere (g2 builds without the feature).
+SAI169_RAPIER_FILTERS=(sai169_ac1_brief_descriptor_and_standard_clip \
+    sai169_ac3_ac4_simulated_transfer_once \
+    sai169_ac2_ac8_five_constraints_and_beats \
+    sai169_ac7_clock_pairs_hold_impact_projectile \
+    sai169_ac3_camera_only_zero_steps_impact_invalidates \
+    sai169_ac5_native_replay_two_angles_and_refusals \
+    sai169_ac6_composition_registration_and_film_root \
+    sai169_ac8_independent_controls \
+    sai169_ac9_anchors_three_cameras_planar_absent)
+
 lane_rapier() {
+    local rc=0
     run_feature_lane lane-rapier rapier-backend rapier3d debug \
         'motion::physics::' 'motion::bake::' 'motion::transition::' -- \
-        'reproducibility_bit_identical' 'physics_bake_replay_matches_direct_simulation'
+        'reproducibility_bit_identical' 'physics_bake_replay_matches_direct_simulation' || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        return "$rc"
+    fi
+    # SAI-204: the sai169 integration target under the same feature.
+    # The --lib part above may reuse (its key covers the library
+    # inputs); this integration case always executes, like lane mcp,
+    # because the reuse key does not cover tests/*.rs. A missing
+    # capability already returned NOT_RUN above, so reaching here
+    # means the rapier tree resolved offline.
+    local gate=lane-rapier
+    echo "EVIDENCE-KIND gate=$gate target=sai169_evade_fall kind=rapier-simulation features=rapier-backend"
+    if assert_selected "$gate" cargo test --locked --features rapier-backend --test sai169_evade_fall -- "${SAI169_RAPIER_FILTERS[@]}"; then
+        run_test_step "$gate" debug cargo test --locked --features rapier-backend --test sai169_evade_fall -- "${SAI169_RAPIER_FILTERS[@]}" || true
+    fi
+    assert_targets_executed "$gate" sai169_evade_fall=${#SAI169_RAPIER_FILTERS[@]} || true
+    return "$gate_fallo"
 }
 
 # lane combined-backend (SAI-118): the resting-contact contract
@@ -1982,9 +2064,34 @@ lane_vector() {
             return 3
         fi
     done
+    local rc=0
     run_feature_lane lane-vector vector-render vello_cpu debug \
-        'vector::' -- 'vector_probe_declares_cpu_device'
+        'vector::' -- 'vector_probe_declares_cpu_device' || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        return "$rc"
+    fi
+    # SAI-204: the sai179 integration inventory (SAI-179) under the
+    # same feature. Before SAI-204 this lane ran only the vector::
+    # unit subset; the six integration cases ran solely inside the
+    # unfiltered g2 suite (via the dev-dependency feature), so a
+    # routed vector change never selected the lane that exercises
+    # the rasterizer end to end. Always executes (the reuse key
+    # above covers --lib inputs, not tests/*.rs).
+    echo "EVIDENCE-KIND gate=$gate target=sai179_vector kind=offline features=vector-render"
+    if assert_selected "$gate" cargo test --locked --features vector-render --test sai179_vector -- "${SAI179_FILTERS[@]}"; then
+        run_test_step "$gate" debug cargo test --locked --features vector-render --test sai179_vector -- "${SAI179_FILTERS[@]}" || true
+    fi
+    assert_targets_executed "$gate" sai179_vector=${#SAI179_FILTERS[@]} || true
+    return "$gate_fallo"
 }
+
+# SAI-204: the sai179 integration inventory, selected by full name.
+SAI179_FILTERS=(sai179_plan_composes_transforms_bounds_baselines_clock_and_cost \
+    sai179_first_check_samples_f0_f23_f47_in_both_directions \
+    sai179_render_48_frames_anchor_clipping_order_glyphs_and_alpha \
+    sai179_rejections_name_the_field_preserve_previous_and_allocate_nothing \
+    sai179_caption_window_reuse_missing_device_and_portable_plan \
+    sai179_dependency_receipt_and_shared_descriptor)
 
 lane_combined_backend() {
     local gate=lane-combined-backend
@@ -2028,16 +2135,105 @@ lane_combined_backend() {
     return "$gate_fallo"
 }
 
-# lane mcp (SAI-118): the direct MCP contract — src/mcp.rs unit tests
-# (mcp::) plus the stdio integration client in tests/mcp_stdio.rs,
-# both behind --features mcp. No default-build lane runs either (the
-# module and the test target are cfg'd out without the feature, and
-# g2 runs without it), so MCP changes previously routed nowhere that
-# executed them. Capability needs = the locked mcp tree resolvable
-# offline (the feature adds no dependency; serde_json probes tree
+# SAI-204 required-case inventories for lane mcp, selected by full
+# name. Each array is one target's named guarantee: assert_selected
+# fails when any name selects zero tests (renamed/removed/filtered),
+# and assert_targets_executed fails when the grouped run executes
+# fewer than the array length (ignored or partial runs). Live groups
+# run the real service only with their endpoint env configured;
+# without it the cases assert the precise NOT_RUN diagnosis, which
+# is an offline check and is never reported as live evidence.
+# tests/mcp_stdio.rs clients: discovery/negotiation (SAI-118), the
+# clock-range read with no image drawn (SAI-143), the opt-in jobs
+# endpoint (SAI-159) and the reviewed-recipe invocation (SAI-156).
+MCP_STDIO_FILTERS=(cliente_real_negocia_diagnostica_y_cancela \
+    cliente_real_lee_el_rango_de_reloj_sin_dibujar \
+    cliente_real_usa_el_endpoint_opt_in_de_trabajos \
+    cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar)
+# tests/sai174_oracle.rs (SAI-174): cfg(all(mcp, opensandbox)), so no
+# pre-SAI-204 lane ever compiled it (lane mcp enabled only mcp).
+SAI174_FILTERS=(sai174_clock_brief_over_stdio_full_discovery_then_read \
+    sai174_orbe_brief_recipe_outcome_and_counters \
+    sai174_ac6_offline_six_plus_two_parity_bake_and_face_hands \
+    sai174_driver_attempt_id_and_tool_error_separation)
+# tests/sai180_overlay_journey.rs (SAI-180): cfg(opensandbox) file;
+# the offline group runs without any endpoint, the MCP case needs
+# mcp too, and the live guest case is separated below.
+SAI180_OFFLINE_FILTERS=(sai180_ac1_fixed_wire_plan_matches_typed_sdk \
+    sai180_ac2_core_strategy_reserve_gates_and_expiry \
+    sai200_overlay_order_independence_and_reserve_gate \
+    sai180_ac3_job_grant_replay_and_expiry_stops \
+    sai180_ac4_trusted_choice_recomposites_one_sample \
+    sai180_ac1_mcp_stdio_board_matches_typed_board)
+SAI180_LIVE_FILTERS=(sai180_ac2_live_guest_strategy_real_sandbox)
+# tests/sai157_opensandbox.rs (SAI-157): offline admission gates plus
+# the live pinned-session cases (endpoint-gated, NOT_RUN-diagnosis
+# offline).
+SAI157_OFFLINE_FILTERS=(sai157_offline_admission_and_not_run \
+    sai157_mutated_digest_never_runs)
+SAI157_LIVE_FILTERS=(sai157_real_pinned_run_and_cleanup \
+    sai157_network_denial_and_cancel \
+    sai157_expiry_cleanup_confirmed \
+    sai157_storage_quota_outcome_is_clean)
+# tests/sai158_offline.rs (SAI-158): host-core broker, no endpoint.
+SAI158_OFFLINE_FILTERS=(discover_projects_only_the_granted_subset \
+    first_success_batch_blocks_the_reserve_batch \
+    complete_no_match_allows_one_reserve_batch_then_quota_ends \
+    partial_first_batch_never_unlocks_reserve \
+    incomplete_coverage_never_unlocks_reserve \
+    replay_stale_and_wrong_generation_are_rejected \
+    missing_grant_unknown_function_and_persist_attempts \
+    fabricated_handles_and_verdict_claims_are_rejected \
+    cancellation_and_deadline_charge_nothing \
+    projection_comes_from_the_same_grant_object)
+# tests/sai158_codemode.rs (SAI-158): live guest cases, endpoint-gated.
+SAI158_LIVE_FILTERS=(sai158_ac7_miss_path_two_batches_shared_allowance \
+    sai158_ac8_first_success_six_visits_no_second_batch \
+    sai158_ac8_incomplete_never_second_batch \
+    sai158_ac3_nonterminating_ends_cleanup_before_reuse \
+    sai158_ac3_negative_gauntlet_in_guest \
+    sai158_ac8_transport_failure_never_second_batch \
+    sai158_ac8_cancellation_interrupts_guest)
+
+# run_mandatory_target <gate> <features> <target> <kind> <profile> <filter...>
+# SAI-204: one selection list and one grouped cargo run for the
+# target's whole named inventory (libtest ORs the filters), labelled
+# by evidence kind so a live endpoint case is never read as offline
+# evidence or vice versa. Failures land in gate_fallo; the caller
+# validates every target independently at the end. Profile is
+# per-target: sai174 runs release because its AC6 bake parity
+# exceeds its internal 600 s allowance in debug on this host
+# (observed FAIL at 712 s, SAI-204) and its harness documents the
+# release invocation (docs/sai174-measurement.md).
+run_mandatory_target() {
+    local gate=$1 features=$2 target=$3 kind=$4 perfil=$5
+    shift 5
+    local release_flag=""
+    if [ "$perfil" = release ]; then
+        release_flag=" --release"
+    fi
+    echo "EVIDENCE-KIND gate=$gate target=$target kind=$kind features=$features profile=$perfil"
+    if [ "$kind" = live ]; then
+        echo "EVIDENCE-NOTE gate=$gate target=$target note=live-cases-exercise-the-real-service-only-with-endpoint-env-set; without it they assert the NOT_RUN diagnosis (offline check, not live evidence)"
+    fi
+    if assert_selected "$gate" cargo test --locked$release_flag --features "$features" --test "$target" -- "$@"; then
+        run_test_step "$gate" "$perfil" cargo test --locked$release_flag --features "$features" --test "$target" -- "$@" || true
+    fi
+}
+
+# lane mcp (SAI-118; inventories completed in SAI-204): the direct
+# MCP contract — src/mcp.rs unit tests (mcp::), the stdio clients in
+# tests/mcp_stdio.rs (one grouped run, SAI-204), the feature-bound
+# integration inventories that no lane enabled before (sai174 oracle
+# over mcp+opensandbox, the sai180 overlay journey incl. its MCP
+# stdio case, sai157/sai158 opensandbox offline + endpoint-gated
+# live cases, and the single mcp cases inside sai064/sai144).
+# Capability needs = the locked mcp tree resolvable offline (neither
+# mcp nor opensandbox adds a dependency; serde_json probes tree
 # resolution). Missing capability = NOT_RUN exit 3. Always executes:
-# the mcp_stdio target is not in REUSE_LIB_PATHS, so no reuse key
-# could cover it soundly. Each step is selection-guarded.
+# the integration targets are not in REUSE_LIB_PATHS, so no reuse key
+# could cover them soundly. Every target is selection-guarded by
+# name and execution-validated with its required minimum.
 lane_mcp() {
     local gate=lane-mcp
     local frio t0 t1 resultado
@@ -2054,34 +2250,29 @@ lane_mcp() {
     if assert_selected "$gate" cargo test --locked --features mcp --lib -- 'mcp::'; then
         run_test_step "$gate" debug cargo test --locked --features mcp --lib -- 'mcp::' || true
     fi
-    if assert_selected "$gate" cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_negocia_diagnostica_y_cancela'; then
-        run_test_step "$gate" debug cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_negocia_diagnostica_y_cancela' || true
-    fi
-    # SAI-143: the clock-range stdio client (one bounded range with
-    # no image drawn, stale/missing-revision and oversized codes,
-    # pipelined cancellation, legacy read_frame image intact).
-    if assert_selected "$gate" cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_lee_el_rango_de_reloj_sin_dibujar'; then
-        run_test_step "$gate" debug cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_lee_el_rango_de_reloj_sin_dibujar' || true
-    fi
-    # SAI-159: the opt-in jobs stdio client (read-only server
-    # refuses job calls; the --jobs endpoint submits, reads and
-    # cancels within its grant; a status-only grant is refused).
-    if assert_selected "$gate" cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_usa_el_endpoint_opt_in_de_trabajos'; then
-        run_test_step "$gate" debug cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_usa_el_endpoint_opt_in_de_trabajos' || true
-    fi
-    # SAI-156: the reviewed-recipe stdio client (topic,
-    # describe and one typed recipe invocation over the
-    # shared registry; compact compare, still by opaque
-    # reference without redrawing, domain refusals kept
-    # apart from protocol errors).
-    if assert_selected "$gate" cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar'; then
-        run_test_step "$gate" debug cargo test --locked --features mcp --test mcp_stdio -- 'cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar' || true
-    fi
-    # SAI-127: both targets are mandatory and checked independently, so
-    # passing mcp:: lib tests can no longer mask a zero-execution or
-    # absent mcp_stdio summary. Runs even when a step already failed,
-    # so every missing guarantee is reported by name.
-    assert_targets_executed "$gate" lib mcp_stdio || true
+    run_mandatory_target "$gate" mcp mcp_stdio stdio debug "${MCP_STDIO_FILTERS[@]}"
+    run_mandatory_target "$gate" mcp,opensandbox sai174_oracle offline release "${SAI174_FILTERS[@]}"
+    run_mandatory_target "$gate" mcp,opensandbox sai180_overlay_journey offline debug "${SAI180_OFFLINE_FILTERS[@]}"
+    run_mandatory_target "$gate" mcp,opensandbox sai180_overlay_journey live debug "${SAI180_LIVE_FILTERS[@]}"
+    run_mandatory_target "$gate" opensandbox sai157_opensandbox offline debug "${SAI157_OFFLINE_FILTERS[@]}"
+    run_mandatory_target "$gate" opensandbox sai157_opensandbox live debug "${SAI157_LIVE_FILTERS[@]}"
+    run_mandatory_target "$gate" opensandbox sai158_offline offline debug "${SAI158_OFFLINE_FILTERS[@]}"
+    run_mandatory_target "$gate" opensandbox sai158_codemode live debug "${SAI158_LIVE_FILTERS[@]}"
+    run_mandatory_target "$gate" mcp sai064_surfaces stdio debug 'mcp_cinematic_tools_agree_with_cli_and_mutate_nothing'
+    run_mandatory_target "$gate" mcp sai144_discovery stdio debug 'stdio_topic_describe_signatures_and_revision_rules'
+    # SAI-127 + SAI-204: every target is mandatory and checked
+    # independently with its required minimum, so passing mcp:: lib
+    # tests can no longer mask a zero-execution, absent or partial
+    # integration summary. Runs even when a step already failed, so
+    # every missing guarantee is reported by name.
+    assert_targets_executed "$gate" lib \
+        mcp_stdio=${#MCP_STDIO_FILTERS[@]} \
+        sai174_oracle=${#SAI174_FILTERS[@]} \
+        sai180_overlay_journey=$((${#SAI180_OFFLINE_FILTERS[@]} + ${#SAI180_LIVE_FILTERS[@]})) \
+        sai157_opensandbox=$((${#SAI157_OFFLINE_FILTERS[@]} + ${#SAI157_LIVE_FILTERS[@]})) \
+        sai158_offline=${#SAI158_OFFLINE_FILTERS[@]} \
+        sai158_codemode=${#SAI158_LIVE_FILTERS[@]} \
+        sai064_surfaces=1 sai144_discovery=1 || true
     t1=$(ahora_ns)
     resultado=PASS
     [ "$gate_fallo" -ne 0 ] && resultado=FAIL

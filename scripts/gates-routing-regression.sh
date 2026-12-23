@@ -51,6 +51,19 @@
 #      examples prose are inert docs-only, a routed docs-only run
 #      executes no step at all, and impact-check accepts and
 #      cross-checks the three new declared classes.
+#   5. (SAI-204) Feature-bound inventories and the sampled-path
+#      matrix: lane mcp selects sai174_oracle (mcp,opensandbox),
+#      sai180 offline+live-labelled, sai157/sai158 offline+live and
+#      the sai064/sai144 mcp cases beside ONE grouped mcp_stdio run
+#      (one list, four independently required names, executed>=4);
+#      a missing sai174 name, a partial stdio execution (3 of 4) and
+#      an ignored live case fail closed. lane rapier selects the
+#      sai169 simulated-mode inventory and lane vector the sai179
+#      inventory, each fail-closed on a missing name. Fourteen
+#      sampled paths route to their guaranteeing lane (shadow mode:
+#      strict subsets of the full set) while a truly unknown path
+#      and Cargo.toml stay on the conservative full set, now incl.
+#      lane vector; impact-check accepts sandbox/vector classes.
 #
 # Usage: bash scripts/gates-routing-regression.sh [path-to-gates.sh]
 # Exit: 0 when every assertion holds, 1 otherwise.
@@ -63,6 +76,7 @@ workdir=$(mktemp -d "${TMPDIR:-/tmp}/sai118-routing.XXXXXX")
 trap 'chmod -R u+rwX "$workdir" 2>/dev/null; rm -rf "$workdir"' EXIT
 mkdir -p "$workdir/scripts" "$workdir/src/planner" \
     "$workdir/src/motion/physics" "$workdir/src/motion/contact" \
+    "$workdir/src/motion/evade_fall" "$workdir/src/vector" \
     "$workdir/docs" "$workdir/fixtures" "$workdir/pipelines" \
     "$workdir/examples" "$workdir/tests" \
     "$workdir/sdk/typescript/src" "$workdir/sdk/typescript/examples" \
@@ -76,7 +90,8 @@ printf 'pub const MEASURER_SEMANTIC_VERSION: u32 = 1;\n' >"$workdir/src/planner/
 printf 'initial\n' >"$workdir/src/academy.rs"
 fixture_files=(
     docs/MANUAL.es.md src/lab.rs src/modules.rs
-    src/motion/physics/tests.rs src/motion/contact/parry_backend.rs
+    src/motion/physics/tests.rs src/motion/physics/rapier_backend.rs
+    src/motion/contact/parry_backend.rs
     src/mcp.rs tests/mcp_stdio.rs pipelines/release.pipeline.kts
     pipelines/certification.pipeline.kts examples/camera.json
     Cargo.toml Cargo.lock build.rs README.md
@@ -88,6 +103,11 @@ fixture_files=(
     docs/examples/action-cinema/procedural/catalog-folder/recipes/boat.json
     docs/examples/action-cinema/procedural/catalog-folder/cameras/harbor-wide.json
     docs/examples/action-cinema/local-note.md
+    src/vector.rs src/vector/render.rs src/sandbox.rs src/codemode.rs
+    src/frobnicate.rs src/motion/evade_fall/mod.rs examples/orbita-vector.json
+    tests/sai174_oracle.rs tests/sai180_overlay_journey.rs
+    tests/sai157_opensandbox.rs tests/sai158_codemode.rs
+    tests/sai158_offline.rs tests/sai169_evade_fall.rs tests/sai179_vector.rs
 )
 for f in "${fixture_files[@]}"; do printf 'initial\n' >"$workdir/$f"; done
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -114,14 +134,36 @@ run_g1() { # filters... ; uses $MOCK_LIST / $MOCK_RUN files, echoes output
     (cd "$workdir" && MOCK_LIST="$workdir/target/mock-list.txt" \
         MOCK_RUN="$workdir/target/mock-run.txt" \
         MOCK_RUN_STDIO="$workdir/target/mock-run-stdio.txt" \
+        MOCK_RUN_SAI174="$workdir/target/mock-run-sai174.txt" \
+        MOCK_RUN_SAI180="$workdir/target/mock-run-sai180.txt" \
+        MOCK_RUN_SAI180_LIVE="$workdir/target/mock-run-sai180-live.txt" \
+        MOCK_RUN_SAI157="$workdir/target/mock-run-sai157.txt" \
+        MOCK_RUN_SAI157_LIVE="$workdir/target/mock-run-sai157-live.txt" \
+        MOCK_RUN_SAI158_OFFLINE="$workdir/target/mock-run-sai158-offline.txt" \
+        MOCK_RUN_SAI158_CODEMODE="$workdir/target/mock-run-sai158-codemode.txt" \
+        MOCK_RUN_SAI064="$workdir/target/mock-run-sai064.txt" \
+        MOCK_RUN_SAI144="$workdir/target/mock-run-sai144.txt" \
+        MOCK_RUN_SAI169="$workdir/target/mock-run-sai169.txt" \
+        MOCK_RUN_SAI179="$workdir/target/mock-run-sai179.txt" \
         MOCK_STDIO_RC=${MOCK_STDIO_RC:-0} \
         MOCK_LANE=${MOCK_LANE:-g1} bash -c '
 source scripts/testlib.sh
 cargo() {
     case "$*" in
-        *tree*) printf "%s\n" "serde_json v1" "parry3d v1" "rapier3d v1" ;;
+        *tree*) printf "%s\n" "serde_json v1" "parry3d v1" "rapier3d v1" "vello_cpu v1" "kurbo v1" "peniko v1" "skrifa v1" ;;
         --version) echo mock-cargo ;;
         *--list*) cat "$MOCK_LIST" ;;
+        *"--test sai180_overlay_journey -- sai180_ac2_live"*) cat "$MOCK_RUN_SAI180_LIVE" ;;
+        *"--test sai157_opensandbox -- sai157_real_pinned"*) cat "$MOCK_RUN_SAI157_LIVE" ;;
+        *"--test sai174_oracle"*) cat "$MOCK_RUN_SAI174" ;;
+        *"--test sai180_overlay_journey"*) cat "$MOCK_RUN_SAI180" ;;
+        *"--test sai157_opensandbox"*) cat "$MOCK_RUN_SAI157" ;;
+        *"--test sai158_offline"*) cat "$MOCK_RUN_SAI158_OFFLINE" ;;
+        *"--test sai158_codemode"*) cat "$MOCK_RUN_SAI158_CODEMODE" ;;
+        *"--test sai064_surfaces"*) cat "$MOCK_RUN_SAI064" ;;
+        *"--test sai144_discovery"*) cat "$MOCK_RUN_SAI144" ;;
+        *"--test sai169_evade_fall"*) cat "$MOCK_RUN_SAI169" ;;
+        *"--test sai179_vector"*) cat "$MOCK_RUN_SAI179" ;;
         *"--test mcp_stdio"*) cat "$MOCK_RUN_STDIO"; return "$MOCK_STDIO_RC" ;;
         *) cat "$MOCK_RUN" ;;
     esac
@@ -201,31 +243,91 @@ expect_rc "1.7 valid selection with unrelated summary-less target passes" "$(g1_
 expect_contains "1.7 aggregate evidence from lib" "$out" \
     "EXECUTED-RESULT gate=g1 passed=1 failed=0 executed=1 targets=1 evidence=present"
 
-# SAI-195: the mock list must name every stdio client gates.sh lane_mcp
-# selects explicitly — all four real tests in tests/mcp_stdio.rs.
-# Listing only two made assert_selected fail the other two filters, so
-# the passing case (1.10) could never pass and a renamed/removed test
-# would hide behind a green fixture.
-printf '%s\n' 'mcp::tests::sample: test' \
-    'cliente_real_negocia_diagnostica_y_cancela: test' \
-    'cliente_real_lee_el_rango_de_reloj_sin_dibujar: test' \
-    'cliente_real_usa_el_endpoint_opt_in_de_trabajos: test' \
-    'cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar: test' \
-    >"$workdir/target/mock-list.txt"
+# SAI-195 + SAI-204: the mock list must name every case gates.sh
+# lane_mcp selects explicitly — the four real tests in
+# tests/mcp_stdio.rs (one grouped run since SAI-204) plus the
+# sai174/sai180/sai157/sai158/sai064/sai144 inventories. Listing
+# only two stdio clients made assert_selected fail the other two
+# filters, so the passing case (1.10) could never pass and a
+# renamed/removed test would hide behind a green fixture.
+write_mock_run() { # file target passed
+    printf '     Running tests/%s.rs (target/debug/deps/%s-123)\ntest result: ok. %s passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n' \
+        "$2" "$2" "$3" >"$1"
+}
+write_green_mcp_runs() {
+    write_mock_run "$workdir/target/mock-run-sai174.txt" sai174_oracle 4
+    write_mock_run "$workdir/target/mock-run-sai180.txt" sai180_overlay_journey 6
+    write_mock_run "$workdir/target/mock-run-sai180-live.txt" sai180_overlay_journey 1
+    write_mock_run "$workdir/target/mock-run-sai157.txt" sai157_opensandbox 2
+    write_mock_run "$workdir/target/mock-run-sai157-live.txt" sai157_opensandbox 4
+    write_mock_run "$workdir/target/mock-run-sai158-offline.txt" sai158_offline 10
+    write_mock_run "$workdir/target/mock-run-sai158-codemode.txt" sai158_codemode 7
+    write_mock_run "$workdir/target/mock-run-sai064.txt" sai064_surfaces 1
+    write_mock_run "$workdir/target/mock-run-sai144.txt" sai144_discovery 1
+    write_mock_run "$workdir/target/mock-run-sai169.txt" sai169_evade_fall 9
+    write_mock_run "$workdir/target/mock-run-sai179.txt" sai179_vector 6
+}
+write_mcp_mock_list() {
+    cat >"$workdir/target/mock-list.txt" <<'EOF'
+mcp::tests::sample: test
+cliente_real_negocia_diagnostica_y_cancela: test
+cliente_real_lee_el_rango_de_reloj_sin_dibujar: test
+cliente_real_usa_el_endpoint_opt_in_de_trabajos: test
+cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar: test
+sai174_clock_brief_over_stdio_full_discovery_then_read: test
+sai174_orbe_brief_recipe_outcome_and_counters: test
+sai174_ac6_offline_six_plus_two_parity_bake_and_face_hands: test
+sai174_driver_attempt_id_and_tool_error_separation: test
+sai180_ac1_fixed_wire_plan_matches_typed_sdk: test
+sai180_ac2_core_strategy_reserve_gates_and_expiry: test
+sai200_overlay_order_independence_and_reserve_gate: test
+sai180_ac3_job_grant_replay_and_expiry_stops: test
+sai180_ac4_trusted_choice_recomposites_one_sample: test
+sai180_ac1_mcp_stdio_board_matches_typed_board: test
+sai180_ac2_live_guest_strategy_real_sandbox: test
+sai157_offline_admission_and_not_run: test
+sai157_mutated_digest_never_runs: test
+sai157_real_pinned_run_and_cleanup: test
+sai157_network_denial_and_cancel: test
+sai157_expiry_cleanup_confirmed: test
+sai157_storage_quota_outcome_is_clean: test
+discover_projects_only_the_granted_subset: test
+first_success_batch_blocks_the_reserve_batch: test
+complete_no_match_allows_one_reserve_batch_then_quota_ends: test
+partial_first_batch_never_unlocks_reserve: test
+incomplete_coverage_never_unlocks_reserve: test
+replay_stale_and_wrong_generation_are_rejected: test
+missing_grant_unknown_function_and_persist_attempts: test
+fabricated_handles_and_verdict_claims_are_rejected: test
+cancellation_and_deadline_charge_nothing: test
+projection_comes_from_the_same_grant_object: test
+sai158_ac7_miss_path_two_batches_shared_allowance: test
+sai158_ac8_first_success_six_visits_no_second_batch: test
+sai158_ac8_incomplete_never_second_batch: test
+sai158_ac3_nonterminating_ends_cleanup_before_reuse: test
+sai158_ac3_negative_gauntlet_in_guest: test
+sai158_ac8_transport_failure_never_second_batch: test
+sai158_ac8_cancellation_interrupts_guest: test
+mcp_cinematic_tools_agree_with_cli_and_mutate_nothing: test
+stdio_topic_describe_signatures_and_revision_rules: test
+EOF
+}
 cat >"$workdir/target/mock-run.txt" <<'EOF'
      Running unittests src/lib.rs (target/debug/deps/saiakera-123)
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 EOF
+write_mcp_mock_list
+write_green_mcp_runs
 cat >"$workdir/target/mock-run-stdio.txt" <<'EOF'
      Running tests/mcp_stdio.rs (target/debug/deps/mcp_stdio-123)
-test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
 EOF
 MOCK_LANE=lane_mcp out=$(run_g1)
 expect_rc "1.8 passing lib cannot mask ignored mcp_stdio" "$(g1_rc "$out")" 1
 expect_contains "1.8 lib executed" "$out" \
     "TARGET-EXECUTED-RESULT gate=lane-mcp target=lib passed=1 failed=0 ignored=0 executed=1 evidence=present result=PASS"
 expect_contains "1.8 mcp_stdio zero-execution named" "$out" \
-    "TARGET-EXECUTED-RESULT gate=lane-mcp target=mcp_stdio passed=0 failed=0 ignored=4 executed=0 evidence=present result=FAIL"
+    "TARGET-EXECUTED-RESULT gate=lane-mcp target=mcp_stdio passed=0 failed=0 ignored=4 executed=0 evidence=present result=FAIL required=4"
 expect_contains "1.8 gate result FAIL" "$out" "GATE-RESULT gate=lane-mcp"
 
 cat >"$workdir/target/mock-run-stdio.txt" <<'EOF'
@@ -235,36 +337,47 @@ EOF
 MOCK_LANE=lane_mcp out=$(run_g1)
 expect_rc "1.9 absent mcp_stdio evidence fails" "$(g1_rc "$out")" 1
 expect_contains "1.9 mcp_stdio evidence absent distinguished" "$out" \
-    "target=mcp_stdio passed=0 failed=0 ignored=0 executed=0 evidence=absent result=FAIL"
+    "target=mcp_stdio passed=0 failed=0 ignored=0 executed=0 evidence=absent result=FAIL required=4"
 expect_contains "1.9 lib still reported" "$out" "target=lib passed=1"
 
 cat >"$workdir/target/mock-run-stdio.txt" <<'EOF'
      Running tests/mcp_stdio.rs (target/debug/deps/mcp_stdio-123)
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 EOF
 MOCK_LANE=lane_mcp out=$(run_g1)
-expect_rc "1.10 both mcp targets executed passes" "$(g1_rc "$out")" 0
+expect_rc "1.10 all mcp targets executed passes" "$(g1_rc "$out")" 0
 expect_contains "1.10 mcp_stdio executed" "$out" \
-    "target=mcp_stdio passed=4 failed=0 ignored=0 executed=4 evidence=present result=PASS"
+    "target=mcp_stdio passed=4 failed=0 ignored=0 executed=4 evidence=present result=PASS required=4"
 expect_contains "1.10 fourth stdio selector counted" "$out" \
     "SELECTED gate=lane-mcp filter=cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar count=1"
+expect_contains "1.10 sai174 oracle executed" "$out" \
+    "target=sai174_oracle passed=4 failed=0 ignored=0 executed=4 evidence=present result=PASS required=4"
+expect_contains "1.10 sai180 journey executed offline+live" "$out" \
+    "target=sai180_overlay_journey passed=7 failed=0 ignored=0 executed=7 evidence=present result=PASS required=7"
+expect_contains "1.10 sai180 live labelled" "$out" \
+    "EVIDENCE-KIND gate=lane-mcp target=sai180_overlay_journey kind=live"
+expect_contains "1.10 sai157 executed" "$out" \
+    "target=sai157_opensandbox passed=6 failed=0 ignored=0 executed=6 evidence=present result=PASS required=6"
+expect_contains "1.10 sai158 offline executed" "$out" \
+    "target=sai158_offline passed=10 failed=0 ignored=0 executed=10 evidence=present result=PASS required=10"
 
-# SAI-195: every blocking shape for the four named stdio contracts.
-# Missing one required name fails even when the executed targets are
-# green; an empty list fails every selector; a real failing test
-# (cargo exits nonzero, summary carries failed>0) blocks the gate
-# while the per-test failure stays retained in the target line.
-printf '%s\n' 'mcp::tests::sample: test' \
-    'cliente_real_negocia_diagnostica_y_cancela: test' \
-    'cliente_real_lee_el_rango_de_reloj_sin_dibujar: test' \
-    'cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar: test' \
-    >"$workdir/target/mock-list.txt"
+# SAI-195 + SAI-204: every blocking shape for the named contracts.
+# Missing one required name fails the grouped selection before any
+# run (evidence absent, never a partial target PASS); an empty list
+# fails every selector; a real failing test (cargo exits nonzero,
+# summary carries failed>0) blocks the gate while the failure stays
+# retained in the target line; a partial execution (3 of 4 named
+# stdio cases with a green exit) fails the required minimum.
+write_mcp_mock_list
+grep -v 'cliente_real_usa_el_endpoint_opt_in_de_trabajos' \
+    "$workdir/target/mock-list.txt" >"$workdir/target/mock-list.tmp" \
+    && mv "$workdir/target/mock-list.tmp" "$workdir/target/mock-list.txt"
 MOCK_LANE=lane_mcp out=$(run_g1)
 expect_rc "1.10b missing required stdio name fails" "$(g1_rc "$out")" 1
 expect_contains "1.10b missing selector named" "$out" \
     "SELECTED gate=lane-mcp filter=cliente_real_usa_el_endpoint_opt_in_de_trabajos count=0"
-expect_contains "1.10b green targets cannot mask missing name" "$out" \
-    "target=mcp_stdio passed=3 failed=0 ignored=0 executed=3 evidence=present result=PASS"
+expect_contains "1.10b grouped run skipped, evidence absent" "$out" \
+    "target=mcp_stdio passed=0 failed=0 ignored=0 executed=0 evidence=absent result=FAIL required=4"
 
 : >"$workdir/target/mock-list.txt"
 MOCK_LANE=lane_mcp out=$(run_g1)
@@ -272,25 +385,53 @@ expect_rc "1.10c empty selection list fails" "$(g1_rc "$out")" 1
 expect_contains "1.10c empty list names missing selector" "$out" \
     "SELECTED gate=lane-mcp filter=cliente_real_negocia_diagnostica_y_cancela count=0"
 expect_contains "1.10c mcp_stdio evidence absent" "$out" \
-    "target=mcp_stdio passed=0 failed=0 ignored=0 executed=0 evidence=absent result=FAIL"
+    "target=mcp_stdio passed=0 failed=0 ignored=0 executed=0 evidence=absent result=FAIL required=4"
 
-printf '%s\n' 'mcp::tests::sample: test' \
-    'cliente_real_negocia_diagnostica_y_cancela: test' \
-    'cliente_real_lee_el_rango_de_reloj_sin_dibujar: test' \
-    'cliente_real_usa_el_endpoint_opt_in_de_trabajos: test' \
-    'cliente_real_corre_receta_revisada_e_inspecciona_sin_redibujar: test' \
-    >"$workdir/target/mock-list.txt"
+write_mcp_mock_list
 cat >"$workdir/target/mock-run-stdio.txt" <<'EOF'
      Running tests/mcp_stdio.rs (target/debug/deps/mcp_stdio-123)
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 EOF
 MOCK_STDIO_RC=101 MOCK_LANE=lane_mcp out=$(run_g1)
 expect_rc "1.10d real failing stdio test blocks" "$(g1_rc "$out")" 1
 expect_contains "1.10d failing step retained" "$out" "result=FAIL cmd=cargo"
 expect_contains "1.10d per-test failures retained" "$out" \
-    "target=mcp_stdio passed=0 failed=4 ignored=0 executed=4 evidence=present result=PASS"
+    "target=mcp_stdio passed=3 failed=1 ignored=0 executed=4 evidence=present result=PASS required=4"
 expect_contains "1.10d gate result FAIL" "$out" "GATE-RESULT gate=lane-mcp"
 MOCK_STDIO_RC=0
+
+cat >"$workdir/target/mock-run-stdio.txt" <<'EOF'
+     Running tests/mcp_stdio.rs (target/debug/deps/mcp_stdio-123)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+EOF
+write_mcp_mock_list
+grep -v 'sai174_ac6_offline_six_plus_two_parity_bake_and_face_hands' \
+    "$workdir/target/mock-list.txt" >"$workdir/target/mock-list.tmp" \
+    && mv "$workdir/target/mock-list.tmp" "$workdir/target/mock-list.txt"
+MOCK_LANE=lane_mcp out=$(run_g1)
+expect_rc "1.10e missing sai174 name fails" "$(g1_rc "$out")" 1
+expect_contains "1.10e missing sai174 selector named" "$out" \
+    "SELECTED gate=lane-mcp filter=sai174_ac6_offline_six_plus_two_parity_bake_and_face_hands count=0"
+expect_contains "1.10e sai174 evidence absent" "$out" \
+    "target=sai174_oracle passed=0 failed=0 ignored=0 executed=0 evidence=absent result=FAIL required=4"
+
+write_mcp_mock_list
+cat >"$workdir/target/mock-run-stdio.txt" <<'EOF'
+     Running tests/mcp_stdio.rs (target/debug/deps/mcp_stdio-123)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+EOF
+MOCK_LANE=lane_mcp out=$(run_g1)
+expect_rc "1.10f partial stdio execution fails minimum" "$(g1_rc "$out")" 1
+expect_contains "1.10f executed below required minimum" "$out" \
+    "below required minimum 4"
+expect_contains "1.10f stdio line names shortfall" "$out" \
+    "target=mcp_stdio passed=3 failed=0 ignored=0 executed=3 evidence=present result=FAIL required=4"
+cat >"$workdir/target/mock-run-stdio.txt" <<'EOF'
+     Running tests/mcp_stdio.rs (target/debug/deps/mcp_stdio-123)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+EOF
+write_green_mcp_runs
+write_mcp_mock_list
 
 printf '%s\n' 'motion::physics::tests::sim::parry_backend_agrees_on_resting_contact: test' \
     >"$workdir/target/mock-list.txt"
@@ -312,6 +453,74 @@ expect_rc "1.12 ignored-only direct fails" "$(g1_rc "$out")" 1
 expect_contains "1.12 direct zero execution named" "$out" \
     "TARGET-EXECUTED-RESULT gate=lane-direct target=lib"
 expect_not_contains "1.12 ignored direct stores no PASS" "$out" "REUSE-STORED"
+
+echo "== SAI-204 part 1c: rapier/vector lanes select their integration inventories"
+cat >"$workdir/target/mock-list.txt" <<'EOF'
+motion::physics::tests::reproducibility_bit_identical: test
+motion::bake::tests::physics_bake_replay_matches_direct_simulation: test
+motion::transition::tests::step: test
+sai169_ac1_brief_descriptor_and_standard_clip: test
+sai169_ac3_ac4_simulated_transfer_once: test
+sai169_ac2_ac8_five_constraints_and_beats: test
+sai169_ac7_clock_pairs_hold_impact_projectile: test
+sai169_ac3_camera_only_zero_steps_impact_invalidates: test
+sai169_ac5_native_replay_two_angles_and_refusals: test
+sai169_ac6_composition_registration_and_film_root: test
+sai169_ac8_independent_controls: test
+sai169_ac9_anchors_three_cameras_planar_absent: test
+EOF
+cat >"$workdir/target/mock-run.txt" <<'EOF'
+     Running unittests src/lib.rs (target/debug/deps/saiakera-123)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+EOF
+write_mock_run "$workdir/target/mock-run-sai169.txt" sai169_evade_fall 9
+MOCK_LANE=lane_rapier out=$(run_g1)
+expect_rc "1.13 rapier lane executes sai169 simulated cases" "$(g1_rc "$out")" 0
+expect_contains "1.13 sai169 simulated inventory executed" "$out" \
+    "target=sai169_evade_fall passed=9 failed=0 ignored=0 executed=9 evidence=present result=PASS required=9"
+expect_contains "1.13 sai169 evidence kind labelled" "$out" \
+    "EVIDENCE-KIND gate=lane-rapier target=sai169_evade_fall kind=rapier-simulation"
+
+grep -v 'sai169_ac3_ac4_simulated_transfer_once' \
+    "$workdir/target/mock-list.txt" >"$workdir/target/mock-list.tmp" \
+    && mv "$workdir/target/mock-list.tmp" "$workdir/target/mock-list.txt"
+MOCK_LANE=lane_rapier out=$(run_g1)
+expect_rc "1.13b missing sai169 rapier case fails" "$(g1_rc "$out")" 1
+expect_contains "1.13b missing selector named" "$out" \
+    "SELECTED gate=lane-rapier filter=sai169_ac3_ac4_simulated_transfer_once count=0"
+expect_contains "1.13b sai169 evidence absent" "$out" \
+    "target=sai169_evade_fall passed=0 failed=0 ignored=0 executed=0 evidence=absent result=FAIL required=9"
+
+cat >"$workdir/target/mock-list.txt" <<'EOF'
+vector::tests::vector_probe_declares_cpu_device: test
+sai179_plan_composes_transforms_bounds_baselines_clock_and_cost: test
+sai179_first_check_samples_f0_f23_f47_in_both_directions: test
+sai179_render_48_frames_anchor_clipping_order_glyphs_and_alpha: test
+sai179_rejections_name_the_field_preserve_previous_and_allocate_nothing: test
+sai179_caption_window_reuse_missing_device_and_portable_plan: test
+sai179_dependency_receipt_and_shared_descriptor: test
+EOF
+cat >"$workdir/target/mock-run.txt" <<'EOF'
+     Running unittests src/lib.rs (target/debug/deps/saiakera-123)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+EOF
+write_mock_run "$workdir/target/mock-run-sai179.txt" sai179_vector 6
+MOCK_LANE=lane_vector out=$(run_g1)
+expect_rc "1.14 vector lane executes sai179 integration cases" "$(g1_rc "$out")" 0
+expect_contains "1.14 sai179 inventory executed" "$out" \
+    "target=sai179_vector passed=6 failed=0 ignored=0 executed=6 evidence=present result=PASS required=6"
+expect_contains "1.14 sai179 evidence kind labelled" "$out" \
+    "EVIDENCE-KIND gate=lane-vector target=sai179_vector kind=offline"
+
+grep -v 'sai179_caption_window_reuse_missing_device_and_portable_plan' \
+    "$workdir/target/mock-list.txt" >"$workdir/target/mock-list.tmp" \
+    && mv "$workdir/target/mock-list.tmp" "$workdir/target/mock-list.txt"
+MOCK_LANE=lane_vector out=$(run_g1)
+expect_rc "1.14b missing sai179 case fails" "$(g1_rc "$out")" 1
+expect_contains "1.14b missing selector named" "$out" \
+    "SELECTED gate=lane-vector filter=sai179_caption_window_reuse_missing_device_and_portable_plan count=0"
+expect_contains "1.14b sai179 evidence absent" "$out" \
+    "target=sai179_vector passed=0 failed=0 ignored=0 executed=0 evidence=absent result=FAIL required=6"
 MOCK_LANE=g1
 
 # ---- part 2: impact composition ---------------------------------------
@@ -489,7 +698,7 @@ expect_contains "3.2 render+physics nothing collapsed" "$line" "collapsed=none"
 line=$(plan_of Cargo.toml)
 expect_contains "3.3 uncertain class" "$line" "class=unknown"
 expect_contains "3.3 uncertain executed keeps g2" "$line" \
-    "executed=g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk"
+    "executed=g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk,vector"
 expect_contains "3.3 uncertain nothing collapsed" "$line" "collapsed=none"
 
 line=$(plan_of scripts/gates-routing-regression.sh src/lab.rs)
@@ -499,9 +708,9 @@ expect_contains "3.4 default collapsed into g0" "$line" \
 expect_contains "3.4 direct collapsed into g2" "$line" \
     "PLAN-COLLAPSE lane=direct replaced_by=g2"
 expect_contains "3.4 executed after collapse" "$line" \
-    "executed=g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk"
+    "executed=g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk,vector"
 expect_contains "3.4 reused vs executed counts" "$line" \
-    "executed_count=10 reused_count=2"
+    "executed_count=11 reused_count=2"
 
 expect_rc "3.5 plan-has mcp in manual+mcp" \
     "$(plan_has_rc mcp docs/MANUAL.es.md src/mcp.rs)" 0
@@ -623,7 +832,7 @@ expect_rc "4.10 plan-has sdk in schema change" \
 
 line=$(plan_of pipelines/certification.pipeline.kts)
 expect_contains "4.11 certification includes sdk" "$line" \
-    "executed=g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk"
+    "executed=g0,g2,parry,rapier,combined-backend,mcp,media,gpu-capability,gpu-render-parity,sdk,vector"
 expect_not_contains "4.11 sdk never collapsed" "$line" "PLAN-COLLAPSE lane=sdk"
 
 # impact-check accepts the new declared classes and cross-checks them.
@@ -665,6 +874,95 @@ expect_not_contains "4.13 routed docs-only runs no step" "$routed_docs_out" \
     "STEP-RESULT"
 expect_not_contains "4.13 routed docs-only runs no gate" "$routed_docs_out" \
     "GATE-RESULT"
+
+echo "== SAI-204 part 5: fourteen sampled paths route narrowly; unknown stays full (shadow mode)"
+# Shadow comparison: every sampled path's executed plan must be a
+# strict subset of the unknown full set (never reached by default),
+# and plan-has must name the guaranteeing lane. Cargo.toml is the
+# deliberate exception (manifest change, conservative full) and
+# src/frobnicate.rs the truly-unknown comparator.
+line=$(impact_of src/vector.rs)
+expect_contains "5.1 vector planner class" "$line" "class=vector-contract"
+expect_contains "5.1 vector planner lanes" "$line" "lanes=vector"
+expect_not_contains "5.1 vector planner not full" "$line" "lanes=g0,"
+
+line=$(impact_of src/vector/render.rs)
+expect_contains "5.2 vector render class" "$line" "class=vector-contract"
+expect_contains "5.2 vector render lanes" "$line" "lanes=vector"
+
+line=$(impact_of tests/sai179_vector.rs)
+expect_contains "5.3 sai179 suite class" "$line" "class=vector-contract"
+expect_contains "5.3 sai179 suite lanes" "$line" "lanes=vector"
+
+line=$(impact_of src/sandbox.rs)
+expect_contains "5.4 sandbox class" "$line" "class=sandbox-contract"
+expect_contains "5.4 sandbox lanes" "$line" "lanes=mcp"
+expect_not_contains "5.4 sandbox not full" "$line" "lanes=g0,"
+
+line=$(impact_of tests/sai180_overlay_journey.rs)
+expect_contains "5.5 sai180 journey class" "$line" "class=sandbox-contract"
+expect_contains "5.5 sai180 journey lanes" "$line" "lanes=mcp"
+
+line=$(impact_of tests/sai174_oracle.rs)
+expect_contains "5.6 sai174 suite class" "$line" "class=mcp-contract"
+expect_contains "5.6 sai174 suite lanes" "$line" "lanes=mcp,sdk"
+
+line=$(impact_of src/codemode.rs)
+expect_contains "5.7 codemode class" "$line" "class=sandbox-contract"
+expect_contains "5.7 codemode lanes" "$line" "lanes=mcp"
+
+line=$(impact_of tests/sai157_opensandbox.rs)
+expect_contains "5.8 sai157 suite class" "$line" "class=sandbox-contract"
+expect_contains "5.8 sai157 suite lanes" "$line" "lanes=mcp"
+
+line=$(impact_of tests/sai169_evade_fall.rs)
+expect_contains "5.9 sai169 suite class" "$line" "class=motion-contract"
+expect_contains "5.9 sai169 suite routes rapier" "$line" "rapier,"
+expect_not_contains "5.9 sai169 suite not full" "$line" "lanes=g0,"
+
+line=$(impact_of src/motion/evade_fall/mod.rs)
+expect_contains "5.10 evade_fall module class" "$line" "class=motion-contract"
+expect_contains "5.10 evade_fall module routes rapier" "$line" "rapier,"
+
+line=$(impact_of src/motion/physics/rapier_backend.rs)
+expect_contains "5.11 rapier backend stays physics-engine" "$line" "class=physics-engine"
+expect_contains "5.11 rapier backend lanes" "$line" "lanes=default,parry,rapier,combined-backend"
+
+line=$(impact_of tests/mcp_stdio.rs)
+expect_contains "5.12 mcp stdio class" "$line" "class=mcp-contract"
+expect_contains "5.12 mcp stdio lanes" "$line" "lanes=mcp,sdk"
+
+line=$(impact_of src/mcp.rs)
+expect_contains "5.13 mcp source class" "$line" "class=mcp-contract"
+expect_contains "5.13 mcp source lanes" "$line" "lanes=mcp,sdk"
+
+line=$(impact_of Cargo.toml)
+expect_contains "5.14 manifest stays conservative unknown" "$line" "class=unknown"
+expect_contains "5.14 manifest full lanes incl vector" "$line" "lanes=g0,g2,"
+expect_contains "5.14 manifest full set ends vector" "$line" "sdk,vector"
+
+line=$(impact_of src/frobnicate.rs)
+expect_contains "5.15 truly unknown path stays full" "$line" "class=unknown"
+expect_contains "5.15 truly unknown full lanes" "$line" "lanes=g0,g2,"
+
+expect_rc "5.16 plan-has vector in vector change" \
+    "$(plan_has_rc vector src/vector.rs)" 0
+expect_rc "5.16 plan-has vector absent in mcp change" \
+    "$(plan_has_rc vector src/mcp.rs)" 1
+expect_rc "5.16 plan-has mcp in sandbox change" \
+    "$(plan_has_rc mcp src/sandbox.rs)" 0
+expect_rc "5.16 plan-has mcp in sai174 change" \
+    "$(plan_has_rc mcp tests/sai174_oracle.rs)" 0
+expect_rc "5.16 plan-has rapier in sai169 change" \
+    "$(plan_has_rc rapier tests/sai169_evade_fall.rs)" 0
+expect_rc "5.16 plan-has vector kept in unknown full" \
+    "$(plan_has_rc vector src/frobnicate.rs)" 0
+expect_rc "5.17 impact-check sandbox-contract matches" \
+    "$(impact_check_rc sandbox-contract src/sandbox.rs)" 0
+expect_rc "5.17 impact-check vector-contract matches" \
+    "$(impact_check_rc vector-contract src/vector.rs)" 0
+expect_rc "5.17 impact-check sandbox mismatch refused" \
+    "$(impact_check_rc vector-contract src/sandbox.rs)" 1
 
 if [ "$failures" -ne 0 ]; then
     echo "GATES-ROUTING-REGRESSION result=FAIL failures=$failures" >&2

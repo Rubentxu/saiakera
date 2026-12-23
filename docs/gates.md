@@ -1,4 +1,4 @@
-# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099; separate GPU guarantees in SAI-105; evidence reuse and impact routing in SAI-106; impact map corrected in SAI-111; empty-selection guards and direct/union routing in SAI-118; one executed plan and fast gate regressions in SAI-141; SDK/native-schema/recipe routing in SAI-175)
+# Quality and cost gates (SAI-038; measured and tuned in SAI-050; feature-aware lanes in SAI-099; separate GPU guarantees in SAI-105; evidence reuse and impact routing in SAI-106; impact map corrected in SAI-111; empty-selection guards and direct/union routing in SAI-118; one executed plan and fast gate regressions in SAI-141; SDK/native-schema/recipe routing in SAI-175; feature-bound inventory routing in SAI-204)
 
 Reproducible mechanism: [`scripts/gates.sh`](../scripts/gates.sh).
 Each gate prints `STEP-RESULT`/`GATE-RESULT` lines with `cold`,
@@ -73,9 +73,10 @@ name and contract.
 |---|---|---|---|
 | `lane default` | Locked default build only | The `g0` pure subset (below) without fmt/clippy | Pure debug subset |
 | `lane parry` | Locked `parry-backend` deps resolvable offline (`parry3d` in tree) | `--features parry-backend`, `motion::contact::` + marker `parry_backend_agrees_with_analytic` | Parry feature tests |
-| `lane rapier` | Locked `rapier-backend` deps resolvable offline (`rapier3d` in tree) | `--features rapier-backend`, `motion::physics::` + `motion::bake::` + `motion::transition::` + markers `reproducibility_bit_identical`, `physics_bake_replay_matches_direct_simulation` | Rapier feature tests |
+| `lane rapier` | Locked `rapier-backend` deps resolvable offline (`rapier3d` in tree) | `--features rapier-backend`, `motion::physics::` + `motion::bake::` + `motion::transition::` + markers `reproducibility_bit_identical`, `physics_bake_replay_matches_direct_simulation`; since SAI-204 also `tests/sai169_evade_fall.rs` simulated-mode cases by full name (executed ≥ 9; the integration case always executes, the `--lib` part may reuse) | Rapier feature tests + sai169 simulated transfer |
 | `lane combined-backend` (SAI-118) | Locked `parry-backend` **and** `rapier-backend` deps resolvable offline (both probed) | `--features parry-backend,rapier-backend`, marker `parry_backend_agrees_on_resting_contact` (selection-guarded) | Resting-contact cross-backend contract; the portable default build is untouched |
-| `lane mcp` (SAI-118) | Locked `mcp` tree resolvable offline | `--features mcp`: `mcp::` unit tests + `tests/mcp_stdio.rs` clients `cliente_real_negocia_diagnostica_y_cancela` and `cliente_real_lee_el_rango_de_reloj_sin_dibujar` (SAI-143) (each selection-guarded; always executes, never reuses) | MCP stdio surface |
+| `lane mcp` (SAI-118) | Locked `mcp` tree resolvable offline | `--features mcp`: `mcp::` unit tests + `tests/mcp_stdio.rs` clients in ONE grouped run (SAI-204: one selection list, four independently required names, executed ≥ 4); since SAI-204 also `tests/sai174_oracle.rs` (`mcp,opensandbox`, ≥ 4, release profile — AC6 exceeds its 600 s allowance in debug), `tests/sai180_overlay_journey.rs` offline cases incl. its MCP stdio case plus the live guest case labelled `kind=live` (≥ 7 total), `tests/sai157_opensandbox.rs` offline + live-labelled (≥ 6), `tests/sai158_offline.rs` (≥ 10), `tests/sai158_codemode.rs` live-labelled (≥ 7), and the single `mcp` cases in `tests/sai064_surfaces.rs` / `tests/sai144_discovery.rs` (≥ 1 each). Live cases exercise the real service only with their endpoint env set; without it they assert the `NOT_RUN` diagnosis (offline check, never live evidence). Each target is selection-guarded by full name and execution-validated with its required minimum; always executes, never reuses | MCP stdio surface + feature-bound journeys |
+| `lane vector` (SAI-099; inventory completed SAI-204) | Locked `vector-render` deps resolvable offline (`vello_cpu`, `kurbo`, `peniko`, `skrifa` in tree) | `--features vector-render`: `vector::` unit tests + marker `vector_probe_declares_cpu_device`, plus `tests/sai179_vector.rs` integration cases by full name (executed ≥ 6; the integration case always executes, the `--lib` part may reuse). In the certification/unknown full sets since SAI-204; no PipelineK stage exists yet, so routed script runs select it via `plan`/`plan-has` | Headless vector rasterizer (unit + integration) |
 | `lane sdk` (SAI-147, routed by SAI-175) | `node` + `npm` + resolvable `tsc` + cargo release build (offline; zero npm deps) | Release build + `tsc -p tsconfig.json` + `tsconfig.check.json` (positive/negative brand fixtures) + `check-contracts.mjs --self-test` (regenerated-types byte-compare, schema fingerprint, limits/describe vocabulary, with its intentional-rename self-test) + `node --test` suite incl. clean consumer (15 tests; SAI-175 empty-suite guard prints `SDK-EXECUTED-RESULT` and fails a zero-named-test run); always executes, never reuses, never collapses into `g2` | Typed SDK consumer contracts: generated types vs live schemas |
 | `lane direct` (SAI-118) | Locked default deps resolvable offline | Release `--lib`: `lab::tests::` + `modules::tests::` + `diagnose::tests::` + `academy::tests::` (selection-guarded; exact-key reuse like `lane media`) | Direct lab/modules/camera/manual contracts |
 | `lane media` (SAI-105) | `ffmpeg` + `ffprobe` on PATH | Shared `g3` body: release build + film/guide/sound with ffprobe/WAV artifact checks | `media` — encode + AV artifacts; no GPU claim |
@@ -612,14 +613,16 @@ empty diff or scan failure stays `unknown` with the full lane set.
 | `docs-only` | `*.md`, `LICENSE*`, `docs/**` — except `docs/examples/**`, which the binary embeds (`src/academy.rs`) and is therefore `unknown` | none |
 | `camera-only` | `examples/camera.json`, `docs/examples/action-cinema/procedural/catalog-folder/cameras/*.json` (camera declarations only; the SAI-089 bake discipline — a camera never enters a bake input digest — is the product analogue) | `lane default`, `lane direct` (diagnose over `camera.json`), `lane media` |
 | `physics-engine` (SAI-111: narrowed) | solver backends behind contracts defined elsewhere, plus their tests: `src/motion/physics/rapier_backend.rs`, `src/motion/physics/tests.rs`, `src/motion/contact/parry_backend.rs`, `src/motion/contact/tests.rs` (SAI-106 routed all of `src/motion/**` here; new files under `physics/`/`contact/` are `unknown`) | `lane default`, `lane parry`, `lane rapier`, `lane combined-backend` (SAI-118) |
-| `motion-contract` (SAI-111: new) | public pose/track contracts: `src/motion/rig/**`, `src/motion/ik/**`, `src/motion/clip/**`, `src/motion/bake/**` (MotionTrack format/seal/digests), `src/motion/transition/**`, `src/motion/physics/mod.rs`, `src/motion/contact/mod.rs`, `src/motion/mod.rs` | `lane default`, `lane parry`, `lane rapier`, `lane combined-backend` (SAI-118), `lane gpu-render-parity` |
+| `motion-contract` (SAI-111: new) | public pose/track contracts: `src/motion/rig/**`, `src/motion/ik/**`, `src/motion/clip/**`, `src/motion/bake/**` (MotionTrack format/seal/digests), `src/motion/transition/**`, `src/motion/evade_fall/**` (SAI-204), `src/motion/physics/mod.rs`, `src/motion/contact/mod.rs`, `src/motion/mod.rs`, `tests/sai169_evade_fall.rs` (SAI-204) | `lane default`, `lane parry`, `lane rapier` (incl. the sai169 simulated-mode step, SAI-204), `lane combined-backend` (SAI-118), `lane gpu-render-parity` |
 | `render-resolution` (SAI-111: new) | renderer-adjacent resolution and the spike contract surface: `src/lab.rs`, `src/render.rs`, `src/modules.rs`, `src/modules/**`, `spike/src/**`, `spike/Cargo.toml` — never `none` | `lane default`, `lane direct` (SAI-118: lab/modules direct tests), `lane media`, `lane gpu-render-parity` |
-| `certification` (SAI-111: new) | what defines certification: `pipelines/certification.pipeline.kts`, `scripts/gates.sh`, `scripts/gates-reuse-regression.sh`, `scripts/gates-routing-regression.sh`, `scripts/gates-parity-regression.sh` (SAI-119), `scripts/verify-cinematic-academy.sh`, `scripts/release-pipeline.sh` (the shared runner also dispatches certification) | `g0`, `g2`, `lane parry`, `lane rapier`, `lane combined-backend`, `lane mcp` (SAI-118), `lane media`, `lane gpu-capability`, `lane gpu-render-parity` (full set, as `unknown`; `lane direct`'s tests already run inside `g2` here) |
+| `certification` (SAI-111: new) | what defines certification: `pipelines/certification.pipeline.kts`, `scripts/gates.sh`, `scripts/gates-reuse-regression.sh`, `scripts/gates-routing-regression.sh`, `scripts/gates-parity-regression.sh` (SAI-119), `scripts/verify-cinematic-academy.sh`, `scripts/release-pipeline.sh` (the shared runner also dispatches certification) | `g0`, `g2`, `lane parry`, `lane rapier`, `lane combined-backend`, `lane mcp` (SAI-118), `lane media`, `lane gpu-capability`, `lane gpu-render-parity`, `lane sdk` (SAI-175), `lane vector` (SAI-204) (full set, as `unknown`; `lane direct`'s tests already run inside `g2` here) |
 | `academy-manual` (SAI-118: new) | the embedded Academy manual only: `docs/MANUAL.es.md` (bytes embedded by `src/academy.rs`, so never inert `docs-only`) | `lane direct` (`academy::tests::`) |
-| `mcp-contract` (SAI-118: new) | `src/mcp.rs`, `src/mcp/**`, `tests/mcp_stdio.rs` | `lane mcp` |
+| `mcp-contract` (SAI-118: new) | `src/mcp.rs`, `src/mcp/**`, `tests/mcp_stdio.rs`, `tests/sai174_oracle.rs` (SAI-204) | `lane mcp`, `lane sdk` (SAI-175) |
+| `sandbox-contract` (SAI-204: new) | `src/sandbox.rs`, `src/codemode.rs`, `tests/sai180_overlay_journey.rs`, `tests/sai157_opensandbox.rs`, `tests/sai158_codemode.rs`, `tests/sai158_offline.rs` | `lane mcp` (now selects their named offline + live-labelled inventories; no schema published here, so no `lane sdk`) |
+| `vector-contract` (SAI-204: new) | `src/vector.rs`, `src/vector/**`, `tests/sai179_vector.rs`, `examples/orbita-vector.json` | `lane vector` |
 | `mixed` (SAI-118: new) | union of two or more known non-inert classes (inert companions excluded); an inert-only mix (`docs-only`+`packaging`) is also `mixed` with `lanes=none` | union of the member lane sets, each lane once, canonical order |
 | `packaging` (SAI-111: narrowed to publication) | `pipelines/release.pipeline.kts`, `scripts/package-release.sh`, `scripts/publish-release.sh`, `scripts/release-bytes-manifest.py` (packaging is verified by the release pipeline's package/manifest/verify stages, not by a gate lane) | none |
-| `unknown` | everything else, incl. `Cargo.toml`/`Cargo.lock`, `build.rs`, planner/scene/film sources, `standard/**`, embedded example trees, `spike/evidence/**`, `scripts/verify-clean-consumer.sh`, any unknown path in the set, empty diffs, any git/base failure | `g0`, `g2`, `lane parry`, `lane rapier`, `lane combined-backend`, `lane mcp` (SAI-118), `lane media`, `lane gpu-capability`, `lane gpu-render-parity` (full coverage; `lane default`'s subset is inside `g0`, `lane direct`'s tests inside `g2`) |
+| `unknown` | everything else, incl. `Cargo.toml`/`Cargo.lock`, `build.rs`, planner/scene/film sources, `standard/**`, embedded example trees, `spike/evidence/**`, `scripts/verify-clean-consumer.sh`, any unknown path in the set, empty diffs, any git/base failure | `g0`, `g2`, `lane parry`, `lane rapier`, `lane combined-backend`, `lane mcp` (SAI-118), `lane media`, `lane gpu-capability`, `lane gpu-render-parity`, `lane sdk` (SAI-175), `lane vector` (SAI-204) (full coverage; `lane default`'s subset is inside `g0`, `lane direct`'s tests inside `g2`) |
 
 In both PipelineK pipelines an always-run `impact` stage (after
 `preflight`) calls `scripts/gates.sh impact-check <declared>`,
@@ -1282,3 +1285,65 @@ to the target and `SAIAKERA_BIN` to the release binary): the
 precedent is not replaced.
 
 
+
+### Feature-bound routing (SAI-204, 2026-12-23)
+
+SAI-204 measured the selector over fourteen sampled paths: eleven
+reached the full `unknown` plan (ten of them without any reason
+beyond not being enumerated) and the three that routed narrowly
+still missed guarantees, because no lane enabled the features
+their integration cases need (`sai174_oracle` is
+`cfg(all(mcp, opensandbox))`, the sai180 MCP case needs `mcp`, and
+`sai169_ac3_ac4_simulated_transfer_once` needs `rapier-backend` —
+none ran anywhere before). The fix keeps the lane set closed and
+extends the lanes that own those features:
+
+- `lane mcp` now runs the `tests/mcp_stdio.rs` clients as ONE
+  grouped cargo run (one selection list, four independently
+  required names, executed ≥ 4), plus named inventories for
+  `sai174_oracle` (`mcp,opensandbox`, ≥ 4, in release: its AC6
+  bake parity exceeds its internal 600 s allowance in debug —
+  observed FAIL at 712 s — and its harness documents the release
+  invocation), `sai180_overlay_journey`
+  offline cases incl. its MCP stdio case and the live guest case
+  labelled `kind=live` (≥ 7), `sai157_opensandbox` offline +
+  live-labelled (≥ 6), `sai158_offline` (≥ 10), `sai158_codemode`
+  live-labelled (≥ 7), and the single `mcp` cases inside
+  `sai064_surfaces` / `sai144_discovery`. `run_mandatory_target`
+  prints an `EVIDENCE-KIND` line per target; live groups exercise
+  the real service only with their endpoint env set and otherwise
+  assert the `NOT_RUN` diagnosis — an offline check, never
+  reported as live evidence.
+- `lane rapier` adds the `sai169_evade_fall` simulated-mode
+  inventory (9 named cases, executed ≥ 9; the directed-fallback
+  case stays in the default builds inside `g2`).
+- `lane vector` adds the `sai179_vector` integration inventory
+  (6 named cases, executed ≥ 6) beside its `vector::` unit subset.
+- `assert_targets_executed` accepts `target=N` required minimums:
+  a filtered, renamed, ignored or partially executed named
+  inventory FAILs even when some cases ran (fail closed).
+- Routing: new `sandbox-contract` (`src/sandbox.rs`,
+  `src/codemode.rs`, sai180/sai157/sai158 suites → `lane mcp`) and
+  `vector-contract` (`src/vector.rs`, `src/vector/**`,
+  `tests/sai179_vector.rs`, `examples/orbita-vector.json` →
+  `lane vector`); `tests/sai174_oracle.rs` joins `mcp-contract`;
+  `src/motion/evade_fall/**` and `tests/sai169_evade_fall.rs` join
+  `motion-contract`. `lane vector` joins the certification/unknown
+  full sets (11 lanes), so truly unknown paths stay conservative.
+  Of the fourteen sampled paths only `Cargo.toml` still selects
+  the full set, deliberately (a manifest change can invalidate
+  any lane).
+
+Honest limits: the PipelineK pipelines have no `lane vector`
+stage yet, so PipelineK runs select vector only through the
+script's `plan`/`plan-has` (declared `vector-contract` is accepted
+by `impact-check`); `tests/sai064_surfaces.rs` and
+`tests/sai144_discovery.rs` stay `unknown` at file level because
+their non-`mcp` cases still belong to the full suite (their single
+`mcp` cases run whenever `lane mcp` runs); `src/glb.rs` /
+`src/lesson.rs` stay `unknown` → full set (no dedicated lane);
+the sai169 directed-fallback mode is exercised by the `g2`
+default builds, not by the routed rapier step. No time-based
+shortcut was added: narrow plans select fewer guarantees, never
+shorter timeouts, and the grouped stdio run removes three
+redundant cargo invocations without dropping any named case.
