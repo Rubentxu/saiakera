@@ -14,10 +14,10 @@
 //! `SAI157_EVIDENCE {json}` for the review record.
 
 use saiakera::sandbox::{
-    confirm_gone, count_sessions, run_pinned_recipe, NetworkStance, OpenSandboxConfig,
-    PinnedRecipe, SandboxError, SandboxSession, CleanupState, DEFAULT_MAX_OUTPUT_BYTES,
-    SANDBOX_MISSING_NETWORK_CONTROL, SANDBOX_NOT_RUN, SANDBOX_RECIPE_MUTATED,
-    SANDBOX_UNPROTECTED_TRANSPORT,
+    CleanupState, DEFAULT_MAX_OUTPUT_BYTES, NetworkStance, OpenSandboxConfig, PinnedRecipe,
+    SANDBOX_MISSING_NETWORK_CONTROL, SANDBOX_NOT_RUN, SANDBOX_RECIPE_MUTATED, SANDBOX_TRANSPORT,
+    SANDBOX_UNAPPROVED_REDIRECT, SANDBOX_UNPROTECTED_TRANSPORT, SandboxError, SandboxSession,
+    confirm_gone, count_sessions, run_pinned_recipe,
 };
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -30,15 +30,16 @@ use std::sync::{Arc, Mutex, MutexGuard};
 static LIVE_LOCK: Mutex<()> = Mutex::new(());
 
 fn live_guard() -> MutexGuard<'static, ()> {
-    LIVE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    LIVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 use std::time::{Duration, Instant};
 
 /// python:3.12-slim pinned by the digest observed via
 /// `docker inspect` + `docker images --digests` on the operator
 /// node (2026-12-22). Tag-only references must never reach a guest.
-const PINNED_IMAGE: &str =
-    "docker.io/library/python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd";
+const PINNED_IMAGE: &str = "docker.io/library/python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd";
 
 fn evidence(phase: &str, value: serde_json::Value) {
     let mut obj = serde_json::Map::new();
@@ -151,11 +152,7 @@ fn sai157_real_pinned_run_and_cleanup() {
         }
     };
     let before = count_sessions(&config).expect("list sessions before");
-    let recipe = base_recipe(vec![
-        "python3".into(),
-        "-c".into(),
-        IDENTITY_SCRIPT.into(),
-    ]);
+    let recipe = base_recipe(vec!["python3".into(), "-c".into(), IDENTITY_SCRIPT.into()]);
     let digest = recipe.selection_digest();
     let outcome = match run_pinned_recipe(&config, &recipe, &digest) {
         Ok(o) => o,
@@ -180,13 +177,43 @@ fn sai157_real_pinned_run_and_cleanup() {
     };
     let exec = &outcome.execution;
     assert_eq!(exec.exit_code, Some(0), "stderr: {}", exec.stderr);
-    assert!(exec.stdout.contains("uid=10001 gid=10001"), "stdout: {}", exec.stdout);
-    assert!(exec.stdout.contains("docker_sock=False"), "stdout: {}", exec.stdout);
-    assert!(exec.stdout.contains("nvidia=False"), "stdout: {}", exec.stdout);
-    assert!(exec.stdout.contains("secret_env=\n") || exec.stdout.contains("secret_env=\r\n") || exec.stdout.lines().any(|l| l == "secret_env="), "stdout: {}", exec.stdout);
-    assert!(exec.stdout.contains("/sys/fs/cgroup/memory.max=536870912"), "512Mi cap; stdout: {}", exec.stdout);
-    assert!(exec.stdout.contains("/sys/fs/cgroup/cpu.max=50000 100000"), "500m cap; stdout: {}", exec.stdout);
-    assert!(exec.stdout.contains("/sys/fs/cgroup/pids.max=4096"), "server pids cap; stdout: {}", exec.stdout);
+    assert!(
+        exec.stdout.contains("uid=10001 gid=10001"),
+        "stdout: {}",
+        exec.stdout
+    );
+    assert!(
+        exec.stdout.contains("docker_sock=False"),
+        "stdout: {}",
+        exec.stdout
+    );
+    assert!(
+        exec.stdout.contains("nvidia=False"),
+        "stdout: {}",
+        exec.stdout
+    );
+    assert!(
+        exec.stdout.contains("secret_env=\n")
+            || exec.stdout.contains("secret_env=\r\n")
+            || exec.stdout.lines().any(|l| l == "secret_env="),
+        "stdout: {}",
+        exec.stdout
+    );
+    assert!(
+        exec.stdout.contains("/sys/fs/cgroup/memory.max=536870912"),
+        "512Mi cap; stdout: {}",
+        exec.stdout
+    );
+    assert!(
+        exec.stdout.contains("/sys/fs/cgroup/cpu.max=50000 100000"),
+        "500m cap; stdout: {}",
+        exec.stdout
+    );
+    assert!(
+        exec.stdout.contains("/sys/fs/cgroup/pids.max=4096"),
+        "server pids cap; stdout: {}",
+        exec.stdout
+    );
     let container_id = outcome
         .record
         .isolation
@@ -196,7 +223,8 @@ fn sai157_real_pinned_run_and_cleanup() {
         .unwrap_or_default();
     if !container_id.is_empty() {
         assert!(
-            exec.stdout.contains(&container_id[..12.min(container_id.len())]),
+            exec.stdout
+                .contains(&container_id[..12.min(container_id.len())]),
             "hostname must be the container id; stdout: {}",
             exec.stdout
         );
@@ -352,9 +380,17 @@ fn sai157_network_denial_and_cancel() {
         "PROBE metadata_http BLOCKED",
         "PROBE internal_host_tcp BLOCKED",
     ] {
-        assert!(exec.stdout.contains(probe), "missing {probe}; stdout: {}", exec.stdout);
+        assert!(
+            exec.stdout.contains(probe),
+            "missing {probe}; stdout: {}",
+            exec.stdout
+        );
     }
-    assert!(!exec.stdout.contains(" OK "), "no probe may succeed; stdout: {}", exec.stdout);
+    assert!(
+        !exec.stdout.contains(" OK "),
+        "no probe may succeed; stdout: {}",
+        exec.stdout
+    );
 
     // Cancel a non-terminating background compute (AC1).
     let cancel_started = Instant::now();
@@ -505,4 +541,309 @@ fn sai157_storage_quota_outcome_is_clean() {
     }
     let after = count_sessions(&config).expect("list sessions after");
     assert_eq!(before, after, "no session may survive");
+}
+
+// ---------------------------------------------------------------------
+// SAI-196 fake-transport fixtures: loopback HTTP servers scripted in
+// process, driven through the public entry point (`count_sessions`).
+// No OpenSandbox server and no real credentials are involved; these
+// run offline (with or without SAI157_OPENSANDBOX_ENDPOINT set).
+// ---------------------------------------------------------------------
+
+struct Sai196Fake {
+    port: u16,
+    requests: Arc<Mutex<Vec<String>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Sai196Fake {
+    fn spawn<F>(mut handler: F) -> Sai196Fake
+    where
+        F: FnMut(usize, &str) -> Vec<u8> + Send + 'static,
+    {
+        use std::io::Write as _;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind sai196 fake");
+        listener.set_nonblocking(true).ok();
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reqs = requests.clone();
+        let stop_flag = stop.clone();
+        let handle = std::thread::spawn(move || {
+            let mut idx = 0usize;
+            while !stop_flag.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).ok();
+                        let request = sai196_read_request(&mut stream);
+                        reqs.lock().unwrap().push(request.clone());
+                        let response = handler(idx, &request);
+                        idx += 1;
+                        if !response.is_empty() {
+                            let _ = stream.write_all(&response);
+                        }
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Sai196Fake {
+            port,
+            requests,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn hits(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+
+    fn request_texts(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    fn finish(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn sai196_read_request(stream: &mut std::net::TcpStream) -> String {
+    stream.set_read_timeout(Some(Duration::from_secs(3))).ok();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut tmp = [0u8; 4096];
+    loop {
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(head_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                    let cl: usize = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                v.trim().parse().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= head_end + 4 + cl {
+                        break;
+                    }
+                }
+                if buf.len() > 1024 * 1024 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&buf).to_string()
+}
+
+fn sai196_resp(status: u16, reason: &str, headers: &[String], body: &[u8]) -> Vec<u8> {
+    let mut out = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    )
+    .into_bytes();
+    for h in headers {
+        out.extend_from_slice(format!("{h}\r\n").as_bytes());
+    }
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(body);
+    out
+}
+
+const SAI196_FAKE_SECRET: &str = "sai196-fake-secret";
+
+fn sai196_fake_config(port: u16) -> OpenSandboxConfig {
+    let mut cfg = OpenSandboxConfig::new(format!("http://127.0.0.1:{port}"));
+    cfg.api_key = Some(SAI196_FAKE_SECRET.to_string());
+    cfg
+}
+
+/// SAI-196 first check: a fake transport redirecting to an unapproved
+/// origin (different port) must not schedule a second request —
+/// the evil listener sees zero connections and the secret appears
+/// nowhere in the error value.
+#[test]
+fn sai196_unapproved_redirect_never_schedules_second_request() {
+    let evil = Sai196Fake::spawn(|_, _| Vec::new());
+    let evil_port = evil.port;
+    let redirector = Sai196Fake::spawn(move |_, _| {
+        sai196_resp(
+            302,
+            "Found",
+            &[format!("Location: http://127.0.0.1:{evil_port}/steal")],
+            b"",
+        )
+    });
+    let cfg = sai196_fake_config(redirector.port);
+    let err = count_sessions(&cfg).unwrap_err();
+    assert_eq!(err.code, SANDBOX_UNAPPROVED_REDIRECT, "{err}");
+    assert!(!err.message.contains(SAI196_FAKE_SECRET), "{err}");
+    assert!(
+        !format!("{:?}", err).contains(SAI196_FAKE_SECRET),
+        "{err:?}"
+    );
+    assert!(!format!("{:?}", cfg).contains(SAI196_FAKE_SECRET));
+    let redirector_hits = redirector.hits();
+    let evil_hits = evil.hits();
+    assert_eq!(redirector_hits, 1, "only the initial request was made");
+    assert_eq!(evil_hits, 0, "the unapproved origin was never contacted");
+    evidence(
+        "sai196_redirect",
+        serde_json::json!({
+            "verdict": "PASS",
+            "code": err.code,
+            "redirector_hits": redirector_hits,
+            "evil_hits": evil_hits,
+            "secret_in_error": false,
+            "secret_in_config_debug": false,
+        }),
+    );
+    redirector.finish();
+    evil.finish();
+}
+
+/// Legitimate local proxy behaviour: a same-origin 307 (relative
+/// Location) is followed within the grant — credentials ride along
+/// only because the origin never changed.
+#[test]
+fn sai196_same_origin_redirect_within_grant() {
+    let proxy = Sai196Fake::spawn(|idx, _| {
+        if idx == 0 {
+            sai196_resp(
+                307,
+                "Temporary Redirect",
+                &["Location: /real-sandboxes".to_string()],
+                b"",
+            )
+        } else {
+            sai196_resp(
+                200,
+                "OK",
+                &[],
+                br#"{"items":[],"pagination":{"totalItems":0}}"#,
+            )
+        }
+    });
+    let cfg = sai196_fake_config(proxy.port);
+    let count = count_sessions(&cfg).expect("same-origin redirect followed");
+    assert_eq!(count, 0);
+    assert_eq!(proxy.hits(), 2);
+    let second = &proxy.request_texts()[1];
+    assert!(second.starts_with("GET /real-sandboxes"), "{second}");
+    assert!(
+        second.contains(&format!("X-API-Key: {SAI196_FAKE_SECRET}")),
+        "key forwarded only within the grant: {second}"
+    );
+    evidence(
+        "sai196_same_origin",
+        serde_json::json!({"verdict": "PASS", "count": count, "hits": 2}),
+    );
+    proxy.finish();
+}
+
+/// A hostile oversized body must abort at the streaming cap long
+/// before the 32MiB body drains — the client never buffers it whole.
+#[test]
+fn sai196_oversized_response_aborts_while_reading() {
+    use std::io::Write as _;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind oversized fake");
+    let port = listener.local_addr().unwrap().port();
+    let written = Arc::new(AtomicUsize::new(0));
+    let written_thread = written.clone();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+        let mut sink = [0u8; 1024];
+        let _ = stream.read(&mut sink);
+        let _ = stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 33554432\r\nConnection: close\r\n\r\n");
+        let chunk = [b'x'; 32 * 1024];
+        let mut sent = 0usize;
+        while sent < 32 * 1024 * 1024 {
+            match stream.write_all(&chunk) {
+                Ok(()) => {
+                    sent += chunk.len();
+                    written_thread.store(sent, Ordering::SeqCst);
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let mut cfg = OpenSandboxConfig::new(format!("http://127.0.0.1:{port}"));
+    cfg.request_timeout = Duration::from_secs(20);
+    let started = Instant::now();
+    let err = count_sessions(&cfg).unwrap_err();
+    let elapsed = started.elapsed();
+    assert_eq!(err.code, SANDBOX_TRANSPORT, "{err}");
+    assert!(err.message.contains("exceeds"), "{err}");
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "cap aborted the read instead of draining 32MiB: {elapsed:?}"
+    );
+    let _ = server.join();
+    let sent = written.load(Ordering::SeqCst);
+    assert!(sent < 32 * 1024 * 1024, "server stopped at {sent}");
+    evidence(
+        "sai196_oversized",
+        serde_json::json!({
+            "verdict": "PASS",
+            "code": err.code,
+            "elapsed_ms": elapsed.as_millis(),
+            "server_bytes_written": sent,
+        }),
+    );
+}
+
+/// A stalled peer (head + partial body, then silence) must fail at
+/// the absolute deadline, not whenever the peer feels like it.
+#[test]
+fn sai196_stalled_response_hits_absolute_deadline() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind stall fake");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        use std::io::Write as _;
+        let (mut stream, _) = listener.accept().expect("accept");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+        let mut sink = [0u8; 1024];
+        let _ = stream.read(&mut sink);
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n0123456789",
+        );
+        std::thread::sleep(Duration::from_secs(4));
+    });
+    let mut cfg = OpenSandboxConfig::new(format!("http://127.0.0.1:{port}"));
+    cfg.request_timeout = Duration::from_millis(300);
+    let started = Instant::now();
+    let err = count_sessions(&cfg).unwrap_err();
+    let elapsed = started.elapsed();
+    assert_eq!(err.code, SANDBOX_TRANSPORT, "{err}");
+    assert!(err.message.contains("deadline"), "{err}");
+    assert!(
+        elapsed >= Duration::from_millis(200) && elapsed < Duration::from_secs(5),
+        "the 300ms absolute deadline bounded the stall: {elapsed:?}"
+    );
+    evidence(
+        "sai196_stall",
+        serde_json::json!({
+            "verdict": "PASS",
+            "code": err.code,
+            "elapsed_ms": elapsed.as_millis(),
+        }),
+    );
 }

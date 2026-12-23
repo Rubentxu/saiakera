@@ -89,6 +89,22 @@ Optional: `SAI157_OPENSANDBOX_API_KEY` sends `X-API-Key`.
   finite cpu/memory/wall-time, protected transport (loopback HTTP
   or nothing — this adapter does not terminate TLS), server
   `/health` + `/version`, diagnostics backend match.
+- One origin per request, re-proven at every redirect hop
+  (SAI-196): a logical request is granted exactly the origin it
+  was addressed to (scheme + host + effective port, loopback
+  HTTP). A redirect to any other origin — different port, host,
+  scheme, or a userinfo-bearing authority — is refused with
+  `opensandbox_unapproved_redirect` *before* connecting, so the
+  API key, request bodies and exec headers are never forwarded
+  outside the grant. Same-origin redirects (relative or absolute;
+  307/308 preserve method and body) keep local-proxy behaviour
+  working and are covered by fake-transport tests.
+- Streaming caps under one absolute deadline (SAI-196): response
+  heads (64KiB), decoded JSON bodies (1MiB) and guest exec
+  streams (per-stream recipe caps, 1MiB per line, wire cap with
+  declared truncation) are limited *while reading* — the raw
+  response is never buffered whole first. One deadline spans
+  connect, redirect hops, body reads and cleanup confirmation.
 - Effective network control: after creation the adapter reads the
   policy back from the egress sidecar and requires
   `status:"ok"`, `mode:"deny_all"`, `defaultAction:"deny"` **and**

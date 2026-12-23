@@ -25,6 +25,13 @@
 //!   loopback endpoint (this adapter implements neither TLS nor a
 //!   proxy hop, so a remote `http://` endpoint is refused rather
 //!   than silently downgraded);
+//! - every redirect hop re-proves that same origin (SAI-196): one
+//!   logical request is granted exactly one scheme/host/port origin,
+//!   each hop leaving it is refused before connecting, and keys,
+//!   bodies and exec headers are never forwarded outside the grant.
+//!   Response heads, decoded bodies and guest exec streams are
+//!   capped *while streaming* under one absolute deadline — the raw
+//!   response is never buffered whole before limiting;
 //! - the server must answer `/health` and `/version`, and its
 //!   diagnostics backend must match the expected runtime;
 //! - after creation, the egress policy is read back from the
@@ -47,7 +54,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 /// Stable code: no endpoint configured or unreachable — the live run
@@ -72,6 +79,22 @@ pub const SANDBOX_INVALID_RECIPE: &str = "opensandbox_invalid_recipe";
 pub const SANDBOX_SERVER_REJECTED: &str = "opensandbox_server_rejected";
 /// Stable code: transport/parse failure against the server or execd.
 pub const SANDBOX_TRANSPORT: &str = "opensandbox_transport";
+/// Stable code: a redirect tried to leave the approved origin
+/// (different scheme, host or port, or a userinfo-bearing authority);
+/// refused before connecting, at that hop (SAI-196 AC1).
+pub const SANDBOX_UNAPPROVED_REDIRECT: &str = "opensandbox_unapproved_redirect";
+/// Cap on response head bytes, applied while the head is read.
+pub const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
+/// Cap on decoded JSON response bodies, applied while reading.
+pub const MAX_HTTP_JSON_BODY_BYTES: usize = 1024 * 1024;
+/// Cap on one in-flight exec stream line/event, applied while reading.
+pub const MAX_EXEC_LINE_BYTES: usize = 1024 * 1024;
+/// Absolute cap on exec response wire bytes per command.
+pub const MAX_EXEC_WIRE_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum redirect hops followed per logical request.
+const MAX_REDIRECT_HOPS: u8 = 5;
+/// Cap on one chunk-size or trailer line inside a chunked body.
+const MAX_CHUNK_SIZE_LINE_BYTES: usize = 8 * 1024;
 
 /// Default execd port inside every sandbox (OpenSandbox constant).
 pub const EXECD_PORT: u16 = 44772;
@@ -95,7 +118,10 @@ pub struct SandboxError {
 
 impl SandboxError {
     pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
-        SandboxError { code, message: message.into() }
+        SandboxError {
+            code,
+            message: message.into(),
+        }
     }
     /// The live run did not happen because no endpoint is configured
     /// or reachable (`NOT_RUN`); offline recipes remain available.
@@ -115,7 +141,7 @@ impl std::error::Error for SandboxError {}
 /// Operator configuration for one OpenSandbox server. Build it with
 /// [`OpenSandboxConfig::from_env`] (reads `SAI157_OPENSANDBOX_ENDPOINT`
 /// and optional `SAI157_OPENSANDBOX_API_KEY`) or explicitly.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OpenSandboxConfig {
     /// Base URL, e.g. `http://127.0.0.1:18099` (no trailing path).
     pub endpoint: String,
@@ -126,6 +152,19 @@ pub struct OpenSandboxConfig {
     pub expected_backend: String,
     /// Per-request socket timeout for lifecycle calls.
     pub request_timeout: Duration,
+}
+
+/// Manual `Debug`: the API key is a credential and is never printed
+/// (SAI-196 AC1 — sensitive Debug output suppressed).
+impl fmt::Debug for OpenSandboxConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenSandboxConfig")
+            .field("endpoint", &self.endpoint)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("expected_backend", &self.expected_backend)
+            .field("request_timeout", &self.request_timeout)
+            .finish()
+    }
 }
 
 impl OpenSandboxConfig {
@@ -222,9 +261,7 @@ fn split_endpoint(endpoint: &str) -> (String, String) {
     } else if authority.matches(':').count() == 1 {
         // host:port — strip the port only when it is numeric.
         match authority.split_once(':') {
-            Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
-                h.to_string()
-            }
+            Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => h.to_string(),
             _ => authority.to_string(),
         }
     } else {
@@ -311,8 +348,8 @@ impl PinnedRecipe {
     /// canonical JSON of every field, hex-encoded. Recomputing it
     /// after any mutation yields a different digest (AC5).
     pub fn selection_digest(&self) -> String {
-        let canonical = serde_json::to_string(self)
-            .expect("recipe serialization cannot fail for plain data");
+        let canonical =
+            serde_json::to_string(self).expect("recipe serialization cannot fail for plain data");
         blake3::hash(canonical.as_bytes()).to_hex().to_string()
     }
 
@@ -423,7 +460,11 @@ pub fn validate_image_by_digest(image: &str) -> Result<(), SandboxError> {
     let hex = digest
         .strip_prefix("sha256:")
         .ok_or_else(|| invalid("digest algorithm must be sha256"))?;
-    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if hex.len() != 64
+        || !hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return Err(invalid("digest must be 64 lowercase hex characters"));
     }
     Ok(())
@@ -479,7 +520,9 @@ pub fn validate_policy_readback(body: &Value) -> Result<IsolationEvidence, Sandb
     if body.get("status").and_then(Value::as_str) != Some("ok") {
         return Err(missing("sidecar did not answer status ok"));
     }
-    let policy = body.get("policy").ok_or_else(|| missing("missing policy object"))?;
+    let policy = body
+        .get("policy")
+        .ok_or_else(|| missing("missing policy object"))?;
     if policy.get("defaultAction").and_then(Value::as_str) != Some("deny") {
         return Err(missing("read-back defaultAction is not deny"));
     }
@@ -553,7 +596,9 @@ pub fn validate_broker_policy_readback(
     if body.get("status").and_then(Value::as_str) != Some("ok") {
         return Err(missing("sidecar did not answer status ok"));
     }
-    let policy = body.get("policy").ok_or_else(|| missing("missing policy object"))?;
+    let policy = body
+        .get("policy")
+        .ok_or_else(|| missing("missing policy object"))?;
     if policy.get("defaultAction").and_then(Value::as_str) != Some("deny") {
         return Err(missing("read-back defaultAction is not deny"));
     }
@@ -570,7 +615,10 @@ pub fn validate_broker_policy_readback(
     if rule.get("action").and_then(Value::as_str) != Some("allow") {
         return Err(missing("the single egress rule is not an allow"));
     }
-    let target = rule.get("target").and_then(Value::as_str).unwrap_or_default();
+    let target = rule
+        .get("target")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let bare = target.strip_suffix("/32").unwrap_or(target);
     if bare != target_ip {
         return Err(missing("the single egress rule names a different target"));
@@ -641,6 +689,18 @@ pub struct BoundedExecution {
     pub stderr_bytes_total: u64,
     /// True when either stream exceeded its cap.
     pub truncated: bool,
+    /// Raw HTTP wire bytes read for the exec response, head and
+    /// framing included (SAI-196: counted while streaming). When
+    /// parsed from memory via [`parse_execution_stream`] this equals
+    /// `decoded_body_bytes_total`.
+    pub wire_bytes_total: u64,
+    /// Decoded exec-stream body bytes consumed while streaming,
+    /// including bytes discarded past the caps.
+    pub decoded_body_bytes_total: u64,
+    /// True when the wire cap stopped the read before the stream
+    /// ended (the parsed events are then a declared prefix, and
+    /// `exit_code` is `None` unless `execution_complete` arrived).
+    pub wire_truncated: bool,
 }
 
 /// The recorded identity/cost/cleanup of one live session (AC4/AC5).
@@ -681,154 +741,745 @@ pub struct SandboxOutcome {
 }
 
 // ---------------------------------------------------------------------
-// Minimal HTTP/1.1 client (std only). Loopback endpoints answer with
-// `Connection: close` semantics in practice; both Content-Length and
-// chunked transfer coding are decoded, and 307/308 redirects (the
-// server proxy may use them) are re-issued once per hop, bounded.
+// Minimal HTTP/1.1 client (std only), hardened in SAI-196:
+//
+// - Admission per hop: every logical request is granted exactly one
+//   origin (scheme + host + effective port, plain HTTP to a loopback
+//   host — the only transport this adapter speaks). Each redirect
+//   hop is resolved against that grant and refused *before*
+//   connecting when it leaves it
+//   ([`SANDBOX_UNAPPROVED_REDIRECT`]), so API keys, request bodies
+//   and exec headers can never be forwarded outside the grant.
+//   Same-origin hops keep the legitimate local-proxy behaviour:
+//   307/308 preserve method and body, 301/302 are followed for GET,
+//   303 converts to GET. Relative redirects resolve same-origin.
+// - Streaming caps: the response head is capped at
+//   [`MAX_HTTP_HEADER_BYTES`] while it is read; decoded JSON bodies
+//   are capped at [`MAX_HTTP_JSON_BODY_BYTES`] while they stream;
+//   guest exec streams are parsed incrementally (per-stream output
+//   caps, per-line cap, wire cap) counting discarded bytes instead
+//   of buffering the raw response. One absolute deadline spans
+//   connect, every redirect hop and the body read. No socket is
+//   ever drained with an unbounded read any more.
 // ---------------------------------------------------------------------
 
+/// Replace every occurrence of each secret in `text` with a redaction
+/// marker. Applied to server/exec bodies before they are interpolated
+/// into error values or records (SAI-196 AC1).
+fn scrub_text(text: &str, secrets: &[String]) -> String {
+    let mut out = text.to_string();
+    for secret in secrets {
+        if !secret.is_empty() {
+            out = out.replace(secret.as_str(), "[REDACTED]");
+        }
+    }
+    out
+}
+
+/// The single origin granted to one logical request: scheme, host
+/// (lowercased, brackets stripped for IPv6) and effective port.
+/// Redirect hops must prove equality with this grant (SAI-196 AC1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Origin {
+    scheme: String,
+    host: String,
+    port: u16,
+}
+
+impl Origin {
+    /// Parse `host[:port]` / `[v6][:port]` for `scheme` into an
+    /// effective origin. Userinfo (`user@host`), whitespace/control
+    /// characters, empty hosts, bad ports and unbracketed multi-colon
+    /// authorities are refused: a credential-bearing authority is a
+    /// different credential context, never the granted one.
+    fn from_authority(scheme: &str, authority: &str) -> Result<Origin, SandboxError> {
+        let (host, port) = parse_authority(scheme, authority)?;
+        Ok(Origin {
+            scheme: scheme.to_ascii_lowercase(),
+            host,
+            port,
+        })
+    }
+
+    /// `host:port` authority string for connect/Host headers.
+    fn authority(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+}
+
+fn parse_port(raw: &str, authority: &str) -> Result<u16, SandboxError> {
+    let refuse = |why: String| SandboxError::new(SANDBOX_UNAPPROVED_REDIRECT, why);
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(refuse(format!(
+            "authority {authority:?} carries a non-numeric port"
+        )));
+    }
+    let port: u16 = raw.parse().map_err(|_| {
+        refuse(format!(
+            "authority {authority:?} carries an out-of-range port"
+        ))
+    })?;
+    if port == 0 {
+        return Err(refuse(format!("authority {authority:?} carries port 0")));
+    }
+    Ok(port)
+}
+
+fn parse_authority(scheme: &str, authority: &str) -> Result<(String, u16), SandboxError> {
+    let refuse = |why: String| SandboxError::new(SANDBOX_UNAPPROVED_REDIRECT, why);
+    if authority.is_empty()
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(refuse(format!("malformed authority {authority:?}")));
+    }
+    if authority.contains('@') {
+        return Err(refuse(
+            "authority carries userinfo; refusing a credential-bearing target".to_string(),
+        ));
+    }
+    let default_port = if scheme.eq_ignore_ascii_case("https") {
+        443
+    } else {
+        80
+    };
+    if let Some(rest) = authority.strip_prefix('[') {
+        let end = rest.find(']').ok_or_else(|| {
+            refuse(format!(
+                "authority {authority:?} has an unclosed IPv6 bracket"
+            ))
+        })?;
+        let host = rest[..end].to_ascii_lowercase();
+        if host.is_empty() {
+            return Err(refuse(format!("authority {authority:?} has an empty host")));
+        }
+        let tail = &rest[end + 1..];
+        let port = if tail.is_empty() {
+            default_port
+        } else if let Some(raw) = tail.strip_prefix(':') {
+            parse_port(raw, authority)?
+        } else {
+            return Err(refuse(format!("malformed authority {authority:?}")));
+        };
+        return Ok((host, port));
+    }
+    if authority.matches(':').count() > 1 {
+        return Err(refuse(format!(
+            "authority {authority:?} is an unbracketed IPv6 literal; refusing to guess its port"
+        )));
+    }
+    match authority.split_once(':') {
+        Some((host, raw)) => {
+            if host.is_empty() {
+                return Err(refuse(format!("authority {authority:?} has an empty host")));
+            }
+            Ok((host.to_ascii_lowercase(), parse_port(raw, authority)?))
+        }
+        None => Ok((authority.to_ascii_lowercase(), default_port)),
+    }
+}
+
+/// Split `authority[/path][?query][#fragment]` into authority and the
+/// path-and-query to send (`/` when absent). Fragments are dropped:
+/// they are never sent on the wire.
+fn split_authority_path(rest: &str) -> (&str, String) {
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let tail = &rest[end..];
+    let path = if let Some(stripped) = tail.strip_prefix('#') {
+        let _ = stripped;
+        "/".to_string()
+    } else if tail.starts_with('?') {
+        format!("/{tail}")
+    } else if tail.is_empty() {
+        "/".to_string()
+    } else {
+        tail.to_string()
+    };
+    (authority, path)
+}
+
+/// Resolve a `Location` header against the granted origin *and*
+/// the current path. Absolute and scheme-relative targets must
+/// prove the exact granted origin (scheme, host, effective port);
+/// relative targets stay same-origin by construction. Anything
+/// else is [`SANDBOX_UNAPPROVED_REDIRECT`], raised before any
+/// connection for the next hop is attempted (SAI-196 AC1).
+fn resolve_redirect(
+    grant: &Origin,
+    current_path: &str,
+    location: &str,
+) -> Result<(Origin, String), SandboxError> {
+    let refuse = |why: String| SandboxError::new(SANDBOX_UNAPPROVED_REDIRECT, why);
+    let loc_raw = location.trim();
+    if loc_raw.is_empty()
+        || loc_raw
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return Err(refuse(format!("malformed redirect location {location:?}")));
+    }
+    let loc = loc_raw.split('#').next().unwrap_or("");
+    if let Some((scheme, rest)) = loc.split_once("://") {
+        if !scheme.eq_ignore_ascii_case(&grant.scheme) {
+            return Err(refuse(format!(
+                "redirect scheme {scheme:?} leaves the granted {} origin; refusing to follow",
+                grant.scheme
+            )));
+        }
+        let (authority, path) = split_authority_path(rest);
+        let origin = Origin::from_authority(&grant.scheme, authority)?;
+        if origin != *grant {
+            return Err(refuse(format!(
+                "redirect to {authority:?} leaves the approved origin {} \
+                 (scheme, host and port must match at every hop); refusing before connecting",
+                grant.authority()
+            )));
+        }
+        return Ok((origin, path));
+    }
+    if let Some(rest) = loc.strip_prefix("//") {
+        let (authority, path) = split_authority_path(rest);
+        let origin = Origin::from_authority(&grant.scheme, authority)?;
+        if origin != *grant {
+            return Err(refuse(format!(
+                "scheme-relative redirect to {authority:?} leaves the approved \
+                 origin {}; refusing before connecting",
+                grant.authority()
+            )));
+        }
+        return Ok((origin, path));
+    }
+    if loc.starts_with('/') {
+        return Ok((grant.clone(), loc.to_string()));
+    }
+    if let Some(query) = loc.strip_prefix('?') {
+        let base = current_path.split('?').next().unwrap_or("/");
+        return Ok((grant.clone(), format!("{base}?{query}")));
+    }
+    // Bare relative path: merge into the current path's directory.
+    // Still same-origin: only the path changes.
+    let base_path = current_path.split('?').next().unwrap_or(current_path);
+    let dir = match base_path.rfind('/') {
+        Some(i) => &base_path[..=i],
+        None => "/",
+    };
+    Ok((grant.clone(), format!("{dir}{loc}")))
+}
+
+/// Whether a redirect status may be followed for `method`, and
+/// whether following converts the request to a bodiless GET.
+struct RedirectAction {
+    follow: bool,
+    to_get: bool,
+}
+
+fn redirect_action(status: u16, method: &str) -> RedirectAction {
+    let get_like = method == "GET" || method == "HEAD";
+    match status {
+        301 | 302 => RedirectAction {
+            follow: get_like,
+            to_get: false,
+        },
+        303 => RedirectAction {
+            follow: true,
+            to_get: !get_like,
+        },
+        307 | 308 => RedirectAction {
+            follow: true,
+            to_get: false,
+        },
+        _ => RedirectAction {
+            follow: false,
+            to_get: false,
+        },
+    }
+}
+
+fn is_redirect_status(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+#[derive(Debug)]
 struct HttpResponse {
     status: u16,
     body: Vec<u8>,
 }
 
-struct HttpClient {
-    api_key: Option<String>,
-    timeout: Duration,
+/// Outcome of one logical request (all hops). Byte counters travel
+/// on the handler's reader/sink, which is where they are consumed.
+struct ExecuteOutcome {
+    status: u16,
 }
 
-impl HttpClient {
-    fn request(
-        &self,
-        method: &str,
-        authority: &str,
-        path: &str,
-        body: Option<&[u8]>,
-        extra_headers: &[(&str, &str)],
-        redirects_left: u8,
-    ) -> Result<HttpResponse, SandboxError> {
-        let addr = authority;
-        let mut stream = TcpStream::connect(addr).map_err(|e| {
-            SandboxError::new(
-                SANDBOX_TRANSPORT,
-                format!("connect {addr} failed: {e}"),
-            )
-        })?;
-        stream.set_read_timeout(Some(self.timeout)).ok();
-        stream.set_write_timeout(Some(self.timeout)).ok();
-        let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {authority}\r\nAccept: application/json\r\nConnection: close\r\n");
-        if let Some(key) = &self.api_key {
-            head.push_str(&format!("X-API-Key: {key}\r\n"));
+/// What happens when the socket wire cap is exceeded while reading:
+/// fail the request (JSON paths) or stop gracefully and declare the
+/// truncation (guest exec streams, whose partial output is data).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WireAction {
+    Error,
+    Truncate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BodyMode {
+    ContentLength {
+        remaining: u64,
+    },
+    Chunked,
+    /// No length framing: the body ends at connection close. Still
+    /// bounded — by the sink cap / wire cap and the deadline.
+    Close,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChunkState {
+    Size,
+    Data { remaining: usize },
+    DataCrlf,
+    Trailers,
+    Done,
+}
+
+/// Streaming body reader: pulls raw socket bytes under an absolute
+/// deadline and a wire cap, decodes Content-Length / chunked
+/// framing incrementally, and hands decoded slices to the caller's
+/// sink. Memory stays bounded by the caller's sink plus one socket
+/// buffer, however large the wire body is (SAI-196 AC2).
+struct BodyReader<'a> {
+    stream: &'a mut TcpStream,
+    authority: String,
+    deadline: Instant,
+    buf: Vec<u8>,
+    pos: usize,
+    mode: BodyMode,
+    chunk_state: ChunkState,
+    wire_limit: u64,
+    wire_action: WireAction,
+    wire_bytes: u64,
+    decoded_bytes: u64,
+    wire_truncated: bool,
+    eof: bool,
+}
+
+impl<'a> BodyReader<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        stream: &'a mut TcpStream,
+        authority: String,
+        deadline: Instant,
+        leftover: Vec<u8>,
+        wire_bytes_so_far: u64,
+        mode: BodyMode,
+        wire_limit: u64,
+        wire_action: WireAction,
+        wire_truncated: bool,
+    ) -> BodyReader<'a> {
+        BodyReader {
+            stream,
+            authority,
+            deadline,
+            buf: leftover,
+            pos: 0,
+            mode,
+            chunk_state: ChunkState::Size,
+            wire_limit,
+            wire_action,
+            wire_bytes: wire_bytes_so_far,
+            decoded_bytes: 0,
+            wire_truncated,
+            eof: wire_truncated,
         }
-        for (name, value) in extra_headers {
-            head.push_str(&format!("{name}: {value}\r\n"));
-        }
-        if let Some(bytes) = body {
-            head.push_str(&format!(
-                "Content-Type: application/json\r\nContent-Length: {}\r\n",
-                bytes.len()
-            ));
-        }
-        head.push_str("\r\n");
-        stream
-            .write_all(head.as_bytes())
-            .and_then(|()| {
-                if let Some(bytes) = body {
-                    stream.write_all(bytes)
-                } else {
-                    Ok(())
-                }
-            })
-            .map_err(|e| {
-                SandboxError::new(SANDBOX_TRANSPORT, format!("write to {addr} failed: {e}"))
-            })?;
-        let mut raw = Vec::new();
-        stream.read_to_end(&mut raw).map_err(|e| {
-            SandboxError::new(SANDBOX_TRANSPORT, format!("read from {addr} failed: {e}"))
-        })?;
-        let (status, headers, rest) = parse_head(&raw, addr)?;
-        if [301, 302, 307, 308].contains(&status) && redirects_left > 0 {
-            if let Some(location) = headers.get("location") {
-                if method == "GET" || method == "POST" {
-                    return self.follow_redirect(
-                        method,
-                        location,
-                        body,
-                        extra_headers,
-                        redirects_left - 1,
-                    );
-                }
-            }
-        }
-        let decoded = decode_body(&headers, rest);
-        Ok(HttpResponse { status, body: decoded })
     }
 
-    fn follow_redirect(
-        &self,
-        method: &str,
-        location: &str,
-        body: Option<&[u8]>,
-        extra_headers: &[(&str, &str)],
-        redirects_left: u8,
-    ) -> Result<HttpResponse, SandboxError> {
-        // Location may be absolute (http://host/path) or a path.
-        let (authority, path) = match location.split_once("://") {
-            Some((_scheme, rest)) => match rest.split_once('/') {
-                Some((auth, p)) => (auth.to_string(), format!("/{p}")),
-                None => (rest.to_string(), "/".to_string()),
-            },
-            None => {
-                // Path-only redirect: same authority is unknown here;
-                // the caller path-based proxy never needs this, so
-                // treat it as a transport refusal rather than guessing.
-                return Err(SandboxError::new(
-                    SANDBOX_TRANSPORT,
-                    format!("path-only redirect {location:?} needs an authority"),
-                ));
-            }
-        };
-        self.request(method, &authority, &path, body, extra_headers, redirects_left)
-    }
-
-    fn json(
-        &self,
-        method: &str,
-        authority: &str,
-        path: &str,
-        body: Option<&Value>,
-    ) -> Result<(u16, Value), SandboxError> {
-        let bytes = body.map(|v| serde_json::to_vec(v).expect("json body serializes"));
-        let resp = self.request(method, authority, path, bytes.as_deref(), &[], 5)?;
-        let text = String::from_utf8_lossy(&resp.body).to_string();
-        let value = if text.trim().is_empty() {
-            Value::Object(Default::default())
-        } else {
-            serde_json::from_str(&text).map_err(|e| {
+    fn time_left(&self) -> Result<Duration, SandboxError> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| {
                 SandboxError::new(
                     SANDBOX_TRANSPORT,
-                    format!("invalid JSON from {method} {path}: {e}"),
+                    format!(
+                        "absolute deadline exceeded while reading from {}",
+                        self.authority
+                    ),
                 )
-            })?
-        };
-        Ok((resp.status, value))
+            })
+    }
+
+    /// Pull one raw socket read into the buffer. `Ok(false)` is EOF
+    /// (or a graceful wire-cap stop). Every read is bounded by the
+    /// time remaining until the one absolute deadline, so a peer
+    /// that trickles forever still fails at the deadline.
+    fn fill(&mut self) -> Result<bool, SandboxError> {
+        if self.eof {
+            return Ok(false);
+        }
+        if self.pos > 0 {
+            self.buf.drain(..self.pos);
+            self.pos = 0;
+        }
+        let remaining = self.time_left()?;
+        self.stream.set_read_timeout(Some(remaining)).ok();
+        let mut chunk = [0u8; 16 * 1024];
+        match self.stream.read(&mut chunk) {
+            Ok(0) => {
+                self.eof = true;
+                Ok(false)
+            }
+            Ok(n) => {
+                let mut take = n;
+                if self.wire_bytes + n as u64 > self.wire_limit {
+                    take = self.wire_limit.saturating_sub(self.wire_bytes) as usize;
+                    self.wire_truncated = true;
+                    if self.wire_action == WireAction::Error {
+                        return Err(SandboxError::new(
+                            SANDBOX_TRANSPORT,
+                            format!(
+                                "response wire size exceeds {} byte limit from {}",
+                                self.wire_limit, self.authority
+                            ),
+                        ));
+                    }
+                }
+                self.wire_bytes += take as u64;
+                self.buf.extend_from_slice(&chunk[..take]);
+                if self.wire_truncated {
+                    self.eof = true;
+                }
+                Ok(true)
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                Err(SandboxError::new(
+                    SANDBOX_TRANSPORT,
+                    format!(
+                        "absolute deadline exceeded while reading from {}",
+                        self.authority
+                    ),
+                ))
+            }
+            Err(e) => Err(SandboxError::new(
+                SANDBOX_TRANSPORT,
+                format!("read from {} failed: {e}", self.authority),
+            )),
+        }
+    }
+
+    fn unexpected_eof(&self) -> SandboxError {
+        SandboxError::new(
+            SANDBOX_TRANSPORT,
+            format!(
+                "connection from {} closed before the response body completed",
+                self.authority
+            ),
+        )
+    }
+
+    /// Next decoded body slice, or `None` at a clean end of body.
+    /// The slice borrows this reader and is only valid until the
+    /// next call; sinks copy what they keep — which is the point:
+    /// retention is the sink's capped decision, not the wire's.
+    fn next_decoded(&mut self) -> Result<Option<&[u8]>, SandboxError> {
+        enum Step {
+            Emit(usize),
+            Consumed,
+            NeedMore,
+        }
+        loop {
+            if let BodyMode::ContentLength { remaining: 0 } = &self.mode {
+                return Ok(None);
+            }
+            if matches!(self.mode, BodyMode::Chunked) && self.chunk_state == ChunkState::Done {
+                return Ok(None);
+            }
+            let avail = self.buf.len() - self.pos;
+            let step = match &mut self.mode {
+                BodyMode::ContentLength { remaining } => {
+                    if avail == 0 {
+                        Step::NeedMore
+                    } else {
+                        let n = (*remaining as usize).min(avail);
+                        *remaining -= n as u64;
+                        Step::Emit(n)
+                    }
+                }
+                BodyMode::Close => {
+                    if avail == 0 {
+                        Step::NeedMore
+                    } else {
+                        Step::Emit(avail)
+                    }
+                }
+                BodyMode::Chunked => match &mut self.chunk_state {
+                    ChunkState::Size => match find_crlf(&self.buf[self.pos..]) {
+                        Some(idx) => {
+                            if idx > MAX_CHUNK_SIZE_LINE_BYTES {
+                                return Err(SandboxError::new(
+                                    SANDBOX_TRANSPORT,
+                                    format!(
+                                        "chunk size line exceeds {} bytes from {}",
+                                        MAX_CHUNK_SIZE_LINE_BYTES, self.authority
+                                    ),
+                                ));
+                            }
+                            let raw = String::from_utf8_lossy(&self.buf[self.pos..self.pos + idx])
+                                .to_string();
+                            let size = usize::from_str_radix(
+                                raw.trim().split(';').next().unwrap_or(""),
+                                16,
+                            )
+                            .map_err(|_| {
+                                SandboxError::new(
+                                    SANDBOX_TRANSPORT,
+                                    format!(
+                                        "malformed chunk size {raw:.40} from {}",
+                                        self.authority
+                                    ),
+                                )
+                            })?;
+                            self.pos += idx + 2;
+                            self.chunk_state = if size == 0 {
+                                ChunkState::Trailers
+                            } else {
+                                ChunkState::Data { remaining: size }
+                            };
+                            Step::Consumed
+                        }
+                        None => {
+                            if avail > MAX_CHUNK_SIZE_LINE_BYTES {
+                                return Err(SandboxError::new(
+                                    SANDBOX_TRANSPORT,
+                                    format!(
+                                        "chunk size line exceeds {} bytes from {}",
+                                        MAX_CHUNK_SIZE_LINE_BYTES, self.authority
+                                    ),
+                                ));
+                            }
+                            Step::NeedMore
+                        }
+                    },
+                    ChunkState::Data { remaining } => {
+                        if avail == 0 {
+                            Step::NeedMore
+                        } else {
+                            let n = (*remaining).min(avail);
+                            *remaining -= n;
+                            if *remaining == 0 {
+                                self.chunk_state = ChunkState::DataCrlf;
+                            }
+                            Step::Emit(n)
+                        }
+                    }
+                    ChunkState::DataCrlf => {
+                        if avail >= 2 {
+                            if &self.buf[self.pos..self.pos + 2] != b"\r\n" {
+                                return Err(SandboxError::new(
+                                    SANDBOX_TRANSPORT,
+                                    format!("malformed chunk terminator from {}", self.authority),
+                                ));
+                            }
+                            self.pos += 2;
+                            self.chunk_state = ChunkState::Size;
+                            Step::Consumed
+                        } else {
+                            Step::NeedMore
+                        }
+                    }
+                    ChunkState::Trailers => match find_crlf(&self.buf[self.pos..]) {
+                        Some(0) => {
+                            self.pos += 2;
+                            self.chunk_state = ChunkState::Done;
+                            Step::Consumed
+                        }
+                        Some(idx) => {
+                            if idx > MAX_CHUNK_SIZE_LINE_BYTES {
+                                return Err(SandboxError::new(
+                                    SANDBOX_TRANSPORT,
+                                    format!(
+                                        "chunk trailer line exceeds {} bytes from {}",
+                                        MAX_CHUNK_SIZE_LINE_BYTES, self.authority
+                                    ),
+                                ));
+                            }
+                            self.pos += idx + 2;
+                            Step::Consumed
+                        }
+                        None => {
+                            if avail > MAX_CHUNK_SIZE_LINE_BYTES {
+                                return Err(SandboxError::new(
+                                    SANDBOX_TRANSPORT,
+                                    format!(
+                                        "chunk trailer line exceeds {} bytes from {}",
+                                        MAX_CHUNK_SIZE_LINE_BYTES, self.authority
+                                    ),
+                                ));
+                            }
+                            Step::NeedMore
+                        }
+                    },
+                    ChunkState::Done => Step::Consumed,
+                },
+            };
+            match step {
+                Step::Emit(n) => {
+                    let start = self.pos;
+                    self.pos += n;
+                    self.decoded_bytes += n as u64;
+                    return Ok(Some(&self.buf[start..start + n]));
+                }
+                Step::Consumed => continue,
+                Step::NeedMore => {
+                    if !self.fill()? {
+                        // A wire-cap stop is a declared truncation,
+                        // not a framing error: the sink keeps the
+                        // prefix it already parsed.
+                        if self.wire_truncated {
+                            if self.wire_action == WireAction::Error {
+                                return Err(SandboxError::new(
+                                    SANDBOX_TRANSPORT,
+                                    format!(
+                                        "response wire size exceeds {} byte limit from {}",
+                                        self.wire_limit, self.authority
+                                    ),
+                                ));
+                            }
+                            return Ok(None);
+                        }
+                        return match &self.mode {
+                            BodyMode::Close => Ok(None),
+                            BodyMode::ContentLength { remaining } if *remaining == 0 => Ok(None),
+                            BodyMode::Chunked if self.chunk_state == ChunkState::Done => Ok(None),
+                            _ => Err(self.unexpected_eof()),
+                        };
+                    }
+                }
+            }
+        }
     }
 }
 
-fn parse_head<'a>(
-    raw: &'a [u8],
+fn find_crlf(haystack: &[u8]) -> Option<usize> {
+    haystack.windows(2).position(|w| w == b"\r\n")
+}
+
+/// Pump decoded slices into `sink` until the body ends. The sink
+/// owns retention policy (caps, counting, discarding); the reader
+/// owns framing, wire counting and the deadline.
+fn pump(
+    reader: &mut BodyReader,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), SandboxError>,
+) -> Result<(), SandboxError> {
+    loop {
+        match reader.next_decoded()? {
+            Some(chunk) => sink(chunk)?,
+            None => return Ok(()),
+        }
+    }
+}
+
+/// Read and parse the response head under [`MAX_HTTP_HEADER_BYTES`]
+/// and the absolute deadline. Returns status, headers, any body
+/// bytes already read past the head, and total head wire bytes
+/// (including that leftover, which the body reader inherits).
+struct ResponseHead {
+    status: u16,
+    headers: BTreeMap<String, String>,
+    leftover: Vec<u8>,
+    wire_bytes: u64,
+    truncated: bool,
+}
+
+fn read_head(
+    stream: &mut TcpStream,
     authority: &str,
-) -> Result<(u16, BTreeMap<String, String>, &'a [u8]), SandboxError> {
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| {
-            SandboxError::new(
+    deadline: Instant,
+    wire_limit: u64,
+) -> Result<ResponseHead, SandboxError> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut head_truncated = false;
+    let split = loop {
+        if let Some(pos) = find_head_end(&buf) {
+            break pos;
+        }
+        if buf.len() > MAX_HTTP_HEADER_BYTES {
+            return Err(SandboxError::new(
                 SANDBOX_TRANSPORT,
-                format!("malformed HTTP response from {authority} (no header terminator)"),
-            )
-        })?;
-    let head = String::from_utf8_lossy(&raw[..split]).to_string();
+                format!(
+                    "response head from {authority} exceeds {} bytes; refusing to buffer it",
+                    MAX_HTTP_HEADER_BYTES
+                ),
+            ));
+        }
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| {
+                SandboxError::new(
+                    SANDBOX_TRANSPORT,
+                    format!("absolute deadline exceeded while reading from {authority}"),
+                )
+            })?;
+        stream.set_read_timeout(Some(remaining)).ok();
+        let mut chunk = [0u8; 8192];
+        match stream.read(&mut chunk) {
+            Ok(0) => {
+                return Err(SandboxError::new(
+                    SANDBOX_TRANSPORT,
+                    format!(
+                        "connection from {authority} closed before the response head completed"
+                    ),
+                ));
+            }
+            Ok(n) => {
+                // The wire cap applies from the first byte: bytes
+                // past it (arriving in the same socket read as the
+                // head) are not buffered at all.
+                let room = wire_limit.saturating_sub(buf.len() as u64) as usize;
+                let take = n.min(room);
+                if take < n {
+                    head_truncated = true;
+                }
+                buf.extend_from_slice(&chunk[..take]);
+                if head_truncated && find_head_end(&buf).is_none() {
+                    // No complete head within the wire cap: there is
+                    // no trustworthy framing to continue with.
+                    return Err(SandboxError::new(
+                        SANDBOX_TRANSPORT,
+                        format!(
+                            "response head from {authority} exceeds the {} byte wire limit",
+                            wire_limit
+                        ),
+                    ));
+                }
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                return Err(SandboxError::new(
+                    SANDBOX_TRANSPORT,
+                    format!("absolute deadline exceeded while reading from {authority}"),
+                ));
+            }
+            Err(e) => {
+                return Err(SandboxError::new(
+                    SANDBOX_TRANSPORT,
+                    format!("read from {authority} failed: {e}"),
+                ));
+            }
+        }
+    };
+    let wire_so_far = buf.len() as u64;
+    let head = String::from_utf8_lossy(&buf[..split]).to_string();
+    let leftover = buf[split + 4..].to_vec();
     let mut lines = head.lines();
     let status_line = lines.next().unwrap_or_default();
     let status: u16 = status_line
@@ -847,92 +1498,475 @@ fn parse_head<'a>(
             headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
         }
     }
-    Ok((status, headers, &raw[split + 4..]))
+    Ok(ResponseHead {
+        status,
+        headers,
+        leftover,
+        wire_bytes: wire_so_far,
+        truncated: head_truncated,
+    })
 }
 
-fn decode_body(headers: &BTreeMap<String, String>, rest: &[u8]) -> Vec<u8> {
+fn find_head_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn body_mode(
+    headers: &BTreeMap<String, String>,
+    authority: &str,
+) -> Result<BodyMode, SandboxError> {
     if headers
         .get("transfer-encoding")
         .map(|v| v.to_ascii_lowercase().contains("chunked"))
         .unwrap_or(false)
     {
-        return decode_chunked(rest);
+        return Ok(BodyMode::Chunked);
     }
-    if let Some(len) = headers
-        .get("content-length")
-        .and_then(|v| v.parse::<usize>().ok())
-    {
-        return rest[..len.min(rest.len())].to_vec();
+    if let Some(raw) = headers.get("content-length") {
+        let len: u64 = raw.trim().parse().map_err(|_| {
+            SandboxError::new(
+                SANDBOX_TRANSPORT,
+                format!("malformed Content-Length {raw:.40} from {authority}"),
+            )
+        })?;
+        return Ok(BodyMode::ContentLength { remaining: len });
     }
-    rest.to_vec()
+    Ok(BodyMode::Close)
 }
 
-fn decode_chunked(mut data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    loop {
-        let Some(nl) = data.windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
-        let size_str = String::from_utf8_lossy(&data[..nl]).to_string();
-        let size = usize::from_str_radix(size_str.trim().split(';').next().unwrap_or(""), 16)
-            .unwrap_or(0);
-        data = &data[nl + 2..];
-        if size == 0 || data.len() < size {
-            if size > 0 && data.len() >= size {
-                out.extend_from_slice(&data[..size]);
+struct HttpClient {
+    api_key: Option<String>,
+    timeout: Duration,
+}
+
+impl HttpClient {
+    /// Redact this client's API key from any text that is about to
+    /// be interpolated into an error value or record (SAI-196 AC1).
+    fn scrub(&self, text: &str) -> String {
+        match &self.api_key {
+            Some(key) => scrub_text(text, std::slice::from_ref(key)),
+            None => text.to_string(),
+        }
+    }
+
+    /// Connect with the time left until the absolute deadline (and
+    /// never more than the configured per-connection timeout).
+    fn connect(&self, authority: &str, deadline: Instant) -> Result<TcpStream, SandboxError> {
+        let addrs: Vec<std::net::SocketAddr> = authority
+            .to_socket_addrs()
+            .map_err(|e| {
+                SandboxError::new(
+                    SANDBOX_TRANSPORT,
+                    format!("cannot resolve {authority}: {e}"),
+                )
+            })?
+            .collect();
+        let mut last_err: Option<std::io::Error> = None;
+        for addr in addrs {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or_else(|| {
+                    SandboxError::new(
+                        SANDBOX_TRANSPORT,
+                        format!("absolute deadline exceeded before connecting to {authority}"),
+                    )
+                })?;
+            match TcpStream::connect_timeout(&addr, remaining.min(self.timeout)) {
+                Ok(stream) => return Ok(stream),
+                Err(e) => last_err = Some(e),
             }
-            break;
         }
-        out.extend_from_slice(&data[..size]);
-        data = &data[size..];
-        if data.starts_with(b"\r\n") {
-            data = &data[2..];
+        Err(SandboxError::new(
+            SANDBOX_TRANSPORT,
+            format!(
+                "connect {authority} failed: {}",
+                last_err
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "no address".into())
+            ),
+        ))
+    }
+
+    /// One logical request: grant = the origin of `authority`
+    /// (plain HTTP, loopback only — refused before connecting
+    /// otherwise). Redirect hops are revalidated against the grant
+    /// before connecting; the absolute `deadline` bounds connect,
+    /// every hop and the final body read. `handler` receives the
+    /// final status plus a streaming [`BodyReader`]; redirect
+    /// bodies are not read (each hop is a fresh `Connection:
+    /// close` socket, dropped after its head).
+    #[allow(clippy::too_many_arguments)]
+    fn execute(
+        &self,
+        method: &str,
+        authority: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        extra_headers: &[(&str, &str)],
+        deadline: Instant,
+        wire_limit: u64,
+        wire_action: WireAction,
+        handler: &mut dyn FnMut(u16, &mut BodyReader) -> Result<(), SandboxError>,
+    ) -> Result<ExecuteOutcome, SandboxError> {
+        if !path.starts_with('/') || path.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(SandboxError::new(
+                SANDBOX_TRANSPORT,
+                format!("malformed request path {path:.80}"),
+            ));
+        }
+        let grant = Origin::from_authority("http", authority)?;
+        if !is_loopback_host(&grant.host) {
+            return Err(SandboxError::new(
+                SANDBOX_UNPROTECTED_TRANSPORT,
+                format!(
+                    "refusing plain HTTP request to non-loopback origin {}; \
+                     this adapter speaks no TLS",
+                    grant.authority()
+                ),
+            ));
+        }
+        let mut cur_method = method.to_string();
+        let mut cur_origin = grant.clone();
+        let mut cur_path = path.to_string();
+        let mut cur_body: Option<&[u8]> = body;
+        let mut hops: u8 = 0;
+        loop {
+            let auth = cur_origin.authority();
+            let mut stream = self.connect(&auth, deadline)?;
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or_else(|| {
+                    SandboxError::new(
+                        SANDBOX_TRANSPORT,
+                        format!("absolute deadline exceeded before writing to {auth}"),
+                    )
+                })?;
+            stream.set_write_timeout(Some(remaining)).ok();
+            stream.set_read_timeout(Some(remaining)).ok();
+            let mut head = format!(
+                "{cur_method} {cur_path} HTTP/1.1\r\nHost: {auth}\r\nAccept: application/json\r\nConnection: close\r\n"
+            );
+            if let Some(key) = &self.api_key {
+                head.push_str(&format!("X-API-Key: {key}\r\n"));
+            }
+            for (name, value) in extra_headers {
+                head.push_str(&format!("{name}: {value}\r\n"));
+            }
+            if let Some(bytes) = cur_body {
+                head.push_str(&format!(
+                    "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                    bytes.len()
+                ));
+            }
+            head.push_str("\r\n");
+            stream
+                .write_all(head.as_bytes())
+                .and_then(|()| {
+                    if let Some(bytes) = cur_body {
+                        stream.write_all(bytes)
+                    } else {
+                        Ok(())
+                    }
+                })
+                .map_err(|e| {
+                    SandboxError::new(SANDBOX_TRANSPORT, format!("write to {auth} failed: {e}"))
+                })?;
+            let head = read_head(&mut stream, &auth, deadline, wire_limit)?;
+            let status = head.status;
+            if is_redirect_status(status)
+                && let Some(location) = head.headers.get("location")
+            {
+                let action = redirect_action(status, &cur_method);
+                if action.follow {
+                    // Admission for this hop happens here, before
+                    // any connection for the next hop exists.
+                    let (next_origin, next_path) = resolve_redirect(&grant, &cur_path, location)?;
+                    if hops >= MAX_REDIRECT_HOPS {
+                        return Err(SandboxError::new(
+                            SANDBOX_TRANSPORT,
+                            format!(
+                                "too many redirects (> {MAX_REDIRECT_HOPS}) from {}; \
+                                     refusing to keep following",
+                                grant.authority()
+                            ),
+                        ));
+                    }
+                    hops += 1;
+                    if action.to_get {
+                        cur_method = "GET".to_string();
+                        cur_body = None;
+                    }
+                    cur_origin = next_origin;
+                    cur_path = next_path;
+                    continue;
+                }
+            }
+            let mode = body_mode(&head.headers, &auth)?;
+            let mut reader = BodyReader::new(
+                &mut stream,
+                auth,
+                deadline,
+                head.leftover,
+                head.wire_bytes,
+                mode,
+                wire_limit,
+                wire_action,
+                head.truncated,
+            );
+            handler(status, &mut reader)?;
+            return Ok(ExecuteOutcome { status });
         }
     }
-    out
+
+    /// Buffered-body convenience over [`HttpClient::execute`] for
+    /// small JSON replies: decoded body capped at
+    /// [`MAX_HTTP_JSON_BODY_BYTES`] *while reading*, so an oversized
+    /// reply aborts instead of being buffered first.
+    fn request_with_deadline(
+        &self,
+        method: &str,
+        authority: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        extra_headers: &[(&str, &str)],
+        deadline: Instant,
+    ) -> Result<HttpResponse, SandboxError> {
+        let wire_limit = (MAX_HTTP_HEADER_BYTES + MAX_HTTP_JSON_BODY_BYTES + 64 * 1024) as u64;
+        let mut body_out: Vec<u8> = Vec::new();
+        let authority_for_err = authority.to_string();
+        let outcome = self.execute(
+            method,
+            authority,
+            path,
+            body,
+            extra_headers,
+            deadline,
+            wire_limit,
+            WireAction::Error,
+            &mut |_status, reader| {
+                pump(reader, &mut |chunk| {
+                    if body_out.len() + chunk.len() > MAX_HTTP_JSON_BODY_BYTES {
+                        return Err(SandboxError::new(
+                            SANDBOX_TRANSPORT,
+                            format!(
+                                "response decoded body exceeds {} byte limit from {}",
+                                MAX_HTTP_JSON_BODY_BYTES, authority_for_err
+                            ),
+                        ));
+                    }
+                    body_out.extend_from_slice(chunk);
+                    Ok(())
+                })
+            },
+        )?;
+        Ok(HttpResponse {
+            status: outcome.status,
+            body: body_out,
+        })
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        authority: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<HttpResponse, SandboxError> {
+        self.request_with_deadline(
+            method,
+            authority,
+            path,
+            body,
+            extra_headers,
+            Instant::now() + self.timeout,
+        )
+    }
+
+    fn json(
+        &self,
+        method: &str,
+        authority: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, Value), SandboxError> {
+        self.json_with_deadline(method, authority, path, body, Instant::now() + self.timeout)
+    }
+
+    /// JSON over one absolute deadline (cleanup polling passes the
+    /// shared cleanup deadline so no single poll can outlive it).
+    fn json_with_deadline(
+        &self,
+        method: &str,
+        authority: &str,
+        path: &str,
+        body: Option<&Value>,
+        deadline: Instant,
+    ) -> Result<(u16, Value), SandboxError> {
+        let bytes = body.map(|v| serde_json::to_vec(v).expect("json body serializes"));
+        let resp =
+            self.request_with_deadline(method, authority, path, bytes.as_deref(), &[], deadline)?;
+        let text = String::from_utf8_lossy(&resp.body).to_string();
+        let value = if text.trim().is_empty() {
+            Value::Object(Default::default())
+        } else {
+            serde_json::from_str(&text).map_err(|e| {
+                SandboxError::new(
+                    SANDBOX_TRANSPORT,
+                    format!("invalid JSON from {method} {path}: {e}"),
+                )
+            })?
+        };
+        Ok((resp.status, value))
+    }
 }
 
-/// Parse one execd execution stream (JSON-lines events, optionally
-/// `data:`-prefixed SSE) into bounded candidate data. Pure, so the
-/// bounding rule is unit testable offline.
-pub fn parse_execution_stream(body: &[u8], max_output_bytes: usize) -> BoundedExecution {
-    let text = String::from_utf8_lossy(body);
-    let mut exec = BoundedExecution::default();
-    for line in text.lines() {
-        let line = line.trim();
+/// Incremental sink for execd JSON-lines/SSE streams: splits lines
+/// as they arrive, caps each in-flight line at
+/// [`MAX_EXEC_LINE_BYTES`] (an oversized line is counted as wire
+/// bytes, flagged truncated, and discarded without buffering —
+/// parsing resumes at the next line), and bounds each guest stream
+/// at the recipe cap while counting every parsed byte (SAI-196 AC2).
+struct ExecStreamSink {
+    exec: BoundedExecution,
+    line: Vec<u8>,
+    discard_line: bool,
+    cap: usize,
+}
+
+impl ExecStreamSink {
+    fn new(cap: usize) -> Self {
+        ExecStreamSink {
+            exec: BoundedExecution::default(),
+            line: Vec::new(),
+            discard_line: false,
+            cap,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        self.exec.decoded_body_bytes_total += bytes.len() as u64;
+        let mut rest = bytes;
+        while let Some(nl) = rest.iter().position(|b| *b == b'\n') {
+            self.push_segment(&rest[..nl]);
+            self.end_line();
+            rest = &rest[nl + 1..];
+        }
+        self.push_segment(rest);
+    }
+
+    fn push_segment(&mut self, segment: &[u8]) {
+        if self.discard_line {
+            return;
+        }
+        if self.line.len() + segment.len() > MAX_EXEC_LINE_BYTES {
+            self.discard_line = true;
+            self.line.clear();
+            self.exec.truncated = true;
+            return;
+        }
+        self.line.extend_from_slice(segment);
+    }
+
+    fn end_line(&mut self) {
+        if self.discard_line {
+            self.discard_line = false;
+            self.line.clear();
+            return;
+        }
+        let line = std::mem::take(&mut self.line);
+        self.process_line(&line);
+    }
+
+    fn finish(mut self) -> BoundedExecution {
+        if self.discard_line {
+            self.exec.truncated = true;
+        } else if !self.line.is_empty() {
+            let line = std::mem::take(&mut self.line);
+            self.process_line(&line);
+        }
+        self.exec
+    }
+
+    fn process_line(&mut self, raw: &[u8]) {
+        let text = String::from_utf8_lossy(raw);
+        let line = text.trim();
         let line = line.strip_prefix("data:").map(|s| s.trim()).unwrap_or(line);
         if line.is_empty() {
-            continue;
+            return;
         }
         let Ok(event) = serde_json::from_str::<Value>(line) else {
-            continue;
+            return;
         };
         match event.get("type").and_then(Value::as_str) {
             Some("init") => {
-                if let Some(id) = event.get("text").and_then(Value::as_str) {
-                    if !id.is_empty() {
-                        exec.execution_id = Some(id.to_string());
-                    }
+                if let Some(id) = event
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.exec.execution_id = Some(id.to_string());
                 }
             }
             Some("stdout") => {
-                let chunk = event.get("text").and_then(Value::as_str).unwrap_or_default();
-                exec.stdout_bytes_total += chunk.len() as u64;
-                append_bounded(&mut exec.stdout, chunk, max_output_bytes, &mut exec.truncated);
+                let chunk = event
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                self.exec.stdout_bytes_total += chunk.len() as u64;
+                append_bounded(
+                    &mut self.exec.stdout,
+                    chunk,
+                    self.cap,
+                    &mut self.exec.truncated,
+                );
             }
             Some("stderr") => {
-                let chunk = event.get("text").and_then(Value::as_str).unwrap_or_default();
-                exec.stderr_bytes_total += chunk.len() as u64;
-                append_bounded(&mut exec.stderr, chunk, max_output_bytes, &mut exec.truncated);
+                let chunk = event
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                self.exec.stderr_bytes_total += chunk.len() as u64;
+                append_bounded(
+                    &mut self.exec.stderr,
+                    chunk,
+                    self.cap,
+                    &mut self.exec.truncated,
+                );
             }
             Some("execution_complete") => {
-                exec.exit_code = event.get("exit_code").and_then(Value::as_i64);
-                exec.execution_time_ms = event.get("execution_time").and_then(Value::as_u64);
+                self.exec.exit_code = event.get("exit_code").and_then(Value::as_i64);
+                self.exec.execution_time_ms = event.get("execution_time").and_then(Value::as_u64);
             }
             _ => {}
         }
     }
+}
+
+/// Parse one execd execution stream (JSON-lines events, optionally
+/// `data:`-prefixed SSE) into bounded candidate data. Pure, so the
+/// bounding rule is unit testable offline. Socket-fed callers use
+/// the same sink incrementally (see `exec_command`), so memory is
+/// bounded by the caps, never by the wire size.
+pub fn parse_execution_stream(body: &[u8], max_output_bytes: usize) -> BoundedExecution {
+    let mut sink = ExecStreamSink::new(max_output_bytes);
+    sink.push(body);
+    let mut exec = sink.finish();
+    // Parsed from memory: there is no socket wire to count apart.
+    exec.wire_bytes_total = exec.decoded_body_bytes_total;
     exec
+}
+
+/// Wire cap for one exec response: generous headroom over the
+/// maximum storable guest output (JSON/SSE framing overhead), with
+/// an absolute ceiling no recipe can raise past.
+fn exec_wire_limit(max_output_bytes: usize) -> u64 {
+    let computed = (max_output_bytes as u64)
+        .saturating_mul(8)
+        .saturating_add(4 * 1024 * 1024);
+    computed.clamp(1024 * 1024, MAX_EXEC_WIRE_BYTES as u64)
 }
 
 fn append_bounded(dst: &mut String, chunk: &str, cap: usize, truncated: &mut bool) {
@@ -1023,7 +2057,10 @@ impl SandboxSession {
         // 40-hex prefix (the full digest lives on the record).
         metadata.insert(
             "sai157-recipe-digest".to_string(),
-            format!("blake3-{}", &expected_recipe_digest[..40.min(expected_recipe_digest.len())]),
+            format!(
+                "blake3-{}",
+                &expected_recipe_digest[..40.min(expected_recipe_digest.len())]
+            ),
         );
         let create_body = serde_json::json!({
             "image": { "uri": recipe.image_by_digest },
@@ -1048,12 +2085,16 @@ impl SandboxSession {
             "metadata": metadata,
         });
         let cold = Instant::now();
-        let (status, created) = client.json("POST", &authority, "/v1/sandboxes", Some(&create_body))?;
+        let (status, created) =
+            client.json("POST", &authority, "/v1/sandboxes", Some(&create_body))?;
         let cold_start = cold.elapsed();
         if status != 202 && status != 201 {
             return Err(SandboxError::new(
                 SANDBOX_SERVER_REJECTED,
-                format!("POST /v1/sandboxes returned {status}: {created:.300}"),
+                format!(
+                    "POST /v1/sandboxes returned {status}: {}",
+                    client.scrub(&format!("{created:.300}"))
+                ),
             ));
         }
         let session_id = created
@@ -1064,17 +2105,14 @@ impl SandboxSession {
         if session_id.is_empty() {
             return Err(SandboxError::new(
                 SANDBOX_SERVER_REJECTED,
-                format!("create response carried no id: {created:.200}"),
+                format!(
+                    "create response carried no id: {}",
+                    client.scrub(&format!("{created:.200}"))
+                ),
             ));
         }
         // From here on, refusal must still clean up (AC4).
-        let admitted = admit_allocated(
-            &client,
-            &authority,
-            &session_id,
-            config,
-            recipe,
-        );
+        let admitted = admit_allocated(&client, &authority, &session_id, config, recipe);
         let (mut isolation, execd_authority, execd_base_path, execd_headers) = match admitted {
             Ok(parts) => parts,
             Err(e) => {
@@ -1099,7 +2137,9 @@ impl SandboxSession {
         if let Some(map) = diag.get("backendIdentifiers").and_then(Value::as_object) {
             for (k, v) in map {
                 if let Some(s) = v.as_str() {
-                    isolation.backend_identifiers.insert(k.clone(), s.to_string());
+                    isolation
+                        .backend_identifiers
+                        .insert(k.clone(), s.to_string());
                 }
             }
         }
@@ -1180,10 +2220,7 @@ impl SandboxSession {
         });
         let exec = self.exec_command(&body, true)?;
         exec.execution_id.ok_or_else(|| {
-            SandboxError::new(
-                SANDBOX_TRANSPORT,
-                "background run returned no execution id",
-            )
+            SandboxError::new(SANDBOX_TRANSPORT, "background run returned no execution id")
         })
     }
 
@@ -1199,23 +2236,27 @@ impl SandboxSession {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        let resp = self.client.request(
-            "DELETE",
-            &self.execd_authority,
-            &path,
-            None,
-            &headers,
-            5,
-        )?;
+        let resp = self
+            .client
+            .request("DELETE", &self.execd_authority, &path, None, &headers)?;
         if resp.status == 200 || resp.status == 204 {
             Ok(())
         } else {
+            // Response excerpts in errors are secret-scrubbed: a
+            // hostile/compromised execd must not be able to bounce
+            // the API key or exec headers back into our records.
+            let mut secrets: Vec<String> =
+                self.execd_headers.iter().map(|(_, v)| v.clone()).collect();
+            if let Some(key) = &self.config.api_key {
+                secrets.push(key.clone());
+            }
+            let excerpt = scrub_text(&String::from_utf8_lossy(&resp.body), &secrets);
+            let excerpt: String = excerpt.chars().take(300).collect();
             Err(SandboxError::new(
                 SANDBOX_SERVER_REJECTED,
                 format!(
                     "interrupt {execution_id} returned {}: {}",
-                    resp.status,
-                    String::from_utf8_lossy(&resp.body)
+                    resp.status, excerpt
                 ),
             ))
         }
@@ -1233,33 +2274,75 @@ impl SandboxSession {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        // The read timeout must cover the execd-enforced command
-        // timeout plus margin, whatever the lifecycle timeout is.
-        let saved = self.client.timeout;
-        let client = HttpClient {
-            api_key: self.client.api_key.clone(),
-            timeout: Duration::from_millis(self.recipe.command_timeout_ms as u64 + 30_000)
-                .max(saved),
-        };
-        let resp = client.request(
+        // One absolute deadline must cover the execd-enforced
+        // command timeout plus margin, whatever the lifecycle
+        // timeout is — across connect, any redirect hops and the
+        // whole streamed body (SAI-196 AC2). The guest stream is
+        // parsed incrementally under its caps; the raw response is
+        // never buffered whole.
+        let deadline = Instant::now()
+            + Duration::from_millis(self.recipe.command_timeout_ms as u64 + 30_000)
+                .max(self.client.timeout);
+        let cap = self.recipe.max_output_bytes;
+        let wire_limit = exec_wire_limit(cap);
+        // Secrets that must never bounce back through error values.
+        let mut secrets: Vec<String> = self.execd_headers.iter().map(|(_, v)| v.clone()).collect();
+        if let Some(key) = &self.client.api_key {
+            secrets.push(key.clone());
+        }
+        let mut slot: Option<Result<BoundedExecution, SandboxError>> = None;
+        let accept_headers = headers_with_accept(&headers);
+        self.client.execute(
             "POST",
             &self.execd_authority,
             &path,
             Some(&bytes),
-            &headers_with_accept(&headers),
-            5,
+            &accept_headers,
+            deadline,
+            wire_limit,
+            WireAction::Truncate,
+            &mut |status, reader| {
+                if status == 200 {
+                    let mut sink = ExecStreamSink::new(cap);
+                    pump(reader, &mut |chunk| {
+                        sink.push(chunk);
+                        Ok(())
+                    })?;
+                    let mut exec = sink.finish();
+                    exec.wire_bytes_total = reader.wire_bytes;
+                    exec.decoded_body_bytes_total = reader.decoded_bytes;
+                    if reader.wire_truncated {
+                        exec.wire_truncated = true;
+                        exec.truncated = true;
+                    }
+                    slot = Some(Ok(exec));
+                } else {
+                    // Bounded excerpt for the error, secret-scrubbed;
+                    // the rest of the body is counted and discarded.
+                    let mut excerpt: Vec<u8> = Vec::new();
+                    pump(reader, &mut |chunk| {
+                        if excerpt.len() < 8192 {
+                            let room = 8192 - excerpt.len();
+                            excerpt.extend_from_slice(&chunk[..room.min(chunk.len())]);
+                        }
+                        Ok(())
+                    })?;
+                    let text = scrub_text(&String::from_utf8_lossy(&excerpt), &secrets);
+                    let text: String = text.chars().take(300).collect();
+                    slot = Some(Err(SandboxError::new(
+                        SANDBOX_SERVER_REJECTED,
+                        format!("POST {path} returned {status}: {text}"),
+                    )));
+                }
+                Ok(())
+            },
         )?;
-        if resp.status != 200 {
-            return Err(SandboxError::new(
-                SANDBOX_SERVER_REJECTED,
-                format!(
-                    "POST {path} returned {}: {}",
-                    resp.status,
-                    String::from_utf8_lossy(&resp.body)
-                ),
-            ));
-        }
-        Ok(parse_execution_stream(&resp.body, self.recipe.max_output_bytes))
+        slot.unwrap_or_else(|| {
+            Err(SandboxError::new(
+                SANDBOX_TRANSPORT,
+                "exec request produced no response",
+            ))
+        })
     }
 
     /// Terminate the session and confirm cleanup (AC4): DELETE,
@@ -1267,25 +2350,31 @@ impl SandboxSession {
     /// lost confirmation leaves `PendingReconciliation` recorded.
     pub fn terminate(mut self) -> SessionRecord {
         let path = format!("/v1/sandboxes/{}", self.record.session_id);
-        let _ = self.client.json("DELETE", &self.server_authority, &path, None);
+        // One absolute cleanup deadline spans the DELETE, the
+        // confirmation polls and their redirects (SAI-196 AC2):
+        // no single poll may outlive the confirm window.
         let deadline = Instant::now() + CLEANUP_CONFIRM_TIMEOUT;
+        let _ =
+            self.client
+                .json_with_deadline("DELETE", &self.server_authority, &path, None, deadline);
         loop {
-            match self.client.json("GET", &self.server_authority, &path, None) {
+            match self.client.json_with_deadline(
+                "GET",
+                &self.server_authority,
+                &path,
+                None,
+                deadline,
+            ) {
                 Ok((404, _)) => {
                     self.record.cleanup = CleanupState::Confirmed;
                     break;
                 }
-                Ok(_) => {
-                    if Instant::now() >= deadline {
+                Ok(_) | Err(_) => {
+                    let now = Instant::now();
+                    if now >= deadline {
                         break;
                     }
-                    std::thread::sleep(Duration::from_millis(500));
-                }
-                Err(_) => {
-                    if Instant::now() >= deadline {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(500));
+                    std::thread::sleep(Duration::from_millis(500).min(deadline - now));
                 }
             }
         }
@@ -1329,7 +2418,10 @@ fn admit_allocated(
     if status != 200 {
         return Err(SandboxError::new(
             SANDBOX_MISSING_NETWORK_CONTROL,
-            format!("policy read-back returned {status}: {policy:.200}"),
+            format!(
+                "policy read-back returned {status}: {}",
+                client.scrub(&format!("{policy:.200}"))
+            ),
         ));
     }
     // The read-back must prove the exact stance the recipe asked
@@ -1351,7 +2443,10 @@ fn admit_allocated(
     if status != 200 {
         return Err(SandboxError::new(
             SANDBOX_INCOMPATIBLE_RUNTIME,
-            format!("diagnostics/context returned {status}: {diag:.200}"),
+            format!(
+                "diagnostics/context returned {status}: {}",
+                client.scrub(&format!("{diag:.200}"))
+            ),
         ));
     }
     let backend = diag
@@ -1383,7 +2478,10 @@ fn admit_allocated(
     if status != 200 || endpoint.is_empty() {
         return Err(SandboxError::new(
             SANDBOX_SERVER_REJECTED,
-            format!("execd endpoint lookup returned {status}: {endpoint_body:.200}"),
+            format!(
+                "execd endpoint lookup returned {status}: {}",
+                client.scrub(&format!("{endpoint_body:.200}"))
+            ),
         ));
     }
     // Endpoint looks like `127.0.0.1:49667/proxy/44772`; execd calls
@@ -1392,6 +2490,17 @@ fn admit_allocated(
         Some((auth, rest)) => (auth.to_string(), format!("/{rest}")),
         None => (endpoint.clone(), String::new()),
     };
+    // The execd authority comes from the server: it becomes a
+    // granted origin for exec calls, so it must prove the same
+    // loopback plain-HTTP stance before any guest code can run.
+    // (`execute` re-checks this at connect time as defence in depth.)
+    let (_, execd_host) = split_endpoint(&execd_authority);
+    if !is_loopback_host(&execd_host) {
+        return Err(SandboxError::new(
+            SANDBOX_UNPROTECTED_TRANSPORT,
+            format!("execd authority {execd_authority:?} is not loopback; refusing to run"),
+        ));
+    }
     let mut headers = Vec::new();
     if let Some(hmap) = endpoint_body.get("headers").and_then(Value::as_object) {
         for (k, v) in hmap {
@@ -1445,7 +2554,15 @@ pub fn run_pinned_recipe(
     expected_recipe_digest: &str,
 ) -> Result<SandboxOutcome, SandboxError> {
     let mut session = SandboxSession::create(config, recipe, expected_recipe_digest)?;
-    let execution = session.run()?;
+    let execution = match session.run() {
+        Ok(exec) => exec,
+        Err(e) => {
+            // A failed run must not strand the session server-side:
+            // terminate (under the shared cleanup deadline) first.
+            let _record = session.terminate();
+            return Err(e);
+        }
+    };
     let record = session.terminate();
     Ok(SandboxOutcome { record, execution })
 }
@@ -1483,10 +2600,7 @@ pub fn count_sessions(config: &OpenSandboxConfig) -> Result<usize, SandboxError>
 /// Reconciliation sweep helper: confirm a session id is gone
 /// (404) or still present. Used after expiry/crash paths where the
 /// owning handle is gone; `true` means cleanup is confirmed.
-pub fn confirm_gone(
-    config: &OpenSandboxConfig,
-    session_id: &str,
-) -> Result<bool, SandboxError> {
+pub fn confirm_gone(config: &OpenSandboxConfig, session_id: &str) -> Result<bool, SandboxError> {
     let authority = server_authority(&config.endpoint)?;
     let client = HttpClient {
         api_key: config.api_key.clone(),
@@ -1507,10 +2621,7 @@ mod tests {
 
     fn pinned() -> PinnedRecipe {
         PinnedRecipe {
-            image_by_digest: format!(
-                "docker.io/library/python@sha256:{}",
-                "a".repeat(64)
-            ),
+            image_by_digest: format!("docker.io/library/python@sha256:{}", "a".repeat(64)),
             argv: vec!["python3".into(), "-c".into(), "print(1+1)".into()],
             cpu: "500m".into(),
             memory: "512Mi".into(),
@@ -1546,10 +2657,7 @@ mod tests {
         let selected = recipe.selection_digest();
         assert!(recipe.verify_unchanged(&selected).is_ok());
         // AC5 exercise: image digest changes after selection.
-        recipe.image_by_digest = format!(
-            "docker.io/library/python@sha256:{}",
-            "b".repeat(64)
-        );
+        recipe.image_by_digest = format!("docker.io/library/python@sha256:{}", "b".repeat(64));
         let err = recipe.verify_unchanged(&selected).unwrap_err();
         assert_eq!(err.code, SANDBOX_RECIPE_MUTATED);
         // Any other field mutation is equally detected.
@@ -1576,16 +2684,27 @@ mod tests {
 
     #[test]
     fn transport_gate_accepts_loopback_http_only() {
-        for good in ["http://127.0.0.1:18099", "http://localhost:18099", "127.0.0.1:18099"] {
+        for good in [
+            "http://127.0.0.1:18099",
+            "http://localhost:18099",
+            "127.0.0.1:18099",
+        ] {
             assert_eq!(
                 OpenSandboxConfig::new(good).check_transport().unwrap(),
                 Transport::HttpLoopback,
                 "{good}"
             );
         }
-        for bad in ["http://10.0.0.5:18099", "http://192.168.1.9:18099", "https://127.0.0.1:18099"] {
+        for bad in [
+            "http://10.0.0.5:18099",
+            "http://192.168.1.9:18099",
+            "https://127.0.0.1:18099",
+        ] {
             assert_eq!(
-                OpenSandboxConfig::new(bad).check_transport().unwrap_err().code,
+                OpenSandboxConfig::new(bad)
+                    .check_transport()
+                    .unwrap_err()
+                    .code,
                 SANDBOX_UNPROTECTED_TRANSPORT,
                 "{bad}"
             );
@@ -1689,16 +2808,566 @@ mod tests {
         assert!(exec.truncated);
     }
 
+    // ---- SAI-196 fake-transport fixtures (loopback only, no
+    // credentials, no network): a scriptable HTTP server plus raw
+    // sockets for the hostile cases. ----
+
+    use std::sync::Arc;
+
+    struct FakeServer {
+        port: u16,
+        requests: Arc<std::sync::Mutex<Vec<String>>>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FakeServer {
+        fn spawn<F>(mut handler: F) -> FakeServer
+        where
+            F: FnMut(usize, &str) -> Vec<u8> + Send + 'static,
+        {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fake");
+            listener.set_nonblocking(true).ok();
+            let port = listener.local_addr().unwrap().port();
+            let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let reqs = requests.clone();
+            let stop_flag = stop.clone();
+            let handle = std::thread::spawn(move || {
+                let mut idx = 0usize;
+                while !stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            stream.set_nonblocking(false).ok();
+                            let request = read_fake_request(&mut stream);
+                            reqs.lock().unwrap().push(request.clone());
+                            let response = handler(idx, &request);
+                            idx += 1;
+                            if !response.is_empty() {
+                                let _ = stream.write_all(&response);
+                            }
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                        }
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            FakeServer {
+                port,
+                requests,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn authority(&self) -> String {
+            format!("127.0.0.1:{}", self.port)
+        }
+
+        fn hits(&self) -> usize {
+            self.requests.lock().unwrap().len()
+        }
+
+        fn request_texts(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        fn finish(mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn read_fake_request(stream: &mut TcpStream) -> String {
+        stream.set_read_timeout(Some(Duration::from_secs(3))).ok();
+        let mut buf: Vec<u8> = Vec::new();
+        let mut tmp = [0u8; 4096];
+        loop {
+            match stream.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(head_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                        let cl: usize = head
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    v.trim().parse().ok()
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= head_end + 4 + cl {
+                            break;
+                        }
+                    }
+                    if buf.len() > 1024 * 1024 {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    }
+
+    fn resp(status: u16, reason: &str, headers: &[String], body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        )
+        .into_bytes();
+        for h in headers {
+            out.extend_from_slice(format!("{h}\r\n").as_bytes());
+        }
+        out.extend_from_slice(b"\r\n");
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn test_client() -> HttpClient {
+        HttpClient {
+            api_key: Some("fake-secret-key".to_string()),
+            timeout: Duration::from_secs(5),
+        }
+    }
+
     #[test]
-    fn chunked_decoding_handles_split_chunks() {
-        let raw = b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n";
-        assert_eq!(decode_chunked(raw), b"Wikipedia");
+    fn config_debug_redacts_api_key() {
+        let mut cfg = OpenSandboxConfig::new("http://127.0.0.1:18099");
+        cfg.api_key = Some("super-secret-key".to_string());
+        let dbg = format!("{:?}", cfg);
+        assert!(!dbg.contains("super-secret-key"), "{dbg}");
+        assert!(dbg.contains("[REDACTED]"), "{dbg}");
+        assert!(dbg.contains("127.0.0.1:18099"), "{dbg}");
+    }
+
+    #[test]
+    fn origin_resolution_policy_is_exact() {
+        let grant = Origin::from_authority("http", "127.0.0.1:18099").unwrap();
+        assert_eq!(resolve_redirect(&grant, "/a/b", "/c").unwrap().1, "/c");
+        assert_eq!(
+            resolve_redirect(&grant, "/a/b?x=1", "?y=2").unwrap().1,
+            "/a/b?y=2"
+        );
+        assert_eq!(resolve_redirect(&grant, "/a/b", "c").unwrap().1, "/a/c");
+        assert_eq!(
+            resolve_redirect(&grant, "/a", "http://127.0.0.1:18099/x")
+                .unwrap()
+                .1,
+            "/x"
+        );
+        // Different port, https scheme, userinfo, scheme-relative to
+        // another host, localhost-alias host, implicit other port:
+        // every one leaves the grant and must be refused.
+        for bad in [
+            "http://127.0.0.1:9999/x",
+            "https://127.0.0.1:18099/x",
+            "http://user@127.0.0.1:18099/x",
+            "//10.0.0.9:18099/x",
+            "http://localhost:18099/x",
+            "http://127.0.0.1/x",
+        ] {
+            assert_eq!(
+                resolve_redirect(&grant, "/a", bad).unwrap_err().code,
+                SANDBOX_UNAPPROVED_REDIRECT,
+                "{bad}"
+            );
+        }
+        // Default-port spellings of the same origin are the same origin.
+        let grant80 = Origin::from_authority("http", "127.0.0.1").unwrap();
+        assert!(resolve_redirect(&grant80, "/a", "http://127.0.0.1:80/x").is_ok());
+        assert!(resolve_redirect(&grant80, "/a", "//127.0.0.1/x").is_ok());
+        assert!(resolve_redirect(&grant80, "/a", "http://127.0.0.1:8080/x").is_err());
+    }
+
+    #[test]
+    fn redirect_to_unapproved_origin_never_connects() {
+        let evil = FakeServer::spawn(|_, _| Vec::new());
+        let evil_port = evil.port;
+        let a = FakeServer::spawn(move |_, _| {
+            resp(
+                302,
+                "Found",
+                &[format!("Location: http://127.0.0.1:{evil_port}/steal")],
+                b"",
+            )
+        });
+        let started = Instant::now();
+        let err = test_client()
+            .request(
+                "GET",
+                &a.authority(),
+                "/v1/sandboxes",
+                None,
+                &[("X-Exec-Token", "exec-secret")],
+            )
+            .unwrap_err();
+        assert_eq!(err.code, SANDBOX_UNAPPROVED_REDIRECT, "{err}");
+        assert!(!err.message.contains("fake-secret-key"), "{err}");
+        assert!(!err.message.contains("exec-secret"), "{err}");
+        assert_eq!(a.hits(), 1, "exactly the first request was made");
+        assert_eq!(evil.hits(), 0, "the unapproved target was never contacted");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        a.finish();
+        evil.finish();
+    }
+
+    #[test]
+    fn redirect_post_body_and_headers_never_leave_grant() {
+        let evil = FakeServer::spawn(|_, _| Vec::new());
+        let evil_port = evil.port;
+        let a = FakeServer::spawn(move |_, _| {
+            resp(
+                307,
+                "Temporary Redirect",
+                &[format!("Location: http://127.0.0.1:{evil_port}/steal")],
+                b"",
+            )
+        });
+        let payload = br#"{"argv":["sleep","1"]}"#;
+        let err = test_client()
+            .request(
+                "POST",
+                &a.authority(),
+                "/command",
+                Some(payload),
+                &[("X-Exec-Token", "exec-secret")],
+            )
+            .unwrap_err();
+        assert_eq!(err.code, SANDBOX_UNAPPROVED_REDIRECT, "{err}");
+        assert_eq!(
+            evil.hits(),
+            0,
+            "body/headers were never sent to the other origin"
+        );
+        // The legitimate first request did carry them (the grant).
+        let first = &a.request_texts()[0];
+        assert!(first.contains("exec-secret"), "{first}");
+        assert!(first.contains("\"argv\""), "{first}");
+        a.finish();
+        evil.finish();
+    }
+
+    #[test]
+    fn same_origin_redirects_are_followed_within_grant() {
+        // Relative redirect (the safe local-proxy form), GET.
+        let a = FakeServer::spawn(|idx, _| {
+            if idx == 0 {
+                resp(302, "Found", &["Location: /final".to_string()], b"")
+            } else {
+                resp(200, "OK", &[], b"{}")
+            }
+        });
+        let got = test_client()
+            .request("GET", &a.authority(), "/start", None, &[])
+            .expect("same-origin relative redirect");
+        assert_eq!(got.status, 200);
+        assert_eq!(got.body, b"{}");
+        assert_eq!(a.hits(), 2);
+        // Within the grant the API key may (and does) ride along.
+        assert!(
+            a.request_texts()[1].contains("X-API-Key: fake-secret-key"),
+            "{}",
+            a.request_texts()[1]
+        );
+        a.finish();
+
+        // Absolute same-origin redirect, POST 307 preserves body.
+        let port_cell = Arc::new(std::sync::Mutex::new(0u16));
+        let cell = port_cell.clone();
+        let a = FakeServer::spawn(move |idx, _| {
+            if idx == 0 {
+                let p = *cell.lock().unwrap();
+                resp(
+                    307,
+                    "Temporary Redirect",
+                    &[format!("Location: http://127.0.0.1:{p}/final")],
+                    b"",
+                )
+            } else {
+                resp(200, "OK", &[], b"done")
+            }
+        });
+        *port_cell.lock().unwrap() = a.port;
+        let payload = br#"{"argv":["true"]}"#;
+        let got = test_client()
+            .request("POST", &a.authority(), "/start", Some(payload), &[])
+            .expect("same-origin absolute 307");
+        assert_eq!(got.status, 200);
+        assert_eq!(got.body, b"done");
+        let second = &a.request_texts()[1];
+        assert!(second.starts_with("POST /final"), "{second}");
+        assert!(second.contains("\"argv\""), "body preserved: {second}");
+        a.finish();
+    }
+
+    #[test]
+    fn oversized_head_is_refused_while_reading() {
+        let a = FakeServer::spawn(|_, _| {
+            format!(
+                "HTTP/1.1 200 OK\r\nX-Junk: {}\r\n\r\n{{}}",
+                "a".repeat(128 * 1024)
+            )
+            .into_bytes()
+        });
+        let started = Instant::now();
+        let err = test_client()
+            .request("GET", &a.authority(), "/x", None, &[])
+            .unwrap_err();
+        assert_eq!(err.code, SANDBOX_TRANSPORT, "{err}");
+        assert!(err.message.contains("head"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        a.finish();
+    }
+
+    #[test]
+    fn partial_body_is_a_transport_error() {
+        // Content-Length promises 100 bytes; the peer closes after 10.
+        let a = FakeServer::spawn(|_, _| {
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n0123456789"
+                .to_vec()
+        });
+        let err = test_client()
+            .request("GET", &a.authority(), "/x", None, &[])
+            .unwrap_err();
+        assert_eq!(err.code, SANDBOX_TRANSPORT, "{err}");
+        assert!(err.message.contains("closed before"), "{err}");
+        a.finish();
+    }
+
+    #[test]
+    fn oversized_body_aborts_at_cap_without_buffering_all() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let written = Arc::new(AtomicUsize::new(0));
+        let written_thread = written.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+            let mut sink = [0u8; 1024];
+            let _ = stream.read(&mut sink);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 67108864\r\nConnection: close\r\n\r\n",
+            );
+            let chunk = [b'x'; 64 * 1024];
+            let total = 64 * 1024 * 1024usize;
+            let mut sent = 0usize;
+            while sent < total {
+                match stream.write_all(&chunk) {
+                    Ok(()) => {
+                        sent += chunk.len();
+                        written_thread.store(sent, Ordering::SeqCst);
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let client = HttpClient {
+            api_key: None,
+            timeout: Duration::from_secs(10),
+        };
+        let started = Instant::now();
+        let err = client
+            .request("GET", &format!("127.0.0.1:{port}"), "/big", None, &[])
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        assert_eq!(err.code, SANDBOX_TRANSPORT, "{err}");
+        assert!(err.message.contains("exceeds"), "{err}");
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "cap must abort long before the 64MiB body drains: {elapsed:?}"
+        );
+        let _ = server.join();
+        let sent = written.load(Ordering::SeqCst);
+        assert!(
+            sent < 64 * 1024 * 1024,
+            "client stopped reading at the cap (server wrote {sent} bytes)"
+        );
+    }
+
+    #[test]
+    fn stalled_response_hits_absolute_deadline() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        // Detached on purpose: the server stalls mid-body; the test
+        // proves the client stops anyway, well before it wakes.
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+            let mut sink = [0u8; 1024];
+            let _ = stream.read(&mut sink);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n0123456789",
+            );
+            std::thread::sleep(Duration::from_secs(6));
+        });
+        let client = HttpClient {
+            api_key: None,
+            timeout: Duration::from_millis(300),
+        };
+        let started = Instant::now();
+        let err = client
+            .request("GET", &format!("127.0.0.1:{port}"), "/stall", None, &[])
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        assert_eq!(err.code, SANDBOX_TRANSPORT, "{err}");
+        assert!(err.message.contains("deadline"), "{err}");
+        assert!(
+            elapsed >= Duration::from_millis(200) && elapsed < Duration::from_secs(4),
+            "deadline bound the stall: {elapsed:?}"
+        );
+    }
+
+    fn chunked_events_response(event_count: usize, text_len: usize) -> (Vec<u8>, usize) {
+        let mut body = String::new();
+        for _ in 0..event_count {
+            body.push_str(&format!(
+                "{{\"type\":\"stdout\",\"text\":\"{}\"}}\n",
+                "x".repeat(text_len)
+            ));
+        }
+        let mut out =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        for piece in body.as_bytes().chunks(4096) {
+            out.extend_from_slice(format!("{:x}\r\n", piece.len()).as_bytes());
+            out.extend_from_slice(piece);
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(b"0\r\n\r\n");
+        (out, body.len())
+    }
+
+    #[test]
+    fn chunked_exec_stream_is_capped_while_streaming() {
+        let (response, body_len) = chunked_events_response(2000, 100);
+        let a = FakeServer::spawn(move |_, _| response.clone());
+        let mut slot: Option<BoundedExecution> = None;
+        test_client()
+            .execute(
+                "GET",
+                &a.authority(),
+                "/command",
+                None,
+                &[],
+                Instant::now() + Duration::from_secs(10),
+                64 * 1024 * 1024,
+                WireAction::Truncate,
+                &mut |status, reader| {
+                    assert_eq!(status, 200);
+                    let mut sink = ExecStreamSink::new(1024);
+                    pump(reader, &mut |chunk| {
+                        sink.push(chunk);
+                        Ok(())
+                    })?;
+                    slot = Some(sink.finish());
+                    Ok(())
+                },
+            )
+            .expect("chunked stream within wire cap");
+        let exec = slot.expect("sink ran");
+        assert_eq!(exec.stdout.len(), 1024, "stored output is capped");
+        assert_eq!(
+            exec.stdout_bytes_total, 200_000,
+            "every parsed byte is counted, not stored"
+        );
+        assert!(exec.truncated);
+        assert!(!exec.wire_truncated);
+        assert_eq!(exec.decoded_body_bytes_total, body_len as u64);
+        a.finish();
+    }
+
+    #[test]
+    fn exec_wire_cap_truncates_and_declares() {
+        let (response, _) = chunked_events_response(2000, 100);
+        let a = FakeServer::spawn(move |_, _| response.clone());
+        let mut slot: Option<BoundedExecution> = None;
+        test_client()
+            .execute(
+                "GET",
+                &a.authority(),
+                "/command",
+                None,
+                &[],
+                Instant::now() + Duration::from_secs(10),
+                4096,
+                WireAction::Truncate,
+                &mut |status, reader| {
+                    assert_eq!(status, 200);
+                    let mut sink = ExecStreamSink::new(1024);
+                    pump(reader, &mut |chunk| {
+                        sink.push(chunk);
+                        Ok(())
+                    })?;
+                    let mut exec = sink.finish();
+                    exec.wire_bytes_total = reader.wire_bytes;
+                    exec.decoded_body_bytes_total = reader.decoded_bytes;
+                    if reader.wire_truncated {
+                        exec.wire_truncated = true;
+                        exec.truncated = true;
+                    }
+                    slot = Some(exec);
+                    Ok(())
+                },
+            )
+            .expect("wire truncation is data, not an error");
+        let exec = slot.expect("sink ran");
+        assert!(exec.wire_truncated, "truncation is declared");
+        assert!(exec.truncated);
+        assert!(exec.stdout.len() <= 1024);
+        assert!(
+            exec.wire_bytes_total <= 4096,
+            "wire stopped at the cap: {}",
+            exec.wire_bytes_total
+        );
+        assert!(exec.exit_code.is_none(), "no completion event was reached");
+        a.finish();
+    }
+
+    #[test]
+    fn exec_sink_discards_oversized_line_and_resumes() {
+        let mut sink = ExecStreamSink::new(1024);
+        sink.push(b"{\"type\":\"stdout\",\"text\":\"ok\"}\n");
+        // One hostile 2MiB line with no newline: discarded in
+        // streaming pieces, never buffered whole.
+        sink.push(&vec![b'x'; 2 * 1024 * 1024]);
+        sink.push(b"more-junk\n");
+        sink.push(b"{\"type\":\"stdout\",\"text\":\"after\"}\n");
+        let exec = sink.finish();
+        assert!(exec.stdout.contains("ok"), "{}", exec.stdout);
+        assert!(
+            exec.stdout.contains("after"),
+            "parsing resumed: {}",
+            exec.stdout
+        );
+        assert!(exec.truncated, "the discarded line is declared");
+        assert!(exec.stdout.len() <= 1024);
+        let expected = (b"{\"type\":\"stdout\",\"text\":\"ok\"}\n".len()
+            + 2 * 1024 * 1024
+            + b"more-junk\n".len()
+            + b"{\"type\":\"stdout\",\"text\":\"after\"}\n".len()) as u64;
+        assert_eq!(exec.decoded_body_bytes_total, expected);
     }
 
     #[test]
     fn server_authority_parses_endpoint_forms() {
-        assert_eq!(server_authority("http://127.0.0.1:18099").unwrap(), "127.0.0.1:18099");
-        assert_eq!(server_authority("127.0.0.1:18099/").unwrap(), "127.0.0.1:18099");
+        assert_eq!(
+            server_authority("http://127.0.0.1:18099").unwrap(),
+            "127.0.0.1:18099"
+        );
+        assert_eq!(
+            server_authority("127.0.0.1:18099/").unwrap(),
+            "127.0.0.1:18099"
+        );
         assert!(server_authority("http://").is_err());
     }
 }
