@@ -1,0 +1,83 @@
+{
+  "schema": "saiakera.sai236-evidence.v1",
+  "task": "SAI-236",
+  "key": "M07",
+  "base": "f6c0074 (origin/main post SAI-234)",
+  "branch": "feat/sai-236",
+  "mode": "fake ComfyUI determinista (superficie SAI-225 extendida: reporte execution_cached en history, entrega parcial multi-sink, flip de version en /system_stats); sin servidor real, sin /interrupt global, sin scheduler nuevo, sin cache propio: ComfyUI sigue siendo dueño del cache de nodos y la VRAM",
+  "real_leg": {
+    "status": "NOT_RUN",
+    "detail": "No se re-levanto el servidor ComfyUI fijado v0.49.3 (evidence/sai225-comfy-real.json): no corre en este host. La pierna real queda NOT_RUN y separada de la mock. El parseo de execution_cached sigue la forma legacy documentada ([evento, datos] en status.messages); en esta corrida solo lo ejerce el fake, asi que la semantica real de cache en history queda sin verificar en servidor real."
+  },
+  "measured_numbers": {
+    "note": "Contadores exactos del fake (deterministas); duraciones wall-clock medidas por corrida pero NO fijadas por test (en el fake son artefacto del poll_interval de 5 ms, no representativas de GPU): los tests asertan conteos, relaciones y aritmetica de deltas, nunca magnitudes de tiempo del fake como si fueran de GPU.",
+    "cold_run": {"poll_count": 3, "pending_polls": 2, "cache_claim": "unknown", "server_reported_cached_nodes": []},
+    "warm_same_instance_no_report": {"poll_count": 3, "pending_polls": 2, "cache_claim": "unknown", "verdict_cmp": "same_instance_timing_measured_cache_unreported"},
+    "warm_with_server_report": {"cache_claim": "reported_by_server", "server_reported_cached_nodes": ["6", "7"], "verdict_cmp": "same_instance_server_reported_cache"},
+    "posts": {"cold+warm+replay": "2 POST (el replay no reenvia)"}
+  },
+  "acceptance": [
+    {
+      "id": "AC1",
+      "status": "PASS (mock leg)",
+      "evidence": [
+        "tests/sai236_variation.rs::derivation_is_immutable_deterministic_and_bounded (base intacta tras derivar; mismo override => mismo variation_id; prompt override cambia fingerprint+id; batch vacio/33/duplicado => comfy_variation_invalid; campo repetido, steps=0, width<16 => invalid; cfg NaN => comfy_invalid_workflow; target sink 9 deriva, target 3 (KSampler) y 99 ausente => comfy_output_target_unsupported)",
+        "tests/sai236_variation.rs::classification_gates_reuse_claims_and_snapshot_selects_targets (select_output_targets snapshot-less: SaveImage soportado, resto builtin no-sink; con snapshot: output_node+IMAGE soportado, KSampler catalogado no-output no soportado)"
+      ]
+    },
+    {
+      "id": "AC2",
+      "status": "PASS (mock leg)",
+      "evidence": [
+        "execute_variation es wrapper fino sobre submit_and_execute (mismo store, cuotas, grants, idempotencia, cancelacion SAI-225); afinidad = etiqueta medida ComfyAffinity (endpoint+server_version+ejes opcionales+workflow_digest) sin estado compartido; tests cold_warm/affinity: dos corridas mismo servidor comparten clave medida, stores independientes con 2 y 1 jobs exactos"
+      ]
+    },
+    {
+      "id": "AC3",
+      "status": "PASS (mock leg)",
+      "evidence": [
+        "tests/sai236_variation.rs::server_reported_cache_is_measured_but_unknown_inputs_still_block_reuse (server_reported_cached_nodes exactos [6,7] parseados de history; cache_claim=reported_by_server solo con reporte; grupo builtin reuse_eligible=true)",
+        "negativos: nodo MysteryNode desconocido => reuse_eligible=false con blocker 20/seed pese a cache_report=true; RandomJitter sin seed => NonIdempotent + propagacion por link 21/text; RandomJitter con seed literal snapshot-less => Unknown (sigue sin reclamar); con snapshot que lo cataloga => Deterministic"
+      ]
+    },
+    {
+      "id": "AC4",
+      "status": "PASS (mock leg)",
+      "evidence": [
+        "tests/sai236_variation.rs::cold_warm_same_instance_is_measured_without_assuming_a_cache_hit (cold/warm poll_count=3 pending=2 exactos, delta = warm-cold aritmetico, completeness/coverage full)",
+        "tests/sai236_variation.rs::partial_targets_are_reported_unsupported_and_delivery_is_measured (request {9} sobre sinks {9,10}: partial_execution=unsupported_by_legacy_api siempre; entrega parcial del fake => supported_coverage=partial y completeness=full vs request; entrega completa => coverage=full; request de todos los sinks => not_applicable; evidence.outputs cuenta 1 vs 2 medidos)"
+      ]
+    },
+    {
+      "id": "AC5",
+      "status": "PASS (mock leg)",
+      "evidence": [
+        "tests/sai236_variation.rs::affinity_is_measured_per_runtime_revision_and_never_shares_state (algebra pura: misma clave => same_instance; otro endpoint o runtime_instance_id => different_instance; otra server_version/catalog_revision/workflow => different_revision; eje unilateral => unknown; piernas medidas: flip 0.3.0-mock->0.4.0-mock mismo endpoint = different_revision con veredicto incompatible_affinity_measured_without_sharing; segundo servidor = different_instance; ledgers separados 2/1 jobs)"
+      ]
+    }
+  ],
+  "commands": [
+    {"command": "cargo test --test sai236_variation", "result": "PASS 6/6 (finished 0.10s tras compilar)"},
+    {"command": "cargo test --lib -- media_comfy", "result": "PASS 24/24 (incl. history_parsing_covers_pending_success_and_error extendido: multi-output + cached nodes verbatim)"},
+    {"command": "cargo test --test sai225_comfy", "result": "PASS 8/8"},
+    {"command": "cargo test --test sai231_recipe", "result": "PASS 4/4"},
+    {"command": "cargo test --lib -- jobs::", "result": "PASS 5/5"},
+    {"command": "cargo test --test discovery", "result": "PASS 7/7"},
+    {"command": "cargo test --features mcp --lib mcp::", "result": "PASS 31/31 (53.54s)"},
+    {"command": "cargo test --test sai227_comfy_catalog --test sai228_workflow", "result": "PASS 7/7 + 4/4"},
+    {"command": "cargo clippy --all-targets (filtrado a tocados)", "result": "PASS sin warnings nuevos en lo anadido; unico warning en media_comfy.rs:8264 (connection.clone en test blueprint) preexistente en origin/main:6911, intacto; effects/tests.rs:207 preexistente no corregido"},
+    {"command": "cargo doc --no-deps (filtrado a tocados)", "result": "PASS sin warnings rustdoc nuevos en media_comfy.rs (resto de warnings son preexistentes de otros modulos)"},
+    {"command": "cargo fmt global", "result": "NOT_RUN a proposito: reformatearia cinematic_project.rs preexistente; rustfmt --edition 2024 aplicado solo a src/media_comfy.rs y tests/sai236_variation.rs"}
+  ],
+  "not_run": [
+    "Pierna real con servidor ComfyUI fijado v0.49.3: NOT_RUN declarada arriba (sin servidor en el host; no se simula como PASS)",
+    "Cableado CLI/MCP de variations: fuera del terreno reservado por el supervisor (media_comfy.rs/jobs.rs/media_recipe.rs); consumidor publico afectado = API SDK de la libreria (derive_variations/execute_variation/observe/compare) ejercida por tests/sai236_variation.rs. NOT_RUN explicito para CLI/MCP/TS SDK",
+    "Suite completa del repo: NOT_RUN en este checkpoint; corridas dirigidas listadas arriba PASS. Preexistentes intactos: fmt cinematic_project.rs, clippy effects/tests.rs:207, folder_rejects_symlink_escape, AC6 debug lento"
+  ],
+  "limits": [
+    "Clasificacion snapshot-less es heuristica v1 declarada: set builtin conocido + patrones de entropia por nombre de clase (random sin seed literal, timestamp/currenttime/datetime, download, control_after_generate=randomize). Todo lo demas desconocido es Unknown, nunca determinista por defecto",
+    "cache_claim solo puede ser reported_by_server (verbatim de history) o unknown; un warm mas rapido jamas se promueve a hit. Si un servidor real no emite execution_cached en history, todo queda unknown: honesto pero sin senal de cache",
+    "Las duraciones del fake miden sleeps de polling, no GPU: solo conteos/relaciones/deltas aritmeticos son evidencia; ninguna cifra de ms del fake debe leerse como rendimiento",
+    "ComfyEvidence gana campos aditivos con serde default (outputs/poll_count/pending_polls/server_reported_cached_nodes): JSON viejo deserializa, JSON nuevo lleva los campos solo si no vacios/cero"
+  ]
+}
