@@ -1,0 +1,89 @@
+{
+  "schema": "saiakera.sai229-evidence.v1",
+  "task": "SAI-229 (Saiakera-Media-2026-12-23-v2 key M04)",
+  "date": "2026-12-23",
+  "base_revision": "e566ef2 (origin/main, post SAI-228)",
+  "binary_note": "release binary built from origin/main e566ef2 plus the SAI-229 working tree (this commit) in worktree feat/sai-229 on the shared CARGO_TARGET_DIR; touched sources touched before verifying; binary copied to a private path (/tmp/sai229-saiakera) for contract/doctor legs",
+  "pinned_catalog": {
+    "fixture": "sdk/typescript/fixtures/comfy-object-info.json (SAI-227/228 pinned observation)",
+    "catalog_revision": "269120d40e1b13cda8cd43ef33a71dc1f462150b8c35ce75f0c2a45a77b681e7",
+    "nodes": 8,
+    "models": 3
+  },
+  "acceptance_criteria": [
+    {
+      "id": 1,
+      "criterion": "Import API prompts and visual JSON separately; preserve source and expand supported subgraphs.",
+      "result": "PASS (mock leg; no server needed for import)",
+      "evidence": [
+        "Rust: import_api_prompt / import_visual_workflow are separate entry points (media_comfy.rs); CLI media blueprint import --kind=api|visual (auto-detect from document shape when omitted)",
+        "media_comfy unit tests (6 new): API import preserves source verbatim and derives ports; visual import compiles widgets/links/reroute (7 nodes, reroute expanded away); subgraph blueprint import expands instance 20 to 20/1..20/6 with promoted text widget feeding 20/2 and boundary output resolving to 20/6",
+        "TS mirror: importApiPrompt/importVisualWorkflow in sdk/typescript/src/media-blueprint.ts; sdk.test.mjs visual+subgraph tests PASS against the same fixtures",
+        "Source preservation asserted by equality in both test suites (record.source deep-equals the input document; caller mutation after import cannot reach the record)"
+      ]
+    },
+    {
+      "id": 2,
+      "criterion": "Compose two fragments with explicit ports and stable IDs; retain source and dependency manifest.",
+      "result": "PASS (mock leg)",
+      "evidence": [
+        "compose_blueprints (Rust) / composeBlueprints (TS): ids remap to <fragment>/<original> recorded in id_map; connection left:6#0>right:3.positive rewires right/3.positive to [left/6, 0] while internal links follow the remap",
+        "Composed manifest sources retain both originals verbatim with source/prompt digests; requirements revalidated against the snapshot (or merged snapshot-less); unknown port and duplicate target refuse with comfy_blueprint_port_unknown / comfy_blueprint_connection_invalid (unit + integration + SDK tests)",
+        "CLI: media blueprint compose LEFT.json RIGHT.json --names=left,right --connect=... ; client methods comfyBlueprintImport/comfyBlueprintCompose pinned by injected-transport test"
+      ]
+    },
+    {
+      "id": 3,
+      "criterion": "Reject unsupported frontend-only behavior with actionable diagnostics; never silently drop fields.",
+      "result": "PASS",
+      "evidence": [
+        "Frontend-only behavior refuses: muted/bypassed node mode!=0, App Mode extra.linearMode, group nodes, cyclic/over-deep subgraphs, unbound subgraph ports — comfy_blueprint_frontend_unsupported / comfy_blueprint_widget_mismatch with node, field and remedy in each message; CLI emits {error:{code,message,diagnostics[]}} exit 1 (integration test cli_frontend_only_is_rejected_with_actionable_diagnostics)",
+        "Never silent: canvas groups and the seed control_after_generate widget surface as comfy_blueprint_frontend_field (severity unknown) while remaining verbatim in the retained source; unknown document/node fields surface as comfy_blueprint_unknown_field; unused subgraph definitions are named",
+        "Negative controls: widget count mismatch names expected inputs; snapshot without served input order refuses widget mapping instead of guessing; dangling links refuse snapshot-less too"
+      ]
+    },
+    {
+      "id": 4,
+      "criterion": "Round-trip executable fixtures and a real imported blueprint without frontend runtime.",
+      "result": "PASS (mock leg) / NOT_RUN (real leg)",
+      "evidence": [
+        "Mock leg PASS: tests/sai229_blueprint.rs submits the CLI-composed prompt and the expanded blueprint-fixture prompt via media image --workflow=- to the deterministic fake ComfyUI; server captured both graphs exactly, jobs complete, artifact bytes bound; import/compose legs assert zero /prompt posts",
+        "Blueprint fixture sdk/typescript/fixtures/comfy-blueprint.json is in upstream definitions.subgraphs shape (object-form internal links, -10/-20 boundaries, linkIds) and imports+submits with no frontend runtime; it is a constructed fixture in that shape, not a downloaded server export — declared here rather than presented as captured from a live server",
+        "Serde round-trip of ComfyBlueprint/ComfyComposedBlueprint records is lossless (unit test); TS clean-consumer example examples/comfy-blueprint.mjs runs against dist alone (sdk suite)",
+        "Real leg NOT_RUN: read-only doctor probe at verification returned available=false (comfy_backend_unavailable at 127.0.0.1:8188, duration_ms 0); pinned ComfyUI v0.49.3 was not re-raised in this session and no real image was generated"
+      ]
+    },
+    {
+      "id": 5,
+      "criterion": "Use upstream conversion and dependency extraction where supported; preserve original and report unresolved transitive requirements.",
+      "result": "PASS",
+      "evidence": [
+        "Upstream conversion replicated where supported: tuple (0.4) and object (v1) visual links, widgets_values in served /object_info order (snapshot now carries document order from served text or live fetch; Value-parsed snapshots refuse instead of guessing), reroute pass-through, subgraph flattening with promoted widgets; unsupported shapes refuse per AC3",
+        "Dependency extraction reuses SAI-228 saiakera.comfy-graph-requirements.v1: with a snapshot the compiled/composed prompt is validate_prompt-checked and observed packages/literal models are declared; snapshot-less imports/composes report every node/model/dynamic source as unknown in unresolved, never invented",
+        "Originals preserved verbatim in every record (source field, composed sources[]), digests bind them (Rust records; pure-TS records carry empty digests per the SAI-228 precedent)"
+      ]
+    }
+  ],
+  "verification": {
+    "rust_lib_release": "903 passed, 0 failed, 1 ignored (90.29s test time; includes 6 new blueprint unit tests; the pre-existing folder_rejects_symlink_escape passed in this run)",
+    "rust_media_integration_release": "sai225_comfy 8/8, sai227_comfy_catalog 7/7, sai228_workflow 4/4, sai229_blueprint 4/4 PASS (post-fmt rerun, exit 0)",
+    "sdk_node_test": "73/73 PASS (6.7s), including 6 new SAI-229 tests; dist rebuilt with asdf tsc 7.0.2",
+    "typecheck": "tsc -p tsconfig.json and tsconfig.check.json PASS (tsc 7.0.2 via ~/.asdf/installs/nodejs/24.21.0/bin/tsc)",
+    "contracts": "check-contracts.mjs --binary <bin> --self-test PASS fingerprint=5a3ea89a02341e1010ea8029f0bc6aa665fc52fff5d7a68f20348b2a3cbb1f67 schemas=59 (57+2 new published schemas; generated.ts regenerated from the live binary)",
+    "bindings_check": "generate-comfy-bindings.mjs --check PASS (inside sdk suite)",
+    "fmt": "src/media_comfy.rs and src/main.rs rustfmt --edition 2024 --check clean; discovery.rs/lib.rs not whole-file formatted (pre-existing baseline diffs left untouched)",
+    "clippy": "NOT_RUN (checkpoint: secondary validation deferred; cargo check --release --lib --bins was clean before the checkpoint)",
+    "rustdoc": "NOT_RUN (checkpoint); no new intra-doc links were introduced beyond glossary-style references already used in the file",
+    "doctor_real_probe": "media doctor: available=false, comfy_backend_unavailable, duration_ms 0 (data, exit 0)"
+  },
+  "honest_limits": [
+    "Real ComfyUI leg NOT_RUN (see AC4): doctor probe only; the expanded blueprint prompt executed against the deterministic fake, never presented as a real server run",
+    "comfy-blueprint.json fixture is constructed in the upstream definitions.subgraphs serialization, not captured from a live ComfyUI export; legacy promoted-widget encodings beyond the supported subset (boundary widget entries/linkIds variants) refuse with diagnostics",
+    "Visual widget mapping needs served input order: snapshots built from a parsed Value (from_object_info) refuse widget-carrying nodes; use from_object_info_text, --catalog=FILE, or the live fetch. TS schema sets must likewise be document-ordered (comfySchemaSetFromObjectInfo); the alphabetical generated bindings are not a widget order",
+    "Cycle detection inside one node link chain is bounded by resolution markers and the depth cap; validate_prompt still does not detect graph cycles (server rejects them at execution, SAI-228 limit carried over)",
+    "Pure-TS blueprint records carry empty source/workflow digests (Rust-computed blake3 precedent); CLI/Rust records carry the real digests. TS requirements mirror statuses/names, not Rust diagnostic message strings",
+    "No MCP mirror for blueprint import/compose (library + CLI + SDK only), matching the SAI-228 prompt-validate precedent; managed ComfyUI installation remains SAI-232",
+    "Composition rewires existing target inputs by name; it does not invent boundary placeholder inputs for fragments that are not standalone-valid — snapshot validation of the composed prompt is the type gate",
+    "NOT_RUN at checkpoint: cargo clippy and cargo doc gates, full gates.sh lanes beyond the suites above; pre-existing untouched items per handoff (fmt debt outside touched baseline-clean files, clippy effects/tests.rs:207, AC6 debug slowness) were not modified"
+  ]
+}

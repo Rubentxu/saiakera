@@ -315,6 +315,12 @@
 //!   pure snapshot type behind SDK, CLI (`media catalog`) and
 //!   MCP search/describe under a canonical catalog revision,
 //!   with separated presence axes and verbatim custom types.
+//!   SAI-229 adds blueprint import and composition over the
+//!   same snapshot: API prompts and visual workflows import
+//!   separately with verbatim sources, expanded subgraphs and
+//!   explicit refusal of unsupported frontend-only behavior,
+//!   and two fragments compose through named ports under
+//!   stable remapped ids with a retained dependency manifest.
 //! - [`vector`] (SAI-179): typed vector title cards — clipped
 //!   Bézier paths with gradient fill and stroke, ellipses and
 //!   tracked captions over the shared film clock, planned

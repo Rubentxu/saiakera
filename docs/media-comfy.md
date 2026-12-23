@@ -127,6 +127,77 @@ the seed through the shared input whose v1 clock caps it at
 `0..=65535`. A larger seed therefore validates here and is
 refused at submission — declared, not rounded.
 
+## Blueprint import and composition (SAI-229)
+
+ComfyUI has two JSON dialects for one graph. Import keeps
+them separate and preserves the source verbatim either way:
+
+```text
+saiakera media blueprint import FILE|- [--kind=api|visual]
+  [--catalog=FILE|none] [--expected-revision=HEX]
+  [--endpoint=URL] [--timeout-ms=N]
+saiakera media blueprint compose LEFT.json RIGHT.json
+  --names=left,right
+  [--connect=FROMFRAG:FROMPORT>TOFRAG:TONODE.TOINPUT,...]
+  [--catalog=FILE|none] [--expected-revision=HEX]
+  [--endpoint=URL] [--timeout-ms=N]
+```
+
+`--kind` selects the importer (`api` or `visual`); omitted,
+it is detected from the document shape (a `nodes` array
+means visual). The catalog snapshot comes from
+`--catalog=FILE` (a served `/object_info` document, built
+from its text so served input order survives),
+`--catalog=none` (snapshot-less: requirements stay
+`unknown`), or a live fetch from the adopted endpoint.
+The record (`saiakera.comfy-blueprint.v1`) carries the
+verbatim `source` beside the compiled API `prompt`, its
+digests, explicit output `ports`, the declared requirements
+and classified `diagnostics`. Nothing is submitted or
+executed by import or compose: a compiled prompt submits
+through the same job contract as any composed graph.
+
+API prompts import unchanged. Visual workflows compile the
+upstream way: `widgets_values` map onto widget inputs in
+served schema order (the seed `control_after_generate`
+widget is frontend-only and is classified, never silently
+dropped), tuple (0.4) and object (v1) links become API
+references, reroutes pass through, and supported subgraphs
+(`definitions.subgraphs` with object-form internal links
+and `-10`/`-20` boundaries, promoted widget ports fed from
+instance `widgets_values`) expand under stable
+`"<instance>/<inner>"` ids — nesting and cycles are bounded
+and refused. Presentation state (canvas groups, positions,
+`extra.ds`) never reaches the prompt and is named as
+`unknown` diagnostics; behavior the frontend owns — muted
+or bypassed nodes (`mode != 0`), App Mode bindings
+(`extra.linearMode`), group nodes, unbound subgraph ports —
+refuses the whole import with bounded actionable
+diagnostics (`comfy_blueprint_*`) on stderr, fields intact
+in the retained source. With a snapshot, the compiled
+prompt is revalidated (SAI-228) and its requirements carried
+over; without one, nodes and dynamic models stay `unknown`
+in `unresolved`, reported never invented.
+
+Composition rewires two fragments through explicit named
+ports: ids remap stably to `"<fragment>/<original>"` (the
+map rides in the manifest), each `--connect` rewires one
+target input to one named source port, and both sources are
+retained verbatim beside their digests in
+`saiakera.comfy-blueprint-composition.v1`. Unknown ports and
+duplicate targets refuse; with a snapshot the merged prompt
+revalidates before it publishes, without one the fragment
+manifests merge under composed ids. The TypeScript SDK
+mirrors the conversion purely (`importApiPrompt`,
+`importVisualWorkflow`, `composeBlueprints` in
+`media-blueprint.ts`, with schema sets built in served
+order by `comfySchemaSetFromObjectInfo`) and delegates to
+this CLI through `comfyBlueprintImport` /
+`comfyBlueprintCompose`; pure-TS records carry empty digests
+(blake3 is Rust-computed). Fixtures:
+`sdk/typescript/fixtures/comfy-visual-workflow.json` and
+`sdk/typescript/fixtures/comfy-blueprint.json`.
+
 ## Evidence
 
 `evidence/sai225-comfy-real.json` records the real local run

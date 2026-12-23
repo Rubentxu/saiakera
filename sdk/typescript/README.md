@@ -579,6 +579,67 @@ the v1 job submission path still caps seeds at
 `0..=65535` — declared, never rounded. See
 `examples/comfy-workflow.mjs` for a runnable consumer.
 
+## Comfy blueprint import and composition (SAI-229)
+
+Import API prompts and visual (frontend) workflow JSON
+separately — sources preserved verbatim, supported subgraphs
+expanded, no frontend runtime and no execution:
+
+```ts
+import {
+  comfySchemaSetFromObjectInfo,
+  importVisualWorkflow,
+  importApiPrompt,
+  composeBlueprints,
+} from "@saiakera/sdk";
+
+const schemas = comfySchemaSetFromObjectInfo(revision, objectInfoDocument);
+const blueprint = importVisualWorkflow(visualDocument, schemas);
+const composed = composeBlueprints("left", left, "right", right, [
+  {
+    from_fragment: "left",
+    from_port: "6#0",
+    to_fragment: "right",
+    to_node_id: "3",
+    to_input: "positive",
+  },
+], schemas);
+// composed.prompt is an ordinary API graph: submit it unchanged.
+```
+
+Visual widgets map in served schema order (the generated
+bindings are alphabetical and are not a widget order);
+reroutes pass through the upstream conversion, and
+`definitions.subgraphs` instances expand under stable
+`"<instance>/<inner>"` ids with promoted widgets fed
+directly. Unsupported frontend-only behavior (muted or
+bypassed nodes, App Mode bindings, group nodes, unbound
+subgraph ports) throws with Rust's stable
+`comfy_blueprint_*` codes — fields are never dropped
+silently, and classified presentation fields are named as
+`unknown` diagnostics while the source keeps them.
+Composition remaps ids stably (`"<fragment>/<original>"`),
+records the map, and retains both sources with the merged
+dependency manifest. Pure-TS records carry empty digests
+(blake3 is Rust-computed, the SAI-228 precedent); the CLI
+methods below publish the real ones:
+
+```ts
+const record = await sai.comfyBlueprintImport("workflow.json", {
+  kind: "visual",
+  catalogPath: "object-info.json",
+});
+const merged = await sai.comfyBlueprintCompose("left.json", "right.json", {
+  names: ["left", "right"],
+  connections: [/* ComfyBlueprintConnection[] */],
+  catalogPath: "object-info.json",
+});
+```
+
+See `examples/comfy-blueprint.mjs` for a runnable consumer.
+Fixtures live in `fixtures/comfy-visual-workflow.json` and
+`fixtures/comfy-blueprint.json`.
+
 Note: `describe` reports availability under the current grant.
 In a CLI build without the `mcp` feature the clock-range card
 is present with full inputs and limits but `available: false`

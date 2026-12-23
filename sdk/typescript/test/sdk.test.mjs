@@ -3229,3 +3229,244 @@ test("comfyValidatePrompt reaches Rust and refuses an absent endpoint (real bina
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// SAI-229: blueprint import/compose. Pure TS mirrors Rust
+// conversion (widgets in served order, reroutes, subgraph
+// expansion, explicit ports); the CLI client methods map to
+// the Rust contracts; authoring executes nothing.
+function pinnedSchemaSet() {
+  const document = JSON.parse(
+    readFileSync(join(PACKAGE_ROOT, "fixtures", "comfy-object-info.json"), "utf8"),
+  );
+  return sdk.comfySchemaSetFromObjectInfo(sdk.COMFY_CATALOG_REVISION, document);
+}
+
+function readFixture(name) {
+  return JSON.parse(readFileSync(join(PACKAGE_ROOT, "fixtures", name), "utf8"));
+}
+
+test("blueprint visual import compiles widgets, reroutes and preserved source (AC1/AC3/AC5)", () => {
+  const schemas = pinnedSchemaSet();
+  const source = readFixture("comfy-visual-workflow.json");
+  const blueprint = sdk.importVisualWorkflow(source, schemas);
+  assert.equal(blueprint.schema, "saiakera.comfy-blueprint.v1");
+  assert.equal(blueprint.source_kind, "visual_workflow");
+  assert.deepEqual(blueprint.source, source, "source preserved verbatim");
+  const prompt = blueprint.prompt;
+  assert.equal(prompt["4"].inputs.ckpt_name, "pinned.safetensors");
+  assert.equal(prompt["6"].inputs.text, "a red cube");
+  assert.equal(prompt["3"].inputs.seed, 42);
+  assert.deepEqual(prompt["3"].inputs.positive, ["6", 0]);
+  assert.deepEqual(prompt["9"].inputs.images, ["8", 0], "reroute expanded away");
+  assert.equal(prompt["10"], undefined);
+  assert.equal(Object.keys(prompt).length, 7);
+  assert.ok(
+    blueprint.diagnostics.some(
+      (diag) => diag.code === "comfy_blueprint_frontend_field" && diag.field === "control_after_generate",
+    ),
+    "seed control widget classified, never silent",
+  );
+  assert.ok(
+    blueprint.diagnostics.some(
+      (diag) => diag.code === "comfy_blueprint_frontend_field" && diag.field === "groups",
+    ),
+  );
+  assert.ok(
+    blueprint.requirements.models.some(
+      (model) => model.name === "pinned.safetensors" && model.status === "declared",
+    ),
+  );
+  assert.ok(blueprint.ports.some((port) => port.name === "4.model" && port.port_type === "MODEL"));
+  // Caller mutation after import cannot reach the record.
+  source.nodes[0].widgets_values[0] = "mutated.safetensors";
+  assert.equal(blueprint.source.nodes[0].widgets_values[0], "pinned.safetensors");
+});
+
+test("blueprint subgraph import expands the instance and promoted widget (AC1)", () => {
+  const schemas = pinnedSchemaSet();
+  const source = readFixture("comfy-blueprint.json");
+  const blueprint = sdk.importVisualWorkflow(source, schemas);
+  assert.deepEqual(blueprint.expanded_subgraphs, ["20"]);
+  const prompt = blueprint.prompt;
+  assert.equal(prompt["20"], undefined, "instance expanded away");
+  assert.equal(prompt["20/2"].inputs.text, "a red cube", "promoted widget feeds inner encode");
+  assert.deepEqual(prompt["20/2"].inputs.clip, ["20/1", 1]);
+  assert.equal(prompt["20/4"].inputs.seed, 7);
+  assert.deepEqual(prompt["20/4"].inputs.positive, ["20/2", 0]);
+  assert.deepEqual(prompt["20/4"].inputs.negative, ["20/5", 0]);
+  assert.deepEqual(prompt["21"].inputs.images, ["20/6", 0], "boundary output resolves to inner decode");
+  assert.equal(prompt["21"].inputs.filename_prefix, "sai229-blueprint");
+});
+
+test("blueprint import rejects frontend-only behavior and widget mismatches (AC3)", () => {
+  const schemas = pinnedSchemaSet();
+  const codeIs = (code) => (error) => error instanceof SaiakeraInputError && error.code === code;
+  const muted = readFixture("comfy-visual-workflow.json");
+  muted.nodes[4].mode = 1;
+  assert.throws(
+    () => sdk.importVisualWorkflow(muted, schemas),
+    codeIs("comfy_blueprint_frontend_unsupported"),
+  );
+  const shortWidgets = readFixture("comfy-visual-workflow.json");
+  shortWidgets.nodes[4].widgets_values = [42, 20];
+  assert.throws(
+    () => sdk.importVisualWorkflow(shortWidgets, schemas),
+    codeIs("comfy_blueprint_widget_mismatch"),
+  );
+  // Without a schema set, widgets cannot be mapped: refused,
+  // never guessed (bindings order is alphabetical, not served).
+  assert.throws(
+    () => sdk.importVisualWorkflow(readFixture("comfy-visual-workflow.json")),
+    codeIs("comfy_blueprint_widget_mismatch"),
+  );
+  assert.throws(
+    () =>
+      sdk.importApiPrompt({
+        "6": { class_type: "CLIPTextEncode", inputs: { text: "x", clip: ["9", 1] } },
+      }),
+    codeIs("comfy_blueprint_dangling_reference"),
+  );
+});
+
+test("blueprint compose rewires explicit ports under stable ids (AC2)", () => {
+  const schemas = pinnedSchemaSet();
+  const left = sdk.importApiPrompt(
+    {
+      "4": { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: "pinned.safetensors" } },
+      "6": { class_type: "CLIPTextEncode", inputs: { text: "left prompt", clip: ["4", 1] } },
+    },
+    schemas,
+  );
+  const right = sdk.importApiPrompt(
+    {
+      "4": { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: "pinned.safetensors" } },
+      "5": { class_type: "EmptyLatentImage", inputs: { width: 64, height: 64, batch_size: 1 } },
+      "6": { class_type: "CLIPTextEncode", inputs: { text: "right prompt", clip: ["4", 1] } },
+      "7": { class_type: "CLIPTextEncode", inputs: { text: "blurry", clip: ["4", 1] } },
+      "3": {
+        class_type: "KSampler",
+        inputs: {
+          seed: 42, steps: 4, cfg: 7, sampler_name: "euler", scheduler: "normal",
+          denoise: 1, model: ["4", 0], positive: ["6", 0], negative: ["7", 0],
+          latent_image: ["5", 0],
+        },
+      },
+      "8": { class_type: "VAEDecode", inputs: { samples: ["3", 0], vae: ["4", 2] } },
+      "9": { class_type: "SaveImage", inputs: { filename_prefix: "saiakera", images: ["8", 0] } },
+    },
+    schemas,
+  );
+  assert.equal(left.source_kind, "api_prompt");
+  const connection = {
+    from_fragment: "left",
+    from_port: "6#0",
+    to_fragment: "right",
+    to_node_id: "3",
+    to_input: "positive",
+  };
+  const composed = sdk.composeBlueprints("left", left, "right", right, [connection], schemas);
+  assert.equal(composed.schema, "saiakera.comfy-blueprint-composition.v1");
+  assert.deepEqual(composed.prompt["right/3"].inputs.positive, ["left/6", 0]);
+  assert.deepEqual(composed.prompt["right/6"].inputs.clip, ["right/4", 1]);
+  assert.ok(
+    composed.id_map.some(
+      (entry) => entry.fragment === "left" && entry.original_id === "6" && entry.composed_id === "left/6",
+    ),
+  );
+  assert.equal(composed.sources.length, 2);
+  assert.deepEqual(composed.sources[0].source, left.source, "fragment source retained");
+  assert.deepEqual(composed.connections, [connection]);
+  assert.ok(JSON.parse(sdk.blueprintPromptJson(composed))["right/3"]);
+  const codeIs = (code) => (error) => error instanceof SaiakeraInputError && error.code === code;
+  assert.throws(
+    () =>
+      sdk.composeBlueprints("left", left, "right", right, [{ ...connection, from_port: "6.nope" }], schemas),
+    codeIs("comfy_blueprint_port_unknown"),
+  );
+  assert.throws(
+    () => sdk.composeBlueprints("left", left, "right", right, [connection, connection], schemas),
+    codeIs("comfy_blueprint_connection_invalid"),
+  );
+});
+
+test("comfyBlueprintImport and comfyBlueprintCompose map to the Rust CLI contracts (AC2/AC4)", async () => {
+  const runs = [];
+  const blueprintRecord = {
+    schema: "saiakera.comfy-blueprint.v1",
+    source_kind: "visual_workflow",
+    source_digest: "a".repeat(64),
+    source: { nodes: [] },
+    catalog_revision: "r".repeat(64),
+    prompt: {},
+    workflow_digest: "b".repeat(64),
+    ports: [],
+    requirements: {
+      schema: "saiakera.comfy-graph-requirements.v1",
+      catalog_revision: "r".repeat(64),
+      nodes: [],
+    },
+  };
+  const composedRecord = {
+    schema: "saiakera.comfy-blueprint-composition.v1",
+    catalog_revision: "r".repeat(64),
+    prompt: {},
+    workflow_digest: "c".repeat(64),
+    sources: [],
+    id_map: [],
+    ports: [],
+    requirements: blueprintRecord.requirements,
+  };
+  const client = createSaiakeraClient({
+    transport: {
+      async run(request) {
+        runs.push(request);
+        const payload = request.args[1] === "blueprint" && request.args[2] === "compose"
+          ? composedRecord
+          : blueprintRecord;
+        return { exitCode: 0, stdout: JSON.stringify(payload), stderr: "" };
+      },
+    },
+  });
+  const imported = await client.comfyBlueprintImport("/tmp/workflow.json", {
+    kind: "visual",
+    catalogPath: "/tmp/object-info.json",
+    expectedRevision: "r".repeat(64),
+  });
+  assert.equal(imported.source_digest, "a".repeat(64), "Rust digest travels verbatim");
+  assert.deepEqual(runs[0].args, [
+    "media", "blueprint", "import", "/tmp/workflow.json",
+    "--kind=visual", "--catalog=/tmp/object-info.json",
+    `--expected-revision=${"r".repeat(64)}`,
+  ]);
+  const composed = await client.comfyBlueprintCompose("/tmp/left.json", "/tmp/right.json", {
+    names: ["left", "right"],
+    connections: [
+      {
+        from_fragment: "left",
+        from_port: "6#0",
+        to_fragment: "right",
+        to_node_id: "3",
+        to_input: "positive",
+      },
+    ],
+    catalogNone: true,
+  });
+  assert.equal(composed.schema, "saiakera.comfy-blueprint-composition.v1");
+  assert.ok(runs[1].args.includes("--names=left,right"));
+  assert.ok(runs[1].args.includes("--connect=left:6#0>right:3.positive"));
+  assert.ok(runs[1].args.includes("--catalog=none"));
+  assert.equal(runs.length, 2, "one domain call is one transport run");
+});
+
+test("clean consumer example imports a blueprint from dist alone (AC4)", () => {
+  const example = join(PACKAGE_ROOT, "examples", "comfy-blueprint.mjs");
+  const out = spawnSync(process.execPath, [example], {
+    cwd: PACKAGE_ROOT,
+    encoding: "utf8",
+  });
+  assert.equal(out.status, 0, `${out.stdout}\n${out.stderr}`);
+  const document = JSON.parse(out.stdout);
+  assert.deepEqual(document.expandedSubgraphs, ["20"]);
+  assert.equal(document.innerText, "a red cube");
+  assert.deepEqual(document.saveInputs.images, ["20/6", 0]);
+});

@@ -30,6 +30,8 @@
 // - `comfyCatalogDescribe(id, opts)` -> `media catalog describe ID [...]`
 // - `comfyValidatePrompt(path, opts)` -> `media prompt validate PATH [...]` (SAI-228)
 // - `comfySubmitImage(req, opts)` -> `media image DIR ... --workflow=-` (graph on stdin, SAI-228)
+// - `comfyBlueprintImport(path, opts)` -> `media blueprint import PATH [...]` (SAI-229)
+// - `comfyBlueprintCompose(l, r, opts)` -> `media blueprint compose L R [...]` (SAI-229)
 //
 // No clock arithmetic, range validation or measurement rule is
 // re-implemented here: invalid frames, oversized ranges and
@@ -70,8 +72,11 @@ import {
   ComfyCatalogSearchOptions,
 } from "./media.js";
 import type {
+  ComfyBlueprint,
+  ComfyBlueprintConnection,
   ComfyCatalogDescribeReport,
   ComfyCatalogSearchReport,
+  ComfyComposedBlueprint,
   ComfyEvidence,
   ComfyPromptValidationReport,
 } from "./generated.js";
@@ -475,6 +480,36 @@ export interface ComfyPromptValidateOptions extends CallOptions {
   expectedRevision?: string;
   /** Loopback endpoint override (CLI adoption stays the default). */
   endpoint?: string;
+}
+
+/** Shared catalog-source options for blueprint calls (SAI-229). */
+export interface ComfyBlueprintCatalogOptions {
+  /** Served `/object_info` document file building the snapshot (document order included). */
+  catalogPath?: string;
+  /** Import/compose snapshot-less: requirements stay `unknown` (Rust reports, never invents). */
+  catalogNone?: boolean;
+  /** Catalog revision the result was authored against; a mismatch throws `comfy_prompt_stale`. */
+  expectedRevision?: string;
+  /** Loopback endpoint override (CLI adoption stays the default). */
+  endpoint?: string;
+  /** Per-request timeout (`--timeout-ms`). */
+  timeoutMs?: number;
+}
+
+/** Options for `comfyBlueprintImport` (SAI-229). */
+export interface ComfyBlueprintImportOptions
+  extends ComfyBlueprintCatalogOptions, CallOptions {
+  /** `api` or `visual`; omitted auto-detects from the document shape. */
+  kind?: "api" | "visual";
+}
+
+/** Options for `comfyBlueprintCompose` (SAI-229). */
+export interface ComfyBlueprintComposeOptions
+  extends ComfyBlueprintCatalogOptions, CallOptions {
+  /** The two fragment names, in positional order. */
+  names: [string, string];
+  /** Explicit port connections; each rewires one named target input. */
+  connections?: readonly ComfyBlueprintConnection[];
 }
 
 /**
@@ -1491,6 +1526,80 @@ export class SaiakeraClient {
     }
     const value = await this.#runOk(args, "media prompt validate", options.signal);
     return value as unknown as ComfyPromptValidationReport;
+  }
+
+  /**
+   * Import one API prompt or visual workflow file into a
+   * preserved-source blueprint (SAI-229): `media blueprint
+   * import PATH`. Nothing is submitted or executed; the
+   * record carries the compiled prompt, explicit ports and
+   * declared requirements beside the verbatim source.
+   * Unsupported frontend-only behavior throws
+   * SaiakeraInputError with Rust's stable code (all bounded
+   * diagnostics joined in the message).
+   */
+  async comfyBlueprintImport(
+    documentPath: string,
+    options: ComfyBlueprintImportOptions = {},
+  ): Promise<ComfyBlueprint> {
+    const args = ["media", "blueprint", "import", documentPath];
+    if (options.kind !== undefined) args.push(`--kind=${options.kind}`);
+    args.push(...this.#comfyBlueprintCatalogFlags(options));
+    const value = await this.#runOk(args, "media blueprint import", options.signal);
+    return value as unknown as ComfyBlueprint;
+  }
+
+  /**
+   * Compose two imported blueprint records through explicit
+   * named ports (SAI-229): `media blueprint compose LEFT
+   * RIGHT --names=left,right [--connect=...]`. Ids remap to
+   * stable fragment-prefixed forms; both sources stay
+   * retained in the manifest beside the executable prompt.
+   */
+  async comfyBlueprintCompose(
+    leftPath: string,
+    rightPath: string,
+    options: ComfyBlueprintComposeOptions,
+  ): Promise<ComfyComposedBlueprint> {
+    const args = [
+      "media",
+      "blueprint",
+      "compose",
+      leftPath,
+      rightPath,
+      `--names=${options.names[0]},${options.names[1]}`,
+    ];
+    if (options.connections !== undefined && options.connections.length > 0) {
+      const list = options.connections
+        .map(
+          (connection) =>
+            `${connection.from_fragment}:${connection.from_port}>${connection.to_fragment}:${connection.to_node_id}.${connection.to_input}`,
+        )
+        .join(",");
+      args.push(`--connect=${list}`);
+    }
+    args.push(...this.#comfyBlueprintCatalogFlags(options));
+    const value = await this.#runOk(args, "media blueprint compose", options.signal);
+    return value as unknown as ComfyComposedBlueprint;
+  }
+
+  /** Shared SAI-229 blueprint catalog flags. */
+  #comfyBlueprintCatalogFlags(options: ComfyBlueprintCatalogOptions): string[] {
+    if (options.catalogPath !== undefined && options.catalogNone === true) {
+      throw new SaiakeraInputError(
+        "comfy_blueprint_invalid_source",
+        "catalogPath and catalogNone are mutually exclusive; pass one catalog source",
+      );
+    }
+    const flags: string[] = [];
+    if (options.catalogNone === true) flags.push("--catalog=none");
+    else if (options.catalogPath !== undefined) flags.push(`--catalog=${options.catalogPath}`);
+    if (options.expectedRevision !== undefined) {
+      flags.push(`--expected-revision=${options.expectedRevision}`);
+    }
+    if (options.endpoint !== undefined) flags.push(`--endpoint=${options.endpoint}`);
+    if (options.timeoutMs !== undefined) flags.push(`--timeout-ms=${options.timeoutMs}`);
+    return flags;
   }
 
   /**

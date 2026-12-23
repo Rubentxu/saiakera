@@ -258,6 +258,10 @@ const MEDIA_SUBCOMMANDS: &[SubcommandSpec] = &[
         name: "catalog",
         aliases: &[],
     },
+    SubcommandSpec {
+        name: "blueprint",
+        aliases: &[],
+    },
 ];
 const RECEIVED_SUBCOMMANDS: &[SubcommandSpec] = &[
     SubcommandSpec {
@@ -565,7 +569,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "media",
         aliases: &[],
-        summary: "Adopt a local ComfyUI endpoint read-only, discover its node and model catalog in bounded pages, validate composed prompt graphs against the catalog revision without executing, and render headless images through the existing job contract (doctor, image, catalog search, catalog describe, prompt validate)",
+        summary: "Adopt a local ComfyUI endpoint read-only, discover its node and model catalog in bounded pages, validate composed prompt graphs against the catalog revision without executing, import API/visual blueprints with preserved sources and expanded subgraphs, compose two fragments through explicit ports, and render headless images through the existing job contract (doctor, image, catalog search, catalog describe, prompt validate, blueprint import, blueprint compose)",
         subcommands: MEDIA_SUBCOMMANDS,
     },
     CommandSpec {
@@ -1170,6 +1174,14 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
     schema!(
         "comfy_graph_requirements",
         crate::media_comfy::ComfyGraphRequirements
+    );
+    schema!(
+        "comfy_blueprint",
+        crate::media_comfy::ComfyBlueprint
+    );
+    schema!(
+        "comfy_composed_blueprint",
+        crate::media_comfy::ComfyComposedBlueprint
     );
     schema!("cinematic_catalog", crate::cinematic_composition::Catalog);
     schema!(
@@ -2743,6 +2755,160 @@ pub const OPERATIONS: &[OperationSpec] = &[
             "comfy_unprotected_transport",
         ],
         example: "saiakera media prompt validate workflow.json --expected-revision=HEX",
+    },
+    OperationSpec {
+        name: "media-blueprint-import",
+        aliases: &["media blueprint import"],
+        summary: "Import one ComfyUI API prompt or visual workflow document separately into a blueprint record preserving the source verbatim beside the compiled API graph: visual widgets map in served schema order, reroutes pass through, supported subgraphs (definitions.subgraphs) expand under stable ids, and unsupported frontend-only behavior (muted/bypassed nodes, App Mode bindings, group nodes, unbound subgraph ports) refuses with bounded actionable diagnostics instead of dropping fields; declared node-package/model requirements ride beside the graph and unresolved dependencies stay unknown",
+        keywords: &[
+            "comfyui",
+            "media",
+            "blueprint",
+            "import",
+            "workflow",
+            "visual",
+            "subgraph",
+            "ports",
+            "requirements",
+        ],
+        scope: "existing local ComfyUI endpoint catalog or a served /object_info document file (read-only authoring conversion)",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "document",
+                "string path or -",
+                None,
+                true,
+                Some(
+                    "bounded API prompt or visual workflow file (1 MiB), or - for stdin",
+                ),
+            ),
+            input(
+                "kind",
+                "string enum",
+                None,
+                false,
+                Some("api or visual; auto-detected from the document shape when omitted"),
+            ),
+            input(
+                "catalog",
+                "string path or none",
+                None,
+                false,
+                Some(
+                    "served /object_info document file, or none for snapshot-less import (requirements stay unknown); omitted fetches the adopted endpoint live",
+                ),
+            ),
+            input(
+                "expected_revision",
+                "string hex",
+                None,
+                false,
+                Some(
+                    "catalog revision the compiled graph was authored against; a mismatch is comfy_prompt_stale",
+                ),
+            ),
+        ],
+        outputs: &[
+            "saiakera.comfy-blueprint.v1 (preserved source, compiled prompt, workflow digest, explicit ports, declared requirements, classified diagnostics)",
+        ],
+        effects: "read-only GET probes when the catalog is fetched live; submits nothing, executes nothing, mutates nothing; the source document is bounded and refused whole when oversized",
+        errors: &[
+            "comfy_backend_unavailable",
+            "comfy_blueprint_connection_invalid",
+            "comfy_blueprint_dangling_reference",
+            "comfy_blueprint_frontend_unsupported",
+            "comfy_blueprint_invalid_source",
+            "comfy_blueprint_widget_mismatch",
+            "comfy_catalog_endpoint_absent",
+            "comfy_catalog_oversized",
+            "comfy_incompatible_backend",
+            "comfy_prompt_stale",
+            "comfy_unprotected_transport",
+        ],
+        example: "saiakera media blueprint import workflow.json --kind=visual --catalog=object-info.json",
+    },
+    OperationSpec {
+        name: "media-blueprint-compose",
+        aliases: &["media blueprint compose"],
+        summary: "Compose two imported blueprint fragments through explicit named ports: node ids remap to stable fragment-prefixed forms recorded in the manifest, connections rewire named target inputs to named source ports, both sources stay retained verbatim beside digests, and the merged dependency requirements ride beside the executable composed prompt; unknown ports, duplicate targets and snapshot type mismatches refuse with bounded diagnostics",
+        keywords: &[
+            "comfyui",
+            "media",
+            "blueprint",
+            "compose",
+            "fragments",
+            "ports",
+            "manifest",
+            "requirements",
+        ],
+        scope: "two saiakera.comfy-blueprint.v1 records plus an existing local ComfyUI endpoint catalog or a served /object_info document file (read-only authoring composition)",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input(
+                "left",
+                "string path",
+                None,
+                true,
+                Some("first saiakera.comfy-blueprint.v1 record file"),
+            ),
+            input(
+                "right",
+                "string path",
+                None,
+                true,
+                Some("second saiakera.comfy-blueprint.v1 record file"),
+            ),
+            input(
+                "names",
+                "string list",
+                None,
+                true,
+                Some("the two fragment names, in positional order"),
+            ),
+            input(
+                "connect",
+                "string list",
+                None,
+                false,
+                Some(
+                    "connections FROMFRAG:FROMPORT>TOFRAG:TONODE.TOINPUT, comma-separated",
+                ),
+            ),
+            input(
+                "catalog",
+                "string path or none",
+                None,
+                false,
+                Some(
+                    "served /object_info document file, or none to merge fragment manifests unchanged; omitted fetches the adopted endpoint live",
+                ),
+            ),
+        ],
+        outputs: &[
+            "saiakera.comfy-blueprint-composition.v1 (merged executable prompt, retained sources, stable id map, applied connections, declared requirements)",
+        ],
+        effects: "read-only GET probes when the catalog is fetched live; submits nothing, executes nothing, mutates nothing",
+        errors: &[
+            "comfy_backend_unavailable",
+            "comfy_blueprint_connection_invalid",
+            "comfy_blueprint_dangling_reference",
+            "comfy_blueprint_invalid_source",
+            "comfy_blueprint_port_unknown",
+            "comfy_catalog_endpoint_absent",
+            "comfy_catalog_oversized",
+            "comfy_incompatible_backend",
+            "comfy_prompt_stale",
+            "comfy_prompt_type_mismatch",
+            "comfy_unprotected_transport",
+        ],
+        example: "saiakera media blueprint compose left.json right.json --names=left,right --connect=left:6#0>right:3.positive --catalog=object-info.json",
     },
     // SAI-154: the Orbe v2.1 authoring operations join the same
     // catalog, so a filtered topic query and the lens route

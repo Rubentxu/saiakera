@@ -1,0 +1,193 @@
+{
+  "id": "sai229-blueprint-fixture",
+  "revision": 0,
+  "last_node_id": 21,
+  "last_link_id": 201,
+  "nodes": [
+    {
+      "id": 20,
+      "type": "sai229-text-to-image-subgraph",
+      "pos": [80, 200],
+      "size": [360, 120],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [
+        {"name": "text", "type": "STRING", "link": null}
+      ],
+      "outputs": [
+        {"name": "IMAGE", "type": "IMAGE", "links": [201]}
+      ],
+      "properties": {"Node name for S&R": "sai229-text-to-image-subgraph"},
+      "widgets_values": ["a red cube"]
+    },
+    {
+      "id": 21,
+      "type": "SaveImage",
+      "pos": [560, 200],
+      "size": [320, 58],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {"name": "images", "type": "IMAGE", "link": 201},
+        {"name": "filename_prefix", "type": "STRING", "link": null}
+      ],
+      "outputs": [
+        {"name": "IMAGE", "type": "IMAGE", "links": []}
+      ],
+      "properties": {"Node name for S&R": "SaveImage"},
+      "widgets_values": ["sai229-blueprint"]
+    }
+  ],
+  "links": [
+    [201, 20, 0, 21, 0, "IMAGE"]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {"ds": {"scale": 1, "offset": [0, 0]}, "frontendVersion": "1.0-sai229-fixture"},
+  "version": 0.4,
+  "definitions": {
+    "subgraphs": [
+      {
+        "id": "sai229-text-to-image-subgraph",
+        "name": "TextToImage",
+        "version": 1,
+        "state": {"lastNodeId": 6, "lastLinkId": 110, "lastGroupId": 0, "lastRerouteId": 0},
+        "inputs": [
+          {"name": "text", "type": "STRING", "linkIds": [101]}
+        ],
+        "outputs": [
+          {"name": "IMAGE", "type": "IMAGE", "linkIds": [110]}
+        ],
+        "nodes": [
+          {
+            "id": 1,
+            "type": "CheckpointLoaderSimple",
+            "pos": [40, 120],
+            "size": [320, 98],
+            "flags": {},
+            "order": 0,
+            "mode": 0,
+            "inputs": [],
+            "outputs": [
+              {"name": "MODEL", "type": "MODEL", "links": [103]},
+              {"name": "CLIP", "type": "CLIP", "links": [102, 107]},
+              {"name": "VAE", "type": "VAE", "links": [109]}
+            ],
+            "properties": {"Node name for S&R": "CheckpointLoaderSimple"},
+            "widgets_values": ["pinned.safetensors"]
+          },
+          {
+            "id": 2,
+            "type": "CLIPTextEncode",
+            "pos": [420, 80],
+            "size": [320, 160],
+            "flags": {},
+            "order": 1,
+            "mode": 0,
+            "inputs": [
+              {"name": "text", "type": "STRING", "link": 101},
+              {"name": "clip", "type": "CLIP", "link": 102}
+            ],
+            "outputs": [
+              {"name": "CONDITIONING", "type": "CONDITIONING", "links": [104]}
+            ],
+            "properties": {"Node name for S&R": "CLIPTextEncode"},
+            "widgets_values": []
+          },
+          {
+            "id": 3,
+            "type": "EmptyLatentImage",
+            "pos": [40, 300],
+            "size": [220, 106],
+            "flags": {},
+            "order": 2,
+            "mode": 0,
+            "inputs": [],
+            "outputs": [
+              {"name": "LATENT", "type": "LATENT", "links": [106]}
+            ],
+            "properties": {"Node name for S&R": "EmptyLatentImage"},
+            "widgets_values": [64, 64, 1]
+          },
+          {
+            "id": 4,
+            "type": "KSampler",
+            "pos": [820, 160],
+            "size": [320, 262],
+            "flags": {},
+            "order": 3,
+            "mode": 0,
+            "inputs": [
+              {"name": "model", "type": "MODEL", "link": 103},
+              {"name": "positive", "type": "CONDITIONING", "link": 104},
+              {"name": "negative", "type": "CONDITIONING", "link": 105},
+              {"name": "latent_image", "type": "LATENT", "link": 106},
+              {"name": "seed", "type": "INT", "link": null},
+              {"name": "steps", "type": "INT", "link": null},
+              {"name": "cfg", "type": "FLOAT", "link": null},
+              {"name": "sampler_name", "type": "COMBO", "link": null},
+              {"name": "scheduler", "type": "COMBO", "link": null},
+              {"name": "denoise", "type": "FLOAT", "link": null}
+            ],
+            "outputs": [
+              {"name": "LATENT", "type": "LATENT", "links": [108]}
+            ],
+            "properties": {"Node name for S&R": "KSampler"},
+            "widgets_values": [7, "randomize", 4, 7.0, "euler", "normal", 1.0]
+          },
+          {
+            "id": 5,
+            "type": "CLIPTextEncode",
+            "pos": [420, 300],
+            "size": [320, 160],
+            "flags": {},
+            "order": 4,
+            "mode": 0,
+            "inputs": [
+              {"name": "text", "type": "STRING", "link": null},
+              {"name": "clip", "type": "CLIP", "link": 107}
+            ],
+            "outputs": [
+              {"name": "CONDITIONING", "type": "CONDITIONING", "links": [105]}
+            ],
+            "properties": {"Node name for S&R": "CLIPTextEncode"},
+            "widgets_values": ["blurry"]
+          },
+          {
+            "id": 6,
+            "type": "VAEDecode",
+            "pos": [1200, 160],
+            "size": [220, 80],
+            "flags": {},
+            "order": 5,
+            "mode": 0,
+            "inputs": [
+              {"name": "samples", "type": "LATENT", "link": 108},
+              {"name": "vae", "type": "VAE", "link": 109}
+            ],
+            "outputs": [
+              {"name": "IMAGE", "type": "IMAGE", "links": [110]}
+            ],
+            "properties": {"Node name for S&R": "VAEDecode"}
+          }
+        ],
+        "links": [
+          {"id": 101, "origin_id": -10, "origin_slot": 0, "target_id": 2, "target_slot": 0, "type": "STRING"},
+          {"id": 102, "origin_id": 1, "origin_slot": 1, "target_id": 2, "target_slot": 1, "type": "CLIP"},
+          {"id": 103, "origin_id": 1, "origin_slot": 0, "target_id": 4, "target_slot": 0, "type": "MODEL"},
+          {"id": 104, "origin_id": 2, "origin_slot": 0, "target_id": 4, "target_slot": 1, "type": "CONDITIONING"},
+          {"id": 105, "origin_id": 5, "origin_slot": 0, "target_id": 4, "target_slot": 2, "type": "CONDITIONING"},
+          {"id": 106, "origin_id": 3, "origin_slot": 0, "target_id": 4, "target_slot": 3, "type": "LATENT"},
+          {"id": 107, "origin_id": 1, "origin_slot": 1, "target_id": 5, "target_slot": 1, "type": "CLIP"},
+          {"id": 108, "origin_id": 4, "origin_slot": 0, "target_id": 6, "target_slot": 0, "type": "LATENT"},
+          {"id": 109, "origin_id": 1, "origin_slot": 2, "target_id": 6, "target_slot": 1, "type": "VAE"},
+          {"id": 110, "origin_id": 6, "origin_slot": 0, "target_id": -20, "target_slot": 0, "type": "IMAGE"}
+        ],
+        "groups": [],
+        "config": {}
+      }
+    ]
+  }
+}
