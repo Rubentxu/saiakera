@@ -1,0 +1,171 @@
+{
+  "schema": "saiakera.sai241-evidence.v1",
+  "task": "SAI-241 (Saiakera-Media-2026-12-23-v2 key P06) \u2014 Build a licensed offline media bundle with the existing release pipeline",
+  "date": "2026-12-23",
+  "base_revision": "404ad32383c1c1261120ab9aa8732b6fa4fed883 (origin/main)",
+  "branch": "feat/sai-241 (worktree ../.worktrees/sai-241), single commit, no push, no publish (scripts/publish-release.sh never invoked; bundle built locally only, outside the repository, and not committed)",
+  "revision_attribution": "Bundle, SBOM and digests below were produced by scripts/build-media-bundle.sh as committed in this same SAI-241 commit on base 404ad32. Recipe legs used a debug saiakera binary built from that base (build_revision 404ad32383c1c1261120ab9aa8732b6fa4fed883); no Rust source changed (git diff over Cargo.toml/Cargo.lock/src = 0 lines).",
+  "upstream_evaluation": {
+    "method": "Help surfaces of the pinned local tools only, observed before writing packaging glue; no network operation run for the evaluation",
+    "comfy_cli_1_33_0": {
+      "install": "Online provisioner: clones ComfyUI git at --version/--commit pin, provisions workspace venv (uv via --fast-deps). Existing SAI-232 route; reused as-is (bundle copies its installed tree).",
+      "build": "'Package a local ComfyUI environment into a serverless build' (init/update/push/pull/status/ls/quota/show/validate/delete/release/refs). Targets a remote builder/service and cloud releases, not a local offline directory bundle. Not reused.",
+      "standalone": "'Download a standalone Python interpreter and dependencies based on an existing comfyui workspace', with --pack-wheels, --platform/--proc, --rehydrate. Genuine upstream portable-runtime/wheelhouse-adjacent support but online. NOT_RUN here (would download; build script never invokes it). Operator-produced archives/wheelhouses can be copied verbatim via --wheelhouse.",
+      "local_bundle_command": "none observed in 1.33.0 beyond install/build/standalone (comfy --help scanned for bundle/export/wheelhouse/offline)"
+    },
+    "uv_0_13_5": {
+      "pip_download": "absent: `uv pip download --help` -> \"error: unrecognized subcommand 'download'\" (observed verbatim). Pinned uv cannot create a wheelhouse; no wheelhouse is invented.",
+      "pip_surface": "compile/sync/install/uninstall/freeze/list/show/tree/check (uv pip --help observed); --offline global flag present, so wheelhouse consumption offline is supported and documented in the bundle README (strategy B).",
+      "export": "`uv export --format requirements.txt|pylock.toml|cyclonedx1.5` exists; SAI-230 already captures the native uv.lock via `media deps lock`. Bundle copies a lock only when operator-supplied (--runtime-lock), else records it unpinned like SAI-240. uv.lock rows carry no licenses (SAI-230 evidence), so SBOM licenses come from installed dist-info METADATA."
+    },
+    "reuse_as_is": [
+      "SAI-232 managed workspace layout (versions/<instance>/workspace resolved via active.json; --source-cache leg exercised PASS)",
+      "SAI-230 native-lock discipline (never invent a lock)",
+      "SAI-240 creative package verbatim (6 files)",
+      "package-release.sh conventions (SHA256SUMS beside per-file manifest, refusal style, workdir-local staging)"
+    ],
+    "new_glue_minimal": [
+      "scripts/build-media-bundle.sh only: local copy with weight/user-file exclusion policy, interpreter+venv relocation fixups (relative pyvenv.cfg home + relative venv/bin/python symlink), manifest/SBOM/NOTICES/EXCLUDED generation from observed metadata, offline verify, clean-destination harness. No Rust, no Cargo change, no downloads."
+    ],
+    "not_run": [
+      "comfy standalone execution (online download; help observed PASS, execution NOT_RUN)",
+      "comfy build push/pull/release (remote builder service)",
+      "upstream gated-model catalog fetch (offline build; gated inventory bounded to source tree + package lock, declared in EXCLUDED.md)"
+    ]
+  },
+  "source_discovery": {
+    "default_cache": "~/.cache/saiakera/comfy: absent (ls: No existe el fichero o el directorio)",
+    "sai232_managed_cache": "/var/mnt/DiscoAgentic/Proyectos/10-rust/Saiakera/.sai232-real-cache: absent. SAI-232 evidence honest_limits already recorded the private install as deleted after capture; confirmed gone this session. No complete managed install exists on this host to bundle.",
+    "found_workspace": "/tmp/sai230-ws/ComfyUI \u2014 SAI-230 minimal workspace (depth-1 clone): ComfyUI 0.50.0 @ a115f14c9b02efc525a7bcff50909d4993256a23, .venv with 59 dist-info packages (comfyui-manager 4.7, aiohttp 3.14.5, ...), NO torch (site-packages grep exit 1), models/ holds only placeholder files + configs (36 files, 0 weights)",
+    "found_interpreter": "/tmp/sai230-uvpython/cpython-3.12.15-linux-x86_64-gnu (110M) \u2014 resolved via readlink -f of venv/bin/python; source pyvenv.cfg home pointed there",
+    "complete_managed_install_available": false
+  },
+  "bundle_built": {
+    "path_outside_repo": "/var/mnt/DiscoAgentic/Proyectos/10-rust/Saiakera/.worktrees/sai241-bundle-out/saiakera-media-bundle-x86_64-linux-comfyui0.50.0",
+    "note": "Sibling of the sai-241 worktree under ../.worktrees/sai241-bundle-out on DiscoAgentic (/tmp had 766M free at 99% use). Outside the sai-241 repository, not committed; rebuilding reproduces identical digests (no timestamps in manifest).",
+    "bundle_name": "saiakera-media-bundle-x86_64-linux-comfyui0.50.0",
+    "platform": "x86_64-linux",
+    "comfyui_version_observed": "0.50.0",
+    "comfyui_commit_observed": "a115f14c9b02efc525a7bcff50909d4993256a23",
+    "strategy": "A-managed-tree (workspace + .venv moved + resolved interpreter copied; pyvenv.cfg home relative; venv/bin/python relative symlink)",
+    "files": 11660,
+    "bytes": 548010586,
+    "bundle_manifest_sha256": "3243419b52b18a45441335d3dc9893cbf00aaf817315923281eaacea6c549984",
+    "sbom_json_sha256": "182969424b848cb57c0ca1e0545ac1f70908821e8d2dd16f1834a703de64190d",
+    "sha256sums_file_sha256": "46546f149910d2aaf4a7b6b3f57c2f6e2e2d9b63ccd0ecc0927ed1b629f744c5",
+    "sha256sums_lines": 11660,
+    "sbom_summary": {
+      "components_total": 72,
+      "pinned_models": [
+        {
+          "expected_blake3": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+          "expected_size_bytes": 4265146304,
+          "filename": "v1-5-pruned-emaonly.safetensors",
+          "license": "CreativeML OpenRAIL-M"
+        }
+      ],
+      "source_tree_weights_excluded": 0,
+      "torch_present_in_venv": false,
+      "venv_packages": 59,
+      "venv_packages_unknown_license": 5
+    },
+    "sbom_decision_counts": {
+      "include_optional_copy": 1,
+      "include_with_notices": 61,
+      "exclude_reference_only": 3,
+      "include_flagged_unknown_license": 5,
+      "not_bundled_pin_only": 2
+    },
+    "sbom_components_total": 72,
+    "unknown_license_venv_packages_flagged": [
+      "markdown-it-py",
+      "mdurl",
+      "PyGithub",
+      "safetensors",
+      "tokenizers"
+    ],
+    "torch_present_in_venv": false,
+    "safetensors_weight_files_in_bundle": 0,
+    "excluded_pinned_model": {
+      "filename": "v1-5-pruned-emaonly.safetensors",
+      "license": "CreativeML OpenRAIL-M",
+      "expected_size_bytes": 4265146304,
+      "expected_blake3": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+      "decision": "exclude_reference_only (SAI-240 decision; consumer obtains via SAI-233 store)"
+    },
+    "source_tree_weights_excluded": 0,
+    "source_output_files_pruned": 1,
+    "source_input_files_pruned": 1,
+    "venv_absolute_path_scripts_not_rewritten": 19,
+    "external_absolute_symlinks_remaining": 0,
+    "bundled_saiakera_binary": {
+      "path_in_bundle": "bin/saiakera",
+      "size_bytes": 110514704,
+      "sha256": "3461cd569f177d9bf71e2cda9246cf093eb83f97092786b70c39a9418905ef6b",
+      "provenance": "copy of worktree debug build at base 404ad32 (build_revision 404ad32383c1c1261120ab9aa8732b6fa4fed883); base artifact unchanged"
+    }
+  },
+  "acceptance_criteria": [
+    {
+      "id": "AC1",
+      "criterion": "Base artifact keeps its dependencies; optional per-platform runtime bundle + creative packages with verified digests, SBOM, notices, redistribution decisions.",
+      "result": "PASS",
+      "evidence": [
+        "git diff over Cargo.toml/Cargo.lock/src = 0 lines (only scripts/build-media-bundle.sh, docs/DISTRIBUTION.md section, evidence added); no feature added",
+        "Bundle built locally at the path above: 11660 files / 548010586 bytes, bundle-manifest.json per-file sha256 + independent SHA256SUMS route (sha256sums_file_sha256 recorded), cross-checked by verify",
+        "SBOM.json: 72 components with version, declared license and include/exclude decision+reason (decision counts recorded); NOTICES.md generated from the same data; EXCLUDED.md lists the pinned OpenRAIL checkpoint as reference-only and every pruned class",
+        "5 venv packages carry no declared license in METADATA (markdown-it-py, mdurl, PyGithub, safetensors library, tokenizers): decision include_flagged_unknown_license, flagged for operator review \u2014 never upgraded to an invented license"
+      ]
+    },
+    {
+      "id": "AC2",
+      "criterion": "Evaluate upstream ComfyUI build/wheelhouse support BEFORE packaging glue; bundle only approved redistributable components; report excluded gated models.",
+      "result": "PASS for evaluation + exclusion policy; NOT_RUN sub-legs declared in upstream_evaluation.not_run (comfy standalone execution is an online download, comfy build is a remote service, gated catalogs not fetched offline)",
+      "evidence": [
+        "comfy-cli 1.33.0: install = online git+uv provisioner (reused as-is via SAI-232 layout); build = serverless/cloud builder (not reused); standalone = online interpreter+wheels download (NOT_RUN, never invoked by the script); no local bundle/wheelhouse export command observed",
+        "uv 0.13.5: `uv pip download` absent verbatim ('unrecognized subcommand'); wheelhouse creation upstream NOT_RUN/not offered, consumption supported \u2014 script copies an operator wheelhouse verbatim (strategy B, reasons in SBOM) and never invents wheels",
+        "Excluded gated/reference models reported: pinned v1-5-pruned-emaonly.safetensors (OpenRAIL-M, reference-only, size+blake3 in EXCLUDED.md/SBOM); source-tree scan found 0 weight files (placeholders only); statement bounds the inventory to source tree + package lock and declares upstream gated catalogs unfetched",
+        "Weights enter a bundle only via --include-checkpoint + --checkpoint-license + SAI241_CHECKPOINT_REDISTRIBUTION_APPROVED=1: mechanism leg PASS with a 1024-byte dummy named as the pinned checkpoint (SBOM include_explicit_operator_approval, verify allowlist PASS; dummy deleted, not a real checkpoint); without the env approval the build refuses before copying (observed)"
+      ]
+    },
+    {
+      "id": "AC3",
+      "criterion": "Install in a clean destination without network and without prior Python/ComfyUI; verify an approved real recipe or report NOT_RUN (GPU); no implicit network fallback.",
+      "result": "PASS for clean-destination offline install + recipe legs; NOT_RUN for server/doctor/generation (cause: the only existing local source tree has no torch, and the checkpoint is excluded by redistribution decision; GPU RTX 4060 Ti is present but unusable without torch)",
+      "evidence": [
+        "clean-test dest=.sai241-clean-oWFe53 (fresh copy sibling of the bundle): copy PASS, VERIFY PASS files=11660 in the copy, python-resolution PASS (bundled venv python3 first on controlled PATH), interpreter PASS (executable and prefix inside the copy, CPython 3.12.15; base_prefix also inside the copy on the identical-digest copy: /var/mnt/DiscoAgentic/Proyectos/10-rust/Saiakera/.worktrees/sai241-bundle-out/saiakera-media-bundle-x86_64-linux-comfyui0.50.0/runtime/python/cpython-3.12.15-linux-x86_64-gnu)",
+        "Recipe legs in clean copy under env -i: media package validate PASS (status valid, manifest_digest 330dd9998a9e31e804bfbf02e59ebecee784e3bdb91c68ec70b58199e15c4593), media package preview --catalog=none PASS (execution=not_run by design, offline plan)",
+        "NOT_RUN legs as printed: torch-import NOT_RUN (bundled venv does not import torch \u2014 observed), server NOT_RUN, generation NOT_RUN. No fake backend was used for bundle evidence; the pre-existing deterministic fake-ComfyUI leg in tests/sai240_package.rs (MOCK, 0.49.3-mock-fixture) ran 2/2 PASS as a repo regression check only and is never counted as a bundle PASS",
+        "No implicit network fallback: build refuses missing sources (observed refusal), refuses --out inside the repo (observed), forces UV_OFFLINE=1/UV_NO_NETWORK=1, and a full rebuild+verify under `unshare -rn` (empty network namespace) PASSed with identical counts (11660 files / 548010586 bytes). Build also ran with poisoned http(s) proxies + invalid index URLs",
+        "Version drift declared: bundled ComfyUI observed 0.50.0 vs SAI-240 package runtime pin 0.49.3. Offline validate/preview do not observe a server version; the bundle claims no 0.49.3 runtime"
+      ]
+    }
+  ],
+  "verification": {
+    "bash_n": "PASS (scripts/build-media-bundle.sh)",
+    "shellcheck": "PASS exit 0 (shellcheck scripts/build-media-bundle.sh)",
+    "build": "PASS (poisoned proxies + UV_NO_NETWORK=1; then rebuilt under unshare -rn with identical 11660 files / 548010586 bytes)",
+    "verify": "PASS files=11660 bytes=548010586 absolute_symlinks=0 (also PASS under unshare -rn)",
+    "tamper_rejection": "PASS as rejection: appended byte to copy README.md -> VERIFY FAIL exit 1 (digest mismatch + size mismatch); extra file creative-package/EXTRA.txt -> VERIFY FAIL (extra file not in manifest). Tamper copy deleted.",
+    "clean_test": "PASS-WITH-NOT_RUN-LEGS: copy/verify/python-resolution/interpreter/recipe-validate/recipe-preview PASS; torch-import/server/generation NOT_RUN with causes above; dest retained at ../.worktrees/sai241-bundle-out/.sai241-clean-oWFe53",
+    "source_cache_leg": "PASS exercised with a fake SAI-232 cache (active.json instance + workspace symlink to the SAI-230 tree): resolved, built, VERIFY PASS; fake cache deleted",
+    "checkpoint_explicit_leg": "PASS mechanism (dummy bytes, deleted) + refusal without approval env observed",
+    "rust_tests": "cargo test --locked --lib media_package 6/6 PASS; cargo test --locked --test sai240_package 2/2 PASS (includes MOCK fake-ComfyUI execution, labelled MOCK). No Rust touched; full suite NOT_RUN (disproportionate, per task gates)",
+    "base_unchanged": "git diff Cargo.toml Cargo.lock src/ = 0 lines; git status shows only the new script, docs section and this evidence"
+  },
+  "honest_limits": [
+    "Source tree is the SAI-230 minimal workspace (no torch, ComfyUI 0.50.0 @ a115f14c), NOT a full SAI-232 managed install \u2014 that cache was deleted after SAI-232 capture and no complete install exists on this host. The same script bundles a full managed cache unchanged when one is present (--source-cache leg exercised); torch presence is recorded in the SBOM (torch_present_in_venv=false here).",
+    "Real server/generation NOT_RUN: needs torch in the bundled venv AND a consumer-supplied checkpoint (excluded here by redistribution decision). clean-test implements that leg with bounded waits/timeouts and server cleanup, but it was not exercised end-to-end (shellcheck/bash -n only for that branch).",
+    "Strategy B (wheelhouse) branch NOT_RUN exercised: no wheelhouse source was provided; per-wheel licenses are flagged unknown by design (pinned uv cannot inventory a wheelhouse beyond installing from it).",
+    "Bundled ComfyUI 0.50.0 drifts from the SAI-240 pin 0.49.3 (declared; no 0.49.3 claim). A consumer needing the exact pin rebuilds from an SAI-232 cache provisioned at that commit.",
+    "19 venv console/activate scripts still embed the build-time venv path (inventoried in the manifest); the server route launches venv/bin/python directly and is unaffected (proven in clean copy).",
+    "Clean-destination simulation hides host Python by PATH precedence + env -i and asserts the executable runs from inside the copy; absolute-path binaries (/usr/bin/python3) remain reachable by explicit path \u2014 stated, not hidden. Network isolation for build/verify was proven with unshare -rn.",
+    "Digests prove integrity against bundle-manifest.json/SHA256SUMS, not signed provenance (same stance as package-release.sh). Bundle not published; publishing waits for explicit user OK."
+  ],
+  "reproduce": [
+    "scripts/build-media-bundle.sh build --source-workspace /tmp/sai230-ws/ComfyUI --out <PARENT-OUTSIDE-REPO> --saiakera-binary target/debug/saiakera",
+    "scripts/build-media-bundle.sh verify --bundle <PARENT-OUTSIDE-REPO>/saiakera-media-bundle-x86_64-linux-comfyui0.50.0",
+    "scripts/build-media-bundle.sh clean-test --bundle <PARENT-OUTSIDE-REPO>/saiakera-media-bundle-x86_64-linux-comfyui0.50.0",
+    "unshare -rn scripts/build-media-bundle.sh verify --bundle <bundle-dir>  # offline proof"
+  ]
+}

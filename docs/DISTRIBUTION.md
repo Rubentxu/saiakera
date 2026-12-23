@@ -1232,6 +1232,52 @@ providers. Registered job stores are named with
 `<project>/jobs.json` and `<project>/jobs/jobs.json`
 ledgers are registered read-only when none is named.
 
+## Offline media bundle (SAI-241, optional complement)
+
+The base archive above is unchanged by media bundles. When
+a consumer cannot provision ComfyUI online, an operator
+with an already-provisioned local runtime (SAI-232 managed
+cache or any local workspace) can assemble a licensed
+offline bundle with the existing pipeline conventions:
+
+```text
+scripts/build-media-bundle.sh build \
+    --source-workspace DIR        # or --source-cache DIR (SAI-232 layout)
+    --out PARENT_DIR              # outside the repository; refused inside
+    [--saiakera-binary PATH]      # optional copy of the base binary
+    [--wheelhouse DIR]            # operator-supplied wheels, copied verbatim
+scripts/build-media-bundle.sh verify --bundle DIR
+scripts/build-media-bundle.sh clean-test --bundle DIR
+```
+
+The build never downloads (no network tool is invoked;
+missing local sources fail loudly) and writes a
+per-platform directory holding the runtime tree, the
+SAI-240 creative package, `bundle-manifest.json` (per-file
+sha256), `SHA256SUMS`, `SBOM.json` (component, version,
+declared license, include/exclude decision with reason),
+`NOTICES.md`, `EXCLUDED.md` and `UPSTREAM-EVAL.md` (the
+comfy-cli/uv offline support evaluation: `comfy install`
+reused as-is, `comfy build` is serverless/cloud,
+`comfy standalone` downloads and was not run, pinned uv
+0.13.5 has no `pip download`). Model weights are excluded
+by default and reported in `EXCLUDED.md` — including the
+SAI-240 pinned checkpoint (CreativeML OpenRAIL-M,
+reference-only via the SAI-233 store) and any gated weights
+found in the source tree; weights enter only through an
+explicit operator redistribution decision
+(`--include-checkpoint` + recorded approval). `verify`
+recomputes every digest offline and rejects manipulated,
+missing or extra files. `clean-test` copies the bundle to
+a fresh destination and runs the interpreter and offline
+recipe legs under `env -i`; a real server/generation leg
+runs only when the bundled venv imports torch and a
+checkpoint is bundled, otherwise it reports NOT_RUN with
+its cause — never a simulated PASS. Building a bundle
+locally is not publishing: no release is created and
+nothing is uploaded by this script. Evidence:
+`evidence/sai241-media-bundle.json`.
+
 ## Publish steps left (NOT_RUN — need explicit authorization)
 
 Publishing is the gated `publish` stage of
