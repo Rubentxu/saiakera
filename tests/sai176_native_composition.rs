@@ -32,6 +32,14 @@
 //! by name. Encode stages need ffmpeg and report NOT_RUN
 //! (sai125 pattern) when it is absent; every pre-encoding
 //! check above still runs.
+//! SAI-224 (agent journey): bounded CLI discovery names the
+//! supported storyboard door, one CLI invocation corrects one
+//! Orbe panel caption and delivers the sheet HTML, and the
+//! delivered file is verified against the matched typed-SDK
+//! route with calls/bytes/elapsed/world/render counters on one
+//! `SAI224_EVIDENCE` line (tokens unknown: no telemetry exists
+//! on this path). The delivered sheet proves caption text and
+//! still identity only — never continuous action or approval.
 
 use saiakera::budget::Amount;
 use saiakera::finish::{
@@ -53,11 +61,14 @@ use saiakera::motion::evade_fall::{
     CheckStatus, EvadeFallIntent, FilmCameraVariant, direct_evade_fall, evade_fall_descriptor,
     evaluate_evade_fall, resolve_evade_fall,
 };
+use saiakera::operation::OperationContext;
 use saiakera::procedural::resolve::inspect_asset;
 use saiakera::procedural::schema::{Invocation, ParamValue};
 use saiakera::procedural::{DIAL_ID, dial_catalog};
 use saiakera::scene::Meter;
+use saiakera::storyboard::{StoryboardRequest, StoryboardSession};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1598,5 +1609,351 @@ fn sai218_delivered_wet_night_reaches_decoded_frames() {
         "sai218 choice=retained(wet-night portable grade reaches delivered pixels) tradeoff=night grade darkens subject region, kept legible per crop check smallest_repair=done-by-sai219(rehearsal manifest seals finish_receipt: requested vs effective, artifact digest, evidence scope; verified against this decoded interval) gpu_look_pass=NOT_RUN(no companion mode consumes this rehearsal at this revision)"
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One timed CLI call of the SAI-224 journey, counted apart.
+struct Sai224Call {
+    name: &'static str,
+    bytes_in: usize,
+    bytes_out: usize,
+    bytes_err: usize,
+    elapsed_ms: u128,
+    ok: bool,
+}
+
+fn sai224_cli(
+    calls: &mut Vec<Sai224Call>,
+    name: &'static str,
+    args: &[&str],
+    bytes_in: usize,
+) -> Output {
+    let started = Instant::now();
+    let out = run(args);
+    calls.push(Sai224Call {
+        name,
+        bytes_in,
+        bytes_out: out.stdout.len(),
+        bytes_err: out.stderr.len(),
+        elapsed_ms: started.elapsed().as_millis(),
+        ok: out.status.success(),
+    });
+    out
+}
+
+/// SAI-224: the smallest verified agent journey over the Orbe
+/// fixture through the installed binary — discover, correct,
+/// deliver, verify, with counters.
+///
+/// Discovery is bounded and public: `--topic storyboard` names
+/// the `orrery-animatic` recipe (operation `animatic`) and
+/// `--describe` publishes its card (the recipe door itself is
+/// not callable under the CLI grant; the card names the local
+/// CLI surface as the delivery route, which is the route this
+/// journey then takes). One `storyboard` invocation applies
+/// the caption correction to panel 2 and delivers the sheet
+/// HTML; the matched existing route is the typed SDK session
+/// (build + `edit_caption`) over the same document, and the
+/// delivered summary must bind to it revision-for-revision and
+/// still-reference-for-still-reference while pose/camera
+/// geometry stays unchanged. The approved source fixture and
+/// the request file keep their digests. Negative controls: an
+/// unknown operation refuses discovery and an unknown panel
+/// refuses the edit without creating the destination. Tokens
+/// stay `unknown` — no telemetry exists on this path (SAI-209
+/// precedent) — and the evidence scope below limits the claim
+/// to the delivered sheet's caption text and still identity.
+#[test]
+fn sai224_discover_correct_deliver_orbe_sheet() {
+    const CORRECTED: &str = "Corrected: occlusion-peak label clear of the protected route";
+    const PANEL: usize = 2;
+
+    let mut calls: Vec<Sai224Call> = Vec::new();
+    let fixture_path = fixture("examples/orbe-ensayo.json");
+    let fixture_digest_before = file_digest(Path::new(&fixture_path));
+
+    // Discover: one bounded topic query, then the recipe card.
+    let topic_out = sai224_cli(
+        &mut calls,
+        "topic_storyboard",
+        &["capabilities", "--topic", "storyboard"],
+        0,
+    );
+    assert_eq!(topic_out.status.code(), Some(0), "topic discovery succeeds");
+    let topic = stdout_json(&topic_out);
+    assert_eq!(topic["schema"], "saiakera.discovery.topic.v1");
+    let build_revision = topic["build_revision"]
+        .as_str()
+        .expect("topic publishes the build revision")
+        .to_string();
+    let discovered = topic["results"]
+        .as_array()
+        .expect("topic results")
+        .iter()
+        .find(|r| r["recipe_id"] == "orrery-animatic")
+        .expect("storyboard topic discovers the orrery-animatic recipe")
+        .clone();
+    assert_eq!(discovered["operation"], "animatic");
+
+    let describe_out = sai224_cli(
+        &mut calls,
+        "describe_orrery_animatic",
+        &["capabilities", "--describe", "orrery-animatic"],
+        0,
+    );
+    assert_eq!(describe_out.status.code(), Some(0), "describe succeeds");
+    let card = stdout_json(&describe_out);
+    assert_eq!(card["schema"], "saiakera.discovery.describe.v1");
+    assert_eq!(card["descriptor"], "orrery");
+    assert_eq!(
+        card["callable"], false,
+        "recipe door stays MCP-only under the CLI grant; the card names the local CLI surface"
+    );
+    assert!(
+        card["effects"].as_str().expect("effects").contains("CLI"),
+        "card names the local delivery surface: {}",
+        card["effects"]
+    );
+
+    // Negative control: discovery refuses an unknown operation.
+    let bogus_out = sai224_cli(
+        &mut calls,
+        "describe_unknown_operation",
+        &["capabilities", "--describe", "sai224-nonexistent-operation"],
+        0,
+    );
+    assert_ne!(
+        bogus_out.status.code(),
+        Some(0),
+        "unknown operation refuses"
+    );
+    assert_eq!(stderr_code(&bogus_out), "usage_error");
+    assert!(
+        String::from_utf8_lossy(&bogus_out.stderr).contains("unknown_operation"),
+        "refusal names the stable discovery code"
+    );
+
+    // Correct + deliver over the wire request carrying the
+    // Orbe fixture document and the one caption edit.
+    let dir = scratch_dir("sai224");
+    let document: Value =
+        serde_json::from_str(&std::fs::read_to_string(&fixture_path).expect("Orbe fixture reads"))
+            .expect("Orbe fixture is JSON");
+    let wire = serde_json::json!({
+        "document": document,
+        "subject": "sol",
+        "seed": 7,
+        "limit": 8,
+        "look": "neutral",
+        "operation": "sheet",
+        "edits": [{"panel": PANEL, "caption": CORRECTED}],
+    });
+    let wire_path = dir.join("storyboard-request.json");
+    let wire_bytes = serde_json::to_string(&wire).expect("wire serializes");
+    std::fs::write(&wire_path, &wire_bytes).expect("wire request writes");
+    let wire_digest_before = file_digest(&wire_path);
+    let html_path = dir.join("orbe-sheet.html");
+
+    // Negative control: an unknown panel refuses the edit and
+    // creates no destination.
+    let bad_wire = serde_json::json!({
+        "document": document,
+        "subject": "sol",
+        "seed": 7,
+        "limit": 8,
+        "look": "neutral",
+        "operation": "sheet",
+        "edits": [{"panel": 99, "caption": "bogus panel"}],
+    });
+    let bad_path = dir.join("storyboard-request-bad.json");
+    let bad_bytes = serde_json::to_string(&bad_wire).expect("bad wire serializes");
+    std::fs::write(&bad_path, &bad_bytes).expect("bad wire writes");
+    let bad_out = sai224_cli(
+        &mut calls,
+        "storyboard_unknown_panel",
+        &[
+            "storyboard",
+            bad_path.to_str().expect("bad path utf8"),
+            html_path.to_str().expect("html path utf8"),
+        ],
+        bad_bytes.len(),
+    );
+    assert_ne!(bad_out.status.code(), Some(0), "unknown panel refuses");
+    assert!(
+        String::from_utf8_lossy(&bad_out.stderr).contains("unknown_panel"),
+        "refusal names the stable panel code: {}",
+        String::from_utf8_lossy(&bad_out.stderr)
+    );
+    assert!(!html_path.exists(), "refused edit delivers nothing");
+
+    let deliver_out = sai224_cli(
+        &mut calls,
+        "storyboard_sheet_delivery",
+        &[
+            "storyboard",
+            wire_path.to_str().expect("wire path utf8"),
+            html_path.to_str().expect("html path utf8"),
+        ],
+        wire_bytes.len(),
+    );
+    assert_eq!(
+        deliver_out.status.code(),
+        Some(0),
+        "delivery succeeds: {}",
+        String::from_utf8_lossy(&deliver_out.stderr)
+    );
+    let summary = stdout_json(&deliver_out);
+    assert_eq!(summary["schema"], "saiakera.storyboard.v1");
+    assert_eq!(summary["edit_count"], 1);
+    assert_eq!(summary["invalidated_panels"], serde_json::json!([PANEL]));
+    assert_eq!(summary["approves_take"], false, "delivery approves no take");
+    assert_eq!(summary["rasterizations"], 8, "eight stills materialized");
+
+    // Matched existing route: the typed SDK session over the
+    // same document applies the same correction directly.
+    let typed_started = Instant::now();
+    let request = StoryboardRequest {
+        document: load_orbe(),
+        subject: "sol".to_string(),
+        seed: 7,
+        limit: 8,
+        look: "neutral".to_string(),
+        cursor: None,
+        dialogue: BTreeMap::new(),
+        expected_revision: None,
+    };
+    let mut typed = StoryboardSession::new();
+    let manifest = typed
+        .build_manifest(&request, &OperationContext::unlimited())
+        .expect("typed board builds over the Orbe fixture");
+    assert_eq!(manifest.panels.len(), 8, "eight-panel Orbe board");
+    assert_eq!(manifest.counters.encodings, 0);
+    assert_eq!(manifest.counters.encoded_bytes, 0);
+    let panel_before = manifest.panels[PANEL].clone();
+    let derived_caption = panel_before.caption.clone();
+    let view = typed
+        .edit_caption(PANEL, CORRECTED, &manifest.board_revision)
+        .expect("typed caption edit");
+    let typed_elapsed_ms = typed_started.elapsed().as_millis();
+    assert_eq!(view.edit_count, 1);
+    assert_eq!(view.invalidated_panels, vec![PANEL]);
+    let edited = &view.panels[PANEL];
+    assert_eq!(edited.caption, CORRECTED);
+    assert!(edited.caption_edited);
+    assert_eq!(edited.still_ref, panel_before.still_ref);
+    assert_eq!(
+        edited.pose_digest, panel_before.pose_digest,
+        "geometry reused"
+    );
+    assert_eq!(
+        edited.camera_digest, panel_before.camera_digest,
+        "camera reused"
+    );
+    for (before, after) in manifest.panels.iter().zip(&view.panels) {
+        assert_eq!(
+            after.still_ref, before.still_ref,
+            "edit moves no still reference"
+        );
+        assert_eq!(after.pose_digest, before.pose_digest);
+        assert_eq!(after.camera_digest, before.camera_digest);
+    }
+
+    // The delivered summary binds to the matched typed route.
+    assert_eq!(summary["source_revision"], manifest.source_revision);
+    assert_eq!(summary["board_revision"], view.board_revision);
+    let summary_panels = summary["panels"].as_array().expect("summary panels");
+    assert_eq!(summary_panels.len(), 8);
+    for (given, expected) in summary_panels.iter().zip(&view.panels) {
+        assert_eq!(given["materialized"], true, "delivered still materialized");
+        assert!(
+            given["payload_digest"]
+                .as_str()
+                .is_some_and(|d| !d.is_empty()),
+            "delivered payload digest present"
+        );
+        assert_eq!(given["still_ref"], expected.still_ref);
+        assert_eq!(given["montage"].as_u64(), Some(u64::from(expected.montage)));
+    }
+
+    // Verify the delivered artifact itself, never the summary's
+    // word for it: the file on disk carries the corrected
+    // caption inside panel 2's figure and its eight stills.
+    let html_bytes = std::fs::read(&html_path).expect("delivered sheet reads");
+    let html_digest = file_digest(&html_path);
+    let html = String::from_utf8(html_bytes.clone()).expect("sheet is utf8");
+    assert_eq!(html.matches("<figure class=\"panel\"").count(), 8);
+    assert_eq!(html.matches("data:image/jpeg;base64,").count(), 8);
+    assert_eq!(
+        html.matches(CORRECTED).count(),
+        1,
+        "corrected caption delivered once"
+    );
+    assert!(!html.contains(&derived_caption), "derived caption replaced");
+    let figure_start = html
+        .find("id=\"panel-2\"")
+        .expect("panel 2 figure delivered");
+    let figure = &html[figure_start..];
+    let figure = &figure[..figure.find("</figure>").expect("figure closes")];
+    assert!(
+        figure.contains(CORRECTED),
+        "correction lands in panel 2's figure"
+    );
+    assert!(
+        html.contains(&manifest.source_revision),
+        "sheet header binds the source revision"
+    );
+
+    // Approved source preserved: fixture and request bytes are
+    // exactly what they were before every call above.
+    assert_eq!(file_digest(Path::new(&fixture_path)), fixture_digest_before);
+    assert_eq!(file_digest(&wire_path), wire_digest_before);
+
+    let montages: Vec<u32> = view.panels.iter().map(|p| p.montage).collect();
+    let counters = serde_json::json!({
+        "cli_calls": calls.len(),
+        "typed_invocations": 1,
+        "bytes_in": calls.iter().map(|c| c.bytes_in).sum::<usize>(),
+        "bytes_out": calls.iter().map(|c| c.bytes_out).sum::<usize>(),
+        "bytes_err": calls.iter().map(|c| c.bytes_err).sum::<usize>(),
+        "cli_elapsed_ms": calls.iter().map(|c| c.elapsed_ms).sum::<u128>(),
+        "typed_elapsed_ms": typed_elapsed_ms,
+        "calls": calls.iter().map(|c| serde_json::json!({
+            "name": c.name, "ok": c.ok, "bytes_in": c.bytes_in,
+            "bytes_out": c.bytes_out, "bytes_err": c.bytes_err,
+            "elapsed_ms": c.elapsed_ms,
+        })).collect::<Vec<_>>(),
+        "world_samples": {
+            "preparations": manifest.counters.preparations,
+            "worlds_resolved": manifest.counters.worlds_resolved,
+            "projections": manifest.counters.projections,
+            "panel_montages": montages,
+            "corrected_panel_montage": edited.montage,
+            "corrected_panel_world": edited.world,
+        },
+        "renders": {
+            "cli_sheet_rasterizations": summary["rasterizations"],
+            "typed_rasterizations": view.rasterizations,
+            "movie_encodes": 0,
+            "encodings_on_edit_path": manifest.counters.encodings,
+        },
+        "tokens": "unknown",
+    });
+    eprintln!(
+        "SAI224_EVIDENCE {}",
+        serde_json::json!({
+            "verdict": "PASS",
+            "revision": build_revision,
+            "journey": ["discover_topic", "describe_recipe", "negative_describe_unknown_operation", "negative_edit_unknown_panel", "cli_correct_and_deliver_sheet", "typed_matched_route", "verify_delivered_file"],
+            "discovered": {"recipe_id": "orrery-animatic", "operation": "animatic", "recipe_callable_under_cli_grant": false},
+            "corrected_panel": PANEL,
+            "artifact": {"kind": "sheet_html", "bytes": html_bytes.len(), "blake3": html_digest, "figures": 8, "materialized_stills": 8},
+            "scope": {
+                "proves": ["supported operation discovered through bounded public discovery", "one caption correction applied in one delivery invocation", "corrected caption present in the delivered file's panel figure", "still references and geometry digests unchanged by the edit", "summary revisions bind CLI and typed routes"],
+                "does_not_prove": ["continuous action between stills", "movie encode or playback", "overlay clearance in pixels", "director approval of any take"],
+            },
+            "negatives": {"describe_unknown_operation": "PASS", "edit_unknown_panel_no_destination": "PASS"},
+            "counters": counters,
+        })
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
