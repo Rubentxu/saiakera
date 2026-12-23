@@ -365,6 +365,18 @@
 //!   and a fail-closed GC dry-run/apply respecting
 //!   profile bindings, project pins, live job leases
 //!   and external ownership.
+//! - [`media_provenance`] (SAI-239): media provenance
+//!   recovery — one typed report over an inspected
+//!   artifact plus its independent receipts, with every
+//!   field attributed `declared` / `measured` /
+//!   `unknown`: embedded PNG prompt/workflow metadata
+//!   recovered when present (explicit `unknown` when
+//!   stripped, the independent receipt still standing),
+//!   requested-vs-effective workflow, versions, seed,
+//!   origin refs, output digest and reported
+//!   measurements, linked to the observed runtime lock
+//!   and the provisioning receipt; no bitwise claim and
+//!   never a cinematic approval.
 //! - creative model profiles (SAI-235): one pinned
 //!   manifest resolving model roles/versions, custom
 //!   node-pack pins, Python requirements and recipe
@@ -426,6 +438,7 @@ pub mod media_comfy;
 pub mod media_deps;
 pub mod media_install;
 pub mod media_models;
+pub mod media_provenance;
 pub mod media_recipe;
 pub mod media_update;
 pub mod modules;
