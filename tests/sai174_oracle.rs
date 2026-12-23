@@ -577,3 +577,80 @@ fn sai174_ac6_offline_six_plus_two_parity_bake_and_face_hands() {
     assert!(!prep.content_digest.is_empty());
     assert!(!prep.input_digest.is_empty());
 }
+
+/// SAI-199 driver contract: every recorded line carries the same
+/// immutable `attempt_id`, and a JSON-RPC success carrying a tool
+/// `isError` is recorded as rpc_ok=true, tool_is_error=true,
+/// ok=false — transport success never implies tool success.
+/// Exercised against a real MCP stdio server so the separation
+/// is measured at the wire, not assumed from the helper code.
+#[test]
+fn sai174_driver_attempt_id_and_tool_error_separation() {
+    let dir = scratch("driver-contract");
+    let path = dir.join("driver.jsonl");
+    let script_path = dir.join("drive.py");
+    let script = format!(
+        r#"
+import sys
+sys.path.insert(0, {scripts:?})
+from sai174_mcp_driver import McpSession, Recorder
+
+rec = Recorder({path:?}, route="mcp-direct", brief="clock",
+               attempt_id="model:driver-contract:clock:1")
+with McpSession({binary:?}, ["--root", {root:?}, "--scene", "puerto.json", "--film", "film-repara-libre.json", "--store", {store:?}], rec, label="contract") as s:
+    s.call("saiakera_discover", {{"topic": "clock range film"}})
+    # Unknown tool: the server answers with a tool-level error
+    # result when reachable; either way the exchange line must
+    # carry separated rpc_ok / tool_is_error fields.
+    s.call("saiakera_no_such_tool", {{}})
+rec.outcome({{"hold_ok": True}}, turns=2, corrective_prompts=1, retries=1)
+print(rec.attempt_id)
+"#,
+        scripts = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts"),
+        path = path.to_str().expect("path utf8"),
+        binary = env!("CARGO_BIN_EXE_saiakera"),
+        root = concat!(env!("CARGO_MANIFEST_DIR"), "/examples"),
+        store = dir.join("store").to_str().expect("store utf8"),
+    );
+    std::fs::write(&script_path, script).expect("driver script writes");
+    let output = Command::new("python3")
+        .arg(script_path.to_str().expect("script path"))
+        .output()
+        .expect("python3 runs the driver contract script");
+    assert!(
+        output.status.success(),
+        "driver script failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lines: Vec<Value> = std::fs::read_to_string(&path)
+        .expect("driver evidence reads")
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    assert!(
+        lines.iter().all(|l| l["attempt_id"] == "model:driver-contract:clock:1"),
+        "every line carries the same immutable attempt_id: {lines:?}"
+    );
+    let exchanges: Vec<&Value> = lines.iter().filter(|l| l["type"] == "exchange").collect();
+    assert!(!exchanges.is_empty(), "exchange lines recorded");
+    for ex in &exchanges {
+        assert!(ex["rpc_ok"].is_boolean(), "rpc_ok recorded separately: {ex}");
+        assert!(
+            ex["tool_is_error"].is_boolean(),
+            "tool_is_error recorded separately: {ex}"
+        );
+        let expected_ok =
+            ex["rpc_ok"].as_bool().unwrap_or(false) && !ex["tool_is_error"].as_bool().unwrap_or(false);
+        assert_eq!(
+            ex["ok"].as_bool(),
+            Some(expected_ok),
+            "ok is the conjunction, never rpc success alone: {ex}"
+        );
+    }
+    let outcome = lines
+        .iter()
+        .find(|l| l["type"] == "outcome")
+        .expect("outcome line");
+    assert_eq!(outcome["retries_declared_by_driver"], 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

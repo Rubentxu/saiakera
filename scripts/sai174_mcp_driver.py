@@ -13,7 +13,8 @@ Usage from a driver script:
     from sai174_mcp_driver import McpSession, Recorder
 
     rec = Recorder("target/sai174-model/clock-direct.jsonl",
-                   route="mcp-direct", brief="clock")
+                   route="mcp-direct", brief="clock",
+                   attempt_id="model:mcp-direct:clock:run-001")
     with McpSession("target/release/saiakera",
                     ["--root", ".", "--store", "target/sai174-store"],
                     rec, label="clock-direct") as s:
@@ -21,34 +22,57 @@ Usage from a driver script:
         ...
     rec.outcome({...hard-criteria fields...}, turns=N, corrective_prompts=K)
 
+`attempt_id` is the unique immutable join key for the run: the
+report joins per-run token telemetry by this ID only, never by
+(route, brief, position). Pass an explicit ID per run; when
+omitted a random one is generated for this Recorder instance so
+new captures are always joinable. Conformance controls must use
+their own namespace (e.g. "conformance:...") and are excluded
+from benchmark denominators structurally by the report.
+
+Exchange lines record `rpc_ok` (no JSON-RPC error) separately
+from `tool_is_error` (MCP tool result `isError`); the legacy
+`ok` field is their conjunction (tool success), so an RPC
+success carrying a tool error never reads as a success.
+
 Tokens are never estimated here: no field claims them.
 """
 
 import json
 import subprocess
 import time
+import uuid
 
 
 class Recorder:
-    def __init__(self, path, route, brief):
+    def __init__(self, path, route, brief, attempt_id=None):
         self.path = path
         self.route = route
         self.brief = brief
+        self.attempt_id = attempt_id or f"attempt-{uuid.uuid4()}"
         self.seq = 0
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(json.dumps({
                 "type": "run_start", "route": route, "brief": brief,
+                "attempt_id": self.attempt_id,
                 "driver": "model-subagent(same-runtime-model)",
                 "tokens": "NOT_RUN",
             }) + "\n")
 
-    def exchange(self, label, tool, req_bytes, resp_bytes, ms, ok):
+    def exchange(self, label, tool, req_bytes, resp_bytes, ms, ok,
+                 rpc_ok=None, tool_is_error=None):
         self.seq += 1
+        if rpc_ok is None:
+            rpc_ok = ok
+        if tool_is_error is None:
+            tool_is_error = False
         with open(self.path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps({
                 "type": "exchange", "seq": self.seq, "label": label,
                 "tool": tool, "req_bytes": req_bytes, "resp_bytes": resp_bytes,
                 "ms": round(ms, 3), "ok": ok,
+                "rpc_ok": rpc_ok, "tool_is_error": tool_is_error,
+                "attempt_id": self.attempt_id,
                 "route": self.route, "brief": self.brief,
             }) + "\n")
 
@@ -56,15 +80,18 @@ class Recorder:
         with open(self.path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps({
                 "type": "note", "label": label, "route": self.route,
-                "brief": self.brief, **fields,
+                "brief": self.brief, "attempt_id": self.attempt_id,
+                **fields,
             }) + "\n")
 
-    def outcome(self, fields, turns, corrective_prompts=0):
+    def outcome(self, fields, turns, corrective_prompts=0, retries=0):
         with open(self.path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps({
                 "type": "outcome", "route": self.route, "brief": self.brief,
+                "attempt_id": self.attempt_id,
                 "turns_declared_by_driver": turns,
                 "corrective_prompts_declared_by_driver": corrective_prompts,
+                "retries_declared_by_driver": retries,
                 "tokens": "NOT_RUN", **fields,
             }) + "\n")
 
@@ -121,8 +148,14 @@ class McpSession:
         line = self.proc.stdout.readline()
         ms = (time.perf_counter() - t0) * 1000.0
         resp = json.loads(line)
-        ok = "error" not in resp
-        self.rec.exchange(label or method, tool or method, req, len(line), ms, ok)
+        rpc_ok = "error" not in resp
+        result = resp.get("result") if isinstance(resp, dict) else None
+        tool_is_error = (
+            bool(result.get("isError")) if isinstance(result, dict) else False
+        )
+        ok = rpc_ok and not tool_is_error
+        self.rec.exchange(label or method, tool or method, req, len(line), ms, ok,
+                          rpc_ok=rpc_ok, tool_is_error=tool_is_error)
         return resp
 
     def call(self, tool, arguments, label=None):

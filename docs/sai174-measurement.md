@@ -1,6 +1,6 @@
 # SAI-174 — Real agent effort per accepted procedural shot (measurement report)
 
-Revision measured: `dc694b8ea7b88516c093aa7f5f6626def25f962e`. Oracle binary record: `target/release/saiakera`.
+Revision measured: `cbba08c7b301dde2387c009cafac43c9608bb454`. Oracle binary record: `target/release/saiakera`.
 
 ## Reproducible commands
 
@@ -18,30 +18,30 @@ cargo run --release --locked --features opensandbox --example sai174_measure -- 
            --out-doc docs/sai174-measurement.md
 ```
 
-Tokens: token counts come from the supplied telemetry file: the runtime's own per-call usage records summed per driver run (target/sai174-model-tokens.json); oracle runs carry no model and no token claim. Bytes are never equated with tokens.
+Tokens: no per-run token telemetry was exposed by the runtime for these runs; every token field below is NOT_RUN and no byte-to-token estimate was made. Bytes are never equated with tokens.
 
 ## Deterministic oracle (scripted driver, no model)
 
 | Route | Brief | Kind | n | Accepted | Failed | Incapable | NOT_RUN | Turns med (range) | Req B med | Resp B med | Elapsed ms range | Host ops | Enc | Images |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| mcp-direct | actor | cold | 2 | 2 | 0 | 0 | 0 | 3 (3..3 (n=2)) | 376 | 4505 | 0..0 (n=2) | 1 | 0 | 0 |
+| mcp-direct | actor | cold | 2 | 2 | 0 | 0 | 0 | 3 (3..3 (n=2)) | 376 | 4505 | 0..2 (n=2) | 1 | 0 | 0 |
 | mcp-direct | actor | warm | 2 | 2 | 0 | 0 | 0 | 1 (1..1 (n=2)) | 376 | 4505 | 0..0 (n=2) | 1 | 0 | 0 |
 | mcp-direct | clock | cold | 2 | 2 | 0 | 0 | 0 | 2 (2..2 (n=2)) | 210 | 2223 | 0..0 (n=2) | 2 | 0 | 0 |
 | mcp-direct | clock | warm | 2 | 2 | 0 | 0 | 0 | 1 (1..1 (n=2)) | 210 | 2223 | 0..0 (n=2) | 2 | 0 | 0 |
-| mcp-direct | orbe | cold | 2 | 2 | 0 | 0 | 0 | 3 (3..3 (n=2)) | 183 | 4379 | 20582..20990 (n=2) | 1 | 0 | 0 |
-| mcp-direct | orbe | warm | 2 | 2 | 0 | 0 | 0 | 1 (1..1 (n=2)) | 183 | 4379 | 20841..21171 (n=2) | 1 | 0 | 0 |
-| recipe | actor | cold | 2 | 2 | 0 | 0 | 0 | 2 (2..2 (n=2)) | 376 | 4505 | 0..0 (n=2) | 1 | 0 | 0 |
+| mcp-direct | orbe | cold | 2 | 2 | 0 | 0 | 0 | 3 (3..3 (n=2)) | 183 | 4379 | 30971..34454 (n=2) | 1 | 0 | 0 |
+| mcp-direct | orbe | warm | 2 | 2 | 0 | 0 | 0 | 1 (1..1 (n=2)) | 183 | 4379 | 27052..33447 (n=2) | 1 | 0 | 0 |
+| recipe | actor | cold | 2 | 2 | 0 | 0 | 0 | 2 (2..2 (n=2)) | 376 | 4505 | 0..1 (n=2) | 1 | 0 | 0 |
 | recipe | actor | warm | 2 | 2 | 0 | 0 | 0 | 1 (1..1 (n=2)) | 376 | 4505 | 0..0 (n=2) | 1 | 0 | 0 |
-| recipe | clock | cold | 2 | 0 | 0 | 2 | 0 | 1 (1..1 (n=2)) | 126 | 2709 | 9..10 (n=2) | 0 | 0 | 0 |
-| recipe | clock | warm | 2 | 0 | 0 | 2 | 0 | 1 (1..1 (n=2)) | 126 | 2709 | 7..7 (n=2) | 0 | 0 | 0 |
-| recipe | orbe | cold | 2 | 2 | 0 | 0 | 0 | 2 (2..2 (n=2)) | 183 | 4379 | 21122..21624 (n=2) | 1 | 0 | 0 |
-| recipe | orbe | warm | 2 | 2 | 0 | 0 | 0 | 1 (1..1 (n=2)) | 183 | 4379 | 20920..21850 (n=2) | 1 | 0 | 0 |
-| ts-sandbox | actor | cold | 2 | 0 | 0 | 2 | 0 | 1 (1..1 (n=2)) | 73 | 2416 | 35..36 (n=2) | 1 | 0 | 0 |
-| ts-sandbox | actor | warm | 2 | 0 | 0 | 2 | 0 | 1 (1..1 (n=2)) | 73 | 2416 | 35..38 (n=2) | 1 | 0 | 0 |
-| ts-sandbox | clock | cold | 2 | 0 | 0 | 2 | 0 | 1 (1..1 (n=2)) | 73 | 2416 | 36..36 (n=2) | 1 | 0 | 0 |
-| ts-sandbox | clock | warm | 2 | 0 | 0 | 2 | 0 | 1 (1..1 (n=2)) | 73 | 2416 | 35..35 (n=2) | 1 | 0 | 0 |
-| ts-sandbox | orbe | cold | 2 | 0 | 2 | 0 | 0 | 4 (4..4 (n=2)) | 1134 | 7220 | 9828..9829 (n=2) | 8 | 0 | 0 |
-| ts-sandbox | orbe | warm | 2 | 0 | 2 | 0 | 0 | 4 (4..4 (n=2)) | 1134 | 7220 | 9924..10144 (n=2) | 8 | 0 | 0 |
+| recipe | clock | cold | 2 | 0 | 0 | 2 | 0 | 1 (1..1 (n=2)) | 126 | 2709 | 13..20 (n=2) | 0 | 0 | 0 |
+| recipe | clock | warm | 2 | 0 | 0 | 2 | 0 | 1 (1..1 (n=2)) | 126 | 2709 | 10..18 (n=2) | 0 | 0 | 0 |
+| recipe | orbe | cold | 2 | 2 | 0 | 0 | 0 | 2 (2..2 (n=2)) | 183 | 4379 | 24696..36818 (n=2) | 1 | 0 | 0 |
+| recipe | orbe | warm | 2 | 2 | 0 | 0 | 0 | 1 (1..1 (n=2)) | 183 | 4379 | 25759..28677 (n=2) | 1 | 0 | 0 |
+| ts-sandbox | actor | cold | 2 | 0 | 0 | 2 | 0 | 1 (1..1 (n=2)) | 73 | 2416 | 48..77 (n=2) | 1 | 0 | 0 |
+| ts-sandbox | actor | warm | 2 | 0 | 0 | 2 | 0 | 1 (1..1 (n=2)) | 73 | 2416 | 49..66 (n=2) | 1 | 0 | 0 |
+| ts-sandbox | clock | cold | 2 | 0 | 0 | 2 | 0 | 1 (1..1 (n=2)) | 73 | 2416 | 60..88 (n=2) | 1 | 0 | 0 |
+| ts-sandbox | clock | warm | 2 | 0 | 0 | 2 | 0 | 1 (1..1 (n=2)) | 73 | 2416 | 60..90 (n=2) | 1 | 0 | 0 |
+| ts-sandbox | orbe | cold | 2 | 0 | 2 | 0 | 0 | 4 (4..4 (n=2)) | 1134 | 7220 | 12645..12866 (n=2) | 8 | 0 | 0 |
+| ts-sandbox | orbe | warm | 2 | 0 | 2 | 0 | 0 | 4 (4..4 (n=2)) | 1134 | 7220 | 11898..14300 (n=2) | 8 | 0 | 0 |
 
 Percentiles are not estimated: small samples are reported as ranges with n. Bytes are transport bytes, never tokens.
 
@@ -49,16 +49,16 @@ Percentiles are not estimated: small samples are reported as ranges with n. Byte
 
 | Route | Brief | Kind | n | Discovery req B med | Discovery resp B med | Startup med ms |
 |---|---|---|---|---|---|---|
-| mcp-direct | actor | cold | 2 | 259 | 13856 | 2 |
-| mcp-direct | actor | warm | 2 | 0 | 0 | 2 |
-| mcp-direct | clock | cold | 2 | 100 | 725204 | 2 |
-| mcp-direct | clock | warm | 2 | 0 | 0 | 2 |
-| mcp-direct | orbe | cold | 2 | 258 | 13754 | 2 |
-| mcp-direct | orbe | warm | 2 | 0 | 0 | 2 |
-| recipe | actor | cold | 2 | 132 | 2143 | 2 |
-| recipe | actor | warm | 2 | 0 | 0 | 2 |
-| recipe | clock | cold | 2 | 0 | 0 | 2 |
-| recipe | clock | warm | 2 | 0 | 0 | 2 |
+| mcp-direct | actor | cold | 2 | 259 | 13856 | 6 |
+| mcp-direct | actor | warm | 2 | 0 | 0 | 6 |
+| mcp-direct | clock | cold | 2 | 100 | 725204 | 5 |
+| mcp-direct | clock | warm | 2 | 0 | 0 | 5 |
+| mcp-direct | orbe | cold | 2 | 258 | 13754 | 3 |
+| mcp-direct | orbe | warm | 2 | 0 | 0 | 3 |
+| recipe | actor | cold | 2 | 132 | 2143 | 4 |
+| recipe | actor | warm | 2 | 0 | 0 | 4 |
+| recipe | clock | cold | 2 | 0 | 0 | 3 |
+| recipe | clock | warm | 2 | 0 | 0 | 3 |
 | recipe | orbe | cold | 2 | 131 | 3757 | 2 |
 | recipe | orbe | warm | 2 | 0 | 0 | 2 |
 | ts-sandbox | actor | cold | 2 | 0 | 0 | NOT_RUN |
@@ -74,41 +74,43 @@ Live sandbox startup (cold-start latency, separate from run duration) is in the 
 
 | Route | Brief | Kind | n | Accepted | Failed | Incapable | NOT_RUN | Turns med (range) | Req B med | Resp B med | Elapsed ms range | Host ops | Enc | Images |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| mcp-direct | actor | model | 1 | 1 | 0 | 0 | 0 | 11 (11..11 (n=1)) | 868 | 18706 | 19..19 (n=1) | 3 | 0 | 0 |
-| mcp-direct | clock | model | 1 | 1 | 0 | 0 | 0 | 8 (8..8 (n=1)) | 515 | 727710 | 32..32 (n=1) | 2 | 0 | 0 |
-| mcp-direct | orbe | model | 1 | 1 | 0 | 0 | 0 | 13 (13..13 (n=1)) | 729 | 18480 | 21277..21277 (n=1) | 3 | 0 | 0 |
-| recipe | actor | model | 1 | 1 | 0 | 0 | 0 | 8 (8..8 (n=1)) | 697 | 730528 | 31..31 (n=1) | 1 | 0 | 0 |
-| recipe | orbe | model | 1 | 1 | 0 | 0 | 0 | 14 (14..14 (n=1)) | 559 | 730402 | 21675..21675 (n=1) | 1 | 0 | 0 |
-| ts-sandbox | orbe | model | 1 | 0 | 1 | 0 | 0 | 1 (1..1 (n=1)) | 0 | 147 | 15678..15678 (n=1) | 5 | 0 | 0 |
 
 Percentiles are not estimated: small samples are reported as ranges with n. Bytes are transport bytes, never tokens.
 
+Model evidence: NOT_RUN — no driver JSONL was found in the model directory for this regeneration. Historical SAI-174 model numbers are not reproduced here because the raw evidence files are not in this repository checkout; no model run was invented for this report.
+
+## Acceptance gates (predeclared, observable)
+
+- `clock` (non-visual): accepted iff read worlds for montage [41,56) equal [41,42,42,42,42,42,42,42,42,42,42,42,42,42,43], the single pause is [42,54) at world 42 shot B, and no image is attached (`images_attached == 0`). Protected cue: the world/pause sequence itself. Renders on this brief: 0 by gate.
+- `orbe` (visual): accepted iff status is `review`, exactly 2 picks are returned and `images_encoded == 0`. Protected cue recorded per run: internal `projections` (oracle gate value 1428 = 17 views x 84). Guarantee not observed on benchmark routes: face/hands visibility on [36,84) — measured only by the separate AC6 conformance case; recorded here as an unobserved guarantee alongside cost.
+- `actor` (visual): accepted iff hold is [36,84), actor is Lur and `images_encoded == 0`. Protected cue recorded per run: `constraints[0]` in the outcome (first declared constraint). Guarantee not observed on benchmark routes: face/hands visibility on [36,84) — AC6 conformance only; recorded here as an unobserved guarantee alongside cost.
+- `ac6` conformance (not a benchmark brief): 6+2 policy parity vs trusted host replay; never an acceptance counted for any route above.
+
 ## Cost per accepted outcome (failures included)
 
-| Route | Brief | Attempts | Accepted | Elapsed ms total | ms per accepted | Bytes (req+resp) per accepted | Outcome |
-|---|---|---|---|---|---|---|---|
-| mcp-direct | actor | 5 | 5 | 20 | 4 | 13466 | accepted |
-| mcp-direct | clock | 5 | 5 | 32 | 6 | 437713 | accepted |
-| mcp-direct | orbe | 5 | 5 | 104861 | 20972 | 13096 | accepted |
-| recipe | actor | 5 | 5 | 32 | 6 | 151060 | accepted |
-| recipe | clock | 4 | 0 | 34 | undefined | undefined | no accepted outcome (never divided) |
-| recipe | orbe | 5 | 5 | 107190 | 21438 | 151397 | accepted |
-| ts-sandbox | actor | 4 | 0 | 144 | undefined | undefined | no accepted outcome (never divided) |
-| ts-sandbox | clock | 4 | 0 | 142 | undefined | undefined | no accepted outcome (never divided) |
-| ts-sandbox | orbe | 5 | 0 | 55403 | undefined | undefined | no accepted outcome (never divided) |
+| Route | Brief | Source | Attempts | Accepted | Elapsed ms total | ms per accepted | Bytes (req+resp+discovery) per accepted | Outcome |
+|---|---|---|---|---|---|---|---|---|
+| mcp-direct | actor | oracle | 4 | 4 | 3 | 1 | 11938 | accepted |
+| mcp-direct | clock | oracle | 4 | 4 | 2 | 0 | 365085 | accepted |
+| mcp-direct | orbe | oracle | 4 | 4 | 125924 | 31481 | 11568 | accepted |
+| recipe | actor | oracle | 4 | 4 | 2 | 0 | 6018 | accepted |
+| recipe | clock | oracle | 4 | 0 | 61 | undefined | undefined | no accepted outcome (never divided) |
+| recipe | orbe | oracle | 4 | 4 | 115950 | 28987 | 6506 | accepted |
+| ts-sandbox | actor | oracle | 4 | 0 | 240 | undefined | undefined | no accepted outcome (never divided) |
+| ts-sandbox | clock | oracle | 4 | 0 | 297 | undefined | undefined | no accepted outcome (never divided) |
+| ts-sandbox | orbe | oracle | 4 | 0 | 51708 | undefined | undefined | no accepted outcome (never divided) |
+
+Sources are never pooled: oracle rows are scripted-driver measurements and model rows are same-runtime-model attempts; conformance (AC6) attempts appear nowhere in this table.
 
 ## Token telemetry (model runs, genuine per-call records)
 
-Source: the runtime's own per-call usage records inside each driver session log, summed per run (input_tokens includes the cached subset as reported by the runtime). Oracle (scripted) runs have no model and therefore no token lines.
+NOT_RUN — no per-run telemetry was joined by `attempt_id`; every token field in this report is NOT_RUN. Legacy telemetry rows without an `attempt_id` are never joined positionally (see join health below).
 
-| Route | Brief | Run | Input tokens | Cached (subset) | Output tokens | Calls |
-|---|---|---|---|---|---|---|
-| mcp-direct | actor | 0 | 578963 | 545520 | 6484 | 12 |
-| mcp-direct | clock | 0 | 468593 | 436244 | 6079 | 9 |
-| mcp-direct | orbe | 0 | 672856 | 644440 | 5915 | 14 |
-| recipe | actor | 0 | 411951 | 389012 | 4766 | 9 |
-| recipe | orbe | 0 | 744018 | 711628 | 9466 | 15 |
-| ts-sandbox | orbe | 0 | 410383 | 391828 | 4215 | 9 |
+## Attempt join and denominator segregation (SAI-199)
+
+- Join by `attempt_id` only: joined = 0 run(s); missing telemetry = 0; runs without `attempt_id` (legacy, unjoinable) = 0; duplicate model `attempt_id` values = 0; duplicate telemetry `attempt_id` values (ambiguous, unjoined) = 0; legacy telemetry rows without `attempt_id` (never joined) = 0; orphan telemetry rows = 0.
+- Conformance attempts excluded from every benchmark denominator, token median, cost row and ranking: 0 model-file attempt(s) in this regeneration (AC6 offline case and any live AC6 lines are segregated by `cell_class`/`brief`, structurally, not by convention). Oracle attempts never add model successes and never enter route ranking.
+- Historical evidence without `attempt_id` is preserved raw in the tables above with NOT_RUN tokens; it is re-joined only if a safe `attempt_id` mapping is supplied. No positional fallback join is performed.
 
 ## AC6 — six-plus-two conformance case (separate denominators)
 
@@ -117,15 +119,13 @@ Source: the runtime's own per-call usage records inside each driver session log,
 - Bake: same content digest = true, additional physics steps = 0 (steps_taken 95 -> 95, source "DirectedFallback { missing_capability: \"backend_disabled\", solver_feature: \"rapier-backend\" }")
 - Aggregate work: 1 outer invocation(s), 2 inner compare(s), 8 variants, 864 view checks batch1, 288 batch2, pause pairs 384, part observations 1152, images returned 0
 - Face/hands on [36,84) (threshold 0.25): hard-accepted = Array []; genuine miss = true
-- Live guest (orbe) verdict PASS; startup cold-start 2347 ms separate from run 11009 ms; cleanup "confirmed"; sessions 0 -> 0
-- Live guest (ac6) verdict PASS; startup cold-start 2326 ms separate from run 180001 ms; cleanup "confirmed"; sessions 0 -> 0
 
 ## AC verdicts (clause by clause)
 
-- AC1 (same briefs/model/tools/criteria/budget, alternating, cold/warm labelled, failures and n retained): oracle matrix complete in the tables above; model cells = 6 run(s). Verdict: PASS for the oracle matrix; model coverage as tabled.
-- AC2 (telemetry tokens, turns, corrective prompts, internal calls, I/O bytes, successes, elapsed, total cost per accepted incl. failures): tokens clause **measured from runtime session telemetry: recipe median input 577984 vs mcp-direct baseline 625910 = 7.7% reduction (target 50%: NOT MET); ts-sandbox median input 410383 vs mcp-direct baseline 625910 = 34.4% reduction (target 50%: NOT MET)**; all other quantities are tabled from recorded runs. Bytes are not equated with tokens.
-- AC3a (50% input-token reduction): **measured from runtime session telemetry: recipe median input 577984 vs mcp-direct baseline 625910 = 7.7% reduction (target 50%: NOT MET); ts-sandbox median input 410383 vs mcp-direct baseline 625910 = 34.4% reduction (target 50%: NOT MET)**.
-- AC3b (median <= 2 turns on compound tasks): measured median 11 over 5 model runs (range 1..14 (n=5); target median <= 2: NOT MET). Scripted-oracle turns are driver steps, not model turns, and are not used for this clause.
+- AC1 (same briefs/model/tools/criteria/budget, alternating, cold/warm labelled, failures and n retained): oracle matrix complete in the tables above; model cells = 0 run(s). Verdict: PASS for the oracle matrix; model coverage as tabled.
+- AC2 (telemetry tokens, turns, corrective prompts, internal calls, I/O bytes, successes, elapsed, total cost per accepted incl. failures): tokens clause **NOT_RUN (no per-run telemetry exposed; clause cannot be evaluated, nothing estimated)**; all other quantities are tabled from recorded runs. Bytes are not equated with tokens.
+- AC3a (50% input-token reduction): **NOT_RUN (no per-run telemetry exposed; clause cannot be evaluated, nothing estimated)**.
+- AC3b (median <= 2 turns on compound tasks): NOT_RUN (no model runs on compound briefs). Scripted-oracle turns are driver steps, not model turns, and are not used for this clause.
 - AC3c (parity of all hard constraints): per-brief acceptance in the tables; a route with no accepted outcome on a brief is recorded as such, never averaged away.
 - AC3d (only recommend a route that preserves quality and improves observed cost): see Recommendation; it rests only on measured turns/calls/bytes/time/parity.
 - AC4 (compact comparison + reproducible commands; missing measurements NOT_RUN): this document; NOT_RUN is written inline wherever a quantity was not measured.
@@ -135,7 +135,7 @@ Source: the runtime's own per-call usage records inside each driver session log,
 
 ## Recommendation (measured basis only)
 
-On measured transport bytes (work + discovery) per accepted compound outcome (failures included in the numerator), `mcp-direct` is lowest at ~13281 B/accepted over 10 accepted outcome(s), with hard constraints tabled above. Token telemetry is reported in the token table and AC3a clause above; this recommendation rests on transport bytes, turns, times and hard-constraint parity only, and does not extend past the briefs that route actually resolved.
+BLOCKED — no route recommendation: no model benchmark attempt was accepted on any brief, so cost per accepted outcome is undefined for every route.
 
 ## Limits
 

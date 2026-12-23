@@ -28,11 +28,18 @@
 //! express a brief is recorded `INCAPABLE` with the measured
 //! discovery that proves it — never silently dropped. The
 //! six-plus-two conformance case (AC6) runs apart from the
-//! three denominators.
+//! three denominators: every record carries a `cell_class`
+//! (`benchmark` or `conformance-control`) and a unique
+//! immutable `attempt_id`, and report aggregation excludes
+//! conformance records structurally (by class and by brief),
+//! never by convention.
 //!
 //! Tokens are never estimated from bytes: every record
 //! carries `"tokens": "NOT_RUN"` unless genuine per-run
-//! provider telemetry is supplied to `--report`.
+//! provider telemetry is supplied to `--report` and joined
+//! by `attempt_id` only (SAI-199). There is deliberately no
+//! fallback join by (route, brief, position): a positional
+//! key silently collapses distinct runs onto one usage row.
 //!
 //! Usage:
 //!
@@ -127,7 +134,50 @@ struct Exchange {
     req_bytes: usize,
     resp_bytes: usize,
     ms: f64,
+    /// JSON-RPC level success (no top-level `error`).
+    rpc_ok: bool,
+    /// Domain/tool level failure (`result.isError`, or a broker
+    /// envelope with `ok == false`). Kept separate from
+    /// `rpc_ok`: transport success never implies tool success.
+    tool_is_error: bool,
     response: Value,
+}
+
+/// Execution path actually taken for a (route, brief), so the
+/// report distinguishes discovery-only differences (same path,
+/// different discovery spend) from different execution paths.
+fn execution_path(route: &str, brief: &str) -> &'static str {
+    match (route, brief) {
+        (_, "ac6") => "broker 6+2 compare (conformance)",
+        ("mcp-direct", "clock") => "granular MCP clock read",
+        ("recipe", "clock") | ("ts-sandbox", "clock") => "discovery probe (incapable)",
+        ("mcp-direct", _) => "recipe invocation via granular MCP calls",
+        ("recipe", _) => "recipe invocation",
+        ("ts-sandbox-live", _) => "live-guest policy snippet",
+        ("ts-sandbox", _) => "broker compare policy (offline)",
+        _ => "unknown",
+    }
+}
+
+fn oracle_attempt_id(route: &str, brief: &str, kind: &str, spawn_idx: usize) -> String {
+    format!("oracle:{route}:{brief}:{kind}:spawn{spawn_idx}")
+}
+
+/// Structural conformance test: an explicit conformance class or
+/// the AC6 brief can never enter benchmark denominators, token
+/// medians, cost tables or route ranking — whatever other
+/// fields a record carries.
+fn is_conformance(r: &Value) -> bool {
+    r["cell_class"].as_str() == Some("conformance-control")
+        || r["cell"].as_str() == Some("ac6")
+        || r["brief"].as_str() == Some("ac6")
+        || r["attempt_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("conformance:"))
+}
+
+fn benchmark_only<'a>(runs: &'a [Value]) -> Vec<&'a Value> {
+    runs.iter().filter(|r| !is_conformance(r)).collect()
 }
 
 impl McpClient {
@@ -189,12 +239,19 @@ impl McpClient {
         assert!(read > 0, "server closed stdout on {label}");
         let elapsed = ms(t);
         let response: Value = serde_json::from_str(line.trim()).expect("response parses");
+        let rpc_ok = response.get("error").is_none();
+        let tool_is_error = response
+            .pointer("/result/isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         Exchange {
             label: label.to_string(),
             tool: method.to_string(),
             req_bytes,
             resp_bytes: line.len(),
             ms: elapsed,
+            rpc_ok,
+            tool_is_error,
             response,
         }
     }
@@ -230,7 +287,16 @@ fn exchange_json(ex: &Exchange) -> Value {
     json!({
         "label": ex.label, "tool": ex.tool,
         "req_bytes": ex.req_bytes, "resp_bytes": ex.resp_bytes, "ms": ex.ms,
+        "rpc_ok": ex.rpc_ok, "tool_is_error": ex.tool_is_error,
+        "ok": ex.rpc_ok && !ex.tool_is_error,
     })
+}
+
+fn error_counts(exchanges: &[Exchange]) -> (usize, usize) {
+    (
+        exchanges.iter().filter(|e| e.tool_is_error).count(),
+        exchanges.iter().filter(|e| !e.rpc_ok).count(),
+    )
 }
 
 fn sum_exchanges(exchanges: &[Exchange]) -> (usize, usize, f64) {
@@ -397,8 +463,15 @@ fn mcp_cell_record(
 ) -> Value {
     let (req, resp, total_ms) = sum_exchanges(work);
     let (d_req, d_resp, d_ms) = sum_exchanges(discovery);
+    let (tool_errors, rpc_errors) = error_counts(work);
+    let (d_tool_errors, d_rpc_errors) = error_counts(discovery);
     json!({
         "route": route, "brief": brief, "driver": "scripted-oracle",
+        "attempt_id": oracle_attempt_id(route, brief, kind, spawn_idx),
+        "cell_class": "benchmark",
+        "execution_path": execution_path(route, brief),
+        "tool_errors": tool_errors + d_tool_errors,
+        "rpc_errors": rpc_errors + d_rpc_errors,
         "kind": kind, "spawn": spawn_idx,
         "startup_ms": startup_ms,
         "tokens": "NOT_RUN",
@@ -674,12 +747,17 @@ impl BrokerClient {
         let resp_bytes = serde_json::to_vec(&value)
             .expect("response serializes")
             .len();
+        // Broker envelopes are not JSON-RPC: transport always
+        // succeeded here; a domain failure is `ok == false`.
+        let tool_is_error = value.get("ok").and_then(Value::as_bool) == Some(false);
         self.exchanges.push(Exchange {
             label: label.to_string(),
             tool: func.to_string(),
             req_bytes: body.len(),
             resp_bytes,
             ms: elapsed,
+            rpc_ok: true,
+            tool_is_error,
             response: value.clone(),
         });
         value
@@ -818,8 +896,13 @@ fn ts_orbe_cell(kind: &str, spawn_idx: usize) -> Value {
         .find(|e| e.tool == "compare")
         .and_then(|e| e.response["result"]["picks"].as_array().cloned())
         .unwrap_or_default();
+    let (tool_errors, rpc_errors) = error_counts(&client.exchanges);
     json!({
         "route": "ts-sandbox", "brief": "orbe", "driver": "scripted-oracle-offline-broker",
+        "attempt_id": oracle_attempt_id("ts-sandbox", "orbe", kind, spawn_idx),
+        "cell_class": "benchmark",
+        "execution_path": execution_path("ts-sandbox", "orbe"),
+        "tool_errors": tool_errors, "rpc_errors": rpc_errors,
         "kind": kind, "spawn": spawn_idx,
         "startup_ms": "NOT_RUN_OFFLINE_BROKER",
         "tokens": "NOT_RUN",
@@ -873,8 +956,13 @@ fn ts_incapable_cell(brief: &str, kind: &str, spawn_idx: usize) -> Value {
     } else {
         "broker has no evade-and-fall recipe function; compare over the prepared action is the separate AC6 conformance case, not this benchmark cell"
     };
+    let (tool_errors, rpc_errors) = error_counts(&client.exchanges);
     json!({
         "route": "ts-sandbox", "brief": brief, "driver": "scripted-oracle-offline-broker",
+        "attempt_id": oracle_attempt_id("ts-sandbox", brief, kind, spawn_idx),
+        "cell_class": "benchmark",
+        "execution_path": execution_path("ts-sandbox", brief),
+        "tool_errors": tool_errors, "rpc_errors": rpc_errors,
         "kind": kind, "spawn": spawn_idx,
         "startup_ms": "NOT_RUN_OFFLINE_BROKER",
         "tokens": "NOT_RUN",
@@ -891,6 +979,9 @@ fn ts_incapable_cell(brief: &str, kind: &str, spawn_idx: usize) -> Value {
 fn ts_cell_unavailable(brief: &str, kind: &str, spawn_idx: usize) -> Value {
     json!({
         "route": "ts-sandbox", "brief": brief, "driver": "scripted-oracle",
+        "attempt_id": oracle_attempt_id("ts-sandbox", brief, kind, spawn_idx),
+        "cell_class": "benchmark",
+        "execution_path": execution_path("ts-sandbox", brief),
         "kind": kind, "spawn": spawn_idx,
         "startup_ms": "NOT_RUN", "tokens": "NOT_RUN",
         "accepted": false, "verdict": "NOT_RUN",
@@ -1326,6 +1417,9 @@ fn ac6_offline() -> Value {
     );
     json!({
         "case": "ac6-six-plus-two-lur-pause",
+        "attempt_id": "conformance:ac6-six-plus-two-offline",
+        "cell_class": "conformance-control",
+        "execution_path": execution_path("ts-sandbox", "ac6"),
         "separate_from_denominators": true,
         "subject_actor": subject,
         "film_frames": frames_total,
@@ -1401,6 +1495,9 @@ fn vec_picks_equal(a: &[Value], b: &[Value]) -> bool {
 fn ac6_offline() -> Value {
     json!({
         "case": "ac6-six-plus-two-lur-pause",
+        "attempt_id": "conformance:ac6-six-plus-two-offline",
+        "cell_class": "conformance-control",
+        "execution_path": execution_path("ts-sandbox", "ac6"),
         "verdict": "NOT_RUN",
         "tokens": "NOT_RUN",
         "reason": "example built without --features opensandbox",
@@ -1479,6 +1576,9 @@ fn live_run(brief: &str, snippet: &str, grant: saiakera::codemode::CodeModeGrant
         Err(diag) => {
             return json!({
                 "route": "ts-sandbox-live", "brief": brief,
+                "cell": brief,
+                "cell_class": if brief == "ac6" { "conformance-control" } else { "benchmark" },
+                "execution_path": execution_path("ts-sandbox-live", brief),
                 "verdict": "NOT_RUN", "tokens": "NOT_RUN",
                 "outcome": {"diagnosis": diag},
             });
@@ -1505,6 +1605,10 @@ fn live_run(brief: &str, snippet: &str, grant: saiakera::codemode::CodeModeGrant
     let record = json!({
         "route": "ts-sandbox-live", "brief": brief,
         "driver": "live-guest",
+        "attempt_id": format!("live:{brief}:{}", outcome.record.session_id),
+        "cell": brief,
+        "cell_class": if brief == "ac6" { "conformance-control" } else { "benchmark" },
+        "execution_path": execution_path("ts-sandbox-live", brief),
         "tokens": "NOT_RUN",
         "verdict": verdict,
         "accepted": outcome.guest_exit_code == Some(0) && cleanup_confirmed(&outcome),
@@ -1555,6 +1659,9 @@ fn live_run(brief: &str, snippet: &str, grant: saiakera::codemode::CodeModeGrant
 fn live_run(brief: &str, _snippet: &str, _grant: ()) -> Value {
     json!({
         "route": "ts-sandbox-live", "brief": brief,
+        "cell": brief,
+        "cell_class": if brief == "ac6" { "conformance-control" } else { "benchmark" },
+        "execution_path": execution_path("ts-sandbox-live", brief),
         "verdict": "NOT_RUN", "tokens": "NOT_RUN",
         "outcome": {"reason": "example built without --features opensandbox"},
     })
@@ -1622,6 +1729,7 @@ fn run_oracle(binary: &Path, rounds: usize, live: bool) -> Value {
             "cell",
             json!({
                 "route": cell["route"], "brief": cell["brief"],
+                "attempt_id": cell["attempt_id"], "cell_class": cell["cell_class"],
                 "kind": cell["kind"], "verdict": cell["verdict"],
                 "turns": cell["turns"],
                 "req_bytes": cell["req_bytes"], "resp_bytes": cell["resp_bytes"],
@@ -1803,6 +1911,8 @@ impl RunAgg {
 
 fn model_runs(model_dir: &Path) -> Vec<Value> {
     let mut runs = Vec::new();
+    let mut ordinals: std::collections::HashMap<(String, String), u64> =
+        std::collections::HashMap::new();
     let mut files: Vec<PathBuf> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(model_dir) {
         for entry in entries.flatten() {
@@ -1819,19 +1929,38 @@ fn model_runs(model_dir: &Path) -> Vec<Value> {
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .collect();
-        // Live TS model runs: one line per invocation.
+        // Live TS model runs: one line per invocation. The AC6
+        // cell stays brief "ac6" with class conformance-control:
+        // it is never remapped onto the actor benchmark brief
+        // (SAI-199: that remap let a conformance control win as
+        // an actor attempt).
         let live_lines: Vec<&Value> = lines.iter().filter(|l| l["type"] == "live_run").collect();
         if !live_lines.is_empty() {
             for (idx, line) in live_lines.iter().enumerate() {
-                let brief = line["cell"].as_str().unwrap_or("orbe");
-                let brief = if brief == "ac6" { "actor" } else { brief };
+                let cell = line["cell"].as_str().unwrap_or("orbe").to_string();
+                let brief = cell.clone();
                 let pick = line["guest_result"]["pick"].as_str().unwrap_or_default();
+                let attempt_id = line["attempt_id"].clone();
+                let cell_class = if cell == "ac6" {
+                    "conformance-control"
+                } else {
+                    line["cell_class"].as_str().unwrap_or("benchmark")
+                };
+                let exec_path = line["execution_path"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| execution_path("ts-sandbox", &brief).to_string());
                 runs.push(json!({
-                    "route": "ts-sandbox", "brief": brief,
+                    "route": "ts-sandbox", "brief": brief, "cell": cell,
+                    "cell_class": cell_class,
+                    "attempt_id": attempt_id,
+                    "execution_path": exec_path,
                     "driver": "model-subagent-live-invocation",
-                    "file": path.to_string_lossy(), "run_index": idx,
+                    "source_file": path.to_string_lossy(), "run_index": idx,
                     "turns": 1,
                     "corrective_prompts": idx,
+                    "retries": Value::Null,
+                    "tool_errors": Value::Null, "rpc_errors": Value::Null,
                     "req_bytes": 0, "resp_bytes": line["guest_stdout_bytes"],
                     "elapsed_ms": line["wall_ms"],
                     "verdict": line["verdict"],
@@ -1861,29 +1990,77 @@ fn model_runs(model_dir: &Path) -> Vec<Value> {
         let mut outcome = Value::Null;
         let mut turns = 0.0f64;
         let mut corrective = 0.0f64;
+        let mut retries = Value::Null;
+        let mut attempt_id = Value::Null;
+        let mut cell_class = "benchmark".to_string();
+        let mut tool_errors: Option<u64> = None;
+        let mut rpc_errors: Option<u64> = None;
         for line in &lines {
             match line["type"].as_str() {
                 Some("run_start") => {
                     route = line["route"].as_str().unwrap_or_default().to_string();
                     brief = line["brief"].as_str().unwrap_or_default().to_string();
+                    if line["attempt_id"].is_string() {
+                        attempt_id = line["attempt_id"].clone();
+                    }
+                    if let Some(c) = line["cell_class"].as_str() {
+                        cell_class = c.to_string();
+                    }
                 }
                 Some("exchange") => {
                     req += line["req_bytes"].as_u64().unwrap_or(0);
                     resp += line["resp_bytes"].as_u64().unwrap_or(0);
                     elapsed += line["ms"].as_f64().unwrap_or(0.0);
+                    if line["tool_is_error"].is_boolean() {
+                        let n = tool_errors.get_or_insert(0);
+                        if line["tool_is_error"] == true {
+                            *n += 1;
+                        }
+                    }
+                    if line["rpc_ok"].is_boolean() {
+                        let n = rpc_errors.get_or_insert(0);
+                        if line["rpc_ok"] == false {
+                            *n += 1;
+                        }
+                    }
                 }
                 Some("outcome") => {
                     route = line["route"].as_str().unwrap_or_default().to_string();
                     brief = line["brief"].as_str().unwrap_or_default().to_string();
+                    if line["attempt_id"].is_string() {
+                        attempt_id = line["attempt_id"].clone();
+                    }
+                    if let Some(c) = line["cell_class"].as_str() {
+                        cell_class = c.to_string();
+                    }
                     turns = line["turns_declared_by_driver"].as_f64().unwrap_or(0.0);
                     corrective = line["corrective_prompts_declared_by_driver"]
                         .as_f64()
                         .unwrap_or(0.0);
+                    if line["retries_declared_by_driver"].is_number() {
+                        retries = line["retries_declared_by_driver"].clone();
+                    }
                     outcome = line.clone();
                 }
                 _ => {}
             }
         }
+        if brief == "ac6"
+            || attempt_id
+                .as_str()
+                .is_some_and(|id| id.starts_with("conformance:"))
+        {
+            cell_class = "conformance-control".to_string();
+        }
+        // Display ordinal only (sorted file order per route+brief);
+        // never a join key (SAI-199 removed the positional join).
+        let ordinal_key = (route.clone(), brief.clone());
+        let run_index = {
+            let n = ordinals.entry(ordinal_key).or_insert(0);
+            let v = *n;
+            *n += 1;
+            v
+        };
         if outcome.is_null() || route.is_empty() {
             continue;
         }
@@ -1913,10 +2090,17 @@ fn model_runs(model_dir: &Path) -> Vec<Value> {
             }
             _ => false,
         };
+        let exec_path = execution_path(&route, &brief);
         runs.push(json!({
-            "route": route, "brief": brief,
+            "route": route, "brief": brief, "cell": brief,
+            "cell_class": cell_class,
+            "attempt_id": attempt_id,
+            "execution_path": exec_path,
+            "tool_errors": tool_errors.map(Value::from).unwrap_or(Value::Null),
+            "rpc_errors": rpc_errors.map(Value::from).unwrap_or(Value::Null),
+            "retries": retries,
             "driver": "model-subagent(same-runtime-model)",
-            "file": path.to_string_lossy(), "run_index": 0,
+            "source_file": path.to_string_lossy(), "run_index": run_index,
             "turns": turns, "corrective_prompts": corrective,
             "req_bytes": req, "resp_bytes": resp, "elapsed_ms": elapsed,
             "verdict": if accepted { "PASS" } else { "FAIL" },
@@ -1932,6 +2116,206 @@ fn model_runs(model_dir: &Path) -> Vec<Value> {
         }));
     }
     runs
+}
+
+/// Outcome of joining per-run telemetry onto model attempts by
+/// `attempt_id` only (SAI-199 AC1). Every loss mode is counted,
+/// never silently resolved by picking a winner.
+#[derive(Default, Debug, PartialEq)]
+struct JoinHealth {
+    joined: usize,
+    missing_telemetry: usize,
+    missing_attempt_id: usize,
+    duplicate_model_ids: usize,
+    duplicate_telemetry_ids: usize,
+    legacy_telemetry_rows: usize,
+    orphan_telemetry_rows: usize,
+}
+
+/// Attach genuine telemetry to each model run by its unique
+/// immutable `attempt_id`. Missing IDs, missing telemetry and
+/// duplicate IDs on either side are detected and left unjoined
+/// (`join_status` on the run); telemetry rows without an
+/// `attempt_id` are legacy orphans and are never joined by a
+/// positional (route, brief, index) fallback — that fallback is
+/// what collapsed two distinct runs (111 and 999 input tokens)
+/// onto a single usage row.
+fn join_telemetry(model: &mut [Value], telemetry_runs: &[Value]) -> JoinHealth {
+    let mut health = JoinHealth::default();
+    let mut by_id: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    let mut ambiguous: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for row in telemetry_runs {
+        match row["attempt_id"].as_str() {
+            Some(id) if !id.is_empty() => {
+                if by_id.contains_key(id) {
+                    ambiguous.insert(id.to_string());
+                } else {
+                    by_id.insert(id.to_string(), row.clone());
+                }
+            }
+            _ => health.legacy_telemetry_rows += 1,
+        }
+    }
+    health.duplicate_telemetry_ids = ambiguous.len();
+    for id in &ambiguous {
+        by_id.remove(id);
+    }
+    let mut model_ids: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for run in model.iter() {
+        if let Some(id) = run["attempt_id"].as_str().filter(|s| !s.is_empty()) {
+            *model_ids.entry(id.to_string()).or_insert(0) += 1;
+        }
+    }
+    let dup_model: std::collections::HashSet<String> = model_ids
+        .iter()
+        .filter(|(_, n)| **n > 1)
+        .map(|(id, _)| id.clone())
+        .collect();
+    health.duplicate_model_ids = dup_model.len();
+    let mut matched: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for run in model.iter_mut() {
+        let id = run["attempt_id"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+        match id {
+            None => {
+                run["join_status"] = json!("legacy-unjoinable (no attempt_id)");
+                health.missing_attempt_id += 1;
+            }
+            Some(id) if dup_model.contains(&id) || ambiguous.contains(&id) => {
+                run["join_status"] = json!("ambiguous-duplicate");
+            }
+            Some(id) => {
+                if let Some(t) = by_id.get(&id) {
+                    run["telemetry"] = t.clone();
+                    run["join_status"] = json!("joined");
+                    matched.insert(id);
+                    health.joined += 1;
+                } else {
+                    run["join_status"] = json!("missing-telemetry");
+                    health.missing_telemetry += 1;
+                }
+            }
+        }
+    }
+    health.orphan_telemetry_rows = by_id.keys().filter(|id| !matched.contains(*id)).count();
+    health
+}
+
+/// Route recommendation over model benchmark attempts only
+/// (SAI-199 AC3): briefs resolved by any route form the matched
+/// set; a route missing attempts or acceptances on a matched
+/// brief is blocked with its reason recorded; bytes per accepted
+/// is computed per route over the matched briefs only, failures
+/// included in the numerator. Oracles and conformance controls
+/// never reach this function (callers pass benchmark model runs).
+#[derive(Debug, PartialEq)]
+struct Recommendation {
+    winner: Option<String>,
+    per_accepted_bytes: f64,
+    accepted: usize,
+    matched_briefs: Vec<String>,
+    blocked: Vec<String>,
+    single_candidate: bool,
+    discovery_only_difference: bool,
+}
+
+fn bytes_of(r: &Value) -> f64 {
+    r["req_bytes"].as_f64().unwrap_or(0.0)
+        + r["resp_bytes"].as_f64().unwrap_or(0.0)
+        + r["discovery_req_bytes"].as_f64().unwrap_or(0.0)
+        + r["discovery_resp_bytes"].as_f64().unwrap_or(0.0)
+}
+
+fn recommend(model_benchmark: &[Value]) -> Recommendation {
+    let briefs = ["clock", "orbe", "actor"];
+    let matched: Vec<String> = briefs
+        .iter()
+        .filter(|b| {
+            model_benchmark
+                .iter()
+                .any(|r| r["brief"] == **b && r["accepted"] == true)
+        })
+        .map(|b| (*b).to_string())
+        .collect();
+    let mut routes: Vec<String> = Vec::new();
+    for r in model_benchmark {
+        let route = r["route"].as_str().unwrap_or_default().to_string();
+        if !route.is_empty() && !routes.contains(&route) {
+            routes.push(route);
+        }
+    }
+    routes.sort();
+    let mut blocked: Vec<String> = Vec::new();
+    let mut candidates: Vec<(String, f64, usize)> = Vec::new();
+    for route in &routes {
+        let mut ok = true;
+        for brief in &matched {
+            let attempts: Vec<&Value> = model_benchmark
+                .iter()
+                .filter(|r| r["route"] == route.as_str() && r["brief"] == brief.as_str())
+                .collect();
+            if attempts.is_empty() {
+                blocked.push(format!("{route}: no model attempt on resolved brief {brief}"));
+                ok = false;
+            } else if !attempts.iter().any(|r| r["accepted"] == true) {
+                blocked.push(format!("{route}: no accepted outcome on resolved brief {brief}"));
+                ok = false;
+            }
+        }
+        if ok && !matched.is_empty() {
+            let mut bytes = 0.0f64;
+            let mut accepted = 0usize;
+            for r in model_benchmark
+                .iter()
+                .filter(|r| r["route"] == route.as_str() && matched.contains(&r["brief"].as_str().unwrap_or_default().to_string()))
+            {
+                bytes += bytes_of(r);
+                if r["accepted"] == true {
+                    accepted += 1;
+                }
+            }
+            if accepted > 0 {
+                candidates.push((route.clone(), bytes / accepted as f64, accepted));
+            }
+        }
+    }
+    candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let discovery_only = candidates.len() >= 2 && {
+        let paths = |route: &str| -> Vec<String> {
+            let mut v: Vec<String> = matched
+                .iter()
+                .filter_map(|b| {
+                    model_benchmark
+                        .iter()
+                        .find(|r| r["route"] == route && r["brief"] == b.as_str())
+                        .and_then(|r| r["execution_path"].as_str().map(str::to_string))
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        paths(&candidates[0].0) == paths(&candidates[1].0)
+    };
+    match candidates.first() {
+        Some((route, per, accepted)) => Recommendation {
+            winner: Some(route.clone()),
+            per_accepted_bytes: *per,
+            accepted: *accepted,
+            matched_briefs: matched,
+            blocked,
+            single_candidate: candidates.len() == 1,
+            discovery_only_difference: discovery_only,
+        },
+        None => Recommendation {
+            winner: None,
+            per_accepted_bytes: f64::NAN,
+            accepted: 0,
+            matched_briefs: matched,
+            blocked,
+            single_candidate: false,
+            discovery_only_difference: false,
+        },
+    }
 }
 
 fn agg_table(title: &str, cells: &[Value], model: &[Value]) -> String {
@@ -2004,40 +2388,31 @@ fn run_report(args: &[String]) -> i32 {
     };
     // Genuine per-run telemetry, when supplied: the runtime's
     // own per-call usage records for each driver session,
-    // aggregated by the caller into this file. Nothing is
-    // estimated from bytes.
-    let mut telemetry: std::collections::BTreeMap<(String, String, u64), Value> =
-        std::collections::BTreeMap::new();
-    let telemetry_runs = arg_value(args, "--tokens-file")
+    // aggregated by the caller into this file and joined by
+    // unique immutable `attempt_id` only (SAI-199 AC1). The
+    // previous (route, brief, run_index) key collapsed distinct
+    // MCP runs onto one row because every MCP run carried index
+    // 0; it is removed, with no fallback. Nothing is estimated
+    // from bytes.
+    let telemetry_runs: Vec<Value> = arg_value(args, "--tokens-file")
         .and_then(|path| {
             serde_json::from_slice::<Value>(&std::fs::read(path).unwrap_or_default()).ok()
         })
-        .and_then(|parsed| parsed["runs"].as_array().cloned());
-    if let Some(runs) = &telemetry_runs {
-        for run in runs {
-            let key = (
-                run["route"].as_str().unwrap_or_default().to_string(),
-                run["brief"].as_str().unwrap_or_default().to_string(),
-                run["run_index"].as_u64().unwrap_or(0),
-            );
-            telemetry.insert(key, run.clone());
-        }
-    }
-    for run in &mut model {
-        let key = (
-            run["route"].as_str().unwrap_or_default().to_string(),
-            run["brief"].as_str().unwrap_or_default().to_string(),
-            run["run_index"].as_u64().unwrap_or(0),
-        );
-        if let Some(t) = telemetry.get(&key) {
-            run["telemetry"] = t.clone();
-        }
-    }
+        .and_then(|parsed| parsed["runs"].as_array().cloned())
+        .unwrap_or_default();
+    let join_health = join_telemetry(&mut model, &telemetry_runs);
+    let telemetry_joined = join_health.joined > 0;
+    // Benchmark model attempts only below: conformance controls
+    // (AC6, by class or brief) and oracle cells never enter
+    // model denominators, token medians, cost or ranking.
+    let model_bench: Vec<Value> = benchmark_only(&model).into_iter().cloned().collect();
+    let conformance_excluded = model.len() - model_bench.len();
+    let oracle_bench: Vec<Value> = benchmark_only(&cells).into_iter().cloned().collect();
     // Genuine telemetry only: an explicit file mapping runs to
-    // provider-reported token counts. Absent file = NOT_RUN.
-    let tokens_file = arg_value(args, "--tokens-file");
-    let tokens_note = if tokens_file.is_some() {
-        "token counts come from the supplied telemetry file: the runtime's own per-call usage records summed per driver run (target/sai174-model-tokens.json); oracle runs carry no model and no token claim"
+    // provider-reported token counts, joined by `attempt_id`.
+    // Absent or unjoinable file = NOT_RUN.
+    let tokens_note = if telemetry_joined {
+        "token counts come from the supplied telemetry file: the runtime's own per-call usage records summed per driver run and joined by attempt_id (target/sai174-model-tokens.json); oracle runs carry no model and no token claim"
     } else {
         "no per-run token telemetry was exposed by the runtime for these runs; every token field below is NOT_RUN and no byte-to-token estimate was made"
     };
@@ -2072,7 +2447,7 @@ fn run_report(args: &[String]) -> i32 {
 
     doc.push_str(&agg_table(
         "Deterministic oracle (scripted driver, no model)",
-        &cells,
+        &oracle_bench,
         &[],
     ));
 
@@ -2124,38 +2499,59 @@ fn run_report(args: &[String]) -> i32 {
     doc.push_str(&agg_table(
         "Model runs (same runtime model as driver-agent on every route)",
         &[],
-        &model,
+        &model_bench,
     ));
+    if model.is_empty() {
+        doc.push_str(
+            "Model evidence: NOT_RUN — no driver JSONL was found in the model directory for this regeneration. Historical SAI-174 model numbers are not reproduced here because the raw evidence files are not in this repository checkout; no model run was invented for this report.\n\n",
+        );
+    }
+
+    // Predeclared observable acceptance gates (SAI-199 AC4).
+    doc.push_str("## Acceptance gates (predeclared, observable)\n\n");
+    doc.push_str("- `clock` (non-visual): accepted iff read worlds for montage [41,56) equal [41,42,42,42,42,42,42,42,42,42,42,42,42,42,43], the single pause is [42,54) at world 42 shot B, and no image is attached (`images_attached == 0`). Protected cue: the world/pause sequence itself. Renders on this brief: 0 by gate.\n");
+    doc.push_str("- `orbe` (visual): accepted iff status is `review`, exactly 2 picks are returned and `images_encoded == 0`. Protected cue recorded per run: internal `projections` (oracle gate value 1428 = 17 views x 84). Guarantee not observed on benchmark routes: face/hands visibility on [36,84) — measured only by the separate AC6 conformance case; recorded here as an unobserved guarantee alongside cost.\n");
+    doc.push_str("- `actor` (visual): accepted iff hold is [36,84), actor is Lur and `images_encoded == 0`. Protected cue recorded per run: `constraints[0]` in the outcome (first declared constraint). Guarantee not observed on benchmark routes: face/hands visibility on [36,84) — AC6 conformance only; recorded here as an unobserved guarantee alongside cost.\n");
+    doc.push_str("- `ac6` conformance (not a benchmark brief): 6+2 policy parity vs trusted host replay; never an acceptance counted for any route above.\n\n");
 
     // Cost per accepted outcome: total elapsed (all attempts,
-    // failures included) divided by accepted outcomes.
+    // failures included in the numerator) divided by accepted
+    // outcomes, per (route, brief, source). Oracle and model
+    // attempts are never pooled (different drivers/models is a
+    // different case), and conformance controls are excluded
+    // structurally (SAI-199 AC2/AC3). Undefined at zero.
     doc.push_str("## Cost per accepted outcome (failures included)\n\n");
-    doc.push_str("| Route | Brief | Attempts | Accepted | Elapsed ms total | ms per accepted | Bytes (req+resp) per accepted | Outcome |\n");
-    doc.push_str("|---|---|---|---|---|---|---|---|\n");
-    let mut route_briefs: Vec<(String, String)> = Vec::new();
-    for r in cells.iter().chain(model.iter()) {
-        let key = (
-            r["route"].as_str().unwrap_or_default().to_string(),
-            r["brief"].as_str().unwrap_or_default().to_string(),
-        );
-        if !route_briefs.contains(&key) {
-            route_briefs.push(key);
+    doc.push_str("| Route | Brief | Source | Attempts | Accepted | Elapsed ms total | ms per accepted | Bytes (req+resp+discovery) per accepted | Outcome |\n");
+    doc.push_str("|---|---|---|---|---|---|---|---|---|\n");
+    let mut route_brief_sources: Vec<(String, String, String)> = Vec::new();
+    for (source, runs) in [("oracle", &oracle_bench), ("model", &model_bench)] {
+        for r in runs {
+            let key = (
+                r["route"].as_str().unwrap_or_default().to_string(),
+                r["brief"].as_str().unwrap_or_default().to_string(),
+                source.to_string(),
+            );
+            if !route_brief_sources.contains(&key) {
+                route_brief_sources.push(key);
+            }
         }
     }
-    route_briefs.sort();
-    for (route, brief) in &route_briefs {
+    route_brief_sources.sort();
+    for (route, brief, source) in &route_brief_sources {
+        let runs: &[Value] = if source == "oracle" {
+            &oracle_bench
+        } else {
+            &model_bench
+        };
         let mut attempts = 0usize;
         let mut accepted = 0usize;
         let mut elapsed_total = 0.0f64;
         let mut bytes_total = 0.0f64;
-        for r in cells.iter().chain(model.iter()) {
+        for r in runs {
             if r["route"] == route.as_str() && r["brief"] == brief.as_str() {
                 attempts += 1;
                 elapsed_total += r["elapsed_ms"].as_f64().unwrap_or(0.0);
-                bytes_total += r["req_bytes"].as_f64().unwrap_or(0.0)
-                    + r["resp_bytes"].as_f64().unwrap_or(0.0)
-                    + r["discovery_req_bytes"].as_f64().unwrap_or(0.0)
-                    + r["discovery_resp_bytes"].as_f64().unwrap_or(0.0);
+                bytes_total += bytes_of(r);
                 if r["accepted"] == true {
                     accepted += 1;
                 }
@@ -2175,10 +2571,10 @@ fn run_report(args: &[String]) -> i32 {
             )
         };
         doc.push_str(&format!(
-            "| {route} | {brief} | {attempts} | {accepted} | {elapsed_total:.0} | {per_ms} | {per_bytes} | {outcome} |\n"
+            "| {route} | {brief} | {source} | {attempts} | {accepted} | {elapsed_total:.0} | {per_ms} | {per_bytes} | {outcome} |\n"
         ));
     }
-    doc.push('\n');
+    doc.push_str("\nSources are never pooled: oracle rows are scripted-driver measurements and model rows are same-runtime-model attempts; conformance (AC6) attempts appear nowhere in this table.\n\n");
 
     // Token telemetry table (model runs only; oracle driver
     // is not a model and carries no token claim).
@@ -2187,60 +2583,99 @@ fn run_report(args: &[String]) -> i32 {
 
 ",
     );
-    if telemetry.is_empty() {
-        doc.push_str("NOT_RUN — no per-run telemetry file was supplied; every token field in this report is NOT_RUN.
+    if !telemetry_joined {
+        doc.push_str("NOT_RUN — no per-run telemetry was joined by `attempt_id`; every token field in this report is NOT_RUN. Legacy telemetry rows without an `attempt_id` are never joined positionally (see join health below).
 
 ");
     } else {
-        doc.push_str("Source: the runtime's own per-call usage records inside each driver session log, summed per run (input_tokens includes the cached subset as reported by the runtime). Oracle (scripted) runs have no model and therefore no token lines.
-
-");
+        doc.push_str("Source: the runtime's own per-call usage records inside each driver session log, summed per run and joined by `attempt_id` only (input_tokens includes the cached subset as reported by the runtime; uncached is the computed difference, labelled as such). Oracle (scripted) runs have no model and therefore no token lines. No euro estimate is made: no price table with a date was supplied.\n\n");
         doc.push_str(
-            "| Route | Brief | Run | Input tokens | Cached (subset) | Output tokens | Calls |
-",
+            "| Route | Brief | Attempt | Input tokens (total) | Cached (subset) | Uncached (computed) | Output tokens | Calls | Tool errors | Retries | Corrections |\n",
         );
         doc.push_str(
-            "|---|---|---|---|---|---|---|
-",
+            "|---|---|---|---|---|---|---|---|---|---|---|\n",
         );
-        let mut sorted_model = model.clone();
+        let mut sorted_model = model_bench.clone();
         sorted_model.sort_by(|a, b| {
             (
                 a["route"].as_str().unwrap_or_default(),
                 a["brief"].as_str().unwrap_or_default(),
+                a["attempt_id"].as_str().unwrap_or_default(),
                 a["run_index"].as_u64().unwrap_or(0),
             )
                 .cmp(&(
                     b["route"].as_str().unwrap_or_default(),
                     b["brief"].as_str().unwrap_or_default(),
+                    b["attempt_id"].as_str().unwrap_or_default(),
                     b["run_index"].as_u64().unwrap_or(0),
                 ))
         });
+        let num_or_not_run = |v: &Value| -> String {
+            if v.is_number() {
+                v.to_string()
+            } else {
+                "NOT_RUN".to_string()
+            }
+        };
         for run in &sorted_model {
+            let attempt = run["attempt_id"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("legacy#{}", run["run_index"].as_u64().unwrap_or(0)));
             if run["telemetry"]["input_tokens"].is_number() {
+                let input = run["telemetry"]["input_tokens"].as_f64().unwrap_or(0.0);
+                let cached = run["telemetry"]["cached_tokens"].as_f64().unwrap_or(0.0);
+                let uncached = if run["telemetry"]["cached_tokens"].is_number() {
+                    format!("{:.0}", input - cached)
+                } else {
+                    "NOT_RUN".to_string()
+                };
                 doc.push_str(&format!(
-                    "| {} | {} | {} | {} | {} | {} | {} |
-",
+                    "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
                     run["route"].as_str().unwrap_or_default(),
                     run["brief"].as_str().unwrap_or_default(),
-                    run["run_index"].as_u64().unwrap_or(0),
+                    attempt,
                     run["telemetry"]["input_tokens"],
-                    run["telemetry"]["cached_tokens"],
-                    run["telemetry"]["output_tokens"],
-                    run["telemetry"]["calls"],
+                    num_or_not_run(&run["telemetry"]["cached_tokens"]),
+                    uncached,
+                    num_or_not_run(&run["telemetry"]["output_tokens"]),
+                    num_or_not_run(&run["telemetry"]["calls"]),
+                    num_or_not_run(&run["tool_errors"]),
+                    num_or_not_run(&run["retries"]),
+                    num_or_not_run(&run["corrective_prompts"]),
                 ));
             } else {
                 doc.push_str(&format!(
-                    "| {} | {} | {} | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |
-",
+                    "| {} | {} | {} | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | {} | {} | {} |\n",
                     run["route"].as_str().unwrap_or_default(),
                     run["brief"].as_str().unwrap_or_default(),
-                    run["run_index"].as_u64().unwrap_or(0),
+                    attempt,
+                    num_or_not_run(&run["tool_errors"]),
+                    num_or_not_run(&run["retries"]),
+                    num_or_not_run(&run["corrective_prompts"]),
                 ));
             }
         }
         doc.push('\n');
     }
+
+    // Attempt join health and denominator segregation (SAI-199).
+    doc.push_str("## Attempt join and denominator segregation (SAI-199)\n\n");
+    doc.push_str(&format!(
+        "- Join by `attempt_id` only: joined = {} run(s); missing telemetry = {}; runs without `attempt_id` (legacy, unjoinable) = {}; duplicate model `attempt_id` values = {}; duplicate telemetry `attempt_id` values (ambiguous, unjoined) = {}; legacy telemetry rows without `attempt_id` (never joined) = {}; orphan telemetry rows = {}.\n",
+        join_health.joined,
+        join_health.missing_telemetry,
+        join_health.missing_attempt_id,
+        join_health.duplicate_model_ids,
+        join_health.duplicate_telemetry_ids,
+        join_health.legacy_telemetry_rows,
+        join_health.orphan_telemetry_rows,
+    ));
+    doc.push_str(&format!(
+        "- Conformance attempts excluded from every benchmark denominator, token median, cost row and ranking: {} model-file attempt(s) in this regeneration (AC6 offline case and any live AC6 lines are segregated by `cell_class`/`brief`, structurally, not by convention). Oracle attempts never add model successes and never enter route ranking.\n",
+        conformance_excluded,
+    ));
+    doc.push_str("- Historical evidence without `attempt_id` is preserved raw in the tables above with NOT_RUN tokens; it is re-joined only if a safe `attempt_id` mapping is supplied. No positional fallback join is performed.\n\n");
 
     // AC6 section.
     let ac6 = &oracle["ac6_offline"];
@@ -2291,19 +2726,19 @@ fn run_report(args: &[String]) -> i32 {
     doc.push('\n');
 
     // AC verdicts.
-    let model_turns_compound: Vec<f64> = model
+    let model_turns_compound: Vec<f64> = model_bench
         .iter()
         .filter(|r| r["brief"] == "orbe" || r["brief"] == "actor")
         .map(|r| r["turns"].as_f64().unwrap_or(0.0))
         .collect();
-    let tokens_verdict = if telemetry.is_empty() {
+    let tokens_verdict = if !telemetry_joined {
         "NOT_RUN (no per-run telemetry exposed; clause cannot be evaluated, nothing estimated)"
             .to_string()
     } else {
         // Median input tokens per route over compound model
         // runs; baseline = mcp-direct median on the same briefs.
         let median_input = |route: &str| -> Option<f64> {
-            let values: Vec<f64> = model
+            let values: Vec<f64> = model_bench
                 .iter()
                 .filter(|r| {
                     r["route"] == route
@@ -2357,7 +2792,7 @@ fn run_report(args: &[String]) -> i32 {
         )
     };
     doc.push_str("## AC verdicts (clause by clause)\n\n");
-    let model_count = model.len();
+    let model_count = model_bench.len();
     doc.push_str(&format!(
         "- AC1 (same briefs/model/tools/criteria/budget, alternating, cold/warm labelled, failures and n retained): oracle matrix complete in the tables above; model cells = {model_count} run(s). Verdict: PASS for the oracle matrix; model coverage as tabled.\n\
          - AC2 (telemetry tokens, turns, corrective prompts, internal calls, I/O bytes, successes, elapsed, total cost per accepted incl. failures): tokens clause **{tokens_verdict}**; all other quantities are tabled from recorded runs. Bytes are not equated with tokens.\n\
@@ -2372,45 +2807,48 @@ fn run_report(args: &[String]) -> i32 {
     ));
     doc.push('\n');
 
-    // Recommendation, restricted to measured quantities.
+    // Recommendation, restricted to measured quantities over
+    // model benchmark attempts only, on matched briefs only
+    // (SAI-199 AC3). Oracle successes and AC6 conformance
+    // attempts can never enter this ranking.
     doc.push_str("## Recommendation (measured basis only)\n\n");
-    let mut candidates: Vec<(String, f64, usize)> = Vec::new();
-    for route in ["mcp-direct", "recipe", "ts-sandbox"] {
-        let mut accepted = 0usize;
-        let mut bytes = 0.0f64;
-        let mut capable_briefs = 0usize;
-        for r in model.iter().chain(cells.iter()) {
-            if r["route"] == route && (r["brief"] == "orbe" || r["brief"] == "actor") {
-                capable_briefs += 1;
-                // Oracle records keep discovery bytes apart;
-                // model records already include every exchange.
-                // Both pay discovery here so no route wins by
-                // hiding it on a separate line.
-                bytes += r["req_bytes"].as_f64().unwrap_or(0.0)
-                    + r["resp_bytes"].as_f64().unwrap_or(0.0)
-                    + r["discovery_req_bytes"].as_f64().unwrap_or(0.0)
-                    + r["discovery_resp_bytes"].as_f64().unwrap_or(0.0);
-                if r["accepted"] == true {
-                    accepted += 1;
-                }
-            }
-        }
-        if accepted > 0 && capable_briefs > 0 {
-            candidates.push((route.to_string(), bytes / accepted as f64, accepted));
-        }
-    }
-    candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
-    match candidates.first() {
-        Some((route, per_bytes, accepted)) => {
+    let rec = recommend(&model_bench);
+    match &rec.winner {
+        Some(route) => {
+            let paths_note = if rec.discovery_only_difference {
+                " The leading routes share the same execution path on every matched brief, so the measured difference between them is discovery-only (discovery spend), not a different execution path."
+            } else if rec.single_candidate && !rec.blocked.is_empty() {
+                " Only one route is fully comparable on the matched briefs (see blocked routes below), so this is a single-candidate statement, not a win over a matched rival."
+            } else if rec.single_candidate {
+                " Only one route has model benchmark attempts on the matched briefs, so this is a single-candidate statement, not a win over a matched rival."
+            } else {
+                ""
+            };
             doc.push_str(&format!(
-                "On measured transport bytes (work + discovery) per accepted compound outcome (failures included in the numerator), `{route}` is lowest at ~{per_bytes:.0} B/accepted over {accepted} accepted outcome(s), with hard constraints tabled above. Token telemetry is reported in the token table and AC3a clause above; this recommendation rests on transport bytes, turns, times and hard-constraint parity only, and does not extend past the briefs that route actually resolved.\n"
+                "On measured transport bytes (work + discovery) per accepted outcome over the matched briefs [{}] (failures included in the numerator; model attempts only), `{route}` is lowest at ~{:.0} B/accepted over {} accepted outcome(s), with hard constraints tabled above.{paths_note} Token telemetry is reported in the token table and AC3a clause above; this recommendation rests on transport bytes, turns, times and hard-constraint parity only, and does not extend past the matched briefs.\n",
+                rec.matched_briefs.join(", "),
+                rec.per_accepted_bytes,
+                rec.accepted,
             ));
         }
         None => {
-            doc.push_str(
-                "No route produced an accepted compound outcome in the recorded runs, so no route is recommended. Cost per accepted outcome is undefined for every route.\n",
-            );
+            doc.push_str("BLOCKED — no route recommendation: ");
+            if rec.matched_briefs.is_empty() {
+                doc.push_str("no model benchmark attempt was accepted on any brief, so cost per accepted outcome is undefined for every route.\n");
+            } else {
+                doc.push_str(&format!(
+                    "no route is fully comparable on the matched briefs [{}] (missing attempts or missing acceptances block cross-case ranking).\n",
+                    rec.matched_briefs.join(", ")
+                ));
+            }
         }
+    }
+    if !rec.blocked.is_empty() {
+        doc.push_str("\nBlocked routes (never silently dropped):\n\n");
+        for reason in &rec.blocked {
+            doc.push_str(&format!("- {reason}\n"));
+        }
+        doc.push('\n');
     }
     doc.push_str(
         "\n## Limits\n\n\
@@ -2424,4 +2862,146 @@ fn run_report(args: &[String]) -> i32 {
     std::fs::write(&out_doc, doc).unwrap_or_else(|e| panic!("{out_doc}: {e}"));
     println!("wrote {out_doc}");
     0
+}
+
+#[cfg(test)]
+mod sai199_tests {
+    use super::*;
+
+    fn model_run(route: &str, brief: &str, attempt: Option<&str>, accepted: bool, bytes: f64) -> Value {
+        let mut run = json!({
+            "route": route, "brief": brief, "accepted": accepted,
+            "req_bytes": bytes, "resp_bytes": 0,
+            "execution_path": execution_path(route, brief),
+        });
+        if let Some(id) = attempt {
+            run["attempt_id"] = json!(id);
+        }
+        run
+    }
+
+    #[test]
+    fn join_recovers_111_and_999_exactly() {
+        let mut model = vec![
+            model_run("recipe", "actor", Some("model:a"), true, 100.0),
+            model_run("recipe", "actor", Some("model:b"), true, 100.0),
+        ];
+        let telemetry = vec![
+            json!({"attempt_id": "model:a", "input_tokens": 111, "cached_tokens": 11, "output_tokens": 5, "calls": 2}),
+            json!({"attempt_id": "model:b", "input_tokens": 999, "cached_tokens": 99, "output_tokens": 7, "calls": 3}),
+        ];
+        let health = join_telemetry(&mut model, &telemetry);
+        assert_eq!(health.joined, 2);
+        assert_eq!(model[0]["telemetry"]["input_tokens"], 111);
+        assert_eq!(model[1]["telemetry"]["input_tokens"], 999);
+        assert_eq!(model[0]["join_status"], "joined");
+        assert_eq!(model[1]["join_status"], "joined");
+    }
+
+    #[test]
+    fn join_never_falls_back_to_positional_key() {
+        let mut model = vec![
+            model_run("recipe", "actor", None, true, 100.0),
+            model_run("recipe", "actor", None, true, 100.0),
+        ];
+        model[0]["run_index"] = json!(0);
+        model[1]["run_index"] = json!(0);
+        let telemetry = vec![
+            json!({"route": "recipe", "brief": "actor", "run_index": 0, "input_tokens": 111}),
+            json!({"route": "recipe", "brief": "actor", "run_index": 1, "input_tokens": 999}),
+        ];
+        let health = join_telemetry(&mut model, &telemetry);
+        assert_eq!(health.joined, 0);
+        assert_eq!(health.missing_attempt_id, 2);
+        assert_eq!(health.legacy_telemetry_rows, 2);
+        assert!(model.iter().all(|r| r["telemetry"].is_null()));
+    }
+
+    #[test]
+    fn join_detects_duplicate_and_missing_usage() {
+        let mut model = vec![
+            model_run("recipe", "actor", Some("model:dup"), true, 1.0),
+            model_run("recipe", "actor", Some("model:dup"), true, 1.0),
+            model_run("recipe", "actor", Some("model:tele-dup"), true, 1.0),
+            model_run("recipe", "actor", Some("model:absent"), true, 1.0),
+        ];
+        let telemetry = vec![
+            json!({"attempt_id": "model:dup", "input_tokens": 111}),
+            json!({"attempt_id": "model:tele-dup", "input_tokens": 111}),
+            json!({"attempt_id": "model:tele-dup", "input_tokens": 999}),
+            json!({"attempt_id": "model:orphan", "input_tokens": 555}),
+        ];
+        let health = join_telemetry(&mut model, &telemetry);
+        assert_eq!(health.joined, 0);
+        assert_eq!(health.duplicate_model_ids, 1);
+        assert_eq!(health.duplicate_telemetry_ids, 1);
+        assert_eq!(health.missing_telemetry, 1);
+        // Orphans: the never-matched "model:orphan" row plus the
+        // "model:dup" row whose model side was ambiguous.
+        assert_eq!(health.orphan_telemetry_rows, 2);
+        assert!(model.iter().all(|r| r["telemetry"].is_null()));
+    }
+
+    #[test]
+    fn ac6_records_are_conformance_whatever_their_fields_say() {
+        let by_brief = json!({"route": "ts-sandbox", "brief": "ac6", "accepted": true});
+        let by_cell = json!({"route": "ts-sandbox", "brief": "actor", "cell": "ac6", "accepted": true});
+        let by_class = json!({"route": "ts-sandbox", "brief": "actor", "cell_class": "conformance-control", "accepted": true});
+        let by_id = json!({"route": "ts-sandbox", "brief": "actor", "attempt_id": "conformance:ctl", "accepted": true});
+        let bench = json!({"route": "recipe", "brief": "actor", "attempt_id": "model:a", "accepted": true});
+        for r in [&by_brief, &by_cell, &by_class, &by_id] {
+            assert!(is_conformance(r), "{r}");
+        }
+        assert!(!is_conformance(&bench));
+        let all = [by_brief, by_cell, by_class, by_id, bench];
+        let kept = benchmark_only(&all);
+        assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn recommend_blocks_when_a_resolved_brief_is_missing() {
+        let model = vec![
+            model_run("route-x", "orbe", Some("model:x1"), true, 100.0),
+            model_run("route-y", "actor", Some("model:y1"), true, 100.0),
+        ];
+        let rec = recommend(&model);
+        assert_eq!(rec.winner, None);
+        assert_eq!(rec.matched_briefs, vec!["orbe", "actor"]);
+        assert!(rec.blocked.iter().any(|b| b.contains("route-x")));
+        assert!(rec.blocked.iter().any(|b| b.contains("route-y")));
+    }
+
+    #[test]
+    fn recommend_ranks_only_matched_model_briefs() {
+        let model = vec![
+            model_run("route-x", "orbe", Some("model:x1"), true, 100.0),
+            model_run("route-x", "actor", Some("model:x2"), true, 100.0),
+            model_run("route-x", "clock", Some("model:x3"), true, 100.0),
+            model_run("route-y", "orbe", Some("model:y1"), true, 900.0),
+            model_run("route-y", "actor", Some("model:y2"), false, 50.0),
+            model_run("route-y", "clock", Some("model:y3"), true, 900.0),
+        ];
+        let rec = recommend(&model);
+        assert_eq!(rec.winner.as_deref(), Some("route-x"));
+        assert!(rec.single_candidate, "route-y is blocked on actor: {rec:?}");
+        assert_eq!(rec.accepted, 3);
+        assert!(rec.blocked.iter().any(|b| b.contains("route-y")));
+    }
+
+    #[test]
+    fn ac6_win_cannot_rank_as_actor() {
+        // The pre-fix leak: an AC6 live PASS remapped to brief
+        // actor with tiny bytes. Structurally segregated now.
+        let mut model = vec![
+            model_run("recipe", "actor", Some("model:a"), true, 1000.0),
+            model_run("ts-sandbox", "ac6", Some("conformance:live"), true, 10.0),
+        ];
+        model[1]["cell"] = json!("ac6");
+        model[1]["cell_class"] = json!("conformance-control");
+        let bench: Vec<Value> = benchmark_only(&model).into_iter().cloned().collect();
+        assert_eq!(bench.len(), 1);
+        let rec = recommend(&bench);
+        assert_eq!(rec.winner.as_deref(), Some("recipe"));
+        assert_eq!(rec.matched_briefs, vec!["actor"]);
+    }
 }
