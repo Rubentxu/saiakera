@@ -1,0 +1,214 @@
+{
+ "schema": "saiakera.sai238-conditioning-evidence.v1",
+ "task": "SAI-238 (Saiakera-Media-2026-12-23 v2 key M09)",
+ "date": "2026-12-23",
+ "backend_status": "MOCK: candidate produced by DeterministicFakeExecutor; no ComfyUI server was running on the host and no Python/model ran. Real ComfyUI path is the library seam ProducedArtifact::from_comfy_handle over a SAI-225 execution handle (NOT_RUN against a live server in this task).",
+ "legs": {
+  "pack": {
+   "command": "saiakera conditioning examples/el-paso-ensayo.json",
+   "result": "PASS",
+   "pack": {
+    "schema": "saiakera.rehearsal-conditioning.v1",
+    "rehearsal": "el-paso-ensayo",
+    "film": "el-paso",
+    "source_revision": "309760aed09346261962e6515c80616aa485f0cd9444079679e5948063f6c5df",
+    "timebase": {
+     "fps": 24,
+     "total_frames": 960,
+     "duration_numerator": 40,
+     "duration_denominator": 1,
+     "duration_seconds": 40.0
+    },
+    "dimensions": {
+     "width": 576,
+     "height": 324
+    },
+    "coordinates": {
+     "world_units": "meters",
+     "screen_units": "pixels",
+     "screen_origin": "top_left",
+     "screen_x_direction": "right",
+     "screen_y_direction": "down"
+    },
+    "shots": [
+     {
+      "shot": "S01",
+      "montage_start": 0,
+      "montage_end": 72,
+      "world_origin": 0,
+      "world_end": 72,
+      "camera_mode": "fija"
+     },
+     {
+      "shot": "S02",
+      "montage_start": 72,
+      "montage_end": 144,
+      "world_origin": 72,
+      "world_end": 144,
+      "camera_mode": "travelling"
+     },
+     {
+      "shot": "S03",
+      "montage_start": 144,
+      "montage_end": 192,
+      "world_origin": 144,
+      "world_end": 192,
+      "camera_mode": "fija"
+     },
+     {
+      "shot": "S04",
+      "montage_start": 192,
+      "montage_end": 288,
+      "world_origin": 192,
+      "world_end": 288,
+      "camera_mode": "fija"
+     },
+     {
+      "shot": "S05",
+      "montage_start": 288,
+      "montage_end": 360,
+      "world_origin": 288,
+      "world_end": 360,
+      "camera_mode": "travelling"
+     },
+     {
+      "shot": "S06",
+      "montage_start": 360,
+      "montage_end": 432,
+      "world_origin": 360,
+      "world_end": 432,
+      "camera_mode": "fija"
+     },
+     {
+      "shot": "S07",
+      "montage_start": 432,
+      "montage_end": 480,
+      "world_origin": 432,
+      "world_end": 480,
+      "camera_mode": "fija"
+     },
+     {
+      "shot": "S08",
+      "montage_start": 480,
+      "montage_end": 576,
+      "world_origin": 480,
+      "world_end": 576,
+      "camera_mode": "travelling"
+     },
+     {
+      "shot": "S09",
+      "montage_start": 576,
+      "montage_end": 648,
+      "world_origin": 576,
+      "world_end": 648,
+      "camera_mode": "fija"
+     },
+     {
+      "shot": "S10",
+      "montage_start": 648,
+      "montage_end": 720,
+      "world_origin": 648,
+      "world_end": 720,
+      "camera_mode": "fija"
+     },
+     {
+      "shot": "S11",
+      "montage_start": 720,
+      "montage_end": 816,
+      "world_origin": 720,
+      "world_end": 816,
+      "camera_mode": "travelling"
+     },
+     {
+      "shot": "S12",
+      "montage_start": 816,
+      "montage_end": 888,
+      "world_origin": 816,
+      "world_end": 888,
+      "camera_mode": "travelling"
+     },
+     {
+      "shot": "S13",
+      "montage_start": 888,
+      "montage_end": 960,
+      "world_origin": 888,
+      "world_end": 960,
+      "camera_mode": "fija"
+     }
+    ],
+    "pack_digest": "42594903636dae0afeff6c346f66e7ee34c605d4520a6ef80fc3e751a0a275a9"
+   }
+  },
+  "candidate": {
+   "command": "saiakera conditioning examples/el-paso-ensayo.json --candidate --shot=S01 --frame=0 --store=<tmp>",
+   "result": "PASS (mock)",
+   "candidate": {
+    "schema": "saiakera.rehearsal-media-candidate.v1",
+    "candidate_id": "506fb62a7e9f14c12290beb994a7eb293efafda87cc63944b664503a86ed5b4d",
+    "source_revision": "309760aed09346261962e6515c80616aa485f0cd9444079679e5948063f6c5df",
+    "pack_digest": "42594903636dae0afeff6c346f66e7ee34c605d4520a6ef80fc3e751a0a275a9",
+    "shot": "S01",
+    "montage_frame": 0,
+    "local_frame": 0,
+    "world_frame": 0,
+    "fps": 24,
+    "width": 576,
+    "height": 324,
+    "pose_digest": "f3ea51e8b97287775317b57e5da1398b73e5b16b4a4d813be7df8c1288528b08",
+    "artifact_digest": "80402a7287f7c7ee3bcdf68e5fb9b964909921634874bde668aa3435c69e5e91",
+    "reference": "deterministic-fake://a654aa375bbfd06a28c7",
+    "backend": "deterministic-fake-mock",
+    "receipt": {
+     "schema": "saiakera.rehearsal-media-candidate-receipt.v1",
+     "requested": {
+      "source_revision": "309760aed09346261962e6515c80616aa485f0cd9444079679e5948063f6c5df",
+      "pack_digest": "42594903636dae0afeff6c346f66e7ee34c605d4520a6ef80fc3e751a0a275a9",
+      "shot": "S01",
+      "montage_frame": 0,
+      "local_frame": 0,
+      "world_frame": 0,
+      "fps": 24,
+      "width": 576,
+      "height": 324,
+      "pose_digest": "f3ea51e8b97287775317b57e5da1398b73e5b16b4a4d813be7df8c1288528b08"
+     },
+     "effective": {
+      "backend": "deterministic-fake-mock",
+      "reference": "deterministic-fake://a654aa375bbfd06a28c7",
+      "width": 576,
+      "height": 324
+     },
+     "artifact_digest": "80402a7287f7c7ee3bcdf68e5fb9b964909921634874bde668aa3435c69e5e91",
+     "evidence_scope": "Conditioned candidate only: the executor rendered the named rehearsal frame at the pack dimensions and clock; approval exists only after a Director promotion receipt names this candidate digest; backend: deterministic-fake-mock"
+    },
+    "candidate_digest": "a9b2bb25f4b280a6eecc996510006196cc9e72b34909715968d115995389ba41"
+   }
+  },
+  "promote": {
+   "command": "saiakera conditioning examples/el-paso-ensayo.json --promote=<candidate_id> --store=<tmp> --expected-revision=<source_revision>",
+   "result": "PASS",
+   "receipt": {
+    "schema": "saiakera.rehearsal-media-promotion.v1",
+    "candidate_id": "506fb62a7e9f14c12290beb994a7eb293efafda87cc63944b664503a86ed5b4d",
+    "source_revision": "309760aed09346261962e6515c80616aa485f0cd9444079679e5948063f6c5df",
+    "pack_digest": "42594903636dae0afeff6c346f66e7ee34c605d4520a6ef80fc3e751a0a275a9",
+    "artifact_digest": "80402a7287f7c7ee3bcdf68e5fb9b964909921634874bde668aa3435c69e5e91",
+    "candidate_digest": "a9b2bb25f4b280a6eecc996510006196cc9e72b34909715968d115995389ba41",
+    "previous_approved_digest": null,
+    "approved_digest": "cb88f8d9bfb8fe63130199e0334673ede13327eec1cbb15dce2753aca4de8277"
+   }
+  },
+  "stale_rejected": {
+   "command": "same promote with --expected-revision=deadbeef",
+   "result": "PASS (exit 1)",
+   "stderr": "{\"error\":{\"code\":\"stale_revision\",\"message\":\"expected revision `deadbeef` does not match the pack source revision `309760aed09346261962e6515c80616aa485f0cd9444079679e5948063f6c5df`; nothing was promoted\",\"path\":\"expected_revision\"}}"
+  },
+  "approved_intact_after_stale": {
+   "result": "PASS",
+   "approved_digest_before_stale": "cb88f8d9bfb8fe63130199e0334673ede13327eec1cbb15dce2753aca4de8277",
+   "approved_digest_after_stale_repromote_previous": "cb88f8d9bfb8fe63130199e0334673ede13327eec1cbb15dce2753aca4de8277",
+   "approved_digest_after": "cb88f8d9bfb8fe63130199e0334673ede13327eec1cbb15dce2753aca4de8277"
+  }
+ },
+ "binary_note": "debug binary built from origin/main 2b84f84 plus the SAI-238 working tree (this commit)"
+}

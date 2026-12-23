@@ -443,6 +443,7 @@ pub mod provider_lifecycle;
 pub mod publish;
 pub mod quality_profile;
 pub mod received;
+pub mod rehearsal_exchange;
 pub mod render;
 pub mod request;
 pub mod review;
