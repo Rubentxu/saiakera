@@ -1278,6 +1278,26 @@ locally is not publishing: no release is created and
 nothing is uploaded by this script. Evidence:
 `evidence/sai241-media-bundle.json`.
 
+## Clean-user certification (SAI-242)
+
+`scripts/certify-clean-user.sh` certifies installation,
+adoption, update and removal from a clean-user perspective
+on top of the surfaces above: base-only binary and packaged
+archive in a cargo-free environment, managed-local
+plan/status, unavailable remote endpoint, offline-bundle
+verify + clean-destination test, budget/read-only/grant
+refusals, a SIGKILL-interrupted staged install reconciled
+afterwards, asset-preserving model removal (SAI-233 `gc`),
+real lesson/guide video encodes, and SDK previews from
+clean copies. Every leg records PASS/FAIL/NOT_RUN with its
+cause, cold/warm timings and storage; mocked legs are
+labelled MOCK and never upgrade a real NOT_RUN (real image
+generation stays NOT_RUN until a torch-bearing runtime and
+checkpoint exist locally). Only the host platform is
+measured; musl/arm64/Windows/macOS are declared NOT_RUN in
+the evidence matrix. The harness publishes nothing.
+Evidence: `evidence/sai242-certification.json`.
+
 ## Publish steps left (NOT_RUN — need explicit authorization)
 
 Publishing is the gated `publish` stage of

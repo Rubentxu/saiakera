@@ -1,0 +1,407 @@
+{
+  "acceptance": {
+    "AC1": {
+      "criterion": "base-only, managed local, existing local read-only, remote endpoint and offline bundle over a declared platform matrix; unsupported platforms explicit",
+      "result": "PASS"
+    },
+    "AC2": {
+      "criterion": "update/rollback, interrupted install, absent driver, insufficient disk, denied grants, uninstall preserving user projects/assets",
+      "result": "PASS_WITH_NOT_RUN_LEGS"
+    },
+    "AC3": {
+      "criterion": "from installed binary and SDK, one real image and one supported video recipe on identified hardware; PASS/FAIL/NOT_RUN per platform/operation with cold/warm timings and storage",
+      "result": "PASS_WITH_NOT_RUN_LEGS"
+    },
+    "DoD1": {
+      "criterion": "evidence attributed to exact revision and AC, PASS/FAIL/NOT_RUN and limitations",
+      "result": "PASS"
+    },
+    "DoD2": {
+      "criterion": "relevant gates and contracts preserved; docs/examples where applicable",
+      "result": "PASS"
+    }
+  },
+  "date": "2026-12-23",
+  "honest_limits": [
+    "Archive leg certifies the host-target (gnu) baseline archive; musl/windows/macos/arm64 are declared NOT_RUN platforms above.",
+    "A MOCK-labelled PASS (mock_image_labelled, and fake-provisioner transaction legs) never upgrades its real counterpart; AC3 real image stays NOT_RUN.",
+    "Cert temp roots, logs and built binaries live outside the repository (sibling of the worktree); only this JSON is committed. Re-running the harness rebuilds binaries and re-measures; digests of committed inputs (bundle manifest, package manifest) pin what was certified.",
+    "No network downloads, paid calls or publishes were made by the harness; the one network-shaped surface (media doctor/install plan) is loopback/read-only by contract."
+  ],
+  "host": {
+    "gpu": "NVIDIA GeForce RTX 4060 Ti, 620.85.02, 16380 MiB",
+    "os": "Linux-7.3.6-ogc4.1.fc45.x86_64-x86_64-with-glibc2.44",
+    "platform": "x86_64-linux",
+    "rustc_host_target": "x86_64-unknown-linux-gnu",
+    "timing_definition": "cold = first run in a fresh HOME/temp under env -i; warm = immediate second run; machine page cache warm after builds (no cold-boot claim)",
+    "total_elapsed_s": 375.06
+  },
+  "operations": [
+    {
+      "acceptance": "AC1",
+      "detail": "platform=x86_64-linux os=Linux-7.3.6-ogc4.1.fc45.x86_64-x86_64-with-glibc2.44 rustc_host=x86_64-unknown-linux-gnu gpu=[NVIDIA GeForce RTX 4060 Ti, 620.85.02, 16380 MiB]; only this platform is measured below, others declared NOT_RUN explicitly",
+      "id": "platform_identification",
+      "mock_label": null,
+      "operation": "host platform identification",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": null,
+      "timing_cold_s": null,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC1",
+      "detail": "helper reproduces all 5 blake3 digests in examples/creative-package/manifest.json (incl. multi-chunk files); product re-verifies digests at use",
+      "id": "blake3_helper_validation",
+      "mock_label": null,
+      "operation": "pure-python BLAKE3 helper validation",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": null,
+      "timing_cold_s": null,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC1",
+      "detail": "sha256=a3052a5f2db6b3b38351b6821ba3ed0531b16b166067a5165913f9ea7de0a434 size=23154600 version=0.1.0 revision=23235bfb84dade201e69f9e549855a52053db8fa mcp=True vector_render=False; cargo release --locked --features mcp (or --binary as given); cold=first run fresh HOME, warm=second run",
+      "id": "base_binary_identity",
+      "mock_label": null,
+      "operation": "base-only binary identity",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 23154600,
+      "timing_cold_s": 0.004,
+      "timing_warm_s": 0.003
+    },
+    {
+      "acceptance": "AC3",
+      "detail": "sha256=857aefcae23f79c219cd492c5b18b7e807bab24a7da8d2f1fae5ad174e0e11c0 size=24719504 mcp=True vector_render=True; cargo release --locked --features mcp,vector-render (or --lesson-binary as given)",
+      "id": "lesson_binary_identity",
+      "mock_label": null,
+      "operation": "lesson CPU binary identity",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 24719504,
+      "timing_cold_s": null,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC1",
+      "detail": "env -i PATH=/usr/bin:/bin cargo_absent=1 help=0 doctor=0 schema=0 init=0 inspect=2 plan=0 diagnose=2@F72 lab=0 rehearsal=13472494B",
+      "id": "base_only_clean_env",
+      "mock_label": null,
+      "operation": "base-only clean environment",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 13473857,
+      "timing_cold_s": 18.565,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC2",
+      "detail": "copied binary ran (rc=0), install copy removed, project tree digest unchanged sha256=9544093a7e7eb8e21c619c94fec520bf6869a71e6ab986be8710783c66a4aa7b",
+      "id": "base_uninstall_preserves_project",
+      "mock_label": null,
+      "operation": "base uninstall preserves user project",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 13473857,
+      "timing_cold_s": null,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC1",
+      "detail": "closed=http://127.0.0.1:9 default=http://127.0.0.1:8188 both available=false code=comfy_backend_unavailable devices=[]; exit 0 with data (never an error, never a fabricated device); base commands unaffected (see base_only_clean_env)",
+      "id": "remote_endpoint_unavailable",
+      "mock_label": null,
+      "operation": "remote/adopted endpoint unavailable",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": null,
+      "timing_cold_s": 0.004,
+      "timing_warm_s": 0.004
+    },
+    {
+      "acceptance": "AC1",
+      "detail": "install_plan_status=ready toolchain=[('comfy-cli', 'observed', '1.33.0'), ('uv', 'observed', '0.13.5')] store_installed=false update_plan_status=ready current=None; planning wrote nothing (cache_created_by_plan=no)",
+      "id": "managed_plan_status",
+      "mock_label": null,
+      "operation": "managed local plan/status",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 0,
+      "timing_cold_s": 0.735,
+      "timing_warm_s": 0.005
+    },
+    {
+      "acceptance": "AC1",
+      "detail": "verify-clean-consumer exit 0 (attempt1_rc=0): PASS=28 FAIL=0 NOT_RUN=4 guarantees on archive sha256=7689a20635720f44cedb3d894cd36f6db0ce1bbdc5b46a26dc5473660f9d7488 (13628073 bytes); full log in cert tmp",
+      "id": "base_archive_clean_consumer",
+      "mock_label": null,
+      "operation": "packaged archive clean consumer",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 13628073,
+      "timing_cold_s": 144.586,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC2",
+      "detail": "plan --disk-budget=1024 refused exit=1 code=comfy_install_invalid_request message=approved checkpoints alone declare 4265146304 bytes, over the 1024 byte disk budget; raise the budget explicitly in a new plan cache_created=no (checkpoint alone declares 4265146304 bytes)",
+      "id": "disk_insufficient_refused",
+      "mock_label": null,
+      "operation": "insufficient disk budget refused",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 0,
+      "timing_cold_s": null,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC2",
+      "detail": "toolchain=real plan(read-only ok)=0 apply refused exit=1 code=comfy_install_provision_failed message=cannot create the managed store /var/mnt/DiscoAgentic/Proyectos/10-rust/Saiakera/.worktrees/sai242-cert-run4/readonly-cache/versions: Permission denied (os error 13) tree_digest unchanged=8e3ca8776b1759037edd05567f89022a4eb3a28a4a7e5391b7b6a82baa36c228",
+      "id": "readonly_existing_cache_refused",
+      "mock_label": null,
+      "operation": "existing local read-only refused without mutation",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 33,
+      "timing_cold_s": null,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC2",
+      "detail": "install apply without --maintenance-grant exit=1 code=permiso_denegado; install rollback without grant exit=1 code=permiso_denegado; no state changed (store still not installed)",
+      "id": "grant_denied_cli",
+      "mock_label": null,
+      "operation": "denied maintenance grant refused (CLI)",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": null,
+      "timing_cold_s": null,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC2",
+      "detail": "SIGKILL during stubbed comfy install (stage=.staging-412733-a61fc4a23d04868a alive=yes kill_rc=0 wait_rc=137): no active.json published, status installed=False; reconcile cleared=[.staging-412733-a61fc4a23d04868a] stage_gone=yes; stub external tool only, shipped transaction real",
+      "id": "interrupted_install_kill_mid_stage",
+      "mock_label": "MOCK-PROVISIONER",
+      "operation": "interrupted install keeps active intact",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 7,
+      "timing_cold_s": 1.011,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC2",
+      "detail": "cargo test --release sai232+sai234+sai240 --test-threads=2 exit 0 (attempt1_rc=0): passed=20 failed=0 suites=3 (sai232 install/rollback/budget/crash, sai234 update/smoke/diff/rollback/reconcile, sai240 clean-consumer MOCK execution); deterministic fake provisioner, shipped transaction code; real comfy-cli provision NOT_RUN (SAI-232 evidence retains the single real 20.8GB provision)",
+      "id": "managed_transaction_tests",
+      "mock_label": "MOCK-PROVISIONER",
+      "operation": "managed install/update/rollback transactions",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 69810,
+      "timing_cold_s": 73.627,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC2",
+      "detail": "cargo test --features opensandbox sai237 exit 0: passed=4 failed=0; evidence lines absent (assertions inside tests are the leg); live guest leg asserts its NOT_RUN diagnosis without an endpoint; ungranted media_prepare refused missing_grant, install-shaped functions refused unknown_function with permitted alternative, zero executions/submits on denied legs; REAL OpenSandbox guest NOT_RUN (no endpoint configured)",
+      "id": "codemode_grant_denied_tests",
+      "mock_label": null,
+      "operation": "Code Mode denied grants (broker core)",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": null,
+      "timing_cold_s": 13.69,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC2",
+      "detail": "NOT_RUN on this host: driver present (NVIDIA GeForce RTX 4060 Ti, 620.85.02, 16380 MiB) and no shipped seam hides it \u2014 media doctor devices come from a live server /system_stats (no server here, see remote_endpoint_unavailable: devices=[] honestly) and gpu_companion.minimum_driver stays NOT_MEASURED by design (SAI-084). Seam needed: an explicit diagnostics override (e.g. SAIAKERA_COMFY_DEVICES=none) or a fake /system_stats fixture, the latter only ever MOCK-labelled; inventing product code for the cert was rejected",
+      "id": "driver_absent",
+      "mock_label": null,
+      "operation": "absent GPU driver behaviour",
+      "platform": "x86_64-linux",
+      "result": "NOT_RUN",
+      "storage_bytes": null,
+      "timing_cold_s": null,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC2",
+      "detail": "managed blob installed from local file then gc --apply under grant: removed=[managed.safetensors] reclaimed=27 external_preserved=1; external user model sha256 unchanged (b46174246f43319032f39610c121b28cc879330695d7a231b98d03ecd6cd13bb), in-cache user sentinel unchanged, managed source file unchanged; gc without grant refused exit=1",
+      "id": "uninstall_preserves_assets",
+      "mock_label": null,
+      "operation": "uninstall/removal preserves user assets",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 1519,
+      "timing_cold_s": 0.073,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC1",
+      "detail": "VERIFY PASS files=11660 bytes=548010586 absolute_symlinks=0 offline-recompute=sha256 (in-place read-only recompute of the SAI-241 bundle; no network)",
+      "id": "offline_bundle_verify",
+      "mock_label": null,
+      "operation": "offline bundle digest verification",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 552271375,
+      "timing_cold_s": 3.31,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC1",
+      "detail": "clean-test(copy+verify+env -i legs) exit 0, FAIL lines=0: copy=PASS; verify=PASS; python-resolution=PASS; interpreter=PASS; torch-import=NOT_RUN; recipe-validate=PASS; recipe-preview=PASS; server=NOT_RUN; generation=NOT_RUN; NOT_RUN sub-legs are the torch/server/generation gate, never simulated",
+      "id": "offline_bundle_clean_test",
+      "mock_label": null,
+      "operation": "offline bundle clean destination",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 552281007,
+      "timing_cold_s": 7.254,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC3",
+      "detail": "server attempt from bundle copy never answered /system_stats (tries=1) cause: ModuleNotFoundError: No module named 'PIL' | torch probe: ModuleNotFoundError: No module named 'torch' | hardware [NVIDIA GeForce RTX 4060 Ti, 620.85.02, 16380 MiB] identified but no torch/checkpoint/PIL in local sources (bundle venv + /tmp/sai230-ws venv both lack torch; checkpoint reference-only per SAI-241); no server was running (doctor unavailable, see remote leg)",
+      "id": "real_image",
+      "mock_label": null,
+      "operation": "real image from installed binary",
+      "platform": "x86_64-linux",
+      "result": "NOT_RUN",
+      "storage_bytes": 552271375,
+      "timing_cold_s": 2.084,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC3",
+      "detail": "fake ComfyUI loopback execution inside sai240_package clean-consumer test (managed_transaction_tests leg, green this run): job Complete against deterministic mock with server_version 0.49.3-mock-fixture asserted in-test; counts ONLY as mock evidence, never as the real_image verdict above",
+      "id": "mock_image_labelled",
+      "mock_label": "MOCK",
+      "operation": "MOCK image execution (labelled, not AC3-real)",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": null,
+      "timing_cold_s": null,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC3",
+      "detail": "lesson binary encoded brief640 (640x360) exit 0 state=complete frames_rasterized=1440 mp4=188991B ffprobe_frames=640,360,1440 font=fixtures/fonts/LiberationSans-Regular.ttf (operator local file, never bundled/downloaded); baseline doctor --for lesson.encode: first_failure=lesson_build_support overall=blocked",
+      "id": "real_video_lesson_encode",
+      "mock_label": null,
+      "operation": "real video: lesson encode CPU",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 570880,
+      "timing_cold_s": 6.784,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC3",
+      "detail": "base binary guide two-views.json -> guide.mp4 903375B frames=120 under env -i PATH=/usr/bin:/bin (system ffmpeg 9.0.2 observed by doctor)",
+      "id": "real_video_guide_encode",
+      "mock_label": null,
+      "operation": "real video: guide encode (base binary)",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 903375,
+      "timing_cold_s": 6.41,
+      "timing_warm_s": null
+    },
+    {
+      "acceptance": "AC3",
+      "detail": "env -i validate+preview --catalog=none from fresh copy: manifest_digest=330dd9998a9e31e8 files_verified=5 readiness=unknown plan_digest=4917ff9cf0aa44f1 (offline reads; execution=not_run by design, backend real=not_observed)",
+      "id": "sdk_package_preview_cli",
+      "mock_label": null,
+      "operation": "SDK/library package preview (clean copy, CLI)",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 21118,
+      "timing_cold_s": 0.01,
+      "timing_warm_s": 0.007
+    },
+    {
+      "acceptance": "AC3",
+      "detail": "clean-copy tsc build (/home/rubentxu/.asdf/installs/nodejs/24.21.0/bin/tsc) + node (/home/rubentxu/.asdf/installs/nodejs/25.9.0/bin/node) snapshot-less comfyRecipeDescribe/comfyRecipePlan against certified binary: DESCRIBE readiness=unknown;PLAN digest=8633557632e3fc3c0b2c4544ad8ca79ba829c1cf4cbeaaf1ff597261ccc5198a model=v1-5-pruned-emaonly.safetensors recipe=character-portrait;SDK SMOKE PASS; backend=offline snapshot-less (execution never attempted)",
+      "id": "sdk_typescript_smoke",
+      "mock_label": null,
+      "operation": "SDK TypeScript recipe describe/plan",
+      "platform": "x86_64-linux",
+      "result": "PASS",
+      "storage_bytes": 1638736,
+      "timing_cold_s": 0.171,
+      "timing_warm_s": 0.086
+    }
+  ],
+  "operations_count": 25,
+  "platforms": [
+    {
+      "note": "all operation rows below measured on this platform",
+      "platform": "x86_64-linux",
+      "status": "MEASURED"
+    },
+    {
+      "note": "static musl candidate is verified when packaged by scripts/package-release.sh + verify-clean-consumer.sh (SAI-084 design); this certification packaged/verified the host gnu archive only, no musl build was produced or run",
+      "platform": "x86_64-unknown-linux-musl",
+      "status": "NOT_RUN"
+    },
+    {
+      "note": "unsupported in this certification: no build or run on arm64; declared explicitly, never implied",
+      "platform": "aarch64-unknown-linux-gnu",
+      "status": "NOT_RUN"
+    },
+    {
+      "note": "unsupported in this certification: no Windows build/run; declared explicitly",
+      "platform": "x86_64-pc-windows-msvc",
+      "status": "NOT_RUN"
+    },
+    {
+      "note": "unsupported in this certification: no macOS build/run; declared explicitly",
+      "platform": "aarch64-apple-darwin",
+      "status": "NOT_RUN"
+    }
+  ],
+  "revision_attribution": {
+    "base_revision": "23235bfb84dade201e69f9e549855a52053db8fa",
+    "binaries_certified": {
+      "archive": {
+        "sha256": "7689a20635720f44cedb3d894cd36f6db0ce1bbdc5b46a26dc5473660f9d7488"
+      },
+      "baseline": {
+        "identity": "version=0.1.0 revision=23235bfb84dade201e69f9e549855a52053db8fa mcp=True vector_render=False",
+        "sha256": "a3052a5f2db6b3b38351b6821ba3ed0531b16b166067a5165913f9ea7de0a434",
+        "size_bytes": "23154600"
+      },
+      "lesson": {
+        "sha256": "857aefcae23f79c219cd492c5b18b7e807bab24a7da8d2f1fae5ad174e0e11c0",
+        "size_bytes": "24719504"
+      }
+    },
+    "bundle_certified": {
+      "manifest_sha256": "3243419b52b18a45441335d3dc9893cbf00aaf817315923281eaacea6c549984",
+      "path_as_given": "/var/mnt/DiscoAgentic/Proyectos/10-rust/Saiakera/.worktrees/sai241-bundle-out/saiakera-media-bundle-x86_64-linux-comfyui0.50.0"
+    },
+    "harness": "scripts/certify-clean-user.sh (this commit, feat/sai-242 over the base above); zero Rust changes in this slice unless recorded under seam_notes",
+    "toolchain": {
+      "comfy_cli": "/var/mnt/DiscoAgentic/Proyectos/10-rust/Saiakera/.worktrees/sai242-cert-tmp/comfy-tools/comfy-venv/bin/comfy",
+      "uv": "/home/rubentxu/.local/bin/uv"
+    }
+  },
+  "schema": "saiakera.sai242-certification.v1",
+  "seam_notes": [
+    "driver_absent is NOT_RUN: no shipped seam hides the GPU driver; needed seam is an explicit diagnostics override (e.g. SAIAKERA_COMFY_DEVICES=none) or a fake /system_stats fixture (MOCK only). No product code was invented for the cert.",
+    "real comfy-cli provisioning (media install apply against the network route, ~20.8 GB observed in SAI-232) is NOT_RUN in this certification; transaction exercised via fake provisioner tests + CLI kill leg, both labelled MOCK-PROVISIONER where a stub tool stands in.",
+    "real image generation is NOT_RUN: local sources carry no torch (SAI-230 workspace venv, SAI-241 bundle venv) and no checkpoint (reference-only by SAI-241 decision); server start attempted from the bundle clean copy and failed on the missing runtime import, recorded verbatim in the operation detail."
+  ],
+  "task": "SAI-242 (P07) \u2014 Certify clean-user installation, adoption, update and removal",
+  "totals": {
+    "FAIL": 0,
+    "NOT_RUN": 2,
+    "PASS": 23
+  }
+}
