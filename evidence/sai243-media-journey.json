@@ -1,0 +1,1095 @@
+{
+  "schema": "saiakera.sai243-evidence.v1",
+  "task": "SAI-243 (M12) — Certify the media journey and measure agent effort on a local GPU",
+  "date": "2026-12-23",
+  "base_revision": "b54bd7c204aa002fa0422d6ed4ca6c73d1a632ee (origin/main at branch start; evidence committed in the SAI-243 commit on top of it)",
+  "branch": "feat/sai-243 (isolated worktree), single commit, no push, no publish, no GitHub Actions, no paid services",
+  "revision_attribution": "Harness, focal legs and probes ran on base revision above with a debug build from that tree plus this commit's tests/scripts/docs. Product sources are unchanged vs base (git diff --stat base -- src Cargo.toml Cargo.lock lines: 0), so the executed product code is exactly the base code; only tests/, scripts/, docs/ and this evidence file are new in the SAI-243 commit.",
+  "host": {
+    "os": "Linux-7.3.6-ogc4.1.fc45.x86_64-x86_64-with-glibc2.44",
+    "gpu": "NVIDIA GeForce RTX 4060 Ti, 620.85.02, 16380 MiB, 2097 MiB",
+    "gpu_memory_used_after_probe_mib": "2060",
+    "total_elapsed_s": "89.656"
+  },
+  "mock_vs_real": "Every execution leg is MOCK: tests/sai243_media_journey.rs drives the real product HTTP/job/recipe/conditioning/provenance code against a deterministic fake ComfyUI on loopback (server_version 0.49.3-mock-fixture asserted on every run; the fake does no GPU work and returns fixed bytes). MOCK legs are never counted as real generation. Real GPU generation is NOT_RUN with the exact probe causes in legs.real_gpu_generation.",
+  "acceptance_criteria": [
+    {
+      "id": "AC1",
+      "criterion": "Compare raw API JSON, typed builder and semantic recipe over the same image task and the same conditioned shot",
+      "result": "MOCK",
+      "detail": "Same fixed task (prompt/negative/model/seed/steps/cfg/size in measurements.fixed_task) executed 3x per surface against fresh fake servers; all 9 posted graphs deep-equal the bound built-in graph; conditioned shot (el-paso-ensayo frame 10, S01) executed via the recipe surface with pack-forced 576x324 dimensions, candidate receipt, provenance and Director promotion. MOCK because the backend is the fake; the comparison assertions PASS."
+    },
+    {
+      "id": "AC2",
+      "criterion": "Measure tokens from real telemetry, calls, elapsed, retries, peak VRAM if available, cache and acceptance",
+      "result": "MOCK_WITH_NOT_RUN_LEGS",
+      "detail": "Calls/elapsed/retries/cache/acceptance measured per surface over the fake (see measurements); budget counters are the real OperationContext telemetry. Tokens NOT_RUN (no token counter exists; payload bytes recorded separately, never as tokens). Peak VRAM sampled during MOCK legs measures the idle host only; real generation VRAM NOT_RUN.",
+      "sub_results": {
+        "tokens": "NOT_RUN",
+        "real_gpu_generation_peak_vram": "NOT_RUN",
+        "mock_legs_vram_peak_mib": 2097
+      }
+    },
+    {
+      "id": "AC3",
+      "criterion": "Run CPU/offline regression and clean-consumer checks; absent GPU is NOT_RUN, not PASS",
+      "result": "PASS",
+      "detail": "Focal cargo legs PASS as CPU/offline only (rows focal_*); clean-consumer copy leg is the sai240_package consumer-copy test (no release/archive leg: task forbids release builds). GPU-specific leg is NOT_RUN (real_gpu_generation / gpu_absence_semantics), never PASSed from CPU legs."
+    },
+    {
+      "id": "AC4",
+      "criterion": "Publish attributed results, limitations and a beginner tutorial; no paid services or GitHub Actions",
+      "result": "PASS",
+      "detail": "This JSON plus docs/media-journey-sai243.md are committed in the SAI-243 commit (publishing = committing in this repo; nothing sent to GitHub Releases, no Actions, no paid calls — the harness only talks loopback to its own fake and reads local files)."
+    }
+  ],
+  "legs": {
+    "gpu_identification": {
+      "ac": "AC2",
+      "result": "PASS",
+      "detail": "nvidia-smi: NVIDIA GeForce RTX 4060 Ti, 620.85.02, 16380 MiB, 2097 MiB"
+    },
+    "harness_bash_syntax": {
+      "ac": "AC4",
+      "result": "PASS",
+      "detail": "bash -n scripts/certify-media-journey.sh ok"
+    },
+    "harness_shellcheck": {
+      "ac": "AC4",
+      "result": "PASS",
+      "detail": "shellcheck -x scripts/certify-media-journey.sh ok"
+    },
+    "journey_harness": {
+      "ac": "AC1",
+      "result": "PASS",
+      "detail": "cargo test sai243_media_journey ok (test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s) in 12.898s; execution legs inside are MOCK (fake server_version 0.49.3-mock-fixture asserted per run), harness assertions PASS"
+    },
+    "focal_media_package": {
+      "ac": "AC3",
+      "result": "PASS",
+      "detail": "cargo test media_package ok (test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 937 filtered out; finished in 0.01s) in 74.485s; CPU/offline leg, no GPU involved or claimed"
+    },
+    "focal_media_recipe": {
+      "ac": "AC3",
+      "result": "PASS",
+      "detail": "cargo test media_recipe ok (test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 936 filtered out; finished in 0.01s) in 0.145s; CPU/offline leg, no GPU involved or claimed"
+    },
+    "focal_rehearsal_exchange": {
+      "ac": "AC3",
+      "result": "PASS",
+      "detail": "cargo test rehearsal_exchange ok (test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 938 filtered out; finished in 0.01s) in 0.150s; CPU/offline leg, no GPU involved or claimed"
+    },
+    "focal_media_provenance": {
+      "ac": "AC3",
+      "result": "PASS",
+      "detail": "cargo test media_provenance ok (test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 936 filtered out; finished in 0.01s) in 0.146s; CPU/offline leg, no GPU involved or claimed"
+    },
+    "focal_sai240_package": {
+      "ac": "AC3",
+      "result": "PASS",
+      "detail": "cargo test sai240_package ok (test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s) in 0.826s; CPU/offline leg, no GPU involved or claimed"
+    },
+    "clean_consumer_sai240": {
+      "ac": "AC3",
+      "result": "PASS",
+      "detail": "sai240_package consumer-copy leg passed with the focal run above (fresh-dir copy of examples/creative-package, offline validate+preview, MOCK execution labelled 0.49.3-mock-fixture); archive-level leg NOT_RUN by task constraint (no release build)"
+    },
+    "real_gpu_generation": {
+      "ac": "AC2",
+      "result": "NOT_RUN",
+      "detail": "real GPU generation NOT_RUN (absent GPU work is never PASS): torch import fails in bundled venv (import failed rc=1: Traceback (most recent call last):); PIL import fails in bundled venv (import failed rc=1); no checkpoint weights >1MiB in bundle (SD1.5 checkpoint is reference-only/excluded by licence decision, SAI-241); no live ComfyUI server answers the default endpoint (available=false status=unavailable code=comfy_backend_unavailable endpoint=http://127.0.0.1:8188); gpu present but unusable without torch+checkpoint+server; no provisioner/torch download attempted by design"
+    },
+    "gpu_absence_semantics": {
+      "ac": "AC3",
+      "result": "NOT_RUN",
+      "detail": "GPU absence in the CPU/offline focal legs above is NOT_RUN for any GPU claim (see real_gpu_generation); the focal legs PASS as CPU/offline only"
+    },
+    "tokens_measured": {
+      "ac": "AC2",
+      "result": "NOT_RUN",
+      "detail": "no token counter in codemode/budget telemetry (measurements.tokens.status=NOT_RUN with cause); budget calls/samples/result_bytes and POST payload bytes are recorded separately in measurements, never relabelled as tokens"
+    }
+  },
+  "measurements_ref": "embedded below; raw harness file kept in cert tmp (not committed)",
+  "measurements": {
+    "cache_leg": {
+      "cold": {
+        "adopted_existing": false,
+        "budget_usage": {
+          "calls_used": 0,
+          "note": "real OperationContext counters charged by the renderer; not tokens (no token counter exists in codemode/budget)",
+          "pixels_used": 0,
+          "result_bytes_used": 1024,
+          "samples_used": 1,
+          "variants_used": 0
+        },
+        "client_id": "6ccade1d71e21e8c54e7d4a9013a1461328c496809ce7958f55e6c9e5f292759",
+        "created": true,
+        "evidence_duration_ms": 15,
+        "http_posts_delta": 1,
+        "http_routes_delta": {
+          "GET /history": 1,
+          "GET /history/{id}": 3,
+          "GET /object_info": 1,
+          "GET /queue": 1,
+          "GET /system_stats": 1,
+          "GET /view": 1,
+          "POST /prompt": 1
+        },
+        "http_total_delta": 9,
+        "image_blake3": "ed30d028dc1b2966bfce4b64518af2d8232feac2a042a80cfe2e21da7afecec4",
+        "image_bytes": 1024,
+        "is_mock": true,
+        "job_state": "Complete",
+        "pending_polls": 2,
+        "plan_digest": null,
+        "poll_count": 3,
+        "post_body_bytes": 935,
+        "posted_graph_blake3_of_serialization": "dfacd58d6eb9252820ef3c6a40a625829c3121818060aaf01e5682a7a94c0837",
+        "prompt_id": "prompt-1",
+        "receipt_verified": true,
+        "recipe_id": null,
+        "rendered": true,
+        "run": 1,
+        "server_reported_cached_nodes": [],
+        "server_version": "0.49.3-mock-fixture",
+        "surface": "typed_builder_rust_cache_cold",
+        "wall_ms": 22,
+        "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548"
+      },
+      "note": "warm run adopted the existing prompt by client id (0 new POSTs). The execution_cached nodes are synthesised by the fake on warm repeat polls; Saiakera only parses and reports them (SAI-236 seam), exactly as it would a real server event. No real ComfyUI cache was observed.",
+      "surface": "typed_builder_rust, same fake server, second identical intention in a fresh job store",
+      "total_posts_on_server": 1,
+      "warm": {
+        "adopted_existing": true,
+        "budget_usage": {
+          "calls_used": 0,
+          "note": "real OperationContext counters charged by the renderer; not tokens (no token counter exists in codemode/budget)",
+          "pixels_used": 0,
+          "result_bytes_used": 1024,
+          "samples_used": 1,
+          "variants_used": 0
+        },
+        "client_id": "6ccade1d71e21e8c54e7d4a9013a1461328c496809ce7958f55e6c9e5f292759",
+        "created": true,
+        "evidence_duration_ms": 3,
+        "http_posts_delta": 0,
+        "http_routes_delta": {
+          "GET /history": 1,
+          "GET /history/{id}": 1,
+          "GET /object_info": 1,
+          "GET /queue": 1,
+          "GET /system_stats": 1,
+          "GET /view": 1
+        },
+        "http_total_delta": 6,
+        "image_blake3": "ed30d028dc1b2966bfce4b64518af2d8232feac2a042a80cfe2e21da7afecec4",
+        "image_bytes": 1024,
+        "is_mock": true,
+        "job_state": "Complete",
+        "pending_polls": 0,
+        "plan_digest": null,
+        "poll_count": 1,
+        "post_body_bytes": 935,
+        "posted_graph_blake3_of_serialization": "dfacd58d6eb9252820ef3c6a40a625829c3121818060aaf01e5682a7a94c0837",
+        "prompt_id": "prompt-1",
+        "receipt_verified": true,
+        "recipe_id": null,
+        "rendered": true,
+        "run": 2,
+        "server_reported_cached_nodes": [
+          "6",
+          "7"
+        ],
+        "server_version": "0.49.3-mock-fixture",
+        "surface": "typed_builder_rust_cache_warm",
+        "wall_ms": 12,
+        "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548"
+      }
+    },
+    "conditioned_shot": {
+      "candidate_backend": "comfy-mock-fixture:0.49.3-mock-fixture",
+      "candidate_digest": "0ed276b7c01e1a9d921be92a66f5d087f60b3d33c846415330d3e1adbd70c0d2",
+      "candidate_id": "aa6d4ecd85432d0c3027ac6051edefde73fe885ee1ed730c0a7559dc79ef0baf",
+      "candidate_production_deterministic": true,
+      "derived_recipe_request": {
+        "cfg": 7.0,
+        "height": 324,
+        "seed": 62804,
+        "steps": 20,
+        "width": 576
+      },
+      "execution": {
+        "adopted_existing": false,
+        "budget_usage": {
+          "calls_used": 0,
+          "note": "real OperationContext counters charged by the renderer; not tokens (no token counter exists in codemode/budget)",
+          "pixels_used": 0,
+          "result_bytes_used": 1024,
+          "samples_used": 1,
+          "variants_used": 0
+        },
+        "client_id": "140e245fc28cbd98bbeb67799de3be62241fa3ff8860fe78c37c2f3f86b50967",
+        "created": true,
+        "evidence_duration_ms": 14,
+        "http_posts_delta": 1,
+        "http_routes_delta": {
+          "GET /history": 1,
+          "GET /history/{id}": 3,
+          "GET /object_info": 1,
+          "GET /queue": 1,
+          "GET /system_stats": 1,
+          "GET /view": 1,
+          "POST /prompt": 1
+        },
+        "http_total_delta": 9,
+        "image_blake3": "ed30d028dc1b2966bfce4b64518af2d8232feac2a042a80cfe2e21da7afecec4",
+        "image_bytes": 1024,
+        "is_mock": true,
+        "job_state": "Complete",
+        "pending_polls": 2,
+        "plan_digest": "04f53b75c5a7a56b2f7cf5b80f877aff660abb0935a04cebf765f76678046967",
+        "poll_count": 3,
+        "post_body_bytes": 938,
+        "posted_graph_blake3_of_serialization": "ddf213207510009b43669aeec30e690b0af77d145cefafd6a9427dd18c069458",
+        "prompt_id": "prompt-1",
+        "receipt_verified": true,
+        "recipe_id": "character-portrait",
+        "rendered": true,
+        "run": 1,
+        "server_reported_cached_nodes": [],
+        "server_version": "0.49.3-mock-fixture",
+        "surface": "conditioned_shot_recipe",
+        "wall_ms": 23,
+        "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548"
+      },
+      "is_mock": true,
+      "local_frame": 10,
+      "montage_frame": 10,
+      "note": "executor wraps the recipe execution handle over the fake; backend string says comfy-mock-fixture. Promotion is the only approval writer; provenance approved nothing.",
+      "pack_digest": "42594903636dae0afeff6c346f66e7ee34c605d4520a6ef80fc3e751a0a275a9",
+      "pack_dimensions": {
+        "height": 324,
+        "width": 576
+      },
+      "pose_digest": "f5541356dbfe5e291f78f3f1e02fd29b6192b040b607361537584cfdb1d99b51",
+      "promotion": {
+        "approval_before_promotion_present": false,
+        "approved_candidate_digest_matches": true,
+        "approved_digest": "a30d439c4c8893f9ba6cf4bfaf8bc297df08696d9f485aaa57dded31dbf4cdaf",
+        "candidate_digest": "0ed276b7c01e1a9d921be92a66f5d087f60b3d33c846415330d3e1adbd70c0d2",
+        "candidate_id": "aa6d4ecd85432d0c3027ac6051edefde73fe885ee1ed730c0a7559dc79ef0baf",
+        "previous_approved_digest": null,
+        "stale_revision_refused": true
+      },
+      "provenance": {
+        "artifact_digest_matches_inspected": true,
+        "artifact_digest_matches_inspected_status": "measured",
+        "cinematically_approved": false,
+        "origin_refs": [
+          "job:job-0f652a7658ec7ff51f1f3036143f4ca2",
+          "prompt:prompt-1",
+          "client:140e245fc28cbd98bbeb67799de3be62241fa3ff8860fe78c37c2f3f86b50967",
+          "source_revision:309760aed09346261962e6515c80616aa485f0cd9444079679e5948063f6c5df",
+          "pack_digest:42594903636dae0afeff6c346f66e7ee34c605d4520a6ef80fc3e751a0a275a9",
+          "candidate:aa6d4ecd85432d0c3027ac6051edefde73fe885ee1ed730c0a7559dc79ef0baf",
+          "workflow_digest:4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548"
+        ],
+        "report_digest": "fabacfee7687c51d43229a15ce74382aab5ce0031ca3419e49f17a5519c9c537",
+        "server_version_declared": "0.49.3-mock-fixture"
+      },
+      "rehearsal": "examples/el-paso-ensayo.json",
+      "shot": "S01",
+      "source_revision": "309760aed09346261962e6515c80616aa485f0cd9444079679e5948063f6c5df",
+      "world_frame": 10
+    },
+    "fixed_task": {
+      "cfg": 7.0,
+      "height": 512,
+      "model": "v1-5-pruned-emaonly.safetensors",
+      "negative_prompt": "blurry, watermark",
+      "prompt": "a lighthouse at dawn, calm sea",
+      "seed": 42,
+      "steps": 20,
+      "width": 512
+    },
+    "is_mock": true,
+    "mock_label": "all execution legs ran against a deterministic fake ComfyUI (loopback HTTP); server_version 0.49.3-mock-fixture asserted per run; no Python, model or GPU generation ran",
+    "post_failure_leg": {
+      "error_code": "outcome_unknown",
+      "http_posts_observed_by_fake": 1,
+      "http_routes": {
+        "GET /history": 1,
+        "GET /object_info": 1,
+        "GET /queue": 1,
+        "GET /system_stats": 1,
+        "POST /prompt": 1
+      },
+      "induced": "fake answers the first POST /prompt with status 500",
+      "note": "product declares the submit ambiguous (outcome_unknown) and never blind-retries a POST; reconciliation is search-before-submit on resume"
+    },
+    "posted_graphs_all_equal": true,
+    "retry_leg_history_500": {
+      "failures_served_by_fake": 2,
+      "http_posts": 1,
+      "http_routes_delta": {
+        "GET /history": 1,
+        "GET /history/{id}": 5,
+        "GET /object_info": 1,
+        "GET /queue": 1,
+        "GET /system_stats": 1,
+        "GET /view": 1,
+        "POST /prompt": 1
+      },
+      "http_total": 11,
+      "induced_failures": 2,
+      "note": "GET /history polls retry in the product (reads are safe); the POST is never resent",
+      "outcome": "success after GET retries",
+      "wall_ms": 32
+    },
+    "runs": [
+      {
+        "adopted_existing": false,
+        "budget_usage": {
+          "calls_used": 0,
+          "note": "real OperationContext counters charged by the renderer; not tokens (no token counter exists in codemode/budget)",
+          "pixels_used": 0,
+          "result_bytes_used": 1024,
+          "samples_used": 1,
+          "variants_used": 0
+        },
+        "client_id": "63538d4eedd508a40a0eebdd6eb93d0c0df07ec921b56f2e4a045a09688ccc2a",
+        "created": true,
+        "evidence_duration_ms": 15,
+        "http_posts_delta": 1,
+        "http_routes_delta": {
+          "GET /history": 1,
+          "GET /history/{id}": 3,
+          "GET /object_info": 1,
+          "GET /queue": 1,
+          "GET /system_stats": 1,
+          "GET /view": 1,
+          "POST /prompt": 1
+        },
+        "http_total_delta": 9,
+        "image_blake3": "ed30d028dc1b2966bfce4b64518af2d8232feac2a042a80cfe2e21da7afecec4",
+        "image_bytes": 1024,
+        "is_mock": true,
+        "job_state": "Complete",
+        "pending_polls": 2,
+        "plan_digest": null,
+        "poll_count": 3,
+        "post_body_bytes": 935,
+        "posted_graph_blake3_of_serialization": "dfacd58d6eb9252820ef3c6a40a625829c3121818060aaf01e5682a7a94c0837",
+        "prompt_id": "prompt-1",
+        "receipt_verified": true,
+        "recipe_id": null,
+        "rendered": true,
+        "run": 1,
+        "server_reported_cached_nodes": [],
+        "server_version": "0.49.3-mock-fixture",
+        "surface": "raw_json_api",
+        "wall_ms": 22,
+        "workflow_digest": "dfacd58d6eb9252820ef3c6a40a625829c3121818060aaf01e5682a7a94c0837"
+      },
+      {
+        "adopted_existing": false,
+        "budget_usage": {
+          "calls_used": 0,
+          "note": "real OperationContext counters charged by the renderer; not tokens (no token counter exists in codemode/budget)",
+          "pixels_used": 0,
+          "result_bytes_used": 1024,
+          "samples_used": 1,
+          "variants_used": 0
+        },
+        "client_id": "63538d4eedd508a40a0eebdd6eb93d0c0df07ec921b56f2e4a045a09688ccc2a",
+        "created": true,
+        "evidence_duration_ms": 15,
+        "http_posts_delta": 1,
+        "http_routes_delta": {
+          "GET /history": 1,
+          "GET /history/{id}": 3,
+          "GET /object_info": 1,
+          "GET /queue": 1,
+          "GET /system_stats": 1,
+          "GET /view": 1,
+          "POST /prompt": 1
+        },
+        "http_total_delta": 9,
+        "image_blake3": "ed30d028dc1b2966bfce4b64518af2d8232feac2a042a80cfe2e21da7afecec4",
+        "image_bytes": 1024,
+        "is_mock": true,
+        "job_state": "Complete",
+        "pending_polls": 2,
+        "plan_digest": null,
+        "poll_count": 3,
+        "post_body_bytes": 935,
+        "posted_graph_blake3_of_serialization": "dfacd58d6eb9252820ef3c6a40a625829c3121818060aaf01e5682a7a94c0837",
+        "prompt_id": "prompt-1",
+        "receipt_verified": true,
+        "recipe_id": null,
+        "rendered": true,
+        "run": 2,
+        "server_reported_cached_nodes": [],
+        "server_version": "0.49.3-mock-fixture",
+        "surface": "raw_json_api",
+        "wall_ms": 22,
+        "workflow_digest": "dfacd58d6eb9252820ef3c6a40a625829c3121818060aaf01e5682a7a94c0837"
+      },
+      {
+        "adopted_existing": false,
+        "budget_usage": {
+          "calls_used": 0,
+          "note": "real OperationContext counters charged by the renderer; not tokens (no token counter exists in codemode/budget)",
+          "pixels_used": 0,
+          "result_bytes_used": 1024,
+          "samples_used": 1,
+          "variants_used": 0
+        },
+        "client_id": "63538d4eedd508a40a0eebdd6eb93d0c0df07ec921b56f2e4a045a09688ccc2a",
+        "created": true,
+        "evidence_duration_ms": 14,
+        "http_posts_delta": 1,
+        "http_routes_delta": {
+          "GET /history": 1,
+          "GET /history/{id}": 3,
+          "GET /object_info": 1,
+          "GET /queue": 1,
+          "GET /system_stats": 1,
+          "GET /view": 1,
+          "POST /prompt": 1
+        },
+        "http_total_delta": 9,
+        "image_blake3": "ed30d028dc1b2966bfce4b64518af2d8232feac2a042a80cfe2e21da7afecec4",
+        "image_bytes": 1024,
+        "is_mock": true,
+        "job_state": "Complete",
+        "pending_polls": 2,
+        "plan_digest": null,
+        "poll_count": 3,
+        "post_body_bytes": 935,
+        "posted_graph_blake3_of_serialization": "dfacd58d6eb9252820ef3c6a40a625829c3121818060aaf01e5682a7a94c0837",
+        "prompt_id": "prompt-1",
+        "receipt_verified": true,
+        "recipe_id": null,
+        "rendered": true,
+        "run": 3,
+        "server_reported_cached_nodes": [],
+        "server_version": "0.49.3-mock-fixture",
+        "surface": "raw_json_api",
+        "wall_ms": 22,
+        "workflow_digest": "dfacd58d6eb9252820ef3c6a40a625829c3121818060aaf01e5682a7a94c0837"
+      },
+      {
+        "adopted_existing": false,
+        "budget_usage": {
+          "calls_used": 0,
+          "note": "real OperationContext counters charged by the renderer; not tokens (no token counter exists in codemode/budget)",
+          "pixels_used": 0,
+          "result_bytes_used": 1024,
+          "samples_used": 1,
+          "variants_used": 0
+        },
+        "client_id": "6ccade1d71e21e8c54e7d4a9013a1461328c496809ce7958f55e6c9e5f292759",
+        "created": true,
+        "evidence_duration_ms": 14,
+        "http_posts_delta": 1,
+        "http_routes_delta": {
+          "GET /history": 1,
+          "GET /history/{id}": 3,
+          "GET /object_info": 1,
+          "GET /queue": 1,
+          "GET /system_stats": 1,
+          "GET /view": 1,
+          "POST /prompt": 1
+        },
+        "http_total_delta": 9,
+        "image_blake3": "ed30d028dc1b2966bfce4b64518af2d8232feac2a042a80cfe2e21da7afecec4",
+        "image_bytes": 1024,
+        "is_mock": true,
+        "job_state": "Complete",
+        "pending_polls": 2,
+        "plan_digest": null,
+        "poll_count": 3,
+        "post_body_bytes": 935,
+        "posted_graph_blake3_of_serialization": "dfacd58d6eb9252820ef3c6a40a625829c3121818060aaf01e5682a7a94c0837",
+        "prompt_id": "prompt-1",
+        "receipt_verified": true,
+        "recipe_id": null,
+        "rendered": true,
+        "run": 1,
+        "server_reported_cached_nodes": [],
+        "server_version": "0.49.3-mock-fixture",
+        "surface": "typed_builder_rust",
+        "wall_ms": 22,
+        "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548"
+      },
+      {
+        "adopted_existing": false,
+        "budget_usage": {
+          "calls_used": 0,
+          "note": "real OperationContext counters charged by the renderer; not tokens (no token counter exists in codemode/budget)",
+          "pixels_used": 0,
+          "result_bytes_used": 1024,
+          "samples_used": 1,
+          "variants_used": 0
+        },
+        "client_id": "6ccade1d71e21e8c54e7d4a9013a1461328c496809ce7958f55e6c9e5f292759",
+        "created": true,
+        "evidence_duration_ms": 14,
+        "http_posts_delta": 1,
+        "http_routes_delta": {
+          "GET /history": 1,
+          "GET /history/{id}": 3,
+          "GET /object_info": 1,
+          "GET /queue": 1,
+          "GET /system_stats": 1,
+          "GET /view": 1,
+          "POST /prompt": 1
+        },
+        "http_total_delta": 9,
+        "image_blake3": "ed30d028dc1b2966bfce4b64518af2d8232feac2a042a80cfe2e21da7afecec4",
+        "image_bytes": 1024,
+        "is_mock": true,
+        "job_state": "Complete",
+        "pending_polls": 2,
+        "plan_digest": null,
+        "poll_count": 3,
+        "post_body_bytes": 935,
+        "posted_graph_blake3_of_serialization": "dfacd58d6eb9252820ef3c6a40a625829c3121818060aaf01e5682a7a94c0837",
+        "prompt_id": "prompt-1",
+        "receipt_verified": true,
+        "recipe_id": null,
+        "rendered": true,
+        "run": 2,
+        "server_reported_cached_nodes": [],
+        "server_version": "0.49.3-mock-fixture",
+        "surface": "typed_builder_rust",
+        "wall_ms": 22,
+        "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548"
+      },
+      {
+        "adopted_existing": false,
+        "budget_usage": {
+          "calls_used": 0,
+          "note": "real OperationContext counters charged by the renderer; not tokens (no token counter exists in codemode/budget)",
+          "pixels_used": 0,
+          "result_bytes_used": 1024,
+          "samples_used": 1,
+          "variants_used": 0
+        },
+        "client_id": "6ccade1d71e21e8c54e7d4a9013a1461328c496809ce7958f55e6c9e5f292759",
+        "created": true,
+        "evidence_duration_ms": 15,
+        "http_posts_delta": 1,
+        "http_routes_delta": {
+          "GET /history": 1,
+          "GET /history/{id}": 3,
+          "GET /object_info": 1,
+          "GET /queue": 1,
+          "GET /system_stats": 1,
+          "GET /view": 1,
+          "POST /prompt": 1
+        },
+        "http_total_delta": 9,
+        "image_blake3": "ed30d028dc1b2966bfce4b64518af2d8232feac2a042a80cfe2e21da7afecec4",
+        "image_bytes": 1024,
+        "is_mock": true,
+        "job_state": "Complete",
+        "pending_polls": 2,
+        "plan_digest": null,
+        "poll_count": 3,
+        "post_body_bytes": 935,
+        "posted_graph_blake3_of_serialization": "dfacd58d6eb9252820ef3c6a40a625829c3121818060aaf01e5682a7a94c0837",
+        "prompt_id": "prompt-1",
+        "receipt_verified": true,
+        "recipe_id": null,
+        "rendered": true,
+        "run": 3,
+        "server_reported_cached_nodes": [],
+        "server_version": "0.49.3-mock-fixture",
+        "surface": "typed_builder_rust",
+        "wall_ms": 23,
+        "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548"
+      },
+      {
+        "adopted_existing": false,
+        "budget_usage": {
+          "calls_used": 0,
+          "note": "real OperationContext counters charged by the renderer; not tokens (no token counter exists in codemode/budget)",
+          "pixels_used": 0,
+          "result_bytes_used": 1024,
+          "samples_used": 1,
+          "variants_used": 0
+        },
+        "client_id": "6ccade1d71e21e8c54e7d4a9013a1461328c496809ce7958f55e6c9e5f292759",
+        "created": true,
+        "evidence_duration_ms": 14,
+        "http_posts_delta": 1,
+        "http_routes_delta": {
+          "GET /history": 1,
+          "GET /history/{id}": 3,
+          "GET /object_info": 1,
+          "GET /queue": 1,
+          "GET /system_stats": 1,
+          "GET /view": 1,
+          "POST /prompt": 1
+        },
+        "http_total_delta": 9,
+        "image_blake3": "ed30d028dc1b2966bfce4b64518af2d8232feac2a042a80cfe2e21da7afecec4",
+        "image_bytes": 1024,
+        "is_mock": true,
+        "job_state": "Complete",
+        "pending_polls": 2,
+        "plan_digest": "3d04c8b9c935d79f714903271aa9b5baa6cb1e1be9113f2c9436f342f10f35ad",
+        "poll_count": 3,
+        "post_body_bytes": 935,
+        "posted_graph_blake3_of_serialization": "dfacd58d6eb9252820ef3c6a40a625829c3121818060aaf01e5682a7a94c0837",
+        "prompt_id": "prompt-1",
+        "receipt_verified": true,
+        "recipe_id": "character-portrait",
+        "rendered": true,
+        "run": 1,
+        "server_reported_cached_nodes": [],
+        "server_version": "0.49.3-mock-fixture",
+        "surface": "semantic_recipe",
+        "wall_ms": 23,
+        "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548"
+      },
+      {
+        "adopted_existing": false,
+        "budget_usage": {
+          "calls_used": 0,
+          "note": "real OperationContext counters charged by the renderer; not tokens (no token counter exists in codemode/budget)",
+          "pixels_used": 0,
+          "result_bytes_used": 1024,
+          "samples_used": 1,
+          "variants_used": 0
+        },
+        "client_id": "6ccade1d71e21e8c54e7d4a9013a1461328c496809ce7958f55e6c9e5f292759",
+        "created": true,
+        "evidence_duration_ms": 14,
+        "http_posts_delta": 1,
+        "http_routes_delta": {
+          "GET /history": 1,
+          "GET /history/{id}": 3,
+          "GET /object_info": 1,
+          "GET /queue": 1,
+          "GET /system_stats": 1,
+          "GET /view": 1,
+          "POST /prompt": 1
+        },
+        "http_total_delta": 9,
+        "image_blake3": "ed30d028dc1b2966bfce4b64518af2d8232feac2a042a80cfe2e21da7afecec4",
+        "image_bytes": 1024,
+        "is_mock": true,
+        "job_state": "Complete",
+        "pending_polls": 2,
+        "plan_digest": "3d04c8b9c935d79f714903271aa9b5baa6cb1e1be9113f2c9436f342f10f35ad",
+        "poll_count": 3,
+        "post_body_bytes": 935,
+        "posted_graph_blake3_of_serialization": "dfacd58d6eb9252820ef3c6a40a625829c3121818060aaf01e5682a7a94c0837",
+        "prompt_id": "prompt-1",
+        "receipt_verified": true,
+        "recipe_id": "character-portrait",
+        "rendered": true,
+        "run": 2,
+        "server_reported_cached_nodes": [],
+        "server_version": "0.49.3-mock-fixture",
+        "surface": "semantic_recipe",
+        "wall_ms": 23,
+        "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548"
+      },
+      {
+        "adopted_existing": false,
+        "budget_usage": {
+          "calls_used": 0,
+          "note": "real OperationContext counters charged by the renderer; not tokens (no token counter exists in codemode/budget)",
+          "pixels_used": 0,
+          "result_bytes_used": 1024,
+          "samples_used": 1,
+          "variants_used": 0
+        },
+        "client_id": "6ccade1d71e21e8c54e7d4a9013a1461328c496809ce7958f55e6c9e5f292759",
+        "created": true,
+        "evidence_duration_ms": 14,
+        "http_posts_delta": 1,
+        "http_routes_delta": {
+          "GET /history": 1,
+          "GET /history/{id}": 3,
+          "GET /object_info": 1,
+          "GET /queue": 1,
+          "GET /system_stats": 1,
+          "GET /view": 1,
+          "POST /prompt": 1
+        },
+        "http_total_delta": 9,
+        "image_blake3": "ed30d028dc1b2966bfce4b64518af2d8232feac2a042a80cfe2e21da7afecec4",
+        "image_bytes": 1024,
+        "is_mock": true,
+        "job_state": "Complete",
+        "pending_polls": 2,
+        "plan_digest": "3d04c8b9c935d79f714903271aa9b5baa6cb1e1be9113f2c9436f342f10f35ad",
+        "poll_count": 3,
+        "post_body_bytes": 935,
+        "posted_graph_blake3_of_serialization": "dfacd58d6eb9252820ef3c6a40a625829c3121818060aaf01e5682a7a94c0837",
+        "prompt_id": "prompt-1",
+        "receipt_verified": true,
+        "recipe_id": "character-portrait",
+        "rendered": true,
+        "run": 3,
+        "server_reported_cached_nodes": [],
+        "server_version": "0.49.3-mock-fixture",
+        "surface": "semantic_recipe",
+        "wall_ms": 23,
+        "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548"
+      }
+    ],
+    "runs_per_surface": 3,
+    "schema": "saiakera.sai243-media-journey-measurements.v1",
+    "surface_summaries": [
+      {
+        "budget_result_bytes_used_per_run": [
+          1024,
+          1024,
+          1024
+        ],
+        "budget_samples_used_per_run": [
+          1,
+          1,
+          1
+        ],
+        "evidence_duration_ms_median": 15,
+        "evidence_duration_ms_values": [
+          15,
+          15,
+          14
+        ],
+        "http_posts_per_run": [
+          1,
+          1,
+          1
+        ],
+        "http_total_median": 9,
+        "http_total_per_run": [
+          9,
+          9,
+          9
+        ],
+        "is_mock": true,
+        "job_state_all_runs": [
+          "Complete",
+          "Complete",
+          "Complete"
+        ],
+        "pending_polls_per_run": [
+          2,
+          2,
+          2
+        ],
+        "plan_digest": null,
+        "poll_count_per_run": [
+          3,
+          3,
+          3
+        ],
+        "post_body_bytes": [
+          935,
+          935,
+          935
+        ],
+        "posted_graph_equal_to_bound_builtin": true,
+        "receipt_verified_all_runs": true,
+        "recipe_id": null,
+        "runs": 3,
+        "server_reported_cached_nodes_per_run": [
+          [],
+          [],
+          []
+        ],
+        "server_version": "0.49.3-mock-fixture",
+        "surface": "raw_json_api",
+        "wall_ms_median": 22,
+        "wall_ms_values": [
+          22,
+          22,
+          22
+        ]
+      },
+      {
+        "budget_result_bytes_used_per_run": [
+          1024,
+          1024,
+          1024
+        ],
+        "budget_samples_used_per_run": [
+          1,
+          1,
+          1
+        ],
+        "evidence_duration_ms_median": 14,
+        "evidence_duration_ms_values": [
+          14,
+          14,
+          15
+        ],
+        "http_posts_per_run": [
+          1,
+          1,
+          1
+        ],
+        "http_total_median": 9,
+        "http_total_per_run": [
+          9,
+          9,
+          9
+        ],
+        "is_mock": true,
+        "job_state_all_runs": [
+          "Complete",
+          "Complete",
+          "Complete"
+        ],
+        "pending_polls_per_run": [
+          2,
+          2,
+          2
+        ],
+        "plan_digest": null,
+        "poll_count_per_run": [
+          3,
+          3,
+          3
+        ],
+        "post_body_bytes": [
+          935,
+          935,
+          935
+        ],
+        "posted_graph_equal_to_bound_builtin": true,
+        "receipt_verified_all_runs": true,
+        "recipe_id": null,
+        "runs": 3,
+        "server_reported_cached_nodes_per_run": [
+          [],
+          [],
+          []
+        ],
+        "server_version": "0.49.3-mock-fixture",
+        "surface": "typed_builder_rust",
+        "wall_ms_median": 22,
+        "wall_ms_values": [
+          22,
+          22,
+          23
+        ]
+      },
+      {
+        "budget_result_bytes_used_per_run": [
+          1024,
+          1024,
+          1024
+        ],
+        "budget_samples_used_per_run": [
+          1,
+          1,
+          1
+        ],
+        "evidence_duration_ms_median": 14,
+        "evidence_duration_ms_values": [
+          14,
+          14,
+          14
+        ],
+        "http_posts_per_run": [
+          1,
+          1,
+          1
+        ],
+        "http_total_median": 9,
+        "http_total_per_run": [
+          9,
+          9,
+          9
+        ],
+        "is_mock": true,
+        "job_state_all_runs": [
+          "Complete",
+          "Complete",
+          "Complete"
+        ],
+        "pending_polls_per_run": [
+          2,
+          2,
+          2
+        ],
+        "plan_digest": "3d04c8b9c935d79f714903271aa9b5baa6cb1e1be9113f2c9436f342f10f35ad",
+        "poll_count_per_run": [
+          3,
+          3,
+          3
+        ],
+        "post_body_bytes": [
+          935,
+          935,
+          935
+        ],
+        "posted_graph_equal_to_bound_builtin": true,
+        "receipt_verified_all_runs": true,
+        "recipe_id": "character-portrait",
+        "runs": 3,
+        "server_reported_cached_nodes_per_run": [
+          [],
+          [],
+          []
+        ],
+        "server_version": "0.49.3-mock-fixture",
+        "surface": "semantic_recipe",
+        "wall_ms_median": 23,
+        "wall_ms_values": [
+          23,
+          23,
+          23
+        ]
+      }
+    ],
+    "tokens": {
+      "cause": "no token counter exists in src/codemode.rs or src/operation.rs budget telemetry (searched: only the unrelated session generation token); budget calls/samples/result_bytes and HTTP payload bytes are recorded separately and are never relabelled as tokens",
+      "status": "NOT_RUN"
+    },
+    "vram_sampler_during_mock_legs": {
+      "available": true,
+      "error": null,
+      "memory_used_mib_after": 2097,
+      "memory_used_mib_before": 2097,
+      "note": "sampled with nvidia-smi while the fake legs ran; the fake performs no GPU work, so this peak measures the idle host, not generation VRAM (real generation NOT_RUN, see evidence)",
+      "peak_memory_used_mib": 2097,
+      "samples": 7
+    }
+  },
+  "surface_comparison": {
+    "raw_json_api": {
+      "wall_ms_median": 22,
+      "evidence_duration_ms_median": 15,
+      "http_total_median": 9,
+      "http_posts_per_run": [
+        1,
+        1,
+        1
+      ],
+      "post_body_bytes": [
+        935,
+        935,
+        935
+      ],
+      "poll_count_per_run": [
+        3,
+        3,
+        3
+      ],
+      "budget_samples_used_per_run": [
+        1,
+        1,
+        1
+      ],
+      "budget_result_bytes_used_per_run": [
+        1024,
+        1024,
+        1024
+      ],
+      "is_mock": true,
+      "server_version": "0.49.3-mock-fixture"
+    },
+    "typed_builder_rust": {
+      "wall_ms_median": 22,
+      "evidence_duration_ms_median": 14,
+      "http_total_median": 9,
+      "http_posts_per_run": [
+        1,
+        1,
+        1
+      ],
+      "post_body_bytes": [
+        935,
+        935,
+        935
+      ],
+      "poll_count_per_run": [
+        3,
+        3,
+        3
+      ],
+      "budget_samples_used_per_run": [
+        1,
+        1,
+        1
+      ],
+      "budget_result_bytes_used_per_run": [
+        1024,
+        1024,
+        1024
+      ],
+      "is_mock": true,
+      "server_version": "0.49.3-mock-fixture"
+    },
+    "semantic_recipe": {
+      "wall_ms_median": 23,
+      "evidence_duration_ms_median": 14,
+      "http_total_median": 9,
+      "http_posts_per_run": [
+        1,
+        1,
+        1
+      ],
+      "post_body_bytes": [
+        935,
+        935,
+        935
+      ],
+      "poll_count_per_run": [
+        3,
+        3,
+        3
+      ],
+      "budget_samples_used_per_run": [
+        1,
+        1,
+        1
+      ],
+      "budget_result_bytes_used_per_run": [
+        1024,
+        1024,
+        1024
+      ],
+      "is_mock": true,
+      "server_version": "0.49.3-mock-fixture"
+    }
+  },
+  "workflow_digest_note": "workflow_digest in evidence differs per surface by construction: raw_json_api binds its concrete graph as template (digest of the bound graph) while typed/recipe bind the sentinel template (SAI-225 template digest). Posted graphs are deep-equal; digests of different template spellings are not compared as equal.",
+  "real_gpu_probe": {
+    "bundle_dir": "/var/mnt/DiscoAgentic/Proyectos/10-rust/Saiakera/.worktrees/sai241-bundle-out/saiakera-media-bundle-x86_64-linux-comfyui0.50.0",
+    "torch": "import failed rc=1: Traceback (most recent call last):",
+    "pil": "import failed rc=1",
+    "checkpoint_weights_over_1mib": "0",
+    "doctor": "available=false status=unavailable code=comfy_backend_unavailable endpoint=http://127.0.0.1:8188",
+    "result": "NOT_RUN",
+    "detail": "real GPU generation NOT_RUN (absent GPU work is never PASS): torch import fails in bundled venv (import failed rc=1: Traceback (most recent call last):); PIL import fails in bundled venv (import failed rc=1); no checkpoint weights >1MiB in bundle (SD1.5 checkpoint is reference-only/excluded by licence decision, SAI-241); no live ComfyUI server answers the default endpoint (available=false status=unavailable code=comfy_backend_unavailable endpoint=http://127.0.0.1:8188); gpu present but unusable without torch+checkpoint+server; no provisioner/torch download attempted by design"
+  },
+  "honest_limits": [
+    "No real ComfyUI generation ran: the only local bundle (SAI-241, read-only) has no torch and no PIL in its venv and carries no checkpoint weights (SD1.5 v1-5-pruned-emaonly is reference-only, excluded by licence decision); no live server answers 127.0.0.1:8188. GPU RTX 4060 Ti is present but unusable without those assets. No ~20GB provisioner or torch download was attempted (task constraint): a real attempt needs operator-supplied torch+checkpoint assets or an explicit provisioning decision outside this task.",
+    "Tokens are NOT_RUN: neither codemode receipts nor operation budget telemetry carry a token counter (budget dimensions are calls/samples/variants/pixels/result_bytes). POST payload bytes (935 per run) and budget counters are recorded as their own facts and are never presented as tokens or token estimates.",
+    "/tmp/sai230-ws from SAI-230 no longer exists on this host (the runtime lost /tmp once already); this harness therefore keeps its temp root beside the worktree and treats the SAI-241 bundle-out tree as read-only input. Re-runs rebuild and re-measure; timings are debug-build loopback numbers, not release or real-server numbers.",
+    "The fake's execution_cached events on warm repeat polls are synthesised by the fake to exercise the SAI-236 parser/reporting seam; no real ComfyUI node cache was observed. The warm adoption leg (0 new POSTs, adopted_existing=true) is real product behaviour over that fake history.",
+    "Conditioned-shot execution is n=1 (by design: one frame, one recipe execution); candidate production determinism is asserted by double production. Surface medians are n=3 per surface over fresh fake servers.",
+    "Typed builder surface is the Rust ComfyImageMaterial builder (task allows Rust and/or TS SDK); the TypeScript SDK builder was not executed in this harness (its offline compile surface is covered by existing SDK tests outside the focal set).",
+    "Evidence is attributed to the base revision above; the SAI-243 commit adds no product-source changes, so base attribution covers the executed code. Cert temp roots and logs stay outside the repo; only this JSON is committed."
+  ],
+  "reproduce": [
+    "scripts/certify-media-journey.sh",
+    "SAI243_OUT=/tmp/meas.json cargo test --locked --test sai243_media_journey -- --nocapture",
+    "cargo test --locked --lib media_package  # and likewise media_recipe, rehearsal_exchange, media_provenance (one filter per invocation; the script runs each)",
+    "cargo test --locked --test sai240_package",
+    "docs/media-journey-sai243.md (beginner tutorial with every step)"
+  ],
+  "cert_tmp": "/var/mnt/DiscoAgentic/Proyectos/10-rust/Saiakera/.worktrees/.sai243-cert-XAht28"
+}
