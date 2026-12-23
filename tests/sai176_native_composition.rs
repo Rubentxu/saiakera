@@ -36,8 +36,9 @@
 use saiakera::budget::Amount;
 use saiakera::finish::{
     DecodedDeliveredFrame, DecorationPlacement, DeliveredGradeBinding, DeliveredGradePolicy,
-    FinishPolicy, compare_delivered_grades, compare_finish_series, fixture_declaration,
-    fixture_windows, measure_fixture_frame,
+    FinishPolicy, FinishReceipt, STALE_FINISH_RECEIPT, UNRELATED_FINISH_RECEIPT,
+    UNVERIFIED_FINISH_CLAIM, compare_delivered_grades, compare_finish_series,
+    finish_receipt_from_manifest_json, fixture_declaration, fixture_windows, measure_fixture_frame,
 };
 use saiakera::geometry::inspect::SurfaceExpectation;
 use saiakera::geometry::meshgen::support_layout;
@@ -1195,7 +1196,12 @@ fn sai176_ac7_profile_backend_and_encoder_are_explicit() {
 /// interval: the Bevy companion exposes no mode that
 /// consumes this rehearsal document (see
 /// docs/DISTRIBUTION.md, SAI-218); the portable pass is
-/// the genuine positive control.
+/// the genuine positive control. SAI-219 seals the
+/// effective finish in both delivered manifests
+/// (requested look vs effective pass, artifact digest,
+/// evidence scope) and this test verifies the wet
+/// receipt against this same decoded interval; the GPU
+/// look pass remains NOT_RUN.
 #[test]
 fn sai218_delivered_wet_night_reaches_decoded_frames() {
     if !ffmpeg_present() || !ffprobe_present() {
@@ -1457,6 +1463,99 @@ fn sai218_delivered_wet_night_reaches_decoded_frames() {
         );
     }
 
+    // SAI-219: both delivered manifests seal a finish
+    // receipt distinguishing requested look, effective
+    // pass, artifact digest and evidence scope. The wet
+    // receipt is credited against this same decoded
+    // interval [36, 84) — reused, not re-decoded.
+    let wet_manifest_bytes =
+        std::fs::read(wet_dest.with_extension("manifest.json")).expect("wet manifest bytes read");
+    let wet_receipt = finish_receipt_from_manifest_json(&wet_manifest_bytes)
+        .expect("wet manifest receipt parses")
+        .expect("wet manifest seals a finish receipt");
+    assert_eq!(wet_receipt.schema, "saiakera.finish-receipt.v1");
+    assert_eq!(wet_receipt.requested_look, "wet-night");
+    assert_eq!(
+        wet_receipt.effective_pass,
+        "appearance/wet-night (portable)"
+    );
+    assert_eq!(wet_receipt.artifact_digest, file_digest(&wet_dest));
+    assert!(
+        wet_receipt
+            .evidence_scope
+            .contains("encode-time applied pass"),
+        "{}",
+        wet_receipt.evidence_scope
+    );
+    assert_eq!(wet_receipt.gpu_look_pass, "NOT_RUN");
+    wet_receipt
+        .verify_artifact(&file_digest(&wet_dest))
+        .unwrap();
+    wet_receipt.verify_delivered(&comparison).unwrap();
+    let credited = FinishReceipt::from_delivered_comparison("wet-night", &comparison).unwrap();
+    credited.verify_delivered(&comparison).unwrap();
+    assert_eq!(credited.artifact_digest, wet_receipt.artifact_digest);
+    assert!(
+        credited.evidence_scope.contains("[36, 84)"),
+        "{}",
+        credited.evidence_scope
+    );
+
+    let neutral_manifest_bytes = std::fs::read(neutral_dest.with_extension("manifest.json"))
+        .expect("neutral manifest bytes read");
+    let neutral_receipt = finish_receipt_from_manifest_json(&neutral_manifest_bytes)
+        .expect("neutral manifest receipt parses")
+        .expect("neutral manifest seals a finish receipt");
+    assert_eq!(neutral_receipt.requested_look, "neutra");
+    assert_eq!(
+        neutral_receipt.effective_pass,
+        "appearance/neutral (portable)"
+    );
+    assert_eq!(neutral_receipt.artifact_digest, file_digest(&neutral_dest));
+
+    // Negative controls (SAI-219 AC2): a neutral receipt
+    // cannot claim the wet pass, a stale digest is
+    // rejected, a pass-tampered receipt is unrelated, and
+    // the relabelled neutral credits no receipt at all. A
+    // legacy manifest without the field reads as none.
+    assert_eq!(
+        neutral_receipt
+            .verify_delivered(&comparison)
+            .unwrap_err()
+            .code,
+        STALE_FINISH_RECEIPT
+    );
+    let mut tampered = wet_receipt.clone();
+    tampered.effective_pass = "appearance/neutral (portable)".to_string();
+    assert_eq!(
+        tampered.verify_delivered(&comparison).unwrap_err().code,
+        UNRELATED_FINISH_RECEIPT
+    );
+    assert_eq!(
+        wet_receipt
+            .verify_artifact(&file_digest(&neutral_dest))
+            .unwrap_err()
+            .code,
+        STALE_FINISH_RECEIPT
+    );
+    assert_eq!(
+        FinishReceipt::from_delivered_comparison("wet-night", &relabelled)
+            .unwrap_err()
+            .code,
+        UNVERIFIED_FINISH_CLAIM
+    );
+    let mut legacy_manifest = wet_manifest.clone();
+    legacy_manifest
+        .as_object_mut()
+        .expect("manifest is an object")
+        .remove("finish_receipt");
+    assert_eq!(
+        finish_receipt_from_manifest_json(serde_json::to_vec(&legacy_manifest).unwrap().as_slice())
+            .unwrap(),
+        None,
+        "legacy manifest reads without inventing evidence"
+    );
+
     // Compact delivery evidence: measured cue separated
     // from the retained choice, its tradeoff and the
     // smallest repair. The GPU look pass stays NOT_RUN
@@ -1496,7 +1595,7 @@ fn sai218_delivered_wet_night_reaches_decoded_frames() {
         "sai218 continuity wet consec_mad min={consec_min:.3} mean={consec_mean:.3} max={consec_max:.3} protected_subject_crop wet{crop_report}"
     );
     eprintln!(
-        "sai218 choice=retained(wet-night portable grade reaches delivered pixels) tradeoff=night grade darkens subject region, kept legible per crop check smallest_repair=record effective appearance in the rehearsal manifest (today only the stdout report carries it) gpu_look_pass=NOT_RUN(no companion mode consumes this rehearsal at this revision)"
+        "sai218 choice=retained(wet-night portable grade reaches delivered pixels) tradeoff=night grade darkens subject region, kept legible per crop check smallest_repair=done-by-sai219(rehearsal manifest seals finish_receipt: requested vs effective, artifact digest, evidence scope; verified against this decoded interval) gpu_look_pass=NOT_RUN(no companion mode consumes this rehearsal at this revision)"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

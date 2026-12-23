@@ -68,6 +68,23 @@
 //! effective pass, frame range and method of the
 //! measurement. Visibility attribution above stays
 //! pre-codec geometry; this layer never re-judges it.
+//!
+//! Delivered finish receipt (SAI-219): the rehearsal
+//! manifest records, next to the movie, which look was
+//! requested, which pass was effectively applied at
+//! encode time, the artifact digest sealing that exact
+//! file and the evidence scope of the claim. A receipt
+//! credited from a decoded comparison
+//! ([`FinishReceipt::from_delivered_comparison`]) exists
+//! only when the cue held on decoded pixels, so a neutral
+//! output carrying a wet-night request can never claim an
+//! effective wet-night pass; verification rejects a stale
+//! receipt (digest mismatch) or an unrelated one (revision
+//! or pass mismatch) with stable codes. Legacy manifests
+//! without the field read as no receipt
+//! ([`finish_receipt_from_manifest_json`]): absence is
+//! never upgraded into invented evidence. The GPU look
+//! pass stays `NOT_RUN` in every portable receipt.
 use crate::geometry::{Budget, Mesh, MeshData, ShapeDescriptor};
 use crate::modules::meshview::{
     MeshViewEvidence, MeshViewLimits, MeshViewSubject, render_mesh_view,
@@ -1744,6 +1761,313 @@ pub fn compare_delivered_grades(
     })
 }
 
+/// Schema identifier of a finish receipt recorded in a
+/// delivered manifest (SAI-219).
+pub const FINISH_RECEIPT_SCHEMA: &str = "saiakera.finish-receipt.v1";
+/// Stable code: the receipt's artifact digest does not
+/// match the artifact it is checked against (stale receipt).
+pub const STALE_FINISH_RECEIPT: &str = "stale_finish_receipt";
+/// Stable code: the receipt belongs to another revision or
+/// claims another pass than the measurement (unrelated receipt).
+pub const UNRELATED_FINISH_RECEIPT: &str = "unrelated_finish_receipt";
+/// Stable code: an effective pass is claimed without the
+/// decoded cue crediting it (unverified finish claim).
+pub const UNVERIFIED_FINISH_CLAIM: &str = "unverified_finish_claim";
+/// Stable code: a finish receipt is malformed (wrong schema
+/// or unparseable manifest receipt).
+pub const INVALID_FINISH_RECEIPT: &str = "invalid_finish_receipt";
+/// GPU look pass value carried by portable receipts: never
+/// exercised by the CPU delivery path, always `NOT_RUN`.
+pub const GPU_LOOK_PASS_NOT_RUN: &str = "NOT_RUN";
+
+/// Finish receipt published in a delivered manifest
+/// (SAI-219): distinguishes the requested look from the
+/// effective pass, seals the exact artifact with its
+/// digest and states the evidence scope of the claim.
+/// `requested_look` is the look the author asked for (the
+/// report vocabulary, e.g. `wet-night` or `neutra`);
+/// `effective_pass` is the pass that actually produced
+/// the artifact (e.g. `appearance/wet-night (portable)`);
+/// `artifact_digest` is the delivered file's digest as
+/// the consumer computes it (Blake3 hex at the rehearsal
+/// publisher); `revision`, when present, binds the
+/// receipt to the measured clock/scene identity;
+/// `evidence_scope` states what was measured (encode-time
+/// applied pass, or a decoded interval with its method);
+/// `gpu_look_pass` stays [`GPU_LOOK_PASS_NOT_RUN`] for the
+/// portable path. Absence of a receipt in a legacy
+/// manifest means no evidence was recorded — never a pass.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FinishReceipt {
+    /// Receipt schema ([`FINISH_RECEIPT_SCHEMA`]).
+    pub schema: String,
+    /// Look requested by the author, e.g. `wet-night`.
+    pub requested_look: String,
+    /// Pass effectively applied/credited, e.g.
+    /// `appearance/wet-night (portable)`.
+    pub effective_pass: String,
+    /// Digest of the delivered artifact this receipt seals.
+    pub artifact_digest: String,
+    /// Measured revision identity, when the receipt was
+    /// credited from a decoded comparison.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// What the claim rests on (encode-time applied pass
+    /// or decoded interval, surface and method).
+    pub evidence_scope: String,
+    /// GPU look pass status; `NOT_RUN` on the portable path.
+    pub gpu_look_pass: String,
+}
+impl FinishReceipt {
+    /// Encode-time receipt: the publisher records the look
+    /// it was asked for, the pass it effectively applied
+    /// while encoding and the digest of the encoded file,
+    /// with the scope stating that decoded credit is
+    /// verified separately. The GPU look pass is recorded
+    /// as [`GPU_LOOK_PASS_NOT_RUN`], never exercised here.
+    pub fn encode_time(
+        requested_look: &str,
+        effective_pass: &str,
+        artifact_digest: &str,
+        revision: Option<String>,
+        evidence_scope: &str,
+    ) -> Result<Self, FinishError> {
+        let receipt = Self {
+            schema: FINISH_RECEIPT_SCHEMA.to_string(),
+            requested_look: requested_look.to_string(),
+            effective_pass: effective_pass.to_string(),
+            artifact_digest: artifact_digest.to_string(),
+            revision,
+            evidence_scope: evidence_scope.to_string(),
+            gpu_look_pass: GPU_LOOK_PASS_NOT_RUN.to_string(),
+        };
+        receipt.validate()?;
+        Ok(receipt)
+    }
+
+    /// Receipt credited from a decoded delivered
+    /// comparison: the effective pass is claimed only
+    /// when the comparison's cue held on decoded pixels
+    /// ([`DeliveredGradeComparison::cue_met`]). A neutral
+    /// output carrying a wet-night request — relabelled
+    /// baseline or otherwise cue-failing finish — rejects
+    /// with [`UNVERIFIED_FINISH_CLAIM`] instead of
+    /// producing a wet-night claim.
+    pub fn from_delivered_comparison(
+        requested_look: &str,
+        comparison: &DeliveredGradeComparison,
+    ) -> Result<Self, FinishError> {
+        if requested_look.is_empty() {
+            return Err(FinishError::at(
+                INCOMPLETE_ATTRIBUTION,
+                "the finish receipt names no requested_look",
+                "requested_look",
+            ));
+        }
+        comparison.binding.validate()?;
+        if !comparison.cue_met {
+            return Err(FinishError::at(
+                UNVERIFIED_FINISH_CLAIM,
+                format!(
+                    "requested look {requested_look} cannot claim effective pass {}: \
+                     the decoded cue was not met over [{}, {})",
+                    comparison.binding.effective_pass,
+                    comparison.first_frame,
+                    comparison.first_frame + comparison.frame_count as u32
+                ),
+                "effective_pass",
+            ));
+        }
+        let receipt = Self {
+            schema: FINISH_RECEIPT_SCHEMA.to_string(),
+            requested_look: requested_look.to_string(),
+            effective_pass: comparison.binding.effective_pass.clone(),
+            artifact_digest: comparison.binding.finish_file_digest.clone(),
+            revision: Some(comparison.binding.revision.clone()),
+            evidence_scope: format!(
+                "decoded delivered interval [{}, {}) at {}x{}; method: {}; cue_met=true",
+                comparison.first_frame,
+                comparison.first_frame + comparison.frame_count as u32,
+                comparison.width,
+                comparison.height,
+                comparison.method
+            ),
+            gpu_look_pass: GPU_LOOK_PASS_NOT_RUN.to_string(),
+        };
+        receipt.validate()?;
+        Ok(receipt)
+    }
+
+    /// Validates the receipt surface: schema named, every
+    /// claim field non-empty. A wrong schema rejects with
+    /// [`INVALID_FINISH_RECEIPT`]; an unnamed field rejects
+    /// with [`INCOMPLETE_ATTRIBUTION`].
+    pub fn validate(&self) -> Result<(), FinishError> {
+        if self.schema != FINISH_RECEIPT_SCHEMA {
+            return Err(FinishError::at(
+                INVALID_FINISH_RECEIPT,
+                format!(
+                    "the finish receipt schema {} is not {FINISH_RECEIPT_SCHEMA}",
+                    self.schema
+                ),
+                "schema",
+            ));
+        }
+        for (field, value) in [
+            ("requested_look", &self.requested_look),
+            ("effective_pass", &self.effective_pass),
+            ("artifact_digest", &self.artifact_digest),
+            ("evidence_scope", &self.evidence_scope),
+            ("gpu_look_pass", &self.gpu_look_pass),
+        ] {
+            if value.is_empty() {
+                return Err(FinishError::at(
+                    INCOMPLETE_ATTRIBUTION,
+                    format!("the finish receipt names no {field}"),
+                    field,
+                ));
+            }
+        }
+        if self.revision.as_deref() == Some("") {
+            return Err(FinishError::at(
+                INCOMPLETE_ATTRIBUTION,
+                "the finish receipt names an empty revision",
+                "revision",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Verifies the receipt still seals `artifact_digest`:
+    /// a mismatch is a stale receipt ([`STALE_FINISH_RECEIPT`]),
+    /// never a pass for the file now presented.
+    pub fn verify_artifact(&self, artifact_digest: &str) -> Result<(), FinishError> {
+        self.validate()?;
+        if self.artifact_digest != artifact_digest {
+            return Err(FinishError::at(
+                STALE_FINISH_RECEIPT,
+                format!(
+                    "the finish receipt seals artifact {} but {} was presented",
+                    self.artifact_digest, artifact_digest
+                ),
+                "artifact_digest",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Verifies digest and, when `revision` is non-empty,
+    /// revision identity: digest mismatch rejects as
+    /// [`STALE_FINISH_RECEIPT`]; a revision the receipt does
+    /// not name (absent or different) rejects as
+    /// [`UNRELATED_FINISH_RECEIPT`].
+    pub fn verify_against(&self, artifact_digest: &str, revision: &str) -> Result<(), FinishError> {
+        self.verify_artifact(artifact_digest)?;
+        if !revision.is_empty() && self.revision.as_deref() != Some(revision) {
+            return Err(FinishError::at(
+                UNRELATED_FINISH_RECEIPT,
+                format!(
+                    "the finish receipt belongs to revision {:?}, not {revision}",
+                    self.revision
+                ),
+                "revision",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Verifies the receipt against the decoded comparison
+    /// that is asked to credit it: the cue must have held
+    /// ([`UNVERIFIED_FINISH_CLAIM`] otherwise), the finish
+    /// digest must be the sealed artifact
+    /// ([`STALE_FINISH_RECEIPT`]) and the claimed pass and
+    /// revision must be the measured ones
+    /// ([`UNRELATED_FINISH_RECEIPT`]).
+    pub fn verify_delivered(
+        &self,
+        comparison: &DeliveredGradeComparison,
+    ) -> Result<(), FinishError> {
+        self.validate()?;
+        if !comparison.cue_met {
+            return Err(FinishError::at(
+                UNVERIFIED_FINISH_CLAIM,
+                format!(
+                    "effective pass {} is not credited: the decoded cue was not met over [{}, {})",
+                    self.effective_pass,
+                    comparison.first_frame,
+                    comparison.first_frame + comparison.frame_count as u32
+                ),
+                "effective_pass",
+            ));
+        }
+        if self.artifact_digest != comparison.binding.finish_file_digest {
+            return Err(FinishError::at(
+                STALE_FINISH_RECEIPT,
+                format!(
+                    "the finish receipt seals artifact {} but the measured finish file is {}",
+                    self.artifact_digest, comparison.binding.finish_file_digest
+                ),
+                "artifact_digest",
+            ));
+        }
+        if self.effective_pass != comparison.binding.effective_pass {
+            return Err(FinishError::at(
+                UNRELATED_FINISH_RECEIPT,
+                format!(
+                    "the finish receipt claims pass {} but the measurement credits {}",
+                    self.effective_pass, comparison.binding.effective_pass
+                ),
+                "effective_pass",
+            ));
+        }
+        if let (Some(receipt_revision), measurement_revision) =
+            (&self.revision, &comparison.binding.revision)
+            && receipt_revision != measurement_revision
+        {
+            return Err(FinishError::at(
+                UNRELATED_FINISH_RECEIPT,
+                format!(
+                    "the finish receipt belongs to revision {receipt_revision}, not {measurement_revision}"
+                ),
+                "revision",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Reads the finish receipt of a delivered manifest JSON
+/// document (SAI-219). A legacy manifest without the
+/// `finish_receipt` field (or with it null) reads as
+/// `Ok(None)` — readable, with no evidence invented; a
+/// present receipt is parsed and validated, and malformed
+/// JSON or receipt rejects with [`INVALID_FINISH_RECEIPT`]
+/// or [`INCOMPLETE_ATTRIBUTION`] instead of being trusted.
+pub fn finish_receipt_from_manifest_json(
+    manifest_json: &[u8],
+) -> Result<Option<FinishReceipt>, FinishError> {
+    let value: serde_json::Value = serde_json::from_slice(manifest_json).map_err(|e| {
+        FinishError::plain(
+            INVALID_FINISH_RECEIPT,
+            format!("the manifest is not valid JSON: {e}"),
+        )
+    })?;
+    match value.get("finish_receipt") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(field) => {
+            let receipt: FinishReceipt = serde_json::from_value(field.clone()).map_err(|e| {
+                FinishError::plain(
+                    INVALID_FINISH_RECEIPT,
+                    format!("the manifest finish_receipt does not parse: {e}"),
+                )
+            })?;
+            receipt.validate()?;
+            Ok(Some(receipt))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2102,6 +2426,147 @@ mod tests {
                 .unwrap_err()
                 .code,
             INVALID_DELIVERED_POLICY
+        );
+    }
+
+    fn receipt_comparisons() -> (DeliveredGradeComparison, DeliveredGradeComparison) {
+        let baseline_rgb = solid_rgb([200, 180, 160], 8);
+        let finish_rgb = solid_rgb([24, 34, 64], 8);
+        let baseline = vec![DecodedDeliveredFrame {
+            frame: 36,
+            rgb: &baseline_rgb,
+        }];
+        let finish = vec![DecodedDeliveredFrame {
+            frame: 36,
+            rgb: &finish_rgb,
+        }];
+        let policy = DeliveredGradePolicy::default();
+        let binding = delivered_binding();
+        let credited =
+            compare_delivered_grades(&baseline, &finish, 4, 2, &policy, &binding).unwrap();
+        let relabelled =
+            compare_delivered_grades(&baseline, &baseline, 4, 2, &policy, &binding).unwrap();
+        (credited, relabelled)
+    }
+
+    #[test]
+    fn finish_receipt_credits_only_a_cue_met_delivered_comparison() {
+        let (credited, relabelled) = receipt_comparisons();
+        let receipt = FinishReceipt::from_delivered_comparison("wet-night", &credited).unwrap();
+        assert_eq!(receipt.schema, FINISH_RECEIPT_SCHEMA);
+        assert_eq!(receipt.requested_look, "wet-night");
+        assert_eq!(receipt.effective_pass, "appearance/wet-night (portable)");
+        assert_eq!(receipt.artifact_digest, "finish-digest");
+        assert_eq!(receipt.revision.as_deref(), Some("rev-1"));
+        assert!(
+            receipt.evidence_scope.contains("[36, 37)"),
+            "{}",
+            receipt.evidence_scope
+        );
+        assert_eq!(receipt.gpu_look_pass, GPU_LOOK_PASS_NOT_RUN);
+        receipt.verify_delivered(&credited).unwrap();
+        receipt.verify_against("finish-digest", "rev-1").unwrap();
+        // A neutral output carrying a wet-night request
+        // cannot claim effective wet-night: the relabelled
+        // comparison credits nothing, and a receipt built
+        // for the credited pass is not verified by it.
+        assert_eq!(
+            FinishReceipt::from_delivered_comparison("wet-night", &relabelled)
+                .unwrap_err()
+                .code,
+            UNVERIFIED_FINISH_CLAIM
+        );
+        assert_eq!(
+            receipt.verify_delivered(&relabelled).unwrap_err().code,
+            UNVERIFIED_FINISH_CLAIM
+        );
+    }
+
+    #[test]
+    fn finish_receipt_rejects_stale_and_unrelated_presentations() {
+        let (credited, _) = receipt_comparisons();
+        let mut receipt = FinishReceipt::from_delivered_comparison("wet-night", &credited).unwrap();
+        // Stale: another artifact presented under this receipt.
+        assert_eq!(
+            receipt.verify_artifact("base-digest").unwrap_err().code,
+            STALE_FINISH_RECEIPT
+        );
+        assert_eq!(
+            receipt
+                .verify_against("base-digest", "rev-1")
+                .unwrap_err()
+                .code,
+            STALE_FINISH_RECEIPT
+        );
+        // Unrelated: right artifact, foreign revision.
+        assert_eq!(
+            receipt
+                .verify_against("finish-digest", "rev-2")
+                .unwrap_err()
+                .code,
+            UNRELATED_FINISH_RECEIPT
+        );
+        // Unrelated: the receipt claims a pass the measurement does not credit.
+        receipt.effective_pass = "appearance/neutral (portable)".to_string();
+        assert_eq!(
+            receipt.verify_delivered(&credited).unwrap_err().code,
+            UNRELATED_FINISH_RECEIPT
+        );
+        // Unrelated: an encode-time receipt names no revision to verify against.
+        let encode_time = FinishReceipt::encode_time(
+            "neutra",
+            "appearance/neutral (portable)",
+            "finish-digest",
+            None,
+            "encode-time applied pass",
+        )
+        .unwrap();
+        assert_eq!(encode_time.gpu_look_pass, GPU_LOOK_PASS_NOT_RUN);
+        assert_eq!(
+            encode_time
+                .verify_against("finish-digest", "rev-1")
+                .unwrap_err()
+                .code,
+            UNRELATED_FINISH_RECEIPT
+        );
+        encode_time.verify_artifact("finish-digest").unwrap();
+    }
+
+    #[test]
+    fn finish_receipt_manifest_reader_keeps_legacy_manifests_without_evidence() {
+        // Legacy manifest: no finish_receipt field, readable, no invented evidence.
+        let legacy = br#"{"schema":"saiakera.ensayo-manifest.v1","frames":144}"#;
+        assert_eq!(finish_receipt_from_manifest_json(legacy).unwrap(), None);
+        let null_field = br#"{"schema":"saiakera.ensayo-manifest.v1","finish_receipt":null}"#;
+        assert_eq!(finish_receipt_from_manifest_json(null_field).unwrap(), None);
+        // Present receipt round-trips through the manifest field.
+        let (credited, _) = receipt_comparisons();
+        let receipt = FinishReceipt::from_delivered_comparison("wet-night", &credited).unwrap();
+        let manifest = serde_json::json!({ "finish_receipt": receipt }).to_string();
+        assert_eq!(
+            finish_receipt_from_manifest_json(manifest.as_bytes()).unwrap(),
+            Some(receipt)
+        );
+        // Malformed presentations reject instead of being trusted.
+        assert_eq!(
+            finish_receipt_from_manifest_json(b"not json")
+                .unwrap_err()
+                .code,
+            INVALID_FINISH_RECEIPT
+        );
+        let bad_schema = br#"{"finish_receipt":{"schema":"other","requested_look":"wet-night","effective_pass":"appearance/wet-night (portable)","artifact_digest":"d","evidence_scope":"s","gpu_look_pass":"NOT_RUN"}}"#;
+        assert_eq!(
+            finish_receipt_from_manifest_json(bad_schema)
+                .unwrap_err()
+                .code,
+            INVALID_FINISH_RECEIPT
+        );
+        let empty_claim = br#"{"finish_receipt":{"schema":"saiakera.finish-receipt.v1","requested_look":"wet-night","effective_pass":"","artifact_digest":"d","evidence_scope":"s","gpu_look_pass":"NOT_RUN"}}"#;
+        assert_eq!(
+            finish_receipt_from_manifest_json(empty_claim)
+                .unwrap_err()
+                .code,
+            INCOMPLETE_ATTRIBUTION
         );
     }
 }

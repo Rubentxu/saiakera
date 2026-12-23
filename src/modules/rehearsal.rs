@@ -83,7 +83,7 @@ use crate::operation::{OPERATION_BUDGET_EXCEEDED, OPERATION_CANCELLED, Operation
 use crate::planner::{
     CUT_DISPLACEMENT_THRESHOLD_PX, CutContinuity, CutSample, CutVerdict, ScreenPosition, assess_cut,
 };
-use crate::render::Appearance;
+use crate::render::{Appearance, AppearanceView};
 use crate::scene::{H, W};
 use glam::{Mat3, Vec3};
 use schemars::JsonSchema;
@@ -441,6 +441,15 @@ struct Manifest {
     warnings: Vec<String>,
     #[serde(rename = "notas", alias = "notes")]
     notes: Vec<String>,
+    /// Finish receipt (SAI-219): requested look vs the
+    /// pass effectively applied at encode time, the
+    /// artifact digest sealing the published MP4 and the
+    /// evidence scope of the claim. Sealed after encoding,
+    /// before publication; decoded-interval credit is
+    /// verified separately (`crate::finish`), never by
+    /// this receipt alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    finish_receipt: Option<crate::finish::FinishReceipt>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1583,6 +1592,50 @@ fn publish(temp: &Path, destination: &Path) -> Result<(), SceneError> {
     }
 }
 
+/// Portable pass label effectively applied for a view
+/// (SAI-219): the same naming the delivered-grade
+/// comparisons credit (`appearance/<look> (portable)`).
+fn finish_pass_label(view: AppearanceView) -> &'static str {
+    match view {
+        AppearanceView::Neutral => "appearance/neutral (portable)",
+        AppearanceView::BlueNight => "appearance/blue-night (portable)",
+        AppearanceView::WetNight => "appearance/wet-night (portable)",
+    }
+}
+
+/// Seals the encoded temporary movie under its finish
+/// receipt (SAI-219): Blake3 of the exact bytes about to
+/// be published, the requested look (`AppearanceView::name`)
+/// distinguished from the pass effectively applied while
+/// encoding, and a scope stating that decoded-interval
+/// credit is verified separately. A read or sealing
+/// failure publishes nothing.
+fn seal_finish_receipt(
+    temp_video: &Path,
+    apariencia: &Appearance,
+    frames: u32,
+) -> Result<crate::finish::FinishReceipt, SceneError> {
+    let bytes = fs::read(temp_video).map_err(|e| {
+        SceneError::without_path(
+            IO_ERROR,
+            format!("Cannot read the encoded movie to seal its finish receipt: {e}"),
+        )
+    })?;
+    let artifact_digest = blake3::hash(&bytes).to_hex().to_string();
+    crate::finish::FinishReceipt::encode_time(
+        apariencia.view.name(),
+        finish_pass_label(apariencia.view),
+        &artifact_digest,
+        None,
+        &format!(
+            "encode-time applied pass over all {frames} frames at {W}x{H}; \
+             decoded delivered-interval credit is verified separately \
+             (finish::compare_delivered_grades), never by this receipt alone"
+        ),
+    )
+    .map_err(|e| SceneError::without_path(IO_ERROR, format!("Cannot seal the finish receipt: {e}")))
+}
+
 fn codec_info() -> CodecInfo {
     CodecInfo {
         name: "libx264",
@@ -1864,7 +1917,11 @@ fn encode(
 /// move it (SAI-206). Pixel counts in `cuts[].samples` come from the
 /// shot-camera draws at those sampled frames; frames outside
 /// `film_coverage.sampled_ranges` were encoded but not observed for
-/// continuity (`unobserved_ranges`).
+/// continuity (`unobserved_ranges`). The manifest also seals a
+/// finish receipt (SAI-219): requested look, effective pass
+/// applied at encode time, artifact digest and evidence scope;
+/// decoded-interval credit is verified separately through
+/// `crate::finish` and is not claimed by the receipt alone.
 pub fn generate(
     doc: &Rehearsal,
     destination: &str,
@@ -1921,6 +1978,19 @@ fn generate_with_program(
         cortes_muestra,
         key_samples,
     } = codificado;
+    // SAI-219 finish receipt: seal the encoded temporary
+    // (the exact bytes about to be published) under the
+    // look requested and the portable pass effectively
+    // applied to every encoded frame. The receipt claims
+    // the encode-time applied pass only; decoded-interval
+    // credit stays with `crate::finish::compare_delivered_grades`.
+    let finish_receipt = match seal_finish_receipt(&temp_video, apariencia, frames) {
+        Ok(receipt) => receipt,
+        Err(e) => {
+            remove_quiet(&temp_video);
+            return Err(e);
+        }
+    };
     let (required, threshold) = doc.continuity_rule();
     let toma = |frame: u32| cortes_muestra.get(&frame).cloned();
     let mut cuts: Vec<CutContinuity> = Vec::new();
@@ -2065,6 +2135,7 @@ fn generate_with_program(
                 .to_string(),
             SCOPE.to_string(),
         ],
+        finish_receipt: Some(finish_receipt),
     };
     let temp_manifest = match reserve_temp(destination_path, ".manifest.json.part") {
         Ok(p) => p,
