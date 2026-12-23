@@ -4,8 +4,8 @@
 //! control transfer, and a settled final interval.
 //!
 //! The brief form is one call — [`EvadeFallIntent::brief`]
-//! validated against [`evade_fall_descriptor`], then
-//! [`direct_evade_fall`] — expanding to an editable plan: a
+//! validated against [`crate::motion::evade_fall::evade_fall_descriptor`], then
+//! [`crate::motion::evade_fall::direct_evade_fall`] — expanding to an editable plan: a
 //! typed descriptor, a authored clip over the existing
 //! humanoid rig identities (SAI-073/SAI-107 joint and part
 //! names), a SAI-090 transition spec (directed anticipation
@@ -21,7 +21,7 @@
 //! ## Solver ownership and honesty (AC4)
 //!
 //! Dynamic intervals resolve only through the optional
-//! Rapier seam (SAI-088/090). [`resolve_evade_fall`] tries the
+//! Rapier seam (SAI-088/090). [`crate::motion::evade_fall::resolve_evade_fall`] tries the
 //! transition spec first; when the backend is not compiled in
 //! it reports the missing capability (`backend_disabled`) and
 //! permits the verified directed bake of the full clip as a
@@ -32,13 +32,24 @@
 //! and [`EvadeFallSource::is_simulation`] is the only way the
 //! distinction is stated.
 //!
+//! The Rapier seam builds joint frames coincident at the
+//! template pose (the impact pose here), so its revolute
+//! angles are template-relative. This recipe normalizes the
+//! limits at that one boundary (`solver_rig`, SAI-207):
+//! shifting each authored bound by the template angle makes
+//! the solver enforce the rig's own absolute limits, while
+//! evaluation always reads the authored rest frame from the
+//! retained [`EvadeFallPlan::rig`]. A failing
+//! natural-body-motion check localizes its worst joint,
+//! segment and penetration by name and sample.
+//!
 //! ## Declared tolerances first (AC2, AC8)
 //!
 //! [`EvadeFallTolerances`] is part of the descriptor and is
 //! fixed before any evaluation runs: support gap, penetration,
 //! segment error, pose step, settle speed/drift, camera step
 //! and hand-visibility fraction. Evaluation
-//! ([`evaluate_evade_fall`]) only measures against them. The
+//! ([`crate::motion::evade_fall::evaluate_evade_fall`]) only measures against them. The
 //! five guide constraints expand to interval checks with
 //! explicit evidence scopes; perceived naturalness stays a
 //! human review item and is never inferred from joint limits.
@@ -82,7 +93,7 @@ use crate::motion::contact::{
 use crate::motion::physics::{
     BodyProps, GroundDesc, MotionKind, PhysicsConfig, PhysicsSceneDesc, RigDesc,
 };
-use crate::motion::rig::{Bone, BoneId, Joint, JointId, JointKind, Pose, Rig};
+use crate::motion::rig::{Bone, BoneId, Joint, JointId, JointKind, Pose, Rig, RigWorld};
 use crate::motion::transition::{
     IntervalSpec, ResidualReport, TransitionError, TransitionSpec, resolve_transition,
 };
@@ -270,7 +281,7 @@ impl From<crate::cinematic_composition::CompositionError> for EvadeFallError {
 
 /// Measurable tolerances declared by the fixture BEFORE any
 /// evaluation (AC2): every verdict in
-/// [`evaluate_evade_fall`] compares a measurement against
+/// [`crate::motion::evade_fall::evaluate_evade_fall`] compares a measurement against
 /// exactly these numbers. Distances/penetration in meters,
 /// speeds in m/s, angles in radians, fractions unitless.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -326,7 +337,7 @@ impl Default for EvadeFallTolerances {
 }
 
 /// One of the five named guide constraints, expanded to
-/// interval checks by [`evaluate_evade_fall`] (AC8).
+/// interval checks by [`crate::motion::evade_fall::evaluate_evade_fall`] (AC8).
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -585,7 +596,7 @@ pub fn evade_fall_descriptor() -> EvadeFallDescriptor {
 /// The brief SDK form (AC1): one typed call naming scene,
 /// actor, action, camera, look, duration and constraints,
 /// plus the editable recipe parameters. Every term is
-/// validated against [`evade_fall_descriptor`] before
+/// validated against [`crate::motion::evade_fall::evade_fall_descriptor`] before
 /// anything is built; unknown terms fail with the permitted
 /// choices at the datum.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1289,14 +1300,84 @@ impl EvadeFallPlan {
             translation: Vec3::new(0.0, -0.04 * self.scale, -0.04 * self.scale),
         }
     }
+}
 
+/// Signed angle of `child` relative to `parent` about `axis`,
+/// radians: the one angle-reading frame of this recipe (the
+/// rig rest frame — identity at the rest pose). The evaluator
+/// ([`sample_joint_readings`]) and the solver-rig normalization
+/// ([`solver_rig`]) both read angles through this function, so
+/// constraints and evaluation can never drift apart in frame.
+fn relative_signed_angle(parent: Mat3, child: Mat3, axis: [f32; 3]) -> f32 {
+    let qp = Quat::from_mat3(&parent).normalize();
+    let qc = Quat::from_mat3(&child).normalize();
+    let mut rel = qp.conjugate() * qc;
+    if rel.w < 0.0 {
+        rel = -rel;
+    }
+    let a = Vec3::from_array(axis).normalize();
+    2.0 * (rel.xyz().dot(a)).atan2(rel.w)
+}
+
+/// Revolute limits re-expressed in the template frame
+/// (SAI-207): the Rapier seam builds joint frames coincident
+/// at the template pose, so its AngX angle is measured from
+/// the template (`angle - template`), with the same sign as
+/// [`relative_signed_angle`] (pinned by a deterministic hinge:
+/// template -80 deg, authored max +10 deg, swing pins at
+/// -70 deg). Subtracting the template angle therefore makes
+/// the solver enforce the rig's own absolute `[min, max]`.
+/// Bounds clamp to `[-pi, pi]`, the rig's validated range;
+/// clamping only narrows the solver range, so the absolute
+/// angle the solver can reach stays inside `[min, max]`.
+fn template_relative_limits(min_rad: f32, max_rad: f32, template_rad: f32) -> (f32, f32) {
+    let pi = std::f32::consts::PI;
+    (
+        (min_rad - template_rad).clamp(-pi, pi),
+        (max_rad - template_rad).clamp(-pi, pi),
+    )
+}
+
+/// The rig handed to the physics seam: authored bones and
+/// spherical joints unchanged, revolute limits normalized to
+/// the template frame by [`template_relative_limits`] at the
+/// recipe-to-physics boundary (the one normalization boundary,
+/// SAI-207 AC1). The authored rig stays in
+/// [`EvadeFallPlan::rig`] untouched — evaluation, replay and
+/// the directed clip all keep reading the authored version;
+/// only the solver's enforcement frame changes. FK placement
+/// is unaffected for this fixture: every template angle lies
+/// inside its normalized range, so the solver rig places the
+/// bodies exactly where the authored rig does (pinned in
+/// `tests.rs`).
+fn solver_rig(rig: &Rig, template: &RigWorld) -> Rig {
+    let mut solver = rig.clone();
+    for joint in &mut solver.joints {
+        if let JointKind::Revolute { axis, min, max } = &mut joint.kind {
+            let parent = template.bone(joint.parent_bone.as_str()).expect("FK covers");
+            let child = template.bone(joint.child_bone.as_str()).expect("FK covers");
+            let template_angle =
+                relative_signed_angle(parent.world.linear, child.world.linear, *axis);
+            let (lo, hi) = template_relative_limits(min.0, max.0, template_angle);
+            *min = Radian(lo);
+            *max = Radian(hi);
+        }
+    }
+    solver
+}
+
+impl EvadeFallPlan {
     /// The SAI-090 transition spec: kinematic anticipation/
     /// dodge, one exactly-once handoff at the impact, then a
     /// dynamic fall-and-settle interval on the rooftop slab.
     /// Sphere colliders ride the bones at the impact pose
     /// (a capsule trunk plus head sphere bound the spine);
     /// friction is raised and restitution zeroed so the fall
-    /// settles instead of skating.
+    /// settles instead of skating. The dynamic interval runs
+    /// on the `solver_rig` (revolute limits normalized to
+    /// the template frame, SAI-207); the authored rig in
+    /// [`Self::rig`] is retained unchanged for evaluation,
+    /// replay and the directed clip.
     pub fn transition_spec(&self) -> Result<TransitionSpec, EvadeFallError> {
         let impact = self.intent.impact_world_frame;
         let rest = LAST_WORLD - impact;
@@ -1313,11 +1394,18 @@ impl EvadeFallPlan {
         };
         let root = self.impact_root();
         let world = self.rig.evaluate_from(&impact_pose, root)?;
-        // Segment capsules (plus pelvis/head spheres) ride
-        // the bones at the impact pose: limb capsules keep
-        // the drawn parts off the slab during the fall, and
-        // the torso capsule + head sphere bound how far the
-        // spine can fold once the trunk comes down.
+        // Colliders ride the bones at the impact pose: point
+        // spheres at the limb origins (a capsule trunk plus
+        // head sphere bound the spine), sized to the drawn
+        // parts' widths. Drawn-box reach past a point sphere
+        // is reported by evaluation as penetration (SAI-207
+        // localization) instead of being modeled away:
+        // box-wrapping capsule colliders were measured in the
+        // SAI-207 probe and rejected — penetration fell
+        // (0.209 -> 0.043 m) but the settle posture drifted
+        // from the authored fold (knee peak 78 deg vs the
+        // authored ~130 deg) and final speed worsened
+        // (0.71 -> 1.57 m/s).
         let mut bone_colliders = Vec::new();
         let at = |bone: &str| -> Vec3 {
             world
@@ -1424,7 +1512,10 @@ impl EvadeFallPlan {
         ground.half_extents_xz = [15.0, 15.0];
         let config = PhysicsConfig {
             dt_secs: self.dt_secs(),
-            solver_iterations: 16,
+            // Stiffest the seam admits (SAI-207): joint-limit
+            // and segment constraints at 24 fps impact loads
+            // soften visibly at lower iteration counts.
+            solver_iterations: 64,
             ..Default::default()
         };
         let physics = PhysicsBakeRequest::new(
@@ -1432,7 +1523,7 @@ impl EvadeFallPlan {
             PhysicsSceneDesc {
                 ground: Some(ground),
                 rigs: vec![RigDesc {
-                    rig: self.rig.clone(),
+                    rig: solver_rig(&self.rig, &world),
                     pose: impact_pose,
                     root_affine: root,
                     root_motion: MotionKind::Dynamic,
@@ -2151,13 +2242,17 @@ fn ground_clearance(colliders: &[Collider], id: &str) -> Result<f32, EvadeFallEr
 /// Segment-length error of one sample from stored affines:
 /// distance between the parent joint anchor and the child
 /// bone origin, against the rig's declared segment length.
+/// Returns the worst error and the child bone it belongs to
+/// (SAI-207 localization: a failing segment transient names
+/// its bone and sample, never only an aggregate).
 fn sample_segment_error(
     plan: &EvadeFallPlan,
     track: &MotionTrack,
     index: u64,
-) -> Result<f32, EvadeFallError> {
+) -> Result<(f32, String), EvadeFallError> {
     let frame = track.sample_exact(index)?;
     let mut worst = 0.0f32;
+    let mut worst_bone = String::new();
     for bone in &plan.rig.bones {
         let Some(parent) = &bone.parent else { continue };
         let parent_aff = frame.affine_of(parent.as_str()).expect("parent body");
@@ -2176,9 +2271,13 @@ fn sample_segment_error(
         let anchor = parent_aff.apply_point(parent_pivot);
         let measured = (child_aff.translation - anchor).length();
         let declared = plan.rig.segment_length(bone.id.as_str()).unwrap_or(0.0);
-        worst = worst.max((measured - declared).abs());
+        let err = (measured - declared).abs();
+        if err > worst {
+            worst = err;
+            worst_bone = bone.id.as_str().to_string();
+        }
     }
-    Ok(worst)
+    Ok((worst, worst_bone))
 }
 
 /// Signed waist pitch of one sample from stored affines,
@@ -2194,36 +2293,58 @@ fn sample_waist_deg(track: &MotionTrack, index: u64) -> f32 {
     (2.0 * rel.x.atan2(rel.w)).to_degrees()
 }
 
-/// Largest joint-limit excess of one sample measured from
-/// stored affines (radians): revolute joints read their
-/// signed angle about the declared axis against the rig's
-/// own [min, max]; spherical joints read total swing angle
-/// against `swing_max` (π in this rig — reported, not hidden).
-fn sample_joint_excess(plan: &EvadeFallPlan, track: &MotionTrack, index: u64) -> f32 {
+/// Per-joint readings of one sample measured from stored
+/// affines, in rig declaration order:
+/// `(joint id, angle, excess, lo, hi)` in radians. Revolute
+/// joints read their signed angle about the declared axis
+/// ([`relative_signed_angle`]) against the rig's own
+/// `[min, max]`; spherical joints read total swing angle
+/// against `[0, swing_max]` (π in this rig — reported, not
+/// hidden); other kinds read 0 against `[0, 0]`. This is the
+/// evaluator side of the one normalization boundary (SAI-207):
+/// it always measures in the authored rest frame, whichever
+/// rig the solver ran on.
+fn sample_joint_readings(
+    plan: &EvadeFallPlan,
+    track: &MotionTrack,
+    index: u64,
+) -> Vec<(String, f32, f32, f32, f32)> {
     let frame = track.sample_exact(index).expect("sample");
-    let mut worst = 0.0f32;
+    let mut readings = Vec::with_capacity(plan.rig.joints.len());
     for joint in &plan.rig.joints {
         let parent = frame.affine_of(joint.parent_bone.as_str()).expect("parent");
         let child = frame.affine_of(joint.child_bone.as_str()).expect("child");
-        let qp = Quat::from_mat3(&parent.linear).normalize();
-        let qc = Quat::from_mat3(&child.linear).normalize();
-        let rel = qp.conjugate() * qc;
-        let excess = match &joint.kind {
+        let reading = match &joint.kind {
             JointKind::Revolute { axis, min, max } => {
-                let a = Vec3::new(axis[0], axis[1], axis[2]).normalize();
-                let rel = if rel.w < 0.0 { -rel } else { rel };
-                let signed = 2.0 * (rel.xyz().dot(a)).atan2(rel.w);
-                (min.0 - signed).max(0.0).max((signed - max.0).max(0.0))
+                let signed = relative_signed_angle(parent.linear, child.linear, *axis);
+                let excess = (min.0 - signed).max(0.0).max((signed - max.0).max(0.0));
+                (joint.id.as_str().to_string(), signed, excess, min.0, max.0)
             }
             JointKind::Spherical { swing_max, .. } => {
+                let qp = Quat::from_mat3(&parent.linear).normalize();
+                let qc = Quat::from_mat3(&child.linear).normalize();
+                let rel = qp.conjugate() * qc;
                 let total = 2.0 * rel.w.abs().min(1.0).acos();
-                (total - swing_max.0).max(0.0)
+                let excess = (total - swing_max.0).max(0.0);
+                (joint.id.as_str().to_string(), total, excess, 0.0, swing_max.0)
             }
-            _ => 0.0,
+            _ => (joint.id.as_str().to_string(), 0.0, 0.0, 0.0, 0.0),
         };
-        worst = worst.max(excess);
+        readings.push(reading);
     }
-    worst
+    readings
+}
+
+/// Largest joint-limit excess of one sample measured from
+/// stored affines (radians); see [`sample_joint_readings`].
+/// Test-only convenience: evaluation consumes the readings
+/// directly to localize the worst joint.
+#[cfg(test)]
+fn sample_joint_excess(plan: &EvadeFallPlan, track: &MotionTrack, index: u64) -> f32 {
+    sample_joint_readings(plan, track, index)
+        .into_iter()
+        .map(|r| r.2)
+        .fold(0.0f32, f32::max)
 }
 
 /// Semantic hand anchors of one stored sample by pure
@@ -2347,8 +2468,13 @@ pub fn evaluate_evade_fall(
     let mut frames: Vec<ContactFrame> = Vec::new();
     let mut per_sample: Vec<Vec<Collider>> = Vec::new();
     let mut max_penetration = 0.0f32;
+    let mut worst_pen: (f32, String, u64) = (0.0, String::new(), 0);
     let mut max_segment = 0.0f32;
+    let mut worst_seg: (f32, String, u64) = (0.0, String::new(), 0);
     let mut max_joint_excess = 0.0f32;
+    // Worst joint-limit reading across all samples (SAI-207
+    // localization): (joint, sample, angle, excess, lo, hi) rad.
+    let mut worst_joint: Option<(String, u64, f32, f32, f32, f32)> = None;
     let mut max_pose_step = 0.0f32;
     let mut prev_translations: Option<BTreeMap<String, Vec3>> = None;
     let mut body_min_clearance: Vec<f32> = Vec::new();
@@ -2358,13 +2484,26 @@ pub fn evaluate_evade_fall(
         for c in &colliders {
             if c.id.as_str() != "ground-slab" {
                 let clearance = ground_query(c, Meter(0.0))?.clearance.0;
-                max_penetration = max_penetration.max(-clearance);
+                let pen = -clearance;
+                if pen > max_penetration {
+                    max_penetration = pen;
+                    worst_pen = (pen, c.id.as_str().to_string(), index);
+                }
                 sample_min = sample_min.min(clearance);
             }
         }
         body_min_clearance.push(sample_min);
-        max_segment = max_segment.max(sample_segment_error(plan, track, index)?);
-        max_joint_excess = max_joint_excess.max(sample_joint_excess(plan, track, index));
+        let (seg_err, seg_bone) = sample_segment_error(plan, track, index)?;
+        if seg_err > max_segment {
+            max_segment = seg_err;
+            worst_seg = (seg_err, seg_bone, index);
+        }
+        for (joint_id, angle, excess, lo, hi) in sample_joint_readings(plan, track, index) {
+            if excess > max_joint_excess {
+                max_joint_excess = excess;
+                worst_joint = Some((joint_id, index, angle, excess, lo, hi));
+            }
+        }
         let frame = track.sample_exact(index)?;
         let mut translations = BTreeMap::new();
         for body in &frame.bodies {
@@ -2441,7 +2580,7 @@ pub fn evaluate_evade_fall(
             foot_r_clearance_m: ground_clearance(colliders, "foot-r")?,
             left_hand: lh.to_array(),
             right_hand: rh.to_array(),
-            segment_error_m: sample_segment_error(plan, track, idx)?,
+            segment_error_m: sample_segment_error(plan, track, idx)?.0,
         })
     };
     let beats = vec![
@@ -2553,8 +2692,11 @@ pub fn evaluate_evade_fall(
                 foot_r: &foot_r,
                 body_support_worst,
                 max_penetration,
+                worst_pen,
                 max_segment,
+                worst_seg,
                 max_joint_excess,
+                worst_joint,
                 max_pose_step,
                 drift,
                 final_speed,
@@ -2599,8 +2741,15 @@ struct CheckData<'a> {
     foot_r: &'a ContactIntervalReport,
     body_support_worst: f32,
     max_penetration: f32,
+    /// Worst penetration localization: (meters, body, sample).
+    worst_pen: (f32, String, u64),
     max_segment: f32,
+    /// Worst segment-error localization: (meters, child bone, sample).
+    worst_seg: (f32, String, u64),
     max_joint_excess: f32,
+    /// Worst joint-limit reading, when any excess occurred:
+    /// (joint, sample, angle, excess, lo, hi) in radians.
+    worst_joint: Option<(String, u64, f32, f32, f32, f32)>,
     max_pose_step: f32,
     drift: f32,
     final_speed: f32,
@@ -2680,6 +2829,30 @@ fn build_checks(
     } else {
         "directed fallback bake — NOT a simulation".to_string()
     };
+    // SAI-207 localization: every failing sub-measure names its
+    // joint/bone/body and sample, so a failure is evidence, not
+    // an aggregate expectation.
+    let joint_note = match &d.worst_joint {
+        Some((joint, sample, angle, _excess, lo, hi)) => format!(
+            "worst joint-limit excess at {joint} sample {sample}: {:.1} deg vs authored [{:.1}, {:.1}] deg",
+            angle.to_degrees(),
+            lo.to_degrees(),
+            hi.to_degrees()
+        ),
+        None => "no joint-limit excess on any sample".to_string(),
+    };
+    let seg_note = format!(
+        "worst segment {} sample {} ({:.2e} m)",
+        d.worst_seg.1, d.worst_seg.2, d.worst_seg.0
+    );
+    let pen_note = if d.max_penetration > 0.0 {
+        format!(
+            "worst penetration {} sample {} ({:.4} m)",
+            d.worst_pen.1, d.worst_pen.2, d.worst_pen.0
+        )
+    } else {
+        "no penetration".to_string()
+    };
     vec![
         ConstraintCheck {
             id: ConstraintId::ContinuousCamera,
@@ -2709,7 +2882,7 @@ fn build_checks(
             evidence_scope: "track_affines_all_96_samples_segment_jointlimit_penetration_pose_step_plus_transfer_count",
             human_review_required: true,
             detail: format!(
-                "segment err {:.2e} m (tol {:.3}), joint excess {:.4} rad (tol {:.2}), penetration {:.4} m (tol {:.2}), pose step {:.4} m (tol {:.2}), transfers {}; {}; perceived naturalness is human review, never inferred from limits",
+                "segment err {:.2e} m (tol {:.3}), joint excess {:.4} rad (tol {:.2}), penetration {:.4} m (tol {:.2}), pose step {:.4} m (tol {:.2}), transfers {}; {}; {}; {}; {}; perceived naturalness is human review, never inferred from limits",
                 d.max_segment,
                 tol.segment_error_m,
                 d.max_joint_excess,
@@ -2719,6 +2892,9 @@ fn build_checks(
                 d.max_pose_step,
                 tol.pose_step_m,
                 d.transfers,
+                joint_note,
+                seg_note,
+                pen_note,
                 source_note
             ),
             worst: Some(d.max_segment),

@@ -95,6 +95,188 @@ fn authored_rig_is_182_with_feet_on_the_ground() {
     assert!(bare.attachments.is_empty());
 }
 
+/// SAI-207 AC3 fast regression (default route, no physics):
+/// one joint's limits normalized to the template frame. The
+/// Rapier seam measures from the template pose, so the solver
+/// range is [min - template, max - template] clamped to the
+/// rig-validated [-pi, pi]; clamping only narrows, never lets
+/// the absolute angle leave the authored [min, max].
+#[test]
+fn template_relative_limits_single_joint() {
+    let deg = |d: f32| d.to_radians();
+    // Knee-l at the impact template (measured 40.931 deg): the
+    // authored [-150, 150] becomes [-190.931, 109.069], clamped
+    // to [-180, 109.069]. Absolute reach: -180+40.931 = -139.069
+    // (inside [-150, 150]) and 109.069+40.931 = 150 exactly.
+    let (lo, hi) = template_relative_limits(deg(-150.0), deg(150.0), deg(40.931));
+    assert!((lo - deg(-180.0)).abs() < 1e-6, "lo {lo}");
+    assert!((hi - deg(109.069)).abs() < 1e-4, "hi {hi}");
+    let abs_lo = deg(40.931) + lo;
+    let abs_hi = deg(40.931) + hi;
+    assert!(abs_lo >= deg(-150.0) && abs_hi <= deg(150.0) + 1e-6);
+    assert!((abs_hi - deg(150.0)).abs() < 1e-4, "abs_hi {abs_hi}");
+    // Waist at template -5 deg: no clamping, pure shift.
+    let (lo, hi) = template_relative_limits(deg(-90.0), deg(90.0), deg(-5.0));
+    assert!((lo - deg(-85.0)).abs() < 1e-6, "lo {lo}");
+    assert!((hi - deg(95.0)).abs() < 1e-6, "hi {hi}");
+    // Zero template is the identity (rest-built worlds unchanged).
+    let (lo, hi) = template_relative_limits(deg(-30.0), deg(40.0), 0.0);
+    assert!((lo - deg(-30.0)).abs() < 1e-7 && (hi - deg(40.0)).abs() < 1e-7);
+}
+
+/// SAI-207 AC1: the solver rig enforces the authored absolute
+/// limits at the impact template, FK placement is identical
+/// to the authored rig (no clamping displacement), and the
+/// authored rig itself is retained untouched.
+#[test]
+fn solver_rig_normalizes_at_template_and_retains_authored() {
+    let plan = direct_evade_fall(EvadeFallIntent::brief(), "sai207-test").unwrap();
+    let specs = key_specs(plan.intent.impact_world_frame);
+    let (impact_pose, _) = build_key(&plan.rig, plan.scale, specs.last().unwrap()).unwrap();
+    let root = plan.impact_root();
+    let world = plan.rig.evaluate_from(&impact_pose, root).unwrap();
+    let solver = solver_rig(&plan.rig, &world);
+    let authored_knee = plan
+        .rig
+        .joints
+        .iter()
+        .find(|j| j.id.as_str() == "knee-l")
+        .unwrap();
+    let JointKind::Revolute { max: authored_max, .. } = authored_knee.kind else {
+        panic!("knee-l is revolute");
+    };
+    assert!(
+        (authored_max.0 - 2.617_993_9).abs() < 1e-6,
+        "authored knee max retained: {authored_max:?}"
+    );
+    for joint in &solver.joints {
+        let JointKind::Revolute { axis, min, max } = &joint.kind else {
+            continue;
+        };
+        let parent = world.bone(joint.parent_bone.as_str()).unwrap();
+        let child = world.bone(joint.child_bone.as_str()).unwrap();
+        let template =
+            relative_signed_angle(parent.world.linear, child.world.linear, *axis);
+        // Solver range is the authored range shifted by the
+        // template angle, clamped only at +-pi (narrowing).
+        let authored = plan
+            .rig
+            .joints
+            .iter()
+            .find(|j| j.id == joint.id)
+            .unwrap();
+        let JointKind::Revolute {
+            min: amin,
+            max: amax,
+            ..
+        } = authored.kind
+        else {
+            unreachable!()
+        };
+        let pi = std::f32::consts::PI;
+        assert!(
+            (min.0 - (amin.0 - template).clamp(-pi, pi)).abs() < 1e-6,
+            "{} min {}",
+            joint.id,
+            min.0
+        );
+        assert!(
+            (max.0 - (amax.0 - template).clamp(-pi, pi)).abs() < 1e-6,
+            "{} max {}",
+            joint.id,
+            max.0
+        );
+        // The template angle itself sits inside the solver
+        // range, so solver FK cannot clamp the placement.
+        assert!(
+            template >= min.0 - 1e-6 && template <= max.0 + 1e-6,
+            "{} template {template} in [{}, {}]",
+            joint.id,
+            min.0,
+            max.0
+        );
+    }
+    // FK identity: solver rig places every bone exactly where
+    // the authored rig does at the impact pose.
+    let solver_world = solver.evaluate_from(&impact_pose, root).unwrap();
+    for bone in &plan.rig.bones {
+        let a = world.bone(bone.id.as_str()).unwrap().world.translation;
+        let b = solver_world.bone(bone.id.as_str()).unwrap().world.translation;
+        assert!(
+            (a - b).length() < 1e-6,
+            "{} placement {} vs {}",
+            bone.id,
+            a,
+            b
+        );
+    }
+}
+
+/// SAI-207 AC1 negative control: a deliberately impossible
+/// pose (knee-l at 170 deg against the authored 150 deg limit,
+/// baked on a wide-limit rig so FK does not clamp it away)
+/// still fails the joint-limit measure against the authored
+/// rig, localized to knee-l. The authored directed take
+/// passes the same measure on every sample.
+#[test]
+fn impossible_pose_is_negative_control_for_joint_limits() {
+    let plan = direct_evade_fall(EvadeFallIntent::brief(), "sai207-test").unwrap();
+    let limit = 2.617_993_9f32; // authored knee bound, radians (150 deg)
+    let mut wide = plan.rig.clone();
+    for joint in &mut wide.joints {
+        if let JointKind::Revolute { min, max, .. } = &mut joint.kind {
+            if joint.id.as_str().starts_with("knee") {
+                *min = Radian(-std::f32::consts::PI);
+                *max = Radian(std::f32::consts::PI);
+            }
+        }
+    }
+    let pose = Pose::rest().with_angle("knee-l", Radian(170.0f32.to_radians()));
+    let root = RootPose {
+        translation: [Meter(0.0); 3],
+        yaw: Radian::ZERO,
+    };
+    let clip = ClipDef::new(
+        ClipId::new("impossible-control"),
+        95.0 / 24.0,
+        LoopMode::Once,
+        RootMotionPolicy::ClipOwned,
+        vec![
+            Keyframe::new(0.0, pose.clone()).with_root(root.clone()),
+            Keyframe::new(95.0 / 24.0, pose).with_root(root),
+        ],
+    );
+    let req = DirectedBakeRequest::new("sai207-control", wide, clip, 1.0 / 24.0, 95);
+    let track = bake_directed(&req, &BakeLimits::default()).unwrap();
+    let excess = sample_joint_excess(&plan, &track, 10);
+    let expected = 170.0f32.to_radians() - limit;
+    assert!(
+        excess > plan.descriptor.tolerances.joint_limit_tolerance_rad,
+        "impossible pose must exceed tolerance: {excess}"
+    );
+    assert!(
+        (excess - expected).abs() < 0.005,
+        "excess {excess} vs expected {expected}"
+    );
+    let readings = sample_joint_readings(&plan, &track, 10);
+    let knee = readings.iter().find(|r| r.0 == "knee-l").unwrap();
+    assert!(
+        (knee.1.to_degrees() - 170.0).abs() < 0.01,
+        "knee-l reading {} deg",
+        knee.1.to_degrees()
+    );
+    // Positive control: the authored directed take stays
+    // within limits on every sample, same measure.
+    let authored = bake_directed(&plan.directed_request().unwrap(), &BakeLimits::default()).unwrap();
+    for index in 0..96u64 {
+        let e = sample_joint_excess(&plan, &authored, index);
+        assert!(
+            e <= plan.descriptor.tolerances.joint_limit_tolerance_rad,
+            "authored sample {index} excess {e}"
+        );
+    }
+}
+
 #[test]
 fn descriptor_declares_tolerances_before_evaluation() {
     let d = evade_fall_descriptor();

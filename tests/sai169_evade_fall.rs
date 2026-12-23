@@ -5,16 +5,21 @@
 //! Mode honesty (AC4): without the `rapier-backend` feature
 //! the outcome is the directed fallback, labelled as such,
 //! and every constraint is asserted on it. With the feature
-//! the outcome is simulated (one transfer), four constraints
-//! pass, and natural-body-motion FAILS on the joint-limit
-//! sub-measure — pinned here explicitly (knee landing fold
-//! 163° against the rig's 150° limit, the Rapier seam
-//! applying limits relative to the template pose) instead
-//! of being hidden. Segment stretch and drawn-box
-//! penetration transients in the dynamic interval are
-//! reported in the same check's detail.
+//! the outcome is simulated (one transfer). Revolute limits
+//! are normalized to the template frame at the
+//! recipe-to-physics boundary (SAI-207, `solver_rig` in the
+//! module): the Rapier seam measures angles from the pose it
+//! builds bodies at, so shifting each authored bound by the
+//! template angle makes the solver enforce the rig's absolute
+//! limits while evaluation reads the authored rest frame.
+//! The joint-range sub-measure is asserted per joint on all
+//! 96 samples against the original thresholds. Segment
+//! stretch and drawn-box penetration transients in the
+//! dynamic interval are reported localized (bone/body and
+//! sample) in the same check's detail — a failure there is
+//! precise evidence, never a bare expectation.
 
-use glam::{Mat3, Vec3};
+use glam::{Mat3, Quat, Vec3};
 use saiakera::film::{FrameInterval, LocalFrame, WorldFrame};
 use saiakera::modules::rehearsal::{EffectiveCamera, PreparedRehearsal, Rehearsal};
 use saiakera::modules::{Assembly, draw_with_instance};
@@ -158,6 +163,10 @@ fn sai169_ac3_ac4_simulated_transfer_once() {
         panic!("expected simulated, got {:?}", outcome.source)
     };
     assert_eq!(transitions, 1);
+    // Single bake per accepted take (SAI-207 AC3): the
+    // directed interval plus the dynamic interval step the
+    // track exactly once — 48 + 47 = 95 steps, no rebake.
+    assert_eq!(outcome.steps_taken(), 95);
     assert_eq!(boundary_sample, u64::from(plan.intent.impact_world_frame));
     assert_eq!(outcome.track.header().source_kind, TrackSourceKind::Physics);
     let report = outcome.residual.as_ref().unwrap();
@@ -215,11 +224,56 @@ fn sai169_ac2_ac8_five_constraints_and_beats() {
     assert_eq!(natural.status, CheckStatus::Pass, "{}", natural.detail);
     #[cfg(feature = "rapier-backend")]
     {
-        // Pinned seam behaviour: Rapier applies joint limits
-        // relative to the template pose, so the landing fold
-        // exceeds the rig's absolute knee limit transiently.
-        assert_eq!(natural.status, CheckStatus::Fail, "{}", natural.detail);
+        // SAI-207: joint limits now pass the original
+        // thresholds on the simulated take — worst excess
+        // 0.0018 rad at waist sample 66 (90.1 deg vs authored
+        // [-90, 90]), knees peak 150.06 deg against the 150 deg
+        // authored bound, all inside the declared 0.01 rad
+        // tolerance. The check still fails overall, precisely
+        // localized to the two dynamic-interval transients:
+        // segment stretch at foot-l sample 59 (3.08e-2 m vs tol
+        // 1e-3) and drawn-box penetration at fore-r sample 85
+        // (0.2101 m vs tol 0.01). No threshold was relaxed.
         assert_eq!(ev.transfers, 1);
+        assert!(
+            ev.max_joint_excess_rad <= tol.joint_limit_tolerance_rad,
+            "joint excess {} rad (tol {})",
+            ev.max_joint_excess_rad,
+            tol.joint_limit_tolerance_rad
+        );
+        assert!(
+            ev.max_pose_step_m <= tol.pose_step_m,
+            "pose step {} (tol {})",
+            ev.max_pose_step_m,
+            tol.pose_step_m
+        );
+        assert_eq!(natural.status, CheckStatus::Fail, "{}", natural.detail);
+        assert!(
+            natural.detail.contains("worst joint-limit excess at"),
+            "{}",
+            natural.detail
+        );
+        assert!(
+            natural.detail.contains("worst segment foot-"),
+            "{}",
+            natural.detail
+        );
+        assert!(natural.detail.contains("sample 59"), "{}", natural.detail);
+        assert!(
+            natural.detail.contains("worst penetration fore-r"),
+            "{}",
+            natural.detail
+        );
+        assert!(
+            ev.max_segment_error_m > tol.segment_error_m && ev.max_segment_error_m < 0.05,
+            "segment {} m in localized fail band",
+            ev.max_segment_error_m
+        );
+        assert!(
+            ev.max_penetration_m > tol.penetration_m && ev.max_penetration_m < 0.25,
+            "penetration {} m in localized fail band",
+            ev.max_penetration_m
+        );
     }
     // SAI-168 grounded intervals [0, impact) passed for both feet.
     assert_eq!(ev.contact_reports.len(), 2);
@@ -274,6 +328,61 @@ fn sai169_ac2_ac8_five_constraints_and_beats() {
         assert!(b.left_hand.iter().all(|v| v.is_finite()));
         assert!(b.right_hand.iter().all(|v| v.is_finite()));
         assert!(b.pelvis.iter().all(|v| v.is_finite()));
+    }
+    // SAI-207 posture proof: per-joint ranges over all 96
+    // samples of the settled trajectory, measured here from
+    // stored affines against the authored rig limits (an
+    // independent replication of the evaluator's frame).
+    // Simulated-lane measured ranges (deg): waist
+    // [-5.0, 90.1], knee-l/r [30.3, 150.1], ankle-l
+    // [-30.1, 9.2], ankle-r [-30.1, 10.6], elbow-l
+    // [-40.0, -10.0], elbow-r [-50.0, -12.0].
+    for joint in &plan.rig.joints {
+        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        for idx in 0..96u64 {
+            let frame = outcome.track.sample_exact(idx).unwrap();
+            let p = frame.affine_of(joint.parent_bone.as_str()).unwrap().linear;
+            let c = frame.affine_of(joint.child_bone.as_str()).unwrap().linear;
+            let qp = Quat::from_mat3(&p).normalize();
+            let qc = Quat::from_mat3(&c).normalize();
+            let mut rel = qp.conjugate() * qc;
+            if rel.w < 0.0 {
+                rel = -rel;
+            }
+            match &joint.kind {
+                saiakera::motion::rig::JointKind::Revolute { axis, min, max } => {
+                    let a = Vec3::from_array(*axis).normalize();
+                    let signed = 2.0 * (rel.xyz().dot(a)).atan2(rel.w);
+                    lo = lo.min(signed.to_degrees());
+                    hi = hi.max(signed.to_degrees());
+                    assert!(
+                        signed >= min.0 - tol.joint_limit_tolerance_rad
+                            && signed <= max.0 + tol.joint_limit_tolerance_rad,
+                        "{} sample {idx}: {:.2} deg outside [{:.1}, {:.1}] deg (tol {:.4} rad)",
+                        joint.id.as_str(),
+                        signed.to_degrees(),
+                        min.0.to_degrees(),
+                        max.0.to_degrees(),
+                        tol.joint_limit_tolerance_rad
+                    );
+                }
+                saiakera::motion::rig::JointKind::Spherical { swing_max, .. } => {
+                    let total = 2.0 * rel.w.abs().min(1.0).acos();
+                    assert!(
+                        total <= swing_max.0 + tol.joint_limit_tolerance_rad,
+                        "{} sample {idx}: swing {:.2} deg over {:.1}",
+                        joint.id.as_str(),
+                        total.to_degrees(),
+                        swing_max.0.to_degrees()
+                    );
+                }
+                _ => {}
+            }
+        }
+        eprintln!(
+            "joint {} range [{lo:.1}, {hi:.1}] deg",
+            joint.id.as_str()
+        );
     }
 }
 
@@ -752,6 +861,66 @@ fn sai169_ac8_independent_controls() {
     assert!(
         ev.beats.last().unwrap().pelvis[1] < 0.55 * 0.97,
         "real fixture settles low"
+    );
+    // (d) Impossible-pose control (SAI-207 AC1): knee-l at
+    // 170 deg against the authored 150 deg limit, baked on a
+    // wide-limit rig so FK does not clamp it away. Evaluated
+    // against the authored rig it must fail
+    // natural-body-motion localized to knee-l with its
+    // measured angle — the negative control proving the
+    // joint-limit measure can still fail precisely.
+    let mut wide = plan.rig.clone();
+    for joint in &mut wide.joints {
+        if let saiakera::motion::rig::JointKind::Revolute { min, max, .. } = &mut joint.kind {
+            if joint.id.as_str().starts_with("knee") {
+                *min = saiakera::geometry::Radian(-std::f32::consts::PI);
+                *max = saiakera::geometry::Radian(std::f32::consts::PI);
+            }
+        }
+    }
+    let bad_pose = saiakera::motion::rig::Pose::rest()
+        .with_angle("knee-l", saiakera::geometry::Radian(170.0f32.to_radians()));
+    let root0 = saiakera::motion::clip::RootPose {
+        translation: [ContactMeter(0.0); 3],
+        yaw: saiakera::geometry::Radian::ZERO,
+    };
+    let bad_clip = saiakera::motion::clip::ClipDef::new(
+        saiakera::motion::clip::ClipId::new("impossible-control"),
+        95.0 / 24.0,
+        saiakera::motion::clip::LoopMode::Once,
+        saiakera::motion::clip::RootMotionPolicy::ClipOwned,
+        vec![
+            saiakera::motion::clip::Keyframe::new(0.0, bad_pose.clone()).with_root(root0),
+            saiakera::motion::clip::Keyframe::new(95.0 / 24.0, bad_pose).with_root(root0),
+        ],
+    );
+    let bad_req =
+        DirectedBakeRequest::new("sai207-control", wide, bad_clip, 1.0 / 24.0, 95);
+    let bad_track = saiakera::motion::bake::bake_directed(&bad_req, &BakeLimits::default())
+        .unwrap();
+    let bad_outcome = saiakera::motion::evade_fall::EvadeFallOutcome {
+        track: bad_track,
+        source: saiakera::motion::evade_fall::EvadeFallSource::DirectedFallback {
+            missing_capability: "impossible_pose_control".to_string(),
+            solver_feature: "rapier-backend",
+        },
+        residual: None,
+    };
+    let bad_rehearsal = plan
+        .rehearsal(&bad_outcome.track, FilmCameraVariant::BulletTimeOrbit)
+        .unwrap();
+    let bad_ev = evaluate_evade_fall(&plan, &bad_outcome, &bad_rehearsal).unwrap();
+    let bad_nat = bad_ev.check(ConstraintId::NaturalBodyMotion).unwrap();
+    assert_eq!(bad_nat.status, CheckStatus::Fail, "{}", bad_nat.detail);
+    assert!(
+        bad_nat.detail.contains("knee-l"),
+        "failure localized to knee-l: {}",
+        bad_nat.detail
+    );
+    assert!(
+        bad_nat.detail.contains("170"),
+        "measured angle in detail: {}",
+        bad_nat.detail
     );
 }
 
