@@ -1,0 +1,93 @@
+{
+ "schema": "saiakera.sai225-real-evidence.v1",
+ "task": "SAI-225 (Saiakera-Media-2026-12-23-v2 key M01)",
+ "date": "2026-12-23",
+ "legs": {
+  "real": {
+   "result": "PASS",
+   "binary": "saiakera 0.1.0 (0ed7f71aec2bc7a3da85488be13d3ca6bf597431)",
+   "binary_note": "release binary built from origin/main 0ed7f71 plus the SAI-225 working tree (this commit); copied to a private path before the run because the shared global CARGO_TARGET_DIR release artifact races with the parallel SAI-226 worker",
+   "endpoint": "http://127.0.0.1:8188",
+   "doctor": {
+    "schema": "saiakera.comfy-doctor.v1",
+    "endpoint": "http://127.0.0.1:8188",
+    "available": true,
+    "status": "available",
+    "server_version": "0.49.3",
+    "server_os": "linux",
+    "devices": [
+     "cuda:0 NVIDIA GeForce RTX 4060 Ti : cudaMallocAsync"
+    ],
+    "checkpoints": [
+     "v1-5-pruned-emaonly.safetensors"
+    ],
+    "duration_ms": 820
+   },
+   "comfyui": {
+    "tag": "v0.49.3",
+    "git_sha": "a75193d3fb7218b5bc53d8be6f2542a6cbcc5def",
+    "server_version": "0.49.3",
+    "os": "linux",
+    "python": "3.12.15",
+    "torch": "2.14.1+cu126 (upgraded from 2.6.0+cu124: comfy-kitchen 0.2.44 custom_op annotations need newer torch; first launch failure recorded honestly)"
+   },
+   "gpu": "NVIDIA GeForce RTX 4060 Ti 16380 MiB, driver 620.85.02",
+   "model": {
+    "filename": "v1-5-pruned-emaonly.safetensors",
+    "size_bytes": 4265146304,
+    "license": "CreativeML OpenRAIL-M (runwayml/stable-diffusion-v1-5)",
+    "source": "https://huggingface.co/runwayml/stable-diffusion-v1-5/resolve/main/v1-5-pruned-emaonly.safetensors"
+   },
+   "workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+   "prompt_id": "972693fe-9377-4798-8fdc-28fc7cad9346",
+   "client_id": "c131452f4514516ed4fb79e56c6a497011e1e30b58d000996317b8e7bcd594c7",
+   "prompt": "a red cube on a table, soft studio light",
+   "negative_prompt": "blurry, deformed",
+   "params": {
+    "seed": 42,
+    "steps": 12,
+    "cfg": 7.0,
+    "width": 512,
+    "height": 512
+   },
+   "duration_ms": 7392,
+   "adopted_existing": false,
+   "artifact": {
+    "job_id": "job-5b6dba5a9108c3ec09b62ebf5a350bea",
+    "store_relative_path": "artifacts/job-5b6dba5a9108c3ec09b62ebf5a350bea.bin",
+    "blake3_hex": "fe45b57c1c24d2ab5a349f74ee6ff3c488c45e00695b3ae7b5ffd3dd96b95881",
+    "size_bytes": 294069,
+    "receipt_job_id": "job-5b6dba5a9108c3ec09b62ebf5a350bea",
+    "committed_copy": "evidence/sai225-comfy-real.png (byte-identical copy of the published artifact)"
+   }
+  },
+  "mock_contract": {
+   "result": "PASS",
+   "suite": "tests/sai225_comfy.rs (deterministic fake ComfyUI over real loopback HTTP)",
+   "cases": [
+    "happy_path_publishes_verified_artifact_and_receipt",
+    "missing_backend_fails_before_any_submission_and_releases_quota",
+    "disconnect_after_submit_reconciles_without_a_second_post",
+    "prompt_rejection_is_terminal_and_never_retried",
+    "missing_model_is_refused_before_submission",
+    "cancellation_is_scoped_and_never_interrupts_the_server",
+    "jobs_quota_idempotency_and_grants_are_reused_not_reinvented",
+    "doctor_adopts_an_existing_endpoint_read_only"
+   ],
+   "unit": "src/media_comfy.rs #[cfg(test)] (8 tests)"
+  }
+ },
+ "honest_limits": [
+  "Private ComfyUI install lived in an ephemeral sibling directory (deleted after capture); reproduce with the commands below. No model/GPU/server state persists in the repo.",
+  "Image bytes are a diffusion sample, not bit-reproducible across GPU stacks; the receipt binds this run only.",
+  "Seed is capped at 0..=65535 in v1 by the shared job input mapping.",
+  "History search is bounded to 16 MiB; a server whose history outgrows it reports ambiguous on resume instead of submitting blindly."
+ ],
+ "reproduce": [
+  "uv python install 3.12 && git clone --depth 1 --branch v0.49.3 https://github.com/comfyanonymous/ComfyUI.git ComfyUI",
+  "cd ComfyUI && uv venv --python 3.12 .venv && VIRTUAL_ENV=$PWD/.venv uv pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu126 && VIRTUAL_ENV=$PWD/.venv uv pip install -r requirements.txt",
+  "curl -L -o models/checkpoints/v1-5-pruned-emaonly.safetensors https://huggingface.co/runwayml/stable-diffusion-v1-5/resolve/main/v1-5-pruned-emaonly.safetensors",
+  ".venv/bin/python main.py --listen 127.0.0.1 --port 8188 --disable-auto-launch",
+  "saiakera media doctor && saiakera media image STORE --prompt='a red cube on a table, soft studio light' --negative='blurry, deformed' --model=v1-5-pruned-emaonly.safetensors --seed=42 --steps=12 --cfg=7 --width=512 --height=512 --idempotency-key=sai225-real-1 --expires=YYYY-MM-DD --endpoint=http://127.0.0.1:8188"
+ ]
+}

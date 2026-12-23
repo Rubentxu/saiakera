@@ -241,6 +241,18 @@ const JOB_SUBCOMMANDS: &[SubcommandSpec] = &[
         aliases: &["cancelar"],
     },
 ];
+/// `media` suboperations (SAI-225): read-only adoption doctor
+/// and one headless ComfyUI image through the job store.
+const MEDIA_SUBCOMMANDS: &[SubcommandSpec] = &[
+    SubcommandSpec {
+        name: "doctor",
+        aliases: &[],
+    },
+    SubcommandSpec {
+        name: "image",
+        aliases: &[],
+    },
+];
 const RECEIVED_SUBCOMMANDS: &[SubcommandSpec] = &[
     SubcommandSpec {
         name: "import",
@@ -543,6 +555,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: &["trabajo"],
         summary: "Submit, run or resume, inspect and cancel local render jobs without duplicating work (legacy: trabajo)",
         subcommands: JOB_SUBCOMMANDS,
+    },
+    CommandSpec {
+        name: "media",
+        aliases: &[],
+        summary: "Adopt a local ComfyUI endpoint read-only and render headless images through the existing job contract (doctor, image)",
+        subcommands: MEDIA_SUBCOMMANDS,
     },
     CommandSpec {
         name: "received",
@@ -1129,6 +1147,8 @@ pub fn schema_values() -> serde_json::Map<String, Value> {
     schema!("job_report", crate::jobs::JobView);
     schema!("job_artifact_handle", crate::jobs::ArtifactHandle);
     schema!("job_receipt", crate::jobs::PublishReceipt);
+    schema!("comfy_doctor_report", crate::media_comfy::ComfyDoctorReport);
+    schema!("comfy_evidence", crate::media_comfy::ComfyEvidence);
     schema!("cinematic_catalog", crate::cinematic_composition::Catalog);
     schema!(
         "cinematic_composition",
@@ -2412,6 +2432,85 @@ pub const OPERATIONS: &[OperationSpec] = &[
         effects: "writes the local jobs store (cancellation only); releases the quota once",
         errors: &["job_no_encontrado", "permiso_denegado", "invalid_state"],
         example: "saiakera job cancel DIR JOB_ID --reason=CODE --date=YYYY-MM-DD",
+    },
+    OperationSpec {
+        name: "media-doctor",
+        aliases: &["media doctor"],
+        summary: "Probe an adopted local ComfyUI endpoint read-only (GET /system_stats + /object_info): report available, unavailable or incompatible with observed version, devices and checkpoint catalog; absence never affects the base installation",
+        keywords: &[
+            "comfyui",
+            "media",
+            "doctor",
+            "probe",
+            "endpoint",
+            "read-only",
+        ],
+        scope: "existing local ComfyUI endpoint",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[input(
+            "endpoint",
+            "string URL",
+            None,
+            false,
+            Some("loopback HTTP origin; default SAIAKERA_COMFY_ENDPOINT or http://127.0.0.1:8188"),
+        )],
+        outputs: &["saiakera.comfy-doctor.v1 (doctor report)"],
+        effects: "read-only GET probes over loopback HTTP; submits nothing, installs nothing, mutates nothing",
+        errors: &["comfy_unprotected_transport"],
+        example: "saiakera media doctor",
+    },
+    OperationSpec {
+        name: "media-image",
+        aliases: &["media image"],
+        summary: "Submit and execute one headless ComfyUI image through the existing job store (quota, idempotency, grants, cancellation reused; no new scheduler): publish the verified artifact with its jobs receipt plus comfy evidence (server version, prompt id, workflow digest, duration)",
+        keywords: &[
+            "comfyui", "media", "image", "generate", "workflow", "headless",
+        ],
+        scope: "existing local ComfyUI endpoint over the job store",
+        surface: "library",
+        requires_feature: None,
+        requires_grant: "none",
+        required_capabilities: &[],
+        inputs: &[
+            input("prompt", "string", None, true, None),
+            input("negative_prompt", "string", None, false, None),
+            input(
+                "model",
+                "string",
+                None,
+                false,
+                Some("checkpoint filename in the server catalog"),
+            ),
+            input("seed", "integer", None, false, Some("0..65535 in v1")),
+            input("steps", "integer", None, false, None),
+            input("cfg", "number", None, false, None),
+            input("width", "integer", None, false, None),
+            input("height", "integer", None, false, None),
+            input("idempotency_key", "string", None, true, None),
+            input("expires_on", "string AAAA-MM-DD", None, true, None),
+        ],
+        outputs: &[
+            "saiakera.jobs-report.v1 (job view)",
+            "job artifact handle with verified digest",
+            "publication receipt bound to the handle",
+            "comfy evidence (version, prompt id, workflow digest, duration)",
+        ],
+        effects: "writes the local jobs store; submits at most once to the adopted loopback ComfyUI and reconciles by client id instead of resending; never calls the global interrupt",
+        errors: &[
+            "comfy_backend_unavailable",
+            "comfy_incompatible_backend",
+            "comfy_model_missing",
+            "comfy_prompt_rejected",
+            "comfy_prompt_failed",
+            "outcome_unknown",
+            "idempotency_conflict",
+            "insufficient_quota",
+            "permiso_denegado",
+        ],
+        example: "saiakera media image STORE --prompt=TEXT --model=MODEL.safetensors --idempotency-key=K --expires=YYYY-MM-DD",
     },
     // SAI-154: the Orbe v2.1 authoring operations join the same
     // catalog, so a filtered topic query and the lens route

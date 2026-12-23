@@ -71,6 +71,9 @@
 //! - `running` —backend failure→ `failed` (terminal, releases).
 //! - `running` —interruption/cancellation→ `unknown`: the
 //!   outcome is uncertain and keeps counting against the cap.
+//!   A backend may declare the same outcome with
+//!   [`OUTCOME_UNKNOWN`] when its external work is uncertain
+//!   (SAI-225); reconciliation, not resubmission, resumes it.
 //! - `unknown` —reconcile→ `accepted` (no durable draft),
 //!   `accepted` with its draft kept (draft verifies), or
 //!   `complete` (the linked artifact verifies); then execute
@@ -212,6 +215,12 @@ pub const LOCK_UNSUPPORTED: &str = "bloqueo_no_soportado";
 /// A simulated interruption point aborted the execution; the
 /// job is left `unknown`, never resent or marked valid.
 pub const INTERRUPTED: &str = "interrupted";
+/// A backend declares the outcome of its external work
+/// uncertain (SAI-225): the job is left `unknown`, keeps
+/// counting against the cap, and resumes only through
+/// reconciliation — never through a blind resubmission. The
+/// detailed cause travels in the error message.
+pub const OUTCOME_UNKNOWN: &str = "outcome_unknown";
 
 /// Job error with stable code, message and path of the datum.
 #[derive(Debug, Clone)]
@@ -2261,7 +2270,7 @@ impl JobStore {
         if bytes.is_none() {
             match backend.render(&intention.input, ctx) {
                 Ok(found) => bytes = Some(found),
-                Err(e) if is_cancellation(e.code) => {
+                Err(e) if is_cancellation(e.code) || e.code == OUTCOME_UNKNOWN => {
                     self.mark_unknown(job_id, generation, date, &principal);
                     return Err(e);
                 }

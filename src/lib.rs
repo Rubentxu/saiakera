@@ -303,6 +303,14 @@
 //!   MCP recipe and the TypeScript SDK, returning identical
 //!   verdicts, counts, evidence keys and rejection codes on
 //!   every transport.
+//! - [`media_comfy`] (SAI-225): headless ComfyUI image
+//!   adapter over the existing job contract — read-only
+//!   loopback adoption, version-probed prompt/history API,
+//!   deterministic client-id reconciliation instead of blind
+//!   resubmission, scoped cancellation with no global
+//!   interrupt, and verified artifact plus receipt through
+//!   [`jobs`]; absence of the server degrades to a precise
+//!   diagnosis, never to a base-install failure.
 //! - [`vector`] (SAI-179): typed vector title cards — clipped
 //!   Bézier paths with gradient fill and stroke, ellipses and
 //!   tracked captions over the shared film clock, planned
@@ -349,6 +357,7 @@ pub mod lesson;
 pub mod look;
 #[cfg(feature = "mcp")]
 pub mod mcp;
+pub mod media_comfy;
 pub mod modules;
 pub mod motion;
 pub mod narration;
