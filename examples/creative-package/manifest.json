@@ -1,0 +1,98 @@
+{
+  "schema": "saiakera.creative-package.v1",
+  "package_id": "portrait-sd15",
+  "package_version": "1",
+  "summary": "Character portrait package over the comfy-image capability (SAI-240 example)",
+  "recipe_id": "character-portrait",
+  "recipe_version": "1",
+  "capability": "comfy-image-v1",
+  "recipe_workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+  "recipe_file": {
+    "file": "recipe.json",
+    "blake3": "eb2919780e568cf3806f218572af4b86b80737693ad86d711e2e4abff6cc2c4b"
+  },
+  "blueprint_file": {
+    "file": "blueprint.json",
+    "blake3": "2cd3858f7295823d050540534729c5ea0e5453ac5a9181335eea9908b77d8ad2"
+  },
+  "blueprint_workflow_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+  "blueprint_source_digest": "4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548",
+  "model_lock_file": {
+    "file": "model-lock.json",
+    "blake3": "102ce636dcf73d637e586c63cd7cf6fa4886156c4c7f8c0189d0b2c3b200fe81"
+  },
+  "model_profile_digest": "96e72fc7a5ce4c36eb1d1ebdf9dd461b6919bb62b15b9e53524039bf6275e6ca",
+  "preview_request_file": {
+    "file": "preview-request.json",
+    "blake3": "ae288a5482244df1aa68b3b8d68fd9cc85c1bc9c37f70e185bb4fb5a0ce1bb1a"
+  },
+  "guide_file": {
+    "file": "GUIDE.md",
+    "blake3": "315d2d13dc71d800bcaf5145c259cf9e7ae2b10d2edece5b897207024ecb4b14"
+  },
+  "runtime_requirements": {
+    "capability": "comfy-image-v1",
+    "comfyui_version": "0.49.3",
+    "comfy_cli_pinned": "1.33.0",
+    "python_series": "3.12",
+    "install_channels": [
+      "install_plan_sai232",
+      "runtime_lock_sai230"
+    ]
+  },
+  "lock_refs": [
+    {
+      "kind": "runtime_lock_sai230",
+      "schema": "saiakera.comfy-runtime-lock.v1",
+      "lock_digest": "",
+      "platform": "unknown",
+      "python": "unknown",
+      "torch": "unknown"
+    },
+    {
+      "kind": "creative_profile_sai235",
+      "schema": "saiakera.model-creative-profile.v1",
+      "lock_digest": "96e72fc7a5ce4c36eb1d1ebdf9dd461b6919bb62b15b9e53524039bf6275e6ca",
+      "platform": "unknown",
+      "python": "unknown",
+      "torch": "unknown"
+    }
+  ],
+  "licenses": [
+    {
+      "component": "recipe",
+      "license": "MIT OR Apache-2.0",
+      "redistribution": "redistributable"
+    },
+    {
+      "component": "blueprint",
+      "license": "MIT OR Apache-2.0",
+      "redistribution": "redistributable"
+    },
+    {
+      "component": "guide",
+      "license": "MIT OR Apache-2.0",
+      "redistribution": "redistributable"
+    },
+    {
+      "component": "preview_request",
+      "license": "MIT OR Apache-2.0",
+      "redistribution": "redistributable"
+    },
+    {
+      "component": "model_lock",
+      "license": "MIT OR Apache-2.0",
+      "redistribution": "redistributable"
+    },
+    {
+      "component": "runtime_lock",
+      "license": "unknown",
+      "redistribution": "reference_only"
+    },
+    {
+      "component": "model:v1-5-pruned-emaonly.safetensors",
+      "license": "CreativeML OpenRAIL-M",
+      "redistribution": "reference_only"
+    }
+  ]
+}

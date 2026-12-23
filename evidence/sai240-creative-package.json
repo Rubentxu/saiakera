@@ -1,0 +1,100 @@
+{
+  "schema": "saiakera.sai240-evidence.v1",
+  "task": "SAI-240 (Saiakera-Media-2026-12-23 v2 key M11) — Publish a reusable creative package for a clean agent consumer",
+  "date": "2026-12-23",
+  "base_revision": "f82ff9a (origin/main, post SAI-239)",
+  "branch": "feat/sai-240 (worktree ../.worktrees/sai-240), single commit, no push",
+  "binary_note": "debug builds on the shared CARGO_TARGET_DIR (/var/mnt/DiscoChino2-fast/cargo-targets); all CLI legs below ran the freshly built debug binary from this worktree",
+  "mock_vs_real": "No ComfyUI server was running on the host: `saiakera media doctor --timeout-ms=500` answered available=false / status=unavailable / code=comfy_backend_unavailable at http://127.0.0.1:8188 (observed this session), so the real-server execution leg is NOT_RUN. The only execution leg is MOCK: the deterministic fake ComfyUI of tests/sai240_package.rs (real loopback HTTP, pinned catalog adjusted to the package checkpoint, server_version 0.49.3-mock-fixture asserted in-test). The mock never stands in for a real portrait. Validation and preview legs are pure offline reads (no server anywhere) and are PASS as such.",
+  "package": {
+    "directory": "examples/creative-package/ (21,118 bytes total, 6 files)",
+    "package_id": "portrait-sd15",
+    "package_version": "1",
+    "manifest_digest": "330dd9998a9e31e804bfbf02e59ebecee784e3bdb91c68ec70b58199e15c4593",
+    "files": {
+      "manifest.json": "typed manifest saiakera.creative-package.v1 (recipes/blueprint/model-lock/preview/guide refs with Blake3, runtime requirements, lock refs, license inventory)",
+      "recipe.json": "executable SAI-231 descriptor character-portrait v1 over comfy-image-v1, workflow_digest 4785120ffdd88b99600013e84457b2edf2ed75ef9ae87d988f17411b08e0f548 (pure data, no instructions)",
+      "blueprint.json": "SAI-229 blueprint of the same graph; source_digest == workflow_digest == recipe workflow_digest (API import of the built-in template)",
+      "model-lock.json": "SAI-235 creative profile portrait-sd15 v1, profile_digest 96e72fc7a5ce4c36eb1d1ebdf9dd461b6919bb62b15b9e53524039bf6275e6ca, pinning v1-5-pruned-emaonly.safetensors by Blake3 2da04f4a… + size (SAI-232 minimal pin), CreativeML OpenRAIL-M accepted; zero model bytes",
+      "preview-request.json": "typed SAI-231 authoring request (lighthouse-keeper prompt, seed 7) naming the lock-pinned checkpoint",
+      "GUIDE.md": "skill guide / instructions, digest-bound and separate from the recipe"
+    },
+    "lock_refs": [
+      {"kind": "runtime_lock_sai230", "schema": "saiakera.comfy-runtime-lock.v1", "digest": "UNPINNED (both empty, platform/python/torch unknown) — capturing a real lock needs upstream uv on the consumer platform (SAI-230); offline authorship neither invents nor simulates one"},
+      {"kind": "creative_profile_sai235", "schema": "saiakera.model-creative-profile.v1", "digest": "96e72fc7a5ce4c36eb1d1ebdf9dd461b6919bb62b15b9e53524039bf6275e6ca (re-derived from model-lock.json in-test)"}
+    ],
+    "licenses": "7 entries: recipe/blueprint/guide/preview_request/model_lock = MIT OR Apache-2.0 redistributable (in-package); runtime_lock = unknown reference_only; model:v1-5-pruned-emaonly.safetensors = CreativeML OpenRAIL-M reference_only (consumer obtains bytes via SAI-233 store under own acceptance)"
+  },
+  "acceptance_criteria": [
+    {
+      "id": 1,
+      "criterion": "Deliver a small package with skill guide, recipe, blueprint, model lock and executable example.",
+      "result": "PASS",
+      "evidence": [
+        "examples/creative-package/ (see package block): GUIDE.md skill guide, recipe.json (SAI-231), blueprint.json (SAI-229), model-lock.json (SAI-235, digest reference only), preview-request.json executable example consumed by `media package preview`",
+        "Unit ac1_ac2_valid_package_loads_with_separated_recipe_and_guide: loaded recipe/blueprint/profile bind (blueprint.prompt == recipe.workflow, profile_digest matches manifest), instruction prose present only in guide.md bytes and absent from recipe.json bytes"
+      ]
+    },
+    {
+      "id": 2,
+      "criterion": "Separate the executable recipe from instructions; reuse existing package discovery instead of a registry service.",
+      "result": "PASS",
+      "evidence": [
+        "Recipe file is the verbatim SAI-231 MediaRecipeDescriptor (deny_unknown_fields); instructions live solely in GUIDE.md, inventoried by digest but never parsed as instructions (load_validated_package reads it only to re-hash)",
+        "No registry/tracker created: discover_package_dir is a bounded filesystem walk (≤32 entries, ≤1 MiB/file, plain regular files only) — the copy-the-directory pattern; GUIDE.md documents it as the whole discovery mechanism. Discovery OPERATIONS/MCP/SDK registration NOT_RUN in this slice (library+CLI surface only, declared below)"
+      ]
+    },
+    {
+      "id": 3,
+      "criterion": "Clean offline authorship; absent runtime reported honestly; no private assets in the public repo.",
+      "result": "PASS",
+      "evidence": [
+        "validate/preview are pure offline reads: real CLI validate exit 0 with runtime.status=not_observed (11 pass checks incl. runtime_not_observed); preview exit 0 with execution=not_run, readiness=unknown snapshot-less",
+        "Doctor probe observed unavailable (comfy_backend_unavailable) produced no fabricated success anywhere; real leg NOT_RUN",
+        "Zero asset bytes committed: package is 21,118 bytes of JSON/Markdown; loader refuses embedded assets (unit ac3_embedded_assets_and_undeclared_files_refuse: .safetensors file, undeclared file and subdirectory each refused comfy_package_embedded_asset)"
+      ]
+    },
+    {
+      "id": 4,
+      "criterion": "A new agent creates a preview using the installed package and bounded discovery.",
+      "result": "PASS for discovery+validate+preview and the MOCK execution leg; real ComfyUI leg NOT_RUN (no server on host)",
+      "evidence": [
+        "Integration clean_consumer_discovers_validates_previews_and_executes_mock: fresh temp copy → discover (exactly 6 inventoried files) → validate (valid, 5 files re-hashed) → offline preview (unknown/not_run) → catalog preview (ready) → execute_recipe_plan vs fake ComfyUI: job Complete, receipt verifies, exactly 1 POST equal to plan.workflow with ckpt v1-5-pruned-emaonly.safetensors, artifact == mock image, evidence prompt-1 / 0.49.3-mock-fixture (MOCK label asserted)",
+        "Real CLI clean-copy leg: `cp -r examples/creative-package $TMP/pkg && saiakera media package validate $TMP/pkg` → valid, same manifest_digest 330dd999…",
+        "Real: NOT_RUN — doctor unavailable at 127.0.0.1:8188 (see mock_vs_real); remaining real leg = provision via SAI-232, capture lock via SAI-230, run media recipe run against an adopted endpoint"
+      ]
+    },
+    {
+      "id": 5,
+      "criterion": "Manifest carries recipe, blueprint, runtime requirements, dependency-lock references and license inventory; installation only via P02/P03 typed plans, never arbitrary SDK scripts.",
+      "result": "PASS",
+      "evidence": [
+        "Manifest (see package block): recipe+capability+workflow_digest, blueprint workflow/source digests, runtime_requirements (comfyui 0.49.3, comfy-cli 1.33.0 pinned, python 3.12, capability comfy-image-v1), lock_refs (SAI-230 unpinned-honest + SAI-235 pinned, cross-checked against model-lock platform ref in loader), 7-entry license inventory with redistribution decisions (coverage proven per component incl. model/node_pack/python derivations; model license must equal lock spelling)",
+        "Script refusal: raw-manifest recursive scan refuses install_script/script/command/shell/exec/hook… keys with comfy_package_script_forbidden before typed parse (unit ac5_script_keys_and_script_channels_refuse + CLI leg asserts the code); install_channels whitelist = {install_plan_sai232, runtime_lock_sai230} only, other spellings refuse comfy_package_invalid_request",
+        "No execution path from the SDK/package module exists: this module only loads, validates, discovers and compiles plans; provisioning stays `media install plan|apply` (SAI-232) and capture stays `media deps lock` (SAI-230)"
+      ]
+    }
+  ],
+  "cli_legs_real": {
+    "validate_committed": "saiakera media package validate examples/creative-package → exit 0, {schema saiakera.creative-package-validation.v1, status valid, files_verified 5, licenses_complete true, embeds_no_assets true, runtime.status not_observed, checks 11×pass}",
+    "preview_offline": "saiakera media package preview examples/creative-package --catalog=none → exit 0, {execution not_run, readiness.status unknown, plan.plan_digest 4917ff9cf0aa44f144f853707b24403282b45864ffdc6e39508d03ad030c1585, plan.model v1-5-pruned-emaonly.safetensors}",
+    "validate_clean_copy": "cp -r to mktemp dir → validate exit 0, same manifest_digest",
+    "doctor": "saiakera media doctor --timeout-ms=500 → available=false status=unavailable code=comfy_backend_unavailable (real leg NOT_RUN basis)",
+    "refusals_cli": "tampered GUIDE.md copy → exit 1 comfy_package_digest_mismatch; install_script manifest copy → exit 1 comfy_package_script_forbidden (integration cli_validate_and_preview_offline_with_refusals)"
+  },
+  "verification": {
+    "rust_unit_media_package": "6/6 PASS (cargo test --lib media_package, post-fmt rerun)",
+    "rust_sai240_integration": "2/2 PASS (cargo test --test sai240_package: clean-consumer MOCK execution + CLI legs; fake ComfyUI on loopback)",
+    "neighbors": "cargo test --lib media_recipe 7/7 PASS; cargo test --lib discovery 37/37 PASS (contracts/discovery untouched, no parity break); cargo test --bin saiakera help 1/1 PASS",
+    "clippy": "cargo clippy --lib --bin saiakera: zero warnings in touched files (src/media_package.rs, package branch of src/main.rs); pre-existing warnings elsewhere untouched (lib baseline 30)",
+    "rustdoc": "cargo doc --lib --no-deps: zero warnings mentioning media_package (229 pre-existing warnings in unrelated modules untouched); -D warnings NOT_RUN as a gate because it fails on pre-existing procedural/catalog.rs ambiguity",
+    "fmt": "rustfmt --edition 2024 applied only to new files src/media_package.rs + tests/sai240_package.rs; src/lib.rs/src/main.rs keep baseline formatting (hunks hand-matched to sibling style)",
+    "full_suite": "NOT_RUN per slice instructions (no complete suite, no release build)"
+  },
+  "honest_limits": [
+    "AC4 real leg NOT_RUN: no ComfyUI server on the host (doctor observed unavailable); execution evidence is the labelled MOCK fake only. The SAI-225 real v0.49.3 run (evidence/sai225-comfy-real.json) remains the capability's real evidence",
+    "Runtime-lock reference is honestly UNPINNED in the shipped package: a pinned aggregate lock can only be captured by SAI-230 (`media deps lock`, upstream uv) on the consumer's platform; the manifest/loader mirror whatever the model lock's platform reference says and refuse mismatches",
+    "Discovery OPERATIONS, MCP and TypeScript SDK surfaces NOT_RUN/not registered in this slice: the package door is library (`saiakera::media_package`) + CLI (`media package validate|preview`) only, by the slice's minimal-consumer design; check-contracts fingerprint therefore unchanged",
+    "Preview compiles but never executes (execution: not_run in every report); a consumer executes via the existing `media recipe run` job door after SAI-232 provisioning + SAI-230 lock capture"
+  ]
+}

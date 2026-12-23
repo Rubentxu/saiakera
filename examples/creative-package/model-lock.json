@@ -1,0 +1,77 @@
+{
+  "schema": "saiakera.model-creative-profile.v1",
+  "profile_id": "portrait-sd15",
+  "profile_version": "1",
+  "platform_lock": {
+    "lock_digest": "",
+    "native_lock_digest_blake3": "",
+    "platform": "unknown",
+    "python": "unknown",
+    "torch": "unknown"
+  },
+  "recipe": {
+    "recipe_id": "character-portrait",
+    "recipe_version": "1",
+    "requirements_digest": "9e346551fc9e805146276561a79ac1959a52223f9ec1e2b46dc131bb68d01b10"
+  },
+  "models": [
+    {
+      "role": "checkpoints",
+      "filename": "v1-5-pruned-emaonly.safetensors",
+      "expected_blake3": "2da04f4a2d5a205c9422c871eca1e93670e843d48752b4d35ab782d002e5dcae",
+      "expected_size_bytes": 4265146304,
+      "license": "CreativeML OpenRAIL-M",
+      "license_accepted": true
+    }
+  ],
+  "requirements": {
+    "schema": "saiakera.comfy-graph-requirements.v1",
+    "catalog_revision": "",
+    "nodes": [
+      {
+        "node_id": "3",
+        "class_type": "KSampler",
+        "status": "unknown"
+      },
+      {
+        "node_id": "4",
+        "class_type": "CheckpointLoaderSimple",
+        "status": "unknown"
+      },
+      {
+        "node_id": "5",
+        "class_type": "EmptyLatentImage",
+        "status": "unknown"
+      },
+      {
+        "node_id": "6",
+        "class_type": "CLIPTextEncode",
+        "status": "unknown"
+      },
+      {
+        "node_id": "7",
+        "class_type": "CLIPTextEncode",
+        "status": "unknown"
+      },
+      {
+        "node_id": "8",
+        "class_type": "VAEDecode",
+        "status": "unknown"
+      },
+      {
+        "node_id": "9",
+        "class_type": "SaveImage",
+        "status": "unknown"
+      }
+    ],
+    "models": [
+      {
+        "status": "unknown",
+        "detail": "model is bound from the typed `model` input at plan time; the template names no literal checkpoint"
+      }
+    ],
+    "unresolved": [
+      "no catalog snapshot observed for the descriptor; node packages unknown"
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "prompt": "portrait of a lighthouse keeper at dawn",
+  "negative_prompt": "blurry",
+  "model": "v1-5-pruned-emaonly.safetensors",
+  "seed": 7,
+  "steps": 20,
+  "cfg": 7.0,
+  "width": 512,
+  "height": 512
+}

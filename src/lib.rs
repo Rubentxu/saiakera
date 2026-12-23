@@ -386,6 +386,16 @@
 //!   unknown hashes/licenses kept unknown; immutable
 //!   retained revisions roll back without installs or
 //!   weight loading in Rust.
+//! - [`media_package`] (SAI-240): reusable creative
+//!   packages for a clean agent consumer — one typed
+//!   manifest binding the SAI-231 recipe, its SAI-229
+//!   blueprint, the SAI-235 model lock by digest (never
+//!   model bytes), a typed preview request, runtime
+//!   requirements, SAI-230/235 lock references and a
+//!   per-component license inventory, validated offline
+//!   under bounded directory discovery with script-shaped
+//!   manifest keys refused; installation runs only
+//!   through the typed SAI-232/SAI-230 plan routes.
 //! - [`media_update`] (SAI-234): managed ComfyUI runtime
 //!   update and rollback over those seams — reconcile
 //!   interrupted operations, stage the candidate
@@ -438,6 +448,7 @@ pub mod media_comfy;
 pub mod media_deps;
 pub mod media_install;
 pub mod media_models;
+pub mod media_package;
 pub mod media_provenance;
 pub mod media_recipe;
 pub mod media_update;
