@@ -37,7 +37,18 @@
 //! discovered external ffmpeg. A missing encoder fails the job
 //! with `encoder_unavailable` before the first frame and
 //! publishes no artifact — an absent encoder can never yield an
-//! apparently complete video. The exported cue manifest is a
+//! apparently complete video. The job identity binds the
+//! material result (SAI-197): the validated brief — traced Pod
+//! and cue texts included — the effective recipe and cue
+//! manifest, the lesson revision, the font bytes, the encode
+//! profile and the clock ride in the backend name the
+//! intention binds, so two briefs tracing different Pods, or
+//! carrying different cues or a different font, are different
+//! jobs under one client, and a completed movie replays only
+//! with the cues it was rendered with. The derived
+//! idempotency key is that same material fingerprint; a retry
+//! of identical material under any key replays the one job
+//! and renders nothing new. The exported cue manifest is a
 //! plain `saiakera.narration-cues.v1` document: editable and
 //! portable without IkasForge, NextDraw or any editor, and
 //! verified here against the SAI-190 fixture and its installed
@@ -1629,6 +1640,11 @@ fn source_digest(brief: &LessonBrief) -> String {
     digest_of(&serde_json::to_value(brief).unwrap_or(serde_json::Value::Null))
 }
 
+#[cfg(feature = "vector-render")]
+fn recipe_digest(recipe: &VectorRecipe) -> String {
+    digest_of(&serde_json::to_value(recipe).unwrap_or(serde_json::Value::Null))
+}
+
 fn graph_digest(recipe: &VectorRecipe) -> String {
     let graph: Vec<serde_json::Value> = recipe
         .layers
@@ -2203,12 +2219,65 @@ pub fn preview_frames(
 /// — never an apparently complete video.
 #[cfg(feature = "vector-render")]
 pub struct LessonBackend {
-    brief: LessonBrief,
     recipe: VectorRecipe,
     fonts: crate::vector::render::FontSet,
     profile: crate::headless_encode::EncodeProfile,
     backend_name: String,
+    material_fingerprint: String,
     frames_rasterized: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// Blake3 of the material one lesson encode renders: the
+/// validated brief (traced Pod, labels, excerpt, offsets and
+/// caption texts), the effective recipe digest, the cue
+/// manifest digest, the lesson revision, the effective font
+/// bytes digest, the encode profile digest and the lesson
+/// clock. Any change to what the picture or the cues are —
+/// a different traced Pod, a different cue text, different
+/// font bytes, a different profile — rotates it; identical
+/// material keeps it. Pure: an invalid brief is refused
+/// exactly as planning refuses it.
+#[cfg(feature = "vector-render")]
+pub fn material_fingerprint(
+    brief: &LessonBrief,
+    fonts: &crate::vector::render::FontSet,
+    profile: &crate::headless_encode::EncodeProfile,
+) -> Result<String, LessonError> {
+    let recipe = lesson_recipe(brief)?;
+    Ok(fingerprint_of(brief, &recipe, fonts, profile))
+}
+
+#[cfg(feature = "vector-render")]
+fn fingerprint_of(
+    brief: &LessonBrief,
+    recipe: &VectorRecipe,
+    fonts: &crate::vector::render::FontSet,
+    profile: &crate::headless_encode::EncodeProfile,
+) -> String {
+    // The cue manifest is not `Serialize` (it is a parsed
+    // document); bind the same fields the portable export
+    // carries, so the cues the fingerprint covers are exactly
+    // the cues a delivery publishes beside the picture.
+    let manifest = cue_manifest(brief);
+    let cues = digest_of(&serde_json::json!({
+        "film": manifest.film,
+        "cues": manifest.cues.iter().map(|cue| serde_json::json!({
+            "id": cue.id,
+            "start": cue.start,
+            "end": cue.end,
+            "text": cue.text,
+        })).collect::<Vec<_>>(),
+    }));
+    digest_of(&serde_json::json!({
+        "schema": SCHEMA,
+        "brief": serde_json::to_value(brief).unwrap_or(serde_json::Value::Null),
+        "recipe": recipe_digest(recipe),
+        "cues": cues,
+        "revision": source_revision(),
+        "font": fonts.digest(),
+        "profile": profile.digest(),
+        "clock": { "frame_rate": [FPS_NUMERATOR, FPS_DENOMINATOR], "frames": FRAMES },
+    }))
 }
 
 #[cfg(feature = "vector-render")]
@@ -2228,13 +2297,20 @@ impl LessonBackend {
         fonts: crate::vector::render::FontSet,
         profile: crate::headless_encode::EncodeProfile,
     ) -> Result<Self, LessonError> {
-        let backend_name = profile.backend_name();
+        let recipe = lesson_recipe(brief)?;
+        let material_fingerprint = fingerprint_of(brief, &recipe, &fonts, &profile);
+        // The bound backend name carries the profile digest
+        // (the encode precedent) and the full material
+        // fingerprint, so the job identity separates every
+        // distinct picture/cues/font/profile combination and
+        // `execute` refuses a backend bound to other material.
+        let backend_name = format!("{}-{material_fingerprint}", profile.backend_name());
         Ok(Self {
-            brief: brief.clone(),
-            recipe: lesson_recipe(brief)?,
+            recipe,
             fonts,
             profile,
             backend_name,
+            material_fingerprint,
             frames_rasterized: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         })
     }
@@ -2247,10 +2323,26 @@ impl LessonBackend {
     pub fn frames_rasterized(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
         self.frames_rasterized.clone()
     }
-    /// The job intention binding this backend's profile, the
-    /// brief's source digest as idempotency key and the full
-    /// 1,440-frame quota. Submission stays explicit: nothing
-    /// renders until a caller submits and executes this.
+    /// The material fingerprint bound into this backend (see
+    /// [`material_fingerprint`]): the identity every
+    /// intention, derived retry key and execution check of
+    /// this backend shares.
+    pub fn material_fingerprint(&self) -> &str {
+        &self.material_fingerprint
+    }
+    /// The job intention binding this backend's material:
+    /// the backend name carries the profile digest and the
+    /// material fingerprint (validated brief, effective
+    /// recipe and cues, revision, font bytes, profile and
+    /// clock), so the job id changes with the traced Pod, the
+    /// cue texts or the font and only identical material
+    /// replays the same job. The derived idempotency key is
+    /// that fingerprint — any material change is a new
+    /// intention, while a retry key stays a separate handle:
+    /// identical material under any key is the same job. The
+    /// full 1,440-frame quota is reserved whole. Submission
+    /// stays explicit: nothing renders until a caller submits
+    /// and executes this.
     pub fn intention(
         &self,
         project_id: impl Into<String>,
@@ -2264,10 +2356,10 @@ impl LessonBackend {
             fps: 24,
             end_cm: 0,
         };
-        crate::headless_encode::encode_intention(
+        let mut intention = crate::headless_encode::encode_intention(
             project_id,
             owner,
-            source_digest(&self.brief),
+            self.material_fingerprint.clone(),
             base_revision,
             &self.profile,
             input,
@@ -2276,7 +2368,9 @@ impl LessonBackend {
                 unit: "frame".to_string(),
             },
             expires_on,
-        )
+        );
+        intention.backend = self.backend_name.clone();
+        intention
     }
 }
 

@@ -3697,7 +3697,7 @@ clock-range FILM START END reads the clock of the montage range [START, END) of 
 note FILM NOTE [--recorded=R] [--budget=N] transforms a director's note into data and returns bounded options verified with check-film (0 if there are options or a recorded proposal passes, 2 if there are no options, if the note demands moving the locked instant —it asks for an editorial decision without emitting a patch— or if the loop stops by repetition or budget, 1 if the note or the responses do not meet the contract). --recorded replays recorded proposals from a local file, with no network nor agent; the film is never written.
 sound FILM DEST.wav [--marks=PATH] publishes a guide WAV track PCM s16le at 48 kHz stereo with a 20 ms pulse at each mark; without --marks the marks are the cuts (shot starts except the first) and with --marks the assembly-clock frames of a JSON [576, 720] or {"marks": [576, 720]} rule, validated against the duration. Each frame's onset is exact round-half-even (no floats nor accumulation) of frame*48000*inverse rate: at 24 fps, F576→1152000 and F720→1440000. guide admits [--sound] [--marks=PATH] and also publishes <guide>.sound.wav next to the MP4, never muxed inside (an AAC would shift the onset); without --sound the guide is the usual one, with no audio nor track, and --marks without --sound is rejected.
 narration mix FILM CUES.json VOICE GUIDE.mp4 DEST.mp4 mixes one authorized local PCM voice asset (48 kHz s16le WAV; `-` with --guide-only for the pulses-only guide mix) and the SAI-015 timing pulses at every cue start over the existing cut, publishes DEST.mp4 with the guide video stream copied and the mix as AAC plus the `<dest>.mixed.wav` and `<dest>.vtt` sidecars, and returns saiakera.narration.v1 with drift, coverage and bounded references: cues resolve from absolute montage frames with the sound round-half-even rule (at 24 fps F36/F84/F96 start at samples 72000/168000/192000), so a world hold or a cut cannot shift speech or subtitles; gains are declared permille, clipping saturates and is counted, and the muxed artifact is probed for its AAC priming and decoded back, every cue pulse checked within one video frame at the film rate (24 fps and 30000/1001 exercised). Zero-length, overlapping or out-of-range cues, and oversized or malformed voices, are rejected before anything is published; a cancelled operation retains the prior valid output. narration correct MUXED.mp4 OLD.vtt CORRECTIONS.json NEW.vtt rewrites only the named cue texts with identical timings (saiakera.narration-correct.v1): the subtitle stays external, so the muxed video and audio streams are reused byte-for-byte (equal digests in the report). No TTS provider, cloud upload or new player is involved.
-lesson plan BRIEF.json [--font=PATH] plans the 60 s / 24 fps Kubernetes Service lesson from one typed brief (saiakera.k8s-service-lesson.v1): six beats over 1,440 frames, one traced request to one eligible Pod with alternatives shown separately (never a fan-out, never a guaranteed round-robin order), an inert highlighted code excerpt, resolved cue endpoints and per-cue safe-area verdicts — with zero encoded images. lesson cues BRIEF.json DEST.json exports the portable saiakera.narration-cues.v1 manifest (usable without any editor or LMS). lesson encode BRIEF.json DEST.mp4 --font=PATH --store=DIR --expires=YYYY-MM-DD submits and executes an explicit local job (vector-render feature only; without it the answer is the typed device_unavailable refusal), rasterizing every frame through the vector plan into the discovered ffmpeg and publishing DEST.mp4 plus DEST.mp4.cues.json; a missing encoder fails the job with encoder_unavailable and publishes no video. lesson verify BRIEF.json MOVIE.mp4 decodes all 1,440 outputs and checks the beat event order against the brief.
+lesson plan BRIEF.json [--font=PATH] plans the 60 s / 24 fps Kubernetes Service lesson from one typed brief (saiakera.k8s-service-lesson.v1): six beats over 1,440 frames, one traced request to one eligible Pod with alternatives shown separately (never a fan-out, never a guaranteed round-robin order), an inert highlighted code excerpt, resolved cue endpoints and per-cue safe-area verdicts — with zero encoded images. lesson cues BRIEF.json DEST.json exports the portable saiakera.narration-cues.v1 manifest (usable without any editor or LMS). lesson encode BRIEF.json DEST.mp4 --font=PATH --store=DIR --expires=YYYY-MM-DD submits and executes an explicit local job (vector-render feature only; without it the answer is the typed device_unavailable refusal), rasterizing every frame through the vector plan into the discovered ffmpeg and publishing DEST.mp4 plus DEST.mp4.cues.json; a missing encoder fails the job with encoder_unavailable and publishes no video. The job identity binds the validated brief (traced Pod and cue texts), recipe revision, font bytes, profile and clock beside the --client owner and --date evaluation clock, so a changed Pod, cue or font is a new job and a completed movie replays only with its own cues. lesson verify BRIEF.json MOVIE.mp4 decodes all 1,440 outputs and checks the beat event order against the brief.
 lab --compare BEFORE.json AFTER.json REPORT.html compares two revisions of the same assembly, writes the sheet to a new destination (never overwrites an existing one) and publishes the comparison's JSON report to stdout; it returns 0 if the sheet was generated, even if the compared revisions have failures, and 1 if usage is incorrect, an input is missing or the destination already exists. Without --compare, lab SCENE REPORT.html keeps its usual behavior.
 lab --director FILM REPORT.html writes the Director View (SAI-079) of one film revision to a new destination and publishes its JSON report to stdout; lab --director --compare BEFORE.json AFTER.json REPORT.html writes the two-take Director View with affected-shot impact. The sheet shows shots, declared subjects with their SAI-077 verdicts, the first failure, measured occlusions and a bounded contact sheet whose frames synchronize RGB, top-view and actor-mask images of the same montage frame with the frame/time overlay burned into each image; declared subjects this surface cannot measure stay unknown, never pass. Sampling charges the shared operation budget and embedded frames are capped. The two-take sheet also embeds a bounded alternatives index (saiakera.director-alternatives.v1): one keyboard selection names the same review frame in both candidates with their native verdicts, and a side without a retained measure is reported as not measured, never as zero; when the browser exposes WebMCP (navigator.modelContext) the page registers only saiakera_inspect_alternative and saiakera_select_review_frame against the loaded report, and without it the offline comparison is unchanged (SAI-160); it returns 0 if the sheet was generated, even when verdicts fail, and 1 on usage, input, budget or destination errors.
 package FILM SHOT DEST [--take ID|--toma ID | --original] [--store[=DIR]] [--expected-revision=R] [--sound|--sonido] [--marks=PATH|--marcas=RUTA] | package FILM SHOT DEST ENDS --patch PATCH [--expected-revision=R] | package --validate DIR [--expected-revision=R]
@@ -3834,9 +3834,19 @@ fn run_lesson(args: &[String]) -> Result<bool, Box<dyn Error>> {
             store_dir = Some(value.to_string());
         } else if let Some(value) = arg.strip_prefix("--expires=") {
             expires = Some(value.to_string());
-        } else if let Some(value) = arg.strip_prefix("--date=") {
+        // SAI-197 (AC3): the installed command normalizes the
+        // documented English --date/--client to --fecha/--cliente
+        // before dispatch, so lesson must accept both spellings
+        // or its documented flags are a usage error.
+        } else if let Some(value) = arg
+            .strip_prefix("--date=")
+            .or_else(|| arg.strip_prefix("--fecha="))
+        {
             date = Some(value.to_string());
-        } else if let Some(value) = arg.strip_prefix("--client=") {
+        } else if let Some(value) = arg
+            .strip_prefix("--client=")
+            .or_else(|| arg.strip_prefix("--cliente="))
+        {
             client = Some(value.to_string());
         } else if let Some(value) = arg.strip_prefix("--cap=") {
             let (amount, unit) = value.split_once(':').ok_or_else(usage)?;
@@ -3955,6 +3965,21 @@ fn run_lesson(args: &[String]) -> Result<bool, Box<dyn Error>> {
                     &on,
                     &mut hook,
                 )?;
+                // SAI-197: publish the picture/cues pair only
+                // when the receipt is this execution's own and
+                // the executed job is the submitted material
+                // (backend-bound fingerprint). A stale or
+                // foreign completion publishes nothing.
+                saiakera::jobs::verify_receipt(&done.receipt, &done.handle)?;
+                if done.view.job_id != submitted.view.job_id
+                    || done.view.backend != submitted.view.backend
+                {
+                    return Err(Box::new(saiakera::jobs::JobError {
+                        code: saiakera::jobs::RECEIPT_MISMATCH,
+                        message: "the executed job does not correspond to the submitted lesson material; refusing to publish a mismatched picture/cues pair".into(),
+                        path: Some("job_id".into()),
+                    }));
+                }
                 let opened = store.open_artifact(&done.handle, &grant, &on)?;
                 let bytes = fs::read(&opened)?;
                 saiakera::publish::publish_bytes(Path::new(&positional[1]), &bytes)?;
@@ -3967,6 +3992,7 @@ fn run_lesson(args: &[String]) -> Result<bool, Box<dyn Error>> {
                 emit(json!({
                     "schema": "saiakera.k8s-service-lesson-encode.v1",
                     "job_id": done.view.job_id,
+                    "material_fingerprint": backend.material_fingerprint(),
                     "state": done.view.state.name(),
                     "frames_rasterized": rasterized.load(std::sync::atomic::Ordering::SeqCst),
                     "frames_encoded": lesson::FRAMES,

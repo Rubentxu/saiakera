@@ -25,7 +25,13 @@
 //! intention ended terminal (`cancelled`/`failed`), a new
 //! submission creates the next generation (`<base>-g2`, …) of
 //! the same base id, mirroring `authorization` — the terminal
-//! record is never rewritten and never runs again.
+//! record is never rewritten and never runs again. A backend
+//! name may carry a material fingerprint beyond the
+//! implementation (the encode profile precedent; the lesson
+//! backend binds brief, cues, font and profile this way,
+//! SAI-197): it is then part of the bound backend field,
+//! separating identities without changing this formula for
+//! any other backend.
 //!
 //! **Quota.** The store declares one cap amount with its unit at
 //! open (changing it on reopen is refused, as in `authorization`).

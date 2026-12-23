@@ -7,7 +7,10 @@
 //! local-job encode decoded back at 1,440 outputs, cue
 //! endpoints, the portable manifest, the SAI-190 fixture and
 //! voice consumer, and a missing encoder that can never look
-//! complete. Run with `./scripts/gates.sh g1 sai189`.
+//! complete. SAI-197 adds identity binding: the lesson job id
+//! binds brief (traced Pod, cues), font, profile and clock, so
+//! a completed movie replays only with its own cues.
+//! Run with `./scripts/gates.sh g1 sai189`.
 
 use saiakera::film;
 use saiakera::headless_encode::{decode_all_frames, discover_encoder};
@@ -679,9 +682,10 @@ fn sai189_encode_decode_voices_and_missing_encoder() {
         lesson::source_revision(),
         "2027-06-22",
     );
-    // A separate store: the brief-derived idempotency key is
-    // shared with the bogus-profile intention above, whose
-    // different backend binding is a conflict by design.
+    // A separate store keeps this delivery leg independent:
+    // the material fingerprint (hence the derived retry key
+    // and the bound backend) already differs with the bogus
+    // profile submitted above (SAI-197).
     let store = JobStore::open(dir.join("jobs-real"), "k8s-service-lesson", cap).expect("store");
     let submitted = store
         .submit(&intention, &grant, "2026-12-22")
@@ -764,5 +768,437 @@ fn sai189_encode_decode_voices_and_missing_encoder() {
     assert_eq!(report.cues.len(), 6);
     assert_eq!(report.drift.pcm_max_abs_error_samples, 0);
     assert!(dir.join("lesson-narrated.mp4").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Stub backend bound under a lesson intention's own backend
+/// name: renders fixed stand-in movie bytes (no encoder), so
+/// the store pair/receipt behaviour is exercised without
+/// encoding. The render counter proves replay renders nothing.
+struct StubBackend {
+    name: String,
+    bytes: Vec<u8>,
+    renders: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl saiakera::jobs::RenderBackend for StubBackend {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn render(
+        &mut self,
+        _input: &saiakera::jobs::RenderInput,
+        _ctx: &OperationContext,
+    ) -> Result<Vec<u8>, saiakera::jobs::JobError> {
+        self.renders.fetch_add(1, Ordering::SeqCst);
+        Ok(self.bytes.clone())
+    }
+}
+
+/// SAI-197: the job identity of a lesson binds its material
+/// result — validated brief (traced Pod and captions/cues),
+/// effective font, profile and clock — beside client and
+/// project. Two valid briefs tracing different Pods under one
+/// client never share a job id, so a completed movie is only
+/// ever replayed with the cues it was rendered with; identical
+/// material replays one job with no extra render, under any
+/// retry key. A partial publication exposes no handle until
+/// reconciliation adopts what verifies, a stale receipt never
+/// verifies against another job's handle, and unrelated job
+/// types keep their identity.
+#[test]
+fn sai197_lesson_identity_binds_pod_cues_and_font() {
+    let dir = tmpdir("sai197");
+    let mut brief_a = brief_640();
+    brief_a.chosen_pod = 0;
+    let mut brief_b = brief_640();
+    brief_b.chosen_pod = 1;
+    assert_eq!(brief_a.pods[0].label, "pod-1");
+    assert_eq!(brief_b.pods[1].label, "pod-2");
+    let backend_a = lesson::LessonBackend::new(&brief_a, fonts()).expect("backend A plans");
+    let backend_b = lesson::LessonBackend::new(&brief_b, fonts()).expect("backend B plans");
+    let intention = |backend: &lesson::LessonBackend, owner: &str| {
+        backend.intention(
+            "k8s-service-lesson",
+            owner,
+            lesson::source_revision(),
+            "2027-06-22",
+        )
+    };
+    let int_a = intention(&backend_a, "director");
+    let int_b = intention(&backend_b, "director");
+    // First check (no encoding): Pod 1 vs Pod 2 under one client.
+    assert_ne!(
+        saiakera::jobs::job_id_for(&int_a),
+        saiakera::jobs::job_id_for(&int_b),
+        "traced Pod selection must change the job identity"
+    );
+    assert_ne!(
+        int_a.backend, int_b.backend,
+        "material rides in the bound backend"
+    );
+    assert_ne!(int_a.idempotency_key, int_b.idempotency_key);
+    // Repeat of the exact first request: identical identity.
+    let backend_a2 = lesson::LessonBackend::new(&brief_a, fonts()).expect("backend A repeat plans");
+    let int_a2 = intention(&backend_a2, "director");
+    assert_eq!(
+        saiakera::jobs::job_id_for(&int_a2),
+        saiakera::jobs::job_id_for(&int_a)
+    );
+    assert_eq!(int_a2.idempotency_key, int_a.idempotency_key);
+    // A cue-text change is a different belongs-together pair.
+    let mut brief_c = brief_a.clone();
+    let mut captions: Vec<String> = (0..6)
+        .map(|i| lesson::default_caption(i, &brief_a))
+        .collect();
+    captions[5] = "Cada petición va a un único Pod elegible.".into();
+    brief_c.captions = Some(captions);
+    let int_c = intention(
+        &lesson::LessonBackend::new(&brief_c, fonts()).expect("backend C"),
+        "director",
+    );
+    assert_ne!(
+        saiakera::jobs::job_id_for(&int_c),
+        saiakera::jobs::job_id_for(&int_a),
+        "cue change must change the job identity"
+    );
+    // A font-byte change invalidates reuse of the same brief.
+    let mut font_bytes = fixture("fixtures/fonts/LiberationSans-Regular.ttf");
+    let last = font_bytes.len() - 1;
+    font_bytes[last] ^= 0xFF;
+    let mut alt_fonts = FontSet::new();
+    alt_fonts.add_bytes(lesson::FONT_ID, font_bytes);
+    let int_font = intention(
+        &lesson::LessonBackend::new(&brief_a, alt_fonts).expect("backend font"),
+        "director",
+    );
+    assert_ne!(
+        saiakera::jobs::job_id_for(&int_font),
+        saiakera::jobs::job_id_for(&int_a),
+        "font change must change the job identity"
+    );
+    // Another client is another identity for the same material.
+    assert_ne!(
+        saiakera::jobs::job_id_for(&intention(&backend_a, "other-teacher")),
+        saiakera::jobs::job_id_for(&int_a)
+    );
+
+    // Small store: complete A, then B must render its own movie
+    // instead of replaying A's bytes under B's cues.
+    let cap = saiakera::budget::Amount {
+        amount_value: 100_000,
+        unit: "frame".into(),
+    };
+    let store = JobStore::open(dir.join("jobs"), "k8s-service-lesson", cap).expect("store");
+    let grant = JobGrant::owner("director");
+    let sub_a = store
+        .submit(&int_a, &grant, "2026-12-22")
+        .expect("submit A");
+    assert!(sub_a.created, "first A submission creates its job");
+    let sub_b = store
+        .submit(&int_b, &grant, "2026-12-22")
+        .expect("submit B");
+    assert!(sub_b.created, "B is its own job, never a replay of A");
+    assert_ne!(sub_b.view.job_id, sub_a.view.job_id);
+
+    let renders_a = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut stub_a = StubBackend {
+        name: int_a.backend.clone(),
+        bytes: b"movie tracing pod-1 with its own cues".to_vec(),
+        renders: renders_a.clone(),
+    };
+    let ctx = OperationContext::unlimited();
+    let mut hook = |_: saiakera::jobs::ExecPoint| Ok(());
+    let done_a = store
+        .execute(
+            &sub_a.view.job_id,
+            &grant,
+            &mut stub_a,
+            &ctx,
+            "2026-12-22",
+            &mut hook,
+        )
+        .expect("execute A");
+    assert!(done_a.rendered);
+    saiakera::jobs::verify_receipt(&done_a.receipt, &done_a.handle).expect("A receipt verifies");
+
+    // Partial publication of B: interrupted with the artifact
+    // linked but unmarked — no handle exists, nothing completes.
+    let renders_b = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut stub_b = StubBackend {
+        name: int_b.backend.clone(),
+        bytes: b"movie tracing pod-2 with its own cues".to_vec(),
+        renders: renders_b.clone(),
+    };
+    let mut dying_hook = |point: saiakera::jobs::ExecPoint| {
+        if point == saiakera::jobs::ExecPoint::DuringPublication {
+            Err(saiakera::jobs::JobError {
+                code: saiakera::jobs::INTERRUPTED,
+                message: "simulated crash during publication".into(),
+                path: None,
+            })
+        } else {
+            Ok(())
+        }
+    };
+    assert!(
+        store
+            .execute(
+                &sub_b.view.job_id,
+                &grant,
+                &mut stub_b,
+                &ctx,
+                "2026-12-22",
+                &mut dying_hook,
+            )
+            .is_err(),
+        "interrupted publication fails the attempt"
+    );
+    let view_b = store.status(&sub_b.view.job_id, &grant).expect("status B");
+    assert_eq!(view_b.state, JobState::Unknown);
+    assert!(
+        view_b.artifact.is_none(),
+        "partial publication exposes no handle"
+    );
+    // Safe recovery: reconcile adopts the verified linked bytes
+    // without re-rendering; A's accepted pair is unaltered.
+    let settled_b = store
+        .reconcile(&sub_b.view.job_id, &grant, "2026-12-22")
+        .expect("reconcile B");
+    assert_eq!(settled_b.state, JobState::Complete);
+    let handle_b = settled_b.artifact.clone().expect("adopted handle");
+    assert_eq!(
+        renders_b.load(Ordering::SeqCst),
+        1,
+        "recovery renders nothing new"
+    );
+    assert_eq!(
+        saiakera::jobs::verify_receipt(&done_a.receipt, &handle_b)
+            .unwrap_err()
+            .code,
+        saiakera::jobs::RECEIPT_MISMATCH,
+        "A's stale receipt never verifies against B's handle"
+    );
+    let opened_a = store
+        .open_artifact(&done_a.handle, &grant, "2026-12-22")
+        .expect("open A");
+    let opened_b = store
+        .open_artifact(&handle_b, &grant, "2026-12-22")
+        .expect("open B");
+    assert_eq!(std::fs::read(&opened_a).expect("A bytes"), stub_a.bytes);
+    assert_eq!(std::fs::read(&opened_b).expect("B bytes"), stub_b.bytes);
+    assert_ne!(opened_a, opened_b, "each job recovers by its own identity");
+    let view_a_after = store
+        .status(&sub_a.view.job_id, &grant)
+        .expect("status A after B");
+    assert_eq!(view_a_after.artifact, Some(done_a.handle.clone()));
+
+    // Replay of the exact first request: same job, no extra render.
+    let rendered_before = renders_a.load(Ordering::SeqCst);
+    let replay_a = store
+        .submit(&int_a, &grant, "2026-12-22")
+        .expect("replay A");
+    assert!(!replay_a.created);
+    assert_eq!(replay_a.view.job_id, sub_a.view.job_id);
+    let done_replay = store
+        .execute(
+            &replay_a.view.job_id,
+            &grant,
+            &mut stub_a,
+            &ctx,
+            "2026-12-22",
+            &mut hook,
+        )
+        .expect("execute replay A");
+    assert!(!done_replay.rendered, "complete replay renders nothing");
+    assert_eq!(done_replay.receipt, done_a.receipt);
+    assert_eq!(renders_a.load(Ordering::SeqCst), rendered_before);
+    // Retries stay separate from material identity: a fresh
+    // retry key over identical material is the same job.
+    let mut retry_a = int_a.clone();
+    retry_a.idempotency_key = "retry-second-attempt".into();
+    assert_eq!(
+        saiakera::jobs::job_id_for(&retry_a),
+        saiakera::jobs::job_id_for(&int_a)
+    );
+    let retried = store
+        .submit(&retry_a, &grant, "2026-12-22")
+        .expect("retry submit");
+    assert!(!retried.created);
+    assert_eq!(retried.view.job_id, sub_a.view.job_id);
+
+    // Injected clock: expiry is inclusive, then the handle dies;
+    // another principal cannot even read the job (isolation).
+    assert!(
+        store
+            .open_artifact(&done_a.handle, &grant, "2027-06-22")
+            .is_ok()
+    );
+    assert_eq!(
+        store
+            .open_artifact(&done_a.handle, &grant, "2027-06-23")
+            .unwrap_err()
+            .code,
+        saiakera::jobs::HANDLE_EXPIRED
+    );
+    assert_eq!(
+        store
+            .status(&sub_a.view.job_id, &JobGrant::owner("other-teacher"))
+            .unwrap_err()
+            .code,
+        saiakera::jobs::PERMISSION_DENIED
+    );
+
+    // Unrelated job types keep their identity contract intact.
+    let generic = |key: &str| saiakera::jobs::JobIntention {
+        project_id: "k8s-service-lesson".into(),
+        owner: "director".into(),
+        idempotency_key: key.into(),
+        base_revision: "rev-generic".into(),
+        backend: saiakera::jobs::FAKE_BACKEND.into(),
+        input: saiakera::jobs::RenderInput {
+            frame: 0,
+            count: 10,
+            fps: 24,
+            end_cm: 0,
+        },
+        input_digest: saiakera::jobs::input_digest(&saiakera::jobs::RenderInput {
+            frame: 0,
+            count: 10,
+            fps: 24,
+            end_cm: 0,
+        }),
+        quota: saiakera::budget::Amount {
+            amount_value: 10,
+            unit: "frame".into(),
+        },
+        expires_on: "2027-06-22".into(),
+    };
+    assert_eq!(
+        saiakera::jobs::job_id_for(&generic("g1")),
+        saiakera::jobs::job_id_for(&generic("g2"))
+    );
+    let generic_sub = store
+        .submit(&generic("g1"), &grant, "2026-12-22")
+        .expect("generic submit");
+    let mut fake = saiakera::jobs::FakeRenderer;
+    let generic_done = store
+        .execute(
+            &generic_sub.view.job_id,
+            &grant,
+            &mut fake,
+            &ctx,
+            "2026-12-22",
+            &mut hook,
+        )
+        .expect("generic execute");
+    assert!(generic_done.rendered);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// SAI-197 (AC3): the installed command accepts its documented
+/// `--date` and `--client` flags (the dispatch normalizes them
+/// to `--fecha`/`--cliente`; lesson must accept both). Under
+/// one client and store, Pod 1 and Pod 2 encode to distinct
+/// jobs whose published cue sidecars name their own traced
+/// Pod, an exact replay renders nothing new, and another
+/// client cannot claim the same material in that store.
+#[test]
+fn sai197_installed_lesson_encode_accepts_date_and_client_flags() {
+    if discover_encoder("libx264").is_none() {
+        return; // explicit NOT_RUN leg, as in AC4 above
+    }
+    let dir = tmpdir("sai197-cli");
+    let font_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/fonts/LiberationSans-Regular.ttf");
+    let write_brief = |name: &str, chosen_pod: usize| {
+        let mut brief = brief_640();
+        brief.chosen_pod = chosen_pod;
+        let path = dir.join(name);
+        std::fs::write(&path, serde_json::to_string(&brief).expect("brief json"))
+            .expect("brief file");
+        path
+    };
+    let brief_pod1 = write_brief("brief-pod1.json", 0);
+    let brief_pod2 = write_brief("brief-pod2.json", 1);
+    let store = dir.join("store");
+    let encode = |brief: &Path, dest: &Path, client: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_saiakera"))
+            .arg("lesson")
+            .arg("encode")
+            .arg(brief)
+            .arg(dest)
+            .arg(format!("--font={}", font_path.display()))
+            .arg(format!("--store={}", store.display()))
+            .arg("--expires=2027-06-22")
+            .arg("--date=2026-12-22")
+            .arg(format!("--client={client}"))
+            .output()
+            .expect("installed lesson encode runs")
+    };
+    let dest_pod1 = dir.join("pod1.mp4");
+    let out1 = encode(&brief_pod1, &dest_pod1, "director");
+    assert!(
+        out1.status.success(),
+        "documented --date/--client flags are accepted: {}",
+        String::from_utf8_lossy(&out1.stdout)
+    );
+    let report1: serde_json::Value =
+        serde_json::from_slice(&out1.stdout).expect("encode report parses");
+    assert_eq!(report1["frames_rasterized"], 1440);
+    let dest_pod2 = dir.join("pod2.mp4");
+    let out2 = encode(&brief_pod2, &dest_pod2, "director");
+    assert!(out2.status.success(), "Pod 2 encodes under the same client");
+    let report2: serde_json::Value =
+        serde_json::from_slice(&out2.stdout).expect("encode report parses");
+    assert_ne!(
+        report1["job_id"], report2["job_id"],
+        "Pod 1 and Pod 2 are distinct jobs under one client"
+    );
+    assert_ne!(
+        report1["material_fingerprint"],
+        report2["material_fingerprint"]
+    );
+    // Each published pair belongs together: the cues beside
+    // each movie name that movie's traced Pod.
+    let cues1 = std::fs::read_to_string(format!("{}.cues.json", dest_pod1.display()))
+        .expect("pod1 cues published");
+    let cues2 = std::fs::read_to_string(format!("{}.cues.json", dest_pod2.display()))
+        .expect("pod2 cues published");
+    assert!(cues1.contains("UN solo Pod: pod-1"), "pod1 pair: {cues1}");
+    assert!(cues2.contains("UN solo Pod: pod-2"), "pod2 pair: {cues2}");
+    // Exact replay (to a fresh destination: publishing over
+    // an existing file is refused by design): same job, zero
+    // frames rasterized again, identical movie bytes.
+    let dest_replay = dir.join("pod1-replay.mp4");
+    let out1_replay = encode(&brief_pod1, &dest_replay, "director");
+    assert!(
+        out1_replay.status.success(),
+        "exact replay succeeds: {}",
+        String::from_utf8_lossy(&out1_replay.stdout)
+    );
+    let replay: serde_json::Value =
+        serde_json::from_slice(&out1_replay.stdout).expect("replay report parses");
+    assert_eq!(replay["job_id"], report1["job_id"]);
+    assert_eq!(replay["frames_rasterized"], 0, "replay renders nothing new");
+    assert_eq!(
+        std::fs::read(&dest_replay).expect("replay movie"),
+        std::fs::read(&dest_pod1).expect("first movie")
+    );
+    // Isolation: another client cannot take the same material
+    // in this store (the derived key is already bound there).
+    let dest_other = dir.join("other.mp4");
+    let out_other = encode(&brief_pod1, &dest_other, "other-teacher");
+    assert!(!out_other.status.success(), "foreign client is refused");
+    let refusal = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out_other.stdout),
+        String::from_utf8_lossy(&out_other.stderr)
+    );
+    assert!(
+        refusal.contains(saiakera::jobs::IDEMPOTENCY_CONFLICT),
+        "refusal names the binding conflict: {refusal}"
+    );
+    assert!(!dest_other.exists(), "refused encode publishes no movie");
     let _ = std::fs::remove_dir_all(&dir);
 }

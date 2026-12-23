@@ -234,6 +234,23 @@ impl FontSet {
     pub fn get(&self, id: &str) -> Option<&FontFace> {
         self.faces.get(id)
     }
+    /// Blake3 hex digest of the effective font bytes, by face
+    /// id in sorted order (insertion order never matters): any
+    /// byte change in any registered face rotates it, so a
+    /// caller can bind the exact glyphs a render used.
+    pub fn digest(&self) -> String {
+        let mut ids: Vec<&String> = self.faces.keys().collect();
+        ids.sort();
+        let mut hasher = blake3::Hasher::new();
+        for id in ids {
+            let face = &self.faces[id];
+            hasher.update(id.as_bytes());
+            hasher.update(&[0]);
+            hasher.update(&(face.data.len() as u64).to_le_bytes());
+            hasher.update(&face.data);
+        }
+        hasher.finalize().to_hex().to_string()
+    }
     pub fn font_ref(&self, id: &str) -> Option<skrifa::FontRef<'_>> {
         let face = self.faces.get(id)?;
         skrifa::FontRef::new(&face.data).ok()
